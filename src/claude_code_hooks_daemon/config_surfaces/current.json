@@ -178,6 +178,10 @@
       "model": "BranchDuplicatesConfig",
       "open": false
      },
+     "ephemeral_ttl_hours": {
+      "kind": "scalar",
+      "type": "int"
+     },
      "evacuation": {
       "fields": {
        "mode": {
@@ -279,6 +283,13 @@
       "kind": "model",
       "model": "BranchMergedConfig",
       "open": false
+     },
+     "mode": {
+      "kind": "enum",
+      "values": [
+       "feature-branch",
+       "single-branch"
+      ]
      },
      "park": {
       "fields": {

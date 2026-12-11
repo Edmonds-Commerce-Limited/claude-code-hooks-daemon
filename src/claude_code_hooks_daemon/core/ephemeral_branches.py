@@ -3,7 +3,8 @@
 In ``branches.mode: single-branch`` the only branches allowed are the ones the
 daemon's WorktreeCreate handler makes for an ``isolation: worktree`` sub-agent.
 Such a branch is local, lives for ``branches.ephemeral_ttl_hours``, and must land
-on the default branch (fast-forward or a true merge) before it is deleted with
+on the default branch with a true merge (``git merge --no-ff``;
+``ancestry_preserving_merge`` refuses a fast-forward landing) before it is deleted with
 its worktree.
 
 Identity is the creator record WorktreeCreate writes (route ``worktree_create``

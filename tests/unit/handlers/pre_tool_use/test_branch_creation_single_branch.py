@@ -75,7 +75,40 @@ class TestSingleBranchMode:
         result = guard.handle(hook_input)
         assert result.decision == Decision.DENY
         assert RuleID.BRANCH_SINGLE_BRANCH_MODE in result.reason
-        assert "commit on the default branch" in result.reason
+        assert "`feat`" in result.reason
+        # The chain appends the rule's fix; a second copy here printed it twice.
+        assert "Fix:" not in result.reason
+
+    def test_a_branch_in_another_repository_is_not_judged(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other"
+        other.mkdir()
+        _git(other, "init", "-q", "-b", "main")
+        result = _guard(repo, "single-branch").handle(
+            _bash(f"git -C {other} checkout -b feat", repo)
+        )
+        assert result.decision == Decision.ALLOW
+
+    def test_an_exempt_name_is_not_refused(self, repo: Path) -> None:
+        guard = _guard(repo, "single-branch")
+        guard._branches = guard._branches.model_copy(update={"exempt": ["plans/*"]})
+        result = guard.handle(_bash("git branch plans/meta", repo))
+        assert result.decision == Decision.ALLOW
+
+    def test_resetting_an_existing_branch_is_not_a_creation(self, repo: Path) -> None:
+        _git(repo, "branch", "old")
+        result = _guard(repo, "single-branch").handle(_bash("git branch -f old main", repo))
+        assert result.decision == Decision.ALLOW
+
+    def test_one_refused_name_among_allowed_ones_denies(self, repo: Path) -> None:
+        _git(repo, "branch", "old")
+        result = _guard(repo, "single-branch").handle(
+            _bash("git branch -f old main && git switch -c feat", repo)
+        )
+        assert result.decision == Decision.DENY
+        assert "`feat`" in result.reason
+        assert "`old`" not in result.reason
 
     def test_an_isolated_dispatch_is_allowed(self, repo: Path) -> None:
         guard = _guard(repo, "single-branch")

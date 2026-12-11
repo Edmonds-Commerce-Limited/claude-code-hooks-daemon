@@ -861,8 +861,24 @@ def _branch_findings(
                 record.name,
                 StopCheck.UNPUSHED,
                 tip,
-                (f"git push -u {shlex.quote(config.remote)} {shlex.quote(record.name)}",),
+                _unpushed_commands(record, inventory, config),
                 advisory=mode == "advise",
             )
         )
     return findings, finished
+
+
+def _unpushed_commands(
+    record: BranchRecord, inventory: BranchInventory, config: BranchesConfig
+) -> tuple[str, ...]:
+    """Push the branch; in single-branch mode a named branch lands on the default instead."""
+    name = shlex.quote(record.name)
+    remote = shlex.quote(config.remote)
+    default = inventory.default_branch
+    if not config.single_branch or default is None or record.name == default:
+        return (f"git push -u {remote} {name}",)
+    return (
+        f"on {shlex.quote(default)}: git merge --no-ff {name} && git push {remote} "
+        f"{shlex.quote(default)}",
+        f"git branch -d {name}",
+    )

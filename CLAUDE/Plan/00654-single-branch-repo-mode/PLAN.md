@@ -168,8 +168,10 @@ evacuation path that exists today.
 - [x] ✅ **Task 4.1**: Document the mode in the branch config docs and `explain-handler` text of
   each changed handler; example config (`docs/guides/CONFIGURATION.md`,
   `examples/single_branch/hooks-daemon.yaml`, release callout 004, config-changes v3.81.0).
-- [ ] ⬜ **Task 4.2**: Acceptance tests for the push-allowed and branch-refused cases; a client-mode
-  test in a scratch single-branch repository.
+- [x] ✅ **Task 4.2**: Acceptance tests for the push-allowed and branch-refused cases; a client-mode
+  test in a scratch single-branch repository. The acceptance tests are `harness_cannot_produce`
+  (this repository is feature-branch); the client-mode probe is in
+  `subagent-reports/261211-implementation-opus.md`, with the independent review's fixes.
 
 ## TDD notes
 
@@ -181,12 +183,12 @@ evacuation path that exists today.
 
 ## Success Criteria
 
-- [ ] With `branches.mode: single-branch`, a coordinator seat's `git commit && git push` to the
+- [x] With `branches.mode: single-branch`, a coordinator seat's `git commit && git push` to the
   default branch is allowed with no cite.
-- [ ] Every named branch creation route is denied under `R-BRANCH-SINGLE-BRANCH-MODE`.
+- [x] Every named branch creation route is denied under `R-BRANCH-SINGLE-BRANCH-MODE`.
 - [ ] An `isolation: worktree` sub-agent works, lands on the default branch and its branch is deleted.
 - [ ] Feature-branch mode behaviour is unchanged (full QA passes).
-- [ ] The change is recorded in the pending-release holding area before the plan is marked Complete.
+- [x] The change is recorded in the pending-release holding area before the plan is marked Complete.
 
 ## Delivery & Milestones
 

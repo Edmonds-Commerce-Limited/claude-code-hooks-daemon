@@ -98,6 +98,22 @@ class TestDefaultBranch:
         assert ("main", StopCheck.UNPUSHED) not in _checks(_judge(repo, FEATURE))
 
 
+class TestNamedBranch:
+    def test_unpushed_work_is_told_to_land_not_to_push(self, repo: Path) -> None:
+        """A push would make the remote branch single-branch mode exists to avoid."""
+        _git(repo, "branch", "feat", "main")
+        tree = _git(repo, "rev-parse", "feat^{tree}").strip()
+        sha = _git(repo, "commit-tree", tree, "-p", "feat", "-m", "work").strip()
+        _git(repo, "update-ref", "refs/heads/feat", sha)
+        age_branch_reflog(repo, "feat")
+        _touch(repo, "feat")
+        judgement = _judge(repo, SINGLE)
+        assert ("feat", StopCheck.UNPUSHED) in _checks(judgement)
+        commands = _commands(judgement)
+        assert not any("git push" in command and "feat" in command for command in commands)
+        assert any("merge --no-ff feat" in command for command in commands)
+
+
 class TestEphemeralBranch:
     def test_inside_its_ttl_it_is_never_told_to_push(self, repo: Path) -> None:
         _ephemeral(repo, "agent-x", age_hours=2)

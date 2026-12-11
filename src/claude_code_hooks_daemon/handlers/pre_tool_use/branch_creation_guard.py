@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
     creation_verdict,
     read_labels,
 )
+from claude_code_hooks_daemon.core.branch_inventory import is_work_branch
 from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
@@ -54,6 +55,8 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 
 logger = logging.getLogger(__name__)
 
@@ -235,17 +238,51 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     lines.append(nested)
         return lines
 
+    @staticmethod
+    def _common_dir(directory: Path) -> Path | None:
+        """The repository ``directory`` belongs to (its git common dir), or None if unreadable."""
+        result = run_git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if result.returncode != 0 or not result.stdout.strip():
+            return None
+        return Path(result.stdout.strip()).resolve()
+
+    def _single_branch_refusals(self, hook_input: dict[str, Any]) -> list[str]:
+        """The new work-branch names a Bash command creates in this repository.
+
+        A creation in another repository, a name the config never counts (default,
+        exempt, protected, integration) and a name already in ``refs/heads`` (a
+        reset) are not refused. A directory git cannot read is refused: the mode
+        fails closed, as feature mode's pools do.
+        """
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        ours = self._common_dir(self._project_root())
+        refused: list[str] = []
+        for creation in created_branches(get_bash_command(hook_input) or ""):
+            directory = self._creation_directory(creation.invocation, cwd)
+            theirs = self._common_dir(directory)
+            if ours is not None and theirs is not None and theirs != ours:
+                continue
+            name = creation.name
+            if name and theirs is not None:
+                exists = run_git(directory, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
+                default = resolve_default_branch(self._branches, directory)
+                if exists.returncode == 0 or not is_work_branch(name, self._branches, default):
+                    continue
+            refused.append(name or "a new branch")
+        return refused
+
     def _single_branch_verdict(self, hook_input: dict[str, Any]) -> GatingResult:
-        """Single-branch mode: an isolated dispatch passes, every named creation is refused."""
+        """Single-branch mode: an isolated dispatch passes, a new work branch here is refused."""
         if self._is_isolated_dispatch(hook_input):
             return GatingResult(decision=Decision.ALLOW)
-        names = [creation.name for creation in created_branches(get_bash_command(hook_input) or "")]
+        refused = self._single_branch_refusals(hook_input)
+        if not refused:
+            return GatingResult(decision=Decision.ALLOW)
         reason = "\n".join(
             [
                 self._formatter.headline(self._single_branch_rule),
                 "",
-                f"Refused: {', '.join(f'`{name}`' for name in names if name) or 'a new branch'}.",
-                f"Fix: {self._single_branch_rule.fix}",
+                f"Refused: {', '.join(f'`{name}`' for name in refused)}.",
             ]
         )
         return GatingResult(decision=Decision.DENY, reason=reason)

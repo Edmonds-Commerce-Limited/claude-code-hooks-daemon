@@ -111,6 +111,23 @@ class TestPushesThatStayActs:
     ) -> None:
         assert ActClass.PUSH in classify_acts(command, on_feature, branches=SINGLE)
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push upstream main",
+            "git push https://example.com/other.git main",
+            "git push ../elsewhere main",
+            "git push upstream",
+        ],
+    )
+    def test_a_push_to_another_remote(self, on_main: Path, command: str) -> None:
+        """Only `branches.remote` is the single branch's home; elsewhere is still an act."""
+        assert ActClass.PUSH in classify_acts(command, on_main, branches=SINGLE)
+
+    def test_a_bare_push_whose_upstream_is_another_remote(self, on_main: Path) -> None:
+        _git(on_main, "config", "branch.main.remote", "upstream")
+        assert ActClass.PUSH in classify_acts("git push", on_main, branches=SINGLE)
+
     def test_a_delete_is_still_a_delete(self, on_main: Path) -> None:
         acts = classify_acts("git push origin --delete main", on_main, branches=SINGLE)
         assert ActClass.DELETE in acts
@@ -123,8 +140,14 @@ class TestEphemeralLanding:
 
     def test_merging_an_ephemeral_branch_is_not_a_merge_act(self, on_main: Path) -> None:
         self._ephemeral(on_main, "agent-x")
-        acts = classify_acts("git merge --ff-only agent-x", on_main, branches=SINGLE)
+        acts = classify_acts("git merge agent-x", on_main, branches=SINGLE)
         assert ActClass.MERGE_MAIN not in acts
+
+    def test_a_fast_forward_only_landing_is_still_a_merge_act(self, on_main: Path) -> None:
+        """ancestry_preserving_merge refuses a fast-forward landing; this does not excuse one."""
+        self._ephemeral(on_main, "agent-x")
+        acts = classify_acts("git merge --ff-only agent-x", on_main, branches=SINGLE)
+        assert ActClass.MERGE_MAIN in acts
 
     def test_a_true_merge_of_an_ephemeral_branch_is_not_a_merge_act(self, on_main: Path) -> None:
         self._ephemeral(on_main, "agent-x")

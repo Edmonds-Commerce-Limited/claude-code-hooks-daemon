@@ -402,9 +402,10 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             raise BranchCapError(
                 f"Branch rule {rule} refused this: {names} passed "
                 f"`branches.ephemeral_ttl_hours` ({self._branches.ephemeral_ttl_hours}) without "
-                f"landing on `{default}`. Land each one (`git merge --no-ff` into "
-                f"`{default}`, then remove its worktree), or evacuate its work with "
-                f"`{daemon_cli_command_for_docs('explain-rule', rule)}` as the guide.",
+                f"landing on `{default}`. Land each one (`git merge --no-ff <branch>` on "
+                f"`{default}`, push, then `git worktree remove <path>` and "
+                "`git branch -d <branch>`). A branch whose work should not land goes "
+                f"through `{daemon_cli_command_for_docs('branch-reject', 'request', '<branch>')}`.",
                 rule,
             )
 

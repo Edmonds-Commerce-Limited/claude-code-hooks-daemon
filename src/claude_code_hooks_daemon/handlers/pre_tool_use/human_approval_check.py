@@ -67,7 +67,7 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
-from claude_code_hooks_daemon.utils.git_repo import GitRepo
+from claude_code_hooks_daemon.utils.git_repo import GitRepo, run_git
 from claude_code_hooks_daemon.utils.git_sync import current_branch, default_branch
 from claude_code_hooks_daemon.utils.human_approval import (
     DEFAULT_VERIFIER,
@@ -320,6 +320,9 @@ _PLAIN_PUSH_FLAGS: Final[frozenset[str]] = frozenset(
 #: Merge flags that take the next word as their value.
 _MERGE_VALUE_FLAGS: Final[frozenset[str]] = frozenset({"-m", "--message", "-F", "--file"})
 _SQUASH: Final[str] = "--squash"
+_FF_ONLY: Final[str] = "--ff-only"
+#: The remote a bare ``git push`` uses when the branch names none.
+_GIT_DEFAULT_REMOTE: Final[str] = "origin"
 
 
 def _single_branch_default(branches: BranchesConfig | None, cwd: Path) -> str | None:
@@ -335,13 +338,24 @@ def _run_directory(run: GitInvocation, cwd: Path) -> Path | None:
     return None if placement_problem(run, cwd) is not None else invocation_directory(run, cwd)
 
 
-def _pushes_only_default(run: GitInvocation, cwd: Path, default: str) -> bool:
-    """Whether ``run`` is a plain ``git push`` whose every destination is ``default``.
+def _push_remote(directory: Path, positionals: list[str], default: str) -> str | None:
+    """The remote a push goes to: the first word, else the default's upstream, else ``origin``."""
+    if positionals:
+        return positionals[0]
+    configured = run_git(directory, "config", "--get", f"branch.{default}.remote")
+    if configured.returncode == 0:
+        return configured.stdout.strip() or None
+    # Exit 1 is "not set", where git itself falls back to origin; anything else is unreadable.
+    return _GIT_DEFAULT_REMOTE if configured.returncode == 1 else None
 
-    Any other flag (force, delete, ``--all``, ``--tags``, ``--no-verify``), a ``+``
-    or empty-source refspec, an unreadable word, or an unplaceable directory is
-    not (fail closed). With no refspec, or ``HEAD``, the checked-out branch must
-    be the default.
+
+def _pushes_only_default(run: GitInvocation, cwd: Path, default: str, remote: str) -> bool:
+    """Whether ``run`` is a plain ``git push`` to ``remote`` whose every destination is ``default``.
+
+    Any other flag (force, delete, ``--all``, ``--tags``, ``--no-verify``), another
+    remote or a URL, a ``+`` or empty-source refspec, an unreadable word, or an
+    unplaceable directory is not (fail closed). With no refspec, or ``HEAD``, the
+    checked-out branch must be the default.
     """
     if run.subcommand != "push":
         return False
@@ -350,6 +364,8 @@ def _pushes_only_default(run: GitInvocation, cwd: Path, default: str) -> bool:
     positionals = _positionals(run.arguments)
     directory = _run_directory(run, cwd)
     if directory is None or any(_is_unreadable(word) for word in positionals):
+        return False
+    if _push_remote(directory, positionals, default) != remote:
         return False
     for spec in positionals[1:] or ["HEAD"]:
         source, colon, destination = spec.partition(":")
@@ -378,11 +394,12 @@ def _merged_names(arguments: tuple[str, ...]) -> list[str]:
 
 
 def _lands_ephemeral_only(command: str, cwd: Path, runs: list[GitInvocation]) -> bool:
-    """Whether the only merge into main is a fast-forward or true merge of ephemeral branches.
+    """Whether the only merge into main is a merge of ephemeral branches.
 
     In single-branch mode a daemon-made sub-agent branch lands on the default
-    branch as routine; a squash, a ``gh`` merge, any other branch mover, or a
-    branch without WorktreeCreate's record still counts (Plan 00654).
+    branch as routine; a squash, ``--ff-only`` (``ancestry_preserving_merge``
+    refuses a fast-forward landing), a ``gh`` merge, any other branch mover, or
+    a branch without WorktreeCreate's record still counts (Plan 00654).
     """
     if is_pr_merge(command) or any(
         _GH_API_MERGE.search(segment) for segment in command_position_segments(command)
@@ -403,7 +420,7 @@ def _lands_ephemeral_only(command: str, cwd: Path, runs: list[GitInvocation]) ->
     for run in merges:
         directory = _run_directory(run, cwd)
         names = _merged_names(run.arguments)
-        if directory is None or _SQUASH in run.arguments or not names:
+        if directory is None or _SQUASH in run.arguments or _FF_ONLY in run.arguments or not names:
             return False
         if not all(not _is_unreadable(name) and is_ephemeral(directory, name) for name in names):
             return False
@@ -423,14 +440,16 @@ def classify_acts(
 
     In ``branches.mode: single-branch`` (Plan 00654) a push whose every
     destination is the default branch is not an act, nor is landing a
-    daemon-made sub-agent branch by fast-forward or true merge.
+    daemon-made sub-agent branch by a merge that is not a squash or ``--ff-only``.
     """
     runs = git_invocations(command)
     default = _single_branch_default(branches, cwd)
     acts: set[ActClass] = set()
     pushes = [run for run in runs if run.subcommand in _PUSH_SUBCOMMANDS]
     if pushes and not (
-        default is not None and all(_pushes_only_default(run, cwd, default) for run in pushes)
+        default is not None
+        and branches is not None
+        and all(_pushes_only_default(run, cwd, default, branches.remote) for run in pushes)
     ):
         acts.add(ActClass.PUSH)
     if names_a_deletion(command):
@@ -668,7 +687,7 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
             "refusal); `mode: block` denies. A session with no team seat is never affected. "
             "Disabled by default pending the owner's review; enable it with `enabled: true`. "
             "With `branches.mode: single-branch`, a plain push of the default branch and a "
-            "true or fast-forward merge of a daemon-made sub-agent branch need no cite."
+            "true merge (`git merge --no-ff`) of a daemon-made sub-agent branch need no cite."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
