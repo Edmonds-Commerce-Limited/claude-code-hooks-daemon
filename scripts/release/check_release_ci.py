@@ -42,6 +42,8 @@ CI_FIELDS: Final[frozenset[str]] = frozenset(INT_FIELDS + STR_FIELDS)
 
 #: Renamed to this by ``release-slate-check --consume`` when Stage 0 passed (#646).
 USED_AUTHORISATION_FILE: Final[str] = "untracked/release-authorisation.used.json"
+#: The approval ``release-authorise`` wrote and Stage 0 has not used up yet.
+AUTHORISATION_FILE: Final[str] = "untracked/release-authorisation.json"
 AUTHORISED_BY_KEY: Final[str] = "authorised_by"
 TERMINAL_ROUTE: Final[str] = "terminal"
 TEAMCHAT_PREFIX: Final[str] = "teamchat:"
@@ -161,6 +163,30 @@ def verify(state: Mapping[str, Any], *, head_sha: str, fetch_run: FetchRun) -> C
     return record
 
 
+def _refuse_pending(root: Path, route: str, event_id: str) -> None:
+    """Refuse while this event's approval still waits to be used up.
+
+    The used file keeps only the LAST consumed copy, so under a standing grant
+    an earlier use's consume would otherwise vouch for a later use whose
+    Stage 0 skipped ``--consume`` (#646 review). An unreadable pending file
+    could be this event's, so it refuses too.
+    """
+    pending = root / AUTHORISATION_FILE
+    if not pending.exists():
+        return
+    try:
+        record = json.loads(pending.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ReleaseCiError(
+            f"authorisation-not-consumed: {pending} is unreadable, so it may be {route}'s: {exc}"
+        ) from exc
+    if not isinstance(record, dict) or record.get("event_id") == event_id:
+        raise ReleaseCiError(
+            f"authorisation-not-consumed: {route} is still pending in {pending}; run "
+            f"bin/hooks-daemon release-slate-check --consume '{route}'"
+        )
+
+
 def check_authorisation_consumed(state: Mapping[str, Any], root: Path) -> None:
     """Refuse a teamchat-started release whose Stage 0 never used the authorisation up.
 
@@ -185,6 +211,7 @@ def check_authorisation_consumed(state: Mapping[str, Any], root: Path) -> None:
     event_id = route.removeprefix(TEAMCHAT_PREFIX)
     if not event_id:
         raise ReleaseCiError(f"no-authorised-by: state file {AUTHORISED_BY_KEY} names no event")
+    _refuse_pending(root, route, event_id)
     used = root / USED_AUTHORISATION_FILE
     try:
         record = json.loads(used.read_text(encoding="utf-8"))

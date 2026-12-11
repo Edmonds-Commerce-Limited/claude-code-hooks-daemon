@@ -311,6 +311,34 @@ class TestAuthorisationConsumed:
         with pytest.raises(check.ReleaseCiError, match="authorised-by"):
             check.check_authorisation_consumed(state, tmp_path)
 
+    def test_a_pending_file_for_this_event_refuses_even_after_an_earlier_use(
+        self, tmp_path: Path
+    ) -> None:
+        # Grant G, uses >= 2: use 1 consumed (used.json names G); use 2 was
+        # authorised and its Stage 0 skipped --consume, so G is pending again.
+        self._used(tmp_path, self.EVENT)
+        pending = tmp_path / check.AUTHORISATION_FILE
+        pending.write_text(json.dumps({"event_id": self.EVENT}), encoding="utf-8")
+        with pytest.raises(check.ReleaseCiError, match="authorisation-not-consumed"):
+            check.check_authorisation_consumed(
+                _state(authorised_by=f"teamchat:{self.EVENT}"), tmp_path
+            )
+
+    def test_an_unreadable_pending_file_refuses(self, tmp_path: Path) -> None:
+        self._used(tmp_path, self.EVENT)
+        (tmp_path / check.AUTHORISATION_FILE).write_text("{", encoding="utf-8")
+        with pytest.raises(check.ReleaseCiError, match="authorisation-not-consumed"):
+            check.check_authorisation_consumed(
+                _state(authorised_by=f"teamchat:{self.EVENT}"), tmp_path
+            )
+
+    def test_a_pending_file_for_another_event_does_not_block(self, tmp_path: Path) -> None:
+        self._used(tmp_path, self.EVENT)
+        (tmp_path / check.AUTHORISATION_FILE).write_text(
+            json.dumps({"event_id": "$next"}), encoding="utf-8"
+        )
+        check.check_authorisation_consumed(_state(authorised_by=f"teamchat:{self.EVENT}"), tmp_path)
+
     def test_a_run_that_skipped_consume_cannot_reach_tagging(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
