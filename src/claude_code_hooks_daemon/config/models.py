@@ -2363,6 +2363,11 @@ BRANCH_DORMANCY_PRESETS: dict[str, tuple[int, int, int]] = {
 #: ``branches.default`` value meaning "ask git" (``git_sync.default_branch``).
 BRANCH_DEFAULT_AUTO = "auto"
 
+#: ``branches.mode`` values (Plan 00654): work on named branches, or commit and push
+#: straight to the default branch.
+BRANCH_MODE_FEATURE = "feature-branch"
+BRANCH_MODE_SINGLE = "single-branch"
+
 #: ``branches.wip.stack_max_depth`` default (Plan 00594 Task 4.6, DESIGN.md 7.1).
 DEFAULT_STACK_MAX_DEPTH = 5
 
@@ -2671,10 +2676,20 @@ class BranchesConfig(BaseModel):
             An entry something is using, and a kept, protected or stuck one,
             still holds it. ``0`` archives a young entry at once. Plain
             ``scratch-sweep --apply`` keeps honouring the TTL
+        mode: The branch workflow. ``feature-branch`` (default) is work on named
+            branches merged by pull request. ``single-branch`` is a repository
+            whose commits go straight to the default branch and are pushed:
+            that push needs no approval cite, and creating a named branch is
+            refused (Plan 00654)
+        ephemeral_ttl_hours: In ``single-branch`` mode, how long a sub-agent
+            worktree branch made by the daemon may live before it must have
+            landed on the default branch
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    mode: Literal["feature-branch", "single-branch"] = Field(default=BRANCH_MODE_FEATURE)
+    ephemeral_ttl_hours: int = Field(default=24, ge=1)
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
     unstarted_grace_hours: int = Field(default=24, ge=1)
     evacuation_quiet_minutes: int = Field(default=60, ge=0)
@@ -2730,6 +2745,11 @@ class BranchesConfig(BaseModel):
                 "branch names (unlike integration_lines, exempt and bot_owned, which take globs)"
             )
         return value
+
+    @property
+    def single_branch(self) -> bool:
+        """True when the repository commits and pushes straight to its default branch."""
+        return self.mode == BRANCH_MODE_SINGLE
 
     def explicit_wip_cap(self) -> int | None:
         """``wip.cap`` when the config sets it, else None (unset falls back elsewhere)."""
@@ -4191,6 +4211,17 @@ class Config(BaseModel):
         """Hand the retired ``max_open_branches`` to ``branches`` for as long as it is read."""
         legacy = handler_options(self.handlers.session_start.get("branch_sweep"))
         self.branches.adopt_legacy_wip_cap(legacy.get("max_open_branches"))
+        return self
+
+    @model_validator(mode="after")
+    def refuse_single_branch_with_merge_approval(self) -> Self:
+        """A single-branch repository lands on its default branch; approving each landing contradicts it."""
+        if self.branches.single_branch and self.worktree.merge_to_main_requires_human_approval:
+            raise ValueError(
+                "branches.mode: single-branch cannot be combined with "
+                "worktree.merge_to_main_requires_human_approval: true; in single-branch mode "
+                "work lands on the default branch directly, so drop one of the two"
+            )
         return self
 
     @model_validator(mode="after")

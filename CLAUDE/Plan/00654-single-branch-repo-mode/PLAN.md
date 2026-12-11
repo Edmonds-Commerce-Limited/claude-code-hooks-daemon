@@ -1,6 +1,6 @@
 # Plan 00654: single branch repo mode
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-09
 **Owner**: dev
 **Priority**: Medium
@@ -21,7 +21,7 @@ is what should be avoided.
 Today every branch-related handler assumes feature-branch work: a coordinator seat needs a cited
 human approval for each routine push, a named branch is allowed while under the WIP cap, and the
 sweeps report branches the workflow should never have. No config key states the workflow:
-`config/models.py` has no `repo_mode`/`single_branch`; `BranchesConfig` (models.py:2623) has
+`src/claude_code_hooks_daemon/config/models.py` had no `repo_mode`/`single_branch`; `BranchesConfig` (models.py:2623) has
 `default`, `home`, `integration_lines`, `wip`, `stop_guard` and the pools only.
 
 Related: Plan 00502 (merge requires approval) owns the approval-gate default for worktree merges;
@@ -121,10 +121,11 @@ evacuation path that exists today.
 
 ### Phase 1: Config
 
-- [ ] ⬜ **Task 1.1**: TDD: `branches.mode` (`feature-branch` | `single-branch`) and
+- [x] ✅ **Task 1.1**: TDD: `branches.mode` (`feature-branch` | `single-branch`) and
   `branches.ephemeral_ttl_hours` on `BranchesConfig`; validation refuses single-branch with
   `worktree.merge_to_main_requires_human_approval: true`. Tests in
-  `tests/unit/config/` first.
+  `tests/unit/config/test_branches_mode.py`; `BranchesConfig.single_branch` is the one check
+  every handler reads.
 - [ ] ⬜ **Task 1.2**: Ephemeral-branch record (written by `worktree_create`, read by the guards),
   beside the existing branch touch records.
 
