@@ -167,6 +167,10 @@ struct Args {
     /// Diagnostic mode: report mid-exchange failure classes as distinct exit
     /// codes (11/12) instead of the fail-open `{}` — for test harnesses only.
     no_fallback: bool,
+    /// The daemon root `--event` mode derives: the untracked dir's parent, as
+    /// the generated forwarder guard does in both install modes. None for a
+    /// socket-path call, whose forwarder passes `DAEMON_ROOT_ENV` instead.
+    event_daemon_root: Option<PathBuf>,
 }
 
 /// Failure classes after connect. Which exit code / stderr label each maps to
@@ -216,7 +220,7 @@ fn located_events_dir(location_file: &Path, untracked_dir: &str) -> Option<PathB
 /// The per-event socket path for `--event` mode. Every input is checked, and a
 /// bad one is a usage error (exit 13) while stdin is still unread, so a
 /// settings command can hand the call to the bash forwarder.
-fn discover_socket(event: &str, untracked_rel: &str) -> String {
+fn discover_socket(event: &str, untracked_rel: &str) -> (String, PathBuf) {
     let valid_key = !event.is_empty()
         && event
             .chars()
@@ -252,10 +256,11 @@ fn discover_socket(event: &str, untracked_rel: &str) -> String {
             }
         }
     };
-    events_dir
+    let socket = events_dir
         .join(format!("{event}.sock"))
         .to_string_lossy()
-        .into_owned()
+        .into_owned();
+    (socket, dirname(&untracked_dir).to_path_buf())
 }
 
 fn parse_args() -> Args {
@@ -298,12 +303,17 @@ fn parse_args() -> Args {
     if fallback.is_some() && no_fallback {
         usage_fail("--fallback and --no-fallback are contradictory");
     }
+    let mut event_daemon_root: Option<PathBuf> = None;
     if event.is_some() || untracked.is_some() {
         if socket_path.is_some() {
             usage_fail("a socket path and --event are contradictory");
         }
         match (&event, &untracked) {
-            (Some(key), Some(dir)) => socket_path = Some(discover_socket(key, dir)),
+            (Some(key), Some(dir)) => {
+                let (socket, daemon_root) = discover_socket(key, dir);
+                socket_path = Some(socket);
+                event_daemon_root = Some(daemon_root);
+            }
             _ => usage_fail("--event and --untracked go together"),
         }
     }
@@ -313,6 +323,7 @@ fn parse_args() -> Args {
             fallback,
             timeout_ms,
             no_fallback,
+            event_daemon_root,
         },
         None => usage_fail("missing socket path"),
     }
@@ -475,6 +486,7 @@ fn restart_command(args: &Args) -> Option<String> {
     };
     let daemon_root = env::var_os(DAEMON_ROOT_ENV)
         .map(PathBuf::from)
+        .or_else(|| args.event_daemon_root.clone())
         .unwrap_or_else(|| project.join(".claude/hooks-daemon"));
     let launcher = installs_launcher(project, &daemon_root)?;
     let belongs = daemon_root.join(INSTALL_LAUNCHER);
