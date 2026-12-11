@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import ClaimRefused, op
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
 from claude_code_hooks_daemon.core.scratch_session import (
     is_session_dir_name,
+    is_session_dir_of,
     remove_empty_session_dir,
 )
 from claude_code_hooks_daemon.core.scratch_verdict import keep_marker_present
@@ -169,13 +170,16 @@ def _held_reason(path: Path, mode: int, name: str, in_use: Callable[[str], bool]
     return ""
 
 
-def remove_empty_sessions(root: Path, ttl_hours: float, now: float) -> list[str]:
+def remove_empty_sessions(
+    root: Path, ttl_hours: float, now: float, own_session: str = ""
+) -> list[str]:
     """Remove each session directory under ``root`` that is empty and older than the TTL.
 
     Empty means the manifest is its only file; old means the session and every child
     it recorded were born before ``now`` less the TTL (the refusal rules live in
     :func:`remove_empty_session_dir`). Nothing names a path inside an empty session,
-    since scratch is never archived, so nothing holds one back. Returns the names removed.
+    since scratch is never archived, so nothing holds one back, except the directory of
+    ``own_session``, the calling session, which is never removed. Returns the names removed.
     """
     try:
         root_fd = open_dir(root)
@@ -187,6 +191,8 @@ def remove_empty_sessions(root: Path, ttl_hours: float, now: float) -> list[str]
         born_before = now - ttl_hours * 3600
         for name in sorted(child.name for child in root.iterdir()):
             if not is_session_dir_name(name):
+                continue
+            if own_session and is_session_dir_of(name, own_session):
                 continue
             try:
                 reason = remove_empty_session_dir(

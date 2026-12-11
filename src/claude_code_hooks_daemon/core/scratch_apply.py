@@ -506,7 +506,9 @@ def apply_expired_scratch(
     empty = (
         ()
         if ttl_hours is None or own_session is None
-        else tuple(remove_empty_sessions(Path(sweep_root.path), ttl_hours, time.time()))
+        else tuple(
+            remove_empty_sessions(Path(sweep_root.path), ttl_hours, time.time(), own_session)
+        )
     )
     # The report this run already made: a second classification would walk the tree again.
     record_scratch_inventory(sources, fresh)
