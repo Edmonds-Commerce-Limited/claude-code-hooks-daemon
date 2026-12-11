@@ -43,6 +43,7 @@ Carry-over: an uncommitted CLAUDE.md follows a `git checkout`, so a block writte
 
 - Changing what the block contains, or the linked-worktree rule.
 - Cleaning up the stray auto-commits already in history.
+- Seeding new agent worktrees from `origin/<default>` rather than the main checkout's local HEAD. That path carried auto-commits and local pull merges into #639. It is a separate module (`handlers/worktree_create`), and it still matters once this plan has removed the auto-commit, so it is tracked as GitHub #655.
 
 ## Tasks
 
