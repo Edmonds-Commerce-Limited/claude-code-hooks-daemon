@@ -10898,7 +10898,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Wanted: cache the index on the `ProcessCwdReading` that `SharedReading` holds, so one reading is indexed once.
 
-### N945 — `plan_number_helper` denies a subdirectory of an existing plan when the path is relative in a worktree
+### N948 — `plan_number_helper` denies a subdirectory of an existing plan when the path is relative in a worktree
 
 **Source**: Plan 00658, 2026-12-11.
 

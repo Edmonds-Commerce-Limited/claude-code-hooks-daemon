@@ -108,11 +108,12 @@ environment, is last, because it ties plugins to daemon upgrades. Security, the 
 
 - [ ] ⬜ **Task 2.1**: Choose an option (A recommended), and confirm that the coordinator advisories of Plan 00630 move
   into the first plugin, while every seat guard stays built-in (DESIGN.md §13).
-- [ ] ⬜ **Task 2.2**: Where the teamchat plugin's repository lives: a new `hooks-daemon-plugin-teamchat` repository,
-  or a directory in the teamchat kit's repository.
-- [ ] ⬜ **Task 2.3**: Whether `init` and `upgrade` offer the teamchat plugin to projects with
-  `team_seat.detection: auto`, or subscribing stays manual.
-- [ ] ⬜ **Task 2.4**: Whether plugin `activation` also owns Plan 00515's per-host selector.
+- [x] ✅ **Task 2.2**: Where the teamchat plugin's repository lives. **Decided by the coordinator** (2026-12-11
+  15:37Z): agree the repository with teamchat's owners.
+- [x] ✅ **Task 2.3**: Whether `init` and `upgrade` offer the teamchat plugin. **Decided by the coordinator**: offer
+  it at install and upgrade to projects with `team_seat.detection: auto`, never auto-subscribe.
+- [x] ✅ **Task 2.4**: Whether plugin `activation` also owns Plan 00515's per-host selector. **Decided by the
+  coordinator**: one activation mechanism, so `activation` gains the `host:` key and 00515 builds on it.
 - [ ] ⬜ **Task 2.5**: Whether third-party plugins may run in-process in v1, trusted like project handlers, or must
   wait for out-of-process execution (DESIGN.md §11). Also:
   - the trust default: `pinned`, or `signed`, which needs #586;
@@ -148,7 +149,8 @@ environment, is last, because it ties plugins to daemon upgrades. Security, the 
 - [x] Three options are ranked, with a recommendation and its reasons.
 - [x] Every finding from the review and the fact-check is answered (DESIGN.md §14).
 - [x] Every finding of the re-review in Task 1.6 is corrected, its blocker included (DESIGN.md §14).
-- [ ] The owner has ruled on Tasks 2.1 to 2.5, and each ruling is recorded in this plan.
+- [ ] Tasks 2.1 to 2.5 are each ruled and recorded in this plan. The coordinator settled 2.2 to 2.4. The owner has
+  2.1 and 2.5 in Q15, where the coordinator recommended first-party plugins only in v1.
 - [ ] This design changes no config, so nothing goes to the pending-release holding area
   (`CLAUDE/UPGRADES/UNRELEASED/config-changes/`). Each Phase 3 child plan that changes config records its own manifest
   there.
