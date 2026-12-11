@@ -301,6 +301,33 @@ class TestAuthorisationConsumed:
         self._used(tmp_path, self.EVENT)
         check.check_authorisation_consumed(_state(authorised_by=f"teamchat:{self.EVENT}"), tmp_path)
 
+    def test_a_grant_expiring_after_stage_0_still_reaches_tagging(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The grant's until gates the START only: a release that consumed its
+        authorisation in time still tags after the window has closed."""
+        from claude_code_hooks_daemon.core import release_authorise
+
+        until_ms = 1_765_000_000_000
+        pending = tmp_path / release_authorise.AUTHORISATION_FILE
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_text(
+            json.dumps(
+                {
+                    "event_id": self.EVENT,
+                    "args": ["minor", "accept-wip"],
+                    "sent_ms": until_ms - 3_600_000,
+                    "valid_until_ms": until_ms,
+                    "grant": True,
+                    "grant_uses": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+        release_authorise.consume_authorisation(tmp_path, self.EVENT, now_ms=until_ms - 300_000)
+        monkeypatch.setattr("time.time", lambda: (until_ms + 3_900_000) / 1000)
+        check.check_authorisation_consumed(_state(authorised_by=f"teamchat:{self.EVENT}"), tmp_path)
+
     @pytest.mark.parametrize("value", [None, "", "teamchat:", "someone", 5])
     def test_a_missing_or_unknown_route_refuses(self, tmp_path: Path, value: Any) -> None:
         state = _state()
