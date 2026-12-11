@@ -10897,3 +10897,23 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. The re-check runs only for entries about to be packed, and is no slower than before #617.
 
 **Status**: ⬜ Open. Wanted: cache the index on the `ProcessCwdReading` that `SharedReading` holds, so one reading is indexed once.
+
+### N945 — `plan_number_helper` denies a subdirectory of an existing plan when the path is relative in a worktree
+
+**Source**: Plan 00658, 2026-12-11.
+
+**Evidence**:
+
+- The session's shell was in the worktree `untracked/worktrees/plugin-system-design`. Plan 00658 had been created
+  there by `mkplan.bash`, and it exists only on that branch.
+- `mkdir -p CLAUDE/Plan/00658-plugin-system-design/subagent-reports` was denied with R-PLAN-FOLDER-MKDIR.
+- The deny message quoted the command as `mkdir CLAUDE/Plan/00658-plugin-system-design`, without the subdirectory.
+- The same `mkdir -p` with the absolute worktree path was allowed.
+- So the relative path is resolved against the main checkout, where the plan does not exist, not against the
+  command's working directory. N435 is the same class in another guard.
+
+**Severity**: LOW. The deny is safe and the absolute path works, but the rule's own allowance (a path inside an
+existing plan) fails in every worktree.
+
+**Status**: ⬜ Open. Wanted: resolve the target against the command's effective working directory, as other guards do
+for a literal `cd`. Quote the full target in the deny message.
