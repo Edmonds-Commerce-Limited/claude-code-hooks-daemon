@@ -22,13 +22,16 @@ from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_handover import (
     HandoverRemoval,
     handed_over,
+    open_pr_branches,
     remove_handed_over,
 )
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 
 logger = logging.getLogger(__name__)
@@ -97,15 +100,27 @@ def sweep_expired_scratch(repo: Path) -> str | None:
     return scratch_clause(done.returncode, done.stdout)
 
 
-def sweep_handed_over(repo: Path, config: BranchesConfig) -> HandoverRemoval:
-    """Remove every branch R1 proves handed over; nothing when the remote default is unknown."""
+def sweep_handed_over(
+    repo: Path,
+    config: BranchesConfig,
+    pr_lookup: Callable[[Path], frozenset[str] | None] = open_pr_branches,
+) -> HandoverRemoval:
+    """Remove every branch R1 proves handed over.
+
+    Nothing when the remote default is unknown, or when the open pull requests cannot
+    be read: the head or base of an open pull request is never removed (review I-A).
+    """
     default = resolve_remote_default_branch(config, repo, remote=config.remote)
     if not default:
+        return HandoverRemoval()
+    open_prs = pr_lookup(repo)
+    if open_prs is None:
         return HandoverRemoval()
     # Refresh the copies of the remote's non-branch holders (refs/archive/*); a failed
     # fetch only leaves them as they were, since every delete checks the live remote.
     fetch_holder_refs(repo, config)
-    return remove_handed_over(repo, config, default, handed_over(repo, config, default))
+    found = handed_over(repo, config, default, keep=open_prs)
+    return remove_handed_over(repo, config, default, found)
 
 
 def _one_line(branches: str | None, scratch: str | None) -> str | None:
@@ -140,10 +155,11 @@ class HygieneRunner:
         self._last: dict[str, float] = {}
         self._running: set[str] = set()
         self._reports: dict[str, str] = {}
+        self._keys: dict[str, str] = {}
 
     def kick(self, repo: Path, config: BranchesConfig) -> None:
         """Start a run on ``repo`` when none is running and the interval has passed."""
-        key = str(repo)
+        key = self._key(repo)
         with self._lock:
             now = self._clock()
             last = self._last.get(key)
@@ -171,10 +187,27 @@ class HygieneRunner:
 
         self._start(job)
 
+    def _key(self, repo: Path) -> str:
+        """One key per REPOSITORY (its git common dir), so linked worktrees share a run."""
+        cached = self._keys.get(str(repo))
+        if cached is not None:
+            return cached
+        found = run_git(
+            repo,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            timeout=Timeout.GIT_CONTEXT,
+        )
+        key = found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else str(repo)
+        self._keys[str(repo)] = key
+        return key
+
     def take_report(self, repo: Path) -> str | None:
         """The one line the last run left for ``repo``, once; None when there is none."""
+        key = self._key(repo)
         with self._lock:
-            return self._reports.pop(str(repo), None)
+            return self._reports.pop(key, None)
 
 
 #: The runner the prompt surface shares across sessions of this daemon.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -91,3 +92,27 @@ class TestHygieneRunner:
         )
         runner.kick(tmp_path, CONFIG)
         assert runner.take_report(tmp_path) is None
+
+
+def test_linked_worktrees_share_one_run(tmp_path: Path) -> None:
+    """A run is keyed by the repository's git common dir, not the worktree path."""
+    root = tmp_path / "repo"
+    git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q", str(root)], check=True)
+    subprocess.run([*git, "-C", str(root), "commit", "-q", "--allow-empty", "-m", "r"], check=True)
+    linked = tmp_path / "linked"
+    subprocess.run(
+        [*git, "-C", str(root), "worktree", "add", "-q", "-b", "side", str(linked)], check=True
+    )
+    calls: list[Path] = []
+
+    def sweep(repo: Path, _config: BranchesConfig) -> HandoverRemoval:
+        calls.append(repo)
+        return HandoverRemoval()
+
+    runner = HygieneRunner(
+        sweep=sweep, scratch=_no_scratch, start=_inline, clock=lambda: 0.0, interval=600.0
+    )
+    runner.kick(root, CONFIG)
+    runner.kick(linked, CONFIG)
+    assert calls == [root]

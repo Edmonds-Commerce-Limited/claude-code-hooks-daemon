@@ -22,9 +22,11 @@ loses nothing. Anything not proven, or a dirty worktree, is left for a person.
 
 from __future__ import annotations
 
+import json
 import logging
+import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -40,7 +42,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     worktree_blockers,
 )
 from claude_code_hooks_daemon.core.holder_refs import HOLDERS_PREFIX, local_patterns, to_remote
-from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
+from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, matches_any_glob
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 
 logger = logging.getLogger(__name__)
@@ -65,6 +67,7 @@ class Handover:
     local_tip: str | None
     remote_tip: str | None
     holder_tip: str = ""
+    remote_twin: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,7 +195,12 @@ class _Work:
         self._chain: frozenset[str] | None = None
 
     def _reflog(self, name: str) -> list[str] | None:
-        """The branch's reflog messages, or None when it has none to read."""
+        """The branch's reflog messages; None when it has no reflog, [] when unreadable."""
+        exists = run_git(
+            self._repo, "reflog", "exists", f"{HEADS_PREFIX}{name}", timeout=Timeout.GIT_CONTEXT
+        )
+        if exists.returncode != 0:
+            return None
         log = run_git(
             self._repo,
             "reflog",
@@ -202,8 +210,8 @@ class _Work:
             "--",
             timeout=Timeout.GIT_CONTEXT,
         )
-        entries = log.stdout.splitlines() if log.returncode == 0 else []
-        return entries or None
+        # A failed read is no evidence of work: the branch is not carried (kept).
+        return log.stdout.splitlines() if log.returncode == 0 else []
 
     def _on_default_chain(self, tip: str) -> bool:
         if self._chain is None:
@@ -221,18 +229,33 @@ class _Work:
                 return True
         return tip in self._chain
 
-    def carried(self, name: str, local_tip: str | None, tips: Sequence[str]) -> bool:
-        """True when the branch shows commits of its own."""
+    def carried(
+        self, name: str, local_tip: str | None, tips: Sequence[str], others: frozenset[str]
+    ) -> bool:
+        """True when the branch shows commits of its own.
+
+        With no reflog (a remote-only name, or an expired one), remote facts decide:
+        a tip EQUAL to another holder's tip is a copy or a fresh branch, never carried
+        (review I-B), and one tip must sit off the default's first-parent chain.
+        """
         entries = self._reflog(name) if local_tip is not None else None
         if entries is not None:
             return any(not entry.startswith(_CREATED_FROM) for entry in entries)
+        if any(tip in others for tip in tips):
+            return False
         return any(not self._on_default_chain(tip) for tip in tips)
 
 
-def handed_over(repo: Path, config: BranchesConfig, default: str) -> tuple[Handover, ...]:
+def handed_over(
+    repo: Path, config: BranchesConfig, default: str, keep: Collection[str] = ()
+) -> tuple[Handover, ...]:
     """Every branch R1 proves handed over, each with the surviving remote holder.
 
-    A branch with no commits of its own is never handed over (:class:`_Work`).
+    A branch with no commits of its own is never handed over (:class:`_Work`), nor
+    one named in ``keep`` (the head or base of an open pull request). A holder must
+    be FINAL: the default, an integration line, or a non-branch holder copy. A tip
+    held only by another unmerged work branch is the bottom of a stack (the ladder's
+    own reading), so it is kept (review I-A).
 
     Raises:
         HandoverReadError: git could not list the refs.
@@ -240,17 +263,28 @@ def handed_over(repo: Path, config: BranchesConfig, default: str) -> tuple[Hando
     local, remote_tips, holder_tips = _listed(repo, config)
     containment = _Containment(repo, config)
     work = _Work(repo, config.remote, default)
+
+    def final(holder: str) -> bool:
+        return (
+            holder == default
+            or holder.startswith("refs/")
+            or matches_any_glob(holder, config.integration_lines)
+        )
+
     removing: set[str] = set()
     candidates: list[tuple[str, set[str]]] = []
     for name in sorted(set(local) | set(remote_tips)):
-        if policy_refusal(name, config, default, refuse_lines=True) is not None:
+        if name in keep or policy_refusal(name, config, default, refuse_lines=True) is not None:
             continue
         tips = [tip for tip in (local.get(name), remote_tips.get(name)) if tip is not None]
-        if not work.carried(name, local.get(name), tips):
+        others = frozenset(
+            {sha for other, sha in remote_tips.items() if other != name} | set(holder_tips.values())
+        )
+        if not work.carried(name, local.get(name), tips, others):
             continue
         common: set[str] | None = None
         for tip in tips:
-            usable = set(containment.holders(tip)) - {name} - removing
+            usable = {h for h in containment.holders(tip) if final(h)} - {name} - removing
             common = usable if common is None else common & usable
         if not common:
             continue
@@ -274,9 +308,57 @@ def handed_over(repo: Path, config: BranchesConfig, default: str) -> tuple[Hando
                 local.get(name),
                 remote_tips.get(name),
                 holder_tips[holder] if copy else remote_tips[holder],
+                remote_twin=_twin(name, remote_tips, default),
             )
         )
     return tuple(found)
+
+
+def _twin(name: str, remote_tips: dict[str, str], default: str) -> bool:
+    """The name's remote tip equals another non-default remote branch's tip (review I-C)."""
+    tip = remote_tips.get(name)
+    return tip is not None and any(
+        sha == tip for other, sha in remote_tips.items() if other not in (name, default)
+    )
+
+
+def open_pr_branches(repo: Path) -> frozenset[str] | None:
+    """Head and base branch names of every open pull request; None when unknown.
+
+    One ``gh pr list`` per run. None (gh missing, failing or unparseable) means the
+    caller keeps every branch: an open pull request must never lose its branch.
+    """
+    argv = ["gh", "pr", "list", "--state", "open", "--limit", "1000"]
+    argv += ["--json", "headRefName,baseRefName"]
+    try:
+        done = subprocess.run(
+            argv,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=Timeout.GIT_LS_REMOTE,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("branch_handover: open pull requests unreadable (%s); keeping all", exc)
+        return None
+    if done.returncode != 0:
+        logger.warning("branch_handover: gh pr list failed: %s", done.stderr.strip())
+        return None
+    try:
+        rows = json.loads(done.stdout)
+    except json.JSONDecodeError:
+        logger.warning("branch_handover: gh pr list printed no JSON; keeping all")
+        return None
+    if not isinstance(rows, list):
+        return None
+    return frozenset(
+        value
+        for row in rows
+        if isinstance(row, dict)
+        for value in (row.get("headRefName"), row.get("baseRefName"))
+        if isinstance(value, str)
+    )
 
 
 def _live_holders(repo: Path, config: BranchesConfig) -> dict[str, str] | None:
@@ -373,7 +455,9 @@ def remove_handed_over(
     """
     clock = time.time() if now is None else now
     kept: list[str] = []
-    remote_names = [h.name for h in handovers if h.remote_tip is not None]
+    for twin in (h for h in handovers if h.remote_tip is not None and h.remote_twin):
+        kept.append(f"{twin.name}: its remote tip equals another remote branch's tip")
+    remote_names = [h.name for h in handovers if h.remote_tip is not None and not h.remote_twin]
     remote_gone: tuple[str, ...] = ()
     if remote_names:
         report = delete_remote_branches(repo, config, default, remote_names)

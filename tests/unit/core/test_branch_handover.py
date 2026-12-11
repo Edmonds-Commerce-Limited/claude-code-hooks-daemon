@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
     handed_over,
     remove_handed_over,
 )
+from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_handed_over
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 
 #: A clock past every worktree's grace period.
@@ -77,12 +78,22 @@ class TestHandedOver:
         _merge_into_main(repo, "feat")
         assert _names(repo) == {"feat": "refs/remotes/origin/main"}
 
-    def test_any_other_remote_branch_is_a_holder_no_integration_line_list(self, repo: Path) -> None:
+    def test_the_bottom_of_a_two_branch_stack_is_kept(self, repo: Path) -> None:
+        """Review I-A: a tip held only by another work branch is a stack bottom, not merged."""
         _commit_on(repo, "inner", "main", "inner")
         _commit_on(repo, "outer", "inner", "outer")
         _push(repo, "inner")
         _push(repo, "outer")
-        assert _names(repo) == {"inner": "refs/remotes/origin/outer"}
+        assert _names(repo) == {}
+
+    def test_an_integration_line_is_a_final_holder(self, repo: Path) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _commit_on(repo, "develop", "inner", "line")
+        _push(repo, "inner")
+        _push(repo, "develop")
+        assert _names(repo, BranchesConfig(integration_lines=["develop"])) == {
+            "inner": "refs/remotes/origin/develop"
+        }
 
     def test_a_local_only_holder_does_not_count(self, repo: Path) -> None:
         _commit_on(repo, "inner", "main", "inner")
@@ -90,21 +101,22 @@ class TestHandedOver:
         _push(repo, "inner")
         assert _names(repo) == {}
 
-    def test_of_two_equal_tips_one_survives(self, repo: Path) -> None:
+    def test_unmerged_twin_tips_are_both_kept(self, repo: Path) -> None:
         tip = _commit_on(repo, "twin-a", "main", "twin")
         _git(repo, "update-ref", "refs/heads/twin-b", tip)
         _push(repo, "twin-a")
         _push(repo, "twin-b")
-        assert _names(repo) == {"twin-a": "refs/remotes/origin/twin-b"}
+        assert _names(repo) == {}
 
-    def test_a_chain_of_three_keeps_only_the_outermost(self, repo: Path) -> None:
-        """A in B in C, none in the default: C is the last holder and survives."""
+    def test_a_chain_of_three_under_a_line_keeps_only_the_line(self, repo: Path) -> None:
+        """A in B in develop: both go, each held by the line, which survives."""
         _commit_on(repo, "a", "main", "a")
         _commit_on(repo, "b", "a", "b")
-        _commit_on(repo, "c", "b", "c")
-        for name in ("a", "b", "c"):
+        _commit_on(repo, "develop", "b", "c")
+        for name in ("a", "b", "develop"):
             _push(repo, name)
-        assert _names(repo) == {"a": "refs/remotes/origin/c", "b": "refs/remotes/origin/c"}
+        held = "refs/remotes/origin/develop"
+        assert _names(repo, BranchesConfig(integration_lines=["develop"])) == {"a": held, "b": held}
 
     def test_a_chain_of_three_held_by_the_default_goes_entirely(self, repo: Path) -> None:
         _commit_on(repo, "a", "main", "a")
@@ -116,15 +128,29 @@ class TestHandedOver:
         assert set(_names(repo).values()) == {"refs/remotes/origin/main"}
         assert set(_names(repo)) == {"a", "b", "c"}
 
-    def test_removing_twin_tips_leaves_one_holder_on_the_remote(self, repo: Path) -> None:
+    def test_merged_twin_tips_keep_both_remote_copies(self, repo: Path) -> None:
+        """Review I-C: a remote tip equal to another remote branch's tip is never removed."""
         tip = _commit_on(repo, "twin-a", "main", "twin")
         _git(repo, "update-ref", "refs/heads/twin-b", tip)
+        _merge_into_main(repo, "twin-a")
         _push(repo, "twin-a")
         _push(repo, "twin-b")
         config = BranchesConfig()
-        removal = remove_handed_over(repo, config, "main", handed_over(repo, config, "main"))
-        assert removal.remote == ("origin/twin-a",)
+        removal = remove_handed_over(
+            repo, config, "main", handed_over(repo, config, "main"), now=LATER
+        )
+        assert removal.remote == ()
+        assert _git(repo, "ls-remote", "--heads", "origin", "twin-a") != ""
         assert _git(repo, "ls-remote", "--heads", "origin", "twin-b") != ""
+
+    def test_a_remote_copy_equal_to_a_feature_tip_is_not_handed_over(self, repo: Path) -> None:
+        """Review I-B: a remote-only name has no reflog; an equal tip is a copy, not work."""
+        tip = _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        _push(repo, "feat")
+        _git(repo, "push", "-q", "origin", f"{tip}:refs/heads/copy")
+        _git(repo, "fetch", "-q", "origin")
+        assert "copy" not in _names(repo)
 
     def test_local_commits_past_the_remote_copy_keep_the_branch(self, repo: Path) -> None:
         _commit_on(repo, "feat", "main", "feat")
@@ -243,13 +269,13 @@ class TestReviewFindings:
     ) -> None:
         """Review B1: the tracking ref is stale; the live remote no longer holds the work."""
         _commit_on(repo, "feat-a", "main", "a")
-        _commit_on(repo, "feat-b", "feat-a", "b")
-        _push(repo, "feat-b")
-        _git(repo, "update-ref", "-d", "refs/heads/feat-b")
+        _commit_on(repo, "develop", "feat-a", "b")
+        _push(repo, "develop")
+        _git(repo, "update-ref", "-d", "refs/heads/develop")
         other = tmp_path / "other"
         _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
-        _git(other, "push", "-q", "origin", "--delete", "feat-b")
-        config = BranchesConfig()
+        _git(other, "push", "-q", "origin", "--delete", "develop")
+        config = BranchesConfig(integration_lines=["develop"])
         found = handed_over(repo, config, "main")
         assert [h.name for h in found] == ["feat-a"]
         removal = remove_handed_over(repo, config, "main", found, now=LATER)
@@ -286,13 +312,13 @@ class TestReviewFindings:
         assert removal.local == ()
         assert _git(repo, "branch", "--list", "feat") != ""
 
-    def test_a_feature_held_remote_copy_goes_too(self, repo: Path) -> None:
-        """Review I1: the remote proof's surviving-holder tier (Q14) accepts a feature holder."""
+    def test_a_line_held_remote_copy_goes_too(self, repo: Path) -> None:
+        """Review I1: the remote proof accepts the integration line holding the copy."""
         _commit_on(repo, "inner", "main", "inner")
-        _commit_on(repo, "outer", "inner", "outer")
+        _commit_on(repo, "develop", "inner", "outer")
         _push(repo, "inner")
-        _push(repo, "outer")
-        config = BranchesConfig()
+        _push(repo, "develop")
+        config = BranchesConfig(integration_lines=["develop"])
         removal = remove_handed_over(
             repo, config, "main", handed_over(repo, config, "main"), now=LATER
         )
@@ -303,13 +329,13 @@ class TestReviewFindings:
         _commit_on(repo, "done", "main", "done")
         _merge_into_main(repo, "done")
         _commit_on(repo, "feat-a", "main", "a")
-        _commit_on(repo, "feat-b", "feat-a", "b")
-        _push(repo, "feat-b")
-        _git(repo, "update-ref", "-d", "refs/heads/feat-b")
+        _commit_on(repo, "develop", "feat-a", "b")
+        _push(repo, "develop")
+        _git(repo, "update-ref", "-d", "refs/heads/develop")
         other = tmp_path / "other"
         _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
-        _git(other, "push", "-q", "origin", "--delete", "feat-b")
-        config = BranchesConfig()
+        _git(other, "push", "-q", "origin", "--delete", "develop")
+        config = BranchesConfig(integration_lines=["develop"])
         removal = remove_handed_over(
             repo, config, "main", handed_over(repo, config, "main"), now=LATER
         )
@@ -389,3 +415,25 @@ class TestArchiveHolders:
         _git(other, "push", "-q", "origin", "--delete", "refs/archive/feat")
         fetch_holder_refs(repo, config)
         assert handed_over(repo, config, "main") == ()
+
+
+class TestOpenPullRequests:
+    """Review I-A: an open pull request's head or base is never removed."""
+
+    def test_an_open_pr_head_is_kept(self, repo: Path) -> None:
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        _commit_on(repo, "other", "main", "other")
+        _merge_into_main(repo, "other")
+        removal = sweep_handed_over(
+            repo, BranchesConfig(), pr_lookup=lambda _repo: frozenset({"feat"})
+        )
+        assert removal.local == ("other",)
+        assert _git(repo, "branch", "--list", "feat") != ""
+
+    def test_a_failed_lookup_keeps_everything(self, repo: Path) -> None:
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        removal = sweep_handed_over(repo, BranchesConfig(), pr_lookup=lambda _repo: None)
+        assert removal.local == ()
+        assert _git(repo, "branch", "--list", "feat") != ""
