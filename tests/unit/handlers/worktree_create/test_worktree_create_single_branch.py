@@ -11,6 +11,7 @@ from __future__ import annotations
 import subprocess
 import time
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -47,7 +48,9 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-def _handler(*, mode: str = "single-branch", cap: int = 1) -> WorktreeCreateHandler:
+def _handler(
+    *, mode: Literal["feature-branch", "single-branch"] = "single-branch", cap: int = 1
+) -> WorktreeCreateHandler:
     handler = WorktreeCreateHandler()
     handler._branches = BranchesConfig(
         mode=mode,
