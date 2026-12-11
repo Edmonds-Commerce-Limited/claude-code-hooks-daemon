@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.constants.events import wired_event_metas
 from claude_code_hooks_daemon.daemon.cli import cmd_reconcile_settings, cmd_settings_merge
 from claude_code_hooks_daemon.install.settings_merge import (
@@ -68,6 +69,53 @@ def _assert_relay_form(settings: dict[str, Any], untracked: str) -> None:
 @pytest.fixture
 def flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hook_registration, "EMIT_RELAY_DIRECT_COMMANDS", True)
+
+
+class TestTransportSettingsTheRelayCommandCannotHonour:
+    """Flag ON: a project with the relay off or a custom relay binary keeps the bash form."""
+
+    @pytest.mark.parametrize(
+        "transport_yaml",
+        ["    relay_enabled: false\n", "    relay_binary: /opt/relay/hooks-relay\n"],
+    )
+    def test_repair_and_merge_keep_the_bash_form(
+        self, tmp_path: Path, transport_yaml: str, flag_on: None
+    ) -> None:
+        root = _project(tmp_path, "client")
+        (root / ".claude" / "hooks-daemon.yaml").write_text(
+            f"version: '1.0'\ndaemon:\n  transport:\n{transport_yaml}", encoding="utf-8"
+        )
+        path = root / ".claude" / "settings.json"
+        path.write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+        assert repair_settings_registrations(path).repaired is True
+        for json_key, bash_key in HOOK_EVENTS_IN_SETTINGS.items():
+            written = json.loads(path.read_text(encoding="utf-8"))["hooks"][json_key]
+            assert written[0]["hooks"][0]["command"] == HOOK_COMMAND_TEMPLATE.format(
+                bash_key=bash_key
+            )
+
+        new_default = _shipped(tmp_path / "new-default.json")
+        path.write_text(new_default.read_text(encoding="utf-8"), encoding="utf-8")
+        assert cmd_settings_merge(_merge_args(path, new_default)) == 0
+        assert json.loads(path.read_text(encoding="utf-8")) == json.loads(
+            new_default.read_text(encoding="utf-8")
+        )
+
+
+class TestAnAlreadyCompleteFileLoadsNoConfig:
+    def test_repair_no_op_builds_no_specs_with_the_flag_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = _project(tmp_path, "client")
+        path = root / ".claude" / "settings.json"
+        complete, _ = reconcile_settings_hooks({})
+        path.write_text(json.dumps(complete), encoding="utf-8")
+
+        def refuse(path: Path) -> Config:
+            raise AssertionError("config loaded on the no-op path")
+
+        monkeypatch.setattr(Config, "load", staticmethod(refuse))
+        assert repair_settings_registrations(path).repaired is False
 
 
 @pytest.mark.parametrize("layout", sorted(_LAYOUTS))
