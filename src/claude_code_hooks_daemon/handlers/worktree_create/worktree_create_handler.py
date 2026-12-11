@@ -22,6 +22,7 @@ import shutil
 import subprocess  # nosec B404 — CalledProcessError typing only; run_git owns the spawn
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -58,11 +59,14 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_TIMED_OUT,
     GitRepo,
+    git_deadline,
     parse_worktree_porcelain,
     run_git,
 )
+from claude_code_hooks_daemon.utils.git_sync import remotes, resolve_default_branch
 from claude_code_hooks_daemon.utils.load_scaling import describe_load, scaled_timeout
 from claude_code_hooks_daemon.utils.path_predicates import path_exists
+from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 from claude_code_hooks_daemon.utils.worktree_seed_apply import refuse_uncommitted_protected_links
 from claude_code_hooks_daemon.utils.worktree_seeding import (
     LinkAudit,
@@ -169,6 +173,27 @@ class _WorktreeAddError(subprocess.CalledProcessError):
         return message
 
 
+@dataclass(frozen=True)
+class _SeedBase:
+    """What a new worktree branch starts at; ``start_point`` None means local HEAD."""
+
+    start_point: str | None
+    warning: str | None
+
+    @classmethod
+    def fallback(cls, reason: str, remote: str, default: str | None) -> _SeedBase:
+        """Local HEAD, with a warning that names the fallback and why (#655)."""
+        target = f"{remote}/{default or '<default>'}"
+        return cls(
+            start_point=None,
+            warning=(
+                f"seeded the new branch from the main checkout's local HEAD, not {target}, "
+                f"because {reason}. Any unpushed local commit or local merge is on it: "
+                f"check `git log {target}..HEAD` before opening a pull request."
+            ),
+        )
+
+
 class WorktreeCreateHandler(WorktreeCreateHandlerBase):
     """Create a git worktree at a semantic path and return its absolute path."""
 
@@ -257,6 +282,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         # eacces-safe-exempt: built by `worktree_path()` from a slugified name
         # under a fixed `.claude/worktrees/` prefix, never from the payload
         # directly -- unlike WorktreeRemove, which does take a payload path.
+        guidance: str | None = None
         if not path.exists():
             branch = worktree_dir_name(name, prompt_id, session_id)
             self._judge_branch_cap(Path(root), branch)
@@ -279,12 +305,17 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 raise SeedRefusal(str(exc)) from exc
 
             path.parent.mkdir(parents=True, exist_ok=True)
+            seed_base = self._seed_base(Path(root))
+            if seed_base.warning is not None:
+                logger.warning("worktree_create: %s", seed_base.warning)
+                guidance = f"worktree_create: {seed_base.warning}"
             self._git_worktree_add(
                 cwd,
                 path,
                 branch,
                 base=self._add_base_seconds,
                 ceiling=self._add_ceiling_seconds,
+                start_point=seed_base.start_point,
             )
 
             # Each link to a protected source is audited in the MAIN checkout's
@@ -328,7 +359,60 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 WORKTREE_CREATE_ROUTE,
             )
 
-        return BlockingResult(worktree_path=str(path))
+        return BlockingResult(worktree_path=str(path), guidance=guidance)
+
+    def _seed_base(self, root: Path) -> _SeedBase:
+        """Choose what the new branch starts at: the freshly fetched remote default.
+
+        The main checkout's local HEAD may hold unpushed commits or local pull
+        merges that would ride into the next pull request (#655), so the branch is
+        cut from ``<remote>/<default>`` after fetching it. Local HEAD is the
+        fallback ONLY when that cannot be had (no such remote, an unresolvable
+        default, a failed or timed-out fetch), and the fallback carries a warning
+        naming why. Every git call here runs under one deadline
+        (``Timeout.GIT_WORKTREE_SEED_BASE``) that the event budget is sized for.
+        """
+        config = self._branches
+        remote = config.remote
+        with git_deadline(time.monotonic() + Timeout.GIT_WORKTREE_SEED_BASE):
+            if remote not in remotes(root):
+                return _SeedBase.fallback(f"no remote named '{remote}' is configured", remote, None)
+            default = resolve_default_branch(config, root)
+            if default is None:
+                return _SeedBase.fallback("the default branch could not be resolved", remote, None)
+            tracking = f"refs/remotes/{remote}/{default}"
+            fetched = run_git(
+                root,
+                "fetch",
+                "--no-tags",
+                "--quiet",
+                remote,
+                f"+refs/heads/{default}:{tracking}",
+                timeout=Timeout.GIT_WORKTREE_SEED_FETCH,
+                env=remote_git_env(),
+            )
+            if fetched.returncode != 0:
+                detail = (fetched.stderr.strip().splitlines() or ["no output"])[0]
+                return _SeedBase.fallback(
+                    f"fetching {remote}/{default} failed (status {fetched.returncode}: {detail})",
+                    remote,
+                    default,
+                )
+            verified = run_git(
+                root,
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                f"{tracking}^{{commit}}",
+                timeout=_cleanup_budget(),
+            )
+            if verified.returncode != 0:
+                return _SeedBase.fallback(
+                    f"{remote}/{default} does not resolve to a commit after the fetch",
+                    remote,
+                    default,
+                )
+        return _SeedBase(start_point=tracking, warning=None)
 
     @staticmethod
     def _mark_origin(path: Path, root: Path) -> None:
@@ -435,8 +519,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         *,
         base: float = Timeout.GIT_WORKTREE,
         ceiling: float = Timeout.GIT_WORKTREE_ADD_MAX,
+        start_point: str | None = None,
     ) -> None:
-        """Run ``git worktree add -b <branch> <path>`` from ``cwd``.
+        """Run ``git worktree add -b <branch> <path> [<start_point>]`` from ``cwd``.
+
+        ``start_point`` is the ref the branch starts at (None: local HEAD). A start
+        point is added with ``--no-track``, so the branch does not take the remote
+        default as its upstream.
 
         Fails LOUDLY (raises) rather than returning an empty response — an
         unusable path would re-introduce the original ``/<cwd>/{}`` breakage.
@@ -467,7 +556,9 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             ).returncode
             == 0
         )
-        error = WorktreeCreateHandler._add_once(cwd, path, branch, branch_preexisted, base, ceiling)
+        error = WorktreeCreateHandler._add_once(
+            cwd, path, branch, branch_preexisted, base, ceiling, start_point
+        )
         if error is None:
             return
         if error.returncode == GIT_TIMED_OUT and not error.left_behind:
@@ -476,7 +567,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 "on a budget scaled from a fresh load reading"
             )
             retry_error = WorktreeCreateHandler._add_once(
-                cwd, path, branch, branch_preexisted, base, ceiling
+                cwd, path, branch, branch_preexisted, base, ceiling, start_point
             )
             if retry_error is None:
                 return
@@ -492,6 +583,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         branch_preexisted: bool,
         base: float,
         ceiling: float,
+        start_point: str | None = None,
     ) -> _WorktreeAddError | None:
         """One ``git worktree add`` on a freshly load-scaled budget; undo it on failure.
 
@@ -499,7 +591,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         AFTER the undo ran (its ``left_behind`` says what the undo could not remove).
         """
         budget = scaled_timeout(base, ceiling)
-        result = run_git(Path(cwd), "worktree", "add", "-b", branch, str(path), timeout=budget)
+        add_args = ["worktree", "add"]
+        if start_point is not None:
+            add_args.append("--no-track")
+        add_args += ["-b", branch, str(path)]
+        if start_point is not None:
+            add_args.append(start_point)
+        result = run_git(Path(cwd), *add_args, timeout=budget)
         if result.returncode == 0:
             return None
         timed_out = result.returncode == GIT_TIMED_OUT

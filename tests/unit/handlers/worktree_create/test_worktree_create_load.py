@@ -261,7 +261,7 @@ class TestAddBudgetOptions:
             patch(f"{_HANDLER_MODULE}.write_creator"),
         ):
             handler.handle({"cwd": str(repo), "name": "x", "prompt_id": "p", "session_id": "s"})
-        assert add.call_args.kwargs == {"base": 11, "ceiling": 13}
+        assert add.call_args.kwargs == {"base": 11, "ceiling": 13, "start_point": None}
 
     @pytest.mark.parametrize(
         ("options", "bad_keys"),

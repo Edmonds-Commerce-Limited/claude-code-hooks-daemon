@@ -3913,7 +3913,7 @@ send_request_stdin() {
     # constants/timeout.py (pinned equal by tests/unit/constants/test_event_budgets.py).
     local _event_socket_wait
     case "$event_name" in
-        WorktreeCreate) _event_socket_wait=550;;
+        WorktreeCreate) _event_socket_wait=570;;
         WorktreeRemove) _event_socket_wait=180;;
         *) _event_socket_wait=30;;
     esac
