@@ -34,6 +34,7 @@ Issue #632: `housekeeping --run scratch-sweep-apply` hung for an hour on one 1.5
 - [x] ✅ **Task 1.5**: remove the archiving verbs (`scratch-sweep --apply`, request, reviewed apply) and the pack/claim paths for scratch.
 - [x] ✅ **Task 1.6**: remove the archive-first evacuation route (`worktree_evacuate`, `worktree_scratch_evacuation`, `scratch_first`, `scratch_only`) and the apply, adopt, claim-write, resume and expiry-sweep code only they used; an end-to-end test covers `worktree-reap --reap` and `branch-sweep --clean --apply` disposing a merged worktree.
 - [x] ✅ **Task 1.7**: post-upgrade task 02, landing the upgrade commit in a repo over the branch WIP cap (exemption tracked as #645).
+- [x] ✅ **Task 1.8**: `worktree-reap` accepts Plan 00656's holder proof (a tip held by a live-verified remote ref, `live_holder_proof`) as landed, alongside ancestry; a stale or gone holder refuses.
 
 ## Success Criteria
 

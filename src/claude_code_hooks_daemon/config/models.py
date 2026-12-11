@@ -2620,6 +2620,12 @@ class BranchRejectConfig(BaseModel):
         return normalised
 
 
+#: A holder namespace: ``refs/``, one or more plain components, then ``/*``.
+_HOLDER_NAMESPACE: Final[re.Pattern[str]] = re.compile(
+    r"refs(?:/(?!\.\.?/)[A-Za-z0-9_][A-Za-z0-9._-]*)+/\*"
+)
+
+
 class BranchesConfig(BaseModel):
     """Branch WIP limit and hygiene policy (Plan 00558, DESIGN.md section 1).
 
@@ -2635,6 +2641,11 @@ class BranchesConfig(BaseModel):
             never counted. A line is deletable, locally and on the remote, only once
             the DEFAULT branch holds every commit; being merged into another line
             is no proof, and an unmerged line is refused
+        holder_namespaces: Remote ref namespaces (``refs/<path>/*``) whose refs hold a
+            branch's work: a branch whose tip one of them contains is handed over.
+            ``refs/heads/*`` is read through the remote-tracking refs; any other
+            (default ``refs/archive/*``) is mirrored by the hygiene run, and every
+            delete re-reads the holder live from the remote
         exempt: Globs naming branches never counted, judged or deleted
         bot_owned: Globs naming branches a bot owns (``dependabot/*``): in no
             pool, never cleaned, listed in their own sweep group. Separate from
@@ -2682,6 +2693,8 @@ class BranchesConfig(BaseModel):
     home_commit: bool = True
     remote: str = Field(default="origin", min_length=1)
     integration_lines: list[str] = Field(default_factory=list)
+    #: Remote ref namespaces whose refs HOLD a branch's work (Plan 00656 R1).
+    holder_namespaces: list[str] = Field(default_factory=lambda: ["refs/heads/*", "refs/archive/*"])
     exempt: list[str] = Field(default_factory=list)
     bot_owned: list[str] = Field(default_factory=lambda: ["dependabot/*"])
     protected_names: list[str] = Field(
@@ -2704,6 +2717,18 @@ class BranchesConfig(BaseModel):
 
     #: The retired ``branch_sweep`` option ``max_open_branches``, set by ``Config``.
     _legacy_wip_cap: int | None = PrivateAttr(default=None)
+
+    @field_validator("holder_namespaces")
+    @classmethod
+    def _holder_namespaces_are_ref_globs(cls, value: list[str]) -> list[str]:
+        """Each entry is ``refs/<path>/*``: a plain path of ref components, then ``/*``."""
+        for entry in value:
+            if not _HOLDER_NAMESPACE.fullmatch(entry):
+                raise ValueError(
+                    f"holder_namespaces entry {entry!r} must be refs/<path>/* "
+                    "(letters, digits, '.', '_', '-' and '/' in the path, no '..')"
+                )
+        return value
 
     @field_validator("default", "remote")
     @classmethod

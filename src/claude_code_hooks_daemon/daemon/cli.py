@@ -12157,10 +12157,13 @@ def cmd_worktree_reap(
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
     proof_base = proof_base_ref(repo_root, base_branch, remote=reap_config.remote)
+    from claude_code_hooks_daemon.core.branch_handover import live_holder_proof
+
     landed_fn = landed_proof_fn(
         repo_root,
         tuple(dict.fromkeys((proof_base, base_branch))),
         remote=reap_config.remote,
+        holder_fn=live_holder_proof(repo_root, reap_config, base_branch),
     )
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))

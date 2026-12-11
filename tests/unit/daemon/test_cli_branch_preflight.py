@@ -147,13 +147,16 @@ def _stale_snapshot(work: Path, tip: str) -> None:
     )
 
 
-def test_control_a_stale_merged_branch_with_no_keep_is_refused(
+def test_control_a_stale_merged_branch_with_no_keep_is_named(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Under the open cap the stale merged branch is named, not refused (Plan 00656 R3)."""
     work, _other, tip = _clone_with_merged_remote_branch(tmp_path)
     _stale_snapshot(work, tip)
-    assert _run(work, "fresh") == EXIT_CREATION_REFUSED, capsys.readouterr().out
-    assert RuleID.BRANCH_MERGED_POOL in capsys.readouterr().out
+    code = _run(work, "fresh")
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "neither deleted nor kept" in out
 
 
 def test_a_keep_fetched_by_the_sweep_lifts_the_stale_mark_preflight_reads(
@@ -199,8 +202,10 @@ def test_a_lapsed_keep_fetched_by_the_sweep_does_not_lift_the_stale_mark(
         now=lapsed_at,
     )
     clean_sweep(work, branches, dry_run=True, remote=True)
-    assert _run(work, "fresh") == EXIT_CREATION_REFUSED, capsys.readouterr().out
-    assert RuleID.BRANCH_MERGED_POOL in capsys.readouterr().out
+    code = _run(work, "fresh")
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "neither deleted nor kept" in out
 
 
 def test_a_keep_on_one_branch_does_not_lift_the_mark_of_an_unkept_sibling_at_its_old_tip(
@@ -244,7 +249,10 @@ def test_a_keep_on_one_branch_does_not_lift_the_mark_of_an_unkept_sibling_at_its
         dry_run=True,
         remote=True,
     )
-    assert _run(work, "fresh") == EXIT_CREATION_REFUSED, capsys.readouterr().out
+    code = _run(work, "fresh")
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "neither deleted nor kept" in out
 
 
 def test_a_non_git_directory_is_an_error(tmp_path: Path) -> None:
