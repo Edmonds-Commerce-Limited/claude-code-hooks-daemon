@@ -1,6 +1,6 @@
 # Plan 00657: scratch and worktree size gate
 
-**Status**: In Progress
+**Status**: Complete (2026-12-11)
 **Created**: 2026-12-11
 **Owner**: dev
 **Priority**: High
@@ -39,8 +39,8 @@ Issue #632: `housekeeping --run scratch-sweep-apply` hung for an hour on one 1.5
 ## Success Criteria
 
 - [x] Task 1.5 done and the old archive tests retired.
-- [ ] Holding area: the release notes callout 005 and post-upgrade task 01 are in CLAUDE/UPGRADES/UNRELEASED/ for the release to fold in.
+- [x] Holding area: the release notes callout 005 and post-upgrade task 01 are in CLAUDE/UPGRADES/UNRELEASED/ for the release to fold in.
 
 ## Delivery & Milestones
 
-- Delivered in the PR that addresses #632.
+- Delivered in PR 642 (merge `caeba9e0a`) and PR 647 (merge `ad433acb4`); the holding area carries release note 005 and post-upgrade tasks 01 and 02 for v3.80.0.

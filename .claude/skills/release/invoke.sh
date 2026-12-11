@@ -117,13 +117,18 @@ else:
             refuse "${VERDICT#refuse:}"
         fi
         AUTHORISED_BY="teamchat:${TEAMCHAT_EVENT}"
-        mv -- "${AUTH_FILE}" "${AUTH_FILE%.json}.used.json"
+        # #646: not consumed here. Stage 0's release-slate-check --consume uses it
+        # up only when it passes, so a stopped attempt does not burn it.
     fi
 fi
 
 SLATE_ACCEPT_FLAG=""
 if [[ "${WIP_MODE}" == "accept-wip" || "${RELEASE_MODE}" == "hotfix" ]]; then
-    SLATE_ACCEPT_FLAG="--accept"
+    SLATE_ACCEPT_FLAG=" --accept"
+fi
+SLATE_CONSUME_FLAG=""
+if [[ "${AUTHORISED_BY}" == teamchat:* ]]; then
+    SLATE_CONSUME_FLAG=" --consume '${AUTHORISED_BY}'"
 fi
 
 cat <<PROMPT
@@ -150,7 +155,7 @@ file".
 Run this yourself, in the main thread:
 
 \`\`\`bash
-bin/hooks-daemon release-slate-check ${SLATE_ACCEPT_FLAG}
+bin/hooks-daemon release-slate-check${SLATE_CONSUME_FLAG}${SLATE_ACCEPT_FLAG}
 \`\`\`
 
 Read the exit code, not the prose:
