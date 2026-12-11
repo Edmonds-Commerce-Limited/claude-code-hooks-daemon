@@ -10907,3 +10907,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. A false deny on a read-only command costs a turn and wrongly suggests the agent touched a file the owner maintains.
 
 **Status**: ⬜ Open. Wanted: a TDD reproduction with this exact command, then make the resolver treat an unexpandable word as no path rather than as a match.
+
+### N954 — two different niggles share the number N621, and the new check cannot see it
+
+**Source**: Plan 00649 independent review r1, 11 December 2026.
+
+**Evidence**: `NIGGLES.md` has `### N621 — a park writes four git config keys with no retry…` and `### N621 — WorktreeRemove removes a worktree on a fixed 30 s budget…`, which are different defects. `niggle-number-unique` (Plan 00649) counts only rows in the `PLAN.md` and `STATUS-INDEX.md` tables, so a duplicate that exists only in write-up headings passes. A heading-level check needs a rule for a legitimate reopen, which keeps its number (N744's reopen heading).
+
+**Severity**: LOW. Each N621 write-up is still readable, but a reference to "N621" is ambiguous.
+
+**Status**: ⬜ Open. Wanted: renumber the second N621 write-up with the next free number. Then extend the check to `### N<n> —` headings, exempting headings marked as a reopen.

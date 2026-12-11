@@ -90,6 +90,8 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
   - [x] `plans mount` installs a chaining `commit-msg` hook beside `post-checkout`; verbs `plans stamp <file> [--if-enabled]` and `plans state <commit> [NNNNN]`.
   - [x] Reachability lives in the existing git `pre-push` hook, not a PreToolUse check: it runs `plans push` first and never refuses the code push, so it adds no gate.
   - Open: a hooks directory inside the work tree (`manual`) leaves commits unstamped with nothing reporting it.
+  - [x] Independent review r1 ([report](subagent-reports/261211-review-r1-tasks-2-2-2-4-opus.md)): both bugs and three of the five risks fixed (an aborted commit is never stamped; the landing verdict precedes publishing; one `git log` per pushed ref; the hook runs in tests; a restamp keeps the first link).
+  - Open from r1: a `plans` branch seeded by v3.79.0 is not migrated by `mount`; `niggle-number-unique` does not read write-up headings (N954); a refused `plans commit` in `mkplan.bash` leaves its index row uncommitted; the body fallback matches a quoted `Plan-Commit:` line.
 - [ ] ⬜ **Task 2.5**: Run real new plans on it across several seats and sub-agents, and record what breaks.
 
 ### Phase 3: Migrate existing plans (deferred; needs the owner's go-ahead)

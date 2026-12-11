@@ -179,7 +179,14 @@ class TestHook:
 
 
 def _launcher(meta: PlansMeta) -> None:
-    """A ``bin/hooks-daemon`` in the project that runs the code under test."""
+    """A ``bin/hooks-daemon`` in the project that runs the code under test.
+
+    The hook's CLI reads storage from the project's config file, not from the
+    in-memory ``PlansMeta`` the other tests use, so the file is written too.
+    """
+    config = meta.project_root / ".claude" / "hooks-daemon.yaml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text('version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: hybrid\n')
     launcher = meta.project_root / "bin" / "hooks-daemon"
     launcher.parent.mkdir(exist_ok=True)
     # git runs the hook in the scratch repository, so the package under test is
