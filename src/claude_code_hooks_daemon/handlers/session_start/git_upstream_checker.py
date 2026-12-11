@@ -28,6 +28,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import (
     HandlerID,
     HandlerTag,
@@ -74,8 +75,11 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
         )
         # Config options land here via the registry's ``setattr(instance,
         # f"_{key}", value)`` injection (matching git_branch's ``_auto_fetch``).
-        self._mode: str = _DEFAULT_MODE
+        # None until configured: the default then follows `branches.mode`.
+        self._mode: str | None = None
         self._auto_fetch: bool = True
+        # Injected by the registry from the top-level `branches:` block.
+        self._branches: BranchesConfig = BranchesConfig()
 
     # ------------------------------------------------------------------
     # Session / repo helpers
@@ -89,7 +93,10 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             return Path.cwd()
 
     def _resolve_mode(self) -> str:
-        mode = getattr(self, "_mode", _DEFAULT_MODE)
+        """The configured mode; unset, ``auto-pull`` in a single-branch repository, else ``warn``."""
+        mode: str | None = self._mode
+        if mode is None:
+            return _MODE_AUTO_PULL if self._branches.single_branch else _DEFAULT_MODE
         if mode not in _VALID_MODES:
             logger.warning(
                 "Unknown git_upstream_checker mode %r; falling back to '%s'", mode, _DEFAULT_MODE
@@ -336,7 +343,8 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             "daemon never prunes or deletes a branch itself; never use `git branch -D`.\n\n"
             "It is silent when up to date with no gone branches, not in a git repo, on a "
             "detached HEAD, or without an upstream. Configure via "
-            "`handlers.session_start.git_upstream_checker.options.mode`."
+            "`handlers.session_start.git_upstream_checker.options.mode`; unset, it is "
+            "`warn`, or `auto-pull` with `branches.mode: single-branch`."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
