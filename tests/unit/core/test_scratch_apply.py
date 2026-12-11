@@ -13,7 +13,15 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core import scratch_archive_facts
-from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult, apply_expired_scratch
+from claude_code_hooks_daemon.core.scratch_apply import (
+    SCRATCH_AUTO_APPLY_MAX_INODES,
+    SCRATCH_AUTO_APPLY_SECONDS,
+    SCRATCH_SWEEP_DEFAULT_MAX_INODES,
+    SCRATCH_SWEEP_DEFAULT_SECONDS,
+    ScratchApplyResult,
+    ScratchSources,
+    apply_expired_scratch,
+)
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from tests.support.scratch_tree import ScratchTree, build_git_project
@@ -125,6 +133,109 @@ def test_an_unreadable_config_refuses_and_removes_nothing(tree: ScratchTree) -> 
     assert "config could not be read" in result.refusal
     assert result.removed == ()
     assert (tree.root / "old").exists()
+
+
+_SESSION_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+_SESSION_DIR = "s-20200101T000000Z-aaaaaaaa"
+_OTHER_SESSION = "bbbbbbbb-bbbb"
+
+
+def _apply_as(tree: ScratchTree, now: float, own_session: str | None) -> ScratchApplyResult:
+    return apply_expired_scratch(
+        _project(tree),
+        own_session=own_session,
+        wall_clock=lambda: now,
+        process_cwds=lambda: {1: Path("/elsewhere")},
+    )
+
+
+class TestTheOwningSessionIsAParameter:
+    """Review r1 finding 1: core never reads the environment; the caller names the session."""
+
+    def _session_entry(self, tree: ScratchTree, now: float) -> str:
+        rel = f"{_SESSION_DIR}/due"
+        _due(tree, rel, now)
+        tree.set_tree_mtime(_SESSION_DIR, now - 5 * _DAY)
+        return rel
+
+    def test_the_named_session_keeps_its_own_due_entry_by_its_full_id(
+        self, tree: ScratchTree
+    ) -> None:
+        now = time.time() + 3 * _DAY
+        rel = self._session_entry(tree, now)
+        result = _apply_as(tree, now, _SESSION_ID)
+        assert result.removed == ()
+        assert (tree.root / rel).exists()
+
+    def test_an_unknown_session_skips_every_session_directory(self, tree: ScratchTree) -> None:
+        now = time.time() + 3 * _DAY
+        rel = self._session_entry(tree, now)
+        _due(tree, "old", now)
+        result = _apply_as(tree, now, None)
+        assert result.removed == ("old",)
+        assert (tree.root / rel).exists()
+
+    def test_another_session_s_due_entry_is_removed(self, tree: ScratchTree) -> None:
+        now = time.time() + 3 * _DAY
+        rel = self._session_entry(tree, now)
+        result = _apply_as(tree, now, _OTHER_SESSION)
+        assert result.removed == (rel,)
+
+    def test_the_environment_is_never_read(
+        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = time.time() + 3 * _DAY
+        rel = self._session_entry(tree, now)
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", _SESSION_ID)
+        result = _apply_as(tree, now, _OTHER_SESSION)
+        assert result.removed == (rel,)
+
+
+class TestTheAutomaticBudget:
+    """Review r1 finding 2: a caller sets the walk budget, and one run classifies once."""
+
+    def test_the_budget_reaches_the_classification_and_it_runs_once(
+        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[tuple[float, int]] = []
+        real = ScratchSources.classify
+
+        def spy(self: ScratchSources, sweep_root: object) -> object:
+            seen.append((self.budget_seconds, self.max_inodes))
+            return real(self, sweep_root)
+
+        monkeypatch.setattr(ScratchSources, "classify", spy)
+        now = time.time() + 3 * _DAY
+        _due(tree, "old", now)
+        apply_expired_scratch(
+            _project(tree),
+            own_session="",
+            budget_seconds=7.0,
+            max_inodes=1234,
+            wall_clock=lambda: now,
+            process_cwds=lambda: {1: Path("/elsewhere")},
+        )
+        assert seen == [(7.0, 1234)]
+
+    def test_the_defaults_are_the_cli_budget(self) -> None:
+        assert SCRATCH_SWEEP_DEFAULT_SECONDS == 300.0
+        assert SCRATCH_SWEEP_DEFAULT_MAX_INODES == 5_000_000
+
+    def test_the_automatic_budget_is_small(self) -> None:
+        assert 0 < SCRATCH_AUTO_APPLY_SECONDS <= 10.0
+        assert 0 < SCRATCH_AUTO_APPLY_MAX_INODES <= 200_000
+
+
+def test_a_root_that_is_never_cleared_skips_the_empty_session_pass(tree: ScratchTree) -> None:
+    now = time.time() + 3 * _DAY
+    (_project(tree) / ".claude" / "hooks-daemon.yaml").write_text(
+        'version: "2.0"\nscratch:\n  untracked_ttl:\n    scratch: "*"\n'
+    )
+    tree.directory(_SESSION_DIR)
+    tree.set_tree_mtime(_SESSION_DIR, now - 5 * _DAY)
+    result = _apply_as(tree, now, "")
+    assert result.empty_sessions == ()
+    assert (tree.root / _SESSION_DIR).exists()
 
 
 class TestFinishedQuietSecondsReachesTheClassification:

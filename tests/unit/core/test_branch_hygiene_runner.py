@@ -94,6 +94,96 @@ def _scratch_result(*names: str, errors: tuple[str, ...] = ()) -> ScratchApplyRe
     return ScratchApplyResult(removed=names, deleted=len(names), freed_bytes=10, errors=errors)
 
 
+class TestTheAutomaticScratchStepIsBoundedAndSessionAware:
+    """Review r1: the prompting session is passed in, the budget is small, a switch turns it off."""
+
+    def _capture(self, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+        from claude_code_hooks_daemon.core import branch_hygiene_runner
+
+        calls: list[dict[str, object]] = []
+
+        def fake(repo: Path, **kwargs: object) -> ScratchApplyResult:
+            calls.append({"repo": repo, **kwargs})
+            return ScratchApplyResult()
+
+        monkeypatch.setattr(branch_hygiene_runner, "apply_expired_scratch", fake)
+        return calls
+
+    def test_kick_hands_the_prompting_session_to_the_scratch_step(self, tmp_path: Path) -> None:
+        seen: list[str | None] = []
+
+        def step(_repo: Path, session_id: str | None) -> ScratchApplyResult:
+            seen.append(session_id)
+            return ScratchApplyResult()
+
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: HandoverRemoval(),
+            scratch=step,
+            start=_inline,
+            clock=lambda: 0.0,
+        )
+        runner.kick(tmp_path, CONFIG, "sess-1")
+        assert seen == ["sess-1"]
+
+    def test_the_default_step_passes_the_session_and_the_small_budget(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core.branch_hygiene_runner import (
+            apply_expired_scratch_quietly,
+        )
+        from claude_code_hooks_daemon.core.scratch_apply import (
+            SCRATCH_AUTO_APPLY_MAX_INODES,
+            SCRATCH_AUTO_APPLY_SECONDS,
+        )
+
+        calls = self._capture(monkeypatch)
+        apply_expired_scratch_quietly(tmp_path, "sess-1")
+        assert calls == [
+            {
+                "repo": tmp_path,
+                "own_session": "sess-1",
+                "budget_seconds": SCRATCH_AUTO_APPLY_SECONDS,
+                "max_inodes": SCRATCH_AUTO_APPLY_MAX_INODES,
+            }
+        ]
+
+    def test_an_unknown_session_is_passed_as_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core.branch_hygiene_runner import (
+            apply_expired_scratch_quietly,
+        )
+
+        calls = self._capture(monkeypatch)
+        apply_expired_scratch_quietly(tmp_path, None)
+        assert calls[0]["own_session"] is None
+
+    def test_the_switch_turns_the_automatic_delete_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core.branch_hygiene_runner import (
+            apply_expired_scratch_quietly,
+        )
+
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "hooks-daemon.yaml").write_text(
+            'version: "2.0"\nscratch:\n  sweep:\n    auto_apply: false\n'
+        )
+        calls = self._capture(monkeypatch)
+        result = apply_expired_scratch_quietly(tmp_path, "sess-1")
+        assert calls == []
+        assert result == ScratchApplyResult()
+
+    def test_the_switch_defaults_on(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from claude_code_hooks_daemon.core.branch_hygiene_runner import (
+            apply_expired_scratch_quietly,
+        )
+
+        calls = self._capture(monkeypatch)
+        apply_expired_scratch_quietly(tmp_path, "sess-1")
+        assert len(calls) == 1
+
+
 class TestScratchInTheSameRun:
     """Task 2.8: the expired-scratch apply runs in-process and joins the ONE summary line."""
 
