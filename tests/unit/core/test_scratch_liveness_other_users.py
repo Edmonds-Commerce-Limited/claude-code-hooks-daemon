@@ -7,11 +7,15 @@ reported unreadable; an unreadable process of OUR user stays a real doubt.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+import pytest
 
 from claude_code_hooks_daemon.core.scratch_liveness import (
     BackgroundRecords,
     LivenessInputs,
+    checkout_owner_uids,
     entry_liveness,
     read_process_cwds,
 )
@@ -19,6 +23,7 @@ from claude_code_hooks_daemon.core.scratch_liveness import (
 _ME = 1000
 _ROOT_UID = 0
 _OTHER = 1001
+_UNRELATED = 1002
 
 
 def _unreadable(proc: Path, pid: int, uid: int | None) -> Path:
@@ -131,3 +136,77 @@ class TestEntryLivenessScalesWithProcesses:
             Path("/p/scratch/probe"), relative=None, root_ctime_ns=0, birth=None, inputs=inputs
         )
         assert reasons == ("process 4 has its working directory inside the entry",)
+
+
+class TestTheCheckoutOwnerIsNeverSkipped:
+    """Another user who owns the checkout can be working in its scratch (a bind mount).
+
+    The #617 skip was argued safe while removal was restorable. Removal is now
+    permanent, so an unreadable process whose uid owns the project root or the
+    scratch directory stays unknown and keeps every entry; root's daemons and
+    unrelated users are still skipped, so a non-root host's sweep still runs.
+    """
+
+    def test_the_owners_unreadable_process_stays_unknown(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _unreadable(proc, 21, _OTHER)
+        reading = read_process_cwds(
+            proc_root=proc, own_pid=999, euid=_ME, checkout_owners=frozenset({_OTHER})
+        )
+        assert reading.unreadable == (21,)
+        assert reading.skipped_other_users == 0
+
+    def test_root_daemons_and_an_unrelated_user_are_still_skipped(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _unreadable(proc, 22, _ROOT_UID)
+        _unreadable(proc, 23, _UNRELATED)
+        reading = read_process_cwds(
+            proc_root=proc, own_pid=999, euid=_ME, checkout_owners=frozenset({_OTHER})
+        )
+        assert reading.unreadable == ()
+        assert reading.skipped_other_users == 2
+
+    def test_a_non_root_host_with_only_system_processes_still_sweeps(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _unreadable(proc, 24, _ROOT_UID)
+        reading = read_process_cwds(
+            proc_root=proc, own_pid=999, euid=_ME, checkout_owners=frozenset({_ME})
+        )
+        assert reading.unreadable == ()
+        assert reading.skipped_other_users == 1
+
+    def test_the_owners_of_the_given_paths_are_read_and_a_missing_path_is_ignored(
+        self, tmp_path: Path
+    ) -> None:
+        owners = checkout_owner_uids(tmp_path, tmp_path / "absent")
+        assert owners == frozenset({tmp_path.stat().st_uid})
+
+
+def test_the_sweep_reads_processes_with_the_checkout_owners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from claude_code_hooks_daemon.config.models import Config
+    from claude_code_hooks_daemon.core import scratch_liveness
+    from claude_code_hooks_daemon.daemon.cli import _ScratchSources
+
+    seen: dict[str, object] = {}
+
+    def fake(**kwargs: object) -> scratch_liveness.ProcessCwdReading:
+        seen.update(kwargs)
+        return scratch_liveness.ProcessCwdReading({}, ())
+
+    monkeypatch.setattr(scratch_liveness, "read_process_cwds", fake)
+    (tmp_path / "untracked" / "scratch").mkdir(parents=True)
+    sources = _ScratchSources(
+        repo=tmp_path,
+        config=Config(),
+        budget_seconds=0.0,
+        max_inodes=0,
+        scandir=os.scandir,
+        wall_clock=lambda: 0.0,
+        budget_clock=lambda: 0.0,
+        process_cwds=None,
+        git_runner=None,
+    )
+    sources.cwds()
+    assert seen["checkout_owners"] == frozenset({tmp_path.stat().st_uid})
