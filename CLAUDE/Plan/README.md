@@ -32,8 +32,6 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 
-- [00659: evidence based rust roadmap](00659-evidence-based-rust-roadmap/PLAN.md) - Blocked, parked by the coordinator behind Plan 00649 (owner Q16 ruling via coordinator W9, GitHub #457: measure CPU, memory and disk I/O per tool call and per handler, then an honest verdict on Python plus Rust helpers or a staged move to Rust; Phase 1 part done, the forwarder costs about 15 ms per tool call and the secret-file content scan dominates large Writes)
-
 - [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
 - [00630: coordinator-level skills, ccy-teams aware (umbrella)](00630-coordinator-level-skills-ccy-teams-aware/PLAN.md) - In Progress (owner order via the lts-infra coordinator: teamchat v2 only, per-team roles; coordinator skills, advisories and guards switch on only where a team seat says so; absent teams change nothing; roadmap over children 00631-00636; fedora-desktop vet dispositioned; open questions Q2-Q17 in DESIGN.md)
@@ -210,6 +208,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00659: evidence based rust roadmap](Completed/00659-evidence-based-rust-roadmap/PLAN.md) - Superseded by [00658](00658-plugin-system-design/PLAN.md), the architecture roadmap, which folds it in as Phase 1 (measure) and Phases 3 to 5 (Rust); GitHub #457 and the owner's Q16 ruling; its MEASUREMENTS.md and evidence/ stay in this folder (the forwarder costs about 15 ms per tool call; the secret-file content scan dominates large Writes)
+
 - [00655: merge commit only landings](Completed/00655-merge-commit-only-landings/PLAN.md) - Complete at merges of PR 633 (`e855dcd9b`), 634 (`a24c93147`), 635 (`bfacf971f`) and 636 (`7eff0f24a`) + the archiving commit (GitHub #629: guards block squash, ff-only and cherry-pick landings, non-merge pushes and re-landed topics)
 
 - [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured, then trimmed transcript reads, caches, the git scan and three whole-tree jobs, plus a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after)
@@ -268,8 +268,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00609: tracked hook wrappers machine independent](Completed/00609-tracked-hook-wrappers-machine-independent/PLAN.md) - Complete at merge `8ea7c03c6` (CI run 43822592185 green) + the archiving commit (generated wrappers resolve the checkout root at run time and carry no machine-specific path; the daemon publishes an overflowing socket location in a file the wrapper trusts only for its own checkout; an older `init.sh` PID-path boundary defect fixed in the same merge; release note 085)
 
-- [00608: provision sh provisions the relay binary](Completed/00608-provision-sh-provisions-the-relay-binary/PLAN.md) - Complete at merge `71bc70cfd` (main CI run 43780371862 green) + the archiving commit (a foreground `provision.sh` provisions the relay binary through `relay_deploy --check`, a background run reports it; review fixes `a3707d629`; release note 078; follow-ups: repair at daemon startup, log the silent branch, repair state in `status`)
-
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -324,28 +322,29 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 661 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 548 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 549 (includes 1 reduced-scope plan, 7 found already-shipped when audited and 1 superseded, 00659 folded into 00658; count = `Completed/` folders)
 
-- **Active**: 80 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 83 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 80 + 548 + 14 = **642 folders**, spanning
-  **638 distinct plan numbers** — three numbers carry two folders each, the
+- **Folder-to-number reconciliation**: 83 + 549 + 14 = **646 folders**, spanning
+  **643 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names
-  (`001-`, `002-`, `003-`), so they count as present. That leaves **14** of the
-  652 allocated numbers with no folder on main: 00005, 00015, 00036, 00073, 00074,
-  00145, 00191, 00195, 00210, 00258, 00300, 00303, 00325, 00611 — abandoned drafts, numbers
+  (`001-`, `002-`, `003-`), so they count as present. That leaves **18** of the
+  661 allocated numbers with no folder on this branch: 00005, 00015, 00036, 00073, 00074,
+  00145, 00191, 00195, 00210, 00258, 00300, 00303, 00325, 00611, 00653, 00654, 00660, 00661 — abandoned drafts, numbers
   burned by transient probes (00195 during the v3.51.0 acceptance run, 00258
   during the v3.54.0 one), one withdrawn duplicate (00210, scaffolded by a
-  sub-agent that then found Plan 00208 already covered the work), and 00611,
-  filed only on an unmerged work branch (commit `833dcf072`).
-  638 + 14 = 652. ✅
+  sub-agent that then found Plan 00208 already covered the work), 00611,
+  filed only on an unmerged work branch (commit `833dcf072`), and 00653, 00654,
+  00660 and 00661, filed on work branches not yet merged.
+  643 + 18 = 661. ✅
 
   Note on **00191**: it stays folderless deliberately. The number was claimed
   by a branch that renumbered itself and was never merged; Plan 00267
