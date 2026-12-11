@@ -1,11 +1,19 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/cli-reference
-fetched_at: '2026-12-09T17:29:42.081373+00:00'
+fetched_at: '2026-12-11T19:50:51.224959+00:00'
 fidelity: converted
-source_sha256: 12aeceb67029b1ad2bcc78f2490b9a6e992c07cf19bc34a87f97d5188521ed35
+source_sha256: d025bfa5b2b1d1455f519b6acd6a0ccecf63f71daff80030806ae5fedbd7d3c4
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-11'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -896,9 +904,9 @@ The table below lists the session forms. The shell subcommands `init`, `update`,
 | `/plugin help` | | Prints the list of `/plugin` subcommands inline. Requires Claude Code v2.1.337 or later |
 | `/plugin list [--enabled\|--disabled]` | `ls` | Prints your marketplace-installed plugins inline, with version, scope, and status. A filter flag shows only that state. A plugin whose enable state hasn't been applied yet is marked `run /reload-plugins to apply` |
 | `/plugin install` | `i` | Opens the **Discover** tab |
-| `/plugin install <plugin>` | `i` | Opens the plugin's details in the **Discover** tab. With `name@marketplace`, opens them in that marketplace's list |
-| `/plugin install <git address>` | `i` | Installs the repository's plugin at user scope when you [type the command](https://code.claude.com/docs/en/plugins/install.md#install-from-a-git-address). With several plugins in the repository, lists their names instead. If you pass a path or paste the whole command, you see [`Marketplace "<name>" not found`](https://code.claude.com/docs/en/plugins/troubleshooting#marketplace-not-found). Requires Claude Code v2.1.337 or later |
-| `/plugin install <plugin> --marketplace <source>` | `i` | Adds the marketplace at `<source>` when you haven't added it yet, asking you to confirm first, then opens the plugin's details. See [Add a marketplace and install in one command](https://code.claude.com/docs/en/plugins/install.md#add-a-marketplace-and-install-in-one-command). Requires Claude Code v2.1.275 or later |
+| `/plugin install <plugin>` | `i` | With `name` alone, opens the plugin's details in the **Discover** tab. If you type `name@marketplace`, the plugin [installs at user scope](https://code.claude.com/docs/en/plugins/install.md#install-a-plugin) on v2.1.339 or later |
+| `/plugin install <git address>` | `i` | Installs the repository's plugin at user scope when you [type the command](https://code.claude.com/docs/en/plugins/install.md#install-from-a-git-address). With several plugins in the repository, lists their names instead. If you pass a path, you see [`Marketplace "<name>" not found`](https://code.claude.com/docs/en/plugins/troubleshooting#marketplace-not-found). Requires Claude Code v2.1.337 or later |
+| `/plugin install <plugin> --marketplace <source>` | `i` | Adds the marketplace at `<source>` if you haven't added it yet, then installs the plugin or opens its details. See [Add a marketplace and install in one command](https://code.claude.com/docs/en/plugins/install.md#add-a-marketplace-and-install-in-one-command). Requires Claude Code v2.1.275 or later |
 | `/plugin manage` | | Opens the **Installed** tab |
 | `/plugin stats` | | Opens the **Stats** tab, in sessions where [`/skill-doctor`](https://code.claude.com/docs/en/skills#find-unused-skills) is available. Anywhere else it opens the panel on the **Discover** tab |
 | `/plugin enable <plugin>` | | Opens the plugin on the **Installed** or **Built-in** tab and enables it |

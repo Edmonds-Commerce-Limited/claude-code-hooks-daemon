@@ -1,11 +1,19 @@
 ---
 source_url: https://code.claude.com/docs/en/tools-reference.md
-fetched_at: '2026-12-09T17:30:00.327798+00:00'
+fetched_at: '2026-12-11T19:51:06.992004+00:00'
 fidelity: converted
-source_sha256: 0a36b93ce22843d0ba03f028f917eeb05194992eb6fcb10582aac6b86a5c0587
+source_sha256: 56183c1c7eb05997abe8c41c2cafdab8ad5c9e4b5e8026d4af0ca85efaa7d2d2
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-11'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -144,7 +152,7 @@ To [limit what a subagent can reach](https://code.claude.com/docs/en/sub-agents.
 
 ## AskUserQuestion tool behavior
 
-Claude uses `AskUserQuestion` to ask you multiple-choice questions when it needs a decision or a clarification. Answer by picking an option, or type your own text through the `Other` row or the notes field.
+Claude uses `AskUserQuestion` to ask you multiple-choice questions when it needs a decision or a clarification. Answer by picking an option, or type your own text through the `Other` row.
 
 ### Question auto-continue timeout
 
@@ -349,7 +357,7 @@ Glob supports standard glob syntax including `**` for recursive directory matchi
 * `src/**/*.ts` matches all `.ts` files under `src/`
 * `*.{json,yaml}` matches `.json` and `.yaml` files in the current directory
 
-Results are sorted by modification time and capped at 100 files. If the cap is hit, Claude sees a truncation flag in the result and can narrow the pattern.
+Results are sorted by modification time and capped. If the cap is hit, Claude sees a truncation flag in the result and can narrow the pattern.
 
 Glob doesn't respect `.gitignore` by default, so it finds gitignored files alongside tracked ones. This differs from [Grep](#grep-tool-behavior), which skips gitignored files. To make Glob respect `.gitignore`, set `CLAUDE_CODE_GLOB_NO_IGNORE=false` before launching Claude Code.
 
@@ -475,7 +483,7 @@ Permission rules use the `Edit(...)` path format. A rule like `Edit(notebooks/**
 
 ### Replacing a cell clears its saved outputs in the file
 
-When NotebookEdit replaces a code cell, its execution count and saved outputs are cleared. To get the output back, re-run the cell and any cells that use the functions or variables it defines. See [Work with Jupyter notebooks](https://code.claude.com/docs/en/vs-code.md#work-with-jupyter-notebooks) for the VS Code workflow.
+When NotebookEdit replaces a code cell, its execution count and saved outputs are cleared. To get the output back, re-run the cell and any cells that use the functions or variables it defines. See [Edit Jupyter notebooks](https://code.claude.com/docs/en/vs-code-guide.md#work-with-jupyter-notebooks) for the VS Code workflow.
 
 ## PowerShell tool
 
@@ -501,7 +509,7 @@ Set `CLAUDE_CODE_USE_POWERSHELL_TOOL=1` in your environment or in `settings.json
 }
 ```
 
-On Windows, set the variable to `0` to turn the tool off. On Linux, macOS, and WSL, the tool requires PowerShell 7 or later: install `pwsh` and ensure it is on your `PATH`.
+On Linux, macOS, and WSL, the tool requires PowerShell 7 or later: install `pwsh` and ensure it is on your `PATH`.
 
 On Windows, Claude Code auto-detects `pwsh.exe` for PowerShell 7+ with a fallback to `powershell.exe` for PowerShell 5.1. When the tool is enabled, Claude treats PowerShell as the primary shell. The Bash tool remains available for POSIX scripts when Git Bash is installed.
 
@@ -697,7 +705,7 @@ To confirm, run `/permissions` in a session. The dialog lists the rule. Select i
 | Its subdomains | `WebFetch(domain:*.example.com)` |
 | Every site | `WebFetch` or `WebFetch(domain:*)`. See [how the two differ](https://code.claude.com/docs/en/permissions.md#allow-or-deny-every-fetch). |
 
-With a `domain:` allow rule, [sandboxed Bash commands](https://code.claude.com/docs/en/sandboxing.md#network-isolation) can also reach the domain, unless a [sandbox lock](https://code.claude.com/docs/en/sandboxing.md#keep-developers-from-widening-the-policy) makes the sandbox ignore the rule.
+With a `domain:` allow rule, [sandboxed Bash commands](https://code.claude.com/docs/en/sandbox-setup.md#network-isolation) can also reach the domain, unless a setting such as the managed [`allowManagedDomainsOnly`](https://code.claude.com/docs/en/sandbox-admin-config#keep-developers-from-widening-the-policy) key makes sandboxing ignore the rule.
 
 ### Block a site or turn WebFetch off
 
@@ -748,7 +756,7 @@ Claude's reply can leave out anything on the page that Claude didn't ask about. 
 
 ### Find out why WebFetch is unavailable
 
-If Claude can't fetch any page, run `/status` in the session and check the `Organization configuration` and `Organization policy` lines:
+If Claude can't fetch any page, run `/status` in a terminal or VS Code session and check the `Organization configuration` and `Organization policy` lines:
 
 * **`Organization configuration` lists `HIPAA`**: WebFetch is off. See [What developers see in Claude Code](https://code.claude.com/docs/en/hipaa-setup.md#what-developers-see-in-claude-code).
 * **`Organization policy` reports that the policy didn't load and names web fetch**: follow any fix the line names. WebFetch becomes available again without a restart once a policy that allows it loads.

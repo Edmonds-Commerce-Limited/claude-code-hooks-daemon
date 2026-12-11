@@ -1,11 +1,19 @@
 ---
 source_url: https://docs.claude.com/en/docs/claude-code/settings
-fetched_at: '2026-12-09T17:30:07.138611+00:00'
+fetched_at: '2026-12-11T19:51:12.608494+00:00'
 fidelity: converted
-source_sha256: 24a7bd558e58b36053e0a5eda733bd439513848f56cbc8c7d4af915b0df5e160
+source_sha256: 387cf0278f1b1b2787881392bea0ae60f63d051ad3053cf4d882e896eaa63913
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-11'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index

@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-09T17:30:08.793739+00:00'
+fetched_at: '2026-12-11T19:51:14.125471+00:00'
 fidelity: converted
-source_sha256: dbce602411809df8f55afc27515c11dfb3546ac3f807f251332a32b9bbfceb20
+source_sha256: a863300a7aba460e02fa207019899cb63f7a03287f2f0df338d92143a63ffb16
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-11'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -1470,7 +1470,8 @@ declare module 'claude-code' {
        * It takes the rows the rest leaves, so set no height on it,
        * put nothing beside it, and keep the rest shorter than the pane. The wheel, the scroll keys and `$.ui.scroll`
        * move what it holds, and `ui.scroll` counts its rows alone. While it holds
-       * more than shows, a row under it counts the rest. One to a tree.
+       * more than shows, a row under it counts the rest, and a scrollbar shows on
+       * hover in its right padding, if it has any (3 is best). One to a tree.
        * Terminal only for now: other surfaces scroll the whole tree.
        *
        * Each Box around it ignores `height`, `minHeight`, `position`, `flexWrap` and
@@ -4309,8 +4310,8 @@ declare module 'claude-code' {
            * doesn't load, and what its own mod leaves on `$`.
            * `{ deny }` answers a PreToolUse, `tool.check` or `tool.call` hook (no
            * PermissionRequest hook is consulted on this call), a tool's own refusal, a
-           * deny a command or a host sets for its turn, a tool held until a person
-           * types, the rules guarding Claude Code's own credentials on a call a
+           * deny a command or a host sets for its turn,
+           * the rules guarding Claude Code's own credentials on a call a
            * machine serves, the person's own devices or browser from a session off
            * their machine (cloud, SSH, a VM but for Cowork's), or the cloud browser
            * under its mode floor. A tool a `--tools` list
@@ -6259,6 +6260,11 @@ declare module 'claude-code' {
        * answer stands until `$.ui.invalidate("prompt.context")` or a re-read
        * (compaction, `/clear`). `PromptContextResult` says what the model is sent.
        *
+       * Also fires when a session with a built context moves to another folder,
+       * with `claudeMd` the only block. Answered files the context doesn't hold yet
+       * are sent with the move. Any other change to the files, and any answer for
+       * `blocks`, is ignored.
+       *
        * @example
        * on("prompt.context", () => ({ blocks: [] }))
        */
@@ -7362,6 +7368,14 @@ declare module 'claude-code' {
        * does not say, or there is none.
        */
       focus: 'focused' | 'blurred' | 'unknown';
+      /**
+       * The size of one cell in pixels as the terminal last said it, to draw an
+       * `Image` in proportion; `undefined` where none said, as in tmux.
+       */
+      cellPixels: {
+          width: number;
+          height: number;
+      } | undefined;
   };
 
   /**
@@ -9360,8 +9374,8 @@ declare module 'claude-code' {
        *
        * Absent too when the fork's request carried no named level: a model
        * that takes none, `CLAUDE_CODE_EFFORT_LEVEL` set to `auto` or `unset`
-       * with no `maxEffortLevel` setting, or a fork that ran as if it had named
-       * none in a session on a numeric level.
+       * with no `maxEffortLevel` setting or organization cap below `high`, or a
+       * fork that ran as if it had named none in a session on a numeric level.
        *
        * @example
        * if (r.isAnswered) $.ui.log(`${r.effort}: ${r.usage.output_tokens}`)
@@ -9423,10 +9437,12 @@ declare module 'claude-code' {
   } | {
       isAnswered: false;
       /**
-       * The model replied and its reply carried no text.
+       * The model replied and its reply carried no text to use.
        *
        * A completion whose content held no text block, or a fork answered
        * with a tool attempt alone (denied, as every fork tool is) or nothing.
+       * Also a completion under an applied `schema` whose JSON is cut and
+       * that ended at a stop reason this version does not know.
        *
        * @example
        * if (!r.isAnswered && r.reason === "empty-reply") $.ui.log("no words")
@@ -9510,10 +9526,10 @@ declare module 'claude-code' {
        * `CLAUDE_CODE_EFFORT_LEVEL` names is a ceiling: a fork may go under it, and
        * one that asks for more runs as if it had named none, as every fork does
        * where that variable is `auto` or `unset` (the session then sends no effort,
-       * or under a `maxEffortLevel` setting the model's default). The result's
-       * `effort` is what was sent. A value outside the five levels rejects the
-       * call. The main thread keeps its own level, and its next request and its
-       * cache entry are as after any fork.
+       * or, under a `maxEffortLevel` setting or an organization cap below `high`,
+       * the model's default). The result's `effort` is what was sent. A value
+       * outside the five levels rejects the call. The main thread keeps its own
+       * level, and its next request and its cache entry are as after any fork.
        *
        * @remarks What a level other than the main thread's costs turns on how
        *   the model takes effort. Per message: the level is stated after
@@ -14363,6 +14379,8 @@ declare module 'claude-code' {
       /**
        * The proposed prompt: shown, not written; taking it puts it in the box
        * for editing. `next({ ...e, text })` proposes another.
+       *
+       * It shows without the code points a terminal draws as nothing.
        */
       text: string;
       /**
@@ -15737,6 +15755,11 @@ declare module 'claude-code' {
            */
           isDraft: boolean;
           /**
+           * True while the prompt is in shell mode (after `!`), where Enter runs its
+           * text as a command; absent otherwise. Read-only.
+           */
+          isShellMode?: true;
+          /**
            * True while a model turn is running. Read-only.
            */
           isWorking: boolean;
@@ -15983,9 +16006,10 @@ declare module 'claude-code' {
        *
        * Asked once for each plugin that hooks it, as `AbovePrompt` is: a hook draws
        * that plugin's cell, or passes. A cell holds `Box`, `Text` and `Client` (its
-       * own tree `Box` and `Text`), with no `hover`; anything else refuses it. It
-       * never has the keys, and selecting text skips it. Every size here, a Box's
-       * and a `Client`'s too, counts in one monospaced character cell.
+       * own tree `Box` and `Text`), on the terminal `Image` too, with no `hover`;
+       * anything else refuses it. It never has the keys, and selecting text skips
+       * it. Every size here, a Box's and a `Client`'s too, counts in one
+       * monospaced character cell.
        *
        * A cell stands on the foot of the row under the prompt and takes the width
        * it measures: keep it steady. A Box of it drawn `position: "absolute"`
@@ -16022,7 +16046,8 @@ declare module 'claude-code' {
            *
            * The Box moves nothing, and with no `anchor` stays where it is placed. It
            * paints over its own cell, the transcript and blank space, and is cut at
-           * the rest of the interface and at other plugins' cells. Its blank parts
+           * the rest of the interface (a turn's warnings, queued lines and the rows of
+           * a card above the prompt too) and at other plugins' cells. Its blank parts
            * show what is under them and pass the pointer on; a Box with a border or
            * a background hides it. A `Client` in it hears the pointer wherever it
            * shows. The terminal also yields the prompt's two rules. The desktop cuts
@@ -17488,8 +17513,8 @@ declare module 'claude-code' {
        */
       agentType?: string;
       /**
-       * The folder the project's settings are read from when it is not where the
-       * session stands, which a settings hook's command starts in; else absent.
+       * The folder the project's settings are read from, when a settings hook's
+       * command starts there and not where the session stands; else absent.
        */
       configRoot?: string;
       /**
@@ -18164,8 +18189,9 @@ declare module 'claude-code' {
        */
       root: string;
       /**
-       * The `origin` remote's URL as git has it (push URL preferred), or null when
-       * the repository has none. Another system's may be no URL.
+       * The `origin` remote's URL as git has it (push URL preferred), without
+       * credentials, query or fragment; null when the repository has none, or when
+       * the URL could show a password. A `vcs.detect` hook's answer may not be a URL.
        */
       remote: string | null;
       /**
@@ -21395,7 +21421,8 @@ declare module 'claude-code' {
        */
       isConcurrencySafe?: true;
       /**
-       * On an added entry: a call does what cannot be undone.
+       * On an added entry: a call does what cannot be undone, so
+       * Claude's call asks unless a rule or the mode allows it.
        */
       isDestructive?: true;
       /**
@@ -22045,10 +22072,11 @@ declare module 'claude-code' {
        * How hard the request asks the model to think: the level its loop,
        * `CLAUDE_CODE_EFFORT_LEVEL`, turn or session set, or the model's default.
        * Absent on a model without effort, or if that variable is `unset` or `auto`
-       * with no `maxEffortLevel` cap. A rewrite lasts one step. On a model that
-       * takes effort per message, a level on tool results alone is not sent if
-       * another is in force, and one on a step with input stays for later tool
-       * steps whose `effort` is a level. A rewrite to a number can be refused.
+       * with no `maxEffortLevel` cap or organization cap below `high`. A rewrite
+       * lasts one step. On a model that takes effort per message, a level on tool
+       * results alone is not sent if another is in force, and one on a step with
+       * input stays for later tool steps whose `effort` is a level. A rewrite to a
+       * number can be refused.
        */
       effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | number;
       /**

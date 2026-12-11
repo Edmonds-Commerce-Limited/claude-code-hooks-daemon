@@ -1,10 +1,10 @@
 ---
 source_url: https://defence-before-fix.github.io/SPEC.html
-fetched_at: '2026-12-09T17:30:02.611006+00:00'
+fetched_at: '2026-12-11T19:51:08.467879+00:00'
 fidelity: converted
 source_sha256: d4927deccbeecc92ab8be4cce8dbfa8f1e478cdeef625c87027b854325dba468
 licence: CC-BY-4.0
-stale_after: '2027-03-09'
+stale_after: '2027-03-11'
 fetch_method: agent-browser-lite-headless (llms-link)
 ---
 

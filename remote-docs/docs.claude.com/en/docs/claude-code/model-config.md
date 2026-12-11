@@ -1,11 +1,19 @@
 ---
 source_url: https://docs.claude.com/en/docs/claude-code/model-config
-fetched_at: '2026-12-09T17:30:04.809209+00:00'
+fetched_at: '2026-12-11T19:51:10.491971+00:00'
 fidelity: converted
-source_sha256: 3712fbfdeeb4e8602e9c40d46c604100937d135bb83377a8efcee66f8dc0fcaa
+source_sha256: 2d0e04f86d8b4a1932494e61e26b1b4ef4307c55fe14508c753b4140cbc8aa12
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-11'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -42,8 +50,8 @@ Use a model alias to select model settings without remembering exact version num
 | **`default`** | With the `--model` flag or `/model` command, reverts to the [runtime default for your account](#default-model-setting) |
 | **`best`** | Uses the same model as `opus` |
 | **`fable`** | Uses the [Fable model for your provider](#fable-alias-resolution) for your hardest and longest-running tasks |
-| **`sonnet`** | Uses the latest Sonnet model for daily coding tasks |
-| **`opus`** | Uses the latest Opus model for complex reasoning tasks |
+| **`sonnet`** | Uses Sonnet, which suits lighter, well-scoped tasks |
+| **`opus`** | Uses Opus, the recommended starting point for most coding and other complex, multi-step work |
 | **`haiku`** | Uses the fast and efficient Haiku model for simple tasks |
 | **`sonnet[1m]`** | Uses Sonnet with a [1 million token context window](https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-sizes-by-model) for long sessions. No effect when `sonnet` already resolves to Sonnet 5.5 or Sonnet 5 with their native 1M window |
 | **`opus[1m]`** | Uses Opus with a [1 million token context window](https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-sizes-by-model) for long sessions. No effect when `opus` already resolves to Opus 4.7 or later with its native 1M window |
