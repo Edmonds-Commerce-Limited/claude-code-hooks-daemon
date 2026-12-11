@@ -6,6 +6,7 @@ them; the only difference is that the core hands back what it did instead of pri
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 from claude_code_hooks_daemon.core import scratch_archive_facts
 from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult, apply_expired_scratch
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from tests.support.scratch_tree import ScratchTree, build_git_project
 
 _DAY = 86400.0
@@ -123,6 +125,49 @@ def test_an_unreadable_config_refuses_and_removes_nothing(tree: ScratchTree) -> 
     assert "config could not be read" in result.refusal
     assert result.removed == ()
     assert (tree.root / "old").exists()
+
+
+class TestFinishedQuietSecondsReachesTheClassification:
+    """Task 2.9: ``scratch.finished_quiet_seconds`` decides when a finished command lets go."""
+
+    def _record_finished_command(self, tree: ScratchTree, now: float) -> None:
+        tracker = get_untracked_dir(_project(tree)) / "background-processes.jsonl"
+        tracker.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "command": f"nohup make > {tree.root}/old/eh.txt &",
+            "run_in_background": False,
+            "recorded_at": now - 60,
+        }
+        tracker.write_text(json.dumps(record) + "\n")
+
+    def _config(self, tree: ScratchTree, body: str) -> None:
+        (_project(tree) / ".claude" / "hooks-daemon.yaml").write_text(
+            f'version: "2.0"\nscratch:\n{body}'
+        )
+
+    def test_unset_a_finished_command_holds_its_entry_as_before(self, tree: ScratchTree) -> None:
+        now = time.time() + 3 * _DAY
+        _due(tree, "old", now)
+        self._record_finished_command(tree, now)
+        assert _apply(tree, now).removed == ()
+        assert (tree.root / "old").exists()
+
+    def test_set_an_entry_quiet_past_the_window_is_released_and_removed(
+        self, tree: ScratchTree
+    ) -> None:
+        now = time.time() + 3 * _DAY
+        _due(tree, "old", now)
+        self._record_finished_command(tree, now)
+        self._config(tree, "  finished_quiet_seconds: 3600\n")
+        assert _apply(tree, now).removed == ("old",)
+
+    def test_set_an_entry_changed_inside_the_window_is_still_held(self, tree: ScratchTree) -> None:
+        now = time.time() + 3 * _DAY
+        _due(tree, "old", now)
+        self._record_finished_command(tree, now)
+        self._config(tree, f"  finished_quiet_seconds: {int(10 * _DAY)}\n")
+        assert _apply(tree, now).removed == ()
+        assert (tree.root / "old").exists()
 
 
 def test_emit_receives_the_per_entry_lines(tree: ScratchTree) -> None:
