@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
-from claude_code_hooks_daemon.core.scratch_repos import ProjectGit
+from claude_code_hooks_daemon.core.scratch_repos import GrepHit, ProjectGit, ScanCache
 
 #: One character a referenced path may hold.
 PATH_CLASS: Final[str] = "[A-Za-z0-9._+@~/-]"
@@ -236,6 +236,86 @@ def _entries_named(match: str, relative_root: str) -> set[str]:
     return names
 
 
+def _derived(hits: Sequence[GrepHit], relative_root: str) -> list[GrepHit]:
+    """What a search for ``relative_root`` would have matched, read from a wider search's hits.
+
+    Every string the root's pattern matches starts a match of an ancestor root's
+    pattern and ends where that match does (both run to the end of the path
+    characters), so it lies inside the ancestor's matched text.
+    """
+    sub = re.compile(_pattern(relative_root))
+    return [
+        (path, line, found.group(0)) for path, line, match in hits for found in sub.finditer(match)
+    ]
+
+
+def _cached_hits(
+    cache: ScanCache, key: tuple[str, str], relative_root: str
+) -> list[GrepHit] | None:
+    """The hits for ``relative_root`` at ``key`` if the cache can answer for sure, else None.
+
+    An exact root is a hit; a root under a cached root is derived from it (the most
+    specific one) and remembered. Anything else, None: the caller greps.
+    """
+    stored = cache.greps.get(key)
+    if not stored:
+        return None
+    if relative_root in stored:
+        return stored[relative_root]
+    for parent in sorted(stored, key=len, reverse=True):
+        if relative_root.startswith(f"{parent}/"):
+            stored[relative_root] = _derived(stored[parent], relative_root)
+            return stored[relative_root]
+    return None
+
+
+def _revision_records(
+    project: ProjectGit, relative_root: str, pattern: str, revs: Sequence[str]
+) -> list[tuple[str | None, str, str, str]]:
+    """Hits in each revision, the cache answering the ones it can and one grep the rest."""
+    cache = project.scan_cache
+    scope = cache.scope_of(project.root, project.runner) if cache is not None else None
+    if cache is None or scope is None:
+        return list(_records(_grep(project, pattern, revs), _REV_RECORD))
+    per_sha: dict[str, list[GrepHit]] = {}
+    missing: list[str] = []
+    for sha in revs:
+        hits = _cached_hits(cache, (scope, sha), relative_root)
+        if hits is None:
+            missing.append(sha)
+        else:
+            per_sha[sha] = hits
+    if missing:
+        fresh: dict[str, list[GrepHit]] = {sha: [] for sha in missing}
+        for named, path, line, match in _records(_grep(project, pattern, missing), _REV_RECORD):
+            if named not in fresh:
+                raise _Unknown("git grep named an unasked revision")
+            fresh[named].append((path, line, match))
+        for sha, hits in fresh.items():
+            cache.greps.setdefault((scope, sha), {})[relative_root] = hits
+        per_sha.update(fresh)
+    return [(sha, path, line, match) for sha in revs for path, line, match in per_sha[sha]]
+
+
+def _tree_records(
+    project: ProjectGit, relative_root: str, pattern: str
+) -> list[tuple[str | None, str, str, str]]:
+    """Hits in the working tree's tracked files, from the cache when it can answer."""
+    cache = project.scan_cache
+    scope = cache.scope_of(project.root, project.runner) if cache is not None else None
+    if cache is None or scope is None:
+        return list(_records(_grep(project, pattern, []), _TREE_RECORD))
+    key = (scope, f"tree:{project.root}")
+    hits = _cached_hits(cache, key, relative_root)
+    if hits is None:
+        hits = [
+            (path, line, match)
+            for _, path, line, match in _records(_grep(project, pattern, []), _TREE_RECORD)
+        ]
+        cache.greps.setdefault(key, {})[relative_root] = hits
+    return [(None, path, line, match) for path, line, match in hits]
+
+
 def build_references(project: ProjectGit | None, relative_root: str | None) -> ReferenceSet:
     """The reference set for the root at ``relative_root`` (from the project root)."""
     if project is None:
@@ -251,8 +331,8 @@ def build_references(project: ProjectGit | None, relative_root: str | None) -> R
         if not revs:
             raise _Unknown("no revision to search")
         pattern = _pattern(relative_root)
-        found = _records(_grep(project, pattern, list(revs)), _REV_RECORD)
-        found.extend(_records(_grep(project, pattern, []), _TREE_RECORD))
+        found = _revision_records(project, relative_root, pattern, list(revs))
+        found.extend(_tree_records(project, relative_root, pattern))
     except _Unknown as unknown:
         return ReferenceSet(unknown=f"references from tracked files: {unknown}")
     sites: dict[str, list[str]] = {}

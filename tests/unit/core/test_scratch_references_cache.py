@@ -55,9 +55,7 @@ class _Counter:
         return self.count("grep") - self.revision_greps()
 
 
-def _build(
-    checkout: Path, counter: _Counter | None, cache: ScanCache | None
-) -> ProjectGit:
+def _build(checkout: Path, counter: _Counter | None, cache: ScanCache | None) -> ProjectGit:
     return build_project_git(
         checkout,
         remote="origin",
@@ -82,7 +80,9 @@ def fixture(tmp_path: Path) -> tuple[GitProject, tuple[Path, Path, Path]]:
     git(gp.project, "push", "-q", "origin", "main")
     git(gp.project, "fetch", "-q", "origin")
     git(gp.project, "checkout", "-q", "-b", "feat")
-    commit_file(gp.project, "docs/feat.md", "untracked/scratch/onbranch and untracked/scratch/sess/f\n")
+    commit_file(
+        gp.project, "docs/feat.md", "untracked/scratch/onbranch and untracked/scratch/sess/f\n"
+    )
     git(gp.project, "checkout", "-q", "main")
     one = tmp_path / "wt1"
     two = tmp_path / "wt2"

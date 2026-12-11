@@ -92,6 +92,11 @@ class ScratchSources:
     #: classification of the run starts its walk where the last APPLY pass was cut short
     #: (issue #617). Only the apply core records the next start. None: start at the beginning.
     walk_cursor: Any = None
+    #: A :class:`~claude_code_hooks_daemon.core.scratch_repos.ScanCache` shared by the
+    #: classifications of ONE dry report (the main root and every other worktree's), so
+    #: git is asked each question once. None: each classification keeps a cache of its own,
+    #: which still lets a session sub-root reuse its parent's search.
+    scan_cache: Any = None
 
     def with_shared_reading(self) -> ScratchSources:
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -180,7 +185,7 @@ class ScratchSources:
 
     def project_git(self) -> Any:
         """The project's git view the sweep judges repositories against."""
-        from claude_code_hooks_daemon.core.scratch_repos import build_project_git
+        from claude_code_hooks_daemon.core.scratch_repos import ScanCache, build_project_git
         from claude_code_hooks_daemon.utils.git_repo import run_git
         from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 
@@ -189,6 +194,7 @@ class ScratchSources:
             remote=self.config.branches.remote,
             default_branch=resolve_remote_default_branch(self.config.branches, self.repo),
             runner=self.git_runner or run_git,
+            scan_cache=ScanCache() if self.scan_cache is None else self.scan_cache,
         )
 
     def classify(self, sweep_root: Any) -> Any:

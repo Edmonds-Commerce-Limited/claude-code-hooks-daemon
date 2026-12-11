@@ -7133,6 +7133,10 @@ def cmd_scratch_sweep(
     if action == "status":
         return _scratch_status(args, sources)
     if action is None:
+        from claude_code_hooks_daemon.core.scratch_repos import ScanCache
+
+        # One cache for the report: the main root and every other worktree ask git once.
+        sources = dataclasses.replace(sources, scan_cache=ScanCache())
         report = sources.classify(sweep_root)
         others = _scratch_worktree_reports(sources) if args.root is None else []
         if args.json:
