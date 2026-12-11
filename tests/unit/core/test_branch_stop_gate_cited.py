@@ -15,6 +15,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY
 from claude_code_hooks_daemon.core.branch_stop_gate import (
+    MAX_STOP_BLOCKS,
     StopDecision,
     branch_cited,
     decide_stop,
@@ -186,6 +187,35 @@ class TestOverCapExit:
     ) -> None:
         _pushed_branch(repo, "work-a")
         headlines = _Headlines(("work-a",))
+        assert _decide(repo, untracked, headlines).reason is None
+        assert headlines.calls == 0
+
+    def test_warn_mode_never_reads_the_bus(
+        self, repo: Path, untracked: Path, over_cap: None
+    ) -> None:
+        headlines = _Headlines(("work-a work-b",))
+        sections: dict[str, Any] = {
+            "wip": {"cap": 1, "mode": "block"},
+            "stop_guard": {"mode": "warn"},
+        }
+        decide_stop(
+            repo,
+            BranchesConfig.model_validate(sections),
+            untracked,
+            session_id=SESSION,
+            agent_id=None,
+            handoff=False,
+            now=1_000_000.0,
+            waiting_headlines=headlines,
+        )
+        assert headlines.calls == 0
+
+    def test_the_bus_is_not_read_once_the_guard_has_given_way(
+        self, repo: Path, untracked: Path, over_cap: None
+    ) -> None:
+        for _ in range(MAX_STOP_BLOCKS):
+            assert _decide(repo, untracked, _Headlines(())).reason is not None
+        headlines = _Headlines(("work-a work-b",))
         assert _decide(repo, untracked, headlines).reason is None
         assert headlines.calls == 0
 

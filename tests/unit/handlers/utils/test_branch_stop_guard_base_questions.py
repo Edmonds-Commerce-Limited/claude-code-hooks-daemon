@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.config.models import TeamSeatConfig
 from claude_code_hooks_daemon.core.branch_stop_gate import StopDecision
 from claude_code_hooks_daemon.handlers.stop.branch_stop_guard import BranchStopGuardHandler
 from claude_code_hooks_daemon.handlers.subagent_stop.branch_subagent_stop_guard import (
@@ -26,6 +27,7 @@ from claude_code_hooks_daemon.utils.teamchat_seat import (
     SeatState,
     SessionSignals,
     TeamSeat,
+    reset_shared_resolvers,
 )
 
 PAYLOAD: dict[str, Any] = {
@@ -88,10 +90,40 @@ class TestWaitingHeadlines:
         handler = _stop(_Resolver(_context("alpha", "beta")), bus)
         assert handler._waiting_headlines(PAYLOAD) == ("a", "b")
 
-    def test_one_unreadable_team_makes_the_whole_reading_unknown(self) -> None:
-        bus = _Bus({"alpha": (WaitingQuestion(1, "a"),), "beta": BusUnreadable("x")})
+    def test_an_unreadable_team_is_skipped_and_the_others_are_read(self) -> None:
+        bus = _Bus({"alpha": (WaitingQuestion(1, "a"),), "beta": BusUnreadable("exit 11")})
+        handler = _stop(_Resolver(_context("alpha", "beta")), bus)
+        assert handler._waiting_headlines(PAYLOAD) == ("a",)
+
+    def test_every_team_unreadable_is_unknown(self) -> None:
+        bus = _Bus({"alpha": BusUnreadable("x"), "beta": BusUnreadable("y")})
         handler = _stop(_Resolver(_context("alpha", "beta")), bus)
         assert handler._waiting_headlines(PAYLOAD) is None
+
+    def test_the_project_team_seat_config_reaches_the_shared_resolver(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[object] = []
+
+        def fake_shared(config: object) -> _Resolver:
+            seen.append(config)
+            return _Resolver(_context("alpha"))
+
+        monkeypatch.setattr(branch_stop_guard_base, "shared_resolver", fake_shared)
+        config = TeamSeatConfig(detection="off")
+        handler = _stop(None, _Bus({"alpha": ()}))
+        handler._team_seat = config
+        handler._waiting_headlines(PAYLOAD)
+        assert seen == [config]
+
+    def test_detection_disabled_makes_no_teamchat_call(self) -> None:
+        reset_shared_resolvers()
+        bus = _Bus({"alpha": (WaitingQuestion(1, "a"),)})
+        handler = _stop(None, bus)
+        handler._team_seat = TeamSeatConfig(detection="off")
+        assert handler._waiting_headlines(PAYLOAD) is None
+        assert bus.asked == []
+        reset_shared_resolvers()
 
     def test_an_unreadable_bus_is_unknown(self) -> None:
         bus = _Bus({"alpha": BusUnreadable("exit 11")})
