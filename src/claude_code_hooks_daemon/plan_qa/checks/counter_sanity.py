@@ -30,7 +30,7 @@ _PLAN_FOLDER_NUMBER_RE: Final[re.Pattern[str]] = re.compile(r"^(\d{1,5})-[A-Za-z
 def _staged_new_plan_numbers(context: CheckContext) -> frozenset[int]:
     """Distinct plan numbers of newly-staged plan folders under the plan dir."""
     assert context.gitfacts is not None
-    prefix = context.plan_dir_rel.rstrip("/") + "/"
+    prefix = context.plan_dir_prefix
     numbers: set[int] = set()
     for change in context.gitfacts.staged_changes():
         if change.status != _NEW_STATUS or not change.path.startswith(prefix):

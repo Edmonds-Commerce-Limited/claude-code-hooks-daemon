@@ -189,6 +189,20 @@ def _committed_view(
     )
 
 
+def _mounted_root_to_skip(project_root: Path, plan_dir: Path) -> Path | None:
+    """The meta worktree, when judging the code tree's plan directory; else ``None``.
+
+    Hybrid storage: plan QA for the mounted folders runs on the meta side, so
+    the tree side leaves out every entry that is a link into the meta worktree.
+    On the meta side the plan directory IS the meta worktree, where skipping
+    entries under it would leave nothing to judge.
+    """
+    meta = meta_worktree_for_checkout(project_root)
+    if meta is None or path_is_relative_to(plan_dir.resolve(), meta):
+        return None
+    return meta
+
+
 def _tree_and_readme(
     project_root: Path,
     plan_dir_rel: str,
@@ -222,16 +236,13 @@ def _tree_and_readme(
     )
     if view is None:
         view = DiskTreeView()
-    # Hybrid storage: plan QA for the mounted folders runs on the meta side, so
-    # the tree side leaves out every entry that is a link into the meta worktree.
-    meta = meta_worktree_for_checkout(project_root)
     tree = PlanTree.scan(
         plan_dir,
         completed_dir=policy.completed_dir,
         cancelled_dir=policy.cancelled_dir,
         extra_root_files=policy.extra_root_files,
         view=view,
-        skip_realpaths_under=meta,
+        skip_realpaths_under=_mounted_root_to_skip(project_root, plan_dir),
     )
     readme_path = authored_path(plan_dir, README_FILENAME)
     readme = ReadmeIndex.parse(view.read_text(readme_path)) if view.is_file(readme_path) else None

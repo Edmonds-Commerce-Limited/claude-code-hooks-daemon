@@ -66,7 +66,7 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
   - [x] Plan numbering across both stores (`mkplan.bash` and the daemon's `next_plan_number_with_notice`); `find-plan` searches both, labelled in hybrid only.
   - Deferred to Task 2.2, none of it needed until storage is switched on: the commit gates' checks inside `commit`/`push` (so `plans commit` does not yet run the secret-word scan, conflict-marker, lint or plan QA checks); the raw-git deny in the meta worktree; the index re-sort after a merge and the niggle-number uniqueness check; the git older than 2.38 fallback (`push` fails fast with a clear message); journalling a plan that has been archived under `Completed/` on `plans`.
   - Deferred to Task 2.4: the `commit-msg` hook and trailers.
-- [ ] ⬜ **Task 2.2**: Safety. The commit gates called by the verbs and the raw-git deny in the meta worktree (round-3 finding 1); plan QA on the meta side plus the tree-side skip of mounted folders, and the second allowed root in `contained_authored_path` (finding 3); `is_meta_worktree()` in every worktree-listing module that acts (finding 4); the realpath mapping in `ProjectLayout`, the two guard exemptions, and the stop-guard meta check.
+- [x] ✅ **Task 2.2**: Safety. The commit gates called by the verbs and the raw-git deny in the meta worktree (round-3 finding 1); plan QA on the meta side plus the tree-side skip of mounted folders, and the second allowed root in `contained_authored_path` (finding 3); `is_meta_worktree()` in every worktree-listing module that acts (finding 4); the realpath mapping in `ProjectLayout`, the two guard exemptions, and the stop-guard meta check.
   - [x] `plans commit` runs the sensitive-content, conflict-marker, staged-lint and plan QA checks (`plans_gates.py`).
   - [x] Raw `git commit`/`merge`/`push` denied inside the meta worktree (`R-GIT-META-WORKTREE-RAW`).
   - [x] Plan QA on the meta side; the tree side skips mounted folders; `contained_authored_path` allows the meta worktree as a second root.
@@ -76,9 +76,20 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
   - [x] `plans push` scans the outgoing commits for sensitive content and conflict markers, and refuses when the scan cannot run.
   - [x] The git older than 2.38 fallback (`push` fails fast) has a test.
   - [x] The stop guard also flags unpushed commits on `plans` (advisory, when a remote exists).
-  - [ ] Carried from Task 2.1, each larger than a small change: index re-sort after a merge (README row parsing and rewriting); niggle-number uniqueness across a merge (a ledger parser); journalling a plan archived under `Completed/` on `plans` (`mkplan.bash --journal` cannot see it, because the mount links only numbered folders). None weakens a safety gate; each shows up only after concurrent plan edits or an archive, so Task 2.5's dogfood decides their order.
+  - [x] Carried from Task 2.1 (branch `plan-00649-build`):
+    - Niggle-number uniqueness: the plan QA check `niggle-number-unique`, per ledger. The seeded `.gitattributes` also unions each ledger's `STATUS-INDEX.md` and `NIGGLES.md`.
+    - Journalling a plan archived under `Completed/` on `plans`: `mkplan.bash --journal` falls back to the meta worktree.
+    - The index re-sort is dropped, an engineering call. No plan QA check enforces row order, and index sections are ordered by hand (a priority order), which a number sort would destroy. The duplicates a union could leave are caught by `row-folder-bijection` and `no-new-collisions`.
+  - [x] Three defects found while building those, fixed on the same branch. Each would have refused the first real plan in a project that runs the plan QA gate in block mode, as this repository does:
+    - Meta-side plan QA judged an empty tree: the tree-side skip of mounted folders also skipped the meta worktree's own folders.
+    - Commit-scoped checks never matched a meta-side staged path, which has no prefix (`CheckContext.plan_dir_prefix`).
+    - The seeded `plans` index used a table, which plan QA does not read as rows, and it had no `Completed/` archive. The index now uses the row grammar, `Completed/README.md` is seeded, and `mkplan.bash` writes the new plan's row (`plans index-add`) into its create commit.
 - [ ] ⬜ **Task 2.3**: Switch this repository on: `storage: hybrid`, `plans mount`, the pointer line in `CLAUDE/Plan/README.md`, push `plans`, and confirm `gh run list --branch plans` stays empty.
-- [ ] ⬜ **Task 2.4**: The commit link: `commit-msg` trailers with the stale `Plan-Commit` warning, the push-reachability check, and `plan-state`.
+- [x] ✅ **Task 2.4**: The commit link: `commit-msg` trailers with the stale `Plan-Commit` warning, the push-reachability check, and `plan-state`.
+  - [x] `plans_link.py`: `stamp_message` (the trailers, replaced on restamp; the stale warning) and `plan_state` (top level, `Completed/` or `Cancelled/`; the plans commits since the parent's stamp).
+  - [x] `plans mount` installs a chaining `commit-msg` hook beside `post-checkout`; verbs `plans stamp <file> [--if-enabled]` and `plans state <commit> [NNNNN]`.
+  - [x] Reachability lives in the existing git `pre-push` hook, not a PreToolUse check: it runs `plans push` first and never refuses the code push, so it adds no gate.
+  - Open: a hooks directory inside the work tree (`manual`) leaves commits unstamped with nothing reporting it.
 - [ ] ⬜ **Task 2.5**: Run real new plans on it across several seats and sub-agents, and record what breaks.
 
 ### Phase 3: Migrate existing plans (deferred; needs the owner's go-ahead)

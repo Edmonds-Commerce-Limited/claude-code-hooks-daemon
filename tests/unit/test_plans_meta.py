@@ -22,6 +22,7 @@ from claude_code_hooks_daemon import plans_meta
 from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.plan_finder import find_plans_in_ref
+from claude_code_hooks_daemon.plan_qa.readme_index import ReadmeIndex, ReadmeSection
 from claude_code_hooks_daemon.plans_meta import (
     PlansError,
     PlansMeta,
@@ -116,6 +117,87 @@ class TestMount:
         gitattributes = (meta.worktree / ".gitattributes").read_text()
         assert "/README.md merge=union" in gitattributes
         assert _git(meta.worktree, "status", "--porcelain").stdout == ""
+
+    def test_seeds_a_tracked_completed_archive(self, project: Path) -> None:
+        """Plan QA's structure-archive-dirs blocks a plan root with no Completed/ archive.
+
+        Git cannot track an empty folder, so the archive's own index is seeded.
+        """
+        meta = _meta_for(project)
+        mount(meta)
+        tracked = _git(meta.worktree, "ls-files").stdout.split()
+        assert "Completed/README.md" in tracked
+
+    @pytest.mark.parametrize("ledger_file", ["PLAN.md", "STATUS-INDEX.md", "NIGGLES.md"])
+    def test_niggles_ledger_files_merge_by_union(self, project: Path, ledger_file: str) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        path = f"00950-niggles-ledger-twenty/{ledger_file}"
+        attribute = _git(meta.worktree, "check-attr", "merge", "--", path).stdout
+        assert attribute.strip().endswith("merge: union")
+
+
+class TestIndexRow:
+    """A new plan's index row on plans, written for ``mkplan.bash`` (Plan 00649).
+
+    ``mkplan.bash`` commits a new plan on plans at once, so plan QA's
+    index-at-birth sees the commit; the row must be in that same commit.
+    """
+
+    def test_adds_a_row_plan_qa_reads_under_active_plans(self, project: Path) -> None:
+        """Plan QA reads ``- [NNNNN: Title](link) - Status`` rows; a table row is not one."""
+        meta = _meta_for(project)
+        mount(meta)
+        plans_meta.add_index_row(meta, "00700-new-thing")
+        text = (meta.worktree / plans_meta.INDEX_NAME).read_text()
+        row = "- [00700: new thing](00700-new-thing/PLAN.md) - Not Started"
+        assert row in text.splitlines()
+        parsed = ReadmeIndex.parse(text)
+        assert parsed.numbers() == frozenset({700})
+        assert parsed.rows_for(700)[0].section == ReadmeSection.ACTIVE
+
+    def test_the_seeded_index_is_one_plan_qa_reads(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        parsed = ReadmeIndex.parse((meta.worktree / plans_meta.INDEX_NAME).read_text())
+        assert parsed.table_numbers == frozenset()
+        assert "## Active Plans" in parsed.lines
+
+    def test_rows_keep_arrival_order_inside_the_section(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        index = meta.worktree / plans_meta.INDEX_NAME
+        index.write_text(index.read_text() + "\n## Completed\n\nSee Completed/README.md.\n")
+        plans_meta.add_index_row(meta, "00700-first")
+        plans_meta.add_index_row(meta, "00701-second")
+        lines = index.read_text().splitlines()
+        first = lines.index("- [00700: first](00700-first/PLAN.md) - Not Started")
+        second = lines.index("- [00701: second](00701-second/PLAN.md) - Not Started")
+        assert second == first + 1
+        assert second < lines.index("## Completed")
+
+    def test_a_folder_already_indexed_is_left_alone(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        plans_meta.add_index_row(meta, "00700-new-thing")
+        before = (meta.worktree / plans_meta.INDEX_NAME).read_text()
+        assert plans_meta.add_index_row(meta, "00700-new-thing") is False
+        assert (meta.worktree / plans_meta.INDEX_NAME).read_text() == before
+
+    def test_an_index_with_no_active_plans_table_gets_one(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        (meta.worktree / plans_meta.INDEX_NAME).write_text("# Plan Index\n")
+        plans_meta.add_index_row(meta, "00700-new-thing")
+        text = (meta.worktree / plans_meta.INDEX_NAME).read_text()
+        assert "## Active Plans" in text
+        assert "- [00700: new thing](00700-new-thing/PLAN.md) - Not Started" in text
+
+    def test_a_name_that_is_not_a_plan_folder_is_refused(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        with pytest.raises(PlansError, match="not a plan folder name"):
+            plans_meta.add_index_row(meta, "../escape")
 
     def test_mount_waits_for_the_plans_lock(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
@@ -629,8 +711,8 @@ class TestMountRunsUnderTheLock:
         meta = _meta_for(project)
         held: dict[str, bool] = {}
 
-        def probe(name: str, real: Callable[[PlansMeta], Any]) -> Callable[[PlansMeta], Any]:
-            def wrapper(arg: PlansMeta) -> Any:
+        def probe(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+            def wrapper(arg: PlansMeta, *rest: Any) -> Any:
                 with (project / ".git" / "hooksdaemon-plans.lock").open("a") as handle:
                     try:
                         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -639,7 +721,7 @@ class TestMountRunsUnderTheLock:
                     else:
                         held[name] = False
                         fcntl.flock(handle, fcntl.LOCK_UN)
-                return real(arg)
+                return real(arg, *rest)
 
             return wrapper
 

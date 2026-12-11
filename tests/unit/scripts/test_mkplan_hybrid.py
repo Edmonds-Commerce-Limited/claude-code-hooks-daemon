@@ -109,6 +109,23 @@ class TestHybridCreate:
         assert subject == "Plan 00209: create new-thing"
         assert _git(hybrid, "config", "--local", _COUNTER_KEY) == "209"
 
+    def test_a_block_mode_plan_qa_gate_accepts_the_new_plan(
+        self, tmp_path: Path, cli: Path
+    ) -> None:
+        """The create commit carries its own index row and an archive exists (index-at-birth,
+        structure-archive-dirs), so a project gating plan QA in block mode can make plans."""
+        repo = _make_repo(tmp_path / "strict", "hybrid")
+        config = repo / ".claude" / "hooks-daemon.yaml"
+        config.write_text(config.read_text() + "  qa:\n    commit_gate_mode: block\n")
+
+        result = _mkplan(repo, cli, "strict-thing")
+
+        assert result.returncode == 0, result.stderr
+        meta = repo / "untracked" / "plan-meta"
+        committed = _git(meta, "show", "plans:README.md")
+        assert "](00209-strict-thing/PLAN.md)" in committed
+        assert _git(meta, "status", "--porcelain") == ""
+
     def test_code_branch_is_untouched(self, hybrid: Path, cli: Path) -> None:
         head = _git(hybrid, "rev-parse", "main")
         assert _mkplan(hybrid, cli, "new-thing").returncode == 0
@@ -174,6 +191,29 @@ class TestHybridJournal:
         assert result.returncode == 0, result.stderr
         assert _git(hybrid, "rev-parse", "plans") == head
         assert any((old / "JOURNAL").rglob("*.md"))
+
+    def test_journal_reaches_a_plan_archived_on_the_plans_branch(
+        self, hybrid: Path, cli: Path
+    ) -> None:
+        """An archived plan on ``plans`` has no link in the plan dir; it is still journalled."""
+        assert _mkplan(hybrid, cli, "archived").returncode == 0
+        meta = hybrid / "untracked" / "plan-meta"
+        assert (meta / "Completed").is_dir()  # seeded with the branch
+        _git(meta, "mv", "00209-archived", "Completed/00209-archived")
+        _git(meta, "commit", "--quiet", "-m", "archive 00209")
+        (hybrid / "CLAUDE" / "Plan" / "00209-archived").unlink()
+        body = hybrid / "body.txt"
+        body.write_text("Late note on an archived plan.\n")
+        before = int(_git(hybrid, "rev-list", "--count", "plans"))
+
+        result = _mkplan(hybrid, cli, "--journal", "209", "finding", str(body))
+
+        assert result.returncode == 0, result.stderr
+        written = Path(result.stdout.strip())
+        assert written.is_relative_to(meta / "Completed" / "00209-archived" / "JOURNAL")
+        assert int(_git(hybrid, "rev-list", "--count", "plans")) == before + 1
+        assert _git(meta, "status", "--porcelain") == ""
+        assert _git(hybrid, "status", "--porcelain") == ""
 
 
 def _verb_wrapper(tmp_path: Path, verb: str, action: str) -> Path:

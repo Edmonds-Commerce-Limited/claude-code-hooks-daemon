@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.plan_qa.checks import (
     journal_folder_present,
     journal_freshness,
     location_status_coherence,
+    niggle_number_unique,
     no_new_collisions,
     path_existence,
     plan_doc_size,
@@ -82,6 +83,7 @@ def all_checks() -> tuple[CheckSpec, ...]:
         journal_append_only.CHECK,
         # Cross-file tree checks — dual COMMIT + SWEEP registration
         *no_new_collisions.CHECKS,
+        *niggle_number_unique.CHECKS,
         *row_folder_bijection.CHECKS,
         *stats_recount.CHECKS,
         *structure_archive_dirs.CHECKS,

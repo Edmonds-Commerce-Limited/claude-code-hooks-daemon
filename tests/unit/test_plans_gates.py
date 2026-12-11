@@ -192,6 +192,37 @@ class TestPlanQaGate:
         assert commit_plans(meta, [path], "add plan") is not None
         assert "plan QA" in capsys.readouterr().err
 
+    def test_block_mode_accepts_a_plan_committed_with_its_index_row(self, meta: PlansMeta) -> None:
+        _write_config(meta.project_root, plan_workflow="  qa:\n    commit_gate_mode: block\n")
+        index = meta.worktree / "README.md"
+        index.write_text(index.read_text() + "- [00002: new](00002-new/PLAN.md) - Not Started\n")
+        path = _plan_file(meta, "# Plan 00002: new\n\n**Status**: Not Started\n")
+        assert commit_plans(meta, [path, index], "add plan") is not None
+
+    def test_block_mode_denies_a_collision_this_commit_creates(self, meta: PlansMeta) -> None:
+        """The plan root is the worktree root ("."), and staged paths carry no prefix.
+
+        A check that blames the commit only for plans it touches must still see
+        ``00002-dup/PLAN.md`` as touching plan 2; read with a ``./`` prefix it saw
+        nothing, and every commit-scoped finding on the meta side fell to advice.
+        """
+        _write_config(meta.project_root, plan_workflow="  qa:\n    commit_gate_mode: block\n")
+        index = meta.worktree / "README.md"
+        index.write_text(
+            index.read_text()
+            + "- [00002: new](00002-new/PLAN.md) - Not Started\n"
+            + "- [00002: dup](00002-dup/PLAN.md) - Not Started\n"
+        )
+        first = _plan_file(meta, "# Plan 00002: new\n\n**Status**: Not Started\n")
+        (first.parent / "JOURNAL").mkdir()
+        _git(meta.worktree, "add", "--", str(first), str(index))
+        _git(meta.worktree, "commit", "--quiet", "-m", "first plan, committed raw")
+        before = _head(meta)
+        second = _plan_file(meta, "# Plan 00002: dup\n\n**Status**: Not Started\n", "00002-dup")
+        with pytest.raises(PlansError, match="no-new-collisions|claimed by multiple"):
+            commit_plans(meta, [second], "add a colliding plan")
+        assert _head(meta) == before
+
 
 class TestPushGate:
     def _with_origin(self, meta: PlansMeta, tmp_path: Path) -> Path:

@@ -64,13 +64,25 @@ _INDEX_TEXT: Final[str] = (
     "\n"
     "## Active Plans\n"
     "\n"
-    "| Plan | Status | Description |\n"
-    "| ---- | ------ | ----------- |\n"
 )
 _ATTRIBUTES_NAME: Final[str] = ".gitattributes"
+# Every file two clones append to at once merges by union: the indexes and each
+# niggles ledger's index and write-ups (T10a). Plan QA's niggle-number-unique
+# check catches the duplicate numbers a union keeps.
 _ATTRIBUTES_TEXT: Final[str] = (
-    "/README.md merge=union\n/Completed/README.md merge=union\n/*-niggles-ledger-*/PLAN.md merge=union\n"
+    "/README.md merge=union\n"
+    "/Completed/README.md merge=union\n"
+    "/*-niggles-ledger-*/PLAN.md merge=union\n"
+    "/*-niggles-ledger-*/STATUS-INDEX.md merge=union\n"
+    "/*-niggles-ledger-*/NIGGLES.md merge=union\n"
 )
+# Git cannot track an empty folder, and plan QA blocks a plan root with no
+# completed-plans archive, so the archive is seeded with its own index.
+_COMPLETED_INDEX_NAME: Final[str] = "Completed/README.md"
+_COMPLETED_INDEX_TEXT: Final[str] = "# Completed Plans (plans branch)\n"
+_ACTIVE_HEADING: Final[str] = "## Active Plans"
+_ROW_PREFIX: Final[str] = "- ["
+_NEW_ROW_STATUS: Final[str] = "Not Started"
 
 # The root commit is identical in every clone (same tree, author, committer, date and
 # message), so two clones that mount before either pushes still share one root and
@@ -102,6 +114,25 @@ ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 for LAUNCHER in {_HOOK_LAUNCHERS}; do
     if [ -x "$LAUNCHER" ]; then
         "$LAUNCHER" plans mount --if-enabled --quiet --project-root "$ROOT"
+        exit 0
+    fi
+done
+exit 0
+"""
+
+_STAMP_HOOK_MARKER: Final[str] = "# hooks-daemon plans commit-msg"
+_STAMP_HOOK_NAME: Final[str] = "commit-msg"
+_STAMP_HOOK_TEXT: Final[str] = f"""#!/bin/sh
+{_STAMP_HOOK_MARKER} (Plan 00649): stamp Plan-Commit and Plan-Number trailers.
+# It never refuses a commit itself; a chained project hook keeps its own verdict.
+HOOK_DIR=$(dirname "$0")
+if [ -x "$HOOK_DIR/{_STAMP_HOOK_NAME}.local" ]; then
+    "$HOOK_DIR/{_STAMP_HOOK_NAME}.local" "$@" || exit $?
+fi
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+for LAUNCHER in {_HOOK_LAUNCHERS}; do
+    if [ -x "$LAUNCHER" ]; then
+        "$LAUNCHER" plans stamp "$1" --if-enabled --project-root "$ROOT"
         exit 0
     fi
 done
@@ -166,6 +197,7 @@ class MountReport:
     linked: list[str]
     unlinked: list[str]
     hook: str
+    stamp_hook: str = ""
 
 
 @dataclass(frozen=True)
@@ -319,8 +351,13 @@ def _seed_tree(meta: PlansMeta) -> str:
     root = meta.main_checkout
     with tempfile.TemporaryDirectory(dir=_common_dir(meta)) as scratch:
         index_env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
-        for name, text in ((INDEX_NAME, _INDEX_TEXT), (_ATTRIBUTES_NAME, _ATTRIBUTES_TEXT)):
-            source = Path(scratch) / f"blob-{name.lstrip('.')}"
+        seeds = (
+            (INDEX_NAME, _INDEX_TEXT),
+            (_ATTRIBUTES_NAME, _ATTRIBUTES_TEXT),
+            (_COMPLETED_INDEX_NAME, _COMPLETED_INDEX_TEXT),
+        )
+        for number, (name, text) in enumerate(seeds):
+            source = Path(scratch) / f"blob-{number}"
             source.write_text(text)
             blob = _git(root, "hash-object", "-w", "--no-filters", str(source)).strip()
             _git(
@@ -477,12 +514,18 @@ def _sync_links(meta: PlansMeta) -> tuple[list[str], list[str]]:
     return linked, unlinked
 
 
-def _install_hook(meta: PlansMeta) -> str:
-    """Install the ``post-checkout`` re-link hook. Returns installed, present or manual.
+def _install_hook(
+    meta: PlansMeta,
+    name: str = _HOOK_NAME,
+    text: str = _HOOK_TEXT,
+    marker: str = _HOOK_MARKER,
+) -> str:
+    """Install one of the plans git hooks. Returns installed, present or manual.
 
     Installs only into this clone's own ``<git dir>/hooks``: a ``core.hooksPath`` that
     points elsewhere (a shared or global directory, or one inside the work tree, T13c)
-    is never written to. An existing ``post-checkout.local`` is never overwritten.
+    is never written to. An existing hook is moved to ``<name>.local`` and run first
+    by ours (T13a); an existing ``<name>.local`` is never overwritten.
     """
     answer = _git(
         meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
@@ -491,15 +534,15 @@ def _install_hook(meta: PlansMeta) -> str:
     if hooks.resolve() != (_common_dir(meta) / "hooks").resolve():
         return "manual"
     hooks.mkdir(parents=True, exist_ok=True)
-    hook = hooks / _HOOK_NAME
+    hook = hooks / name
     if hook.exists():
-        if _HOOK_MARKER in hook.read_text(errors="replace"):
+        if marker in hook.read_text(errors="replace"):
             return "present"
-        chained = hooks / _HOOK_CHAINED_NAME
+        chained = hooks / f"{name}.local"
         if chained.exists():
             return "manual"
         hook.rename(chained)
-    hook.write_text(_HOOK_TEXT)
+    hook.write_text(text)
     hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return "installed"
 
@@ -520,7 +563,56 @@ def mount(meta: PlansMeta) -> MountReport:
         _ensure_worktree_ignored(meta)
         linked, unlinked = _sync_links(meta)
         hook = _install_hook(meta)
-    return MountReport(created_branch, created_worktree, linked, unlinked, hook)
+        stamp_hook = _install_hook(meta, _STAMP_HOOK_NAME, _STAMP_HOOK_TEXT, _STAMP_HOOK_MARKER)
+    return MountReport(created_branch, created_worktree, linked, unlinked, hook, stamp_hook)
+
+
+def _active_rows_end(lines: list[str]) -> int | None:
+    """Where the next Active Plans row goes (after the last one), else ``None``."""
+    if _ACTIVE_HEADING not in lines:
+        return None
+    heading = lines.index(_ACTIVE_HEADING)
+    end = heading + 1
+    for position in range(heading + 1, len(lines)):
+        line = lines[position]
+        if line.startswith("## "):
+            break
+        if line.startswith(_ROW_PREFIX):
+            end = position + 1
+    if end == heading + 1 and end < len(lines) and not lines[end]:
+        end += 1
+    return end
+
+
+def add_index_row(meta: PlansMeta, folder_name: str) -> bool:
+    """Add a new plan's row under the meta index's Active Plans; False if already there.
+
+    The row links the folder, so plan QA's index-at-birth counts it. It is
+    written, not committed: the caller commits it with the plan folder.
+
+    Raises:
+        PlansError: Storage is not ``hybrid``, or ``folder_name`` is not a
+            ``NNNNN-name`` plan folder name.
+    """
+    _require_enabled(meta)
+    match = re.fullmatch(r"(\d{5})-([A-Za-z0-9][A-Za-z0-9._-]*)", folder_name)
+    if match is None:
+        raise PlansError(f"{folder_name!r} is not a plan folder name (NNNNN-name)")
+    index = meta.worktree / INDEX_NAME
+    text = index.read_text(encoding="utf-8") if index.is_file() else ""
+    if f"]({folder_name}/PLAN.md)" in text:
+        return False
+    number, slug = match.groups()
+    # The row grammar plan QA reads (`plan_qa.readme_index`); a table row is not one.
+    row = f"- [{number}: {slug.replace('-', ' ')}]({folder_name}/PLAN.md) - {_NEW_ROW_STATUS}"
+    lines = text.splitlines()
+    end = _active_rows_end(lines)
+    if end is None:
+        lines += ["", _ACTIVE_HEADING, "", row]
+    else:
+        lines.insert(end, row)
+    index.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return True
 
 
 def _relative_paths(meta: PlansMeta, paths: Sequence[Path]) -> list[str]:

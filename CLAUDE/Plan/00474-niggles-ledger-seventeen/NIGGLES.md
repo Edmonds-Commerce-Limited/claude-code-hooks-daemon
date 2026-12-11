@@ -10897,3 +10897,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. The re-check runs only for entries about to be packed, and is no slower than before #617.
 
 **Status**: ⬜ Open. Wanted: cache the index on the `ProcessCwdReading` that `SharedReading` holds, so one reading is indexed once.
+
+### N953 — `write_protected_paths` denies a read-only `ps` loop as a write to a path it never names
+
+**Source**: Plan 00649 worker, 11 December 2026, checking on a long full-QA run.
+
+**Evidence**: The Bash command `ps -o pid,ppid,etime,stat,cmd --ppid 119997 | cut -c1-200; for c in $(ps -o pid= --ppid 119997); do ps -o pid,etime,stat,cmd --ppid $c | cut -c1-200; done` was denied with R-WRITE-PROTECTED-PATH naming `src/claude_code_hooks_daemon/config/release_call.py`. The command writes nothing and names no file. The equivalent `ps -eo ... | awk '$2==119997'` was allowed. The cause has not been traced. The `for` loop over a command substitution, or the unquoted `$c` argument, is the likely trigger: a path resolver may be expanding or globbing a word it cannot resolve.
+
+**Severity**: MEDIUM. A false deny on a read-only command costs a turn and wrongly suggests the agent touched a file the owner maintains.
+
+**Status**: ⬜ Open. Wanted: a TDD reproduction with this exact command, then make the resolver treat an unexpandable word as no path rather than as a match.

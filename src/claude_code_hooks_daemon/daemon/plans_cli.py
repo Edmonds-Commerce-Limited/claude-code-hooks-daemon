@@ -1,7 +1,10 @@
 """``hooks-daemon plans ...``: the meta-branch verbs (Plan 00649, Task 2.1).
 
 ``mount`` ensures the branch, worktree, links and hook; ``commit`` and ``push``
-take the plans lock; ``query`` prints one value for ``mkplan.bash`` to read.
+take the plans lock; ``index-add`` writes a new plan's index row for the commit
+that creates it; ``stamp`` (the ``commit-msg`` hook) and ``state`` write and read
+the code commit's plan trailers (Task 2.4); ``query`` prints one value for
+``mkplan.bash`` to read.
 All of them refuse to act in ``tree`` mode except ``query`` and
 ``mount --if-enabled`` (which the git hook uses and which is then silent).
 """
@@ -13,9 +16,11 @@ import sys
 from argparse import _SubParsersAction
 from pathlib import Path
 
+from claude_code_hooks_daemon.plans_link import plan_state, stamp_message
 from claude_code_hooks_daemon.plans_meta import (
     PlansError,
     PlansMeta,
+    add_index_row,
     commit_plans,
     load_plans_meta,
     meta_highest_number,
@@ -46,6 +51,7 @@ def _mount(meta: PlansMeta, args: argparse.Namespace) -> int:
         for name in report.unlinked:
             print(f"  removed stale link {meta.plan_dir_rel}/{name}")
         print(f"  post-checkout hook: {report.hook}")
+        print(f"  commit-msg hook: {report.stamp_hook}")
         if report.hook == "manual":
             print(
                 "  hooks directory is inside the work tree; add "
@@ -63,6 +69,20 @@ def _query(meta: PlansMeta, field: str) -> int:
         print(meta.branch)
     else:
         print(meta_highest_number(meta))
+    return 0
+
+
+def _state(meta: PlansMeta, commit: str, number: int | None) -> int:
+    state = plan_state(meta, commit, number)
+    print(f"code commit {state.code_commit[:12]}: plan {state.plan_number:05d}")
+    print(f"{meta.branch} at {state.plan_commit[:12]}: {state.plan_path}")
+    if state.plans_commits_since_parent:
+        print(
+            f"{len(state.plans_commits_since_parent)} {meta.branch} commit(s) since the parent's "
+            "stamp: " + " ".join(sha[:9] for sha in state.plans_commits_since_parent)
+        )
+    print()
+    print(state.plan_text, end="")
     return 0
 
 
@@ -88,6 +108,17 @@ def cmd_plans(args: argparse.Namespace) -> int:
             sha = commit_plans(meta, paths, args.message)
             print(f"committed {sha[:9]} on {meta.branch}" if sha else "nothing to commit")
             return 0
+        if verb == "index-add":
+            added = add_index_row(meta, args.folder)
+            print(f"indexed {args.folder}" if added else f"{args.folder} is already indexed")
+            return 0
+        if verb == "stamp":
+            if args.if_enabled and not meta.enabled:
+                return 0
+            stamp_message(meta, Path(args.message_file))
+            return 0
+        if verb == "state":
+            return _state(meta, args.commit, args.number)
         report = push_plans(meta)
         print(report.note)
         return 0
@@ -112,6 +143,27 @@ def register_plans_parser(subparsers: _SubParsersAction[argparse.ArgumentParser]
     commit_parser = verbs.add_parser("commit", help="Commit plan paths on the meta branch")
     commit_parser.add_argument("-m", "--message", required=True, help="Commit message")
     commit_parser.add_argument("paths", nargs="+", help="Plan files or folders to commit")
+
+    index_parser = verbs.add_parser(
+        "index-add", help="Add a new plan's row to the meta index (uncommitted)"
+    )
+    index_parser.add_argument("folder", help="The plan folder name, NNNNN-name")
+
+    stamp_parser = verbs.add_parser(
+        "stamp", help="Write Plan-Commit/Plan-Number trailers into a commit message (git hook)"
+    )
+    stamp_parser.add_argument("message_file", help="The commit message file git passes the hook")
+    stamp_parser.add_argument(
+        "--if-enabled", action="store_true", help="Do nothing (exit 0) when storage is tree"
+    )
+
+    state_parser = verbs.add_parser(
+        "state", help="Show the plan a code commit was made against (its Plan-Commit trailer)"
+    )
+    state_parser.add_argument("commit", help="The code commit (any revision)")
+    state_parser.add_argument(
+        "number", nargs="?", type=int, default=None, help="Plan number, when not stamped"
+    )
 
     verbs.add_parser("push", help="Merge origin/plans in (never rebase) and push")
 

@@ -190,6 +190,22 @@ class CheckContext:
         """Absolute path of the configured plan directory."""
         return self.project_root / self.plan_dir_rel
 
+    @property
+    def plan_dir_prefix(self) -> str:
+        """What a repository-relative path inside the plan directory starts with."""
+        return plan_dir_prefix(self.plan_dir_rel)
+
+
+def plan_dir_prefix(plan_dir_rel: str) -> str:
+    """The prefix of a repository-relative path inside ``plan_dir_rel``, with its slash.
+
+    Empty when the plan directory is the repository root: on the plans branch
+    (Plan 00649) the meta worktree's root is the plan directory, so a staged
+    path is ``00700-x/PLAN.md``, and a ``./`` prefix would match none of them.
+    """
+    parts = [part for part in plan_dir_rel.replace("\\", "/").split("/") if part not in ("", ".")]
+    return "".join(f"{part}/" for part in parts)
+
 
 CheckFn = Callable[[CheckContext], list[Finding]]
 

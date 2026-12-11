@@ -25,6 +25,8 @@ from claude_code_hooks_daemon.utils.git_repo import run_git
 if TYPE_CHECKING:
     from argparse import _SubParsersAction
 
+    from claude_code_hooks_daemon.config.models import Config
+
 #: The guard refused the push. Distinct from 0 (allow), 1 (a Python crash) and
 #: 2 (an argparse error or a config the guard cannot read), which all fail open.
 PRE_PUSH_REFUSED_EXIT: Final[int] = 86
@@ -104,6 +106,23 @@ def install_pre_push_hook(project_root: Path) -> str:
     return "installed"
 
 
+def _publish_stamped_plans(project_root: Path, config: Config, lines: Sequence[str]) -> None:
+    """Hybrid storage: publish the plans commits this push's trailers name (Plan 00649).
+
+    Never refuses the push; whatever happens is one line on stderr.
+    """
+    from claude_code_hooks_daemon.plans_link import PLAN_COMMIT_KEY, publish_stamped_plans
+    from claude_code_hooks_daemon.plans_meta import PlansError, PlansMeta
+
+    try:
+        meta = PlansMeta.from_config(project_root, config.plan_workflow)
+        note = publish_stamped_plans(meta, lines)
+    except PlansError as exc:
+        note = f"could not check this push's {PLAN_COMMIT_KEY} trailers: {exc}"
+    if note is not None:
+        print(f"hooks-daemon pre-push: {note}", file=sys.stderr)
+
+
 def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     """Judge one push's stdin lines; print any finding to stderr and return the exit code."""
     # Imported here: the CLI module is large and imports this one's registration.
@@ -120,6 +139,7 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     except (OSError, ValueError) as exc:
         print(f"hooks-daemon pre-push: cannot read the config: {exc}", file=sys.stderr)
         return PRE_PUSH_CANNOT_JUDGE_EXIT
+    _publish_stamped_plans(project_root, config, lines)
     handler = AncestryPreservingMergeHandler()
     block = config.handlers.pre_tool_use.get(handler.config_key)
     if isinstance(block, HandlerConfig) and not block.enabled:

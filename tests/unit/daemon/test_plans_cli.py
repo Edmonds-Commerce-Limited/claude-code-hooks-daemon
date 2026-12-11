@@ -54,6 +54,10 @@ def _plans(root: Path, verb: str, *, paths: list[str] | None = None, **extra: ob
         if_enabled=extra.pop("if_enabled", False),
         quiet=extra.pop("quiet", False),
         field=extra.pop("field", None),
+        folder=extra.pop("folder", None),
+        message_file=extra.pop("message_file", None),
+        commit=extra.pop("commit", None),
+        number=extra.pop("number", None),
     )
     return cmd_plans(args)
 
@@ -144,6 +148,66 @@ class TestPlansVerbs:
     ) -> None:
         assert _plans(tree, "query", field="storage") == 0
         assert capsys.readouterr().out.strip() == "tree"
+
+    def test_index_add_writes_the_row_uncommitted(self, hybrid: Path) -> None:
+        _plans(hybrid, "mount")
+        assert _plans(hybrid, "index-add", folder="00700-new-thing") == 0
+        meta = hybrid / "untracked" / "plan-meta"
+        assert "](00700-new-thing/PLAN.md)" in (meta / INDEX_NAME).read_text()
+        assert _git(meta, "status", "--porcelain").strip() == f"M {INDEX_NAME}"
+
+    def test_index_add_refuses_a_bad_folder_name(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _plans(hybrid, "mount")
+        assert _plans(hybrid, "index-add", folder="../x") == 1
+        assert "not a plan folder name" in capsys.readouterr().err
+
+    def test_stamp_writes_the_trailer(self, hybrid: Path, tmp_path: Path) -> None:
+        _plans(hybrid, "mount")
+        message = tmp_path / "msg"
+        message.write_text("Change\n")
+        assert _plans(hybrid, "stamp", message_file=str(message)) == 0
+        assert "Plan-Commit:" in message.read_text()
+
+    def test_stamp_if_enabled_is_silent_in_tree_mode(
+        self, tree: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        message = tmp_path / "msg"
+        message.write_text("Change\n")
+        assert _plans(tree, "stamp", message_file=str(message), if_enabled=True) == 0
+        assert message.read_text() == "Change\n"
+        captured = capsys.readouterr()
+        assert captured.out == captured.err == ""
+
+    def test_state_prints_the_stamped_plan(
+        self, hybrid: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _plans(hybrid, "mount")
+        _create_plan(hybrid, "00700-shown")
+        _plans(hybrid, "commit", paths=["untracked/plan-meta/00700-shown"], message="add 700")
+        message = tmp_path / "msg"
+        message.write_text("Change\n")
+        _plans(hybrid, "stamp", message_file=str(message))
+        _git(hybrid, "commit", "--quiet", "--allow-empty", "-F", str(message))
+        capsys.readouterr()
+        assert _plans(hybrid, "state", commit="HEAD", number=700) == 0
+        out = capsys.readouterr().out
+        assert "00700-shown/PLAN.md" in out
+        assert "# Plan 00700" in out
+
+    def test_state_of_an_unstamped_commit_fails(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _plans(hybrid, "mount")
+        assert _plans(hybrid, "state", commit="HEAD", number=None) == 1
+        assert "no Plan-Commit" in capsys.readouterr().err
+
+    def test_index_add_in_tree_mode_fails_fast(
+        self, tree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _plans(tree, "index-add", folder="00700-new-thing") == 1
+        assert capsys.readouterr().err
 
 
 class TestFindPlanBothStores:

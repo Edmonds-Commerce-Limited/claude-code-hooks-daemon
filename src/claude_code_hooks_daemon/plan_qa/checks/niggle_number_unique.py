@@ -1,0 +1,81 @@
+"""Check ``niggle-number-unique`` (Stage 2/3, block; sin D1; Plan 00649 T10a).
+
+A niggles ledger numbers its entries ``N1``, ``N2``, ... in an index table
+(``PLAN.md`` in the early ledgers, ``STATUS-INDEX.md`` later). Two clones that
+append a niggle at the same time pick the same number, and the union merge on
+the plans branch keeps both rows, so nothing else notices. Numbering restarted
+across the early ledgers, so the rule is per ledger: within one ledger folder a
+niggle number heads at most one index row.
+"""
+
+import re
+from collections import defaultdict
+from typing import Final
+
+from claude_code_hooks_daemon.plan_qa.checks.common import (
+    commit_scoped_level,
+    commit_touches_plan,
+)
+from claude_code_hooks_daemon.plan_qa.model import PlanFolder
+from claude_code_hooks_daemon.plan_qa.types import CheckContext, CheckSpec, Finding, Level, Stage
+
+CHECK_ID: Final[str] = "niggle-number-unique"
+STATEMENT: Final[str] = (
+    "A niggles ledger must not number two entries the same. Renumber the newer entry."
+)
+
+_REMEDIATION: Final[str] = (
+    "Give the newer entry the next free number in this ledger, in its index row and its "
+    "write-up heading; a concurrent append on another clone is the usual cause."
+)
+_LEDGER_MARKER: Final[str] = "-niggles-ledger-"
+_INDEX_FILES: Final[tuple[str, ...]] = ("PLAN.md", "STATUS-INDEX.md")
+_ROW_NUMBER: Final[re.Pattern[str]] = re.compile(r"^\|\s*N(\d+)\s*\|")
+
+
+def _row_counts(context: CheckContext, folder: PlanFolder) -> dict[int, int]:
+    tree = context.tree
+    counts: dict[int, int] = defaultdict(int)
+    if tree is None:
+        return counts
+    for name in _INDEX_FILES:
+        path = folder.path / name
+        if not tree.view.is_file(path):
+            continue
+        for line in tree.view.read_text(path).splitlines():
+            match = _ROW_NUMBER.match(line)
+            if match is not None:
+                counts[int(match.group(1))] += 1
+    return counts
+
+
+def _run(context: CheckContext) -> list[Finding]:
+    if context.tree is None:
+        return []
+    findings: list[Finding] = []
+    for folder in context.tree.folders:
+        if _LEDGER_MARKER not in folder.name:
+            continue
+        repeated = sorted(n for n, count in _row_counts(context, folder).items() if count > 1)
+        if not repeated:
+            continue
+        level = commit_scoped_level(
+            context, folder.number, pre_existing=not commit_touches_plan(context, folder.number)
+        )
+        names = ", ".join(f"N{number}" for number in repeated)
+        findings.append(
+            Finding(
+                check_id=CHECK_ID,
+                level=level,
+                message=f"Niggles ledger {folder.name} numbers more than one entry {names}",
+                remediation=_REMEDIATION,
+                path=None,
+            )
+        )
+    return findings
+
+
+CHECKS: Final[tuple[CheckSpec, CheckSpec]] = (
+    CheckSpec(check_id=CHECK_ID, stage=Stage.COMMIT, level=Level.BLOCK, sins=("D1",), run=_run),
+    CheckSpec(check_id=CHECK_ID, stage=Stage.SWEEP, level=Level.BLOCK, sins=("D1",), run=_run),
+)

@@ -736,11 +736,26 @@ run_journal_mode() {
             done
         fi
     done
+    # A plan on the plans branch is linked into the plan dir only while it sits
+    # at the top of the meta worktree; once archived there (Completed/) it has
+    # no link, so look in the meta worktree itself (Plan 00649).
+    resolve_meta_dir "$repo_root"
+    if [[ ${#matches[@]} -eq 0 && -n "$meta_dir" ]]; then
+        for top in "$meta_dir"/*/; do
+            if [[ "${top%/}" =~ /[0-9]+-[^/]*$ ]]; then
+                _journal_note_plan_match "${top%/}" "$plan_number" "$plan_slug"
+            else
+                for sub in "$top"*/; do
+                    _journal_note_plan_match "${sub%/}" "$plan_number" "$plan_slug"
+                done
+            fi
+        done
+    fi
     if (( ! nullglob_was_set )); then
         shopt -u nullglob
     fi
     if [[ ${#matches[@]} -eq 0 ]]; then
-        die "no plan folder found for '$plan_arg' (number $plan_number${plan_slug:+, name $plan_slug}) under $plan_dir -- accepted: the number in any zero-padding (22, 022, 00022) or the full folder name (022-old, 00022-my-plan)"
+        die "no plan folder found for '$plan_arg' (number $plan_number${plan_slug:+, name $plan_slug}) under $plan_dir${meta_dir:+ or $meta_dir} -- accepted: the number in any zero-padding (22, 022, 00022) or the full folder name (022-old, 00022-my-plan)"
     fi
     if [[ ${#matches[@]} -gt 1 ]]; then
         die "multiple plan folders match number $plan_number: ${matches[*]} -- name one by its full folder name"
@@ -794,10 +809,10 @@ run_journal_mode() {
 
     printf 'mkplan: wrote a %s entry to %s\n' "$category" "${journal_file#"$repo_root"/}" >&2
 
-    # A plan on the plans branch is reached through a link in the plan dir (a
-    # tree plan is a real folder): commit the entry there (Plan 00649).
-    resolve_meta_dir "$repo_root"
-    if [[ -n "$meta_dir" && -L "$plan_folder" ]]; then
+    # A plan on the plans branch is reached through a link in the plan dir, or
+    # found in the meta worktree itself when archived there (a tree plan is a
+    # real folder in the plan dir): commit the entry on plans (Plan 00649).
+    if [[ -n "$meta_dir" && ( -L "$plan_folder" || "$plan_folder" == "$meta_dir"/* ) ]]; then
         plans_cli commit -m "Plan $padded_number journal: $category" "$journal_file" >&2 \
             || die "could not commit the journal entry on the plans branch"
     fi
@@ -1282,7 +1297,11 @@ write_counter "$repo_root" "$new_counter"
 if [[ -n "$meta_dir" ]]; then
     release_lock
     plans_cli mount --quiet >&2 || die "plans mount failed after creating $target"
-    plans_cli commit -m "Plan $padded: create $name" "$target" >&2 \
+    # The plan is committed now, so its index row has to be in the same commit
+    # (plan QA's index-at-birth judges every plans commit).
+    plans_cli index-add "$padded-$name" >&2 \
+        || die "could not add the index row for $padded-$name on the plans branch"
+    plans_cli commit -m "Plan $padded: create $name" "$target" "$meta_dir/README.md" >&2 \
         || die "could not commit the new plan on the plans branch: $target"
     # A rejected or offline push never loses the plan: it is committed locally,
     # and the next `plans push` publishes it.
@@ -1320,8 +1339,9 @@ Next steps (not done automatically):
   - Add a row to $plan_rel/README.md under "Active Plans" (if the project keeps one).
 DONE
 if [[ -n "$meta_dir" ]]; then
-    printf '  - This plan lives on the plans branch: its index row goes in %s/README.md,\n' "$meta_dir" >&2
-    printf '    committed with hooks-daemon plans commit (not in %s/README.md).\n' "$plan_rel" >&2
+    printf '  - This plan lives on the plans branch: its index row is already in %s/README.md\n' "$meta_dir" >&2
+    printf '    and committed with it, so add NO row to %s/README.md; edit that row there when\n' "$plan_rel" >&2
+    printf '    the status changes, and commit it with hooks-daemon plans commit.\n' >&2
 fi
 
 printf '%s\n' "$link_target"
