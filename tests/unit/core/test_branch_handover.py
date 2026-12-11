@@ -1,0 +1,162 @@
+"""Merged is handed over (Plan 00656 R1, R2).
+
+A branch is removable, local and remote, once git proves its tip is an ancestor of
+ANOTHER branch that exists on the remote; that holder is never removed in the same
+run unless it has a surviving holder of its own, so the work always survives.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_handover import handed_over, remove_handed_over
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    root = tmp_path / "repo"
+    _git(tmp_path, "clone", "-q", str(remote), str(root))
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _git(root, "config", "commit.gpgsign", "false")
+    _git(root, "checkout", "-q", "-b", "main")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "root")
+    _git(root, "push", "-q", "-u", "origin", "main")
+    _git(root, "remote", "set-head", "origin", "main")
+    return root
+
+
+def _commit_on(repo: Path, name: str, base: str, message: str) -> str:
+    tree = _git(repo, "rev-parse", f"{base}^{{tree}}")
+    parent = _git(repo, "rev-parse", base)
+    tip = _git(repo, "commit-tree", tree, "-p", parent, "-m", message)
+    _git(repo, "update-ref", f"refs/heads/{name}", tip)
+    return tip
+
+
+def _push(repo: Path, name: str) -> None:
+    _git(repo, "push", "-q", "origin", f"{name}:{name}")
+
+
+def _merge_into_main(repo: Path, name: str) -> None:
+    _git(repo, "merge", "-q", "--no-ff", "-m", f"merge {name}", name)
+    _git(repo, "push", "-q", "origin", "main")
+
+
+def _names(repo: Path, config: BranchesConfig | None = None) -> dict[str, str]:
+    return {h.name: h.holder for h in handed_over(repo, config or BranchesConfig(), "main")}
+
+
+class TestHandedOver:
+    def test_a_branch_merged_into_the_remote_default_is_handed_over(self, repo: Path) -> None:
+        _commit_on(repo, "feat", "main", "feat")
+        _push(repo, "feat")
+        _merge_into_main(repo, "feat")
+        assert _names(repo) == {"feat": "refs/remotes/origin/main"}
+
+    def test_any_other_remote_branch_is_a_holder_no_integration_line_list(self, repo: Path) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _commit_on(repo, "outer", "inner", "outer")
+        _push(repo, "inner")
+        _push(repo, "outer")
+        assert _names(repo) == {"inner": "refs/remotes/origin/outer"}
+
+    def test_a_local_only_holder_does_not_count(self, repo: Path) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _commit_on(repo, "local-outer", "inner", "outer")
+        _push(repo, "inner")
+        assert _names(repo) == {}
+
+    def test_of_two_equal_tips_one_survives(self, repo: Path) -> None:
+        tip = _commit_on(repo, "twin-a", "main", "twin")
+        _git(repo, "update-ref", "refs/heads/twin-b", tip)
+        _push(repo, "twin-a")
+        _push(repo, "twin-b")
+        assert _names(repo) == {"twin-a": "refs/remotes/origin/twin-b"}
+
+    def test_local_commits_past_the_remote_copy_keep_the_branch(self, repo: Path) -> None:
+        _commit_on(repo, "feat", "main", "feat")
+        _push(repo, "feat")
+        _merge_into_main(repo, "feat")
+        _commit_on(repo, "feat", "feat", "unpushed")
+        assert _names(repo) == {}
+
+    def test_a_local_only_branch_held_by_the_remote_default_is_handed_over(
+        self, repo: Path
+    ) -> None:
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        assert _names(repo) == {"feat": "refs/remotes/origin/main"}
+
+    def test_special_branches_are_never_removed(self, repo: Path) -> None:
+        _commit_on(repo, "release/1.0", "main", "line")
+        _commit_on(repo, "keep-me", "main", "kept")
+        _push(repo, "release/1.0")
+        _push(repo, "keep-me")
+        _merge_into_main(repo, "release/1.0")
+        _merge_into_main(repo, "keep-me")
+        config = BranchesConfig.model_validate(
+            {"integration_lines": ["release/*"], "protected_names": ["keep-*"]}
+        )
+        assert _names(repo, config) == {}
+        assert "main" not in _names(repo)
+
+
+class TestRemoveHandedOver:
+    def test_removes_the_local_branch_and_the_remote_copy(self, repo: Path) -> None:
+        _commit_on(repo, "feat", "main", "feat")
+        _push(repo, "feat")
+        _merge_into_main(repo, "feat")
+        config = BranchesConfig()
+        removal = remove_handed_over(repo, config, "main", handed_over(repo, config, "main"))
+        assert removal.local == ("feat",)
+        assert removal.remote == ("origin/feat",)
+        assert _git(repo, "branch", "--list", "feat") == ""
+        assert _git(repo, "ls-remote", "--heads", "origin", "feat") == ""
+
+    def test_a_dirty_worktree_keeps_its_branch(self, repo: Path, tmp_path: Path) -> None:
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        (where / "dirty.txt").write_text("work\n", encoding="utf-8")
+        config = BranchesConfig()
+        removal = remove_handed_over(repo, config, "main", handed_over(repo, config, "main"))
+        assert removal.local == ()
+        assert any("feat" in line for line in removal.kept)
+        assert where.exists()
+
+    def test_a_clean_worktree_goes_with_its_branch(self, repo: Path, tmp_path: Path) -> None:
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        config = BranchesConfig()
+        removal = remove_handed_over(repo, config, "main", handed_over(repo, config, "main"))
+        assert removal.local == ("feat",)
+        assert removal.worktrees == (where,)
+        assert not where.exists()
+
+    def test_the_summary_is_one_line(self, repo: Path) -> None:
+        for name in ("a", "b"):
+            _commit_on(repo, name, "main", name)
+            _push(repo, name)
+            _merge_into_main(repo, name)
+        config = BranchesConfig()
+        removal = remove_handed_over(repo, config, "main", handed_over(repo, config, "main"))
+        line = removal.summary()
+        assert line is not None
+        assert "\n" not in line
+        assert "a" in line and "b" in line
