@@ -157,14 +157,26 @@ class TestCreationIsABackstop:
         assert report.blockers[0].refuses is False
         assert report.may_create is True
 
-    def test_other_pools_still_deny_over_their_cap(self, repo: Path) -> None:
+    def test_the_merged_pool_only_warns_under_the_open_cap(self, repo: Path) -> None:
+        """Plan 00656 R3: under the open cap nothing refuses a creation."""
         for name in ("done", "done2"):
             _git(repo, "commit", "-q", "--allow-empty", "-m", f"main {name}")
             _git(repo, "branch", name, "main")
             age_branch_reflog(repo, name, hours=48)
         verdict = creation_verdict(repo, _config(50, merged={"cap": 1}), "fresh")
-        assert verdict.decision == "deny"
-        assert verdict.rule_id == RuleID.BRANCH_MERGED_POOL
+        assert verdict.decision == "warn"
+
+    def test_the_merged_pool_refuses_once_the_open_pool_is_over_its_cap(self, repo: Path) -> None:
+        for name in ("done", "done2"):
+            _git(repo, "commit", "-q", "--allow-empty", "-m", f"main {name}")
+            _git(repo, "branch", name, "main")
+            age_branch_reflog(repo, name, hours=48)
+        for name in ("one", "two", "three"):
+            _open(repo, name)
+        report = creation_report(repo, _config(2, merged={"cap": 1}), "fresh")
+        merged = next(b for b in report.blockers if b.rule_id == RuleID.BRANCH_MERGED_POOL)
+        assert merged.refuses is True
+        assert report.may_create is False
 
     def test_the_cap_deny_offers_neither_rename_nor_foreign_delete(self, repo: Path) -> None:
         for name in FOUR:

@@ -343,3 +343,12 @@ rules:
   - path_glob: ".claude/ccy/claude-supervise.py"
     tests: [tests/integration/test_client_owned_asset_lint.py]
     why: the shipped supervisor, linted under ruff's own defaults
+  - path_glob: "src/**/*.md"
+    tests: [tests/unit/test_scratch_deletion_wording.py]
+    why: scans all shipped text for a stale promise that deleted scratch is archived or restorable
+  - path_glob: "docs/guides/**/*.md"
+    tests: [tests/unit/test_scratch_deletion_wording.py]
+    why: scans the human guides for a stale promise that deleted scratch is archived or restorable
+  - path_glob: "CLAUDE/core/**/*.md"
+    tests: [tests/unit/test_scratch_deletion_wording.py]
+    why: scans the core agent docs for a stale promise that deleted scratch is archived or restorable

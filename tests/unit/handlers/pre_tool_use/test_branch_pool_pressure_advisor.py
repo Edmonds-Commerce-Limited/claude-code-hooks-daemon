@@ -1,7 +1,7 @@
 """The every-tool-call branch pool pressure advisory (Plan 00619 Task 1.3).
 
-Context only: it never denies and never changes what any guard decides. Very
-strong pressure shows on every tool call; warn and strong show once per session.
+Context only: it never denies and never changes what any guard decides. Every
+level is said once per session and said again only when the pool changes (Plan 00656 R5).
 """
 
 from __future__ import annotations
@@ -38,13 +38,18 @@ def _handler(root: Path) -> BranchPoolPressureAdvisorHandler:
 
 
 class TestToolHandler:
-    def test_very_strong_shows_on_every_tool_call(self, tmp_path: Path) -> None:
-        handler = _handler(_repo(tmp_path, 11))
-        for _ in range(4):
-            assert handler.matches(TOOL) is True
-            result = handler.handle(TOOL)
-            assert result.decision == Decision.ALLOW
-            assert "11 of 12" in "\n".join(result.context or [])
+    def test_very_strong_is_said_once_until_the_pool_changes(self, tmp_path: Path) -> None:
+        root = _repo(tmp_path, 11)
+        handler = _handler(root)
+        assert handler.matches(TOOL) is True
+        result = handler.handle(TOOL)
+        assert result.decision == Decision.ALLOW
+        assert "11 of 12" in "\n".join(result.context or [])
+        assert not any(handler.matches(TOOL) for _ in range(4))
+        work = git(root, "rev-parse", "refs/heads/work-00")
+        git(root, "update-ref", "refs/heads/renamed-work", work)
+        git(root, "update-ref", "-d", "refs/heads/work-00")
+        assert handler.matches(TOOL) is True
 
     def test_silent_below_the_warn_level(self, tmp_path: Path) -> None:
         assert _handler(_repo(tmp_path, 3)).matches(TOOL) is False

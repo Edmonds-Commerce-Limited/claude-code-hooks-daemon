@@ -441,9 +441,10 @@ class TestNoStagingEverythingWhileAnotherAgentIsLive:
         assert "commit its own work" in decision.reason
         assert not _in_flight_lines(decision)
 
-    def test_a_newly_judged_harness_branch_keeps_its_hold_remedies(
+    def test_a_harness_branch_gets_the_shared_tree_remedies_not_a_hand_over(
         self, repo: Path, untracked: Path, transcript: str
     ) -> None:
+        """Plan 00656 R4: no hand-over route (a lock or a queue record) is offered."""
         _unpushed_branch(repo, "agent-x", "sub-1")
         where = repo / ".claude" / "worktrees" / "agent-x"
         where.parent.mkdir(parents=True)
@@ -452,8 +453,8 @@ class TestNoStagingEverythingWhileAnotherAgentIsLive:
         _agent(transcript, OTHER, name="reviewer")
         reason = _decide(repo, untracked, transcript=transcript).reason
         assert reason is not None
-        assert f"git worktree lock {where}" in reason
-        assert "by name" not in reason
+        assert "git worktree lock" not in reason
+        assert "by name" in reason
 
     def test_other_branches_are_still_held_beside_an_in_flight_one(
         self, repo: Path, untracked: Path, transcript: str

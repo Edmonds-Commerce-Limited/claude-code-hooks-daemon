@@ -19,7 +19,6 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import (
     blockers_line,
-    scratch_only,
     worktree_blockers,
 )
 from claude_code_hooks_daemon.core.worktree_reaping import (
@@ -132,10 +131,10 @@ def facts_for_state(
     locked_paths: frozenset[Path] | None,
     liveness_known: bool,
     blockers: Callable[[Path], Sequence[str]],
-    scratch_only_fn: Callable[[Path], bool],
     unstarted: Callable[[], str | None],
     run_fn: RunGit = run_git,
     foreign_side: bool = False,
+    disposable_fn: Callable[[Path, Sequence[str]], bool] | None = None,
 ) -> WorktreeFacts:
     """The facts for one collected worktree.
 
@@ -166,10 +165,14 @@ def facts_for_state(
         problems=problems,
         problems_text=problems_text(state, problems),
         blockers=lambda: blockers(state.path),
-        scratch_only=lambda: scratch_only_fn(state.path),
         describe_blockers=lambda found: blockers_line(state.path, found),
         unstarted=unstarted,
         unpushed=lambda: not tip_on_a_remote(state.path, run_fn=run_fn),
+        disposable=(
+            (lambda found: disposable_fn(state.path, found))
+            if disposable_fn is not None
+            else (lambda _found: False)
+        ),
         human=human,
         held=held,
         # A state collected from the other side's record is never judged removable here.
@@ -326,7 +329,6 @@ def _judge_all(
             locked_paths=locked,
             liveness_known=bool(cwds),
             blockers=lambda path: worktree_blockers(path, regenerable),
-            scratch_only_fn=lambda path: scratch_only(path, regenerable),
             unstarted=_unstarted_of(repo, state, config.unstarted_grace_hours),
             run_fn=budgeted,
         )

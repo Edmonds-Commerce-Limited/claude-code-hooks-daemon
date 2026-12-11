@@ -1118,7 +1118,7 @@ which loses whatever the worktree still holds:
 
 ```bash
 .claude/hooks-daemon/bin/hooks-daemon worktree-reap          # one verdict per worktree: keep, remove or human
-.claude/hooks-daemon/bin/hooks-daemon worktree-reap --reap   # remove the lossless ones (scratch archived first, restorable)
+.claude/hooks-daemon/bin/hooks-daemon worktree-reap --reap   # remove the lossless ones (their scratch is deleted, permanently)
 ```
 
 A worktree made from the other side of a shared checkout is never removed

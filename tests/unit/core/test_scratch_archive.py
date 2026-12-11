@@ -20,8 +20,8 @@ from claude_code_hooks_daemon.core.scratch_archive import (
     ArchiveStore,
     StoreBusy,
     StoreRefused,
-    new_archive_id,
 )
+from tests.support.archive_ids import new_archive_id
 
 
 def _record(archive_id: str, *, sha: str = "0" * 64) -> ArchiveRecord:

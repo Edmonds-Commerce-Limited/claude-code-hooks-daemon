@@ -23,8 +23,10 @@ import logging
 import os
 import re
 import time
-from collections.abc import Mapping
+from bisect import bisect_left
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -71,6 +73,51 @@ class LivenessInputs:
     #: How long an entry must be unchanged for a ``background.finished`` command to stop
     #: holding it; None means a finished command holds as any other record does.
     finished_quiet_seconds: float | None = None
+    #: Unreadable processes of other users, skipped (``ProcessCwdReading.skipped_other_users``).
+    skipped_other_users: int = 0
+
+    @cached_property
+    def cwd_index(self) -> PathIndex:
+        """``cwds`` indexed once per sweep, so each entry's check is a lookup."""
+        return PathIndex({pid: (cwd,) for pid, cwd in self.cwds.items()})
+
+    @cached_property
+    def open_index(self) -> PathIndex:
+        """``open_paths`` indexed once per sweep, so each entry's check is a lookup."""
+        return PathIndex(self.open_paths)
+
+
+class PathIndex:
+    """Which pids hold a path at or under a directory, answered by bisection.
+
+    Checking every held path of every process against every entry costs
+    processes times paths times entries: about 150 ms an entry with 300
+    processes, so 20 minutes for 3,450 entries (issue #617). The paths are
+    sorted once as strings instead; those at or under ``/a/b`` are ``/a/b``
+    itself and the contiguous run starting ``/a/b/``. A ``Path``'s string is
+    already normalised, so this is the same lexical answer as
+    :func:`path_is_relative_to` for the absolute paths ``/proc`` gives.
+    """
+
+    def __init__(self, held: Mapping[int, Iterable[Path]]) -> None:
+        pairs = sorted((str(path), pid) for pid, paths in held.items() for path in paths)
+        self._keys = [key for key, _pid in pairs]
+        self._pids = [pid for _key, pid in pairs]
+
+    def lowest_pid_inside(self, directory: Path) -> int | None:
+        """The lowest pid holding ``directory`` or a path under it; None when none does."""
+        base = str(directory)
+        found: list[int] = []
+        at = bisect_left(self._keys, base)
+        while at < len(self._keys) and self._keys[at] == base:
+            found.append(self._pids[at])
+            at += 1
+        prefix = base if base.endswith("/") else base + "/"
+        at = bisect_left(self._keys, prefix)
+        while at < len(self._keys) and self._keys[at].startswith(prefix):
+            found.append(self._pids[at])
+            at += 1
+        return min(found) if found else None
 
 
 @dataclass(frozen=True)
@@ -83,14 +130,35 @@ class ProcessCwdReading:
     open_paths: Mapping[int, tuple[Path, ...]] = field(default_factory=dict)
     #: pid -> its command line and environment: a running job naming an entry holds it.
     texts: Mapping[int, str] = field(default_factory=dict)
+    #: Unreadable processes run by other users only, skipped (:func:`_runs_as_another_user`).
+    skipped_other_users: int = 0
 
 
 #: Where the kernel lists processes.
 PROC_ROOT = Path("/proc")
 
 
+def checkout_owner_uids(*paths: Path) -> frozenset[int]:
+    """The uids that own ``paths`` (the project root, its scratch directory).
+
+    A path that cannot be stated contributes nothing: the others still name
+    the owners, and with none at all the #617 skip applies as before.
+    """
+    owners: set[int] = set()
+    for path in paths:
+        try:
+            owners.add(path.stat().st_uid)
+        except OSError as exc:
+            log_and_continue(logger, exc, reason=f"{path}: owner unreadable", level=logging.DEBUG)
+    return frozenset(owners)
+
+
 def read_process_cwds(
-    *, proc_root: Path = PROC_ROOT, own_pid: int | None = None
+    *,
+    proc_root: Path = PROC_ROOT,
+    own_pid: int | None = None,
+    euid: int | None = None,
+    checkout_owners: frozenset[int] = frozenset(),
 ) -> ProcessCwdReading:
     """pid -> working directory from ``<proc_root>/<pid>/cwd``, naming each pid that failed.
 
@@ -100,12 +168,29 @@ def read_process_cwds(
     failure, permission included, is reported, because an unread process may
     be sitting in the entry. The link is read, not followed, so a deleted
     directory still reads.
+
+    The one exception is a process that runs as another user only
+    (:func:`_runs_as_another_user`, ``euid`` defaulting to ours): it is skipped
+    and counted in ``skipped_other_users`` (issue #617). On a multi-user host an
+    ordinary user can never read root's or another user's links, so counting
+    them as unknown would leave every entry STUCK for ever. Removal is
+    permanent, so a user who can be working in this checkout is never skipped:
+    a process whose uid is in ``checkout_owners`` (the owners of the project
+    root and its scratch directory, which differ across a bind mount) stays
+    unknown and keeps every entry. Our own user's unreadable processes stay
+    unknown, and as root nothing is skipped.
+
+    Blind spot (#652): inside a container the host's processes are not in this
+    process table at all, so one working in a bind-mounted entry is never seen
+    and only the entry's expiry age protects it.
     No ``proc_root`` at all (a non-Linux host) reads nothing; the sweep treats
     an empty map as liveness unknown.
     """
     if not proc_root.is_dir():
         return ProcessCwdReading({}, ())
     me = os.getpid() if own_pid is None else own_pid
+    reader = os.geteuid() if euid is None else euid
+    skipped = 0
     cwds: dict[int, Path] = {}
     open_paths: dict[int, tuple[Path, ...]] = {}
     texts: dict[int, str] = {}
@@ -135,8 +220,55 @@ def read_process_cwds(
                     level=logging.DEBUG,
                 )
                 continue
+            if _runs_as_another_user(entry, reader, checkout_owners):
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason=f"process {pid} runs as another user only: skipped",
+                    level=logging.DEBUG,
+                )
+                skipped += 1
+                continue
             unreadable.append(pid)
-    return ProcessCwdReading(cwds, tuple(sorted(unreadable)), open_paths, texts)
+    return ProcessCwdReading(cwds, tuple(sorted(unreadable)), open_paths, texts, skipped)
+
+
+#: The ``/proc/<pid>/status`` line naming the real, effective, saved and filesystem uids.
+_UID_LINE = "Uid:"
+
+#: The superuser: it can read every process, so it never skips one.
+_ROOT_UID = 0
+
+
+def _runs_as_another_user(
+    proc_entry: Path, reader: int, checkout_owners: frozenset[int] = frozenset()
+) -> bool:
+    """True when none of the process's uids is ``reader`` or a checkout owner, and ``reader`` is not root.
+
+    ``status`` is world-readable even when ``cwd`` is not; the owner of
+    ``/proc/<pid>`` itself is not used, because a non-dumpable process of ours
+    shows as root's. A status that cannot be read or holds no uid line proves
+    nothing: False, so the process stays unknown.
+    """
+    if reader == _ROOT_UID:
+        return False
+    try:
+        text = (proc_entry / "status").read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{proc_entry}/status unreadable: its owner is unknown, so it stays unknown",
+            level=logging.DEBUG,
+        )
+        return False
+    for line in text.splitlines():
+        if line.startswith(_UID_LINE):
+            fields = line[len(_UID_LINE) :].split()
+            if not fields or not all(value.isdigit() for value in fields):
+                return False
+            return not ({int(value) for value in fields} & {reader, *checkout_owners})
+    return False
 
 
 #: The ``/proc/<pid>`` files whose text may name a path a running job works in.
@@ -758,6 +890,10 @@ def command_names_path(
     token then resolves against it (:func:`_cwd_elsewhere`), so a process
     running in the main checkout does not name the same-named path of a worktree.
     """
+    start = command.find(needle)
+    if start == -1:
+        # Most process texts never mention the entry: skip the costlier checks below.
+        return False
     relative = not needle.startswith("/")
     cd_elsewhere = False
     if relative and root is not None:
@@ -769,7 +905,6 @@ def command_names_path(
         ) != os.path.realpath(Path(root) / needle)
         if not cd_elsewhere and cwd is not None:
             cd_elsewhere = _cwd_elsewhere(command, needle, root, cwd)
-    start = command.find(needle)
     while start != -1:
         before = command[:start]
         if relative and (
@@ -893,14 +1028,12 @@ def entry_liveness(
     commands, which are often typed with relative paths.
     """
     reasons: list[str] = []
-    for pid, cwd in sorted(inputs.cwds.items()):
-        if _inside(cwd, entry):
-            reasons.append(f"process {pid} has its working directory inside the entry")
-            break
-    for pid, opened in sorted(inputs.open_paths.items()):
-        if any(_inside(path, entry) for path in opened):
-            reasons.append(f"process {pid} holds a file inside the entry open")
-            break
+    in_cwd = inputs.cwd_index.lowest_pid_inside(entry)
+    if in_cwd is not None:
+        reasons.append(f"process {in_cwd} has its working directory inside the entry")
+    holding = inputs.open_index.lowest_pid_inside(entry)
+    if holding is not None:
+        reasons.append(f"process {holding} holds a file inside the entry open")
     needles = [str(entry)] + ([relative] if relative else [])
     root = checkout_root(str(entry), relative)
     for pid, text in sorted(inputs.process_texts.items()):
@@ -946,6 +1079,7 @@ __all__ = [
     "RECORDED_AT_KEY",
     "BackgroundRecords",
     "LivenessInputs",
+    "PathIndex",
     "ProcessCwdReading",
     "checkout_root",
     "command_names_path",

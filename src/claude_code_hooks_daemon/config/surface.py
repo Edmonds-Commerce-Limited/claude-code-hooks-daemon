@@ -129,6 +129,10 @@ REVIEWED_COERCIONS: Final[dict[tuple[str, str], str]] = {
     ("DaemonConfig", "convert_path_to_str"): "Path to str; YAML cannot write a Path",
     ("ScratchConfig", "_keep_malformed_default"): "untracked_default_ttl is any",
     ("ScratchConfig", "_merge_untracked_ttl"): "untracked_ttl is any",
+    ("BranchesConfig", "_ignore_removed_evacuation_quiet_minutes"): (
+        "the removed evacuation_quiet_minutes is accepted and ignored; the surface omits it, "
+        "so a judgement against it flags that one key as unknown (the loader does not)"
+    ),
     ("UsageCeilingConfig", "require_percent_in_range"): "narrows only",
     ("Config", "refuse_release_call_in_main_config"): "narrows only",
     ("Config", "note_unreasoned_exceptions_under_strict_mode"): "logs only",

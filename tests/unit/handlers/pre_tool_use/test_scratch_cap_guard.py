@@ -17,7 +17,6 @@ from claude_code_hooks_daemon.core.scratch_inventory import (
     InventoryEntry,
     write_inventory,
 )
-from claude_code_hooks_daemon.core.scratch_review_markers import REVIEWER_AGENT_TYPE
 from claude_code_hooks_daemon.handlers.pre_tool_use.scratch_cap_guard import (
     ScratchCapGuardHandler,
 )
@@ -83,18 +82,17 @@ def test_denies_directory_creation_at_block(tmp_path: Path) -> None:
     assert result.reason is not None
     assert f"[{RuleID.SCRATCH_CAP}]" in result.reason
     assert "big-clone" in result.reason
-    assert "scratch-sweep --apply" in result.reason
+    assert "scratch-sweep-apply" in result.reason
 
 
-def test_the_deny_names_the_reviewed_route(tmp_path: Path) -> None:
-    """Issue #608: an agent with no terminal is pointed at request, reviewer, apply."""
+def test_the_deny_names_no_reviewed_route(tmp_path: Path) -> None:
+    """The reviewed archiving route is gone: the deny points at the deleting step."""
     _write(tmp_path, _entry("big-clone", "UNCERTAIN", 120))
     result = _handler(tmp_path).handle(_bash(MKDIR, tmp_path))
     assert result.decision == Decision.DENY
     assert result.reason is not None
-    assert "scratch-sweep request <entry...> --reason" in result.reason
-    assert REVIEWER_AGENT_TYPE in result.reason
-    assert "scratch-sweep apply --reviewed <request-id>" in result.reason
+    assert "scratch-sweep request" not in result.reason
+    assert "scratch-sweep-apply" in result.reason
 
 
 @pytest.mark.parametrize(

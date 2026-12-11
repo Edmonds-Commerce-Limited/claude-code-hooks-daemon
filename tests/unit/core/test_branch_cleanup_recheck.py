@@ -41,14 +41,14 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-def test_an_ignored_file_added_after_the_first_check_stops_the_removal(
+def test_a_tracked_change_made_after_the_first_check_stops_the_removal(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wt = tmp_path / "wt"
     _git(repo, "worktree", "add", str(wt), "done")
     real = branch_cleanup._ref_exists
     real_blockers = branch_cleanup.worktree_blockers
-    late = wt / "late-work.log"
+    late = wt / ".gitignore"
     first_check_done: list[bool] = []
 
     def blockers_seen(*args: Any) -> Any:
@@ -68,4 +68,4 @@ def test_an_ignored_file_added_after_the_first_check_stops_the_removal(
     assert first_check_done, "the worktree was never checked"
     assert late.read_text() == "unsaved\n"
     assert wt not in report.removed_worktrees
-    assert any("late-work.log" in line for line in report.skipped)
+    assert any(".gitignore" in line for line in report.skipped)
