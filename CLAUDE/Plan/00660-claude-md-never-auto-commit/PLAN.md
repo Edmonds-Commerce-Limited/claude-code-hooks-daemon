@@ -55,17 +55,18 @@ Carry-over: an uncommitted CLAUDE.md follows a `git checkout`, so a block writte
 
 ### Phase 2: Review and land
 
-- [ ] ⬜ **Task 2.1**: Independent review; act on findings.
+- [x] ✅ **Task 2.1**: Independent review; act on findings. Reports are in `subagent-reports/` (r1, r2, r3); r3 approves 2a6e2360e.
   - Review 261211-174822 (code-reviewer): fixed the uncommitted notice to follow HEAD now (work, single-branch home, carried onto feature-mode home, detached), set `_wrote_block` only when bytes changed, logged the `home_commit` deprecation once per process, updated the upgrade script text, judged detached HEAD before the linked-worktree case, added a controller-level notice test, and documented the checkout/pull consequence.
   - Re-review r2 (code-reviewer): the feature-mode notice advised `git restore CLAUDE.md`, which discards the user's own edits, and the sticky `_wrote_block` flag kept notifying after the block was committed. Fixed in Task 2.1: the notice never recommends a discard (it says to switch back with `git switch -` and commit on the work branch), and the flag is gone, replaced by a per-call comparison of the working-tree block with `HEAD:CLAUDE.md`'s.
-- [ ] ⬜ **Task 2.2**: Comment the implementation on #648. Close it when the batch lands.
+- [ ] 🔄 **Task 2.2**: Comment the implementation on #648. Close it when the batch lands.
+  - The implementation comment is posted. Closing waits for the post-release batch to land on main.
 
 ## Success Criteria
 
-- [ ] Each table row has a passing test, and no test path creates a commit.
-- [ ] Targeted QA (the injector, regenerate-docs, controller and branch_sweep tests, plus config surface) passes; batch CI runs the full suite.
-- [ ] Independent review approves.
-- [ ] Release note written in `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the pending-release holding area).
+- [x] Each table row has a passing test, and no test path creates a commit.
+- [ ] Targeted QA (the injector, regenerate-docs, controller and branch_sweep tests, plus config surface) passes; batch CI runs the full suite. The targeted half passes (2164, then 1146 and 183 after the fixes); batch CI is pending.
+- [x] Independent review approves.
+- [x] Release note written in `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the pending-release holding area).
 
 ## Delivery & Milestones
 
