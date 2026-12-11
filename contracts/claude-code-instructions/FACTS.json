@@ -243,10 +243,10 @@
     {
       "id": "G4-02",
       "group": "G4",
-      "statement": "Files within the length that together pass a combined limit at session start draw a warning; each CLAUDE.md, rules file and @path import counts as a separate file.",
+      "statement": "Files each under the per-file warning size that together pass a combined limit draw a warning; a CLAUDE.md, rules file or @path import that loads at session start is judged as its own file.",
       "anchor": {
         "heading": "my-claude-md-is-too-large",
-        "quote": "Each CLAUDE.md, rules file, and `@path` import counts as a separate file."
+        "quote": "You also see a warning when files under that size add up past a combined limit."
       },
       "min_claude_code_version": null
     },

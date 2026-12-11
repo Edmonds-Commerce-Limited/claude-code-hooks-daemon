@@ -270,3 +270,14 @@ releases:
       names v3.77.0's report. The hook contract is still audited at 2.1.296,
       so 2.1.337 is not recorded as the tested version. 2.1.338 and later are
       reviewed by the first release whose host runs them.
+  v3.80.0:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-11"
+    reviewed_through: "2.1.341"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261211-claude-code-review-v3.80.0.md
+    note: >-
+      The release host runs Claude Code 2.1.341 (`claude --version` on
+      2026-12-11); this release reviewed 2.1.338 to 2.1.341. The hook contract
+      is still audited at 2.1.296, so 2.1.341 is not recorded as the tested
+      version.

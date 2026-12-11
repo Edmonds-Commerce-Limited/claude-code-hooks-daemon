@@ -11021,3 +11021,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A clash forces a renumbering commit before a push and leaves cross-references wrong until it is fixed.
 
 **Status**: ⬜ Open. Wanted: a niggle number is reserved when it is written, against every remote branch's ledger (and a local reservation record for unpushed work), not only main's.
+
+### N966 — hooks that edit tool input may be judged differently once auto mode's built-in safety check ends
+
+**Source**: v3.80.0 Claude Code changelog review, 11 December 2026 (Plan 00474).
+
+**Evidence**: Claude Code 2.1.339 warns about what will change for hooks that edit tool input after auto mode's built-in safety check ends. `bash_safe_mode` returns `updatedInput` (it prepends a safety prelude to a sequenced command). Separately, the memory page now states a 40,000-character per-file warning size for a 200K context window, which the instruction contract does not yet carry as a fact.
+
+**Severity**: LOW. Nothing breaks today; the change lands when the server-side check replaces the built-in one.
+
+**Status**: ⬜ Open. Wanted: confirm `bash_safe_mode`'s edited command is still accepted in auto mode once the check ends, and add the per-file size as a G4 fact on the next contract refresh.
