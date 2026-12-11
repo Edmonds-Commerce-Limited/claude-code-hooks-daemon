@@ -976,8 +976,8 @@ def _stale_merged(merged: list[_Work]) -> list[_Work]:
 #: The route for a merged branch that has a worktree (N845): the sweep first, a keep
 #: only for what the sweep still refuses (its KEEP line names the entry).
 MERGED_WORKTREE_ROUTE: Final[str] = (
-    "`{sweep}` archives its worktree's untracked/scratch/ into the main checkout's "
-    "store (each entry restorable with scratch-sweep restore), then removes the "
+    "`{sweep}` permanently deletes its worktree's ignored leftovers (untracked/scratch/ "
+    "included, with no copy kept), then removes the "
     "worktree and deletes the branch. The sweep still refuses a scratch entry that is "
     "KEPT, PROTECTED or in use, and its KEEP line names it: resolve that entry, or "
     "keep the branch on purpose with `{keep_fix}`"
@@ -1022,7 +1022,7 @@ def _merged_pool_lines(
         lines.append(f"  - {_detail(work, now, worktrees)}{flag}")
         keep_fix = f"{keep} {work.name} --reason ..."
         if worktrees is not None and work.name in worktrees:
-            # N845: the sweep archives a merged worktree's scratch restorably; a keep
+            # N845: the sweep disposes of a merged worktree's scratch; a keep
             # is only the fallback for an entry the sweep still refuses.
             route = MERGED_WORKTREE_ROUTE.format(sweep=sweep, keep_fix=keep_fix)
             lines.append(f"      -> {route}")

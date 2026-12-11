@@ -15,10 +15,9 @@ Three owner rulings shape the list:
   ``regenerate-docs``) act without confirmation. Every other mutating step is
   HELD: the pass reports what it would do and acts only when the step is
   named on ``--apply``. Plan 00627 R13 amends this for one step:
-  ``scratch-sweep-apply`` acts without confirmation, because every removal
-  trails a hold window (archived, restorable with ``scratch-sweep restore``
-  until retention ends; like the CLI apply, it permanently deletes archives
-  past retention).
+  ``scratch-sweep-apply`` acts without confirmation. Its removal is permanent
+  (scratch is never archived, Plan 00657); what it may remove is bounded by the
+  TTL, the .scratch-keep marker and the in-use checks instead.
   The owner granted that for this step alone (Plan 00474 ledger): it runs
   through ``housekeeping --run scratch-sweep-apply``, the sweep's own apply
   core with no terminal question; the ``scratch-sweep --apply`` verb is gone.
@@ -156,9 +155,9 @@ HOUSEKEEPING_STEPS: Final[tuple[HousekeepingStep, ...]] = (
     ),
     _mutating(
         SCRATCH_SWEEP_APPLY_STEP,
-        "Archive then remove the scratch entries the sweep finds due, without confirmation "
-        "(restorable with `scratch-sweep restore <id>` until retention ends), and permanently "
-        "delete archives past retention; never a .scratch-keep entry, one in its TTL, or one "
+        "Permanently delete the scratch entries the sweep finds due, without confirmation "
+        "(there is no copy and no undo: keep what you need with a .scratch-keep marker "
+        "first); never a .scratch-keep entry, one in its TTL, or one "
         "in use (a process's working directory or a recorded background command; an old, "
         "quiet session directory can go while its owner still runs elsewhere)",
         "housekeeping",

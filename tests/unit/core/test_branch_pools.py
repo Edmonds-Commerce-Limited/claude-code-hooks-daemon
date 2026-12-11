@@ -594,7 +594,7 @@ class TestMergedPool:
     def test_a_merged_branch_with_a_worktree_is_routed_to_the_sweep_never_a_keep(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        """N845: the sweep archives its worktree's scratch; a keep is only the named fallback."""
+        """N845: the sweep disposes of its worktree's scratch; a keep is only the named fallback."""
         for name in ("a", "held"):
             _merged_distinct(repo, name)
         _git(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "held")
@@ -603,7 +603,9 @@ class TestMergedPool:
         assert "-> keep it: " not in next(
             line for line in verdict.lines if "branch-keep held" in line
         )
-        held = next(line for line in verdict.lines if "-> " in line and "archives" in line)
+        held = next(
+            line for line in verdict.lines if "-> " in line and "permanently deletes" in line
+        )
         assert "branch-sweep --clean" in held and "--apply" in held
         # The sweep comes first; a keep is offered only for what it still refuses.
         assert held.index("branch-sweep --clean") < held.index("branch-keep held")
