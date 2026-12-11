@@ -28,7 +28,6 @@ from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
-from claude_code_hooks_daemon.core.scratch_review_markers import reviewed_route_advice
 from claude_code_hooks_daemon.core.scratch_verdict_types import Verdict
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -50,7 +49,7 @@ _UNSWEEPABLE: Final[frozenset[str]] = frozenset(
 _LARGEST: Final[int] = 5
 #: The sweep command, named by program in the module-level Rule; runtime
 #: strings resolve it with :func:`_sweep_command` for this install.
-_SWEEP_ARGS: Final[tuple[str, ...]] = ("scratch-sweep", "--apply")
+_SWEEP_ARGS: Final[tuple[str, ...]] = ("housekeeping", "--run", "scratch-sweep-apply")
 
 
 def _sweep_command() -> str:
@@ -71,8 +70,8 @@ _RULE = Rule(
         "wait until the sweep has brought scratch back under the cap"
     ),
     fix=(
-        "Run `hooks-daemon scratch-sweep --apply` (packs due entries, and at block "
-        "also idle ones), then retry; "
+        "Run `hooks-daemon housekeeping --run scratch-sweep-apply` (deletes due "
+        "entries), then retry; "
         "writing a file is never denied"
     ),
     verbose=(
@@ -197,7 +196,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             reason=(
                 f"{RuleFormatter().verbose(_RULE)}\n\n"
                 f"Over the block cap: {over}.\nLargest entries:\n{largest}\n\n"
-                f"Run `{_sweep_command()}`, then retry. {reviewed_route_advice()}"
+                f"Run `{_sweep_command()}`, then retry."
             ),
         )
 
@@ -208,7 +207,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             "command that creates a directory tree under a scratch root (`mkdir`, `git clone`, "
             "`git init`, `git worktree add`, `cp -r`, `tar -x`, `mktemp -d`) is denied "
             "(R-SCRATCH-CAP). A `Write` and a redirect into a file are never denied.\n\n"
-            f"**Instead**: run `{_sweep_command()}`, then retry. {reviewed_route_advice()} "
+            f"**Instead**: run `{_sweep_command()}`, then retry. "
             "If only "
             "LIVE, KEPT or PROTECTED entries keep scratch over the cap, the deny is an "
             "advisory naming them."
@@ -234,7 +233,7 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
                     "denied, naming the sweep command and the largest entries."
                 ),
                 expected_decision=Decision.DENY,
-                expected_message_patterns=[r"R-SCRATCH-CAP", r"scratch-sweep --apply"],
+                expected_message_patterns=[r"R-SCRATCH-CAP", r"scratch-sweep-apply"],
                 test_type=TestType.BLOCKING,
                 recommended_model=RecommendedModel.HAIKU,
             ),

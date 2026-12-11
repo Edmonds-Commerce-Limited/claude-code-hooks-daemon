@@ -18,10 +18,10 @@ from claude_code_hooks_daemon.core.scratch_archive import (
     ExpiredEvent,
     KeepEvent,
     StoreRefused,
-    new_archive_id,
     parse_event,
     parse_instant,
 )
+from tests.support.archive_ids import new_archive_id
 
 
 @pytest.fixture

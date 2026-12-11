@@ -21,8 +21,7 @@ Three owner rulings shape the list:
   past retention).
   The owner granted that for this step alone (Plan 00474 ledger): it runs
   through ``housekeeping --run scratch-sweep-apply``, the sweep's own apply
-  core with no terminal question, while the ``scratch-sweep --apply`` verb
-  keeps its typed confirmation.
+  core with no terminal question; the ``scratch-sweep --apply`` verb is gone.
 - **Decision 7** -- each step is delegated to a sub-agent that returns what
   it CHANGED, never what it read, so the coordinator's context does not
   accumulate every step's output.

@@ -260,12 +260,26 @@ def proof_base_ref(
     return remote_ref if probe.returncode == 0 else base_branch
 
 
-def landed_proof_fn(repo_root: Path, targets: Sequence[str], *, remote: str | None) -> LandedFn:
+#: The tier of a branch whose tip another live remote ref holds (Plan 00656's holder proof).
+HELD_BY_REMOTE_BRANCH = "held-by-remote-branch"
+
+
+def landed_proof_fn(
+    repo_root: Path,
+    targets: Sequence[str],
+    *,
+    remote: str | None,
+    holder_fn: Callable[[str], tuple[str, str] | None] | None = None,
+) -> LandedFn:
     """A :data:`LandedFn` asking `delete-branch`'s engine, with the worktree ignored.
 
     ``remote`` None makes no network call, so ``remote-held`` is never proven. The
     reaper deletes no remote ref, so every ref the listing holds survives the reap.
     Any git failure is no proof (fails closed), logged with the branch it was for.
+
+    holder_fn (see branch_handover.live_holder_proof) is asked only when the base proves
+    nothing: a tip held by a surviving, live-verified remote ref counts as landed too, and
+    the branch is then deleted against that holder.
 
     Raises:
         ValueError: ``targets`` is empty.
@@ -296,7 +310,17 @@ def landed_proof_fn(repo_root: Path, targets: Sequence[str], *, remote: str | No
                 ),
             )
         if verdict is None or not verdict.is_safe or verdict.tier is None or not verdict.tip:
-            return None
+            held = holder_fn(branch) if holder_fn is not None else None
+            if held is None:
+                return None
+            tip, holder = held
+            return LandedProof(
+                tier=HELD_BY_REMOTE_BRANCH,
+                detail=f"its tip is held by {holder}, which the remote still reports",
+                tip=tip,
+                targets=(holder,),
+                remote=None,
+            )
         return LandedProof(
             tier=verdict.tier,
             detail=verdict.detail,

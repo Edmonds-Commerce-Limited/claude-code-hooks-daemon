@@ -64,7 +64,6 @@ from claude_code_hooks_daemon.core.scratch_repos import (
     classify_entry,
     read_small_regular_file,
 )
-from claude_code_hooks_daemon.core.scratch_review_markers import worktree_route_advice
 from claude_code_hooks_daemon.core.scratch_session import (
     MANIFEST_NAME,
     is_session_dir_name,
@@ -760,7 +759,7 @@ def _with_dependencies(judged: list[tuple[EntryRow, _Pointers]]) -> _Dependencie
     if unknown:
         reason = (
             f"{len(unknown)} git pointer(s) unknown (first: {unknown[0]}), so which "
-            f"entries other entries depend on is unknown; {worktree_route_advice()}"
+            "entries other entries depend on is unknown"
         )
     rows: list[EntryRow] = []
     for row, _pointers in judged:

@@ -153,13 +153,13 @@ def _cursor_file(tree: ScratchTree) -> Path:
 
 
 class TestAWalkCutShortResumes:
-    def test_the_housekeeping_step_packs_past_an_entry_too_large_for_one_run(
+    def test_the_housekeeping_step_deletes_past_an_entry_too_large_for_one_run(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float
     ) -> None:
         _due(tree, now, "a", "b", "c", "d")
         assert _step(tree, _SlowOn("b"), now) == 0
-        assert "deferred: untracked/scratch/b" in capsys.readouterr().out
-        # The first run packs a only: its walk starts at the beginning and stops at b.
+        capsys.readouterr()
+        # The first run deletes a only: its walk starts at the beginning and stops at b.
         assert _entries(tree) == ["b", "c", "d"]
         assert _step(tree, _SlowOn("b"), now) == 0
         assert _entries(tree) == ["b"]

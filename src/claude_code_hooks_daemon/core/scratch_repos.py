@@ -65,7 +65,6 @@ from claude_code_hooks_daemon.core.branch_records import (
     ROUTE_KEY,
     TOUCHED_KEY,
 )
-from claude_code_hooks_daemon.core.scratch_review_markers import worktree_route_advice
 from claude_code_hooks_daemon.core.scratch_worktree_release import (
     POINTER_HOLD,
     UNREADABLE_HOLD,
@@ -553,8 +552,7 @@ def _locate(root: Path, entry: Path, marker: str, project: ProjectGit) -> _Repo:
             raise _Decided(
                 RepoKind.REGISTERED_WORKTREE,
                 f"{marker} is a registered worktree of the project and {hold}; or remove it "
-                f"with `git worktree remove {shlex.quote(str(path.parent))}`, never a tree delete; "
-                f"{worktree_route_advice()}",
+                f"with `git worktree remove {shlex.quote(str(path.parent))}`, never a tree delete",
             )
         gitdir = _target(path.parent, _read_pointer(path, _GITDIR_PREFIX), entry, marker)
     elif stat.S_ISDIR(info.st_mode):

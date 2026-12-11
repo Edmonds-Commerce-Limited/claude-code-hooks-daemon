@@ -29,7 +29,6 @@ from claude_code_hooks_daemon.core.scratch_archive import (
     ExpiredEvent,
     StoreRefused,
     archive_file_name,
-    new_archive_id,
 )
 from claude_code_hooks_daemon.core.scratch_archive_claim import (
     CLAIM_PREFIX,
@@ -57,6 +56,7 @@ from claude_code_hooks_daemon.core.scratch_archive_restore import (
     reclaim_staging,
     restore,
 )
+from tests.support.archive_ids import new_archive_id
 
 _ABSOLUTE = "/".join(("", "etc", "x"))
 _PARENT = "/".join(("..", "x"))

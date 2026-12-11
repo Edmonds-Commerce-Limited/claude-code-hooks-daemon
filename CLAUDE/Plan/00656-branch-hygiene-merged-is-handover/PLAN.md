@@ -31,7 +31,7 @@ branch's tip is always an ancestor of the branch it landed in.
   lines: the existing protected/special-branch config) are never auto-removed.
 - **R2 AUTO-RUN AND INFORM.** The daemon removes R1-proven branches with no
   question asked: the local branch and its worktree when clean, and the remote
-  copy too (owner ruling). It also runs the expired-scratch sweep (Task 2.8). The session's
+  copy too (owner ruling). The expired-scratch sweep is planned under Task 2.8 and is not yet part of the automatic run. The session's
   next prompt carries ONE line saying what was removed. Unmerged work, dirty
   worktrees and anything not proven stay with a person. Remote deletes go
   through the existing safe-delete proof path with a tip re-check before delete.
