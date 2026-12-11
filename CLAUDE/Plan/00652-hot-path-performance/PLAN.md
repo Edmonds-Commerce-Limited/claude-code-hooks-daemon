@@ -118,7 +118,19 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   test suite unchanged and green.
 - [ ] ⬜ **Task 2.3 (H3)**: measure with hyperfine whether pointing the hook command at the relay directly (socket
   path fixed at install, the bash forwarder kept as `--fallback`) removes the forwarder floor; land it if it does and
-  every relay fallback and fail-closed test stays green. Acceptance: whole-hook p50 for `read` down by at least 8 ms.
+  every relay fallback and fail-closed test stays green. Acceptance (restated by the coordinator): wall p50 down by
+  at least 5 ms AND client CPU p50 down by at least 5 ms per event on PreToolUse with a Read payload. The original
+  8 ms bar exceeded the whole hop: Plan 00658 Phase 1 measured the bash forwarder at 7.4 ms of wall p50 and 7.3 ms
+  of client CPU per event, so 8 ms was unreachable by construction. Design (approved): `DESIGN-relay-direct.md` and
+  the ruling `JOURNAL/2026-12-11/194243Z-decision-179bee.md`, both under
+  `CLAUDE/Plan/00658-plugin-system-design/` on branch `plan/plugin-system-design`. Built as a two-release rollout:
+  release N recognises both hook command forms (settings merge, validator, migrator, permission surface) and emits
+  the bash form; release N+1 flips `EMIT_RELAY_DIRECT_COMMANDS` (`utils/hook_registration.py`) to emit the relay
+  form. Done in release N: relay `--event` mode, both-form recognition, the status share of calls through the
+  forwarder. Measured (local branch `relay-direct`, stub daemon, interleaved n=300, `sh -c`): wall p50 down 5.55 ms
+  and CPU p50 down 5.66 ms with `/bin/sh` = dash (bar met); 4.62 ms and 4.65 ms with `/bin/sh` = bash (bar not met
+  on bash-as-sh hosts such as Fedora). A host with no relay binary pays 0 ms (dash) to 1.1 ms (bash-as-sh) extra.
+  Left open: emitting the form (N+1) and the independent review.
 - [x] ✅ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
   the peer's environment once per connection. Acceptance: the socket-minus-in-process gap for `read` halved. Done,
   acceptance not met: both steps removed, 0.06 ms CPU saved per `read` (0.14 ms per 16 KB Write) of a gap of about
