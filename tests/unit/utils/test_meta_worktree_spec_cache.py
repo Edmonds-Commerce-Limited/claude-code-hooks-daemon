@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -25,6 +26,30 @@ def fresh_cache() -> Iterator[None]:
     reset_meta_worktree_spec_cache()
     yield
     reset_meta_worktree_spec_cache()
+
+
+class Clock:
+    """The cache's injected clock; ``settled`` puts every file far outside the racy window."""
+
+    def __init__(self) -> None:
+        self.now_ns = 0
+        self.settled()
+
+    def settled(self) -> None:
+        """A time long after any file here was written."""
+        self.now_ns = time.time_ns() + 86_400 * 1_000_000_000
+
+    def at(self, now_ns: int) -> None:
+        """Pin the clock to ``now_ns``."""
+        self.now_ns = now_ns
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """Replace the module's clock so racy-window behaviour is deterministic."""
+    fake = Clock()
+    monkeypatch.setattr(git_repo, "_now_ns", lambda: fake.now_ns)
+    return fake
 
 
 @pytest.fixture
@@ -113,6 +138,54 @@ class TestParserChoice:
             load_meta_worktree_spec(tmp_path)
 
 
+class TestRacyWindow:
+    """A file changed within the window of the stat is never reused (git's racy-clean rule)."""
+
+    def test_a_file_stamped_now_is_reparsed_every_call(
+        self, tmp_path: Path, clock: Clock, parse_count: list[int]
+    ) -> None:
+        path = write_config(tmp_path, HYBRID)
+        clock.at(path.stat().st_mtime_ns)
+        load_meta_worktree_spec(tmp_path)
+        load_meta_worktree_spec(tmp_path)
+        assert parse_count[0] == 2
+        assert git_repo.meta_worktree_spec_cache_size() == 0
+
+    def test_a_file_just_inside_the_window_is_reparsed(
+        self, tmp_path: Path, clock: Clock, parse_count: list[int]
+    ) -> None:
+        stat = write_config(tmp_path, HYBRID).stat()
+        newest = max(stat.st_mtime_ns, stat.st_ctime_ns)
+        clock.at(newest + git_repo.META_SPEC_RACY_WINDOW_NS - 1)
+        load_meta_worktree_spec(tmp_path)
+        load_meta_worktree_spec(tmp_path)
+        assert parse_count[0] == 2
+
+    def test_a_file_older_than_the_window_is_cached(
+        self, tmp_path: Path, clock: Clock, parse_count: list[int]
+    ) -> None:
+        stat = write_config(tmp_path, HYBRID).stat()
+        newest = max(stat.st_mtime_ns, stat.st_ctime_ns)
+        clock.at(newest + git_repo.META_SPEC_RACY_WINDOW_NS + 1)
+        load_meta_worktree_spec(tmp_path)
+        load_meta_worktree_spec(tmp_path)
+        assert parse_count[0] == 1
+
+    def test_a_racy_parse_leaves_no_stale_entry_behind(
+        self, tmp_path: Path, clock: Clock, parse_count: list[int]
+    ) -> None:
+        path = write_config(tmp_path, branch_config("aaaa"))
+        load_meta_worktree_spec(tmp_path)  # settled: cached
+        stat = path.stat()
+        path.write_text(branch_config("bbbb"))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        clock.at(stat.st_mtime_ns)  # now racy
+        load_meta_worktree_spec(tmp_path)
+        clock.settled()
+        spec = load_meta_worktree_spec(tmp_path)
+        assert spec is not None and spec.branch == "bbbb"
+
+
 class TestInvalidation:
     """Any change to the file is seen on the next call."""
 
@@ -124,9 +197,12 @@ class TestInvalidation:
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
         assert load_meta_worktree_spec(tmp_path) is None
 
-    def test_same_size_edit_with_restored_mtime_is_seen(self, tmp_path: Path) -> None:
+    def test_same_size_edit_in_the_same_tick_is_seen_while_racy(
+        self, tmp_path: Path, clock: Clock
+    ) -> None:
         path = write_config(tmp_path, branch_config("aaaa"))
         before = path.stat()
+        clock.at(max(before.st_mtime_ns, before.st_ctime_ns))
         first = load_meta_worktree_spec(tmp_path)
         assert first is not None and first.branch == "aaaa"
         path.write_text(branch_config("bbbb"))
@@ -150,6 +226,10 @@ class TestInvalidation:
         path = write_config(tmp_path, HYBRID)
         assert load_meta_worktree_spec(tmp_path) is not None
         path.unlink()
+        assert load_meta_worktree_spec(tmp_path) is None
+
+    def test_a_directory_at_the_config_path_is_no_config(self, tmp_path: Path) -> None:
+        (tmp_path / ".claude" / "hooks-daemon.yaml").mkdir(parents=True)
         assert load_meta_worktree_spec(tmp_path) is None
 
     def test_config_appearing_later_is_seen(self, tmp_path: Path) -> None:
