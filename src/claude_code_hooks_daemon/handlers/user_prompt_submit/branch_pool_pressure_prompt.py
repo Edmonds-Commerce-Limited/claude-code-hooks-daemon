@@ -58,10 +58,9 @@ class BranchPoolPressurePromptHandler(BranchLadderSurface, UserPromptSubmitHandl
         """The project root removal may act on; never a guessed working directory."""
         if self._project_root_override is not None:
             return self._project_root_override
-        try:
-            return ProjectContext.project_root()
-        except RuntimeError:
+        if not ProjectContext.is_initialized():
             return None
+        return ProjectContext.project_root()
 
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Allow the prompt, with the due ladder lines as context."""

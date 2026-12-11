@@ -19,10 +19,12 @@ from claude_code_hooks_daemon.core.branch_handover import (
     WORKTREE_GRACE_SECONDS,
     HandoverRemoval,
     handed_over,
+    open_pr_branches,
     remove_handed_over,
 )
 from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_handed_over
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
+from claude_code_hooks_daemon.utils.github_issue_validity import LIST_LIMIT, GhError
 
 #: A clock past every worktree's grace period.
 LATER = time.time() + 2 * WORKTREE_GRACE_SECONDS
@@ -434,6 +436,25 @@ class TestOpenPullRequests:
     def test_a_failed_lookup_keeps_everything(self, repo: Path) -> None:
         _commit_on(repo, "feat", "main", "feat")
         _merge_into_main(repo, "feat")
-        removal = sweep_handed_over(repo, BranchesConfig(), pr_lookup=lambda _repo: None)
+
+        def unreadable(_repo: Path) -> frozenset[str]:
+            raise GhError("gh: offline")
+
+        removal = sweep_handed_over(repo, BranchesConfig(), pr_lookup=unreadable)
         assert removal.local == ()
         assert _git(repo, "branch", "--list", "feat") != ""
+
+    def test_the_listing_names_every_head_and_base(self, tmp_path: Path) -> None:
+        rows = '[{"headRefName": "feat", "baseRefName": "main"}, {"headRefName": "fix"}]'
+        assert open_pr_branches(tmp_path, run_gh=lambda _args: rows) == {"feat", "main", "fix"}
+
+    def test_an_unreadable_listing_raises(self, tmp_path: Path) -> None:
+        with pytest.raises(GhError, match="no JSON"):
+            open_pr_branches(tmp_path, run_gh=lambda _args: "not json")
+        with pytest.raises(GhError, match="no list"):
+            open_pr_branches(tmp_path, run_gh=lambda _args: "{}")
+
+    def test_a_listing_at_the_limit_may_be_short_and_raises(self, tmp_path: Path) -> None:
+        full = "[" + ",".join(['{"headRefName": "x"}'] * LIST_LIMIT) + "]"
+        with pytest.raises(GhError, match="may be incomplete"):
+            open_pr_branches(tmp_path, run_gh=lambda _args: full)

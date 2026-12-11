@@ -46,6 +46,7 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_WORKTREE,
     created_branches,
@@ -194,7 +195,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             labels = read_labels(self._project_root() / LABELS_RELATIVE_PATH)
             count = open_work_charge(cwd, self._branches, labels=labels)
         except RuntimeError as exc:
-            logger.warning("branch_creation_guard: the open pool could not be counted: %s", exc)
+            log_and_continue(
+                logger,
+                exc,
+                reason="branch_creation_guard: the open pool could not be counted; "
+                "nothing is refused for being over the cap",
+                level=logging.WARNING,
+            )
             return []
         cap = self._branches.effective_wip_cap()
         if count <= cap:

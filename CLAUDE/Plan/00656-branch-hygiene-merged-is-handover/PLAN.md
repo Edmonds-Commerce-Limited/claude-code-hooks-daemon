@@ -31,7 +31,7 @@ branch's tip is always an ancestor of the branch it landed in.
   lines: the existing protected/special-branch config) are never auto-removed.
 - **R2 AUTO-RUN AND INFORM.** The daemon removes R1-proven branches with no
   question asked: the local branch and its worktree when clean, and the remote
-  copy too (owner ruling). It also runs the expired-scratch sweep. The session's
+  copy too (owner ruling). It also runs the expired-scratch sweep (Task 2.8). The session's
   next prompt carries ONE line saying what was removed. Unmerged work, dirty
   worktrees and anything not proven stay with a person. Remote deletes go
   through the existing safe-delete proof path with a tip re-check before delete.
@@ -69,8 +69,7 @@ branch's tip is always an ancestor of the branch it landed in.
 - [x] ✅ **Task 2.1**: R1 handover predicate (remote holder, transitive, special
   branches never removable), reusing the existing ancestry code.
 - [x] ✅ **Task 2.2**: R2 auto-removal (local, clean worktree, remote via the
-  proof path with a tip re-check), expired-scratch sweep (`scratch-sweep-apply`
-  in a child process), one line on the next prompt.
+  proof path with a tip re-check), one line on the next prompt.
 - [x] ✅ **Task 2.7**: Review fixes (`subagent-reports/261211-review-639-opus.md`):
   B1 live holder check before a local delete; B2 no hand-over without commits of
   its own, worktree grace; I1 kept count in the one line; I2 proof re-run before
@@ -82,6 +81,12 @@ branch's tip is always an ancestor of the branch it landed in.
 - [x] ✅ **Task 2.4**: R4 drop the running-agent hand-over state from the stop
   gate. Out of scope: `branch_block` keeps its own state.
 - [x] ✅ **Task 2.5**: R5 pool warning once per pool or ledger change.
+- [ ] ⬜ **Task 2.8**: R2 expired-scratch sweep in the same automatic run. Taken out
+  of the v3.80.0 PR: run as a child process, it needs a bandit suppression only the
+  owner may add, and run in-process it prints into the daemon's output. Route: move
+  the `scratch-sweep-apply` apply core out of `daemon/cli.py` into a core function
+  that returns its result instead of printing, then call it from
+  `core/branch_hygiene_runner.py` and add its count to the one line.
 - [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked
   on the teamchat history contract (Plan 00636 Task 1.2):
   the teamchat history adapter (`utils/owner_wait_bus.py`) has no verified

@@ -17,8 +17,6 @@ The remote-delete proof now also accepts a feature that is patch-equivalent on a
 
 While the open pool is over `branches.wip.cap` (block mode), any Agent/Task dispatch and a new plan (`mkplan.bash`, not `--journal`) are refused as well as branch creation and the stop. Every other tool call passes. Under that cap nothing refuses: a dormant branch or a full or stale merged pool is named as a warning when a branch is created, not a refusal. The parked pool keeps its own cap, since a park is meant to be short.
 
-The same automatic run also applies the expired-scratch housekeeping step (`scratch-sweep-apply`), each entry archived and restorable, and its count rides in the same one line.
-
 The stop gate no longer hands a branch over to a running agent: a work-queue record, a worktree lock or a `.claude/worktrees/` directory is a claim, and a claim never counts.
 
 The pool warning is said once per session and pool, and again only when the pool's count or branches change, instead of on every tool call and prompt at the very strong level.

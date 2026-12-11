@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import logging
-import subprocess
 import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -44,8 +43,17 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
 from claude_code_hooks_daemon.core.holder_refs import HOLDERS_PREFIX, local_patterns, to_remote
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, matches_any_glob
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
+from claude_code_hooks_daemon.utils.github_issue_validity import (
+    LIST_LIMIT,
+    GhError,
+    GhRunner,
+    make_gh_runner,
+)
 
 logger = logging.getLogger(__name__)
+
+#: The pull request fields that name the branches an open pull request needs.
+_PR_FIELDS: Final[str] = "headRefName,baseRefName"
 
 _REMOTES_PREFIX: Final[str] = "refs/remotes/"
 #: Names shown in the one-line summary before it says how many more.
@@ -322,36 +330,27 @@ def _twin(name: str, remote_tips: dict[str, str], default: str) -> bool:
     )
 
 
-def open_pr_branches(repo: Path) -> frozenset[str] | None:
-    """Head and base branch names of every open pull request; None when unknown.
+def open_pr_branches(repo: Path, run_gh: GhRunner | None = None) -> frozenset[str]:
+    """Head and base branch names of every open pull request.
 
-    One ``gh pr list`` per run. None (gh missing, failing or unparseable) means the
-    caller keeps every branch: an open pull request must never lose its branch.
+    One ``gh pr list`` per run. A listing as long as the limit may have stopped
+    short, so it is refused like any other unreadable answer: an open pull request
+    must never lose its branch.
+
+    Raises:
+        GhError: When gh is missing or failing, or its answer is unreadable or may
+            be incomplete. The caller then keeps every branch.
     """
-    argv = ["gh", "pr", "list", "--state", "open", "--limit", "1000"]
-    argv += ["--json", "headRefName,baseRefName"]
+    run = run_gh if run_gh is not None else make_gh_runner(cwd=repo)
+    out = run(["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", _PR_FIELDS])
     try:
-        done = subprocess.run(
-            argv,
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=Timeout.GIT_LS_REMOTE,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("branch_handover: open pull requests unreadable (%s); keeping all", exc)
-        return None
-    if done.returncode != 0:
-        logger.warning("branch_handover: gh pr list failed: %s", done.stderr.strip())
-        return None
-    try:
-        rows = json.loads(done.stdout)
-    except json.JSONDecodeError:
-        logger.warning("branch_handover: gh pr list printed no JSON; keeping all")
-        return None
+        rows = json.loads(out)
+    except json.JSONDecodeError as exc:
+        raise GhError("gh pr list printed no JSON") from exc
     if not isinstance(rows, list):
-        return None
+        raise GhError("gh pr list printed no list")
+    if len(rows) >= LIST_LIMIT:
+        raise GhError(f"gh pr list returned {LIST_LIMIT} open pull requests; may be incomplete")
     return frozenset(
         value
         for row in rows

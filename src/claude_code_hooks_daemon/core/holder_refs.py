@@ -17,6 +17,7 @@ from typing import Final
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,7 @@ def fetch_holder_refs(repo: Path, config: BranchesConfig) -> bool:
         "--quiet",
         config.remote,
         *specs,
-        timeout=Timeout.GIT_FETCH_BACKGROUND,
+        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
     )
     if done.returncode != 0:
         logger.warning("holder refs: fetch from %s failed: %s", config.remote, done.stderr.strip())
