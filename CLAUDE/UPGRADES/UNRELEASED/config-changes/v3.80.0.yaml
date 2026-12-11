@@ -60,6 +60,17 @@ config_changes:
       example_yaml: |
         branches:
           holder_namespaces: ["refs/heads/*", "refs/archive/*"]
+  removed:
+    - key: branches.evacuation_quiet_minutes
+      description: >-
+        Merged-worktree scratch is no longer archived, so there is no quiet
+        period to wait out (issue #632): the leftovers of a proven-merged
+        worktree are deleted with it. The branches block rejects unknown keys,
+        so a config that still sets evacuation_quiet_minutes fails to load
+        until the key is deleted.
+      migration_note: >-
+        Delete evacuation_quiet_minutes from branches in
+        .claude/hooks-daemon.yaml.
   changed:
     - key: handlers.pre_tool_use.ancestry_preserving_merge
       description: >-

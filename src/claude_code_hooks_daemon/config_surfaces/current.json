@@ -193,10 +193,6 @@
       "model": "BranchEvacuationConfig",
       "open": false
      },
-     "evacuation_quiet_minutes": {
-      "kind": "scalar",
-      "type": "int"
-     },
      "exempt": {
       "items": {
        "kind": "scalar",

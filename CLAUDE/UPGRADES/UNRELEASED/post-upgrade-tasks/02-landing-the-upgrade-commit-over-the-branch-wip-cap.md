@@ -1,6 +1,6 @@
 # Task: Landing the upgrade commit in a repo over the branch WIP cap
 
-**Type**: workflow
+**Type**: workflow-change
 **Severity**: recommended
 **Applies to**: projects whose open work branches are past `branches.wip.cap` plus `branches.wip.creation_grace`
 **Idempotent**: yes

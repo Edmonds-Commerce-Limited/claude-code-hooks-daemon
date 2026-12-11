@@ -7052,11 +7052,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
 
 #: ``scratch-sweep``'s default budget: the whole run, not one entry (Plan 00627 Task 1.7).
 SCRATCH_SWEEP_DEFAULT_SECONDS: Final[float] = 300.0
-SECONDS_PER_MINUTE: Final[float] = float(Timeout.SECONDS_PER_MINUTE)
 SECONDS_PER_HOUR: Final[float] = float(Timeout.SECONDS_PER_HOUR)
-#: A finished background record is never released sooner than this, whatever
-#: ``branches.evacuation_quiet_minutes`` says (0 must not release at once).
-FINISHED_RELEASE_MIN_QUIET_SECONDS: Final[float] = SECONDS_PER_MINUTE
 SCRATCH_SWEEP_DEFAULT_MAX_INODES: Final[int] = 5_000_000
 
 
@@ -7730,10 +7726,6 @@ class _ScratchSources:
     store_checkout: Path | None = None
     #: Other checkouts' background records that may name this root (an evacuation).
     extra_background: tuple[Path, ...] = ()
-    #: Release the hold of a background command not shown running (no pid, or an exited one)
-    #: once its entry has been quiet this many minutes (a merged worktree's evacuation,
-    #: N846); None keeps every hold, as every scratch-sweep path does.
-    release_finished_after_minutes: float | None = None
     #: Classify a young entry's repositories too (a merged worktree's evacuation, N846).
     classify_young_repos: bool = False
     #: A merged worktree's evacuation: an unreadable git pointer is a note, not a refusal of the sweep (N859).
@@ -7795,7 +7787,6 @@ class _ScratchSources:
                 path,
                 now=self.wall_clock(),
                 max_age_hours=max_age,
-                release_finished=self.release_finished_after_minutes is not None,
             )
             for path in (self.background_file, *self.extra_background)
         ]
@@ -7865,14 +7856,6 @@ class _ScratchSources:
             open_paths=reading.open_paths,
             process_texts=reading.texts,
             skipped_other_users=reading.skipped_other_users,
-            finished_quiet_seconds=(
-                None
-                if self.release_finished_after_minutes is None
-                else max(
-                    self.release_finished_after_minutes * SECONDS_PER_MINUTE,
-                    FINISHED_RELEASE_MIN_QUIET_SECONDS,
-                )
-            ),
         )
         return scratch_sweep.run_sweep(
             sweep_root,

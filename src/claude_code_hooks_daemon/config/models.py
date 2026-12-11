@@ -2674,21 +2674,12 @@ class BranchesConfig(BaseModel):
             the loose ref file's time, else the tip commit's date. Older than this the
             branch is merged
             again.
-        evacuation_quiet_minutes: How long an entry in a MERGED worktree's
-            ``untracked/scratch/`` must have been unchanged before its age
-            alone stops holding the worktree. ``branch-sweep --clean --apply``
-            and ``worktree-reap --reap`` archive such an entry (restorable) and
-            then remove the worktree, instead of waiting for its scratch TTL.
-            An entry something is using, and a kept, protected or stuck one,
-            still holds it. ``0`` archives a young entry at once. Plain
-            ``scratch-sweep --apply`` keeps honouring the TTL
     """
 
     model_config = ConfigDict(extra="forbid")
 
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
     unstarted_grace_hours: int = Field(default=24, ge=1)
-    evacuation_quiet_minutes: int = Field(default=60, ge=0)
     home: list[str] = Field(default_factory=list)
     home_commit: bool = True
     remote: str = Field(default="origin", min_length=1)
@@ -2965,9 +2956,7 @@ class ScratchConfig(BaseModel):
         default=24,
         description=(
             "Upper limit on how long a tracked background command keeps the scratch "
-            "entries it names LIVE in scratch-sweep; a merged worktree's evacuation "
-            "releases one with no running process recorded once the entry is quiet "
-            "(branches.evacuation_quiet_minutes); a recorded pid that still runs also "
+            "entries it names LIVE in scratch-sweep; a recorded pid that still runs "
             "holds past it"
         ),
     )

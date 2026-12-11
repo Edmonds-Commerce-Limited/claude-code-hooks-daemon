@@ -64,28 +64,33 @@ def _marker_inside(path: Path, depth: int = _MARKER_DEPTH) -> bool:
 
 
 def _leftovers(worktree: Path, run_fn: Callable[..., Any]) -> tuple[str, ...] | None:
-    """Untracked and ignored top paths of ``worktree``; None when git cannot list them."""
-    found: list[str] = []
-    for extra in ((), ("--ignored",)):
-        listing = run_fn(
-            worktree, "ls-files", "-z", "--others", *extra, "--exclude-standard", "--directory"
-        )
-        if listing.returncode != 0:
-            return None
-        found.extend(each for each in listing.stdout.split("\0") if each)
+    """Ignored top paths of ``worktree``; None when git cannot list them.
+
+    Untracked, non-ignored paths are not leftovers: they may be work never added, and
+    :func:`_tracked_clean` refuses the worktree while one exists.
+    """
+    listing = run_fn(
+        worktree, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"
+    )
+    if listing.returncode != 0:
+        return None
+    found = (each for each in listing.stdout.split("\0") if each)
     return tuple(dict.fromkeys(each for each in found if each.rstrip("/") != ".git"))
 
 
 def _tracked_clean(worktree: Path, run_fn: Callable[..., Any]) -> bool:
-    """True when git reads the tree and no tracked path has a change (untracked is not one)."""
-    status = run_fn(worktree, "status", "--porcelain", "--untracked-files=no")
+    """True when git reads the tree and it has no tracked change and no untracked file.
+
+    An untracked, non-ignored file may be source work never added, so it keeps the tree.
+    """
+    status = run_fn(worktree, "status", "--porcelain")
     return status.returncode == 0 and not status.stdout.strip()
 
 
 def merged_leftovers_disposable(
     worktree: Path, blockers: Sequence[str], *, run_fn: Callable[..., Any] = run_git
 ) -> bool:
-    """True when every blocker is an untracked or ignored leftover that may be deleted.
+    """True when every blocker is an ignored leftover that may be deleted.
 
     No git check failure among the blockers, no tracked change, and no keep marker in
     the worktree. Liveness and the lock are read at the deletion itself.
@@ -143,7 +148,9 @@ def _refusal(
     if live is not None:
         return live
     if not _tracked_clean(worktree, run_fn):
-        return "a tracked path has a change (or git could not read the tree)"
+        return (
+            "a tracked path has a change, an untracked file exists (or git could not read the tree)"
+        )
     return None
 
 
@@ -155,7 +162,7 @@ def dispose_leftovers(
     run_fn: Callable[..., Any] = run_git,
     now: float | None = None,
 ) -> Disposal:
-    """Delete ``worktree``'s untracked and ignored leftovers; one event line when it does."""
+    """Delete ``worktree``'s ignored leftovers; one event line when it does."""
     name = worktree.name
     refusal = _refusal(worktree, process_cwds, run_fn)
     leftovers = _leftovers(worktree, run_fn)

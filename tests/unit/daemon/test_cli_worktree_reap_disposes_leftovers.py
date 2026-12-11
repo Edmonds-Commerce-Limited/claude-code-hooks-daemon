@@ -103,6 +103,33 @@ def test_a_merged_worktree_with_leftovers_is_removed_with_its_branch_and_events(
     assert "REAPED" in capsys.readouterr().out
 
 
+def _sweep(repo: Path) -> int:
+    return cmd_branch_sweep(
+        argparse.Namespace(
+            budget_ms=None,
+            project_root=repo,
+            json=False,
+            all=False,
+            clean=True,
+            dry_run=False,
+            remote=False,
+            apply=True,
+        )
+    )
+
+
+def test_branch_sweep_keeps_a_worktree_holding_an_untracked_source_file(repo: Path) -> None:
+    (repo / ".claude" / "hooks-daemon").mkdir(parents=True)
+    moved = repo / "elsewhere" / _NAME
+    moved.parent.mkdir()
+    _git(repo, "worktree", "move", str(_worktree(repo)), str(moved))
+    source = moved / "never_added.py"
+    source.write_text("work = 1\n", encoding="utf-8")
+    _sweep(repo)
+    assert source.read_text(encoding="utf-8") == "work = 1\n"
+    assert _events(repo) == []
+
+
 def test_branch_sweep_clean_apply_disposes_the_same_way(repo: Path) -> None:
     (repo / ".claude" / "hooks-daemon").mkdir(parents=True)
     # Under .claude/worktrees Claude Code owns the checkout; the sweep acts elsewhere.

@@ -32,7 +32,7 @@ def worktree(tmp_path: Path) -> Path:
     main = tmp_path / "main"
     main.mkdir()
     _git(main, "init", "-q", "-b", "main")
-    (main / ".gitignore").write_text("untracked/\n.claude/reports/\n")
+    (main / ".gitignore").write_text("untracked/\n.claude/reports/\ncommit-msg.txt\n")
     (main / "tracked.txt").write_text("t")
     _git(main, "add", ".")
     _git(main, "commit", "-q", "-m", "init")
@@ -54,6 +54,10 @@ def _blockers(wt: Path) -> tuple[str, ...]:
 class TestDisposable:
     def test_leftovers_only_is_disposable(self, worktree: Path) -> None:
         assert merged_leftovers_disposable(worktree, _blockers(worktree)) is True
+
+    def test_an_untracked_source_file_is_not(self, worktree: Path) -> None:
+        (worktree / "new_module.py").write_text("work = 1\n")
+        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is False
 
     def test_a_modified_tracked_file_is_not(self, worktree: Path) -> None:
         (worktree / "tracked.txt").write_text("changed")
@@ -120,6 +124,18 @@ class TestDispose:
         )
         assert result.deleted is False
         assert "scratch-keep" in result.lines[0]
+        assert (worktree / "untracked").exists()
+
+    def test_an_untracked_source_file_is_never_deleted(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        source = worktree / "new_module.py"
+        source.write_text("work = 1\n")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert source.read_text() == "work = 1\n"
         assert (worktree / "untracked").exists()
 
     def test_tracked_changes_refuse(self, worktree: Path, tmp_path: Path) -> None:
