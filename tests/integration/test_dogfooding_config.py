@@ -136,6 +136,8 @@ class TestDogfoodingConfiguration:
                 # Opt-in transcript mining (Plan 00274); dogfood enablement is a
                 # deliberate main-thread act after merge, not a default.
                 "skill_opportunity_detector",
+                # Ships disabled by default; a project opts in deliberately.
+                "human_approval_check",
             }
         )
 
