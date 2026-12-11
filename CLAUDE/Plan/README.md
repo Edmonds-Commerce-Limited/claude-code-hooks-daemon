@@ -8,7 +8,6 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
-- [00657: scratch and worktree size gate](00657-scratch-and-worktree-size-gate/PLAN.md) - In Progress (issue #632: scratch deleted outright when due, merged worktree leftovers deleted with the worktree, scratch-reference docs QA check, purge-archives)
 - [00656: branch hygiene merged is handover](00656-branch-hygiene-merged-is-handover/PLAN.md) - In Progress, High (owner-approved Q14 spec: a branch whose tip is in another remote branch is handed over and auto-removed local and remote; selective over-cap blocking; quiet pool warning; one teamchat exit for an over-cap stop)
 
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - In Progress (owner request: plans and journals on an orphan `plans` branch mounted at `CLAUDE/Plan`, linked to code commits by trailers, so plan-only commits run no code CI; Phase 1 design written (DESIGN.md, TRIALS.md, INVENTORY.md); next: the owner's review in the hooks-daemon question 3 thread, then the Phase 2 dogfood)
@@ -209,6 +208,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00657: scratch and worktree size gate](Completed/00657-scratch-and-worktree-size-gate/PLAN.md) - Complete at merges of PR 642 (`caeba9e0a`) and 647 (`ad433acb4`) + the archiving commit (GitHub #632: due scratch is deleted outright, never archived; a merged worktree's untracked leftovers go with it in worktree-reap and branch-sweep; scratch-reference docs QA check; purge-archives; release note 005)
+
 - [00655: merge commit only landings](Completed/00655-merge-commit-only-landings/PLAN.md) - Complete at merges of PR 633 (`e855dcd9b`), 634 (`a24c93147`), 635 (`bfacf971f`) and 636 (`7eff0f24a`) + the archiving commit (GitHub #629: guards block squash, ff-only and cherry-pick landings, non-merge pushes and re-landed topics)
 
 - [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured, then trimmed transcript reads, caches, the git scan and three whole-tree jobs, plus a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after)
@@ -267,8 +268,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00609: tracked hook wrappers machine independent](Completed/00609-tracked-hook-wrappers-machine-independent/PLAN.md) - Complete at merge `8ea7c03c6` (CI run 43822592185 green) + the archiving commit (generated wrappers resolve the checkout root at run time and carry no machine-specific path; the daemon publishes an overflowing socket location in a file the wrapper trusts only for its own checkout; an older `init.sh` PID-path boundary defect fixed in the same merge; release note 085)
 
-- [00608: provision sh provisions the relay binary](Completed/00608-provision-sh-provisions-the-relay-binary/PLAN.md) - Complete at merge `71bc70cfd` (main CI run 43780371862 green) + the archiving commit (a foreground `provision.sh` provisions the relay binary through `relay_deploy --check`, a background run reports it; review fixes `a3707d629`; release note 078; follow-ups: repair at daemon startup, log the silent branch, repair state in `status`)
-
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -325,15 +324,15 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 548 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 549 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 80 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 79 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 80 + 548 + 14 = **642 folders**, spanning
+- **Folder-to-number reconciliation**: 79 + 549 + 14 = **642 folders**, spanning
   **638 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names

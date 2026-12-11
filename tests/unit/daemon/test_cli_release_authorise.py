@@ -116,3 +116,25 @@ class TestCmd:
         assert args.func is cmd_release_authorise
         assert (args.teamchat, args.team, args.json) == ("$e", "t", True)
         assert AUTHORISATION_FILE.endswith("release-authorisation.json")
+
+
+class TestGrantArgs:
+    """#646 part C: ``--args`` names the release a standing grant is used for."""
+
+    def test_args_reach_authorise(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        _config(tmp_path, "version: '2.0'\nrelease_authorise:\n  teams: [hooks-daemon]\n")
+        namespace = _namespace()
+        namespace.args = ["minor", "accept-wip"]
+        with patch(
+            "claude_code_hooks_daemon.daemon.cli.authorise", return_value=_accepted()
+        ) as mocked:
+            assert cmd_release_authorise(namespace) == 0
+        assert mocked.call_args.kwargs["requested_args"] == ["minor", "accept-wip"]
+
+    def test_no_args_passes_none(self, tmp_path: Path) -> None:
+        _config(tmp_path, "version: '2.0'\nrelease_authorise:\n  teams: [hooks-daemon]\n")
+        with patch(
+            "claude_code_hooks_daemon.daemon.cli.authorise", return_value=_accepted()
+        ) as mocked:
+            assert cmd_release_authorise(_namespace()) == 0
+        assert mocked.call_args.kwargs["requested_args"] is None
