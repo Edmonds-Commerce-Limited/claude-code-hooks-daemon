@@ -59,30 +59,35 @@ branch's tip is always an ancestor of the branch it landed in.
 
 ### Phase 1: Read and map
 
-- [ ] ⬜ **Task 1.1**: Map the pool and caps (Plans 00558, 00571, 00619), the
+- [x] ✅ **Task 1.1**: Map the pool and caps (Plans 00558, 00571, 00619), the
   stop and creation guards, the sweep, the safe-delete proof (00206, 00254), the
   park marker (00617, 00624), the running-agent hand-over and the special-branch
   config; record the map in this plan's journal.
 
 ### Phase 2: Implement, TDD, one requirement at a time
 
-- [ ] ⬜ **Task 2.1**: R1 handover predicate (remote holder, transitive, special
+- [x] ✅ **Task 2.1**: R1 handover predicate (remote holder, transitive, special
   branches never removable), reusing the existing ancestry code.
-- [ ] ⬜ **Task 2.2**: R2 auto-removal (local, clean worktree, remote via the
+- [ ] 🔄 **Task 2.2**: R2 auto-removal (local, clean worktree, remote via the
   proof path with a tip re-check), expired-scratch sweep, one line on the next
-  prompt.
-- [ ] ⬜ **Task 2.3**: R3 selective blocking over the cap (dispatch, new plan,
+  prompt. Removal and the one line are done; the expired-scratch sweep is not yet
+  wired into the automatic run.
+- [x] ✅ **Task 2.3**: R3 selective blocking over the cap (dispatch, new plan,
   branch creation, stop).
-- [ ] ⬜ **Task 2.4**: R4 drop the running-agent hand-over state from the stop
+- [x] ✅ **Task 2.4**: R4 drop the running-agent hand-over state from the stop
   gate.
-- [ ] ⬜ **Task 2.5**: R5 pool warning once per pool or ledger change.
-- [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop.
+- [x] ✅ **Task 2.5**: R5 pool warning once per pool or ledger change.
+- [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked:
+  the teamchat history adapter (`utils/owner_wait_bus.py`) has no verified
+  contract and reports the questions room unreadable, so today there is no exit
+  and the block-count fallback applies, which R6 requires where teamchat is
+  unavailable.
 
 ### Phase 3: Ship
 
-- [ ] ⬜ **Task 3.1**: Targeted tests, ruff, black --check, mypy on touched files.
-- [ ] ⬜ **Task 3.2**: Config-changes entry under v3.81.0 if a default changes;
-  release callout for the behaviour change.
+- [x] ✅ **Task 3.1**: Targeted tests, ruff, black --check, mypy on touched files.
+- [x] ✅ **Task 3.2**: Config-changes entry under v3.80.0 if a default changes (none
+  changed); release callout for the behaviour change.
 - [ ] ⬜ **Task 3.3**: PR into main (not merged: main frozen until v3.80.0 ships).
 
 ## Success Criteria
@@ -98,8 +103,8 @@ branch's tip is always an ancestor of the branch it landed in.
 - [ ] An over-cap stop passes only on open teamchat questions citing every
   remaining branch.
 - [ ] Targeted tests and static checks pass; the change sits in the
-  pending-release holding area (CHANGELOG Unreleased and the v3.81.0 upgrade
-  notes) until v3.81.0 ships.
+  pending-release holding area (CHANGELOG Unreleased and the v3.80.0 upgrade
+  notes) until v3.80.0 ships (owner folded this plan into v3.80.0).
 
 ## Delivery & Milestones
 
