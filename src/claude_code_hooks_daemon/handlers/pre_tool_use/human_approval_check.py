@@ -384,8 +384,13 @@ def _is_age(value: object) -> bool:
 
 
 class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
-    """Deny a coordinator seat's destructive act that cites no human approval."""
+    """Deny a coordinator seat's destructive act that cites no human approval.
 
+    Off by default (``default_enabled``): the owner has not yet reviewed the
+    coordinator-level behaviours. A project opts in with ``enabled: true``.
+    """
+
+    default_enabled = False
     _mode: str | None = MODE_ADVISE
     _coordinator_seats_only: bool | None = True
     _require_question: bool | None = False
@@ -541,7 +546,8 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
             "line never counts. A sub-agent of a declared coordinator seat is judged as "
             "the seat and cites the same way. The cite is checked with `teamchat verify "
             "<id> --room questions`. `mode: advise` only reports (it allows every "
-            "refusal); `mode: block` denies. A session with no team seat is never affected."
+            "refusal); `mode: block` denies. A session with no team seat is never affected. "
+            "Disabled by default pending the owner's review; enable it with `enabled: true`."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
