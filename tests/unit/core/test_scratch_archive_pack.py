@@ -22,7 +22,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import scratch_archive_pack as pack_mod
-from claude_code_hooks_daemon.core.scratch_archive import ArchiveStore, new_archive_id
+from claude_code_hooks_daemon.core.scratch_archive import ArchiveStore
 from claude_code_hooks_daemon.core.scratch_archive_claim import (
     Claimed,
     TreeListing,
@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.core.scratch_archive_pack import (
     verify,
     verify_remaining,
 )
+from tests.support.archive_ids import new_archive_id
 
 SUBPROCESS_SECONDS = 60
 

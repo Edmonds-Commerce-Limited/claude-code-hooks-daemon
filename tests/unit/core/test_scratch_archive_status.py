@@ -20,13 +20,13 @@ from claude_code_hooks_daemon.core.scratch_archive import (
     ExpiredEvent,
     KeepEvent,
     StoreAbsent,
-    new_archive_id,
 )
 from claude_code_hooks_daemon.core.scratch_archive_status import (
     ArchiveStatus,
     read_status,
     render_status,
 )
+from tests.support.archive_ids import new_archive_id
 
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 PACKED = "2026-11-20T00:00:00+00:00"

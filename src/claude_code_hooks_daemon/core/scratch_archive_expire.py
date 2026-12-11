@@ -26,12 +26,8 @@ here is :func:`_unlink_expired`.
 from __future__ import annotations
 
 import logging
-import os
-import stat
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
 
 from claude_code_hooks_daemon.core.scratch_archive import (
     ArchiveRecord,
@@ -40,8 +36,6 @@ from claude_code_hooks_daemon.core.scratch_archive import (
     ExpiredEvent,
     IndexRead,
     KeepEvent,
-    archive_file_name,
-    fsync_dir,
     parse_instant,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -51,7 +45,6 @@ _LOG = logging.getLogger(__name__)
 #: The longest keep reason, after its whitespace is collapsed.
 MAX_KEEP_REASON_CHARS = 500
 
-ExpiryKind = Literal["expired", "finished", "held", "absent"]
 
 
 class Incomplete(Exception):
@@ -62,8 +55,6 @@ class KeepRefused(Exception):
     """The keep was not recorded."""
 
 
-class ExpiryRefused(Exception):
-    """The expiry run did not start; nothing was changed."""
 
 
 class Due(Exception):
@@ -74,13 +65,6 @@ class _Hold(Exception):
     """This archive does not expire now."""
 
 
-@dataclass(frozen=True)
-class ExpiryOutcome:
-    """What one expiry run did with one archive id, and why."""
-
-    archive_id: str
-    outcome: ExpiryKind
-    reason: str
 
 
 def records_of(index: IndexRead, archive_id: str) -> tuple[ArchiveRecord, ...]:
@@ -271,33 +255,8 @@ def _select(records: tuple[ArchiveRecord, ...], entry: str | None) -> ArchiveRec
     raise KeepRefused(f"the archive holds no entry {entry!r}")
 
 
-def _lstat_archive(store: ArchiveStore, archive_id: str) -> os.stat_result | None:
-    found: os.stat_result | None = None
-    try:
-        found = os.lstat(archive_file_name(archive_id), dir_fd=store.dir_fd)
-    except FileNotFoundError as exc:
-        log_and_continue(
-            _LOG,
-            exc,
-            reason=f"archive {archive_id} has no file; the caller reports it absent",
-            level=logging.DEBUG,
-        )
-    return found
 
 
-def _unlink_expired(store: ArchiveStore, archive_id: str, expected: os.stat_result) -> bool:
-    """Unlink the archive if it is still the regular file ``expected`` saw; return whether it was."""
-    name = archive_file_name(archive_id)
-    try:
-        info = os.lstat(name, dir_fd=store.dir_fd)
-    except FileNotFoundError:
-        return False
-    same = (info.st_ino, info.st_dev) == (expected.st_ino, expected.st_dev)
-    if not same or not stat.S_ISREG(info.st_mode):
-        return False
-    os.unlink(name, dir_fd=store.dir_fd)
-    fsync_dir(store.dir_fd)
-    return True
 
 
 def _decide(
@@ -318,75 +277,5 @@ def _decide(
     return now
 
 
-def expire_due(
-    store: ArchiveStore,
-    *,
-    clock: Callable[[], datetime],
-    retention_hours: Mapping[str, float],
-    still_referenced: Callable[[tuple[ArchiveRecord, ...]], bool],
-) -> tuple[ExpiryOutcome, ...]:
-    """Delete every complete archive past its effective expiry; one outcome per id.
-
-    ``still_referenced`` is the caller's fresh reference check (a tracked file
-    naming the entry); ``True`` or an exception holds the id, as does an
-    exception or a zone-less instant from ``clock``. A torn index or events
-    tail raises :class:`ExpiryRefused` before anything changes. An id with an
-    ``expired`` event whose archive is still present is finished.
-    """
-    store.require_lock("expire")
-    index = store.read_index()
-    events = store.read_events()
-    if index.torn_tail or events.torn_tail:
-        raise ExpiryRefused("the index or events file has a torn final line; nothing expires")
-    done = expired_ids(events)
-    outcomes: list[ExpiryOutcome] = []
-    for archive_id in dict.fromkeys(r.archive_id for r in index.records):
-        outcomes.append(
-            _expire_one(
-                store,
-                index,
-                events,
-                archive_id,
-                finishing=archive_id in done,
-                clock=clock,
-                retention_hours=retention_hours,
-                still_referenced=still_referenced,
-            )
-        )
-    return tuple(outcomes)
 
 
-def _expire_one(
-    store: ArchiveStore,
-    index: IndexRead,
-    events: EventsRead,
-    archive_id: str,
-    *,
-    finishing: bool,
-    clock: Callable[[], datetime],
-    retention_hours: Mapping[str, float],
-    still_referenced: Callable[[tuple[ArchiveRecord, ...]], bool],
-) -> ExpiryOutcome:
-    now: datetime | None = None
-    if not finishing:
-        try:
-            records = complete_records(index, events, archive_id)
-            now = _decide(
-                records,
-                _keeps(events, archive_id),
-                clock=clock,
-                retention_hours=retention_hours,
-                still_referenced=still_referenced,
-            )
-        except Exception as exc:  # every doubt, the caller's included, holds the archive
-            return ExpiryOutcome(archive_id, "held", str(exc))
-    info = _lstat_archive(store, archive_id)
-    if info is None:
-        return ExpiryOutcome(archive_id, "absent", "no archive file")
-    if not stat.S_ISREG(info.st_mode):
-        return ExpiryOutcome(archive_id, "held", "the archive name is not a regular file")
-    if now is not None:
-        store.append_event(ExpiredEvent(archive_id=archive_id, at=now.isoformat()))
-    if not _unlink_expired(store, archive_id, info):
-        return ExpiryOutcome(archive_id, "held", "the archive changed; a rerun finishes it")
-    return ExpiryOutcome(archive_id, "finished" if finishing else "expired", "")

@@ -192,7 +192,6 @@ from claude_code_hooks_daemon.utils.cli_command import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
-    GitRepo,
     git_visible_ancestor_dirs,
     git_visible_paths,
     parse_worktree_porcelain,
@@ -256,7 +255,6 @@ if TYPE_CHECKING:
         ProjectHandlerHealthState,
     )
     from claude_code_hooks_daemon.daemon.tracemalloc_profile import TracemallocProfiler
-    from claude_code_hooks_daemon.daemon.worktree_evacuate import EvacuateSeams
     from claude_code_hooks_daemon.rule_explain.checks import CheckEntry
 
 # Test-runner module ``test-project-handlers`` shells out to. It is a dev-only
@@ -7322,7 +7320,6 @@ def _delete_due_scratch(sources: "_ScratchSources", sweep_root: Any, report: Any
     or in use, is left. A REFERENCED verdict does not hold an entry (Plan 00657).
     No archive store is opened and no lock is taken.
     """
-    from claude_code_hooks_daemon.core.scratch_archive_apply import ACTIONABLE
     from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
     from claude_code_hooks_daemon.core.scratch_deletion import (
         BYTES_PER_MB,
@@ -7335,7 +7332,7 @@ def _delete_due_scratch(sources: "_ScratchSources", sweep_root: Any, report: Any
     sources = sources.with_shared_reading()
     resolved, relative = _scratch_relative_root(sources, sweep_root)
     events = (sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME
-    deletable = ACTIONABLE | {Verdict.REFERENCED}
+    deletable = {Verdict.DISPOSABLE, Verdict.UNCERTAIN, Verdict.REFERENCED}
     own_session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
 
     def live_in(root: Path, relative_root: str) -> Callable[[str], bool]:
@@ -7406,40 +7403,6 @@ def _project_config(repo: Path) -> Config:
         if path_exists(path, unreadable_means=True):
             return Config.load(path)
     return Config()
-
-
-def _print_unconfirmed_apply(parts: list[tuple[str, Any]]) -> None:
-    """What the housekeeping step removed: counts, paths and archive ids, never contents."""
-    from claude_code_hooks_daemon.core.scratch_archive_apply import (
-        OUTCOME_ARCHIVED,
-        RESTORE_COMMAND,
-    )
-    from claude_code_hooks_daemon.daemon.housekeeping import SCRATCH_SWEEP_APPLY_STEP
-
-    removed = [
-        (f"{root}/{entry.name}", entry.archive_id)
-        for root, result in parts
-        for entry in result.entries
-        if entry.outcome == OUTCOME_ARCHIVED
-    ]
-    noun = "entry" if len(removed) == 1 else "entries"
-    restore = RESTORE_COMMAND.format(archive_id="<archive id>")
-    print(
-        f"{SCRATCH_SWEEP_APPLY_STEP}: removed {len(removed)} {noun}, each archived and "
-        f"restorable with `{restore}`"
-    )
-    for path, archive_id in removed:
-        print(f"  - {path} archive {archive_id}")
-    for root, result in parts:
-        if not result.complete:
-            print(f"  {root}: INCOMPLETE: " + "; ".join(result.incomplete_reasons))
-    # Each root's pass runs the store's expiry, so the same archive can be reported per root.
-    expiries = {item.archive_id: item for _root, result in parts for item in result.expired}
-    for item in expiries.values():
-        reason = f": {item.reason}" if item.reason else ""
-        print(f"  archive {item.archive_id}: {item.outcome}{reason}")
-    for note in dict.fromkeys(note for _root, result in parts for note in result.notes):
-        print(f"  note: {note}")
 
 
 def _scratch_store_status(store_path: Path, retention_hours: Mapping[str, float]) -> "StoreStatus":
@@ -7519,28 +7482,6 @@ def _record_scratch_inventory(sources: "_ScratchSources", report: Any) -> None:
         )
     else:
         logger.debug("scratch inventory written: %d entries", len(refreshed.entries))
-
-
-def _scratch_pressure(sources: "_ScratchSources", report: Any, ttl_hours: float | None) -> Any:
-    """Pressure mode (Task 5.5) when ``report``'s own counts are at block, else None.
-
-    ``report`` is the apply run's fresh classification. The cached inventory is
-    never consulted, and no earlier level is carried forward: the mode only
-    ever widens what is packed, so a stale or incomplete reading never enters
-    it (F-BYPS F2). It is bound to the entries ``report`` counts, the number the
-    question names, so an entry that turns idle while the question waits is
-    never packed.
-    """
-    from claude_code_hooks_daemon.core import scratch_inventory
-    from claude_code_hooks_daemon.core.scratch_archive_apply import consent_to, pressure_for
-
-    caps = sources.config.scratch.caps
-    fresh = scratch_inventory.inventory_from_report(
-        report, now=sources.wall_clock(), caps=caps, previous=None
-    )
-    if fresh.incomplete:
-        return None
-    return consent_to(report, pressure_for(fresh.cap_level, caps, ttl_hours))
 
 
 #: The one running ``scratch-inventory-refresh`` child, if any (single-flight guard).
@@ -8389,18 +8330,8 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
     if apply and args.dry_run:
         print("ERROR: --apply and --dry-run contradict each other", file=sys.stderr)
         return 2
-    from claude_code_hooks_daemon.daemon import worktree_evacuate
-
     try:
-        # A merged worktree holding only scratch is archived first, then removed (N774).
-        main_root = GitRepo(repo).main_worktree_root()
-        report = branch_cleanup.clean_sweep(
-            repo,
-            branches,
-            dry_run=not apply,
-            remote=remote,
-            evacuate=worktree_evacuate.sweep_evacuator(main_root),
-        )
+        report = branch_cleanup.clean_sweep(repo, branches, dry_run=not apply, remote=remote)
     except (branch_inventory.BranchInventoryError, ValueError) as e:
         print(f"ERROR: branch-sweep --clean could not run for {repo}: {e}", file=sys.stderr)
         return 1
@@ -12100,7 +12031,6 @@ def cmd_worktree_reap(
     age_fn: "WorktreeAgeFn | None" = None,
     process_cwds_fn: "ProcessCwdsFn | None" = None,
     blockers_fn: "WorktreeBlockersFn | None" = None,
-    evacuate_seams: "EvacuateSeams | None" = None,
 ) -> int:
     """Report stale agent worktrees, and remove them only when asked.
 
@@ -12118,10 +12048,10 @@ def cmd_worktree_reap(
 
     A worktree whose removal would lose a path (``worktree_blockers``: ignored
     content such as scratch, which ``git status`` does not list and a plain
-    ``git worktree remove`` deletes) is kept, in the dry run too.
-    ``blockers_fn`` is the seam for that check. When every blocker is under
-    ``untracked/scratch/``, ``--reap`` offers to evacuate the scratch first
-    (:mod:`worktree_evacuate`); ``evacuate_seams`` are its test seams.
+    ``git worktree remove`` deletes) is kept, in the dry run too, unless the
+    branch is proven merged and nothing holds the worktree: then ``--reap``
+    deletes those leftovers with it (permanent, one event line).
+    ``blockers_fn`` is the seam for that check.
 
     Returns:
         0 when every worktree was reapable (or there are none), 1 when at least
@@ -12157,8 +12087,6 @@ def cmd_worktree_reap(
         judge_worktree,
         read_proof,
     )
-    from claude_code_hooks_daemon.daemon import worktree_evacuate
-
     repo_root = Path(getattr(args, "project_root", None) or get_project_path(None))
     reap_config = _branches_config(repo_root)
     resolved_default = git_sync.resolve_default_branch(reap_config, repo_root)
@@ -12305,9 +12233,6 @@ def cmd_worktree_reap(
                 locked_paths=locked_paths,
                 liveness_known=bool((process_cwds_fn or default_process_cwds)()),
                 blockers=blockers_of,
-                scratch_only_fn=lambda path: branch_cleanup.scratch_only(
-                    path, reap_config.cleanup_after_merge.regenerable
-                ),
                 disposable_fn=lambda path, found: merged_leftovers_disposable(
                     path, found, run_fn=git
                 ),
@@ -12327,19 +12252,6 @@ def cmd_worktree_reap(
         if fresh is None:
             return None, None
         return fresh, verdict_of(fresh, *read_holds())
-
-    def recheck_of(asked_state: WorktreeState) -> Callable[[], str | None]:
-        """Why ``asked_state``, judged again, is no longer removable; None while it still is."""
-
-        def recheck() -> str | None:
-            fresh, verdict = reread(asked_state)
-            if fresh is None or verdict is None:
-                return f"{asked_state.name}: no longer listed as an agent worktree"
-            if verdict.kind is VerdictKind.REMOVE:
-                return None
-            return verdict.line(asked_state.name)
-
-        return recheck
 
     holds, locked_paths = read_holds()
     refused = 0
@@ -12409,32 +12321,6 @@ def cmd_worktree_reap(
                     continue
                 state, verdict = fresh, fresh_verdict
                 asked = True
-        elif verdict.scratch_first:
-            # Plan 00627 Task 6.2: scratch alone may be evacuated. The verdict already
-            # holds the sweep's started-and-merged judgement (Plan 00646): "no commit
-            # ahead" also fits a worktree that never started.
-            evacuation = worktree_evacuate.evacuate_scratch(
-                repo_root,
-                state,
-                reap=reap,
-                seams=evacuate_seams,
-                recheck=recheck_of(state),
-            )
-            asked = asked or reap
-            for line in evacuation.lines:
-                print(line)
-            if evacuation.evacuated:
-                # Packing took time too: every predicate again, then the blockers.
-                fresh, fresh_verdict = reread(state)
-                if fresh is None or fresh_verdict is None:
-                    refused += 1
-                    print(f"KEEP    {state.name}: no longer listed as an agent worktree")
-                    continue
-                if fresh_verdict.kind is not VerdictKind.REMOVE:
-                    refused += 1
-                    print(f"KEEP    {fresh_verdict.line(fresh.name)}")
-                    continue
-                state, verdict = fresh, fresh_verdict
         if verdict.blockers:
             refused += 1
             print(

@@ -17,7 +17,6 @@ _BLOCKERS = ("untracked/", ".claude/reports/")
 def _facts(
     *,
     disposable: bool,
-    scratch_only: bool = False,
     unstarted: str | None = None,
 ) -> WorktreeFacts:
     def disposable_fn(_found: Sequence[str]) -> bool:
@@ -28,7 +27,6 @@ def _facts(
         problems=(),
         problems_text="",
         blockers=lambda: _BLOCKERS,
-        scratch_only=lambda: scratch_only,
         describe_blockers=lambda found: ", ".join(found),
         unstarted=lambda: unstarted,
         unpushed=lambda: False,
@@ -40,13 +38,6 @@ def test_disposable_leftovers_make_the_worktree_removable_with_disposal_first() 
     verdict = judge_worktree(_facts(disposable=True))
     assert verdict.kind is VerdictKind.REMOVE
     assert verdict.dispose_first is True
-    assert verdict.scratch_first is False
-
-
-def test_disposal_wins_over_the_archiving_route_for_scratch_only() -> None:
-    verdict = judge_worktree(_facts(disposable=True, scratch_only=True))
-    assert verdict.dispose_first is True
-    assert verdict.scratch_first is False
 
 
 def test_leftovers_that_are_not_disposable_still_keep_the_worktree() -> None:

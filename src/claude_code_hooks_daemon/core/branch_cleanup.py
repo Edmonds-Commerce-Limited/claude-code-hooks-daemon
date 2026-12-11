@@ -83,7 +83,6 @@ from claude_code_hooks_daemon.utils.path_containment import (
     path_relative_to,
 )
 from claude_code_hooks_daemon.utils.regenerable_paths import (
-    NEVER_REGENERABLE,
     SELF_INSTALL_RUNTIME_STORES,
     clone_probe_globs,
     is_loose_untracked_entry,
@@ -488,23 +487,13 @@ def _subdirectories(directory: Path) -> list[str]:
 #: The shape of :func:`worktree_blockers`, for a caller that takes it as a seam.
 WorktreeBlockersFn = Callable[[Path, Sequence[str]], tuple[str, ...]]
 
-#: Archives the scratch of the worktree at the path (branch name first) into the main
-#: checkout's store: ``(every entry archived, lines to print)``. With the third
-#: argument (``dry_run``) True nothing is packed: it answers whether the gate would
-#: let every entry through, and the lines name each refusal. Built and injected by
-#: the ``branch-sweep`` CLI: core never imports or names the evacuating modules, so
-#: only that explicit command can reach them (Plan 00627 Task 3.8's fence).
-ScratchEvacuator = Callable[[str, Path, bool], tuple[bool, tuple[str, ...]]]
-
-
 def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdict:
     """The verdict on a worktree whose branch the sweep has already proven merged.
 
     The merge proof, ownership and keeps are the sweep's own; what is left to read is
     the worktree's content (:func:`worktree_blockers`), judged by the same
-    :func:`judge_worktree` the reaper uses. ``remove`` with ``scratch_first`` means
-    scratch alone can be archived (restorably) and then lose nothing (Plan 00646
-    Task 2.1, 2.3).
+    :func:`judge_worktree` the reaper uses. ``remove`` with ``dispose_first`` means
+    every blocker is a leftover the removal deletes outright (Plan 00657).
     """
     from claude_code_hooks_daemon.core.merged_worktree_disposal import merged_leftovers_disposable
     from claude_code_hooks_daemon.core.worktree_verdict import WorktreeFacts, judge_worktree
@@ -515,28 +504,11 @@ def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdi
             problems=(),
             problems_text="",
             blockers=lambda: worktree_blockers(path, regenerable),
-            scratch_only=lambda: scratch_only(path, regenerable),
             describe_blockers=lambda found: blockers_line(path, found),
             unstarted=lambda: None,
             unpushed=lambda: False,
             disposable=lambda found: merged_leftovers_disposable(path, found),
         )
-    )
-
-
-def scratch_only(path: Path, regenerable: Sequence[str]) -> bool:
-    """True when a removal of ``path`` would lose only archivable notes.
-
-    Those are its ``untracked/scratch/`` and the plain files and directories directly
-    in ``untracked/`` (N851). No dirty or untracked path and no other kept ignored
-    entry: the notes can be archived (restorably) and then lose nothing (Plan 00646
-    Task 2.3, N774).
-    """
-    dirty, ignored = worktree_blocker_groups(path, regenerable)
-    return (
-        not dirty
-        and bool(ignored)
-        and all(entry == NEVER_REGENERABLE or is_loose_untracked_entry(entry) for entry in ignored)
     )
 
 
@@ -1149,14 +1121,8 @@ def clean_sweep(
     dry_run: bool,
     remote: bool = False,
     untracked: Path | None = None,
-    evacuate: ScratchEvacuator | None = None,
 ) -> CleanupReport:
     """Delete every merged and patch-equivalent local branch.
-
-    With ``evacuate``, a proven branch whose worktree would lose nothing but its
-    ``untracked/scratch/`` has that scratch archived into the main checkout's store
-    first (restorable; the evacuator also refuses a worktree a live process sits
-    in), then the worktree is removed as any other (Plan 00646 Task 2.3, N774).
 
     With ``remote`` (``--clean --remote``) every merged branch the remote holds is
     deleted there too, by the remote-delete guard's proof. That path contacts the remote (``ls-remote``, ``push``).
@@ -1240,11 +1206,9 @@ def clean_sweep(
             skipped.append(f"{name}: {owned[name]}")
             continue
         held_by = worktrees.get(name)
-        archive_first = False
         if held_by is not None:
             worktree = worktree_verdict_of(held_by, config.cleanup_after_merge.regenerable)
-            archive_first = evacuate is not None and worktree.scratch_first
-            if worktree.blockers and not archive_first and not worktree.dispose_first:
+            if worktree.blockers and not worktree.dispose_first:
                 skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
                 continue
             # What the removal rests on, read now and compared again at the removal.
@@ -1279,17 +1243,6 @@ def clean_sweep(
                 commands.append(
                     f"would delete the untracked leftovers of {held_by} (permanent, "
                     "never archived; one event line)"
-                )
-            elif archive_first and evacuate is not None and held_by is not None:
-                # The preview asks the same gate the apply will, so it never
-                # promises an archive the gate would refuse.
-                passes, gate_lines = evacuate(name, held_by, True)
-                if not passes:
-                    skipped += [f"{name}: {line.strip()}" for line in gate_lines]
-                    continue
-                commands.append(
-                    f"would archive the scratch of {held_by} into the main checkout's "
-                    "store (each entry restorable with scratch-sweep restore)"
                 )
             if held_by is not None:
                 commands.append(f"would remove the worktree {held_by}")
@@ -1341,7 +1294,6 @@ def clean_sweep(
         proven=frozenset(proven),
         remote_tips=remote_tips,
         worktrees=worktrees,
-        evacuate=evacuate,
         untracked=untracked_dir,
         proofs={name: proofs[name] for name in proven if name in proofs},
     )
@@ -1365,8 +1317,7 @@ class _BulkPlan:
     proven: frozenset[str]
     remote_tips: Mapping[str, str]
     worktrees: Mapping[str, Path]
-    evacuate: ScratchEvacuator | None = None
-    #: Where the running work-queue holds are read again just before an archive.
+    #: Where the disposal's event lines are written.
     untracked: Path | None = None
     #: The proof each held worktree's removal rests on, compared again at the removal.
     proofs: Mapping[str, WorktreeProof] = field(default_factory=dict)
@@ -1508,20 +1459,6 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                     outcome.skipped.append(f"{name}: {why}")
                     continue
                 outcome.commands.append(f"deleted the untracked leftovers of {held_by} (permanent)")
-            elif (
-                plan.evacuate is not None
-                and worktree_verdict_of(held_by, regenerable).scratch_first
-            ):
-                # A live agent may have claimed it since the plan: ask again first.
-                claimed = _owned_now(plan, name)
-                if claimed is not None:
-                    outcome.skipped.append(f"{name}: {claimed}")
-                    continue
-                evacuated, lines = plan.evacuate(name, held_by, False)
-                if not evacuated:
-                    outcome.skipped += [f"{name}: {line.strip()}" for line in lines]
-                    continue
-                outcome.commands += [line.strip() for line in lines]
             remaining = worktree_verdict_of(held_by, regenerable).blockers
             if remaining:
                 outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
@@ -1843,7 +1780,6 @@ __all__ = [
     "REMOTE_CLEAN_STATES",
     "CleanupMode",
     "CleanupReport",
-    "ScratchEvacuator",
     "WorktreeBlockersFn",
     "blockers_line",
     "clean_sweep",
@@ -1859,7 +1795,6 @@ __all__ = [
     "proven_remote_only",
     "remote_delete_advice",
     "render",
-    "scratch_only",
     "split_check_failures",
     "sweep_clean_command",
     "sweep_clean_line",

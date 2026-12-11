@@ -1355,11 +1355,6 @@ class TestTtlHold:
     """
 
     def test_a_young_idle_entry_is_held_by_its_ttl_alone(self, tmp_path: Path) -> None:
-        from claude_code_hooks_daemon.core.scratch_archive_apply import (
-            Pressure,
-            pressured_count,
-        )
-
         tree = build_scratch_tree(tmp_path)
         now = _now()
         tree.file("cache/__pycache__/m.pyc", b"pyc")
@@ -1369,7 +1364,6 @@ class TestTtlHold:
         assert _held(report, "cache") is Verdict.DISPOSABLE
         assert _held(report, "notes.txt") is Verdict.UNCERTAIN
         assert report_json(report)["entries"][0]["ttl_hold"] in {"DISPOSABLE", "UNCERTAIN"}
-        assert pressured_count(report, Pressure(idle_hours=0.5, ttl_hours=168.0)) == 2
 
     def test_an_entry_with_a_process_in_it_has_no_ttl_hold(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)
@@ -1389,18 +1383,12 @@ class TestTtlHold:
 
     def test_a_young_repository_is_never_pressure_eligible(self, tmp_path: Path) -> None:
         """A real repository: plain pressure mode never classifies a young one (N846 review)."""
-        from claude_code_hooks_daemon.core.scratch_archive_apply import (
-            Pressure,
-            pressured_count,
-        )
-
         gp = build_git_project(tmp_path)
         now = _now()
         gp.standalone("clone")
         _old(gp.tree, now)
         report = _young_git_sweep(gp, now)
         assert _held(report, "clone") is Verdict.STUCK
-        assert pressured_count(report, Pressure(idle_hours=0.5, ttl_hours=168.0)) == 0
 
     def test_a_merged_worktree_evacuation_classifies_a_young_repository(
         self, tmp_path: Path
@@ -1579,92 +1567,6 @@ class TestOneKeepMarkerRule:
 
         monkeypatch.setattr(os, "lstat", lstat)
         assert _children(_sweep(tree, now=now))["cache"] == "KEPT"
-
-
-class TestSweepAndApplyAgreeForSiblings:
-    """Plan 00646 Task 2.5: the report and ``--apply`` judge a session's siblings alike."""
-
-    @staticmethod
-    def _judged(
-        tmp_path: Path, *, text: str | None, cwd_in: str | None
-    ) -> tuple[dict[str, str], dict[str, bool]]:
-        from claude_code_hooks_daemon.core.scratch_archive_apply import (
-            ApplyFacts,
-            session_facts,
-        )
-        from claude_code_hooks_daemon.core.scratch_archive_facts import (
-            container_in_use,
-            entry_in_use,
-        )
-        from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
-
-        tree = build_scratch_tree(tmp_path)
-        now = _now()
-        for child in ("cache", "work", "other"):
-            tree.file(f"{_SESSION}/{child}/x.txt", b"x")
-        tree.file(f"{_SESSION}/.scratch-session.json", b"{}")
-        _old(tree, now)
-        root = tree.root.resolve()
-        session = root / _SESSION
-        cwds = {1: Path("/elsewhere")}
-        if cwd_in is not None:
-            cwds[7] = session / cwd_in if cwd_in else session
-        texts = {}
-        if text is not None:
-            texts[9] = text.format(session=session, child=session / "work")
-        report = _sweep(tree, now=now, cwds=cwds, process_texts=texts)
-        reading = ProcessCwdReading(cwds, (), {}, texts)
-        background = BackgroundRecords(())
-        relative = "untracked/scratch"
-        parent = ApplyFacts(
-            classify=lambda: report,
-            entry_live=lambda name: pytest.fail("the session is judged as a container"),
-            referenced=lambda name: False,
-        )
-        facts = session_facts(
-            parent,
-            _SESSION,
-            session_dir=session,
-            child_live=lambda name: entry_in_use(
-                name,
-                root=session,
-                relative_root=f"{relative}/{_SESSION}",
-                reading=reading,
-                background=background,
-            ),
-            child_referenced=lambda name: False,
-            container_referenced=lambda: False,
-            container_live=lambda: container_in_use(
-                _SESSION,
-                root=root,
-                relative_root=relative,
-                reading=reading,
-                background=background,
-            ),
-        )
-        children = _children(report)
-        return children, {name: facts.entry_live(name) for name in children}
-
-    @pytest.mark.parametrize(
-        ("text", "cwd_in", "held"),
-        [
-            ("python job.py --out {child}/r.json", None, {"work"}),
-            ("python job.py --out {child}/r.json --lib /usr/lib/../share", None, {"work"}),
-            ("bash -c 'cd {child} && cat ../cache/x'", None, {"cache", "work", "other"}),
-            ("make -C {session}", None, {"cache", "work", "other"}),
-            (None, "work", {"work"}),
-            (None, "", {"cache", "work", "other"}),
-            (None, None, set()),
-        ],
-    )
-    def test_each_sibling_has_the_same_verdict_in_both(
-        self, tmp_path: Path, text: str | None, cwd_in: str | None, held: set[str]
-    ) -> None:
-        verdicts, applied = self._judged(tmp_path, text=text, cwd_in=cwd_in)
-        assert set(verdicts) == {"cache", "work", "other"}
-        for name, verdict in verdicts.items():
-            assert (verdict == "LIVE") == applied[name], (name, verdict, applied[name])
-            assert applied[name] == (name in held), name
 
 
 class TestQuietSecondsForTheFinishedRelease:

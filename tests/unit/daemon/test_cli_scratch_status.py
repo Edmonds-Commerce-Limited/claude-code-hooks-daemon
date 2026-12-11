@@ -10,12 +10,14 @@ import argparse
 import json
 import os
 import time
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from tests.support.archive_ids import new_archive_id
 from tests.support.scratch_tree import ScratchTree, build_git_project, git
 
+from claude_code_hooks_daemon.core.scratch_archive import ArchiveRecord, ArchiveStore
 from claude_code_hooks_daemon.daemon.cli import build_parser
 
 _DAY = 86400.0
@@ -48,7 +50,6 @@ def _run(args: argparse.Namespace, *, now: float) -> int:
             args,
             wall_clock=lambda: now,
             process_cwds=lambda: {1: Path("/elsewhere")},
-            confirm_apply=lambda _root, _notice: True,
         )
     )
 
@@ -63,12 +64,26 @@ def _snapshot(project: Path) -> list[tuple[str, int, int]]:
 
 
 def _archived(tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float) -> str:
-    tree.file("old/a.txt", b"alpha")
-    tree.set_tree_mtime("old", now - 5 * _DAY)
-    assert _run(_parse(_project(tree), "--apply", "--json"), now=now) == 0
-    document = json.loads(capsys.readouterr().out)
-    (outcome,) = [row for row in document["entries"] if row["name"] == "old"]
-    return str(outcome["archive_id"])
+    """Seed one record in the store directly: nothing packs archives any more."""
+    archive_id = new_archive_id()
+    stamp = datetime.fromtimestamp(now, UTC)
+    record = ArchiveRecord(
+        archive_id=archive_id,
+        original_path="untracked/scratch/old",
+        checkout="main",
+        verdict="DISPOSABLE",
+        proof_ids=("P1",),
+        packed_at=stamp.isoformat(),
+        expires_at=(stamp + timedelta(days=1)).isoformat(),
+        counts={"file": 1},
+        archive_size=10,
+        sha256="a" * 64,
+        skipped=(),
+        restore_command=f"hooks-daemon scratch-sweep restore {archive_id}",
+    )
+    with ArchiveStore.open(_store(_project(tree))) as store, store.lock():
+        store.append(record)
+    return archive_id
 
 
 class TestStatus:

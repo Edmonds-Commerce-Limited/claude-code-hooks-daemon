@@ -21,8 +21,7 @@ Issue #632: `housekeeping --run scratch-sweep-apply` hung for an hour on one 1.5
 
 ## Non-Goals
 
-- Removing the archive store and restore code (it drains through retention; the purge command clears it).
-- Removing the human-confirmed `scratch-sweep --apply` archiving route and the reviewed route: still archiving (see the journal for what remains).
+- Removing the archive store read side (restore, keep, status): it stays so an existing archive can be read until `purge-archives` clears it.
 
 ## Tasks
 
@@ -32,11 +31,13 @@ Issue #632: `housekeeping --run scratch-sweep-apply` hung for an hour on one 1.5
 - [x] ✅ **Task 1.2**: merged-worktree leftover disposal in worktree-reap and branch-sweep.
 - [x] ✅ **Task 1.3**: `purge-archives` and `references` commands.
 - [x] ✅ **Task 1.4**: `scratch-reference` docs QA check (edit, staged, sweep).
-- [ ] ⬜ **Task 1.5**: remove the archiving verbs (`scratch-sweep --apply`, request, reviewed apply) and the pack/claim paths for scratch.
+- [x] ✅ **Task 1.5**: remove the archiving verbs (`scratch-sweep --apply`, request, reviewed apply) and the pack/claim paths for scratch.
+- [x] ✅ **Task 1.6**: remove the archive-first evacuation route (`worktree_evacuate`, `worktree_scratch_evacuation`, `scratch_first`, `scratch_only`) and the apply, adopt, claim-write, resume and expiry-sweep code only they used; an end-to-end test covers `worktree-reap --reap` and `branch-sweep --clean --apply` disposing a merged worktree.
+- [x] ✅ **Task 1.7**: post-upgrade task 02, landing the upgrade commit in a repo over the branch WIP cap (exemption tracked as #645).
 
 ## Success Criteria
 
-- [ ] Task 1.5 done and the old archive tests retired.
+- [x] Task 1.5 done and the old archive tests retired.
 - [ ] Holding area: the release notes callout 005 and post-upgrade task 01 are in CLAUDE/UPGRADES/UNRELEASED/ for the release to fold in.
 
 ## Delivery & Milestones

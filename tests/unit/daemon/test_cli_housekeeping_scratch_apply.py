@@ -20,13 +20,11 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tests.support.scratch_tree import ScratchTree, build_git_project
 
-from claude_code_hooks_daemon.core.scratch_archive_expire import ExpiryOutcome
 from claude_code_hooks_daemon.daemon import cli
 from claude_code_hooks_daemon.daemon.cli import (
     build_parser,
@@ -308,31 +306,3 @@ class TestTheHousekeepingRunFlag:
         args = _housekeeping_args(tmp_path, "--run", "prune-venvs")
         assert cmd_housekeeping(args) == 2
         assert "scratch-sweep-apply" in capsys.readouterr().err
-
-
-class TestTheExpiryReport:
-    """Review of PR 296, minor: label each expiry by its outcome, and say it once."""
-
-    @staticmethod
-    def _result(*expired: ExpiryOutcome) -> SimpleNamespace:
-        return SimpleNamespace(
-            complete=True, incomplete_reasons=(), entries=(), expired=expired, notes=()
-        )
-
-    def test_a_held_archive_is_not_called_expired_and_each_is_listed_once(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        held = ExpiryOutcome("a-1", "held", "still named")
-        gone = ExpiryOutcome("a-2", "expired", "")
-        parts = [
-            ("untracked/scratch", self._result(held, gone)),
-            (f"untracked/scratch/{_SESSION}", self._result(held, gone)),
-        ]
-        cli._print_unconfirmed_apply(parts)
-        out = capsys.readouterr().out
-        assert out.count("a-1") == 1
-        assert out.count("a-2") == 1
-        held_line = next(line for line in out.splitlines() if "a-1" in line)
-        assert "held" in held_line
-        assert "expired" not in held_line
-        assert "still named" in held_line
