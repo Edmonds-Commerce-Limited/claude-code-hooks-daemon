@@ -415,6 +415,53 @@ def test_event_mode_pre_tool_use_still_fails_closed(binary: str, tmp: str) -> No
     _assert_pre_tool_use_deny(proc.stdout)
 
 
+def _timeout_deny_text(binary: str, root: str, untracked_rel: str) -> str:
+    """The PreToolUse timeout deny `--event` mode prints for a checkout at `root`.
+
+    The checkout has its forwarder under `.claude/hooks/`, as an install does,
+    so the relay can tell which project it serves.
+    """
+    hooks = Path(root) / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    forwarder = hooks / "pre-tool-use"
+    forwarder.write_text("#!/bin/bash\n", encoding="utf-8")
+    events = Path(root) / untracked_rel / f"events-{_proc_host()}"
+    events.mkdir(parents=True)
+    StubServer(str(events / f"{EVENT_KEY}.sock"), "silent")
+    argv = ["--event", EVENT_KEY, "--untracked", untracked_rel]
+    argv += ["--fallback", str(forwarder), "--timeout-ms", "500"]
+    proc = run_relay(binary, argv, b'{"k":1}', env=_direct_env(root))
+    assert proc.returncode == 0, f"exit={proc.returncode} stderr={proc.stderr!r}"
+    _assert_pre_tool_use_deny(proc.stdout)
+    return proc.stdout.decode("utf-8")
+
+
+def _make_launcher(path: Path) -> None:
+    path.parent.mkdir(parents=True)
+    path.write_text("#!/bin/bash\n", encoding="utf-8")
+    path.chmod(stat.S_IRWXU)
+
+
+def test_event_mode_deny_names_launcher_for_client_install(binary: str, tmp: str) -> None:
+    """Untracked dir `.claude/hooks-daemon/untracked`: the daemon root is its parent."""
+    root = str(Path(tmp).resolve())
+    launcher = Path(root) / ".claude" / "hooks-daemon" / "bin" / "hooks-daemon"
+    _make_launcher(launcher)
+    text = _timeout_deny_text(binary, root, ".claude/hooks-daemon/untracked")
+    assert f"run: {launcher} restart" in text, f"text={text!r}"
+
+
+def test_event_mode_deny_names_launcher_for_self_install(binary: str, tmp: str) -> None:
+    """Untracked dir `untracked` (a self-install): the daemon root is the checkout itself."""
+    root = str(Path(tmp).resolve())
+    launcher = Path(root) / "bin" / "hooks-daemon"
+    _make_launcher(launcher)
+    (Path(root) / ".claude" / "hooks-daemon").mkdir(parents=True)  # a launcher-less dir
+    text = _timeout_deny_text(binary, root, UNTRACKED_REL)
+    assert f"run: {launcher} restart" in text, f"text={text!r}"
+    assert "A human must restart" not in text, f"text={text!r}"
+
+
 def test_event_mode_usage_errors_exit_13(binary: str, tmp: str) -> None:
     """Exit 13 is the settings command's "fall back to bash" code; stdin stays unread."""
     cases: list[tuple[list[str], dict[str, str]]] = [
@@ -448,6 +495,8 @@ TESTS: list[Callable[[str, str], None]] = [
     test_event_mode_location_file_for_another_checkout_is_ignored,
     test_event_mode_daemon_absent_exec_fallback,
     test_event_mode_pre_tool_use_still_fails_closed,
+    test_event_mode_deny_names_launcher_for_client_install,
+    test_event_mode_deny_names_launcher_for_self_install,
     test_event_mode_usage_errors_exit_13,
     test_event_mode_never_exits_126_or_127,
     test_happy_path_roundtrip,
