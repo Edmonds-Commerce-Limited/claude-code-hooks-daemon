@@ -82,6 +82,7 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     stack_line,
 )
 from claude_code_hooks_daemon.core.branch_stacks import open_work_charge as charge_streams
+from claude_code_hooks_daemon.core.holder_refs import local_patterns
 from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, matches_any_glob
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -522,10 +523,13 @@ def _merged_refnames(
     if not targets:
         return set()
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
+    # A tip held by a copy of a remote holder ref (refs/archive/* by default, refreshed
+    # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
+    holders = _holder_copies(repo, config)
     result = run_git(
         repo,
         "for-each-ref",
-        *(f"--merged={target}" for target in targets),
+        *(f"--merged={target}" for target in (*targets, *holders)),
         "--format=%(refname)",
         *namespaces,
         timeout=branch_metadata_timeout(),
@@ -536,6 +540,24 @@ def _merged_refnames(
     merged = {line for line in result.stdout.splitlines() if line}
     merged -= _unstarted_refnames(repo, config, refs, default, merged)
     return merged | _proven_refnames(repo, config, refs, targets, merged)
+
+
+def _holder_copies(repo: Path, config: BranchesConfig) -> list[str]:
+    """The local copies of the remote's non-branch holder refs; empty when none or unreadable."""
+    patterns = local_patterns(config)
+    if not patterns:
+        return []
+    listed = run_git(
+        repo,
+        "for-each-ref",
+        "--format=%(refname)",
+        *patterns,
+        timeout=branch_metadata_timeout(),
+    )
+    if listed.returncode != 0:
+        logger.info("branch_creation: holder copies unreadable: %s", listed.stderr.strip())
+        return []
+    return [ref for ref in listed.stdout.splitlines() if ref]
 
 
 def _unstarted_refnames(

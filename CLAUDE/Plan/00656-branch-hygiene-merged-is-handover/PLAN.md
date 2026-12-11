@@ -71,6 +71,11 @@ branch's tip is always an ancestor of the branch it landed in.
 - [x] ✅ **Task 2.2**: R2 auto-removal (local, clean worktree, remote via the
   proof path with a tip re-check), expired-scratch sweep (`scratch-sweep-apply`
   in a child process), one line on the next prompt.
+- [x] ✅ **Task 2.7**: Review fixes (`subagent-reports/261211-review-639-opus.md`):
+  B1 live holder check before a local delete; B2 no hand-over without commits of
+  its own, worktree grace; I1 kept count in the one line; I2 proof re-run before
+  the worktree goes; the remote proof's patch-id tier on non-default integration
+  lines; archive-ref holders (`branches.holder_namespaces`).
 - [x] ✅ **Task 2.3**: R3 selective blocking over the cap (dispatch, new plan,
   branch creation, stop). Under the cap the dormant and merged pool refusals are
   advisories; the parked cap is unchanged.

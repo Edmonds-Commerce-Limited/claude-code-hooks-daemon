@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
     handed_over,
     remove_handed_over,
 )
+from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 
@@ -101,6 +102,9 @@ def sweep_handed_over(repo: Path, config: BranchesConfig) -> HandoverRemoval:
     default = resolve_remote_default_branch(config, repo, remote=config.remote)
     if not default:
         return HandoverRemoval()
+    # Refresh the copies of the remote's non-branch holders (refs/archive/*); a failed
+    # fetch only leaves them as they were, since every delete checks the live remote.
+    fetch_holder_refs(repo, config)
     return remove_handed_over(repo, config, default, handed_over(repo, config, default))
 
 
