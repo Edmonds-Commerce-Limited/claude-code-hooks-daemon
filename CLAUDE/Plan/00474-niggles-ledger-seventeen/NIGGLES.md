@@ -10897,3 +10897,33 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. Nothing reached the remote, but an automatic commit on the frozen default branch is a surprise, and the divergence breaks the next `--ff-only` update.
 
 **Status**: ⬜ Open. Wanted: the regeneration does not commit onto the default branch (or not while a release freeze is recorded), or it leaves the change uncommitted with a notice.
+
+### N945 — acceptance setup for tests 149/151 is denied by R-GIT-CHECKOUT-DISCARD outside Code Mode
+
+**Source**: Plan 00650 Task 5.2 (non-Code-Mode acceptance), 2026-12-11.
+
+**Evidence**: The AncestryPreservingMerge setup chains `git -C untracked/acceptance-ancestry-ff checkout -q -b topic ... checkout -q main`. As an ordinary Bash call it is denied by R-GIT-CHECKOUT-DISCARD ("the command runs more than the one `git checkout`"). In Code Mode it ran through the hook-free REPL `$` shell, so the drift was never seen. The same setup with `git switch` runs.
+
+**Severity**: LOW. Playbook drift: a non-Code-Mode run cannot set up two tests as written.
+
+**Status**: ⬜ Open. Wanted: the setup uses `git switch` / `git switch -c`.
+
+### N946 — the GitHub workflow lint prints nothing when actionlint is missing
+
+**Source**: Plan 00650 Task 5.2, 2026-12-11.
+
+**Evidence**: Acceptance test 202 wrote a faulty workflow with no actionlint on PATH. Kotlin, Swift and Ansible each print "lint tool not found"; the workflow lint printed nothing at all. Task 4.1 blamed Code Mode's message suppression, but this non-Code-Mode run shows the advisory is not emitted.
+
+**Severity**: LOW. A missing linter goes unnoticed, so the workflow is not checked.
+
+**Status**: ⬜ Open. Wanted: the same "tool not found" advisory as the other languages.
+
+### N947 — `CLAUDE/Plan/mkplan.bash` is tracked non-executable, while docs and deny messages say to run it directly
+
+**Source**: Plan 00650 Task 5.2, 2026-12-11.
+
+**Evidence**: `git ls-files -s CLAUDE/Plan/mkplan.bash` shows mode 100644. `CLAUDE/Plan/mkplan.bash --journal ...` fails with "Permission denied" (exit 126), but the hooks-daemon CLAUDE.md guidance and the R-JOURNAL-HAND-WRITTEN-ENTRY fix both tell agents to run it that way. `bash CLAUDE/Plan/mkplan.bash ...` works.
+
+**Severity**: LOW. Every agent following the instruction hits an error first.
+
+**Status**: ⬜ Open. Wanted: track it as 100755, or have the guidance say `bash CLAUDE/Plan/mkplan.bash`.
