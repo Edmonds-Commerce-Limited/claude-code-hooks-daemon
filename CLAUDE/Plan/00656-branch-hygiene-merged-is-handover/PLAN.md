@@ -50,6 +50,11 @@ branch's tip is always an ancestor of the branch it landed in.
   assertion. The exit lapses when the question is answered or closed. Where
   teamchat is not available there is no exit (block-count fallback as today).
 
+## Known, Accepted Nits
+
+- `branch_stop_gate.py` (about line 489): in warn mode the added context is advisory
+  only. Reviewed in `subagent-reports/261211-review-fix-round-opus.md` and left as is.
+
 ## Non-Goals
 
 - Any other new coordinator gating.
