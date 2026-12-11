@@ -19,7 +19,13 @@ _PACKAGE = Path(claude_code_hooks_daemon.__file__).parent
 #: Every module outside ``core/scratch_archive*`` allowed to import or name them.
 #: The two evacuation modules (Plan 00627 Task 6.2) are reached only from the
 #: CLI's ``worktree-reap --reap``; ``test_only_the_cli_reaches_evacuation`` pins that.
-ALLOWED = ["core/worktree_scratch_evacuation.py", "daemon/cli.py", "daemon/worktree_evacuate.py"]
+ALLOWED = [
+    "core/scratch_worktree_route.py",
+    "core/worktree_scratch_evacuation.py",
+    "daemon/cli.py",
+    "daemon/scratch_worktrees_cli.py",
+    "daemon/worktree_evacuate.py",
+]
 
 #: The evacuation modules, and the only modules allowed to name them.
 _EVACUATION = ("worktree_scratch_evacuation", "worktree_evacuate")

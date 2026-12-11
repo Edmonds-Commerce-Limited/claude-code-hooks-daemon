@@ -1822,7 +1822,8 @@ def test_deletion_surfaces_are_only_the_listed_ones() -> None:
     ``_replace_file`` is the atomic manifest rewrite, ``new_entry`` undoes the
     ``mkdir`` it just made, and ``_remove_locked`` removes an empty, old,
     unheld session directory whose name still holds the locked one (DESIGN
-    section 13). The cli ones remove proven-stale venvs, not scratch.
+    section 13). The scratch_worktree_route one removes only the daemon's own restore
+    kit (the archived admin-record copy) inside a worktree it just re-attached. The cli ones remove proven-stale venvs, not scratch.
     """
     assert _deletion_surfaces() == {
         ("core/scratch_archive.py", "_append_line", "ftruncate"),
@@ -1838,6 +1839,7 @@ def test_deletion_surfaces_are_only_the_listed_ones() -> None:
         ("core/scratch_session.py", "new_entry", "rmdir"),
         ("core/scratch_session.py", "_remove_locked", "unlink"),
         ("core/scratch_session.py", "_remove_locked", "rmdir"),
+        ("core/scratch_worktree_route.py", "_unstage_restore_kit", "rmtree"),
         ("daemon/cli.py", "_cleanup_proven_stale_venvs", "rmtree"),
         ("daemon/cli.py", "_remove_venv_dirs", "rmtree"),
     }
