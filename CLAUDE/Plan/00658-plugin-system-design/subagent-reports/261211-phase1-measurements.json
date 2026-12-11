@@ -1,0 +1,69 @@
+{
+ "machine": {
+  "cpu": "ARM Neoverse-N1, 16 cores",
+  "arch": "aarch64",
+  "kernel": "7.3.8-200.fc44.aarch64",
+  "python": "3.13.5",
+  "daemon_version": "3.79.0",
+  "daemon_source": "/workspace/src at 086a7ad08",
+  "worktree_head": "201936071",
+  "loadavg_during_runs": [18, 38]
+ },
+ "idle": {
+  "daemon_rss_kib": 95980,
+  "daemon_pss_kib": 87093,
+  "daemon_anon_kib": 85632,
+  "daemon_threads": 2,
+  "daemon_fds": 39,
+  "settled_after_s": 11.0,
+  "startup_cpu_s": 1.41,
+  "relay_resident": false,
+  "relay_rss_per_call_kib": 580,
+  "relay_anon_per_call_kib": 52,
+  "bash_rss_kib": 2896
+ },
+ "latency_ms_interleaved_500_per_path": {
+  "forwarder": {"p50": 22.7, "p95": 72.8, "p99": 158.6, "max": 259.0},
+  "relay": {"p50": 15.3, "p95": 62.0, "p99": 154.4, "max": 304.9},
+  "socket": {"p50": 13.8, "p95": 43.5, "p99": 150.1, "max": 217.9}
+ },
+ "latency_ms_sequential_round2": {
+  "forwarder": {"p50": 26.3, "p95": 94.9, "p99": 225.7, "max": 522.8},
+  "relay": {"p50": 16.2, "p95": 65.4, "p99": 229.8, "max": 333.0},
+  "socket": {"p50": 14.2, "p95": 58.7, "p99": 176.0, "max": 361.4}
+ },
+ "client_cpu_ms_p50": {"forwarder": 8.68, "relay": 1.40, "bash_true_floor_wall_ms": 3.1},
+ "socket_p50_ms_by_payload_round2": {
+  "read": 6, "grep": 8, "edit": 11, "bash_allowed": 15, "bash_git_reset_hard_deny": 150
+ },
+ "rss_kib": {
+  "idle": 95980,
+  "after_first_500": 98960,
+  "peak_first_500": 98968,
+  "per_later_500_growth": [0, 60, 104, 108, 32, 0],
+  "after_4500_events": 99264,
+  "after_60s_idle_tail": 99264,
+  "returns": false
+ },
+ "disk_per_event_socket_round2": {
+  "wchar_bytes": 416.4,
+  "write_bytes": 385.0,
+  "syscw": 1.25,
+  "rchar_bytes": 8134,
+  "read_bytes": 0,
+  "fsync": 0,
+  "fdatasync": 0,
+  "renames": 0,
+  "write_opens": 2.0,
+  "read_opens": 5.6,
+  "files_written": ["untracked/logs/hooks/verdicts.jsonl"],
+  "client_block_io_forwarder_and_relay": 0
+ },
+ "daemon_cpu_ms_per_event": {"range": [16.4, 18.0], "note": "stat ticks, host load 18-38"},
+ "daemon_child_processes_per_500": {"git": 11, "teamchat_whoami": 1, "child_cpu_ms": [50, 200]},
+ "hot_spots": [
+  "bash forwarder hop: +7.4 ms wall p50, +7.3 ms CPU per event",
+  "git reset --hard deny: 150 ms p50, one 107 KB YAML parse per deny (destructive_git -> load_meta_worktree_spec)",
+  "Bash allow chain: 15 ms vs Read 6 ms; block-secret-file-read 4.72 ms CPU of it"
+ ]
+}
