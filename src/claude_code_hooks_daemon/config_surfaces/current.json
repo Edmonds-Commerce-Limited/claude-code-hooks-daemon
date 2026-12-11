@@ -197,10 +197,6 @@
       "model": "BranchEvacuationConfig",
       "open": false
      },
-     "evacuation_quiet_minutes": {
-      "kind": "scalar",
-      "type": "int"
-     },
      "exempt": {
       "items": {
        "kind": "scalar",
@@ -221,6 +217,13 @@
       "kind": "model",
       "model": "BranchForceRemovalConfig",
       "open": false
+     },
+     "holder_namespaces": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
      },
      "home": {
       "items": {

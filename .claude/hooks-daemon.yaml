@@ -1919,6 +1919,9 @@ documentation:
       # Plan 00655 / #629 (owner rule): shipped guidance never recommends a
       # fast-forward, rebase, cherry-pick or squash landing, or linear history.
       linear-history-guidance: block
+      # Plan 00657 / #632 (owner rule): scratch is deleted when due, so a tracked file
+      # must not name a concrete untracked/scratch/ entry.
+      scratch-reference: block
     grandfather_allowlist: []
     # Plan 00289: frozen historical records are excluded from the corpus
     # ENTIRELY, not merely capped at advisory severity the way

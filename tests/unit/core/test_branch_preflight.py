@@ -139,10 +139,22 @@ BLOCKED_STATES: Final[list[str]] = [
     RuleID.BRANCH_PARKED_POOL,
     RuleID.BRANCH_MERGED_POOL,
 ]
+#: Plan 00656 R3: under the open cap only these refuse; dormancy and merged are advice.
+REFUSING_STATES: Final[list[str]] = [RuleID.BRANCH_WIP_CAP, RuleID.BRANCH_PARKED_POOL]
+ADVISORY_UNDER_CAP: Final[list[str]] = [RuleID.BRANCH_DORMANT, RuleID.BRANCH_MERGED_POOL]
 
 
 class TestReportAndVerdictAgree:
-    @pytest.mark.parametrize("state", BLOCKED_STATES)
+    @pytest.mark.parametrize("state", ADVISORY_UNDER_CAP)
+    def test_under_the_open_cap_dormant_and_merged_only_warn(self, repo: Path, state: str) -> None:
+        config, labels = _blocked_repo(repo, state)
+        report = creation_report(repo, config, "fresh", labels=labels, now=NOW)
+        verdict = creation_verdict(repo, config, "fresh", labels=labels, now=NOW)
+        assert verdict.decision == "warn"
+        assert [b.rule_id for b in report.blockers] == [state]
+        assert report.blockers[0].refuses is False
+
+    @pytest.mark.parametrize("state", REFUSING_STATES)
     def test_report_blocker_matches_the_verdict(self, repo: Path, state: str) -> None:
         config, labels = _blocked_repo(repo, state)
         report = creation_report(repo, config, "fresh", labels=labels, now=NOW)
@@ -186,8 +198,9 @@ class TestReportAndVerdictAgree:
             RuleID.BRANCH_PARKED_POOL,
             RuleID.BRANCH_MERGED_POOL,
         ]
-        # The open pool is only at its cap (grace), so it warns; both other pools are over.
-        assert [b.refuses for b in report.blockers] == [False, True, True]
+        # The open pool is only at its cap (grace), so it warns; the parked pool is over and
+        # refuses; the merged pool is over but, under the open cap, only warns (Plan 00656 R3).
+        assert [b.refuses for b in report.blockers] == [False, True, False]
         assert report.may_create is False
 
     def test_a_warn_mode_pool_is_listed_but_does_not_refuse(self, repo: Path) -> None:
@@ -216,7 +229,7 @@ class TestReportAndVerdictAgree:
 
 
 class TestGuardDenyRendersTheReport:
-    @pytest.mark.parametrize("state", BLOCKED_STATES)
+    @pytest.mark.parametrize("state", REFUSING_STATES)
     def test_deny_reason_contains_the_preflight_report(self, repo: Path, state: str) -> None:
         config, labels = _blocked_repo(repo, state)
         write_labels(

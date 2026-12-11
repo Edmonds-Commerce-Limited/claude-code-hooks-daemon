@@ -110,16 +110,11 @@ deletes one by hand.
 - **Removal is by proof.** A `remove: lossless` worktree is removed by
   `worktree-reap --reap`, or by the sweep after its branch merges. The tip, the
   changed paths and the untracked set are read again just before the removal,
-  and any change keeps the worktree. Scratch is archived first, restorably
-  (`scratch-sweep restore <id>`).
+  and any change keeps the worktree. Its ignored leftovers (scratch and the like) are
+  deleted with it, never archived; an untracked file that is not ignored keeps it.
 - **After every merge** run `bin/hooks-daemon branch-sweep --clean --remote --apply`.
-  A merged worktree it keeps names its reason, usually scratch that a live
-  process or a recorded background command still names. A live process
-  holds it while it runs. A command's record with no running process
-  recorded (no pid, or an exited one) holds an entry only while the entry
-  changes inside `branches.evacuation_quiet_minutes` (N838, N846); a quiet
-  entry is archived restorably and the worktree is cleared. `scratch-sweep`
-  keeps the longer hold (`scratch.background_record_max_age_hours`).
+  A merged worktree it keeps names its reason: a live process, a git lock, a
+  `.scratch-keep` marker, a tracked change or an untracked file that is not ignored.
 - **This checkout is shared by a container and its host.** Worktree links are
   recorded under `/workspace/...`, so from the host every container worktree
   looks `prunable`. Such a record is `foreign-side`: it is judged and removed

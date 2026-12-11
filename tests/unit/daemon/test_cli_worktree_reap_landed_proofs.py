@@ -12,7 +12,6 @@ real repository, a real bare remote and a real linked worktree.
 from __future__ import annotations
 
 import argparse
-import time
 from pathlib import Path
 
 import pytest
@@ -20,12 +19,9 @@ from tests.support.scratch_tree import ScratchTree, build_git_project, commit_fi
 
 from claude_code_hooks_daemon.core.worktree_reaping import proof_base_ref
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
-from claude_code_hooks_daemon.daemon.worktree_evacuate import EvacuateSeams
 
 _NAME = "agent-landed-1"
 _RELATIVE = f".claude/worktrees/{_NAME}"
-#: Past every scratch entry's minimum age, so the evacuation is not refused as live.
-_LATER_SECONDS = 2 * 86400.0
 
 
 @pytest.fixture(autouse=True)
@@ -84,10 +80,6 @@ def _reap(tree: ScratchTree, *, reap: bool = True) -> int:
         args,
         age_fn=lambda _p: 999_999.0,
         process_cwds_fn=lambda: {1: Path("/elsewhere")},
-        evacuate_seams=EvacuateSeams(
-            wall_clock=lambda: time.time() + _LATER_SECONDS,
-            process_cwds=lambda: {1: Path("/elsewhere")},
-        ),
     )
 
 
@@ -96,7 +88,7 @@ def _branch_exists(tree: ScratchTree) -> bool:
 
 
 class TestPatchEquivalentBranch:
-    def test_a_cherry_picked_branch_with_scratch_is_archived_and_reaped(
+    def test_a_cherry_picked_branch_with_scratch_is_disposed_and_reaped(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
         _cherry_pick_onto_main(tree)
@@ -108,7 +100,7 @@ class TestPatchEquivalentBranch:
         assert rc == 0, out
         assert not _worktree(tree).exists(), out
         assert not _branch_exists(tree), out
-        assert "scratch-sweep restore" in out, out
+        assert "permanent" in out, out
 
     def test_one_patch_not_upstream_keeps_the_worktree(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]

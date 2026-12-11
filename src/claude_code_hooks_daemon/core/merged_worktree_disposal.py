@@ -1,0 +1,242 @@
+"""Delete a proven-merged worktree's untracked leftovers with the worktree (Plan 00657, #632).
+
+A worktree whose branch is machine-proven merged and holds no tracked change loses
+nothing a commit holds when its untracked and ignored leftovers go: reports, out files,
+commit-message files and scratch, in its TTL or not. They are deleted outright (never
+archived) and one event line records the worktree, its size and file count and why.
+
+Still refused: a ``.scratch-keep`` marker inside the worktree, a live process with its
+working directory inside it (an unreadable process table counts as live), a locked
+worktree, and a tracked change. The caller has already refused a worktree a running
+work-queue agent owns.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
+from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
+from claude_code_hooks_daemon.core.scratch_deletion import append_event, tally
+from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+
+_LOG = logging.getLogger(__name__)
+
+EVENT_NAME: Final[str] = "worktree-leftovers-delete"
+EVENT_REASON: Final[str] = "merged-worktree"
+#: How deep below a leftover a keep marker is looked for (scratch/<session>/<entry>/marker).
+_MARKER_DEPTH: Final[int] = 5
+
+
+@dataclass(frozen=True)
+class Disposal:
+    """``deleted`` only when the leftovers are gone; ``lines`` are printed as given."""
+
+    deleted: bool
+    lines: tuple[str, ...]
+
+
+def _marker_inside(path: Path, depth: int = _MARKER_DEPTH) -> bool:
+    """True when ``path`` or a directory below it (to ``depth``) holds a keep marker."""
+    pending = [(str(path), 0)]
+    while pending:
+        current, level = pending.pop()
+        try:
+            with os.scandir(current) as listing:
+                for each in listing:
+                    if each.name == KEEP_MARKER:
+                        return True
+                    if level < depth and each.is_dir(follow_symlinks=False):
+                        pending.append((each.path, level + 1))
+        except NotADirectoryError as exc:
+            log_and_continue(
+                _LOG, exc, reason=f"{current}: a file holds no keep marker", level=logging.DEBUG
+            )
+            continue
+        except OSError as exc:
+            _LOG.warning("%s: unreadable, treated as holding a keep marker: %s", current, exc)
+            return True
+    return False
+
+
+def _marker_at(directory: Path) -> bool:
+    """True when ``directory`` holds a keep marker; an unreadable one counts as holding it."""
+    try:
+        os.lstat(directory / KEEP_MARKER)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        _LOG.warning("%s: unreadable, treated as holding a keep marker: %s", directory, exc)
+        return True
+    return True
+
+
+def _kept_leftover(worktree: Path, leftover: str) -> bool:
+    """True when a keep marker holds ``leftover``, which git may list file by file.
+
+    It is the marker itself, a directory from its parent up to the worktree root holds
+    one (a marker keeps its whole subtree), or a directory below it holds one.
+    """
+    relative = Path(leftover.rstrip("/"))
+    if relative.name == KEEP_MARKER:
+        return True
+    if any(_marker_at(worktree / parent) for parent in relative.parents):
+        return True
+    return _marker_inside(worktree / relative)
+
+
+def _leftovers(worktree: Path, run_fn: Callable[..., Any]) -> tuple[str, ...] | None:
+    """Ignored top paths of ``worktree``; None when git cannot list them.
+
+    Untracked, non-ignored paths are not leftovers: they may be work never added, and
+    :func:`_tracked_clean` refuses the worktree while one exists.
+    """
+    listing = run_fn(
+        worktree, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"
+    )
+    if listing.returncode != 0:
+        return None
+    found = (each for each in listing.stdout.split("\0") if each)
+    return tuple(dict.fromkeys(each for each in found if each.rstrip("/") != ".git"))
+
+
+def _tracked_clean(worktree: Path, run_fn: Callable[..., Any]) -> bool:
+    """True when git reads the tree and it has no tracked change and no untracked file.
+
+    An untracked, non-ignored file may be source work never added, so it keeps the tree.
+    """
+    status = run_fn(worktree, "status", "--porcelain")
+    return status.returncode == 0 and not status.stdout.strip()
+
+
+def merged_leftovers_disposable(
+    worktree: Path, blockers: Sequence[str], *, run_fn: Callable[..., Any] = run_git
+) -> bool:
+    """True when every blocker is an ignored leftover that may be deleted.
+
+    No git check failure among the blockers, no tracked change, and no keep marker in
+    the worktree. Liveness and the lock are read at the deletion itself.
+    """
+    if any(blocker.startswith("<") for blocker in blockers):
+        return False
+    if not _tracked_clean(worktree, run_fn):
+        return False
+    leftovers = _leftovers(worktree, run_fn)
+    if leftovers is None:
+        return False
+    if _marker_at(worktree):
+        return False
+    return not any(_kept_leftover(worktree, each) for each in leftovers)
+
+
+def _live_refusal(
+    worktree: Path, process_cwds: Callable[[], Mapping[int, Path]] | None
+) -> str | None:
+    from claude_code_hooks_daemon.core.worktree_reaping import (
+        default_process_cwds,
+        live_pids_under,
+    )
+
+    cwds = (process_cwds or default_process_cwds)()
+    if not cwds:
+        return "liveness unknown: no process working directory could be read"
+    pids = live_pids_under(worktree, cwds)
+    if pids:
+        return (
+            f"a live process has its working directory inside it (pids {', '.join(map(str, pids))})"
+        )
+    return None
+
+
+def _locked(worktree: Path, run_fn: Callable[..., Any]) -> bool:
+    listing = run_fn(worktree, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return True
+    return any(
+        record.locked
+        for record in parse_worktree_porcelain(listing.stdout)
+        if record.path.resolve() == worktree.resolve()
+    )
+
+
+def _refusal(
+    worktree: Path,
+    process_cwds: Callable[[], Mapping[int, Path]] | None,
+    run_fn: Callable[..., Any],
+) -> str | None:
+    if _locked(worktree, run_fn):
+        return "the worktree is locked (or the worktree list could not be read)"
+    live = _live_refusal(worktree, process_cwds)
+    if live is not None:
+        return live
+    if not _tracked_clean(worktree, run_fn):
+        return (
+            "a tracked path has a change, an untracked file exists (or git could not read the tree)"
+        )
+    return None
+
+
+def dispose_leftovers(
+    worktree: Path,
+    *,
+    events_path: Path,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+    run_fn: Callable[..., Any] = run_git,
+    now: float | None = None,
+) -> Disposal:
+    """Delete ``worktree``'s ignored leftovers; one event line when it does."""
+    name = worktree.name
+    refusal = _refusal(worktree, process_cwds, run_fn)
+    leftovers = _leftovers(worktree, run_fn)
+    if refusal is None and leftovers is None:
+        refusal = "git could not list the leftovers"
+    if refusal is None and (
+        _marker_at(worktree) or any(_kept_leftover(worktree, each) for each in leftovers or ())
+    ):
+        refusal = f"a {KEEP_MARKER} marker is inside it"
+    if refusal is not None or leftovers is None:
+        return Disposal(False, (f"KEEP    {name}: leftovers not deleted: {refusal}",))
+    root = worktree.resolve()
+    total_bytes = total_files = 0
+    for each in leftovers:
+        target = worktree / each.rstrip("/")
+        parent = target.parent.resolve()
+        if not path_is_relative_to(parent, root) or not os.path.lexists(target):
+            continue
+        found = tally(target)
+        fd = open_dir(parent)
+        try:
+            delete_unarchived(fd, target.name)
+        except (RemoveRefused, OSError, ValueError) as exc:
+            return Disposal(False, (f"KEEP    {name}: leftover {each} not deleted: {exc}",))
+        finally:
+            os.close(fd)
+        total_bytes += found.bytes
+        total_files += found.files
+    append_event(
+        events_path,
+        {
+            "event": EVENT_NAME,
+            "path": str(worktree),
+            "size_bytes": total_bytes,
+            "files": total_files,
+            "reason": EVENT_REASON,
+            "at": now if now is not None else time.time(),
+        },
+    )
+    return Disposal(
+        True,
+        (
+            f"DELETED  {name}: {total_files} untracked leftover file(s), {total_bytes} bytes "
+            "(permanent, merged worktree)",
+        ),
+    )

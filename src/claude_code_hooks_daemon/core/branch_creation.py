@@ -23,7 +23,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import (
@@ -82,6 +82,7 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     stack_line,
 )
 from claude_code_hooks_daemon.core.branch_stacks import open_work_charge as charge_streams
+from claude_code_hooks_daemon.core.holder_refs import local_patterns
 from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, matches_any_glob
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -357,11 +358,27 @@ def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
 # --- reading refs ---------------------------------------------------------------------
 
 
-def _read_refs(repo: Path, config: BranchesConfig) -> tuple[list[_Ref], str | None] | str:
-    """Every local (and remote) ref plus the default name, or git's error text."""
+class _RefRead(NamedTuple):
+    """What one ``for-each-ref`` of the branch guard reads."""
+
+    refs: list[_Ref]
+    default: str | None
+    #: The local copies of the remote's non-branch holder refs (Plan 00656 R1).
+    holders: tuple[str, ...]
+
+
+def _read_refs(repo: Path, config: BranchesConfig) -> _RefRead | str:
+    """Every local (and remote) ref, the default name and the holder copies, or git's error text.
+
+    The holder copies ride the same ``for-each-ref`` so the creation verdict stays
+    within its call budget; they are never refs of their own.
+    """
+    holder_namespaces = local_patterns(config)
+    holder_prefixes = tuple(f"{namespace}/" for namespace in holder_namespaces)
     namespaces = [_HEADS.rstrip("/")]
     if config.wip.count_remote:
         namespaces.append(f"{_REMOTES}{config.remote}")
+    namespaces.extend(holder_namespaces)
     result = run_git(
         repo, "for-each-ref", f"--format={_FORMAT}", *namespaces, timeout=branch_metadata_timeout()
     )
@@ -373,6 +390,7 @@ def _read_refs(repo: Path, config: BranchesConfig) -> tuple[list[_Ref], str | No
     # agree on the default whatever `wip.count_remote` says.
     default = git_sync.resolve_default_branch(config, repo)
     refs: list[_Ref] = []
+    holders: list[str] = []
     # Not splitlines(): it also breaks on \x1c-\x1e, which a trailer value may hold.
     for line in result.stdout.split("\n"):
         fields = line.split(_FIELD_SEP)
@@ -380,6 +398,9 @@ def _read_refs(repo: Path, config: BranchesConfig) -> tuple[list[_Ref], str | No
             continue
         refname, tip, committed, _symref, parked, author = fields
         if refname == head_ref:
+            continue
+        if holder_prefixes and refname.startswith(holder_prefixes):
+            holders.append(refname)
             continue
         local = refname.startswith(_HEADS)
         name = refname.removeprefix(_HEADS) if local else refname.removeprefix(remote_prefix)
@@ -394,7 +415,7 @@ def _read_refs(repo: Path, config: BranchesConfig) -> tuple[list[_Ref], str | No
                 author.strip().removeprefix("<").removesuffix(">"),
             )
         )
-    return refs, default
+    return _RefRead(refs, default, tuple(holders))
 
 
 def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
@@ -510,7 +531,11 @@ def _default_targets(config: BranchesConfig, refs: list[_Ref], default: str | No
 
 
 def _merged_refnames(
-    repo: Path, config: BranchesConfig, refs: list[_Ref], default: str | None
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    default: str | None,
+    holders: Sequence[str] = (),
 ) -> set[str]:
     """Refs already in the default branch (remote copy or local), in one git call.
 
@@ -522,10 +547,13 @@ def _merged_refnames(
     if not targets:
         return set()
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
+    # A tip held by a copy of a remote holder ref (refs/archive/* by default, refreshed
+    # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
+    # ``holders`` comes from the one :func:`_read_refs` listing.
     result = run_git(
         repo,
         "for-each-ref",
-        *(f"--merged={target}" for target in targets),
+        *(f"--merged={target}" for target in (*targets, *holders)),
         "--format=%(refname)",
         *namespaces,
         timeout=branch_metadata_timeout(),
@@ -948,8 +976,8 @@ def _stale_merged(merged: list[_Work]) -> list[_Work]:
 #: The route for a merged branch that has a worktree (N845): the sweep first, a keep
 #: only for what the sweep still refuses (its KEEP line names the entry).
 MERGED_WORKTREE_ROUTE: Final[str] = (
-    "`{sweep}` archives its worktree's untracked/scratch/ into the main checkout's "
-    "store (each entry restorable with scratch-sweep restore), then removes the "
+    "`{sweep}` permanently deletes its worktree's ignored leftovers (untracked/scratch/ "
+    "included, with no copy kept), then removes the "
     "worktree and deletes the branch. The sweep still refuses a scratch entry that is "
     "KEPT, PROTECTED or in use, and its KEEP line names it: resolve that entry, or "
     "keep the branch on purpose with `{keep_fix}`"
@@ -994,7 +1022,7 @@ def _merged_pool_lines(
         lines.append(f"  - {_detail(work, now, worktrees)}{flag}")
         keep_fix = f"{keep} {work.name} --reason ..."
         if worktrees is not None and work.name in worktrees:
-            # N845: the sweep archives a merged worktree's scratch restorably; a keep
+            # N845: the sweep disposes of a merged worktree's scratch; a keep
             # is only the fallback for an entry the sweep still refuses.
             route = MERGED_WORKTREE_ROUTE.format(sweep=sweep, keep_fix=keep_fix)
             lines.append(f"      -> {route}")
@@ -1089,6 +1117,7 @@ def _pool_groups(
     labels: Labels,
     parks: Mapping[str, ParkRecord],
     kept: frozenset[str] = frozenset(),
+    holders: Sequence[str] = (),
 ) -> list[_Work]:
     """Every connected piece of work with its pool: the one builder verdict and report use.
 
@@ -1111,7 +1140,7 @@ def _pool_groups(
         parks,
     )
     work_refs = [replace(ref, parked=False) if ref.name in kept else ref for ref in work_refs]
-    merged = _merged_refnames(repo, config, refs, default)
+    merged = _merged_refnames(repo, config, refs, default, holders)
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
     return _work_groups(work_refs, merged, labels, carried)
 
@@ -1154,11 +1183,11 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     read = _read_refs(repo, config)
     if isinstance(read, str):
         raise RuntimeError(f"git for-each-ref failed: {read}")
-    refs, default = read
+    refs, default, holders = read
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
     kept = kept_branch_names(repo, config, default, time.time())
     parks = read_park_records(repo)
-    for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept):
+    for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept, holders):
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
@@ -1223,7 +1252,7 @@ def creation_report(
     if isinstance(read, str):
         line = f"Branch limit: could not judge this creation (git: {read})."
         return CreationReport((ReportSection(None, False, False, (line,)),))
-    refs, default = read
+    refs, default, holders = read
     if name_is_branch and new_name is not None:
         if any(ref.local and ref.name == new_name for ref in refs):
             return CreationReport()
@@ -1245,11 +1274,13 @@ def creation_report(
         labels,
         parks,
         frozenset(work.keep.branch for work in kept_work),
+        holders,
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
     open_count = charge_streams(stacks, config.wip.stack_max_depth)
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
+    open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
     duplicates = (
         _duplicates(new_name, all_groups, config.remote)
         if new_name and config.duplicates.mode == "warn"
@@ -1315,8 +1346,9 @@ def creation_report(
         )
     if blocking:
         lines, fixes = _dormancy_deny_lines(blocking, moment, worktrees)
+        # Plan 00656 R3: under the open cap nothing refuses a creation; dormancy is advice.
         sections.append(
-            ReportSection(RuleID.BRANCH_DORMANT, True, True, tuple(lines), tuple(fixes))
+            ReportSection(RuleID.BRANCH_DORMANT, open_over_cap, True, tuple(lines), tuple(fixes))
         )
     elif noisy:
         context = tuple(_dormancy_context_lines(noisy, moment, worktrees))
@@ -1340,8 +1372,10 @@ def creation_report(
         sections.append(
             ReportSection(
                 RuleID.BRANCH_MERGED_POOL,
-                # Same as the parked pool: at the cap it warns, over it or stale it refuses.
-                config.merged.mode == "block"
+                # Same as the parked pool: at the cap it warns, over it or stale it refuses,
+                # but only while the open pool is over its cap (Plan 00656 R3).
+                open_over_cap
+                and config.merged.mode == "block"
                 and (len(merged) > config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)),
                 True,
                 tuple(lines),

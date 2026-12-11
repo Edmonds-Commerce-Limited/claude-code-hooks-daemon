@@ -24,9 +24,7 @@ import json
 import logging
 import os
 import re
-import secrets
 import stat
-import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -79,12 +77,6 @@ class StoreAbsent(StoreRefused):
 
 class StoreBusy(Exception):
     """Another sweep holds the store's lock."""
-
-
-def new_archive_id() -> str:
-    """Return a fresh archive id: a UTC stamp and 48 random bits, safe as a file name."""
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    return f"{stamp}-{secrets.token_hex(6)}"
 
 
 def check_archive_id(archive_id: str) -> str:
