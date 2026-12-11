@@ -313,23 +313,27 @@ class TestSeedUpgrade:
         assert "staged work" in _git(meta.worktree, "diff", "--cached").stdout
         assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "1"
 
+    @pytest.mark.parametrize("failing_verb", ["ls-tree", "show"])
     def test_a_git_failure_reading_head_is_not_taken_for_a_missing_file(
-        self, project: Path, monkeypatch: pytest.MonkeyPatch
+        self, project: Path, monkeypatch: pytest.MonkeyPatch, failing_verb: str
     ) -> None:
-        """Review r3 C: only "no such path in HEAD" means absent; any other failure raises."""
+        """Review r3 C, r4 1: only "no such path in HEAD" means absent; a failure raises."""
         meta = _meta_for(project)
         mount(meta)
+        assert plans_meta._committed_text(meta, "no-such-file") is None
         real_run_git = plans_meta.run_git
 
-        def failing_show(cwd: Path, *args: str, **kwargs: Any) -> Any:
-            if args[:1] == ("show",):
+        def failing(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:1] == (failing_verb,):
                 return subprocess.CompletedProcess(list(args), 128, "", "fatal: timed out")
             return real_run_git(cwd, *args, **kwargs)
 
-        monkeypatch.setattr(plans_meta, "run_git", failing_show)
-        with pytest.raises(PlansError, match="timed out"):
-            plans_meta._committed_text(meta, "README.md")
-        assert plans_meta._committed_text(meta, "no-such-file") is None
+        monkeypatch.setattr(plans_meta, "run_git", failing)
+        for name in ("README.md", "no-such-file"):
+            if failing_verb == "show" and name == "no-such-file":
+                continue
+            with pytest.raises(PlansError, match="timed out"):
+                plans_meta._committed_text(meta, name)
 
     def test_index_add_on_a_branch_not_yet_upgraded_says_to_mount(self, project: Path) -> None:
         meta = _meta_for(project)

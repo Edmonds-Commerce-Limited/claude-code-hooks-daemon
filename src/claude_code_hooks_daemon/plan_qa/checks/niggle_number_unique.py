@@ -6,8 +6,9 @@ append a niggle at the same time pick the same number, and the union merge on
 the plans branch keeps both rows, so nothing else notices. Numbering restarted
 across the early ledgers, so the rule is per ledger: within one ledger folder a
 niggle number heads at most one index row, and at most one write-up heading
-(``### N<n> —`` in ``NIGGLES.md`` or ``PLAN.md``). A reopen keeps its number
-under its own heading shape, ``### N<n> reopened —``, which is not counted.
+(``### N<n> —`` in ``NIGGLES.md`` or ``PLAN.md``, with an em dash, en dash,
+colon or hyphen as the separator). A reopen keeps its number under its own heading shape,
+``### N<n> reopened —``, which is not counted, nor is a range heading.
 """
 
 import re
@@ -34,7 +35,13 @@ _LEDGER_MARKER: Final[str] = "-niggles-ledger-"
 _INDEX_FILES: Final[tuple[str, ...]] = ("PLAN.md", "STATUS-INDEX.md")
 _ROW_NUMBER: Final[re.Pattern[str]] = re.compile(r"^\|\s*N(\d+)\s*\|")
 _WRITE_UP_FILES: Final[tuple[str, ...]] = ("NIGGLES.md", "PLAN.md")
-_HEADING_NUMBER: Final[re.Pattern[str]] = re.compile(r"^###\s+N(\d+)\s+—")
+# An em dash, en dash, colon or hyphen after the number, but not a range (``N12-N15``,
+# ``N12 to N15``), which heads a batch rather than its first number; a ``reopened``
+# heading has no separator after the number.
+_EN_DASH: Final[str] = chr(0x2013)
+_HEADING_NUMBER: Final[re.Pattern[str]] = re.compile(
+    rf"^#{{2,4}}\s+N(\d+)\s*[—{_EN_DASH}:-](?!\s*N\d)"
+)
 
 
 def _counts(

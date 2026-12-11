@@ -18,6 +18,7 @@ from claude_code_hooks_daemon.plan_qa.types import CheckContext, Level, Stage
 from tests.support.git_fixtures import git_setup_timeout
 
 _PLAN_DIR_REL = "CLAUDE/Plan"
+_EN_DASH = chr(0x2013)
 _HEADER = "| #    | Verdict | Status  |\n| ---- | ------- | ------- |\n"
 
 
@@ -126,6 +127,35 @@ class TestFindings:
         findings = CHECKS[0].run(_context(tmp_path))
         assert len(findings) == 1
         assert "N621" in findings[0].message
+
+    @pytest.mark.parametrize(
+        "second",
+        [
+            "### N621 - typed with a hyphen",
+            f"### N621 {_EN_DASH} an en dash",
+            "### N621: a colon",
+            "### N621—no space",
+            "#### N621 — one level deeper",
+        ],
+    )
+    def test_other_separators_count_as_the_same_heading(
+        self, plan_root: Path, tmp_path: Path, second: str
+    ) -> None:
+        """Review r4 2: an agent typing another separator must not hide a duplicate."""
+        folder = _ledger(plan_root, "00474-niggles-ledger-seventeen", _row(621, "a"))
+        (folder / "NIGGLES.md").write_text(f"### N621 — the first\n\nx\n\n{second}\n\ny\n")
+        assert len(CHECKS[0].run(_context(tmp_path))) == 1
+
+    @pytest.mark.parametrize(
+        "range_heading",
+        [f"### N12{_EN_DASH}N15 — a batch", "### N12-N15 — a batch", "### N12 to N15 — batch"],
+    )
+    def test_a_range_heading_is_not_a_heading_for_its_first_number(
+        self, plan_root: Path, tmp_path: Path, range_heading: str
+    ) -> None:
+        folder = _ledger(plan_root, "00474-niggles-ledger-seventeen", _row(12, "a"))
+        (folder / "NIGGLES.md").write_text(f"### N12 — its own\n\nx\n\n{range_heading}\n\ny\n")
+        assert CHECKS[0].run(_context(tmp_path)) == []
 
     def test_a_reopen_heading_keeps_its_number_without_a_finding(
         self, plan_root: Path, tmp_path: Path

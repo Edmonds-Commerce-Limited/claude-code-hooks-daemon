@@ -665,8 +665,7 @@ def _committed_text(meta: PlansMeta, name: str) -> str | None:
     Raises:
         PlansError: git failed for any other reason, which must not read as "absent".
     """
-    exists = run_git(meta.worktree, "cat-file", "-e", f"HEAD:{name}", timeout=_LOCAL_TIMEOUT)
-    if exists.returncode != 0:
+    if not _git(meta.worktree, "ls-tree", "--name-only", "HEAD", "--", name).strip():
         return None
     return _git(meta.worktree, "show", f"HEAD:{name}")
 
