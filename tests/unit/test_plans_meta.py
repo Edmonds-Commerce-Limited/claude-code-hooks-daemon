@@ -491,6 +491,7 @@ class TestCommit:
         meta = _meta_for(project)
         mount(meta)
         folders = [_new_plan(meta, f"0000{n}-plan") for n in range(2, 8)]
+        before = int(_git(project, "rev-list", "--count", "plans").stdout)
         failures: list[BaseException] = []
 
         def run(folder: Path) -> None:
@@ -506,7 +507,8 @@ class TestCommit:
             thread.join()
         assert failures == []
         assert _git(meta.worktree, "status", "--porcelain").stdout == ""
-        assert int(_git(project, "rev-list", "--count", "plans").stdout) == 7
+        after = int(_git(project, "rev-list", "--count", "plans").stdout)
+        assert after == before + len(folders)
 
 
 class TestPush:
