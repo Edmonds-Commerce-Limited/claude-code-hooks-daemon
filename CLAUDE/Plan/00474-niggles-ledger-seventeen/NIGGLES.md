@@ -10957,3 +10957,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. A pause meant to free capacity disappears on ordinary bookkeeping, and the next branch creation is refused unexpectedly.
 
 **Status**: ⬜ Open. Wanted: either keep the park across commits until its expiry or an explicit unpark, or say so at commit time ("this commit ends the park on X; the open pool is now N/M").
+
+### N957 — main's CI skips the targeted QA tier that pull requests run
+
+**Source**: #647, 11 December 2026 (Plan 00474).
+
+**Evidence**: #642 merged green and introduced two static findings: `authored-path-stat` in `docs_qa/checks/scratch_reference.py` and semgrep `pathlib-quadratic-containment` in `core/merged_worktree_disposal.py`. Main's own CI on the merge didn't run the targeted code-tier QA, so nothing caught them until the next pull request (#647) ran that tier over the whole tree and failed on code it never touched.
+
+**Severity**: MEDIUM. A finding on main surfaces as an unrelated PR's failure, and the release PR inherits it.
+
+**Status**: ⬜ Open. Wanted: main's CI runs every check a pull request runs, so a landing that introduces a finding is red on main itself.

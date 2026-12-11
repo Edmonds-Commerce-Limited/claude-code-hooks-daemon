@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.core.scratch_deletion import append_event, tally
 from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
+from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 _LOG = logging.getLogger(__name__)
 
@@ -209,7 +210,7 @@ def dispose_leftovers(
     for each in leftovers:
         target = worktree / each.rstrip("/")
         parent = target.parent.resolve()
-        if not parent.is_relative_to(root) or not os.path.lexists(target):
+        if not path_is_relative_to(parent, root) or not os.path.lexists(target):
             continue
         found = tally(target)
         fd = open_dir(parent)
