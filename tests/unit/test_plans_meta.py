@@ -26,6 +26,7 @@ from claude_code_hooks_daemon.plan_qa.readme_index import ReadmeIndex, ReadmeSec
 from claude_code_hooks_daemon.plans_meta import (
     PlansError,
     PlansMeta,
+    add_index_row,
     commit_plans,
     find_meta_plans,
     meta_highest_number,
@@ -135,6 +136,104 @@ class TestMount:
         path = f"00950-niggles-ledger-twenty/{ledger_file}"
         attribute = _git(meta.worktree, "check-attr", "merge", "--", path).stdout
         assert attribute.strip().endswith("merge: union")
+
+
+# The v3.79.0 seed, verbatim. Every plans branch shares this root, whichever daemon
+# version first created it; a newer seed is reached by one upgrade commit on top.
+_V1_INDEX = (
+    "# Plan Index (plans branch)\n"
+    "\n"
+    "Plans created since `plan_workflow.storage: hybrid` was switched on. Older plans are\n"
+    "indexed in the plan directory's own index on the code branch; `find-plan` searches both.\n"
+    "\n"
+    "## Active Plans\n"
+    "\n"
+    "| Plan | Status | Description |\n"
+    "| ---- | ------ | ----------- |\n"
+)
+_V1_ATTRIBUTES = "/README.md merge=union\n/Completed/README.md merge=union\n/*-niggles-ledger-*/PLAN.md merge=union\n"
+
+
+def _old_branch(meta: PlansMeta) -> None:
+    """A plans branch exactly as v3.79.0 left it: the root seed, nothing upgraded."""
+    plans_meta._create_or_fetch_branch(meta)
+    plans_meta._ensure_worktree(meta)
+
+
+def _raw_commit(meta: PlansMeta, message: str) -> None:
+    _git(meta.worktree, "add", "-A")
+    _git(meta.worktree, "commit", "--quiet", "--no-verify", "-m", message)
+
+
+class TestSeedUpgrade:
+    """Review r1 risk 3: a branch seeded by v3.79.0 is upgraded, and every clone agrees."""
+
+    def test_the_root_commit_is_still_the_v3_79_seed(self, project: Path) -> None:
+        meta = _meta_for(project)
+        mount(meta)
+        root = _git(project, "rev-list", "--max-parents=0", "plans").stdout.strip()
+        assert _git(project, "show", f"{root}:README.md").stdout == _V1_INDEX
+        assert _git(project, "show", f"{root}:.gitattributes").stdout == _V1_ATTRIBUTES
+        assert _git(project, "ls-tree", "--name-only", root).stdout.split() == [
+            ".gitattributes",
+            "README.md",
+        ]
+
+    def test_a_fresh_mount_upgrades_once_and_a_second_finds_it_current(self, project: Path) -> None:
+        meta = _meta_for(project)
+        assert mount(meta).seed == "upgraded"
+        assert mount(meta).seed == "current"
+        assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "2"
+        assert "| Plan |" not in (meta.worktree / "README.md").read_text()
+
+    def test_two_clones_upgrading_apart_reach_the_same_tip(
+        self, remote_project: Path, tmp_path: Path
+    ) -> None:
+        first = _meta_for(remote_project)
+        mount(first)
+        clone = _second_clone(remote_project, tmp_path)
+        mount(_meta_for(clone))
+        tip_a = _git(remote_project, "rev-parse", "plans").stdout
+        tip_b = _git(clone, "rev-parse", "plans").stdout
+        assert tip_a == tip_b
+
+    def test_an_old_branch_with_a_plan_is_upgraded_and_keeps_the_plan(self, project: Path) -> None:
+        meta = _meta_for(project)
+        _old_branch(meta)
+        _new_plan(meta, "00002-early")
+        _raw_commit(meta, "Plan 00002: made under v3.79.0")
+        report = mount(meta)
+        assert report.seed == "upgraded"
+        tracked = _git(meta.worktree, "ls-files").stdout.split()
+        assert "00002-early/PLAN.md" in tracked
+        assert "Completed/README.md" in tracked
+        assert (meta.worktree / ".gitattributes").read_text() == plans_meta._ATTRIBUTES_TEXT
+        assert _git(meta.worktree, "status", "--porcelain").stdout == ""
+
+    def test_a_table_holding_rows_is_left_for_a_person(self, project: Path) -> None:
+        meta = _meta_for(project)
+        _old_branch(meta)
+        index = meta.worktree / "README.md"
+        index.write_text(index.read_text() + "| 00002 | Not Started | early |\n")
+        _raw_commit(meta, "a row in the old table")
+        before = index.read_text()
+        report = mount(meta)
+        assert report.seed.startswith("manual")
+        assert "table" in report.seed
+        assert index.read_text() == before
+        assert (meta.worktree / "Completed" / "README.md").is_file()
+        with pytest.raises(PlansError, match="table"):
+            add_index_row(meta, "00003-next")
+
+    def test_an_uncommitted_seed_edit_is_never_overwritten(self, project: Path) -> None:
+        meta = _meta_for(project)
+        _old_branch(meta)
+        index = meta.worktree / "README.md"
+        index.write_text(index.read_text() + "work in progress\n")
+        report = mount(meta)
+        assert report.seed.startswith("manual")
+        assert index.read_text().endswith("work in progress\n")
+        assert _git(project, "rev-list", "--count", "plans").stdout.strip() == "1"
 
 
 class TestIndexRow:

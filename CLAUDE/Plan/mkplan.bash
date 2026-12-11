@@ -1301,8 +1301,10 @@ if [[ -n "$meta_dir" ]]; then
     # (plan QA's index-at-birth judges every plans commit).
     plans_cli index-add "$padded-$name" >&2 \
         || die "could not add the index row for $padded-$name on the plans branch"
+    # The folder and its index row are written but not committed. Both must go in
+    # ONE commit, or a later plan's commit sweeps up the row alone.
     plans_cli commit -m "Plan $padded: create $name" "$target" "$meta_dir/README.md" >&2 \
-        || die "could not commit the new plan on the plans branch: $target"
+        || die "could not commit the new plan on the plans branch: $target and its index row are written but not committed; fix the reason above, then run: hooks-daemon plans commit -m 'Plan $padded: create $name' $target $meta_dir/README.md"
     # A rejected or offline push never loses the plan: it is committed locally,
     # and the next `plans push` publishes it.
     if ! plans_cli push >&2; then

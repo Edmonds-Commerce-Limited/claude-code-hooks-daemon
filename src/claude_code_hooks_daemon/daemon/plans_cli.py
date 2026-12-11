@@ -57,6 +57,13 @@ def _mount(meta: PlansMeta, args: argparse.Namespace) -> int:
                 "  hooks directory is inside the work tree; add "
                 "'hooks-daemon plans mount --if-enabled --quiet' to your own post-checkout hook"
             )
+    # A seed that needs a person is said even under --quiet: the hook mounts quietly.
+    if report.seed.startswith("manual"):
+        print(
+            f"plans mount: the {meta.branch} seed was not upgraded: {report.seed}", file=sys.stderr
+        )
+    elif not args.quiet:
+        print(f"  seed: {report.seed}")
     return 0
 
 

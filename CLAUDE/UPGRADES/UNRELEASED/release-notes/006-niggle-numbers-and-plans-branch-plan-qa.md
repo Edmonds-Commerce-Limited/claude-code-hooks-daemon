@@ -24,5 +24,8 @@ restart in a new ledger; the rule is per ledger. A duplicate the commit only inh
   pushed commit's `Plan-Commit` is not yet on the remote. If that fails it prints a warning and the code push goes
   ahead.
 
-A `plans` branch created by an earlier version keeps its table-style index: rewrite its rows in the row grammar before
-running plan QA in block mode there.
+**A `plans` branch created by v3.79.0 is upgraded by the next `plans mount`.** The upgrade is one commit that adds
+`Completed/README.md` and the new union-merge lines and removes the empty index table. The root commit is unchanged, so
+clones on either version still share one history, and two clones that upgrade apart make the same commit. If the old
+table already holds rows, or a seed file has uncommitted edits, mount changes nothing there and says so on stderr;
+`plans index-add` then refuses until the rows are rewritten as `- [NNNNN: Title](NNNNN-name/PLAN.md) - Status`.

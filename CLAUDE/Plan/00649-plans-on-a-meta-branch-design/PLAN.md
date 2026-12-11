@@ -86,12 +86,15 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
     - The seeded `plans` index used a table, which plan QA does not read as rows, and it had no `Completed/` archive. The index now uses the row grammar, `Completed/README.md` is seeded, and `mkplan.bash` writes the new plan's row (`plans index-add`) into its create commit.
 - [ ] ⬜ **Task 2.3**: Switch this repository on: `storage: hybrid`, `plans mount`, the pointer line in `CLAUDE/Plan/README.md`, push `plans`, and confirm `gh run list --branch plans` stays empty.
 - [x] ✅ **Task 2.4**: The commit link: `commit-msg` trailers with the stale `Plan-Commit` warning, the push-reachability check, and `plan-state`.
-  - [x] `plans_link.py`: `stamp_message` (the trailers, replaced on restamp; the stale warning) and `plan_state` (top level, `Completed/` or `Cancelled/`; the plans commits since the parent's stamp).
+  - [x] `plans_link.py`: `stamp_message` (the trailers, kept on restamp; the stale warning) and `plan_state` (top level, `Completed/` or `Cancelled/`; the plans commits since the parent's stamp).
   - [x] `plans mount` installs a chaining `commit-msg` hook beside `post-checkout`; verbs `plans stamp <file> [--if-enabled]` and `plans state <commit> [NNNNN]`.
   - [x] Reachability lives in the existing git `pre-push` hook, not a PreToolUse check: it runs `plans push` first and never refuses the code push, so it adds no gate.
   - Open: a hooks directory inside the work tree (`manual`) leaves commits unstamped with nothing reporting it.
   - [x] Independent review r1 ([report](subagent-reports/261211-review-r1-tasks-2-2-2-4-opus.md)): both bugs and three of the five risks fixed (an aborted commit is never stamped; the landing verdict precedes publishing; one `git log` per pushed ref; the hook runs in tests; a restamp keeps the first link).
-  - Open from r1: a `plans` branch seeded by v3.79.0 is not migrated by `mount`; `niggle-number-unique` does not read write-up headings (N954); a refused `plans commit` in `mkplan.bash` leaves its index row uncommitted; the body fallback matches a quoted `Plan-Commit:` line.
+  - [x] r1 risk 3: `mount` upgrades a v3.79.0-seeded branch with one fixed-identity commit; the root seed stays the v3.79.0 one, so every clone shares root and upgrade. A table holding rows, or an uncommitted seed edit, is reported (`manual`) and never rewritten.
+  - [x] r1 nit: a refused `plans commit` in `mkplan.bash` names the one command that commits the folder and its row together.
+  - Kept as is (r1 nit): the body fallback matches a `Plan-Commit:` line anywhere in the message, because it exists for squash messages, where the line is not in the last paragraph.
+  - Open from r1: `niggle-number-unique` does not read write-up headings (N954).
 - [ ] ⬜ **Task 2.5**: Run real new plans on it across several seats and sub-agents, and record what breaks.
 
 ### Phase 3: Migrate existing plans (deferred; needs the owner's go-ahead)

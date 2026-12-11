@@ -84,6 +84,24 @@ _ACTIVE_HEADING: Final[str] = "## Active Plans"
 _ROW_PREFIX: Final[str] = "- ["
 _NEW_ROW_STATUS: Final[str] = "Not Started"
 
+# The root seed is frozen at what v3.79.0 wrote, so a branch created by any version
+# shares one root commit. The current seed above is reached by one upgrade commit,
+# made with the same fixed identity and date, so two clones that upgrade the same
+# root apart also make the same commit.
+_V1_TABLE: Final[str] = "| Plan | Status | Description |\n| ---- | ------ | ----------- |\n"
+_V1_INDEX_TEXT: Final[str] = _INDEX_TEXT + _V1_TABLE
+_V1_ATTRIBUTES_TEXT: Final[str] = (
+    "/README.md merge=union\n/Completed/README.md merge=union\n/*-niggles-ledger-*/PLAN.md merge=union\n"
+)
+_UPGRADE_MESSAGE: Final[str] = "plans: upgrade the seed (Plan 00649)"
+_SEED_CURRENT: Final[str] = "current"
+_SEED_UPGRADED: Final[str] = "upgraded"
+_TABLE_ROWS_NOTE: Final[str] = (
+    "the index under ## Active Plans is still a table with rows (the v3.79.0 format); "
+    "rewrite each row as `- [NNNNN: Title](NNNNN-name/PLAN.md) - Status`, delete the "
+    "table header, commit, and mount again"
+)
+
 # The root commit is identical in every clone (same tree, author, committer, date and
 # message), so two clones that mount before either pushes still share one root and
 # their histories merge.
@@ -198,6 +216,7 @@ class MountReport:
     unlinked: list[str]
     hook: str
     stamp_hook: str = ""
+    seed: str = ""
 
 
 @dataclass(frozen=True)
@@ -347,15 +366,11 @@ def _create_or_fetch_branch(meta: PlansMeta) -> bool:
 
 
 def _seed_tree(meta: PlansMeta) -> str:
-    """Write the index and attributes files into a tree, through a scratch index."""
+    """Write the v3.79.0 root seed into a tree, through a scratch index."""
     root = meta.main_checkout
     with tempfile.TemporaryDirectory(dir=_common_dir(meta)) as scratch:
         index_env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
-        seeds = (
-            (INDEX_NAME, _INDEX_TEXT),
-            (_ATTRIBUTES_NAME, _ATTRIBUTES_TEXT),
-            (_COMPLETED_INDEX_NAME, _COMPLETED_INDEX_TEXT),
-        )
+        seeds = ((INDEX_NAME, _V1_INDEX_TEXT), (_ATTRIBUTES_NAME, _V1_ATTRIBUTES_TEXT))
         for number, (name, text) in enumerate(seeds):
             source = Path(scratch) / f"blob-{number}"
             source.write_text(text)
@@ -560,11 +575,72 @@ def mount(meta: PlansMeta) -> MountReport:
     with _plans_lock(meta):
         created_branch = _create_or_fetch_branch(meta)
         created_worktree = _ensure_worktree(meta)
+        seed = _upgrade_seed(meta)
         _ensure_worktree_ignored(meta)
         linked, unlinked = _sync_links(meta)
         hook = _install_hook(meta)
         stamp_hook = _install_hook(meta, _STAMP_HOOK_NAME, _STAMP_HOOK_TEXT, _STAMP_HOOK_MARKER)
-    return MountReport(created_branch, created_worktree, linked, unlinked, hook, stamp_hook)
+    return MountReport(created_branch, created_worktree, linked, unlinked, hook, stamp_hook, seed)
+
+
+def _upgraded_index(text: str) -> tuple[str, bool]:
+    """The index with an empty v3.79.0 table removed; True when a table with rows remains."""
+    if _V1_TABLE not in text:
+        return text, False
+    before, after = text.split(_V1_TABLE, 1)
+    if any(line.startswith("|") for line in after.splitlines()):
+        return text, True
+    return before + after, False
+
+
+def _upgrade_seed(meta: PlansMeta) -> str:
+    """Bring the branch's seed files up to the current seed. Returns current, upgraded or manual.
+
+    Only the seed files change, in one commit with the root's fixed identity, so two
+    clones upgrading the same history make the same commit. An uncommitted edit to a
+    seed file is never overwritten, and a v3.79.0 table that holds rows is left for a
+    person to rewrite: both answer ``manual: <why>``.
+    """
+    wanted: dict[str, str] = {}
+    index_path = meta.worktree / INDEX_NAME
+    index_text = index_path.read_text() if index_path.is_file() else _INDEX_TEXT
+    new_index, table_rows = _upgraded_index(index_text)
+    if new_index != index_text:
+        wanted[INDEX_NAME] = new_index
+    attributes_path = meta.worktree / _ATTRIBUTES_NAME
+    attributes = attributes_path.read_text() if attributes_path.is_file() else ""
+    missing = [
+        line for line in _ATTRIBUTES_TEXT.splitlines() if line not in attributes.splitlines()
+    ]
+    if missing:
+        separator = "" if not attributes or attributes.endswith("\n") else "\n"
+        wanted[_ATTRIBUTES_NAME] = attributes + separator + "".join(f"{line}\n" for line in missing)
+    if not (meta.worktree / _COMPLETED_INDEX_NAME).is_file():
+        wanted[_COMPLETED_INDEX_NAME] = _COMPLETED_INDEX_TEXT
+    note = f"manual: {_TABLE_ROWS_NOTE}" if table_rows else _SEED_CURRENT
+    if not wanted:
+        return note
+    paths = sorted(wanted)
+    if _git(meta.worktree, "status", "--porcelain", "--", *paths).strip():
+        return "manual: a seed file has uncommitted edits; commit them, then mount again"
+    for name, text in wanted.items():
+        target = meta.worktree / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+    _git(meta.worktree, "add", "--", *paths)
+    _git(
+        meta.worktree,
+        "commit",
+        "--quiet",
+        "--no-verify",
+        "--no-gpg-sign",
+        "-m",
+        _UPGRADE_MESSAGE,
+        "--",
+        *paths,
+        env=_ROOT_ENV,
+    )
+    return note if table_rows else _SEED_UPGRADED
 
 
 def _active_rows_end(lines: list[str]) -> int | None:
@@ -591,8 +667,9 @@ def add_index_row(meta: PlansMeta, folder_name: str) -> bool:
     written, not committed: the caller commits it with the plan folder.
 
     Raises:
-        PlansError: Storage is not ``hybrid``, or ``folder_name`` is not a
-            ``NNNNN-name`` plan folder name.
+        PlansError: Storage is not ``hybrid``, ``folder_name`` is not a
+            ``NNNNN-name`` plan folder name, or the index is still a v3.79.0 table
+            (a row written above it would break the table).
     """
     _require_enabled(meta)
     match = re.fullmatch(r"(\d{5})-([A-Za-z0-9][A-Za-z0-9._-]*)", folder_name)
@@ -602,6 +679,8 @@ def add_index_row(meta: PlansMeta, folder_name: str) -> bool:
     text = index.read_text(encoding="utf-8") if index.is_file() else ""
     if f"]({folder_name}/PLAN.md)" in text:
         return False
+    if _V1_TABLE in text:
+        raise PlansError(f"cannot add {folder_name}: {_TABLE_ROWS_NOTE}")
     number, slug = match.groups()
     # The row grammar plan QA reads (`plan_qa.readme_index`); a table row is not one.
     row = f"- [{number}: {slug.replace('-', ' ')}]({folder_name}/PLAN.md) - {_NEW_ROW_STATUS}"

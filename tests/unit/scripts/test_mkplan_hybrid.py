@@ -252,6 +252,39 @@ class TestHybridLockAndFailures:
         assert result.returncode != 0
         assert "could not commit the new plan" in result.stderr
 
+    def test_commit_failure_names_the_command_that_commits_plan_and_row_together(
+        self, hybrid: Path, tmp_path: Path, cli: Path
+    ) -> None:
+        """Review r1 nit: the row is already written, so a later plan must not sweep it up alone."""
+        spy = _verb_wrapper(tmp_path, "commit", "exit 1")
+        result = _mkplan(hybrid, spy, "new-thing")
+        assert result.returncode != 0
+        retry = next(line for line in result.stderr.splitlines() if "plans commit" in line)
+        assert "00209-new-thing" in retry and "README.md" in retry
+
+        meta = hybrid / "untracked" / "plan-meta"
+        retried = subprocess.run(
+            [
+                str(cli),
+                "plans",
+                "commit",
+                "-m",
+                "Plan 00209: create new-thing",
+                str(meta / "00209-new-thing"),
+                str(meta / "README.md"),
+                "--project-root",
+                str(hybrid),
+            ],
+            cwd=hybrid,
+            env=_env(cli),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert retried.returncode == 0, retried.stderr
+        assert _git(meta, "status", "--porcelain") == ""
+
     def test_push_failure_only_warns(self, hybrid: Path, tmp_path: Path) -> None:
         spy = _verb_wrapper(tmp_path, "push", "exit 1")
 
