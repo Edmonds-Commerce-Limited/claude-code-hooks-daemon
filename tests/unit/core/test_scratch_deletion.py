@@ -14,10 +14,14 @@ from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, 
 from claude_code_hooks_daemon.core.scratch_deletion import (
     EVENT_REASON_DUE,
     DeletionSummary,
+    WorktreeReleaser,
     append_event,
     run_scratch_deletion,
     tally,
 )
+from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from tests.support.scratch_tree import build_git_project, git
 
 DAY = 86400.0
 
@@ -185,3 +189,92 @@ def test_append_event_writes_one_json_line(tmp_path: Path) -> None:
     append_event(path, {"a": 1})
     append_event(path, {"b": 2})
     assert [json.loads(x) for x in path.read_text().splitlines()] == [{"a": 1}, {"b": 2}]
+
+
+class _Releaser:
+    """Records the git-side steps the deletion asks for."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.marked: list[Path] = []
+        self.prunes = 0
+        self.fail = fail
+
+    def mark(self, worktree: Path) -> None:
+        if self.fail:
+            raise RuntimeError("git listed no worktree of the project")
+        self.marked.append(worktree)
+
+    def prune(self) -> str:
+        self.prunes += 1
+        return "the registrations of the archived worktrees were pruned"
+
+
+def _release_run(
+    root: Path, names: list[str], worktrees: dict[str, tuple[str, ...]], releaser: WorktreeReleaser
+) -> tuple[DeletionSummary, list[str]]:
+    lines: list[str] = []
+    summary = run_scratch_deletion(
+        root,
+        names,
+        in_use=lambda _name: False,
+        now=time.time(),
+        events_path=root.parent / "events.jsonl",
+        emit=lines.append,
+        worktrees=worktrees,
+        release=releaser,
+    )
+    return summary, lines
+
+
+class TestAReleasableWorktreeIsReleased:
+    """An entry holding a releasable detached worktree: marked, deleted, then pruned (#651)."""
+
+    def test_marks_the_worktree_deletes_and_prunes_once(self, tmp_path: Path) -> None:
+        root = tmp_path / "scratch"
+        _tree(root / "e" / "wt", files=2)
+        _tree(root / "f", files=2)
+        releaser = _Releaser()
+        summary, lines = _release_run(root, ["e", "f"], {"e": ("e/wt",)}, releaser)
+        assert summary.deleted == 2
+        assert releaser.marked == [root / "e" / "wt"]
+        assert releaser.prunes == 1
+        assert any("registrations" in line for line in lines)
+
+    def test_no_releasable_worktree_means_no_prune(self, tmp_path: Path) -> None:
+        root = tmp_path / "scratch"
+        _tree(root / "f", files=2)
+        releaser = _Releaser()
+        _release_run(root, ["f"], {}, releaser)
+        assert releaser.prunes == 0
+
+    def test_a_mark_that_fails_keeps_the_entry(self, tmp_path: Path) -> None:
+        root = tmp_path / "scratch"
+        _tree(root / "e" / "wt", files=2)
+        releaser = _Releaser(fail=True)
+        summary, lines = _release_run(root, ["e"], {"e": ("e/wt",)}, releaser)
+        assert summary.deleted == 0
+        assert (root / "e").exists()
+        assert releaser.prunes == 0
+        assert any("NOT deleted" in line and "not marked" in line for line in lines)
+
+    def test_a_kept_entry_is_neither_marked_nor_pruned(self, tmp_path: Path) -> None:
+        root = tmp_path / "scratch"
+        _tree(root / "e" / "wt", files=2)
+        (root / "e" / ".scratch-keep").write_text("keep")
+        releaser = _Releaser()
+        _release_run(root, ["e"], {"e": ("e/wt",)}, releaser)
+        assert releaser.marked == []
+        assert releaser.prunes == 0
+
+
+class TestTheRealRecordIsPruned:
+    def test_a_deleted_detached_worktree_leaves_no_record(self, tmp_path: Path) -> None:
+        gp = build_git_project(tmp_path)
+        target = gp.tree.root / "e" / "wt"
+        git(gp.project, "worktree", "add", "-q", "--detach", str(target))
+        summary, _lines = _release_run(
+            gp.tree.root, ["e"], {"e": ("e/wt",)}, WorktreeRelease(gp.project)
+        )
+        assert summary.deleted == 1
+        listing = run_git(gp.project, "worktree", "list", "--porcelain").stdout
+        assert str(target) not in listing

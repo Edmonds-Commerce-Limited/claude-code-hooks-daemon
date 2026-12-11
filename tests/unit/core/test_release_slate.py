@@ -57,9 +57,16 @@ def _plan_tree(tmp_path: Path) -> Path:
 class _FakeGit:
     """A repo with one branch ahead of main and one live worktree."""
 
-    def __init__(self, *, branches_ahead: dict[str, int] | None = None, worktrees: int = 0):
+    def __init__(
+        self,
+        *,
+        branches_ahead: dict[str, int] | None = None,
+        worktrees: int = 0,
+        prunable: int = 0,
+    ):
         self.branches_ahead = branches_ahead if branches_ahead is not None else {}
         self.worktrees = worktrees
+        self.prunable = prunable
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
         if args[0] == "rev-parse" and "HEAD" in args:
@@ -69,6 +76,11 @@ class _FakeGit:
             lines += [
                 f"worktree {cwd}/.claude/worktrees/wt-{n}\nHEAD {_HEAD}\nbranch refs/heads/wt-{n}\n"
                 for n in range(self.worktrees)
+            ]
+            lines += [
+                f"worktree {cwd}/untracked/scratch/gone-{n}\nHEAD {_HEAD}\ndetached\n"
+                "prunable gitdir file points to non-existent location\n"
+                for n in range(self.prunable)
             ]
             return subprocess.CompletedProcess([], 0, "\n".join(lines), "")
         if args[0] == "for-each-ref":
@@ -105,6 +117,18 @@ def _collect(
         ci_lookup=ci if ci is not None else _green,
         release_notes_root=notes,
     )
+
+
+class TestAPrunableRecordIsNotALiveWorktree:
+    """A record whose tree is gone (git calls it prunable) is no work in flight (#651)."""
+
+    def test_a_prunable_record_is_not_listed(self, tmp_path: Path) -> None:
+        report = _collect(tmp_path, git=_FakeGit(worktrees=1, prunable=2))
+        assert [p.name for p in report.worktrees] == ["wt-0"]
+
+    def test_only_prunable_records_leave_the_slate_clean_of_worktrees(self, tmp_path: Path) -> None:
+        report = _collect(tmp_path, git=_FakeGit(prunable=1))
+        assert report.worktrees == ()
 
 
 class TestPlansAreClassifiedNotJustListed:

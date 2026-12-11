@@ -7354,6 +7354,7 @@ def _delete_due_scratch(sources: "_ScratchSources", sweep_root: Any, report: Any
     )
     from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
     from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
+    from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
     sources = sources.with_shared_reading()
     resolved, relative = _scratch_relative_root(sources, sweep_root)
@@ -7381,8 +7382,15 @@ def _delete_due_scratch(sources: "_ScratchSources", sweep_root: Any, report: Any
             if row.due and row.verdict in deletable and not is_session_dir_name(row.name)
         ]
 
+    def holders(part: Any) -> dict[str, tuple[str, ...]]:
+        return {row.name: row.releasable_worktrees for row in part.rows if row.releasable_worktrees}
+
+    # A detached worktree deleted with its entry has its git record pruned after (N880, #651).
+    release = WorktreeRelease(sources.repo)
     total = freed = 0
-    passes: list[tuple[Path, str, list[str]]] = [(resolved, relative, due(report))]
+    passes: list[tuple[Path, str, list[str], dict[str, tuple[str, ...]]]] = [
+        (resolved, relative, due(report), holders(report))
+    ]
     for sub in report.sessions:
         name = Path(sub.root).name
         if (
@@ -7391,8 +7399,8 @@ def _delete_due_scratch(sources: "_ScratchSources", sweep_root: Any, report: Any
             or sources.container_live(resolved, relative, name)
         ):
             continue
-        passes.append((resolved / name, f"{relative}/{name}", due(sub)))
-    for root, relative_root, names in passes:
+        passes.append((resolved / name, f"{relative}/{name}", due(sub), holders(sub)))
+    for root, relative_root, names, worktrees in passes:
         summary = run_scratch_deletion(
             root,
             names,
@@ -7400,6 +7408,8 @@ def _delete_due_scratch(sources: "_ScratchSources", sweep_root: Any, report: Any
             now=sources.wall_clock(),
             events_path=events,
             emit=print,
+            worktrees=worktrees,
+            release=release,
         )
         total += summary.deleted
         freed += summary.freed_bytes

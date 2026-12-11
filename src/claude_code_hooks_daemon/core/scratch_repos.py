@@ -251,7 +251,7 @@ class RepoFindings:
     #: Roots of every other repository: P7 stops at the deepest root holding a path.
     other_roots: tuple[str, ...] = ()
     #: Roots (from the scratch root) of the DETACHED_WORKTREE repositories: once the entry
-    #: is archived the apply step removes their registrations.
+    #: is deleted the apply step prunes their registrations.
     releasable_worktrees: tuple[str, ...] = ()
 
 

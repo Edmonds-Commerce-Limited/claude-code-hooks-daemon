@@ -300,14 +300,23 @@ def _branches_ahead(reads: _GitReads) -> tuple[BranchAhead, ...]:
 
 
 def _worktrees(reads: _GitReads, repo_root: Path) -> tuple[Path, ...]:
+    """Every live worktree but the repository's own.
+
+    A record git marks ``prunable`` has no tree left (the scratch sweep deleted it, say):
+    it holds no work, so it is not in flight.
+    """
     listing = reads.lines("worktree", "list", "--porcelain")
     paths: list[Path] = []
+    prunable: set[Path] = set()
+    current: Path | None = None
     for line in listing:
         if line.startswith("worktree "):
-            path = Path(line[len("worktree ") :].strip())
-            if path.resolve() != repo_root.resolve():
-                paths.append(path)
-    return tuple(paths)
+            current = Path(line[len("worktree ") :].strip())
+            if current.resolve() != repo_root.resolve():
+                paths.append(current)
+        elif line.startswith("prunable") and current is not None:
+            prunable.add(current)
+    return tuple(path for path in paths if path not in prunable)
 
 
 def _plan_docs(plan_root: Path, archive_dir_names: frozenset[str]) -> list[tuple[PlanDoc, Path]]:

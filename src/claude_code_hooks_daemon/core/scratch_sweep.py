@@ -212,7 +212,7 @@ class EntryRow:
     #: worktree's evacuation re-reads that hold with live signals alone (N846).
     held_by_container: bool = False
     #: Roots, from the scratch root, of the detached worktrees in the entry that the apply
-    #: step releases (archive, then prune) once the entry is archived (N880).
+    #: step releases (mark, delete, then prune) when it deletes the entry (N880).
     releasable_worktrees: tuple[str, ...] = ()
 
     def idle_for(self) -> float:

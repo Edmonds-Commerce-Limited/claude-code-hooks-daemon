@@ -19,10 +19,10 @@ import json
 import logging
 import os
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 from claude_code_hooks_daemon.core.scratch_archive_claim import ClaimRefused, open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
@@ -39,6 +39,21 @@ EVENT_REASON_DUE: Final[str] = "due"
 #: Where every permanent deletion appends its event line, beside the archive store.
 EVENTS_FILE_NAME: Final[str] = "scratch-disposal-events.jsonl"
 BYTES_PER_MB: Final[int] = 1024 * 1024
+
+
+class WorktreeReleaser(Protocol):
+    """The git-side steps around deleting an entry that holds a releasable worktree (N880).
+
+    :class:`~claude_code_hooks_daemon.core.scratch_worktree_release.WorktreeRelease`.
+    """
+
+    def mark(self, worktree: Path) -> None:
+        """Record that ``worktree`` is this side's own, while its tree still exists."""
+        ...
+
+    def prune(self) -> str:
+        """Prune the stale records; returns a note for the output."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -99,14 +114,23 @@ def run_scratch_deletion(
     events_path: Path,
     emit: Callable[[str], None],
     reason: str = EVENT_REASON_DUE,
+    worktrees: Mapping[str, Sequence[str]] | None = None,
+    release: WorktreeReleaser | None = None,
 ) -> DeletionSummary:
     """Delete each entry of ``names`` under ``root``, permanently.
 
     ``names`` are the top-level entries the caller's classification found due and
     deletable. Each is skipped when it is a link, holds a keep marker now, or
     ``in_use`` (read just before the deletion) says so. No store lock is taken.
+
+    ``worktrees`` names, per entry, the releasable detached worktrees it holds (paths
+    from ``root``). With ``release``, each is marked before its entry is deleted (an
+    entry whose mark fails is kept: its record could never be pruned once the tree is
+    gone), and the stale records are pruned once after the pass deleted any of them.
     """
+    holders = worktrees or {}
     deleted: list[str] = []
+    released = False
     freed = 0
     for name in names:
         path = root / name
@@ -116,6 +140,19 @@ def run_scratch_deletion(
             log_and_continue(_LOG, exc, reason=f"{name}: gone before deletion", level=logging.DEBUG)
             continue
         if stat.S_ISLNK(info.st_mode) or keep_marker_present(path) or in_use(name):
+            continue
+        held = holders.get(name, ()) if release is not None else ()
+        try:
+            if release is not None:
+                for worktree in held:
+                    release.mark(root / worktree)
+        except (OSError, RuntimeError) as exc:
+            emit(
+                f"scratch-sweep-apply: {name} NOT deleted: worktree not marked as this side's: {exc}"
+            )
+            log_and_continue(
+                _LOG, exc, reason=f"{name}: worktree not marked, kept", level=logging.WARNING
+            )
             continue
         found = tally(path)
         fd = open_dir(root)
@@ -130,6 +167,7 @@ def run_scratch_deletion(
         finally:
             os.close(fd)
         deleted.append(name)
+        released = released or bool(held)
         freed += found.bytes
         append_event(
             events_path,
@@ -146,6 +184,8 @@ def run_scratch_deletion(
             f"scratch-sweep-apply: deleted {name} ({found.files} files, "
             f"{found.bytes / BYTES_PER_MB:.1f} MB, permanent, {reason})"
         )
+    if released and release is not None:
+        emit(f"scratch-sweep-apply: {release.prune()}")
     return DeletionSummary(len(deleted), freed, tuple(deleted))
 
 
