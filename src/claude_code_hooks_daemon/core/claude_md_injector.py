@@ -396,6 +396,15 @@ _ANY_MARKER_PATTERN = re.compile(
 )
 
 
+def _block_of(content: str) -> str | None:
+    """The ``<hooksdaemon>...</hooksdaemon>`` block of ``content``, or None when absent."""
+    open_pos = content.find(_OPEN_TAG)
+    close_pos = content.find(_CLOSE_TAG)
+    if open_pos == -1 or close_pos == -1 or close_pos < open_pos:
+        return None
+    return content[open_pos : close_pos + len(_CLOSE_TAG)]
+
+
 def handler_names_in_guidance(content: str) -> list[str]:
     """Return the handler names recorded in ``content``'s guidance block.
 
@@ -675,9 +684,6 @@ class ClaudeMdInjector:
         # feature-branch mode, where nothing is written to record a format) does
         # not re-run it.
         self._formatted_cache: tuple[str, str] | None = None
-        # Set when this injector wrote the block into a git checkout; with the file
-        # still uncommitted it is what earns the SessionStart "commit it" notice.
-        self._wrote_block = False
 
     def inject(self) -> None:
         """Collect handler guidance and update CLAUDE.md.
@@ -732,7 +738,6 @@ class ClaudeMdInjector:
             self._decline_to_write(kind, claude_md_path, refusal, generated)
             return
 
-        before = claude_md_path.read_bytes() if claude_md_path.exists() else None
         if claude_md_path.exists():
             if not self._write_reconciling_concurrent_edits(claude_md_path, generated):
                 return
@@ -750,12 +755,8 @@ class ClaudeMdInjector:
             len(tiers.progressive),
             len(tiers.fallback),
         )
-
         # The daemon never commits CLAUDE.md (Plan 00660): the session commits the
         # regenerated block with its own work, and `current_notices` says so.
-        # Only a write that changed the bytes counts: a user's own edit, or a no-op
-        # regeneration, must never earn the "regenerated, do not revert" notice.
-        self._wrote_block = kind is not _Checkout.NOT_GIT and claude_md_path.read_bytes() != before
 
     def _decline_to_write(
         self, kind: _Checkout, claude_md_path: Path, refusal: str, generated: str
@@ -950,20 +951,43 @@ class ClaudeMdInjector:
         message = self._stale_message(self._workspace_root / "CLAUDE.md", generated)
         return [message] if message else []
 
+    def _block_differs_from_head(self) -> bool:
+        """True when the working tree's ``<hooksdaemon>`` block is not the one in HEAD.
+
+        Judged from the files on every call, so a block since committed, or a user
+        edit outside the block, earns nothing. A missing HEAD file or block counts
+        as differing; a git failure (unborn HEAD, timeout) means no answer, False.
+        """
+        path = self._workspace_root / "CLAUDE.md"
+        if not path.is_file():
+            return False
+        working = _block_of(path.read_text(encoding="utf-8"))
+        if working is None:
+            return False
+        listed = run_git(self._workspace_root, "ls-tree", "--name-only", "HEAD", "--", "CLAUDE.md")
+        if listed.returncode != 0:
+            logger.debug("ClaudeMdInjector: cannot read HEAD, no uncommitted notice")
+            return False
+        if not listed.stdout.strip():
+            return True
+        shown = run_git(self._workspace_root, "show", "HEAD:CLAUDE.md")
+        if shown.returncode != 0:
+            logger.debug("ClaudeMdInjector: cannot show HEAD:CLAUDE.md, no uncommitted notice")
+            return False
+        return working != _block_of(shown.stdout)
+
     def _uncommitted_notices(self) -> list[str]:
-        """Tell the session a block this daemon wrote is still uncommitted.
+        """Tell the session the working tree's block is not yet committed.
 
         The daemon never commits CLAUDE.md, so the regenerated block sits in the
         working tree until the session commits it. Without this an agent that
         sees a modified CLAUDE.md it did not touch tends to revert it. Silent
-        once the file is clean, and silent for a file this injector did not write.
+        when the block equals HEAD's, whoever edited the rest of the file. The
+        advice never suggests discarding: the file may hold the user's own edits.
         The advice follows where HEAD is NOW, not where the block was written: an
         uncommitted file follows a checkout, so it may have been carried onto home.
         """
-        if not self._wrote_block:
-            return []
-        status = run_git(self._workspace_root, "status", "--porcelain", "CLAUDE.md")
-        if status.returncode != 0 or not status.stdout.strip():
+        if not self._block_differs_from_head():
             return []
         kind, branch = _classify_checkout(self._workspace_root, self._branches)
         if kind in (_Checkout.NOT_GIT, _Checkout.LINKED_WORKTREE):
@@ -978,9 +1002,9 @@ class ClaudeMdInjector:
             ]
         if kind is _Checkout.HOME:
             return [
-                f"{prefix} and was carried here from a work branch: do NOT commit it on "
-                f"{branch}. Switch back to the work branch and commit it there, or discard it "
-                "here (`git restore CLAUDE.md`), since the next work branch regenerates it."
+                f"The uncommitted CLAUDE.md hooks-daemon block was carried here from a work "
+                f"branch: do NOT commit CLAUDE.md on {branch}. Switch back to the work branch "
+                "(e.g. `git switch -`) and commit it there."
             ]
         return [f"{prefix}: HEAD is detached or unresolved, so do not commit it here."]
 

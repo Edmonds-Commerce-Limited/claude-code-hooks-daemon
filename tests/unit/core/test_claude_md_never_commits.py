@@ -248,9 +248,60 @@ class TestUncommittedNoticeJudgesTheCheckoutNow:
         notices = self._uncommitted(injector)
         assert len(notices) == 1
         assert "regenerated on main" not in notices[0]
-        assert "do NOT commit it on main" in notices[0]
+        assert "do NOT commit CLAUDE.md on main" in notices[0]
         assert "work branch" in notices[0]
-        assert "git restore CLAUDE.md" in notices[0]
+        assert "restore" not in notices[0]
+        assert "discard" not in notices[0]
+        assert "git switch -" in notices[0]
+
+    def test_a_carried_block_with_the_users_own_note_is_never_told_to_discard(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "-q", "-b", "work")
+        injector = _injector(repo)
+        injector.inject()
+        with (repo / "CLAUDE.md").open("a") as handle:
+            handle.write("\nmy own uncommitted note\n")
+        _git(repo, "checkout", "-q", "main")
+        (notice,) = self._uncommitted(injector)
+        assert "restore" not in notice
+        assert "Switch back" in notice
+
+    def test_a_block_committed_then_a_hand_edit_on_home_earns_no_notice(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "-q", "-b", "work")
+        injector = _injector(repo)
+        injector.inject()
+        _git(repo, "add", "CLAUDE.md")
+        _git(repo, "commit", "-q", "-m", "block")
+        _git(repo, "checkout", "-q", "main")
+        with (repo / "CLAUDE.md").open("a") as handle:
+            handle.write("\nmy own note on main\n")
+        assert self._uncommitted(injector) == []
+
+    def test_a_committed_block_later_hand_changed_earns_the_notice(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "-q", "-b", "work")
+        injector = _injector(repo)
+        injector.inject()
+        _git(repo, "add", "CLAUDE.md")
+        _git(repo, "commit", "-q", "-m", "block")
+        path = repo / "CLAUDE.md"
+        path.write_text(path.read_text().replace(_OPEN_TAG, f"{_OPEN_TAG}\nhand changed", 1))
+        assert len(self._uncommitted(injector)) == 1
+
+    def test_a_git_failure_gives_no_notice(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path)
+        _git(repo, "checkout", "-q", "-b", "work")
+        injector = _injector(repo)
+        injector.inject()
+        # An unborn HEAD cannot be read: no notice, not a crash.
+        _git(repo, "checkout", "-q", "--orphan", "fresh")
+        _git(repo, "rm", "-q", "-f", "--cached", "CLAUDE.md")
+        assert self._uncommitted(injector) == []
 
     def test_a_single_branch_home_is_told_to_commit_it(self, tmp_path: Path) -> None:
         repo = _repo(tmp_path)
@@ -391,12 +442,10 @@ class TestHomeCommitIsDeprecated:
         assert "deprecated" in caplog.text
 
     def test_two_loads_log_the_deprecation_once(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        from claude_code_hooks_daemon.config import models
         from claude_code_hooks_daemon.config.models import Config
 
-        monkeypatch.setattr(models, "_HOME_COMMIT_WARNED", False, raising=False)
         path = tmp_path / "hooks-daemon.yaml"
         path.write_text("version: '2.0'\nbranches:\n  home_commit: false\n")
         with caplog.at_level(logging.WARNING):

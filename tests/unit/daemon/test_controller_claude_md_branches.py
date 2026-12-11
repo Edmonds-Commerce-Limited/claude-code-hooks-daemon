@@ -108,10 +108,16 @@ def test_the_notice_clears_when_the_block_is_made_current(repo: Path) -> None:
     controller = _initialise(repo, BranchesConfig(home_commit=False))
     provider = _sweep_handlers(controller)[0].claude_md_notices
     assert provider is not None
-    assert provider()
-    # A single-branch start-up writes it into the working tree.
+    assert any("stale on main" in notice for notice in provider())
+    # A single-branch start-up writes it into the working tree: the block is
+    # current, and the only notice is the one about the uncommitted block (the
+    # provider still holds the feature-mode injector, so it speaks of home).
     _initialise(repo, BranchesConfig(mode="single-branch"))
-    assert provider() == []
+    notices = provider()
+    assert not any("stale" in notice for notice in notices)
+    assert len(notices) == 1
+    assert "uncommitted" in notices[0]
+    assert "restore" not in notices[0]
 
 
 def test_the_uncommitted_notice_reaches_the_session_start_handler(repo: Path) -> None:
