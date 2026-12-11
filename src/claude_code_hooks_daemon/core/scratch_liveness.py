@@ -154,10 +154,10 @@ def read_process_cwds(
     (:func:`_runs_as_another_user`, ``euid`` defaulting to ours): it is skipped
     and counted in ``skipped_other_users`` (issue #617). On a multi-user host an
     ordinary user can never read root's or another user's links, so counting
-    them as unknown would leave every entry STUCK for ever. Skipping them is
-    safe because the sweep's action is restorable: an entry is packed into an
-    archive, never deleted, so a wrong "idle" on a directory only another user
-    works in costs a restore. Our own user's unreadable processes stay unknown,
+    them as unknown would leave every entry STUCK for ever. Skipping them was
+    argued safe while the sweep archived; its removal is now permanent, so a
+    wrong "idle" on a directory only another user works in loses it (raised for
+    review). Our own user's unreadable processes stay unknown,
     and as root nothing is skipped.
     No ``proc_root`` at all (a non-Linux host) reads nothing; the sweep treats
     an empty map as liveness unknown.
@@ -200,7 +200,7 @@ def read_process_cwds(
                 log_and_continue(
                     logger,
                     exc,
-                    reason=f"process {pid} runs as another user only: skipped, packing is restorable",
+                    reason=f"process {pid} runs as another user only: skipped",
                     level=logging.DEBUG,
                 )
                 skipped += 1

@@ -12,8 +12,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 from claude_code_hooks_daemon.core.branch_creation import MERGED_WORKTREE_ROUTE
 from claude_code_hooks_daemon.daemon.housekeeping import (
     HOUSEKEEPING_STEPS,
@@ -42,23 +40,39 @@ def test_the_merged_worktree_route_promises_no_restore() -> None:
     assert not _PROMISE.search(MERGED_WORKTREE_ROUTE), MERGED_WORKTREE_ROUTE
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [
-        "src/claude_code_hooks_daemon/core/branch_ladder.py",
-        "src/claude_code_hooks_daemon/daemon/branch_safety.py",
-        "src/claude_code_hooks_daemon/handlers/post_tool_use/cleanup_after_merge.py",
-        "CLAUDE/core/Worktree.core.md",
-        "src/claude_code_hooks_daemon/install/templates/core/Worktree.core.md",
-        "src/claude_code_hooks_daemon/handlers/pre_tool_use/scratch_cap_guard.py",
-        "docs/guides/HANDLER_REFERENCE.md",
-    ],
+# Phrases that say scratch is archived or restorable. Every one was found in a
+# printed message, a help line or a doc after removal became permanent.
+_STALE = re.compile(
+    r"archives (its|a merged worktree's|every entry) (worktree's )?untracked/scratch"
+    r"|archives every entry|archive the scratch|scratch archived first|restorably"
+    r"|packing is restorable|archived first|sweep then archives|scratch-sweep worktrees"
+    r"|archive then remove|archives it and removes|reap`? archives",
+    re.IGNORECASE,
 )
-def test_no_reap_or_sweep_text_says_scratch_is_archived(relative: str) -> None:
-    text = (_REPO / relative).read_text(encoding="utf-8")
-    stale = re.compile(
-        r"archives (its|a merged worktree's) (worktree's )?untracked/scratch"
-        r"|archive the scratch|scratch archived first|untracked/scratch/ restorably"
-        r"|sweep then archives it",
-    )
-    assert not stale.search(text), f"{relative}: {stale.search(text)}"
+
+# Everything a user or an agent can read: the shipped source (messages, help,
+# docstrings, skills, templates), the human docs and the core agent docs.
+_SCANNED_ROOTS = ("src", "docs/guides", "CLAUDE/core")
+
+
+def _scanned_files() -> list[Path]:
+    files: list[Path] = []
+    for root in _SCANNED_ROOTS:
+        for suffix in ("*.py", "*.md"):
+            files.extend((_REPO / root).rglob(suffix))
+    return sorted(files)
+
+
+def test_the_scan_reads_the_tree_it_claims() -> None:
+    """Vacuity guard: an empty file list would pass every check below."""
+    names = {path.name for path in _scanned_files()}
+    assert {"housekeeping.py", "scratch_worktree_release.py", "Worktree.core.md"} <= names
+
+
+def test_no_shipped_text_says_scratch_is_archived_or_restorable() -> None:
+    hits = []
+    for path in _scanned_files():
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if _STALE.search(line):
+                hits.append(f"{path.relative_to(_REPO)}:{number}: {line.strip()}")
+    assert not hits, "\n".join(hits)
