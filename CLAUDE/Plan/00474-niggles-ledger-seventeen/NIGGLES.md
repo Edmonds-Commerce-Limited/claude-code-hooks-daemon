@@ -10604,7 +10604,9 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. Breaks the coordinator's sync of main.
 
-**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted.
+**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted. Tracked as GitHub #648; Plan 00660 removes the auto-commit entirely.
+
+**Further evidence** (Plan 00650 Task 5.2, 11 December 2026): `bin/hooks-daemon restart` on a clean local `main`, fast-forwarded to `origin/main` while `batch/v3.79.1` held main frozen, created `a767edf3e` on local `main`, leaving it ahead 1 and unable to fast-forward.
 
 ### N916 — Playbook drift: tests 73 and 57 expect text the deny reasons no longer carry
 
@@ -10625,6 +10627,8 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. They fail in every session run.
 
 **Status**: ⬜ Open. Wanted: mark all three `harness_cannot_produce`.
+
+**Further evidence** (Plan 00650 Task 5.2, outside Code Mode, 11 December 2026): test 77's setup is still denied (R-SECRET-BASH-MENTION). Test 256 (LspEnforcement, Bash `rg`) has the same fixture-plugin cause as 250/251, so it should be `harness_cannot_produce` too.
 
 ### N918 — Test 66 (ProjectContainment) is pre-empted by Claude Code's own /tmp permission rule
 
@@ -10888,17 +10892,17 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Wanted: count only plans whose status is live, or flag a stale In Progress with its own message rather than counting it as a blocker.
 
-### N944 — a daemon restart auto-commits regenerated CLAUDE.md guidance onto local main during a merge freeze
+### N944 — the apply pass's per-entry liveness re-check rebuilds its path index for every entry
 
-**Source**: Plan 00650 teammate seat (claude-code-hooks-daemon.4), 2026-12-11, at the coordinator's request.
+**Source**: Issue #617 fix, 2026-12-09 (Plan 00474).
 
-**Evidence**: `bin/hooks-daemon restart` on a clean local `main` that had been fast-forwarded to `origin/main` created commit `a767edf3e` ("Auto: hooks daemon regenerated CLAUDE.md handler guidance") on local `main`. `batch/v3.79.1` was parked with "main frozen until then" at the time. The commit is left unpushed on that checkout's local `main`, so local `main` now diverges from `origin/main` (ahead 1) and can no longer fast-forward.
+**Evidence**: `scratch_archive_facts.entry_in_use` builds a fresh `LivenessInputs` for each entry it re-checks before packing, so the sorted cwd and open-file index (`PathIndex`, issue #617) is rebuilt once per entry rather than once per process-table reading. The classification indexes once per reading; the re-check is still linear in held paths per entry, as it was before #617.
 
-**Severity**: LOW. Nothing reached the remote, but an automatic commit on the frozen default branch is a surprise, and the divergence breaks the next `--ff-only` update.
+**Severity**: LOW. The re-check runs only for entries about to be packed, and is no slower than before #617.
 
-**Status**: ⬜ Open. Wanted: the regeneration does not commit onto the default branch (or not while a release freeze is recorded), or it leaves the change uncommitted with a notice.
+**Status**: ⬜ Open. Wanted: cache the index on the `ProcessCwdReading` that `SharedReading` holds, so one reading is indexed once.
 
-### N945 — acceptance setup for tests 149/151 is denied by R-GIT-CHECKOUT-DISCARD outside Code Mode
+### N958 — acceptance setup for tests 149/151 is denied by R-GIT-CHECKOUT-DISCARD outside Code Mode
 
 **Source**: Plan 00650 Task 5.2 (non-Code-Mode acceptance), 2026-12-11.
 
@@ -10908,7 +10912,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Wanted: the setup uses `git switch` / `git switch -c`.
 
-### N946 — the GitHub workflow lint prints nothing when actionlint is missing
+### N959 — the GitHub workflow lint prints nothing when actionlint is missing
 
 **Source**: Plan 00650 Task 5.2, 2026-12-11.
 
@@ -10918,7 +10922,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Wanted: the same "tool not found" advisory as the other languages.
 
-### N947 — `CLAUDE/Plan/mkplan.bash` is tracked non-executable, while docs and deny messages say to run it directly
+### N960 — `CLAUDE/Plan/mkplan.bash` is tracked non-executable, while docs and deny messages say to run it directly
 
 **Source**: Plan 00650 Task 5.2, 2026-12-11.
 
