@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from claude_code_hooks_daemon.config import yaml_loading
 from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import (
     MetaWorktreeSpec,
@@ -28,15 +29,15 @@ def fresh_cache() -> Iterator[None]:
 
 @pytest.fixture
 def parse_count(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """A one-element list counting ``yaml.safe_load`` calls."""
+    """A one-element list counting parses through the project's YAML helper."""
     calls = [0]
-    real = yaml.safe_load
+    real = yaml_loading.safe_load_yaml
 
     def counting(stream: str) -> object:
         calls[0] += 1
         return real(stream)
 
-    monkeypatch.setattr(yaml, "safe_load", counting)
+    monkeypatch.setattr(yaml_loading, "safe_load_yaml", counting)
     return calls
 
 
@@ -90,6 +91,26 @@ class TestCaching:
         assert load_meta_worktree_spec(tmp_path) == MetaWorktreeSpec(
             branch="plans", worktree=tmp_path / "untracked/plan-meta"
         )
+
+
+class TestParserChoice:
+    """The parse uses the libyaml-backed helper, not the pure-Python ``yaml.safe_load``."""
+
+    def test_parse_goes_through_the_yaml_loading_helper(
+        self, tmp_path: Path, parse_count: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def forbidden(stream: str) -> object:
+            raise AssertionError("yaml.safe_load is the slow pure-Python parser")
+
+        monkeypatch.setattr(yaml, "safe_load", forbidden)
+        write_config(tmp_path, HYBRID)
+        assert load_meta_worktree_spec(tmp_path) is not None
+        assert parse_count[0] == 1
+
+    def test_broken_yaml_is_still_a_value_error(self, tmp_path: Path) -> None:
+        write_config(tmp_path, "plan_workflow: [unclosed\n")
+        with pytest.raises(ValueError, match="Invalid YAML"):
+            load_meta_worktree_spec(tmp_path)
 
 
 class TestInvalidation:
