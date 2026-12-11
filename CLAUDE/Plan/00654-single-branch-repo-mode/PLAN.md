@@ -167,7 +167,8 @@ evacuation path that exists today.
 
 - [x] ✅ **Task 4.1**: Document the mode in the branch config docs and `explain-handler` text of
   each changed handler; example config (`docs/guides/CONFIGURATION.md`,
-  `examples/single_branch/hooks-daemon.yaml`, release callout 004, config-changes v3.81.0).
+  `examples/single_branch/hooks-daemon.yaml`, release callout 004, config-changes v3.80.0: this batch lands before v3.80.0 ships, so the two keys
+  were folded into that release's staged manifest).
 - [x] ✅ **Task 4.2**: Acceptance tests for the push-allowed and branch-refused cases; a client-mode
   test in a scratch single-branch repository. The acceptance tests are `harness_cannot_produce`
   (this repository is feature-branch); the client-mode probe is in
