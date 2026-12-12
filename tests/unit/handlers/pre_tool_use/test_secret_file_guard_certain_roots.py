@@ -24,6 +24,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 
 from claude_code_hooks_daemon.core import Decision
@@ -81,6 +82,9 @@ def project(
     monkeypatch.chdir("/")
     protected_file_index.reset_index_cache()
     link_index.reset_link_indexes()
+    # A verdict here never depends on host speed: a test about a deadline being hit
+    # sets that deadline (or the clock) itself, which overrides these.
+    lengthen_deadlines(monkeypatch)
     with (
         patch.object(guard_module, "resolve_project_root", return_value=str(root)),
         patch.object(sfm, "resolve_project_root", return_value=str(root)),

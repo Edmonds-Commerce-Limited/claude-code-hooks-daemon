@@ -17,13 +17,13 @@ links inside the worktree. The process cwd is ``/`` throughout, as in the daemon
 import os
 import subprocess
 from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import generous_deadlines
 from tests.indexed_project import index_project
 from tests.vault_payloads import vault_file_bytes
 
@@ -33,10 +33,8 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
 from claude_code_hooks_daemon.utils import (
-    link_reach,
     path_exclusion,
     protected_file_index,
-    recursive_search,
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
@@ -458,17 +456,6 @@ class TestLinkOutDenyExplainsTheLink:
         assert "link to a directory outside the project" not in reason
 
 
-@contextmanager
-def _generous_deadlines() -> Iterator[None]:
-    """Every deadline the Bash evaluation keeps, set far beyond what a slow host needs."""
-    with (
-        patch.object(sfm, "SCAN_DEADLINE_SECONDS", 600.0),
-        patch.object(recursive_search, "EVALUATION_DEADLINE_SECONDS", 600.0),
-        patch.object(link_reach, "DEADLINE_SECONDS", 600.0),
-    ):
-        yield
-
-
 class TestBoundedCostOfManyDirectoryChanges:
     """Review F5: many ``cd`` targets must not multiply the per-word filesystem calls."""
 
@@ -484,7 +471,10 @@ class TestBoundedCostOfManyDirectoryChanges:
         self, checkouts: Checkouts, project: Path
     ) -> None:
         """The calls a word costs do not grow with the number of ``cd`` targets that do not exist."""
-        with patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy:
+        with (
+            generous_deadlines(),
+            patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy,
+        ):
             assert _bash(checkouts, self._command(["/nonexistent-614/d0"])) is Decision.ALLOW
         baseline = spy.call_count
         targets = [f"/nonexistent-614/d{n}" for n in range(self._CDS)]
@@ -492,7 +482,7 @@ class TestBoundedCostOfManyDirectoryChanges:
         for chosen in (targets, relative):
             command = self._command(chosen)
             with (
-                _generous_deadlines(),
+                generous_deadlines(),
                 patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy,
             ):
                 # Under a budget it cannot outlive, the command is judged in full: allowed.
@@ -505,7 +495,7 @@ class TestBoundedCostOfManyDirectoryChanges:
     ) -> None:
         """The same command, with its scan deadline already passed, is denied, never allowed."""
         targets = [f"/nonexistent-614/d{n}" for n in range(self._CDS)]
-        with patch.object(sfm, "SCAN_DEADLINE_SECONDS", 0.0):
+        with patch.object(sfm, "SCAN_DEADLINE_SECONDS", -1.0):
             assert _bash(checkouts, self._command(targets)) is Decision.DENY
 
     def test_many_real_directories_fail_closed_on_a_link_word(
@@ -520,7 +510,11 @@ class TestBoundedCostOfManyDirectoryChanges:
             targets.append(str(directory))
         targets.append(str(checkouts.worktree / "inner"))
         cds = " && ".join(f"cd {target}" for target in targets[1:]) + f" && cd {targets[0]}"
-        with patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy:
+        with (
+            generous_deadlines(),
+            patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy,
+        ):
+            # Under deadlines no host outlives, the deny is the link word's, never a timeout's.
             assert _bash(checkouts, f"{cds} && cat ilink") is Decision.DENY
             assert _bash(checkouts, f"{cds} && echo {'w ' * self._WORDS}") is Decision.ALLOW
         assert spy.call_count <= 40 * self._WORDS

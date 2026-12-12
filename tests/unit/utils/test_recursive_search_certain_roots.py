@@ -17,8 +17,16 @@ import pytest
 from claude_code_hooks_daemon.utils import path_exclusion
 from claude_code_hooks_daemon.utils import recursive_search as rs
 from claude_code_hooks_daemon.utils.resolution_failure import UncertainReadRootError
+from tests.evaluation_deadlines import lengthen_deadlines
 
 _CD = "c" + "d"
+
+
+@pytest.fixture(autouse=True)
+def _host_independent_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Past the half-second evaluation deadline a search raises, as an uncertain root does:
+    neither a placed root nor a refusal here may depend on the host reaching it."""
+    lengthen_deadlines(monkeypatch)
 
 
 @pytest.fixture

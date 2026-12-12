@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from tests.bash_sandbox import run_sandboxed_bash
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
@@ -56,6 +57,13 @@ def _hook_input(
     if cwd is not None:
         payload["cwd"] = str(cwd)
     return payload
+
+
+@pytest.fixture(autouse=True)
+def _host_independent_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recursive search is judged under the half-second evaluation deadline: past it the
+    command is denied. A verdict here never depends on the host reaching it."""
+    lengthen_deadlines(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

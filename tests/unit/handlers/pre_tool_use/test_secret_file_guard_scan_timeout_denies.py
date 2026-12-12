@@ -14,9 +14,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.evaluation_deadlines import JUMP_SECONDS
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_certain_roots import (
     _judge,
     project,
+)
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_evaluation_budget import (
+    JUMP_POINTS,
+    assert_denied_once_the_deadline_passes,
 )
 
 from claude_code_hooks_daemon.core import Decision
@@ -26,11 +31,6 @@ from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.resolution_failure import UncertainReadRootError
 
 _ = project
-
-#: The daemon's chain deadline is 20 s; the guard must answer well inside it.
-_ANSWER_BUDGET_SECONDS = 8.0
-#: A deadline short enough that a large command passes it many times over.
-_SHORT_DEADLINE_SECONDS = 0.5
 
 
 def _raise(error: type[BaseException]) -> Any:
@@ -88,6 +88,7 @@ def test_the_strict_mention_check_raises_past_its_deadline() -> None:
         )
 
 
+@pytest.mark.parametrize("jump_after", JUMP_POINTS)
 @pytest.mark.parametrize(
     "command",
     [
@@ -98,14 +99,11 @@ def test_the_strict_mention_check_raises_past_its_deadline() -> None:
     ids=["long-echo", "long-heredoc", "long-cd-chain"],
 )
 def test_the_scan_deadline_stops_a_running_scan(
-    project: Path, monkeypatch: pytest.MonkeyPatch, command: str
+    project: Path, monkeypatch: pytest.MonkeyPatch, command: str, jump_after: int
 ) -> None:
-    monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", _SHORT_DEADLINE_SECONDS)
-    started = time.monotonic()
-    decision, _reason = _judge(command, project)
-    took = time.monotonic() - started
-    assert decision == Decision.DENY
-    assert took < _ANSWER_BUDGET_SECONDS
+    # The clock moves past the deadline part way through the scan: a host fast enough
+    # to finish first, or slow enough to cross it early, changes nothing.
+    assert_denied_once_the_deadline_passes(command, project, monkeypatch, jump_after)
 
 
 def test_a_recursive_read_search_that_finds_nothing_past_its_deadline_denies(
@@ -115,7 +113,8 @@ def test_a_recursive_read_search_that_finds_nothing_past_its_deadline_denies(
     skew = [0.0]
 
     def slow_search(*_args: object, **_kwargs: object) -> list[recursive_search.Read]:
-        skew[0] += 60.0
+        # Past every deadline, the fixture's generous ones included.
+        skew[0] += JUMP_SECONDS
         return []
 
     monkeypatch.setattr(guard_module.recursive_search, "search_reads", slow_search)

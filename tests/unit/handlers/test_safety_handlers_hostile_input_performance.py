@@ -42,6 +42,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, counted_ratio, scaling_ratio
 
 from claude_code_hooks_daemon.config.loader import ConfigLoader
@@ -62,6 +63,7 @@ from claude_code_hooks_daemon.handlers.registry import (
     apply_handler_options,
     iter_builtin_handler_classes,
 )
+from claude_code_hooks_daemon.utils import recursive_search
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.path_predicates import (
     _reset_unreadable_warning_burst,
@@ -168,12 +170,13 @@ def _project_context() -> None:
 
 @pytest.fixture(autouse=True)
 def _host_independent_scan_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the secret guard's scan deadline out of the sweep (N281): crossing
-    it is a fail-closed deny, which is the guard working, but whether a given
-    size crosses depends on host speed. Cost growth is still measured by the
-    ratio checks; the deadline's own verdict is pinned in
-    ``TestSweepVerdictIsHostIndependent``."""
-    monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", _HOST_INDEPENDENT_DEADLINE_SECONDS)
+    """Keep the secret guard's deadlines out of the sweep (N281): crossing one
+    is a fail-closed deny, which is the guard working, but whether a given
+    size crosses depends on host speed. That covers every deadline a Bash
+    evaluation keeps, the recursive-read evaluation's half second included, not
+    only the scan deadline. Cost growth is still measured by the ratio checks;
+    the deadline's own verdict is pinned in ``TestSweepVerdictIsHostIndependent``."""
+    lengthen_deadlines(monkeypatch, _HOST_INDEPENDENT_DEADLINE_SECONDS)
 
 
 def _safety_pre_tool_use_handlers() -> list[type[Handler]]:
@@ -288,6 +291,7 @@ class TestSweepVerdictIsHostIndependent:
 
     def test_sweep_runs_under_a_deadline_no_host_crosses(self) -> None:
         assert sfm.SCAN_DEADLINE_SECONDS >= _HOST_INDEPENDENT_DEADLINE_SECONDS
+        assert recursive_search.EVALUATION_DEADLINE_SECONDS >= _HOST_INDEPENDENT_DEADLINE_SECONDS
 
     @pytest.mark.parametrize("size", [12_500, 100_000])
     def test_an_expired_scan_deadline_denies_a_wildcard_command(
