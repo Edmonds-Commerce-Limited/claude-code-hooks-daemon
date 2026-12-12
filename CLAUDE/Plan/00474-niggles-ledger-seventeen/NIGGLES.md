@@ -11051,3 +11051,35 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A reader can't trust the statistics, and each archiving commit copies the recount's number without a way to see that it disagrees with the tree.
 
 **Status**: ⬜ Open. Wanted: one counting rule shared by the stats-recount check and the README's stated method (decide whether the recount includes something the folder count does not), Total taken from the counter, and the reconciliation paragraph regenerated or dropped.
+
+### N971 — two test_run_test_matrix coverage tests fail on this dev host only
+
+**Source**: N957 work, 11 December 2026 (Plan 00474).
+
+**Evidence**: `tests/unit/qa/test_run_test_matrix.py::TestThePluginLoadsAfterCoverageStarts`: both `*_plugin_arguments_leave_import_time_code_measured` tests fail locally with ChildPytestError (the child pytest under `--cov` exits 3). They fail identically on an unchanged checkout of main (ad433acb4), and CI passes them. A November report (`subagent-reports/261124-pr250-ci-fix.md`) saw the same two failures and called them local-environment failures without recording a niggle.
+
+**Severity**: LOW. A known-red pair in a targeted local run teaches readers to discount real failures, and each new investigator re-derives that it is environmental.
+
+**Status**: ⬜ Open. Wanted: find what the child coverage run lacks on this host (interpreter, plugin or coverage config) and either fix it or skip with a stated reason that names the missing piece.
+
+### N972 — two niggles carry the number N944
+
+**Source**: agent-branch review for the v3.80.0 slate, 11 December 2026 (Plan 00474).
+
+**Evidence**: Main's ledger has N944 for the apply pass's per-entry liveness re-check. An unmerged agent branch from 9 December, which carries the release-command work now tracked in #658, adds a different N944 (the release command found anywhere in a message). Each branch took the next number from its own copy of the ledger, so neither saw the other's entry.
+
+**Severity**: LOW. A link or STATUS-INDEX row naming N944 is ambiguous, and a merge of that branch would put two headings with one anchor in the file.
+
+**Related**: N962 (the general cause: niggle numbers are reserved against main alone).
+
+**Status**: ⬜ Open. Wanted: a ledger number taken from one shared counter (as plan numbers are), or a commit-time check that refuses a duplicate N heading. The branch's own N944 is not to be merged: its work moves to #658.
+
+### N973 — the scratch sweep's apply pass stalls on a single entry
+
+**Source**: an authorised `housekeeping --run scratch-sweep-apply` run, 12 December 2026 (Plan 00474).
+
+**Evidence**: The run judged 12 entries of the main checkout's scratch root and deleted none. Its progress output showed 2 of 12 judged almost at once, then a long stall before the next line, which reported 5 of 12. The session-start inventory also reports walk deadlines reached on the same tree. The command outlived the shell tool's timeout and had to be followed as a background task.
+
+**Severity**: LOW. A routine cleanup outlives the usual command timeout, and its output gives no sign of which entry is slow.
+
+**Status**: ⬜ Open. Wanted: progress output that names any entry whose judgement runs long; then a fix for the slow judgement, likely a walk over a large tree with no deadline of its own.
