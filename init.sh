@@ -3913,7 +3913,7 @@ send_request_stdin() {
     # constants/timeout.py (pinned equal by tests/unit/constants/test_event_budgets.py).
     local _event_socket_wait
     case "$event_name" in
-        WorktreeCreate) _event_socket_wait=550;;
+        WorktreeCreate) _event_socket_wait=570;;
         WorktreeRemove) _event_socket_wait=180;;
         *) _event_socket_wait=30;;
     esac
@@ -4511,6 +4511,11 @@ def print_worktree(output):
         data = {}
     path = data.get('worktreePath')
     if path:
+        # A warning about how the worktree was made (e.g. seeded from local HEAD)
+        # rides on systemMessage; stdout stays the bare path, so it goes to stderr.
+        notice = data.get('systemMessage')
+        if notice:
+            print(str(notice), file=sys.stderr)
         print(path)
         sys.exit(0)
     # systemMessage carries a crashed handler's exception; reason carries a

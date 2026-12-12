@@ -5757,11 +5757,12 @@ A file the `secret_file_guard` protects (a vault password file, say) may be seed
 
 **Options:**
 
-| Option                | Default | Meaning                                                                                                                          |
-| --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `seed`                | none    | Files seeded into the worktree on creation                                                                                       |
-| `add_base_seconds`    | `30`    | Idle-host budget of one `git worktree add`; a positive number, at most `add_ceiling_seconds`                                     |
-| `add_ceiling_seconds` | `120`   | Most a loaded host can stretch one add to; a positive number, at most `120` (the WorktreeCreate event deadline is sized for it). |
+| Option                | Default  | Meaning                                                                                                                                                                                  |
+| --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `seed`                | none     | Files seeded into the worktree on creation                                                                                                                                               |
+| `add_base_seconds`    | `30`     | Idle-host budget of one `git worktree add`; a positive number, at most `add_ceiling_seconds`                                                                                             |
+| `add_ceiling_seconds` | `120`    | Most a loaded host can stretch one add to; a positive number, at most `120` (the WorktreeCreate event deadline is sized for it).                                                         |
+| `seed_from`           | `remote` | `remote` starts the new branch at the fetched remote default (the last-fetched copy if the fetch fails, local HEAD if there is none); `head` starts it at the main checkout's local HEAD |
 
 A value that fails validation is reported at session start and that option runs on its default.
 

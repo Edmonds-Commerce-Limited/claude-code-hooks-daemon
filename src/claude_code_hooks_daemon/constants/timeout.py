@@ -238,6 +238,13 @@ class Timeout:
     # idle-host floors.
     GIT_WORKTREE_ADD_MAX = 120
     GIT_WORKTREE_CLEANUP_MAX = 10
+    # Plan 00661: before the add, the handler resolves the remote default branch,
+    # fetches it and verifies the ref, to seed the new branch from it rather than
+    # from local HEAD. The fetch is a network call with its own bound; the whole
+    # step runs under ONE deadline (GIT_WORKTREE_SEED_BASE) so the probes cannot
+    # add up past it. Past either, the handler falls back to local HEAD.
+    GIT_WORKTREE_SEED_FETCH = 15
+    GIT_WORKTREE_SEED_BASE = 20
     # The calls made at the cleanup budget. One branch pre-check, then per
     # failed add the undo: lock read, unlock, remove, prune, the second prune
     # after a partial directory is deleted, the branch-held check's worktree
@@ -354,6 +361,7 @@ class Timeout:
         # attempt's undo at theirs, then the branch-cap verdict and
         # creator-record calls.
         EventType.WORKTREE_CREATE: GIT_WORKTREE_ADD_ATTEMPTS * GIT_WORKTREE_ADD_MAX
+        + GIT_WORKTREE_SEED_BASE
         + GIT_WORKTREE_CLEANUP_MAX * GIT_WORKTREE_CLEANUP_CALLS
         + GIT_BRANCH_METADATA_MAX * GIT_BRANCH_CREATION_CALLS
         + (GIT_CREATOR_LOCK_WAIT_MAX + GIT_BRANCH_METADATA_MAX) * GIT_BRANCH_RECORD_CALLS,
