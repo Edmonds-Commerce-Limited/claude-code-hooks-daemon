@@ -24,6 +24,12 @@ then asks `gh` once, with a short timeout, through the shared 60-second answer
 cache. This is a throughput guard, not a safety guard, so it fails OPEN: an
 unreachable or unreadable `gh` allows with an advisory, and the failure is
 remembered briefly so an offline machine does not pay the timeout every call.
+
+Known limits: this guards against careless per-ticket PRs, it is not an
+adversary boundary. Deliberately not recognised: the `function` keyword form
+(`function f { gh pr create; }; f`), `exec gh pr create`, `xargs gh pr create`
+and `coproc gh pr create`. A `# ci-urgent:` after a heredoc terminator on the
+same line is accepted, although bash treats that line as heredoc body.
 """
 
 from __future__ import annotations
@@ -124,6 +130,10 @@ _URGENT: Final[re.Pattern[str]] = re.compile(r"\A#\s*ci-urgent:(.*)\Z", re.DOTAL
 _REPO_ENV: Final[str] = "GH_REPO="
 #: `gh pr new` is gh's alias of `gh pr create`.
 _CREATE_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"create", "new"})
+#: Cheap text pre-filter for a `gh pr create|new`: whole words, so prose such as
+#: "go through the news" is never parsed.
+_GH_WORD: Final[re.Pattern[str]] = re.compile(r"\bgh\b")
+_CREATE_WORD: Final[re.Pattern[str]] = re.compile(r"\b(?:create|new)\b")
 #: Reserved words that stand before a command inside a compound command
 #: (`then gh ...`, `{ gh ...`, `! gh ...`, `time gh ...`); never the command.
 _RESERVED_PREFIXES: Final[frozenset[str]] = frozenset(SHELL_RESERVED_COMMAND_PREFIXES)
@@ -157,9 +167,6 @@ _PUSH_SKIP_FLAGS: Final[frozenset[str]] = frozenset(
 _PR_LIST_FIELDS: Final[str] = "number,headRefName,baseRefName,statusCheckRollup"
 _PR_LIST_LIMIT: Final[str] = "100"
 
-
-#: Intent kind of a conditional-mode create whose directory cannot be placed.
-_UNPLACED: Final[str] = "unplaced"
 
 _CONDITIONAL: Final[str] = "conditional"
 _UNCONDITIONAL: Final[str] = "unconditional"
@@ -214,6 +221,7 @@ class _Intent:
     kind: str
     branch: str | None
     directory: Path
+    placed: bool = True
 
 
 @dataclass(frozen=True)
@@ -513,7 +521,7 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
     def _intents(self, hook_input: dict[str, Any]) -> list[_Intent]:
         """What the command does that runs CI; text checks first, no ``gh`` call."""
         command = self._command(hook_input)
-        wants_create = "gh" in command and any(word in command for word in _CREATE_SUBCOMMANDS)
+        wants_create = bool(_GH_WORD.search(command) and _CREATE_WORD.search(command))
         if not wants_create and "push" not in command:
             return []
         cwd = self._cwd(hook_input)
@@ -538,14 +546,14 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
     ) -> _Intent | None:
         """The create's intent; an unplaceable one is read against the hook's ``cwd``.
 
-        Unconditional mode judges it there like any other create. Conditional mode
-        cannot ask gh about a repository it cannot place, so it fails open, but as
-        an ``unplaced`` intent that ``_judge`` turns into a visible advisory.
+        Whether another pull request's CI is busy barely depends on which branch
+        the create is for, so it is judged there like any other create, flagged
+        ``placed=False`` so ``_judge`` says the directory was not placed.
         """
         intent = _create_intent(*create, directory or cwd)
-        if directory is not None or intent is None or self._mode == _UNCONDITIONAL:
+        if directory is not None or intent is None:
             return intent
-        return _Intent(_UNPLACED, intent.branch, cwd)
+        return _Intent(intent.kind, intent.branch, intent.directory, placed=False)
 
     def _gh(self, directory: Path) -> GhRunner:
         if self._runner is not None:
@@ -626,10 +634,10 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
             if deny is not None:
                 return GatingResult(decision=Decision.DENY, reason=deny)
         unplaced = [
-            f"{_GUARD}: could not place this create's directory (`{i.branch}`); not judged. "
-            f"Batch per {_QA_DOC}."
-            for i in intents
-            if i.kind == _UNPLACED
+            f"{_GUARD}: could not place this create's directory (`{i.branch}`); "
+            "judged against the hook's directory instead."
+            for i in creates
+            if not i.placed
         ]
         if unknown is not None:
             verdict = unknown_verdict_allow(

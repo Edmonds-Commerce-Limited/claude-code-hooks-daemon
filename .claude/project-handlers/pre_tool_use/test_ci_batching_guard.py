@@ -246,15 +246,33 @@ class TestPrCreate:
         result = handler.handle(_input("cd sub && gh pr create --fill", tmp_path))
         assert result.decision == Decision.DENY
 
-    def test_unplaceable_directory_fails_open_visibly(self, tmp_path: Path) -> None:
+    def test_unplaceable_directory_is_judged_against_the_hook_cwd(self, tmp_path: Path) -> None:
         gh = FakeGh([BUSY_TICKET])
         handler = _handler(gh)
         hook_input = _input("cd $ELSEWHERE && gh pr create --fill", tmp_path)
         assert handler.matches(hook_input) is True
         result = handler.handle(hook_input)
+        assert result.decision == Decision.DENY
+        assert gh.calls != []
+
+    def test_unplaceable_directory_with_idle_ci_allows_and_says_so(self, tmp_path: Path) -> None:
+        handler = _handler(FakeGh([]))
+        result = handler.handle(_input("cd $ELSEWHERE && gh pr create --fill", tmp_path))
         assert result.decision == Decision.ALLOW
-        assert any("could not place" in line and "not judged" in line for line in result.context)
-        assert gh.calls == []
+        assert any(
+            "could not place" in line and "hook's directory" in line for line in result.context
+        )
+
+    def test_prose_without_a_gh_word_is_not_parsed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def explode(command: str) -> list[Any]:
+            raise AssertionError(f"parsed: {command}")
+
+        monkeypatch.setattr("ci_batching_guard.simple_commands", explode)
+        handler = _handler(FakeGh([]))
+        assert handler.matches(_input("echo go through the news", tmp_path)) is False
+        assert handler.matches(_input("echo ghost create", tmp_path)) is False
 
     def test_wrapped_and_chained_command_is_judged(self, tmp_path: Path) -> None:
         command = "git push -u origin HEAD && GH_PAGER= gh pr create --fill"
@@ -862,12 +880,20 @@ class TestUnplaceableDirectory:
     @pytest.mark.parametrize(
         "command", ["cd a; gh pr create -H feat", 'cd "$X" && gh pr create -H feat']
     )
-    def test_conditional_allows_with_visible_advisory(self, command: str, tmp_path: Path) -> None:
+    def test_conditional_judges_in_the_hook_cwd(self, command: str, tmp_path: Path) -> None:
         gh = FakeGh([BUSY_TICKET])
-        result = _handler(gh).handle(_input(command, tmp_path))
+        assert _handler(gh).handle(_input(command, tmp_path)).decision == Decision.DENY
+        assert gh.calls != []
+
+    @pytest.mark.parametrize(
+        "command", ["cd a; gh pr create -H feat", 'cd "$X" && gh pr create -H feat']
+    )
+    def test_conditional_idle_ci_allows_with_visible_advisory(
+        self, command: str, tmp_path: Path
+    ) -> None:
+        result = _handler(FakeGh([])).handle(_input(command, tmp_path))
         assert result.decision == Decision.ALLOW
-        assert any("could not place" in line and "not judged" in line for line in result.context)
-        assert gh.calls == []
+        assert any("could not place" in line for line in result.context)
 
     def test_conditional_advisory_rides_a_placed_deny_free_command(self, tmp_path: Path) -> None:
         command = "gh pr create -H one; cd $X && gh pr create -H two"
