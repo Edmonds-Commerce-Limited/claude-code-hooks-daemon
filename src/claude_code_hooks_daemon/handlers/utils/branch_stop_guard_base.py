@@ -18,9 +18,9 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, TeamSeatConfig
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField
 from claude_code_hooks_daemon.core import BlockingResult, Decision, ProjectContext
 from claude_code_hooks_daemon.core.branch_stop_gate import StopDecision, decide_stop
@@ -29,9 +29,28 @@ from claude_code_hooks_daemon.core.handler_scope import HandlerScope
 from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.daemon.synthetic_traffic import is_synthetic_event
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.owner_wait_bus import (
+    BusUnreadable,
+    TeamchatOwnerWaitBus,
+    WaitingQuestionsSource,
+)
+from claude_code_hooks_daemon.utils.teamchat_seat import (
+    SeatContext,
+    SeatState,
+    SessionSignals,
+    shared_resolver,
+)
 from claude_code_hooks_daemon.utils.usage_pause_gate import hook_is_usage_paused
 
 logger = logging.getLogger(__name__)
+
+
+class SeatResolver(Protocol):
+    """The seat lookup the over-cap exit needs (the shared resolver, or a test double)."""
+
+    def resolve(self, signals: SessionSignals) -> SeatContext:
+        """The seat context for the session ``signals`` describe."""
+        ...
 
 
 def stop_guard_rule(rule_id: str, who: str) -> Rule:
@@ -79,6 +98,37 @@ class BranchStopGuardBase(StopHandlerBase):
         self._branches: BranchesConfig = BranchesConfig()
         self._project_root_override: Path | None = None
         self._untracked_override: Path | None = None
+        # Plan 00656 R6: the teamchat reading behind the over-cap exit. Both are
+        # injectable so no test runs a real teamchat; a None resolver is the shared one.
+        self._bus: WaitingQuestionsSource = TeamchatOwnerWaitBus()
+        self._resolver: SeatResolver | None = None
+        # Injected by the registry from the top-level ``team_seat:`` block.
+        self._team_seat: TeamSeatConfig | None = None
+
+    def _waiting_headlines(self, hook_input: dict[str, Any]) -> tuple[str, ...] | None:
+        """Headlines of the waiting human questions of every team this seat holds.
+
+        ``None`` is "unknown" and gives no exit: no team, an unresolved seat, or no team
+        whose questions can be read. A team that cannot be read (a seat that is only a
+        worker there gets exit 11) is skipped, so it neither blocks nor grants an exit.
+        A fault raises; the gate (:func:`core.branch_stop_gate.decide_stop`) catches it
+        and keeps the stop blocked. Only ever consulted for a stop that would be blocked.
+        """
+        signals = SessionSignals.from_hook_input(hook_input)
+        resolver = (
+            self._resolver if self._resolver is not None else shared_resolver(self._team_seat)
+        )
+        context = resolver.resolve(signals)
+        teams = context.teams_held() if context.state is SeatState.RESOLVED else ()
+        headlines: list[str] = []
+        readable = 0
+        for team in teams:
+            answer = self._bus.waiting_questions(team, signals)
+            if isinstance(answer, BusUnreadable):
+                continue
+            readable += 1
+            headlines.extend(question.headline for question in answer)
+        return tuple(headlines) if readable else None
 
     def _project_root(self) -> Path:
         return self._project_root_override or ProjectContext.project_root()
@@ -131,6 +181,7 @@ class BranchStopGuardBase(StopHandlerBase):
                     or ""
                 ),
                 background_tasks=hook_input.get(HookInputField.BACKGROUND_TASKS),
+                waiting_headlines=lambda: self._waiting_headlines(hook_input),
             )
         except Exception as exc:
             log_and_continue(

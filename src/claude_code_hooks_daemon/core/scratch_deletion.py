@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import ClaimRefused, op
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
 from claude_code_hooks_daemon.core.scratch_session import (
     is_session_dir_name,
+    is_session_dir_of,
     remove_empty_session_dir,
 )
 from claude_code_hooks_daemon.core.scratch_verdict import keep_marker_present
@@ -56,6 +57,10 @@ class DeletionSummary:
     deleted: int
     freed_bytes: int
     names: tuple[str, ...]
+    #: ``(name, reason)`` for each due entry left alone at the last moment.
+    skipped: tuple[tuple[str, str], ...] = ()
+    #: ``"<name>: <why>"`` for each entry whose removal was refused.
+    errors: tuple[str, ...] = ()
 
 
 def tally(path: Path) -> Tally:
@@ -107,6 +112,8 @@ def run_scratch_deletion(
     ``in_use`` (read just before the deletion) says so. No store lock is taken.
     """
     deleted: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    errors: list[str] = []
     freed = 0
     for name in names:
         path = root / name
@@ -115,13 +122,16 @@ def run_scratch_deletion(
         except OSError as exc:
             log_and_continue(_LOG, exc, reason=f"{name}: gone before deletion", level=logging.DEBUG)
             continue
-        if stat.S_ISLNK(info.st_mode) or keep_marker_present(path) or in_use(name):
+        held = _held_reason(path, info.st_mode, name, in_use, root)
+        if held:
+            skipped.append((name, held))
             continue
         found = tally(path)
         fd = open_dir(root)
         try:
             delete_unarchived(fd, name)
         except (RemoveRefused, ClaimRefused, OSError, ValueError) as exc:
+            errors.append(f"{name}: {exc}")
             emit(f"scratch-sweep-apply: {name} NOT deleted: {exc}")
             log_and_continue(
                 _LOG, exc, reason=f"{name}: not deleted, kept as it was", level=logging.WARNING
@@ -146,16 +156,35 @@ def run_scratch_deletion(
             f"scratch-sweep-apply: deleted {name} ({found.files} files, "
             f"{found.bytes / BYTES_PER_MB:.1f} MB, permanent, {reason})"
         )
-    return DeletionSummary(len(deleted), freed, tuple(deleted))
+    return DeletionSummary(len(deleted), freed, tuple(deleted), tuple(skipped), tuple(errors))
 
 
-def remove_empty_sessions(root: Path, ttl_hours: float, now: float) -> list[str]:
+def _held_reason(
+    path: Path, mode: int, name: str, in_use: Callable[[str], bool], root: Path
+) -> str:
+    """Why ``path`` must not be deleted now; "" when nothing holds it.
+
+    A keep marker counts only from ``path`` itself up to ``root``, the root being swept.
+    """
+    if stat.S_ISLNK(mode):
+        return "link"
+    if keep_marker_present(path, root):
+        return "keep marker"
+    if in_use(name):
+        return "in use"
+    return ""
+
+
+def remove_empty_sessions(
+    root: Path, ttl_hours: float, now: float, own_session: str = ""
+) -> list[str]:
     """Remove each session directory under ``root`` that is empty and older than the TTL.
 
     Empty means the manifest is its only file; old means the session and every child
     it recorded were born before ``now`` less the TTL (the refusal rules live in
     :func:`remove_empty_session_dir`). Nothing names a path inside an empty session,
-    since scratch is never archived, so nothing holds one back. Returns the names removed.
+    since scratch is never archived, so nothing holds one back, except the directory of
+    ``own_session``, the calling session, which is never removed. Returns the names removed.
     """
     try:
         root_fd = open_dir(root)
@@ -167,6 +196,8 @@ def remove_empty_sessions(root: Path, ttl_hours: float, now: float) -> list[str]
         born_before = now - ttl_hours * 3600
         for name in sorted(child.name for child in root.iterdir()):
             if not is_session_dir_name(name):
+                continue
+            if own_session and is_session_dir_of(name, own_session):
                 continue
             try:
                 reason = remove_empty_session_dir(

@@ -2921,6 +2921,14 @@ class ScratchSweepConfig(BaseModel):
 
     max_listed: Annotated[int, Field(ge=1)] = Field(default=50)
     unowned_entry: Literal["advise", "block", "off"] = Field(default="advise")
+    auto_apply: bool = Field(
+        default=True,
+        description=(
+            "Whether the automatic branch-hygiene run also deletes expired scratch "
+            "(Plan 00656 Task 2.8). False leaves it to `housekeeping --run "
+            "scratch-sweep-apply`; branch hygiene itself is not affected."
+        ),
+    )
 
 
 class ScratchArchiveConfig(BaseModel):
@@ -3013,6 +3021,16 @@ class ScratchConfig(BaseModel):
             "Upper limit on how long a tracked background command keeps the scratch "
             "entries it names LIVE in scratch-sweep; a recorded pid that still runs "
             "holds past it"
+        ),
+    )
+    finished_quiet_seconds: Annotated[int, Field(ge=0)] | None = Field(
+        default=None,
+        description=(
+            "How long a scratch entry must be unchanged before a tracked background command "
+            "that is no longer shown running (exited, or with no pid recorded) stops holding "
+            "it. Unset (the default): such a record holds its entry until "
+            "background_record_max_age_hours, as before. A running process, an open file or "
+            "a path a live command names still holds the entry whatever this says."
         ),
     )
     sweep: ScratchSweepConfig = Field(default_factory=ScratchSweepConfig)
