@@ -118,7 +118,59 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   test suite unchanged and green.
 - [ ] ⬜ **Task 2.3 (H3)**: measure with hyperfine whether pointing the hook command at the relay directly (socket
   path fixed at install, the bash forwarder kept as `--fallback`) removes the forwarder floor; land it if it does and
-  every relay fallback and fail-closed test stays green. Acceptance: whole-hook p50 for `read` down by at least 8 ms.
+  every relay fallback and fail-closed test stays green. Acceptance (restated by the coordinator): wall p50 down by
+  at least 5 ms AND client CPU p50 down by at least 5 ms per event on PreToolUse with a Read payload. The original
+  8 ms bar exceeded the whole hop: Plan 00658 Phase 1 measured the bash forwarder at 7.4 ms of wall p50 and 7.3 ms
+  of client CPU per event, so 8 ms was unreachable by construction. Design (approved): `DESIGN-relay-direct.md` and
+  the ruling `JOURNAL/2026-12-11/194243Z-decision-179bee.md`, both under
+  `CLAUDE/Plan/00658-plugin-system-design/` on branch `plan/plugin-system-design`. Built as a two-release rollout:
+  release N recognises both hook command forms (settings merge, validator, migrator, permission surface) and emits
+  the bash form; release N+1 flips `EMIT_RELAY_DIRECT_COMMANDS` (`utils/hook_registration.py`) to emit the relay
+  form. Done in release N: relay `--event` mode, both-form recognition, the share of calls through the
+  forwarder (printed by `hooks-daemon health` only, not `status`). Measured (local branch `relay-direct`, stub daemon, interleaved n=300, `sh -c`): wall p50 down 5.55 ms
+  and CPU p50 down 5.66 ms with `/bin/sh` = dash (bar met); 4.62 ms and 4.65 ms with `/bin/sh` = bash (bar not met
+  on bash-as-sh hosts such as Fedora). A host with no relay binary pays 0 ms (dash) to 1.1 ms (bash-as-sh) extra.
+  **The bar is missed by about 0.4 ms on this project's own hosts**, which are Fedora, where `/bin/sh` is bash. The
+  coordinator ruled that this does not block the N+1 flip: the 5 ms bar was the coordinator's own restatement, and
+  a 4.6 ms saving (about 20%) on every call is worth shipping. Review fixes done: `--event` mode now derives the
+  daemon root as the untracked dir's parent (matches the forwarder guard), so the PreToolUse timeout deny names a
+  working restart on both a client install and a self-install; a test pins that the legacy-command check accepts the
+  relay form. Release N+1 wiring done: every settings writer now builds and passes a per-event
+  `RelayDirectSpec` (`install/relay_direct_specs.py`: untracked dir relative from the install layout, timeout from
+  `forwarder_generator.client_timeout_ms`): `cmd_settings_merge` (`run_settings_merge`, fresh install and merge),
+  `cmd_reconcile_settings`, and `repair_settings_registrations` (also used by the SessionStart registration
+  checker). `install.py` stays stdlib-only and writes the bash form; on the legacy `install.sh` path no settings
+  merge follows, which is harmless because the bash form stays valid and the next upgrade converts the file.
+  No specs are built (`{}`, bash form kept, no config loaded) while the flag is off, when the project set
+  `relay_enabled: false`, or when it set `transport.relay_binary` (the relay-direct command cannot honour a
+  configured binary and its exit-127 fallback runs the forwarder with `--no-relay`).
+  Upgrade comparison done: `scripts/install/settings_deploy.sh` keeps `cmp -s` as the fast path and, when it
+  says "differs", asks `install/settings_equivalence.py` (python, reusing the recognisers that accept both command
+  forms) whether the two files differ only in the form of the daemon's own commands; so the relay form, the bash
+  form and a mix all count as matching the shipped bash-form template (no warning, no backup), while any real
+  difference still warns and backs up. Without an interpreter the check is unavailable and the answer stays
+  "differs", the old verdict.
+  Left open for N+1: flip `EMIT_RELAY_DIRECT_COMMANDS` to True (one line), only after Task 2.3a; Task 2.3b
+  before the flip too. Independent review of 345da8704: `subagent-reports/261212-relay-direct-review-peer.md`.
+- [x] ✅ **Task 2.3a (review F1, blocks the N+1 flip)**: the settings command can run the forwarder twice. In
+  `--event` mode a connect failure makes the relay exec the `--fallback` forwarder, so the forwarder's exit code
+  becomes the relay's; if that run ends in 126 or 127 after reading stdin, the command's `case $rc in 13|126|127`
+  runs the forwarder again with `--no-relay` on an empty request. A test that fails first: a fallback script that
+  reads stdin and exits 127 runs exactly once. Decide here on the reviewer's proposal (do not exec on connect failure;
+  exit a reserved code such as 14, "connect failed, stdin unread", and widen the case to `13|14|126|127`), against
+  keeping the exec, and record the decision in the journal.
+  Done: the reviewer's proposal taken. `--event` mode with `--fallback` exits 14 on connect failure and never execs;
+  the case is `13|14|126|127` (14 runs the forwarder without `HOOKS_DAEMON_RELAY_UNUSED`, which only 13|126|127 set); socket-path calls still exec. Test `test_relay_direct_fallback_runs_once.py`; decision
+  in the journal (2026-12-12 `decision` entry).
+- [x] ✅ **Task 2.3b (review F2-F4)**: F2: `validate_hook_commands` accepts the relay form only for relay-eligible
+  event keys (not Stop, WorktreeCreate or StatusLine). F3: a legacy-socket call with no peer is counted as UNKNOWN,
+  not dropped, and the docstring says a `HOOKS_DAEMON_RELAY_DAEMON_ROOT` leaked into Claude Code's own environment
+  counts direct calls as forwarder (or the value is checked against this daemon's root). F4: `utils/settings_repair`
+  imports `install.relay_direct_specs` inside the function, so `utils` no longer depends on `install` and the
+  flag-off path loads no config. Each with a failing test first.
+  Done: F2 the validator accepts the relay form only for relay-eligible keys. F3 a legacy-socket call with no peer pid
+  was already counted (as forwarder, since the socket names the path; pinned by a test), the leaked-root-marker limit
+  is documented, not checked (a spelling mismatch would miscount real forwarder calls). F4 lazy import plus an AST test.
 - [x] ✅ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
   the peer's environment once per connection. Acceptance: the socket-minus-in-process gap for `read` halved. Done,
   acceptance not met: both steps removed, 0.06 ms CPU saved per `read` (0.14 ms per 16 KB Write) of a gap of about
@@ -141,8 +193,27 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
 - [ ] ⬜ **Task 2.8 (hot spot 3)**: the secret-file guard's link scan re-checks every directory under the checkout on
   a recursive search command (about 410 ms per `find .` over 36,127 directories, near the 2 s verify deadline under
   load). Profiled and recorded in [HOTSPOT3-FINDING.md](HOTSPOT3-FINDING.md): a plain Bash command costs about
-  2.2 ms with no single hot spot, and the cheap prototypes save 8 to 11%, so none is landed. Acceptance: a `find .`
-  on a warm index costs under 50 ms whatever the tree size, with the guard's whole test suite unchanged and green.
+  2.2 ms with no single hot spot, and the cheap prototypes save 8 to 11%, so none is landed. Acceptance (revised
+  2026-12-12, coordinator-approved; the reason is in the journal): a link-following recursive read rooted below the
+  project root costs in proportion to its own subtree, with a `src/` read under 5 ms on this checkout. A read rooted
+  at the project root is no slower than today. The guard's whole test suite stays unchanged and green, and every
+  test in the design's section 4 passes.
+  - Frozen: the inotify watch index (branch `perf-secret-link-index`, tip `06161d9a4`, not merged). It met the
+    target, but two independent security reviews each found a path that lets a protected link through. The first
+    ([report](subagent-reports/261212-security-review-link-watch.md)) found a directory recreated while still held
+    open was never re-watched; that was fixed. The second
+    ([report](subagent-reports/261212-security-review-2-link-watch.md)) found a root reached through a symlink into
+    an overlay, and a mount landing between the mount-table read and the poll's open. Under the coordinator's stop
+    rule (a slower guard is acceptable, a leaky one is not) the full scan stays. The code, the benchmark
+    and both reviews' leak reproductions are kept on `origin/perf-secret-link-index` at `6956217b3`, under
+    `CLAUDE/Plan/00652-hot-path-performance/evidence/task-2-8-watch-index/` (scratch drivers, not held to the code
+    tier, so they are not carried onto main).
+  - [ ] Design for a correct-by-construction narrowing: [DESIGN-hotspot3-narrowing.md](DESIGN-hotspot3-narrowing.md).
+    Design security review: SAFE WITH CONDITIONS
+    ([report](subagent-reports/261212-security-review-3-narrowing-design.md)); its conditions are folded into the
+    design as requirements R1 to R4 with their required tests. Re-review of the amended design: PASS WITH EDITS
+    ([report](subagent-reports/261212-security-review-4-amended-design.md)); its edits E1 to E5 are applied. The
+    implementation follows the guard fix and lands after v3.80.0.
 
 ### Phase 3: Re-baseline
 

@@ -45,13 +45,35 @@
 //!
 //! Argv:  hooks-relay <socket-path> [--fallback <script>] [--timeout-ms <n>]
 //!                    [--no-fallback]
+//!        hooks-relay --event <bash-key> --untracked <rel-dir>
+//!                    [--fallback <script>] [--timeout-ms <n>] [--no-fallback]
+//!
+//! The second form (Plan 00652 Task 2.3, relay-direct) names the socket by
+//! its parts instead of by path, so a settings command can call the relay
+//! without the bash forwarder in front. The relay works out the socket path
+//! itself, with file reads and string work only (`discover_socket`): the
+//! checkout root is `CLAUDE_PROJECT_DIR`; the events directory is
+//! `HOOKS_DAEMON_EVENTS_DIR` when set, else `<root>/<rel-dir>/events-<host>`,
+//! else the directory the daemon's `.location` file names for THIS checkout.
+//! `<host>` is `/proc/sys/kernel/hostname`, else `HOSTNAME`, else `localhost`
+//! (spaces to `-`, ASCII lowercase). A host the daemon named differently
+//! (`HOSTNAME` pinned) finds no socket and so takes the connect-failure
+//! fallback: a lost win, never a wrong answer.
 //! Exit codes:
 //!   0  — response delivered, or a mid-exchange failure emitted a fail-open
 //!        `{}` (non-PreToolUse) or a fail-closed deny (PreToolUse socket)
 //!   10 — connect failed and no `--fallback` was given (diagnostic mode)
 //!   11 — timeout      (only with `--no-fallback`: harness diagnostic mode)
 //!   12 — I/O error or oversized response (only with `--no-fallback`)
-//!   13 — argv usage error (unreachable via the generated forwarder guard)
+//!   13 — argv usage error (unreachable via the generated forwarder guard).
+//!        In `--event` mode stdin is still unread, and a settings command
+//!        treats 13 (an old binary that does not know `--event` also exits
+//!        13), 14, 126 and 127 (never ran) as "run the bash forwarder instead".
+//!        This relay itself never exits 126 or 127, and in `--event` mode it
+//!        never execs the forwarder, so no forwarder status can reach that case.
+//!   14 — `--event` mode, connect failed, `--fallback` given: stdin is unread
+//!        and the settings command runs the forwarder (a socket-path call execs
+//!        it here instead).
 //! Every failure path writes one `hooks-relay: <class>: <detail>` line to
 //! stderr so daemon logs / debug capture can attribute transport failures.
 
@@ -89,6 +111,27 @@ const EXIT_CONNECT_FAIL: i32 = 10;
 const EXIT_TIMEOUT: i32 = 11;
 const EXIT_IO: i32 = 12;
 const EXIT_USAGE: i32 = 13;
+/// `--event` mode with a `--fallback`: the connect failed and stdin is unread.
+const EXIT_CONNECT_STDIN_UNREAD: i32 = 14;
+
+/// The kernel's own hostname; the daemon's `socket.gethostname()` reads the
+/// same value, and std has no `gethostname`.
+const PROC_HOSTNAME_FILE: &str = "/proc/sys/kernel/hostname";
+
+/// Hostname used when neither the kernel file nor `HOSTNAME` names one. Twin
+/// of `paths._HOSTNAME_FALLBACK`.
+const HOSTNAME_FALLBACK: &str = "localhost";
+
+/// The checkout root in `--event` mode: the same value the settings command is
+/// anchored on.
+const PROJECT_DIR_ENV: &str = "CLAUDE_PROJECT_DIR";
+
+/// Pins the events directory, ahead of everything else. Twin of the forwarder
+/// guard's variable of the same name.
+const EVENTS_DIR_ENV: &str = "HOOKS_DAEMON_EVENTS_DIR";
+
+/// Twin of `paths.EVENTS_DIR_LOCATION_SUFFIX`.
+const EVENTS_DIR_LOCATION_SUFFIX: &str = ".location";
 
 /// Names a failed PreToolUse exchange to the forwarder `judge_via_fallback`
 /// runs; `init.sh` reads it at source time. Twin of init.sh's
@@ -130,6 +173,10 @@ struct Args {
     /// Diagnostic mode: report mid-exchange failure classes as distinct exit
     /// codes (11/12) instead of the fail-open `{}` — for test harnesses only.
     no_fallback: bool,
+    /// The daemon root `--event` mode derives: the untracked dir's parent, as
+    /// the generated forwarder guard does in both install modes. None for a
+    /// socket-path call, whose forwarder passes `DAEMON_ROOT_ENV` instead.
+    event_daemon_root: Option<PathBuf>,
 }
 
 /// Failure classes after connect. Which exit code / stderr label each maps to
@@ -143,14 +190,89 @@ enum FailClass {
 fn usage_fail(detail: &str) -> ! {
     eprintln!("hooks-relay: usage: {detail}");
     eprintln!(
-        "usage: hooks-relay <socket-path> [--fallback <script>] \
-         [--timeout-ms <n>] [--no-fallback]"
+        "usage: hooks-relay (<socket-path> | --event <bash-key> --untracked <rel-dir>) \
+         [--fallback <script>] [--timeout-ms <n>] [--no-fallback]"
     );
     exit(EXIT_USAGE);
 }
 
+/// The hostname part of the events directory name: the kernel's hostname, then
+/// `HOSTNAME`, then `localhost`; spaces to `-`, ASCII lowercase.
+fn host_suffix() -> String {
+    let from_proc = std::fs::read_to_string(PROC_HOSTNAME_FILE).ok();
+    let from_env = env::var("HOSTNAME").ok();
+    [from_proc, from_env]
+        .into_iter()
+        .flatten()
+        .map(|raw| raw.trim().to_string())
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| HOSTNAME_FALLBACK.to_string())
+        .replace(' ', "-")
+        .to_ascii_lowercase()
+}
+
+/// The events directory the daemon published in a `.location` file, when that
+/// file was written for THIS checkout's untracked dir (its first line) and
+/// names a directory (its second). The twin of the forwarder guard's read.
+fn located_events_dir(location_file: &Path, untracked_dir: &str) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(location_file).ok()?;
+    let mut lines = text.lines();
+    let recorded_untracked = lines.next()?;
+    let events_dir = lines.next()?;
+    (recorded_untracked == untracked_dir && !events_dir.is_empty())
+        .then(|| PathBuf::from(events_dir))
+}
+
+/// The per-event socket path for `--event` mode. Every input is checked, and a
+/// bad one is a usage error (exit 13) while stdin is still unread, so a
+/// settings command can hand the call to the bash forwarder.
+fn discover_socket(event: &str, untracked_rel: &str) -> (String, PathBuf) {
+    let valid_key = !event.is_empty()
+        && event
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !valid_key {
+        usage_fail("--event must be a hook bash key such as pre-tool-use");
+    }
+    let rel = Path::new(untracked_rel);
+    let rel_ok = !untracked_rel.is_empty()
+        && rel.is_relative()
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !rel_ok {
+        usage_fail("--untracked must be a relative directory below the checkout root");
+    }
+    let root = match env::var(PROJECT_DIR_ENV) {
+        Ok(value) if Path::new(&value).is_absolute() => value,
+        _ => usage_fail(&format!("{PROJECT_DIR_ENV} must be set to an absolute path")),
+    };
+    let untracked_dir = Path::new(root.trim_end_matches('/')).join(rel);
+    let events_dir = match env::var(EVENTS_DIR_ENV) {
+        Ok(pinned) if !pinned.is_empty() => PathBuf::from(pinned),
+        _ => {
+            let host = host_suffix();
+            let natural = untracked_dir.join(format!("events-{host}"));
+            if natural.is_dir() {
+                natural
+            } else {
+                let location =
+                    untracked_dir.join(format!("events-{host}{EVENTS_DIR_LOCATION_SUFFIX}"));
+                located_events_dir(&location, &untracked_dir.to_string_lossy()).unwrap_or(natural)
+            }
+        }
+    };
+    let socket = events_dir
+        .join(format!("{event}.sock"))
+        .to_string_lossy()
+        .into_owned();
+    (socket, dirname(&untracked_dir).to_path_buf())
+}
+
 fn parse_args() -> Args {
     let mut socket_path: Option<String> = None;
+    let mut event: Option<String> = None;
+    let mut untracked: Option<String> = None;
     let mut fallback: Option<String> = None;
     let mut timeout_ms = DEFAULT_TIMEOUT_MS;
     let mut no_fallback = false;
@@ -171,6 +293,14 @@ fn parse_args() -> Args {
                 _ => usage_fail("--timeout-ms requires a positive integer"),
             },
             "--no-fallback" => no_fallback = true,
+            "--event" => match argv.next() {
+                Some(key) => event = Some(key),
+                None => usage_fail("--event requires a hook bash key"),
+            },
+            "--untracked" => match argv.next() {
+                Some(dir) => untracked = Some(dir),
+                None => usage_fail("--untracked requires a directory"),
+            },
             _ if arg.starts_with("--") => usage_fail(&format!("unknown flag {arg}")),
             _ if socket_path.is_none() => socket_path = Some(arg),
             _ => usage_fail("more than one socket path given"),
@@ -179,12 +309,27 @@ fn parse_args() -> Args {
     if fallback.is_some() && no_fallback {
         usage_fail("--fallback and --no-fallback are contradictory");
     }
+    let mut event_daemon_root: Option<PathBuf> = None;
+    if event.is_some() || untracked.is_some() {
+        if socket_path.is_some() {
+            usage_fail("a socket path and --event are contradictory");
+        }
+        match (&event, &untracked) {
+            (Some(key), Some(dir)) => {
+                let (socket, daemon_root) = discover_socket(key, dir);
+                socket_path = Some(socket);
+                event_daemon_root = Some(daemon_root);
+            }
+            _ => usage_fail("--event and --untracked go together"),
+        }
+    }
     match socket_path {
         Some(socket_path) => Args {
             socket_path,
             fallback,
             timeout_ms,
             no_fallback,
+            event_daemon_root,
         },
         None => usage_fail("missing socket path"),
     }
@@ -205,11 +350,20 @@ fn exec_fallback(script: &str) -> ! {
 }
 
 /// Connect failure: stdin untouched, so the bash rung is a full substitute.
+///
+/// A socket-path call execs the forwarder itself. An `--event` call does not:
+/// its settings command runs the forwarder after any exit in `13|14|126|127`
+/// (marking the relay unusable only for 13, 126 and 127, not for 14),
+/// and an exec'd forwarder's own status (126 or 127 after it read stdin) would
+/// be read there as "the relay never ran", running it twice. So `--event` mode
+/// exits `EXIT_CONNECT_STDIN_UNREAD` and leaves the one forwarder run to the
+/// command. Without `--fallback` both modes exit `EXIT_CONNECT_FAIL`.
 fn connect_fail(args: &Args, detail: &str) -> ! {
     eprintln!("hooks-relay: connect: {detail}");
-    match &args.fallback {
-        Some(script) => exec_fallback(script),
-        None => exit(EXIT_CONNECT_FAIL),
+    match (&args.fallback, &args.event_daemon_root) {
+        (Some(_), Some(_)) => exit(EXIT_CONNECT_STDIN_UNREAD),
+        (Some(script), None) => exec_fallback(script),
+        (None, _) => exit(EXIT_CONNECT_FAIL),
     }
 }
 
@@ -347,6 +501,7 @@ fn restart_command(args: &Args) -> Option<String> {
     };
     let daemon_root = env::var_os(DAEMON_ROOT_ENV)
         .map(PathBuf::from)
+        .or_else(|| args.event_daemon_root.clone())
         .unwrap_or_else(|| project.join(".claude/hooks-daemon"));
     let launcher = installs_launcher(project, &daemon_root)?;
     let belongs = daemon_root.join(INSTALL_LAUNCHER);

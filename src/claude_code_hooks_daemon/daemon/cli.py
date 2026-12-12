@@ -93,6 +93,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
 )
 from claude_code_hooks_daemon.core.segment_explanation import SegmentExplanation
 from claude_code_hooks_daemon.daemon import paths as daemon_paths
+from claude_code_hooks_daemon.daemon.arrival_path import forwarder_share_line
 from claude_code_hooks_daemon.daemon.enforcement import (
     enforce_single_daemon,
     live_discovered_daemon,
@@ -2138,6 +2139,9 @@ def cmd_health(args: argparse.Namespace) -> int:
     print(f"Requests processed: {stats.get('requests_processed', 0)}")
     print(f"Average latency: {stats.get('avg_processing_time_ms', 0):.2f}ms")
     print(f"Errors: {stats.get('errors', 0)}")
+    share_line = forwarder_share_line(result.get("arrival_paths", {}))
+    if share_line is not None:
+        print(share_line)
 
     total_handlers = sum(handlers.values())
     print(f"\nHandlers registered: {total_handlers}")
@@ -5021,6 +5025,9 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.handlers.session_start.contract_staleness import (
         ContractStalenessHandler,
     )
+    from claude_code_hooks_daemon.install.relay_direct_specs import (
+        relay_direct_specs_for_settings,
+    )
     from claude_code_hooks_daemon.install.settings_merge import (
         ESCALATION_EXIT_CODE,
         MergeStatus,
@@ -5057,6 +5064,7 @@ def cmd_settings_merge(args: argparse.Namespace) -> int:
         omit_permission_surface=switch is SwitchSetting.ON,
         restore_permission_surface=switch is SwitchSetting.OFF,
         on_failure_supported=on_failure_support(reader()),
+        relay_direct=relay_direct_specs_for_settings(Path(args.client)),
     )
 
     if outcome.escalated:
@@ -10301,8 +10309,14 @@ def cmd_reconcile_settings(args: argparse.Namespace) -> int:
     else:
         settings = {}
 
+    from claude_code_hooks_daemon.install.relay_direct_specs import (
+        relay_direct_specs_for_settings,
+    )
+
     new_settings, result = reconcile_settings_hooks(
-        settings, omit_permission_surface=read_omit_permission_surface(path)
+        settings,
+        omit_permission_surface=read_omit_permission_surface(path),
+        relay_direct=relay_direct_specs_for_settings(path),
     )
 
     if check:

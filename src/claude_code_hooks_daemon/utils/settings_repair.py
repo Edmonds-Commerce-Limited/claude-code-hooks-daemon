@@ -94,8 +94,15 @@ def repair_settings_registrations(settings_path: Path) -> RepairResult:
         return RepairResult(repaired=False)
 
     omit_surface = read_omit_permission_surface(settings_path)
+    # Imported here, not at module level: `install` sits above `utils`, and its specs
+    # load the project config, which a pass that emits no relay form should not pay for.
+    from claude_code_hooks_daemon.install.relay_direct_specs import (
+        relay_direct_specs_for_settings,
+    )
+
+    relay_direct = relay_direct_specs_for_settings(settings_path)
     new_settings, reconcile_result = reconcile_settings_hooks(
-        settings, omit_permission_surface=omit_surface
+        settings, omit_permission_surface=omit_surface, relay_direct=relay_direct
     )
     if not reconcile_result.changed:
         return RepairResult(repaired=False)
@@ -149,7 +156,7 @@ def repair_settings_registrations(settings_path: Path) -> RepairResult:
                 )
                 return RepairResult(repaired=False)
             new_settings, reconcile_result = reconcile_settings_hooks(
-                current_settings, omit_permission_surface=omit_surface
+                current_settings, omit_permission_surface=omit_surface, relay_direct=relay_direct
             )
             if not reconcile_result.changed:
                 # The concurrent writer already made this repair unnecessary.

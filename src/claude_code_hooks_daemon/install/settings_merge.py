@@ -42,6 +42,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
+from claude_code_hooks_daemon.utils import hook_registration
 from claude_code_hooks_daemon.utils.hook_command_migration import (
     canonical_hook_command,
     legacy_command_bash_key,
@@ -49,9 +50,11 @@ from claude_code_hooks_daemon.utils.hook_command_migration import (
 from claude_code_hooks_daemon.utils.hook_registration import (
     HOOK_EVENTS_IN_SETTINGS,
     ON_FAILURE_KEY,
+    RelayDirectSpec,
     build_hook_registration,
     canonical_hook_entry,
     expected_hook_events,
+    relay_direct_command_bash_key,
     validate_settings_hooks,
 )
 from claude_code_hooks_daemon.utils.permission_surface import (
@@ -132,6 +135,7 @@ def merge_settings(
     omit_permission_surface: bool = False,
     restore_permission_surface: bool = False,
     on_failure_supported: bool | None = None,
+    relay_direct: Mapping[str, RelayDirectSpec] | None = None,
 ) -> tuple[dict[str, Any], MergeReport]:
     """Merge the daemon's shipped settings into a client's, preserving theirs.
 
@@ -161,6 +165,9 @@ def merge_settings(
             in ``on_failure_removed``. None (unknown, the default): an existing
             value is kept and none is added, so a merge that could not read the
             version never changes the failure policy either way.
+        relay_direct: the install's per-forwarder relay-direct specs (see
+            ``relay_direct_specs``). The forwarders are rebuilt in the relay-direct
+            form only while ``EMIT_RELAY_DIRECT_COMMANDS`` is on.
 
     Returns:
         ``(merged, report)``. ``merged`` is a deep copy of ``client`` with the
@@ -172,6 +179,7 @@ def merge_settings(
         merged.get(_HOOKS_KEY),
         omit_permission_surface=omit_permission_surface,
         on_failure_supported=on_failure_supported,
+        relay_direct=relay_direct,
     )
     merged[_HOOKS_KEY] = hooks
 
@@ -224,6 +232,11 @@ def _daemon_bash_key(inner: Any) -> str | None:
     legacy = legacy_command_bash_key(command)
     if legacy is not None and legacy in _WIRED_BASH_KEYS:
         return legacy
+    # The relay-direct form is ours too (Plan 00652 Task 2.3): missing it here
+    # would keep it as a client hook and register the event twice.
+    relay_direct = relay_direct_command_bash_key(command)
+    if relay_direct is not None and relay_direct in _WIRED_BASH_KEYS:
+        return relay_direct
     return _CANONICAL_COMMANDS.get(command)
 
 
@@ -272,6 +285,7 @@ def _merge_hooks(
     *,
     omit_permission_surface: bool = False,
     on_failure_supported: bool | None = None,
+    relay_direct: Mapping[str, RelayDirectSpec] | None = None,
 ) -> tuple[dict[str, Any], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """Complete and repair the wired forwarders, leaving client hooks alone.
 
@@ -290,12 +304,14 @@ def _merge_hooks(
         entries = hooks.get(json_key)
         if not isinstance(entries, list):
             hooks[json_key] = build_hook_registration(
-                bash_key, on_failure_supported=on_failure_supported is True
+                bash_key,
+                on_failure_supported=on_failure_supported is True,
+                relay_direct=relay_direct,
             )
             added.append(json_key)
             continue
         hooks[json_key], changed, removed = _refresh_event(
-            entries, bash_key, on_failure_supported=on_failure_supported
+            entries, bash_key, on_failure_supported=on_failure_supported, relay_direct=relay_direct
         )
         if changed:
             refreshed.append(json_key)
@@ -305,7 +321,10 @@ def _merge_hooks(
 
 
 def _rebuilt_forwarder(
-    inner: dict[str, Any], bash_key: str, on_failure_supported: bool | None
+    inner: dict[str, Any],
+    bash_key: str,
+    on_failure_supported: bool | None,
+    relay_direct: Mapping[str, RelayDirectSpec] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """The canonical entry for this forwarder, and whether onFailure was dropped.
 
@@ -313,7 +332,11 @@ def _rebuilt_forwarder(
     value) is carried over rather than stripped; with it known, the canonical
     entry decides, so a known-older Claude Code loses the field and says so.
     """
-    rebuilt = canonical_hook_entry(bash_key, on_failure_supported=on_failure_supported is True)
+    rebuilt = canonical_hook_entry(
+        bash_key,
+        on_failure_supported=on_failure_supported is True,
+        relay_direct=relay_direct.get(bash_key) if relay_direct is not None else None,
+    )
     had_field = ON_FAILURE_KEY in inner
     if on_failure_supported is None and had_field:
         rebuilt[ON_FAILURE_KEY] = copy.deepcopy(inner[ON_FAILURE_KEY])
@@ -324,7 +347,11 @@ def _rebuilt_forwarder(
 
 
 def _refresh_event(
-    entries: list[Any], bash_key: str, *, on_failure_supported: bool | None = None
+    entries: list[Any],
+    bash_key: str,
+    *,
+    on_failure_supported: bool | None = None,
+    relay_direct: Mapping[str, RelayDirectSpec] | None = None,
 ) -> tuple[list[Any], bool, bool]:
     """Rebuild this event's forwarder in place; append it if it is missing.
 
@@ -351,7 +378,9 @@ def _refresh_event(
                 new_inner.append(inner)
                 continue
             found = True
-            rebuilt, dropped = _rebuilt_forwarder(inner, bash_key, on_failure_supported)
+            rebuilt, dropped = _rebuilt_forwarder(
+                inner, bash_key, on_failure_supported, relay_direct
+            )
             if inner != rebuilt:
                 changed = True
             on_failure_removed = on_failure_removed or dropped
@@ -365,7 +394,11 @@ def _refresh_event(
         # client array holding only their own hook would otherwise leave the
         # event unwired while looking present.
         new_entries.extend(
-            build_hook_registration(bash_key, on_failure_supported=on_failure_supported is True)
+            build_hook_registration(
+                bash_key,
+                on_failure_supported=on_failure_supported is True,
+                relay_direct=relay_direct,
+            )
         )
         changed = True
     return new_entries, changed, on_failure_removed
@@ -534,6 +567,7 @@ def run_settings_merge(
     omit_permission_surface: bool = False,
     restore_permission_surface: bool = False,
     on_failure_supported: bool | None = None,
+    relay_direct: Mapping[str, RelayDirectSpec] | None = None,
 ) -> MergeOutcome:
     """Merge the shipped settings into the client's file on disk.
 
@@ -548,6 +582,9 @@ def run_settings_merge(
         omit_permission_surface: ``daemon.omit_permission_surface`` is on; see
             :func:`merge_settings`.
         on_failure_supported: see :func:`merge_settings`.
+        relay_direct: see :func:`merge_settings`. Also applied to the shipped
+            hooks of a fresh install, which would otherwise land in the bash
+            form whatever the flag says.
 
     Returns:
         A ``MergeOutcome``. On ``ESCALATED`` nothing was written to
@@ -564,6 +601,13 @@ def run_settings_merge(
         installed = (
             strip_permission_surface(new_default)[0] if omit_permission_surface else new_default
         )
+        if relay_direct and hook_registration.EMIT_RELAY_DIRECT_COMMANDS:
+            hooks, _, _, _ = _merge_hooks(
+                installed.get(_HOOKS_KEY),
+                omit_permission_surface=omit_permission_surface,
+                relay_direct=relay_direct,
+            )
+            installed = {**installed, _HOOKS_KEY: hooks}
         _write_atomically(client_path, _serialise(installed))
         return MergeOutcome(status=MergeStatus.INSTALLED)
 
@@ -597,6 +641,7 @@ def run_settings_merge(
         omit_permission_surface=omit_permission_surface,
         restore_permission_surface=restore_permission_surface,
         on_failure_supported=on_failure_supported,
+        relay_direct=relay_direct,
     )
 
     problems = validate_settings_hooks(
@@ -630,6 +675,7 @@ def run_settings_merge(
             omit_permission_surface=omit_permission_surface,
             restore_permission_surface=restore_permission_surface,
             on_failure_supported=on_failure_supported,
+            relay_direct=relay_direct,
         )
 
     _write_atomically(client_path, _serialise(merged))

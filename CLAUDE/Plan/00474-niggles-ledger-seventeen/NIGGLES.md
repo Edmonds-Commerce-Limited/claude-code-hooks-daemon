@@ -11051,3 +11051,62 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A reader can't trust the statistics, and each archiving commit copies the recount's number without a way to see that it disagrees with the tree.
 
 **Status**: ⬜ Open. Wanted: one counting rule shared by the stats-recount check and the README's stated method (decide whether the recount includes something the folder count does not), Total taken from the counter, and the reconciliation paragraph regenerated or dropped.
+
+### N966 — single-branch mode treats a bare push from the default branch as exempt even when `pushRemote` sends it to another remote
+
+**Source**: value check of the orphan Plan 00654 sub-agent branch `origin/agent-a67b9dab55a1dcc5b-fa86b2d7` (tip `3ec52c37c`), 12 December 2026, before the branch is removed.
+
+**Evidence**: main's `human_approval_check` resolves a bare `git push`'s destination from `branch.<default>.remote` alone. With `branch.<default>.pushRemote=fork` set, the push goes to the fork but is judged as a push of the default branch to its own remote, so it is exempt. The orphan branch also read `pushRemote` (its `human_approval_check.py:333`, test `test_human_approval_check_single_branch.py:158`). Neither version reads `remote.pushDefault`.
+
+**Severity**: LOW. It needs an unusual git configuration, and the push still reaches only a remote the user configured.
+
+**Status**: ⬜ Open. Wanted: resolve the push destination as git does (`branch.<b>.pushRemote`, then `remote.pushDefault`, then `branch.<b>.remote`), test first. The orphan branch's test and code are recoverable from `3ec52c37c`.
+
+### N967 — single-branch mode resolves the default branch from the hook's cwd, not from a `git -C <dir>` push's directory
+
+**Source**: the same value check as N966.
+
+**Evidence**: main's `_single_branch_default` (in `human_approval_check`, around line 446) reads the default branch where the hook runs. `git -C ../other-repo push` from a checkout whose default branch differs is judged against the wrong repository's default. The orphan branch resolved it per run directory (its `human_approval_check.py:356`, tests at `:166` and `:172`).
+
+**Severity**: LOW. It needs a push into a second repository whose default branch name differs.
+
+**Status**: ⬜ Open. Wanted: resolve the default branch in the push's run directory (the same step-directory resolution other guards use), test first. Recoverable from `3ec52c37c`.
+
+### N968 — single-branch mode lets a sub-agent's ephemeral branch be pushed when a merge-approval cite is given
+
+**Source**: the same value check as N966.
+
+**Evidence**: Plan 00654's design says ephemeral sub-agent branches are never pushed, only landed by merge within their TTL. On main, pushing one is an ordinary push that an approval cite unlocks. The orphan branch refused it outright, cite or not (`pushes_ephemeral`, its `human_approval_check.py:429` and `:654`, tests at `:191` to `:204`).
+
+**Severity**: LOW. The owner has to confirm that "never pushed" is meant to be enforced, rather than being a default that a cite may override.
+
+**Status**: ⬜ Open, owner question. If enforced: port `pushes_ephemeral` as a hard refusal with its tests from `3ec52c37c`.
+
+### N969 — single-branch mode has unit tests only; the orphan branch's scratch-repo integration test was never landed
+
+**Source**: the same value check as N966.
+
+**Evidence**: the orphan branch's `tests/integration/test_single_branch_mode_scratch_repo.py` drives a real scratch repository, using the loaded config together with the registered handlers. Main's coverage of the mode is unit tests of each handler alone, so nothing checks that the config wiring reaches the handlers.
+
+**Severity**: LOW.
+
+**Status**: ⬜ Open. Wanted: port the test from `3ec52c37c` to main's function names.
+
+### N970 — `R-SECRET-BASH-MENTION` matches a whole multi-line prose argument as one path token
+
+**Source**: a teamchat send from the main thread, 12 December 2026.
+
+**Evidence**: `printf '%s' "<a 1,500-character status report>" | teamchat reply '<id>'` was denied as mentioning "a vault password file (entry 2 of 6 in the effective list)". The matched token is the entire quoted report, starting at line 1, column 14. The report names no protected path: it is prose about branches, commits, niggles and timings. The same text sent through `teamchat reply '<id>' < file` was not judged, as expected. The guard seems to treat any quoted argument as a candidate path, and to match a protected-path glob somewhere inside a long free-text string.
+
+A second seat hit it the same day: `bash -c 'printf "%s\n" "$1" | teamchat say --to "$2" --team hooks-daemon' _ '<text>' '<seat>'`, where the text was a short preamble plus the CHANGELOG 3.80.0 section, about 6,000 characters over many lines. It was denied as "a vault password file (entry 3 of 6)", with the token cut off in the deny. The text named no protected path.
+
+- Replacing glob stars and square brackets did not change the verdict.
+- Each line passed on its own as a no-op (`: '<line>'`).
+- The same text split into sections of up to about 2,000 characters, still over many lines, went through.
+- A no-op of the whole text was denied for a different reason: "where this command's paths lead could not be worked out ... a glob raised an error".
+
+So the false positive depends on length, or on lines combining, and two different protected-path entries fire.
+
+**Severity**: LOW. The fix for the sender is easy (send from a file), but the deny claims a secret was mentioned when none was, and this teaches agents to route text around the guard.
+
+**Status**: ⬜ Open. Wanted, test first: only judge a token as a path when it is shaped like one (no whitespace runs or newlines, or a path-like prefix). Or match protected globs against the token's path-shaped words rather than against the whole string, keeping every real mention, quoted or not, still denied. Reproduce with invented prose; do not put a real protected name in the test.
