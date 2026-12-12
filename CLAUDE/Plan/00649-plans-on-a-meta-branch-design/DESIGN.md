@@ -165,6 +165,15 @@ A fresh CI checkout has no mount, so if the code-tree `CLAUDE/Plan/README.md` ke
 1. A required check that is skipped by a path filter never reports, and GitHub then blocks the plan-only pull request unless a stub job reports success under the same name. The stub is a second workflow to keep in step with the first.
 2. It addresses only the CI cost. PLAN.md gives the main problem as plans, journals and ledger numbers drifting between branches and clashing at merge, so that the same plan reads differently on different branches. Path filters change nothing about that; one branch for all plans does.
 
+## One config source: the main checkout
+
+The storage decision, the plan directory and the meta worktree belong to the clone, not to whichever branch a linked worktree has checked out. Every reader of `plan_workflow` (`mkplan.bash`, the `plans` verbs, plan numbering, `find-plan`, the pre-push guard, the SessionStart advisory, the branch sweeps) reads the MAIN checkout's working-tree config (`main_checkout_of`, a path read of the common git directory).
+
+- A linked worktree or sub-agent worktree resolves to the main checkout, even on a branch forked before the switch.
+- A bare clone, a separate git directory or a submodule falls back to the checkout itself; outside git it is the directory.
+- A missing config means tree; an unreadable or invalid `plan_workflow` block is a `PlansError` naming the cause.
+- Consequence: a main checkout parked on a feature branch, or not yet pulled, stays in tree mode for every worktree of the clone, so plans made there land in the tree. The SessionStart advisory says so when a worktree's config says hybrid and the main checkout's says tree. After the switch merges, pull main in the main checkout first.
+
 ## Tree mode stays unchanged
 
 Every behaviour in this design switches on `plan_workflow.storage` being `hybrid` or `meta_branch`: the realpath mapping in `ProjectLayout`, the two guard exemptions, the second allowed root in `contained_authored_path`, `is_meta_worktree()`, the raw-git deny in the meta worktree, the plans lock and verbs, the git hooks (and the hooks themselves no-op without it, T13d), the push-reachability check, the stop-guard meta check, the plan-path gate, and the branch-pool exemption for `plans`. Phase 2 (Task 2.2) adds a tree-mode regression test beside each changed path, asserting today's verdicts with `storage: tree` (the default): a real `CLAUDE/Plan/` directory, no `plans` branch, no hooks installed.
