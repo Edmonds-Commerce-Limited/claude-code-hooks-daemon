@@ -166,6 +166,37 @@ class TestRunScratchDeletion:
             str(root / "b"),
         ]
 
+    def test_a_due_plain_file_is_deleted_without_a_traceback(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """#654: a file cannot hold a marker, so ENOTDIR is "no marker", not "kept"."""
+        root = tmp_path / "scratch"
+        root.mkdir()
+        (root / "old.txt").write_text("x")
+        run = _Run(root)
+        with caplog.at_level("DEBUG"):
+            summary = run.go(["old.txt"])
+        assert summary.deleted == 1
+        assert summary.skipped == ()
+        assert not (root / "old.txt").exists()
+        assert [r for r in caplog.records if r.exc_info] == []
+
+    def test_a_plain_file_under_a_marked_ancestor_is_kept(self, tmp_path: Path) -> None:
+        root = tmp_path / "scratch"
+        root.mkdir()
+        (root / ".scratch-keep").write_text("keep")
+        (root / "old.txt").write_text("x")
+        summary = _Run(root).go(["old.txt"])
+        assert summary.deleted == 0
+        assert (root / "old.txt").exists()
+
+    def test_a_plain_file_in_use_is_still_kept(self, tmp_path: Path) -> None:
+        root = tmp_path / "scratch"
+        root.mkdir()
+        (root / "old.txt").write_text("x")
+        _Run(root).go(["old.txt"], in_use={"old.txt"})
+        assert (root / "old.txt").exists()
+
     def test_a_missing_name_is_skipped(self, tmp_path: Path) -> None:
         root = tmp_path / "scratch"
         root.mkdir()

@@ -1,5 +1,6 @@
 # Drafted by Plan 00655 (issue #629: landings on the default branch are merge commits)
-# and Plan 00656 (branches.holder_namespaces).
+# and Plan 00656 (branches.holder_namespaces), and Plan 00654 (issue #616:
+# single-branch repository mode).
 version: "3.80.0"
 date: "UNRELEASED"
 
@@ -60,6 +61,38 @@ config_changes:
       example_yaml: |
         branches:
           holder_namespaces: ["refs/heads/*", "refs/archive/*"]
+    - key: branches.mode
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (issue #616). The repository's branch workflow: feature-branch
+        (default, unchanged) or single-branch. In single-branch mode work is
+        committed on the default branch and pushed: that push needs no cited
+        approval and ancestry_preserving_merge lets direct commits through;
+        every named branch creation is denied (R-BRANCH-SINGLE-BRANCH-MODE)
+        except an Agent dispatch with isolation "worktree", whose branch must
+        land with a true merge within branches.ephemeral_ttl_hours; the branch
+        pools do not apply; the stop guard judges the default branch; and
+        git_upstream_checker defaults to auto-pull. Choosing it is the
+        repository owner's decision, reported by the guard-drift check.
+      migration_note: >-
+        Nothing to do. Set it only when the repository owner has chosen to
+        work on the default branch alone. It cannot be combined with
+        worktree.merge_to_main_requires_human_approval: true.
+      example_yaml: |
+        branches:
+          mode: single-branch
+    - key: branches.ephemeral_ttl_hours
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (issue #616). In single-branch mode, the hours a daemon-made
+        sub-agent branch may stay unlanded before the next worktree is refused
+        and a stop that touched it is held. Default 24, minimum 1. Read only
+        in single-branch mode.
+      example_yaml: |
+        branches:
+          ephemeral_ttl_hours: 12
   removed:
     - key: branches.evacuation_quiet_minutes
       description: >-

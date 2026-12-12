@@ -379,3 +379,41 @@ class TestAHumanOnlyOptionSwitchedOn:
 
         assert report.guard_changes == ()
         assert report.other_changes == 1
+
+
+_BRANCHES = """
+branches:
+  wip:
+    cap: 8
+"""
+
+
+class TestSingleBranchModeSwitchedOn:
+    """Plan 00654: `branches.mode: single-branch` lets direct commits through, as
+    `allow_direct_commits` does, so it is the owner's switch too."""
+
+    def test_switching_to_single_branch_is_reported_once(self) -> None:
+        working = _BRANCHES + "  mode: single-branch\n"
+
+        report = compare_guard_config(_BRANCHES, working)
+
+        assert [c.kind for c in report.guard_changes] == [DriftKind.HUMAN_ONLY_OPTION_ON]
+        assert report.guard_changes[0].handler == "branches"
+        assert "single-branch" in report.guard_changes[0].detail
+        assert report.other_changes == 0
+
+    def test_a_change_beside_it_is_still_counted(self) -> None:
+        working = _BRANCHES.replace("cap: 8", "cap: 9") + "  mode: single-branch\n"
+
+        report = compare_guard_config(_BRANCHES, working)
+
+        assert len(report.guard_changes) == 1
+        assert report.other_changes == 1
+
+    def test_switching_back_to_feature_branch_is_not_a_weakening(self) -> None:
+        committed = _BRANCHES + "  mode: single-branch\n"
+
+        report = compare_guard_config(committed, _BRANCHES)
+
+        assert report.guard_changes == ()
+        assert report.other_changes == 1

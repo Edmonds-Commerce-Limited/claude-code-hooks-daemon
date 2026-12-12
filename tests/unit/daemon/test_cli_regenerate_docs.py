@@ -43,6 +43,18 @@ def _scaffold_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def _single_branch_project(tmp_path: Path) -> Path:
+    """A scaffolded project in ``single-branch`` mode, where its home branch takes the write.
+
+    The scaffold leaves HEAD on the home branch, and in the default feature-branch
+    mode the command refuses there.
+    """
+    project = _scaffold_project(tmp_path)
+    config = project / ".claude" / "hooks-daemon.yaml"
+    config.write_text(config.read_text() + "\nbranches:\n  mode: single-branch\n", encoding="utf-8")
+    return project
+
+
 def _regen_args(project_root: Path) -> argparse.Namespace:
     return argparse.Namespace(
         project_root=project_root,
@@ -56,7 +68,7 @@ class TestCmdRegenerateDocs:
 
     def test_writes_hooks_daemon_md(self, tmp_path: Path) -> None:
         """Regenerates .claude/HOOKS-DAEMON.md from live config + handler metadata."""
-        project = _scaffold_project(tmp_path)
+        project = _single_branch_project(tmp_path)
 
         result = cmd_regenerate_docs(_regen_args(project))
 
@@ -67,7 +79,7 @@ class TestCmdRegenerateDocs:
 
     def test_injects_hooksdaemon_block_into_claude_md(self, tmp_path: Path) -> None:
         """Regenerates the <hooksdaemon> block, preserving surrounding user content."""
-        project = _scaffold_project(tmp_path)
+        project = _single_branch_project(tmp_path)
         claude_md = project / "CLAUDE.md"
         user_content = "# My Project\n\nImportant user instructions that must survive.\n"
         claude_md.write_text(user_content)
@@ -87,7 +99,7 @@ class TestCmdRegenerateDocs:
         Models the git-merge-conflict recovery use case: the generated block is left in a
         broken state and must be force-regenerated to the canonical form.
         """
-        project = _scaffold_project(tmp_path)
+        project = _single_branch_project(tmp_path)
         claude_md = project / "CLAUDE.md"
         stale = (
             "# My Project\n\n"
@@ -165,8 +177,8 @@ class TestRegenerateDocsInALinkedWorktree:
         assert "<hooksdaemon>" in (linked / "CLAUDE.md").read_text()
 
 
-class TestRegenerateDocsRefusesOnAHomeBranchWithoutHomeCommit:
-    """Plan 00594 round 2: under ``home_commit: false`` nothing is written on a home branch."""
+class TestRegenerateDocsRefusesOnAHomeBranchInFeatureBranchMode:
+    """In feature-branch mode nothing is written on a home branch; the daemon never commits."""
 
     def _on_home(self, tmp_path: Path) -> Path:
         project = _scaffold_project(tmp_path)
@@ -175,10 +187,6 @@ class TestRegenerateDocsRefusesOnAHomeBranchWithoutHomeCommit:
             cwd=project,
             capture_output=True,
             check=True,
-        )
-        config = project / ".claude" / "hooks-daemon.yaml"
-        config.write_text(
-            config.read_text() + "\nbranches:\n  home_commit: false\n", encoding="utf-8"
         )
         return project
 
@@ -191,7 +199,7 @@ class TestRegenerateDocsRefusesOnAHomeBranchWithoutHomeCommit:
 
         assert cmd_regenerate_docs(_regen_args(project)) == 1
 
-        assert "pull-request" in capsys.readouterr().err
+        assert "work branch" in capsys.readouterr().err
         assert not (project / "CLAUDE.md").exists()
         assert not hooks_doc.exists()
 

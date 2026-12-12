@@ -10,8 +10,18 @@ teamchat that `bin/hooks-daemon release-authorise` accepted. An agent must
 never start, resume, or complete a release on its own initiative.**
 
 **The teamchat route** (Plan 00643 Task 1.7, minimal form): the human posts
-`/release [major|minor|patch|X.Y.Z] [accept-wip|hotfix]` as the FIRST line of a
-message; a seat runs
+`/release [major|minor|patch|X.Y.Z] [accept-wip|hotfix]` on a line of its own,
+anywhere in a message (#646). Lines inside a quote (`>`) or a code fence are
+ignored, the first line that parses fully wins, and two parseable `/release`
+lines that disagree refuse the message, naming both. A `/release` line that is
+NOT the message's first line counts only when no other line says `not`,
+`do not`, `never`, `hold`, `wait`, `stop`, `cancel`, `abort`, `later` or
+any n't contraction (`don't`, `won't`, `shouldn't`; any case; a bare `no`
+does not count, so "no rush" is fine); otherwise the message is refused, naming the line to send as line 1. A
+false refusal costs the human one message; a pasted command accepted by
+mistake would cost a release. The same rule applies to a grant line. While one
+event's approval is pending (unused and inside its window), no other event's
+approval can replace it. A seat runs
 `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`, which
 asks `teamchat verify` about that one event and accepts it only when it is
 verified, from a human (never an agent or peer seat), from a team listed in
@@ -22,6 +32,25 @@ arguments are those the human typed, no others, and the final token names the
 route. An agent's or a peer's message never counts, and a
 refusal means no release. Coordinator-started releases are a separate, later
 route (Plan 00643).
+
+**A standing grant** (#646) approves releases ahead of time, for when the human
+will be away. It is one line of its own:
+
+```text
+/release grant minor accept-wip until 2026-12-13T23:59Z
+```
+
+The full form is `/release grant <minor|patch>[,...] [accept-wip] until YYYY-MM-DDTHH:MMZ [uses N]`: `uses` defaults to 1 (at most 10), the expiry is
+UTC and at most 7 days after the message, and `major`, explicit versions and
+`hotfix` are never grantable. A misspelt bump, mode or keyword refuses the
+whole grant, naming the accepted spellings; prose ("go ahead this weekend")
+grants nothing. Each release under it names itself:
+`release-authorise --teamchat <grant-event-id> --team <team> --args minor accept-wip`, which re-verifies the grant message, checks the args against its
+scope, its expiry and its remaining uses, and writes the usual authorisation
+file (`authorised_by: teamchat:<grant-event-id>`, window ending at the sooner
+of 24 hours and the grant's expiry). **A use is spent only when Stage 0 passes**
+(the consume below records it in `untracked/release-grant-uses.jsonl`), so an
+attempt that stops before then can be retried under the same grant.
 
 The state file records which route started the release as `authorised_by`:
 `terminal` or `teamchat:<event-id>`. `invoke.sh` decides it and prints
@@ -38,9 +67,17 @@ event id, other args, unreadable) is REFUSED: one reason line on stderr, exit
 code 3, no prompt, so re-running a printed line after use starts nothing. The
 one exception is a release already in flight (`untracked/release-state.json`
 present): the token is ignored with a stderr note, the file is left untouched
-and the prompt prints with `authorised_by: terminal`. A consumed file is
-renamed `release-authorisation.used.json`, so it never authorises a second
-release.
+and the prompt prints with `authorised_by: terminal`.
+
+`invoke.sh` only CHECKS the file. It is used up at Stage 0: the prompt's
+slate command carries `--consume 'teamchat:<event-id>'`, and
+`release-slate-check` renames the file `release-authorisation.used.json`
+only when it is about to exit `0` (#646). An attempt that stops at Stage 0,
+or never reaches it, leaves the authorisation usable inside its window, so
+the human is not asked again for a release that never started. Once used, the
+file never authorises a second release. A consume that refuses (file
+missing, unreadable or for another event) makes the check exit `1`, which
+ABORTS.
 
 `authorised_by: terminal` means only that no teamchat authorisation was used. It
 is not a verified check that a human typed the command in a terminal.
@@ -133,7 +170,10 @@ release branch starts a new run. Two things read it:
 - `scripts/release/check_release_ci.py` (Step 13) exits non-zero with one named
   reason unless the conclusion is `success`, `head_sha` equals the commit at
   HEAD, and `gh run view <run_id>` still reports the same conclusion and head
-  commit.
+  commit. It also reads `authorised_by` (required: `terminal` or
+  `teamchat:<event-id>`) and, on the teamchat route, refuses unless
+  `untracked/release-authorisation.used.json` names that event, so a release
+  whose Stage 0 skipped `--consume` never reaches merge or tag (#646).
 
 Rules for reading it:
 
@@ -493,7 +533,15 @@ worktrees — and every code gate would pass.
 
 ```bash
 bin/hooks-daemon release-slate-check
+# teamchat route: the exact line the invoke.sh prompt prints, e.g.
+bin/hooks-daemon release-slate-check --consume 'teamchat:<event-id>'
 ```
+
+On the teamchat route, run the command exactly as the prompt prints it:
+`--consume` is not optional. A Stage 0 run without it leaves the approval
+unused, and Step 13 (`check_release_ci.py`) then refuses to merge or tag
+(`authorisation-not-consumed`) until `release-slate-check --consume` has
+passed for this release's event.
 
 | Exit | Meaning                                                                                                    | Pipeline                                         |
 | ---- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
@@ -850,10 +898,10 @@ is pushed to `main`.
 step can modify `src/`, `scripts/` or `tests/` (a review fix in Step 10, a
 `get_claude_md()` fix in Step 11, a FAIL-FAST fix in Step 12). The `git add`
 list below names only version/doc artifacts, so such a fix is silently left
-uncommitted unless you stage it explicitly. The daemon's own auto-commit hook
-commits the *regenerated* `CLAUDE.md` on restart, so the GENERATED artifact
-lands in git while its SOURCE handler does not, and the tagged tree ships
-guidance no handler in it produces (caught by the Opus gate during v3.49.1).
+uncommitted unless you stage it explicitly. A restart regenerates `CLAUDE.md`
+(the daemon never commits it), so if you commit that file but not the SOURCE
+handler, the tagged tree ships guidance no handler in it produces (caught by
+the Opus gate during v3.49.1).
 
 **Always run this before staging** and add anything it reports:
 
@@ -1076,9 +1124,9 @@ tests in `CLAUDE/HANDLER_DEVELOPMENT.md`, then either implement
 `get_claude_md()` or record the exemption with its reason. If you change
 `src/`: run targeted QA, restart the daemon, update the changelog, and commit
 the source file on the release branch (Step 7.1), then push and wait for the
-new CI run (Step 8c) — the daemon auto-commits the regenerated `CLAUDE.md`,
-so a guidance fix can otherwise ship as a generated artifact with no source
-behind it.
+new CI run (Step 8c) — a restart regenerates `CLAUDE.md` (uncommitted; commit
+it with the source), so a guidance fix can otherwise ship as a generated
+artifact with no source behind it.
 
 ---
 
