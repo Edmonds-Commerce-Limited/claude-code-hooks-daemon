@@ -95,8 +95,8 @@ def _handler(gh: FakeGh) -> CiBatchingGuardHandler:
 BUSY_TICKET = _pr(601, "agent-other", _check("IN_PROGRESS"))
 QUEUED_TICKET = _pr(602, "agent-queued", _check("QUEUED"))
 DONE_TICKET = _pr(603, "agent-done", _check("COMPLETED"))
-BUSY_RELEASE = _pr(604, "release/v3.80.0", _check("IN_PROGRESS"))
-BUSY_BATCH = _pr(615, "batch/v3.79.0", _check("IN_PROGRESS"))
+BUSY_RELEASE = _pr(604, "release/sample", _check("IN_PROGRESS"))
+BUSY_BATCH = _pr(615, "batch/sample", _check("IN_PROGRESS"))
 
 
 class TestInit:
@@ -118,8 +118,8 @@ class TestMatchesIsCheap:
             "echo 'gh pr create --fill'",
             "gh pr view 12 --comments",
             "gh pr list",
-            "git push origin batch/v3.79.0",
-            "git push origin release/v3.80.0",
+            "git push origin batch/sample",
+            "git push origin release/sample",
             "git push origin main",
             "git push --tags",
         ],
@@ -144,21 +144,21 @@ class TestMatchesIsCheap:
         assert gh.calls == []
 
     def test_batch_head_pr_create_does_not_match(self, tmp_path: Path) -> None:
-        command = "gh pr create --head batch/v3.80.0 --fill"
+        command = "gh pr create --head batch/next --fill"
         assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
 
     def test_release_head_pr_create_does_not_match(self, tmp_path: Path) -> None:
-        command = "gh pr create -H release/v3.80.0 --fill"
+        command = "gh pr create -H release/sample --fill"
         assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
 
     def test_pr_create_against_other_base_does_not_match(self, tmp_path: Path) -> None:
-        command = "gh pr create --base batch/v3.80.0 --fill"
+        command = "gh pr create --base batch/next --fill"
         assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
 
     def test_current_batch_branch_does_not_match(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("ci_batching_guard.current_branch", lambda _d: "batch/v3.80.0")
+        monkeypatch.setattr("ci_batching_guard.current_branch", lambda _d: "batch/next")
         assert _handler(FakeGh([])).matches(_input("git push", tmp_path)) is False
 
 
@@ -173,10 +173,10 @@ class TestPrCreate:
         assert "QA.md" in (result.reason or "")
 
     def test_deny_names_the_open_batch(self, tmp_path: Path) -> None:
-        handler = _handler(FakeGh([BUSY_TICKET, _pr(615, "batch/v3.79.0")]))
+        handler = _handler(FakeGh([BUSY_TICKET, _pr(615, "batch/sample")]))
         result = handler.handle(_input("gh pr create --fill", tmp_path))
         assert result.decision == Decision.DENY
-        assert "batch/v3.79.0" in (result.reason or "")
+        assert "batch/sample" in (result.reason or "")
         assert "#615" in (result.reason or "")
         assert f"git merge --no-ff {_CURRENT}" in (result.reason or "")
 
@@ -191,7 +191,7 @@ class TestPrCreate:
         assert "git merge --no-ff agent-named" in (result.reason or "")
 
     def test_owner_prefixed_head_is_read(self, tmp_path: Path) -> None:
-        command = "gh pr create -H someone:batch/v3.80.0 --fill"
+        command = "gh pr create -H someone:batch/next --fill"
         assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
 
     @pytest.mark.parametrize("quiet", [[], [DONE_TICKET], [BUSY_RELEASE]])
@@ -313,7 +313,7 @@ class TestPush:
         assert not result.context
 
     def test_pr_to_other_base_is_silent(self, tmp_path: Path) -> None:
-        gh = FakeGh([_pr(613, "agent-stacked", base="batch/v3.80.0")])
+        gh = FakeGh([_pr(613, "agent-stacked", base="batch/next")])
         result = _handler(gh).handle(_input("git push origin agent-stacked", tmp_path))
         assert not result.context
 
@@ -435,8 +435,8 @@ class TestUnconditional:
     @pytest.mark.parametrize(
         "command",
         [
-            "gh pr create --fill --head batch/v3.79.0",
-            "gh pr create --fill --head release/v3.80.0",
+            "gh pr create --fill --head batch/sample",
+            "gh pr create --fill --head release/sample",
             "gh pr create --fill --base develop",
         ],
     )
@@ -449,7 +449,7 @@ class TestUnconditional:
     def test_batch_branch_checkout_is_allowed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("ci_batching_guard.current_branch", lambda _d: "batch/v3.79.0")
+        monkeypatch.setattr("ci_batching_guard.current_branch", lambda _d: "batch/sample")
         handler = _unconditional(FakeGh([BUSY_TICKET]), tmp_path)
         assert handler.matches(_input("gh pr create --fill", tmp_path)) is False
 
