@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.80.0] - 2026-12-11
 
-_Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (Plan 00655, #629), merged branches handed over and removed automatically (Plan 00656), due scratch deleted outright with the archive store retired (Plan 00657, #632), a multi-user-safe scratch sweep (#617), and `human_approval_check` disabled by default (Plan 00634). No config change breaks an existing config; no handlers removed or renamed._
+_Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (Plan 00655, #629), merged branches handed over and removed automatically (Plan 00656), due scratch deleted outright with the archive store retired (Plan 00657, #632), a multi-user-safe scratch sweep (#617), `human_approval_check` disabled by default (Plan 00634), a daemon that never commits CLAUDE.md (Plan 00660, #648), single-branch repository mode (Plan 00654, #616), agent worktrees seeded from the fetched remote default (Plan 00661, #655) and release authorisation consumed only at Stage 0 with standing grants (#646). No config change breaks an existing config; no handlers removed or renamed._
 
 ### Added
 
@@ -19,6 +19,10 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - Automatic hand-over: merged branches, their remote copies and idle merged worktrees are removed at most every ten minutes, with one line naming what went (Plan 00656).
 - `scratch-sweep purge-archives` and `scratch-sweep references`; the `scratch-reference` docs QA check blocks new concrete scratch paths in tracked markdown (Plan 00657).
 - Scratch deletion events in `untracked/scratch-disposal-events.jsonl` (Plan 00657).
+- `branches.mode: single-branch` and `branches.ephemeral_ttl_hours`: an owner who works on the default branch alone commits and pushes there, named branch creation is denied (R-BRANCH-SINGLE-BRANCH-MODE) and worktree sub-agent branches must land within the TTL (Plan 00654, #616).
+- Standing release grants: `/release grant <minor|patch>[,...] [accept-wip] until <time> [uses N]`, redeemed per release by `release-authorise --args` (#646).
+- `scratch.sweep.auto_apply` (default true): the automatic branch-hygiene run also deletes expired scratch; opt-in `scratch.finished_quiet_seconds` (Plan 00656).
+- `worktree_create` option `seed_from` (default `remote`; `head` keeps the old start point) (Plan 00661, #655).
 
 ### Changed
 
@@ -30,6 +34,12 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - The remote-delete proof accepts patch-equivalence on a surviving non-default integration line (Plan 00656).
 - `human_approval_check` ships disabled; coordinator SessionStart notes are one-line pointers to the `teamchat:coordinator` skill (Plan 00634).
 - `scratch-sweep` skips other users' unreadable processes (never the checkout owner's), indexes held paths once per process-table read, prints progress on stderr and resumes a cut-short walk (#617).
+- The daemon never commits CLAUDE.md: on a home branch in feature-branch mode a stale block is reported, elsewhere it is written uncommitted; `branches.home_commit` is deprecated and has no effect (Plan 00660, #648).
+- A new agent worktree branch starts at the freshly fetched remote default branch with `--no-track`, falling back to the last-fetched ref, and to local HEAD only when there is none (Plan 00661, #655).
+- A teamchat `/release` line counts on any line of its own; the authorisation is consumed only when Stage 0 passes (#646).
+- The destructive-git deny path caches the meta-worktree spec: a deny costs about 1 ms instead of about 140 ms (Plan 00652).
+- The scratch sweep asks git each question once per run; a dry sweep here fell from 64 s to 24 s (Plan 00656).
+- Release process: `invoke.sh` records the release route and Step 13 checks it (#657); Step 13 refuses a stale config surface snapshot.
 
 ### Fixed
 
@@ -37,6 +47,9 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - The scratch-cleanup standing-authorisation text matches the no-archive sweep.
 - A leftover that a `.scratch-keep` marker holds is never disposed of.
 - The removed-key warning is said once per config parse.
+- A branch-reject verdict ignores Claude Code's synthetic transcript records when judging the reviewer's model (#661).
+- A no-op rebase on the default branch is allowed (#629).
+- The scratch keep-marker walk stops at the swept root, a keep wins over every other verdict, and the empty-session pass never removes the calling session's directory (#654).
 
 ### Removed
 

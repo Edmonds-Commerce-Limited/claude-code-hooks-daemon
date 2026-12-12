@@ -93,6 +93,47 @@ config_changes:
       example_yaml: |
         branches:
           ephemeral_ttl_hours: 12
+    - key: scratch.sweep.auto_apply
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (Plan 00656). The automatic branch-hygiene run also applies the
+        expired-scratch sweep, with every guard of housekeeping --run
+        scratch-sweep-apply (TTL, .scratch-keep, in use, this session's
+        directory). Default true. false stops only the automatic delete.
+      migration_note: >-
+        Nothing to do. Set it to false to keep deleting scratch only by hand.
+      example_yaml: |
+        scratch:
+          sweep:
+            auto_apply: false
+    - key: scratch.finished_quiet_seconds
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (Plan 00656), opt-in, unset by default. A tracked background
+        command no longer shown running stops holding its scratch entry once the
+        entry has been unchanged this long; a running process, an open file or a
+        path a live command names still holds it.
+      example_yaml: |
+        scratch:
+          finished_quiet_seconds: 3600
+    - key: handlers.worktree_create.worktree_create.options.seed_from
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00661, issue #655). Where a new agent worktree branch starts:
+        remote (default) fetches the default branch first and starts there, with
+        --no-track; head keeps the old behaviour of starting at the main
+        checkout's local HEAD.
+      migration_note: >-
+        Nothing to do. Set head only if agents must build on unpushed local work.
+      example_yaml: |
+        handlers:
+          worktree_create:
+            worktree_create:
+              options:
+                seed_from: head
   removed:
     - key: branches.evacuation_quiet_minutes
       description: >-
@@ -136,3 +177,11 @@ config_changes:
           pre_tool_use:
             human_approval_check:
               enabled: true
+    - key: branches.home_commit
+      description: >-
+        Deprecated, no effect (Plan 00660, issue #648). The daemon never commits
+        CLAUDE.md: on a home branch in feature-branch mode a stale block is
+        reported, elsewhere it is written uncommitted. A config that sets the key
+        still loads and logs one deprecation notice.
+      migration_note: >-
+        Delete branches.home_commit from .claude/hooks-daemon.yaml.
