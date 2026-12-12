@@ -18,9 +18,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.core.worktree_side import resolve_meta_branch
+from claude_code_hooks_daemon.core.worktree_side import (
+    WorktreeSide,
+    classify_worktree_records,
+    resolve_meta_branch,
+)
 from claude_code_hooks_daemon.plan_qa.model import PlanDoc, PlanStatus
-from claude_code_hooks_daemon.utils.git_repo import branch_ref, strip_branch_ref
+from claude_code_hooks_daemon.utils.git_repo import (
+    WorktreeRecord,
+    branch_ref,
+    parse_worktree_porcelain,
+    strip_branch_ref,
+)
 
 # A plan that is In Progress ONLY because it is waiting for this very release
 # says so in its status line. Recognising that from its own words is a
@@ -260,6 +269,10 @@ class _GitReads:
             return []
         return found
 
+    def note(self, failure: str) -> None:
+        """Record a failure that is not a git command's, so the slate cannot read as clean."""
+        self._failures.append(failure)
+
     @property
     def repo_root(self) -> Path:
         """The checkout every read runs in."""
@@ -300,14 +313,45 @@ def _branches_ahead(reads: _GitReads) -> tuple[BranchAhead, ...]:
 
 
 def _worktrees(reads: _GitReads, repo_root: Path) -> tuple[Path, ...]:
-    listing = reads.lines("worktree", "list", "--porcelain")
-    paths: list[Path] = []
-    for line in listing:
-        if line.startswith("worktree "):
-            path = Path(line[len("worktree ") :].strip())
-            if path.resolve() != repo_root.resolve():
-                paths.append(path)
-    return tuple(paths)
+    """Every live worktree but the repository's own.
+
+    A record git marks ``prunable`` is left out only when it is proved this side's and
+    gone (the scratch sweep deleted its tree, say). From one side of a shared checkout,
+    another side's live worktree is prunable too, so an unproved record stays listed.
+    """
+    records = parse_worktree_porcelain("\n".join(reads.lines("worktree", "list", "--porcelain")))
+    gone, problem = _proved_gone(reads, records, repo_root)
+    if problem:
+        reads.note(problem)
+    return tuple(
+        record.path
+        for record in records
+        if record.path.resolve() != repo_root.resolve() and record.path not in gone
+    )
+
+
+def _proved_gone(
+    reads: _GitReads, records: tuple[WorktreeRecord, ...], repo_root: Path
+) -> tuple[frozenset[Path], str]:
+    """Paths of prunable records whose origin marker names this side's main checkout.
+
+    The second item is why no record could be judged, or "" when the sides were read.
+    """
+    if not any(record.prunable for record in records):
+        return frozenset(), ""
+    common = reads.lines("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        return frozenset(), ""
+    try:
+        classified = classify_worktree_records(records, repo_root, Path(common[0].strip()))
+    except OSError as exc:
+        return frozenset(), f"worktree sides unreadable, prunable records kept: {exc}"
+    gone = frozenset(
+        item.record.path
+        for item in classified
+        if item.record.prunable and item.side is WorktreeSide.TRULY_GONE
+    )
+    return gone, ""
 
 
 def _plan_docs(plan_root: Path, archive_dir_names: frozenset[str]) -> list[tuple[PlanDoc, Path]]:

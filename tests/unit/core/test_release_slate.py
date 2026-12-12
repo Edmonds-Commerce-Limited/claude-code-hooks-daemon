@@ -12,6 +12,9 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from claude_code_hooks_daemon.core import release_slate
 from claude_code_hooks_daemon.core.release_slate import (
     CiLookup,
     CiRunState,
@@ -20,6 +23,7 @@ from claude_code_hooks_daemon.core.release_slate import (
     collect_slate,
     full_matrix_green,
 )
+from claude_code_hooks_daemon.core.worktree_side import write_origin_marker
 
 _HEAD = "1cdcc2b1deadbeef00000000000000000000abcd"
 
@@ -57,11 +61,24 @@ def _plan_tree(tmp_path: Path) -> Path:
 class _FakeGit:
     """A repo with one branch ahead of main and one live worktree."""
 
-    def __init__(self, *, branches_ahead: dict[str, int] | None = None, worktrees: int = 0):
+    def __init__(
+        self,
+        *,
+        branches_ahead: dict[str, int] | None = None,
+        worktrees: int = 0,
+        prunable: int = 0,
+        common_dir: Path | None = None,
+    ):
         self.branches_ahead = branches_ahead if branches_ahead is not None else {}
         self.worktrees = worktrees
+        self.prunable = prunable
+        self.common_dir = common_dir
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        if args[0] == "rev-parse" and "--git-common-dir" in args:
+            if self.common_dir is None:
+                return subprocess.CompletedProcess([], 128, "", "not a git repository")
+            return subprocess.CompletedProcess([], 0, f"{self.common_dir}\n", "")
         if args[0] == "rev-parse" and "HEAD" in args:
             return subprocess.CompletedProcess([], 0, f"{_HEAD}\n", "")
         if args[0] == "worktree" and args[1] == "list":
@@ -69,6 +86,11 @@ class _FakeGit:
             lines += [
                 f"worktree {cwd}/.claude/worktrees/wt-{n}\nHEAD {_HEAD}\nbranch refs/heads/wt-{n}\n"
                 for n in range(self.worktrees)
+            ]
+            lines += [
+                f"worktree {cwd}/untracked/scratch/gone-{n}\nHEAD {_HEAD}\ndetached\n"
+                "prunable gitdir file points to non-existent location\n"
+                for n in range(self.prunable)
             ]
             return subprocess.CompletedProcess([], 0, "\n".join(lines), "")
         if args[0] == "for-each-ref":
@@ -105,6 +127,66 @@ def _collect(
         ci_lookup=ci if ci is not None else _green,
         release_notes_root=notes,
     )
+
+
+def _admin_entry(common_dir: Path, recorded: Path, *, origin: Path | None) -> None:
+    """Git's admin entry for a worktree at ``recorded``, with this daemon's origin marker."""
+    admin = common_dir / "worktrees" / recorded.name
+    admin.mkdir(parents=True)
+    (admin / "gitdir").write_text(f"{recorded / '.git'}\n", encoding="utf-8")
+    if origin is not None:
+        write_origin_marker(common_dir, recorded.name, origin)
+
+
+class TestAPrunableRecordIsNotALiveWorktree:
+    """A record whose tree is gone is no work in flight, but only when proved this side's (#651).
+
+    From one side of a shared checkout, git also calls ANOTHER side's live worktree
+    prunable: its path is not reachable here. Only the origin marker this side wrote
+    proves the tree is really gone; without it the record stays in the slate.
+    """
+
+    def test_a_prunable_record_proved_this_sides_is_not_listed(self, tmp_path: Path) -> None:
+        common = tmp_path / ".git"
+        for n in range(2):
+            _admin_entry(common, tmp_path / "untracked/scratch" / f"gone-{n}", origin=tmp_path)
+        report = _collect(tmp_path, git=_FakeGit(worktrees=1, prunable=2, common_dir=common))
+        assert [p.name for p in report.worktrees] == ["wt-0"]
+
+    def test_only_proved_gone_records_leave_the_slate_clean_of_worktrees(
+        self, tmp_path: Path
+    ) -> None:
+        common = tmp_path / ".git"
+        _admin_entry(common, tmp_path / "untracked/scratch/gone-0", origin=tmp_path)
+        report = _collect(tmp_path, git=_FakeGit(prunable=1, common_dir=common))
+        assert report.worktrees == ()
+
+    def test_a_prunable_record_with_no_proof_stays_in_the_slate(self, tmp_path: Path) -> None:
+        common = tmp_path / ".git"
+        _admin_entry(common, tmp_path / "untracked/scratch/gone-0", origin=None)
+        report = _collect(tmp_path, git=_FakeGit(prunable=1, common_dir=common))
+        assert [p.name for p in report.worktrees] == ["gone-0"]
+
+    def test_another_sides_prunable_record_stays_in_the_slate(self, tmp_path: Path) -> None:
+        common = tmp_path / ".git"
+        _admin_entry(common, tmp_path / "untracked/scratch/gone-0", origin=Path("/elsewhere"))
+        report = _collect(tmp_path, git=_FakeGit(prunable=1, common_dir=common))
+        assert [p.name for p in report.worktrees] == ["gone-0"]
+
+    def test_an_unreadable_admin_entry_keeps_the_record_and_names_the_problem(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unreadable(*_: object) -> None:
+            raise PermissionError("admin entry unreadable")
+
+        monkeypatch.setattr(release_slate, "classify_worktree_records", unreadable)
+        report = _collect(tmp_path, git=_FakeGit(prunable=1, common_dir=tmp_path / ".git"))
+        assert [p.name for p in report.worktrees] == ["gone-0"]
+        assert "admin entry unreadable" in report.undetermined_reason
+
+    def test_an_unknown_common_dir_keeps_every_prunable_record(self, tmp_path: Path) -> None:
+        report = _collect(tmp_path, git=_FakeGit(prunable=1))
+        assert [p.name for p in report.worktrees] == ["gone-0"]
 
 
 class TestPlansAreClassifiedNotJustListed:
