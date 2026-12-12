@@ -138,11 +138,21 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   ENOENT, ENOTDIR, EBADF or ELOOP re-raises so the caller fails closed (as `Path.is_file` did). Staleness tests
   simulate a coarse filesystem through the `_stat_config` seam. Done: destructive_git deny of a `git reset --hard` payload (200 fresh events, in process) p50
   141.2 to 1.09 ms, p95 189.7 to 1.18 ms; `load_meta_worktree_spec` cold 139.4 ms, warm 138.5 to 0.054 ms.
-- [ ] ⬜ **Task 2.8 (hot spot 3)**: the secret-file guard's link scan re-checks every directory under the checkout on
+- [x] ✅ **Task 2.8 (hot spot 3)**: the secret-file guard's link scan re-checks every directory under the checkout on
   a recursive search command (about 410 ms per `find .` over 36,127 directories, near the 2 s verify deadline under
   load). Profiled and recorded in [HOTSPOT3-FINDING.md](HOTSPOT3-FINDING.md): a plain Bash command costs about
   2.2 ms with no single hot spot, and the cheap prototypes save 8 to 11%, so none is landed. Acceptance: a `find .`
   on a warm index costs under 50 ms whatever the tree size, with the guard's whole test suite unchanged and green.
+  Done: `link_index` keeps an inotify watch (`utils/link_watch.py`) on every directory, armed before it is listed, so a
+  warm verification drains the events and re-lists only the directories named (no stat per directory); link kinds are
+  still stat-ed per call; any case the watch cannot be exact (queue overflow, directory renamed or unmounted, root
+  replaced, watch limit, non-local filesystem, relist cap) drops the watch and answers from the unchanged full check
+  while a background rebuild re-arms it. Measured in process, 15 runs each, `matches()` of a Bash payload, warm index
+  (p50 / p95 ms), 39,671-directory synthetic tree and this checkout (41,7xx directories): `grep -R x .` 335.2 / 339.1 to
+  6.9 / 7.1 and 362.2 / 365.5 to 8.7 / 9.1; `find . -type f -exec cat {} +` 337.6 / 345.9 to 7.5 / 10.9 and 361.4 /
+  367.4 to 9.1 / 10.1; `find -L . -exec cat {} +` 334.4 to 8.2 and 368.8 to 9.4. Plain `find .` and `grep -r x .` never
+  reach the scan (1.5 and 2.2 ms before and after: they follow no link and `find` alone reads nothing). Cost moved to the
+  one-off background build: about 1.0 s to 3.2 s (one watch armed per directory). Design: JOURNAL entry of this task.
 
 ### Phase 3: Re-baseline
 
