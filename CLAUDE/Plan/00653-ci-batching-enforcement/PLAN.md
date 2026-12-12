@@ -49,7 +49,10 @@ Gap list: [JOURNAL/2026-12-12/043659Z-decision-16558b.md](JOURNAL/2026-12-12/043
 - [x] ✅ **Task 1.6**: Docs state the rule as a paraphrase, cited "owner rule, 2026-12-09", and say the strictness is pending the owner. [QA.md](../../QA.md) holds the canonical text; [AgentTeam.md](../../AgentTeam.md) points to it.
 - [x] ✅ **Task 1.7**: A reproducible counting recipe for the promotion criteria, with a second measurement ([EVIDENCE.md](EVIDENCE.md)).
 - [ ] ⬜ **Task 1.8** (follow-up, coordinator ruling): check "local QA on the ticket branch" when a ticket is merged into `batch/*`, for example by requiring a passing targeted `llm_qa.py` record for the ticket's head.
-- [ ] ⬜ **Task 1.9**: Independent review, then a pull request titled "DO NOT MERGE until after v3.80.0".
+- [x] ✅ **Task 1.9**: Independent review, then a pull request titled "DO NOT MERGE until after v3.80.0" (#674). Four review rounds:
+  - The first three requested changes, each fixed test-first at 9423a35e3, 57024a174 and d47222fa6: a create allowed when a push lookup failed first, attached flags, `--repo`/`GH_REPO`, compound commands, the urgent escape after a heredoc, and unplaced directories.
+  - The fourth approved at d47222fa6. Its suggestions were applied at 76012d9e6: a word-boundary pre-filter, unplaced creates judged in the hook's directory, and the known limits written into the docstring.
+  - Following a coordinator ruling, an invalid settings file fails closed to `unconditional`.
 
 ### Phase 2: Dogfood
 
