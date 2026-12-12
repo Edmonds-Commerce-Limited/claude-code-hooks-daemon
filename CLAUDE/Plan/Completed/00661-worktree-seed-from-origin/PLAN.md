@@ -1,6 +1,6 @@
 # Plan 00661: worktree seed from origin
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-12-11
 **Owner**: dev
 **Priority**: Medium
@@ -58,7 +58,7 @@ default), with a warning in the result guidance and the log that names the fallb
 - [x] `git log <remote>/<default>..<new branch>` is empty right after creation with an unpushed local commit on main
 - [x] An offline fetch falls back to the last-fetched tracking ref (local HEAD only without one) and warns
 - [x] `seed_from: head` keeps the old behaviour with no fetch
-- [ ] Lands on main after v3.80.0 with its own CI run; #655 commented and closed
+- [x] Lands on main with its own green CI run, shipping in v3.80.0; #655 commented and closed on landing
 - [x] The event budget test still holds with the seed-base term
 - [x] A release note exists in `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (the pending-release holding area)
 - [x] Targeted tests, black, ruff and mypy pass
