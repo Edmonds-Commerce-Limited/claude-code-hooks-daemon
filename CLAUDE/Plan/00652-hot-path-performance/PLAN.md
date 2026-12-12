@@ -193,8 +193,11 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
 - [ ] ⬜ **Task 2.8 (hot spot 3)**: the secret-file guard's link scan re-checks every directory under the checkout on
   a recursive search command (about 410 ms per `find .` over 36,127 directories, near the 2 s verify deadline under
   load). Profiled and recorded in [HOTSPOT3-FINDING.md](HOTSPOT3-FINDING.md): a plain Bash command costs about
-  2.2 ms with no single hot spot, and the cheap prototypes save 8 to 11%, so none is landed. Acceptance: a `find .`
-  on a warm index costs under 50 ms whatever the tree size, with the guard's whole test suite unchanged and green.
+  2.2 ms with no single hot spot, and the cheap prototypes save 8 to 11%, so none is landed. Acceptance (revised
+  2026-12-12, coordinator-approved; the reason is in the journal): a link-following recursive read rooted below the
+  project root costs in proportion to its own subtree, with a `src/` read under 5 ms on this checkout. A read rooted
+  at the project root is no slower than today. The guard's whole test suite stays unchanged and green, and every
+  test in the design's section 4 passes.
   - Frozen: the inotify watch index (branch `perf-secret-link-index`, tip `06161d9a4`, not merged). It met the
     target, but two independent security reviews each found a path that lets a protected link through. The first
     ([report](subagent-reports/261212-security-review-link-watch.md)) found a directory recreated while still held
