@@ -308,3 +308,72 @@ class TestNumberingAcrossStores:
             hybrid / "CLAUDE" / "Plan" / "00002-x", "CLAUDE/Plan", hybrid, include_remote=False
         )
         assert len(calls) == 1
+
+
+@pytest.fixture
+def other_seat(tmp_path: Path) -> Path:
+    """A clone of a hybrid project that another seat gave plan 00002 on ``plans``.
+
+    The clone's config says hybrid and ``plans mount`` was never run in it.
+    """
+    first = tmp_path / "first"
+    _make_project(first, "hybrid")
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(origin))
+    _git(first, "remote", "add", "origin", str(origin))
+    _git(first, "push", "--quiet", "origin", "main")
+    _plans(first, "mount")
+    _create_plan(first, "00002-fresh")
+    _plans(first, "mount")
+    assert _plans(first, "commit", paths=["CLAUDE/Plan/00002-fresh"], message="Plan 2") == 0
+    _git(first, "push", "--quiet", "origin", "plans")
+    second = tmp_path / "second"
+    _git(tmp_path, "clone", "--quiet", str(origin), str(second))
+    _git(second, "config", "user.email", "plans-tester@test.invalid")
+    _git(second, "config", "user.name", "Plans Tester")
+    assert not (second / "untracked" / "plan-meta").exists()
+    return second
+
+
+class TestUnmountedHybridCheckout:
+    """Config says ``storage: hybrid`` but ``plans mount`` never ran in this checkout."""
+
+    def test_find_plan_reads_the_plan_from_origin(
+        self, other_seat: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert cmd_find_plan(_find(other_seat, "2")) == 0
+        assert "fresh plan" in capsys.readouterr().out
+        assert not (other_seat / "untracked" / "plan-meta").exists()
+
+    def test_numbering_counts_the_plan_on_origin(self, other_seat: Path) -> None:
+        number, _notice = next_plan_number_with_notice(
+            other_seat / "CLAUDE" / "Plan" / "00003-x",
+            "CLAUDE/Plan",
+            other_seat,
+            include_remote=False,
+        )
+        assert number == "00003"
+
+    def test_query_highest_counts_the_plan_on_origin(
+        self, other_seat: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _plans(other_seat, "query", field="highest") == 0
+        assert capsys.readouterr().out.strip() == "2"
+
+    @pytest.mark.parametrize("verb", ["commit", "push", "index-add", "index-check"])
+    def test_the_verbs_that_need_the_worktree_name_plans_mount(
+        self, other_seat: Path, capsys: pytest.CaptureFixture[str], verb: str
+    ) -> None:
+        extra: dict[str, object] = {"message": "m", "folder": "00003-x"}
+        code = _plans(other_seat, verb, paths=["CLAUDE/Plan/00002-fresh"], **extra)
+        captured = capsys.readouterr()
+        assert code == 1
+        assert "plans mount" in captured.err
+        assert "Traceback" not in captured.err
+        assert not (other_seat / "untracked" / "plan-meta").exists()
+
+    def test_state_of_a_commit_names_plans_mount(
+        self, other_seat: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _plans(other_seat, "state", commit="HEAD") == 1
+        assert "Traceback" not in capsys.readouterr().err

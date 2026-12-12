@@ -474,11 +474,11 @@ plans_cli() {
 resolve_meta_dir() {
     local storage
     meta_dir=""
-    find_daemon_cli "$1" || return 0
     # The cheap text check comes first: a tree-mode project (the default) never
     # starts the Python CLI on a mkplan run. Only a config that asks for the
-    # plans branch needs the CLI, and then a CLI failure is fatal: guessing
-    # "tree" there would put the plan in the wrong store.
+    # plans branch needs the CLI, and then a missing or failing CLI is fatal:
+    # guessing "tree" there would put the plan in the wrong store, and take a
+    # number the plans branch could not use.
     local config_file="$1/.claude/hooks-daemon.yaml" config_text=""
     if [[ -f "$config_file" ]]; then
         config_text="$(<"$config_file")"
@@ -486,6 +486,8 @@ resolve_meta_dir() {
     if ! [[ "$config_text" =~ (^|$'\n')[[:space:]]*storage:[[:space:]]*(hybrid|meta_branch) ]]; then
         return 0
     fi
+    find_daemon_cli "$1" ||
+        die "plan_workflow.storage asks for the plans branch but no hooks-daemon CLI was found (looked for $1/bin/hooks-daemon and $1/.claude/hooks-daemon/bin/hooks-daemon); install or repair the daemon, then run mkplan again"
     storage="$(plans_cli query storage)" ||
         die "plan_workflow.storage asks for the plans branch but $meta_cli failed; fix it (for a missing venv: $meta_cli repair)"
     case "$storage" in
@@ -741,6 +743,11 @@ run_journal_mode() {
     # no link, so look in the meta worktree itself (Plan 00649).
     resolve_meta_dir "$repo_root"
     if [[ ${#matches[@]} -eq 0 && -n "$meta_dir" ]]; then
+        # A checkout that never ran `plans mount` (another seat's plans are not here
+        # yet) mounts on demand, as creating a plan does; the scan then sees them.
+        if [[ ! -d "$meta_dir" ]]; then
+            plans_cli mount --quiet >&2 || die "plans mount failed"
+        fi
         for top in "$meta_dir"/*/; do
             if [[ "${top%/}" =~ /[0-9]+-[^/]*$ ]]; then
                 _journal_note_plan_match "${top%/}" "$plan_number" "$plan_slug"

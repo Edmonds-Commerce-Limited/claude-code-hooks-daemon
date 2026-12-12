@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -65,6 +66,43 @@ class TestHandle:
             result = handler.handle(_session_start_input())
         assert result.decision.value == "allow"
         assert result.context == []
+
+    @staticmethod
+    def _hybrid_project(root: Path) -> None:
+        subprocess.run(["git", "init", "--quiet", str(root)], check=True, timeout=60)
+        (root / ".claude").mkdir()
+        (root / ".claude" / "hooks-daemon.yaml").write_text(
+            'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: hybrid\n'
+        )
+        plan_dir = root / "CLAUDE" / "Plan"
+        plan_dir.mkdir(parents=True)
+        (plan_dir / "mkplan.bash").write_text("#!/bin/bash\n")
+
+    def _context(self, root: Path) -> list[str]:
+        with patch(
+            "claude_code_hooks_daemon.handlers.session_start."
+            "plan_workflow_asset_checker.ProjectContext.project_root",
+            return_value=root,
+        ):
+            return _make_handler().handle(_session_start_input()).context
+
+    def test_advises_plans_mount_when_hybrid_and_never_mounted(self, tmp_path: Path) -> None:
+        self._hybrid_project(tmp_path)
+        text = "\n".join(self._context(tmp_path))
+        assert "plans mount" in text
+        assert "untracked/plan-meta" in text
+
+    def test_silent_when_hybrid_and_mounted(self, tmp_path: Path) -> None:
+        self._hybrid_project(tmp_path)
+        (tmp_path / "untracked" / "plan-meta").mkdir(parents=True)
+        assert self._context(tmp_path) == []
+
+    def test_silent_when_storage_is_tree(self, tmp_path: Path) -> None:
+        self._hybrid_project(tmp_path)
+        (tmp_path / ".claude" / "hooks-daemon.yaml").write_text(
+            'version: "2.0"\nplan_workflow:\n  enabled: true\n'
+        )
+        assert self._context(tmp_path) == []
 
     def test_advises_when_mkplan_missing(self, tmp_path: Path) -> None:
         (tmp_path / "CLAUDE" / "Plan").mkdir(parents=True)  # dir exists, mkplan absent

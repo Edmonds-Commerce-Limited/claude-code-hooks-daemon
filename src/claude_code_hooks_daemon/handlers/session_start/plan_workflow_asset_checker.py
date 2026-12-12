@@ -16,6 +16,7 @@ trigger; they are only named as also-missing once ``mkplan.bash`` is gone.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
@@ -33,6 +34,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command,
     daemon_cli_command_for_docs,
 )
+from claude_code_hooks_daemon.utils.git_repo import meta_spec_for_checkout
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,29 @@ def _deploy_cli_hint() -> str:
     ``ProjectContext`` only knows after daemon startup.
     """
     return daemon_cli_command(_DEPLOY_SUBCOMMAND)
+
+
+def _unmounted_context(project_root: Path) -> list[str]:
+    """Advise ``plans mount`` when storage is hybrid but this clone has no plans worktree.
+
+    Plans other seats made on the ``plans`` branch are invisible here until then
+    (Plan 00649). Advisory only, and it mounts nothing: a mount runs git worktree
+    and fetch commands, which a session start should not do unasked. An unreadable
+    config says nothing here; the config validators report it.
+    """
+    try:
+        spec = meta_spec_for_checkout(project_root)
+    except ValueError:
+        return []
+    if spec is None or spec.worktree.is_dir():
+        return []
+    return [
+        f"Plans branch not mounted: plan_workflow.storage is hybrid but {spec.worktree} "
+        f"does not exist, so plans made on the '{spec.branch}' branch are not visible "
+        "in this checkout.",
+        "",
+        f"  {daemon_cli_command('plans', 'mount')}",
+    ]
 
 
 class PlanWorkflowAssetCheckerHandler(SessionStartHandlerBase):
@@ -92,7 +117,7 @@ class PlanWorkflowAssetCheckerHandler(SessionStartHandlerBase):
         mkplan = plan_dir / MKPLAN_SCRIPT_NAME
         if mkplan.exists():
             # Daemon-owned scaffolder present => provisioning is intact.
-            return AdvisoryResult(decision=Decision.ALLOW, context=[])
+            return AdvisoryResult(decision=Decision.ALLOW, context=_unmounted_context(project_root))
 
         # mkplan.bash is missing — the plan tooling is broken. Name every core
         # asset that is also absent so a single deploy fixes them all.

@@ -283,6 +283,20 @@ def _require_enabled(meta: PlansMeta) -> None:
         raise PlansError("plan_workflow.storage 'meta_branch' is not implemented; use 'hybrid'")
 
 
+def _require_mounted(meta: PlansMeta) -> None:
+    """Fail fast, naming the one command to run, when this clone has no plans worktree.
+
+    A checkout whose config says ``hybrid`` but which never ran ``plans mount`` (any
+    other seat's, once the switch merges) has no worktree for the verbs to act in.
+    """
+    _require_enabled(meta)
+    if not meta.worktree.is_dir() or not _is_meta_worktree(meta):
+        raise PlansError(
+            f"the {meta.branch} worktree is not set up at {meta.worktree}; "
+            "run: hooks-daemon plans mount"
+        )
+
+
 @contextmanager
 def _plans_lock(meta: PlansMeta) -> Iterator[None]:
     """One ``flock`` for every plan commit and push in this clone (T14).
@@ -719,7 +733,7 @@ def check_index(meta: PlansMeta) -> None:
 
     ``mkplan.bash`` asks before it takes a number, so a refusal leaves nothing behind.
     """
-    _require_enabled(meta)
+    _require_mounted(meta)
     index = meta.worktree / INDEX_NAME
     _check_index_text(index.read_text(encoding="utf-8") if index.is_file() else "")
     # An upgrade written but not committed would otherwise ride into the plan's commit.
@@ -737,7 +751,7 @@ def add_index_row(meta: PlansMeta, folder_name: str) -> bool:
             ``NNNNN-name`` plan folder name, or the index is still a v3.79.0 table
             (a row written above it would break the table).
     """
-    _require_enabled(meta)
+    _require_mounted(meta)
     match = re.fullmatch(r"(\d{5})-([A-Za-z0-9][A-Za-z0-9._-]*)", folder_name)
     if match is None:
         raise PlansError(f"{folder_name!r} is not a plan folder name (NNNNN-name)")
@@ -824,7 +838,7 @@ def commit_plans(meta: PlansMeta, paths: Sequence[Path], message: str) -> str | 
         PlansError: Storage is not ``hybrid``, a path is outside the meta
             worktree, or git refuses.
     """
-    _require_enabled(meta)
+    _require_mounted(meta)
     with _plans_lock(meta):
         return _commit_locked(meta, paths, message)
 
@@ -923,7 +937,7 @@ def push_plans(meta: PlansMeta) -> PushReport:
         PlansError: Storage is not ``hybrid``, the remote is unreachable, a merge
             conflicts (nothing is changed), or the push is rejected every attempt.
     """
-    _require_enabled(meta)
+    _require_mounted(meta)
     remote = default_remote(meta.main_checkout)
     if remote is None:
         return PushReport(False, False, "no remote configured; nothing pushed")

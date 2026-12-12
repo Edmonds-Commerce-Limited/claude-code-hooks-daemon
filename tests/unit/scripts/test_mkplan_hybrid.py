@@ -376,8 +376,8 @@ class TestTreeModeUnchanged:
         assert "plans branch" in result.stderr
         assert not (repo / "CLAUDE" / "Plan" / "00209-plain").exists()
 
-    def test_no_daemon_cli_means_tree_behaviour(self, tmp_path: Path) -> None:
-        repo = _make_repo(tmp_path / "nocli", "hybrid")
+    def test_no_daemon_cli_means_tree_behaviour_for_a_tree_project(self, tmp_path: Path) -> None:
+        repo = _make_repo(tmp_path / "nocli", "tree")
         env = dict(os.environ)
         env.pop("MKPLAN_HOOKS_DAEMON", None)
 
@@ -393,3 +393,73 @@ class TestTreeModeUnchanged:
 
         assert result.returncode == 0, result.stderr
         assert (repo / "CLAUDE" / "Plan" / "00209-plain").is_dir()
+
+
+def _other_seat(tmp_path: Path, cli: Path) -> tuple[Path, Path]:
+    """A hybrid project whose first seat made plan 00209 and pushed ``plans``; then a fresh clone.
+
+    Returns the fresh clone (config says hybrid, ``plans mount`` never run) and the first seat.
+    """
+    first = _make_repo(tmp_path / "first", "hybrid")
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(origin))
+    _git(first, "remote", "add", "origin", str(origin))
+    _git(first, "push", "--quiet", "origin", "main")
+    assert _mkplan(first, cli, "from-first-seat").returncode == 0
+    _git(first, "push", "--quiet", "origin", "plans")
+    second = tmp_path / "second"
+    _git(tmp_path, "clone", "--quiet", str(origin), str(second))
+    _git(second, "config", "user.email", "mkplan-tester@test.invalid")
+    _git(second, "config", "user.name", "Mkplan Tester")
+    return second, first
+
+
+class TestUnmountedHybridCheckout:
+    """A checkout whose config says hybrid but which never ran ``plans mount``."""
+
+    def test_create_mounts_on_demand_and_numbers_past_the_other_seats_plan(
+        self, tmp_path: Path, cli: Path
+    ) -> None:
+        second, _ = _other_seat(tmp_path, cli)
+        assert not (second / "untracked" / "plan-meta").exists()
+
+        result = _mkplan(second, cli, "from-second-seat")
+
+        assert result.returncode == 0, result.stderr
+        assert (second / "CLAUDE" / "Plan" / "00210-from-second-seat").is_symlink()
+        assert (second / "CLAUDE" / "Plan" / "00209-from-first-seat").is_symlink()
+        assert "Traceback" not in result.stderr
+
+    def test_journal_for_a_plan_on_plans_mounts_on_demand(self, tmp_path: Path, cli: Path) -> None:
+        second, _ = _other_seat(tmp_path, cli)
+        body = tmp_path / "body.txt"
+        body.write_text("A note from the second seat.\n")
+
+        result = _mkplan(second, cli, "--journal", "209", "finding", str(body))
+
+        assert result.returncode == 0, result.stderr
+        written = Path(result.stdout.strip())
+        assert written.is_relative_to(second / "untracked" / "plan-meta" / "00209-from-first-seat")
+        assert _git(second / "untracked" / "plan-meta", "status", "--porcelain") == ""
+
+    def test_hybrid_config_with_no_daemon_cli_refuses_instead_of_writing_into_the_tree(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _make_repo(tmp_path / "nocli", "hybrid")
+        env = dict(os.environ)
+        env.pop("MKPLAN_HOOKS_DAEMON", None)
+
+        result = subprocess.run(
+            [str(repo / "CLAUDE" / "Plan" / "mkplan.bash"), "plain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=repo,
+            env=env,
+            timeout=_SHELL_TIMEOUT,
+        )
+
+        assert result.returncode != 0
+        assert "hooks-daemon" in result.stderr
+        assert not (repo / "CLAUDE" / "Plan" / "00209-plain").exists()
+        assert _git(repo, "config", "--local", _COUNTER_KEY) == "208"
