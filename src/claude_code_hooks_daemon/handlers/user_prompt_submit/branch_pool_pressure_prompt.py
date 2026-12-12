@@ -16,7 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
+from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HYGIENE_RUNNER, HygieneRunner
 from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerBase
@@ -48,7 +48,10 @@ class BranchPoolPressurePromptHandler(BranchLadderSurface, UserPromptSubmitHandl
         root = self._hygiene_root()
         if root is None:
             return due
-        self._hygiene.kick(root, self._branches)
+        session_id = hook_input.get(HookInputField.SESSION_ID)
+        self._hygiene.kick(
+            root, self._branches, session_id if isinstance(session_id, str) else None
+        )
         report = self._hygiene.take_report(root)
         if report is not None:
             self._due = [report, *self._due]

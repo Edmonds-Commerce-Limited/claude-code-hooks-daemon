@@ -10604,7 +10604,9 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. Breaks the coordinator's sync of main.
 
-**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted.
+**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted. Tracked as GitHub #648; Plan 00660 removes the auto-commit entirely.
+
+**Further evidence** (Plan 00650 Task 5.2, 11 December 2026): `bin/hooks-daemon restart` on a clean local `main`, fast-forwarded to `origin/main` while `batch/v3.79.1` held main frozen, created `a767edf3e` on local `main`, leaving it ahead 1 and unable to fast-forward.
 
 ### N916 — Playbook drift: tests 73 and 57 expect text the deny reasons no longer carry
 
@@ -10625,6 +10627,8 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. They fail in every session run.
 
 **Status**: ⬜ Open. Wanted: mark all three `harness_cannot_produce`.
+
+**Further evidence** (Plan 00650 Task 5.2, outside Code Mode, 11 December 2026): test 77's setup is still denied (R-SECRET-BASH-MENTION). Test 256 (LspEnforcement, Bash `rg`) has the same fixture-plugin cause as 250/251, so it should be `harness_cannot_produce` too.
 
 ### N918 — Test 66 (ProjectContainment) is pre-empted by Claude Code's own /tmp permission rule
 
@@ -10967,6 +10971,46 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. A finding on main surfaces as an unrelated PR's failure, and the release PR inherits it.
 
 **Status**: ⬜ Open. Wanted: main's CI runs every check a pull request runs, so a landing that introduces a finding is red on main itself.
+
+### N958 — acceptance setup for tests 149/151 is denied by R-GIT-CHECKOUT-DISCARD outside Code Mode
+
+**Source**: Plan 00650 Task 5.2 (non-Code-Mode acceptance), 2026-12-11.
+
+**Evidence**: The AncestryPreservingMerge setup chains `git -C untracked/acceptance-ancestry-ff checkout -q -b topic ... checkout -q main`. As an ordinary Bash call it is denied by R-GIT-CHECKOUT-DISCARD ("the command runs more than the one `git checkout`"). In Code Mode it ran through the hook-free REPL `$` shell, so the drift was never seen. The same setup with `git switch` runs.
+
+**Severity**: LOW. Playbook drift: a non-Code-Mode run cannot set up two tests as written.
+
+**Status**: ⬜ Open. Wanted: the setup uses `git switch` / `git switch -c`.
+
+### N959 — the GitHub workflow lint prints nothing when actionlint is missing
+
+**Source**: Plan 00650 Task 5.2, 2026-12-11.
+
+**Evidence**: Acceptance test 202 wrote a faulty workflow with no actionlint on PATH. Kotlin, Swift and Ansible each print "lint tool not found"; the workflow lint printed nothing at all. Task 4.1 blamed Code Mode's message suppression, but this non-Code-Mode run shows the advisory is not emitted.
+
+**Severity**: LOW. A missing linter goes unnoticed, so the workflow is not checked.
+
+**Status**: ⬜ Open. Wanted: the same "tool not found" advisory as the other languages.
+
+### N960 — `CLAUDE/Plan/mkplan.bash` is tracked non-executable, while docs and deny messages say to run it directly
+
+**Source**: Plan 00650 Task 5.2, 2026-12-11.
+
+**Evidence**: `git ls-files -s CLAUDE/Plan/mkplan.bash` shows mode 100644. `CLAUDE/Plan/mkplan.bash --journal ...` fails with "Permission denied" (exit 126), but the hooks-daemon CLAUDE.md guidance and the R-JOURNAL-HAND-WRITTEN-ENTRY fix both tell agents to run it that way. `bash CLAUDE/Plan/mkplan.bash ...` works.
+
+**Severity**: LOW. Every agent following the instruction hits an error first.
+
+**Status**: ⬜ Open. Wanted: track it as 100755, or have the guidance say `bash CLAUDE/Plan/mkplan.bash`.
+
+### N961 — `issue-report` refuses a git ref name in the reproduction as a client-tree path
+
+**Source**: filing issue #666, 2026-12-11.
+
+**Evidence**: `bin/hooks-daemon issue-report --fields ...` refused a reproduction step naming the ref of the main branch in full (`refs/` + `heads/main`). It said "this path is the client's own code, not the daemon's, so it cannot be published", and gave the ref as the offending path. It is a git ref name, not a file in the user's tree, and it carries nothing private. Rewording the step to "the main branch's full ref name" let the report generate.
+
+**Severity**: LOW. A reporter has to reword an accurate reproduction, and the refusal names a "path" that is not one.
+
+**Status**: ⬜ Open. Wanted: the reproduction's path check skips git ref names (`refs/heads/`, `refs/remotes/`, `refs/tags/`).
 
 ### N962 — niggle numbers are taken from main alone, so unpushed and unmerged branches keep colliding
 
