@@ -11113,3 +11113,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. It takes a human to append the emoji to a line they otherwise typed as a command.
 
 **Status**: ✅ Done locally, to push after the v3.80.0 release. Decision, fail-closed: after the arguments only separator punctuation (. , ; : ! - and the en and em dashes) is accepted; an emoji, an emoticon such as ":)" or any other symbol refuses, naming the line to send. Tests: TestASymbolAfterTheArgumentsRefuses.
+
+### N977 — commits on a detached worktree HEAD are held by no ref, and no guard says so
+
+**Source**: seat .2's w651 stack, 12 December 2026 (Plan 00474).
+
+**Evidence**: the w651 worktree was created detached, and seven commits (the #651 prune, N963 to N965 records, the surface-gate draft and the N964 hint) were made on that detached HEAD over several hours. Only the worktree's own HEAD reflog held them. The branch stop guard reported unpushed work on named branches only, so nothing flagged them, and they surfaced when the seat looked for the stack's branch. Branch hygiene did not cause it: the branch it removed that morning was a different, merged one. The commits are now held by a backup ref.
+
+**Severity**: MEDIUM. A worktree removal or a gc after the reflog expires would lose the work silently.
+
+**Status**: ⬜ Open. Wanted: the stop guard (main thread and sub-agent) counts a worktree whose detached HEAD carries commits reachable from no branch or remote ref, and asks for a branch or a backup ref before the stop.
