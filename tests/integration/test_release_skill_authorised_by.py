@@ -123,11 +123,27 @@ class TestAuthorisedBy:
         _assert_refused(result, "event")
         assert (repo / _STATE).exists()
 
-    def test_file_is_consumed_and_cannot_authorise_twice(self, repo: Path) -> None:
+    def test_invoke_leaves_the_file_for_stage_0_to_consume(self, repo: Path) -> None:
+        """#646 part B: a stopped attempt must not burn the authorisation."""
         _write_state(repo, ["patch"])
-        _invoke(repo, "patch", _TOKEN)
-        assert not (repo / _STATE).exists()
-        assert (repo / _USED).exists()
+        first = _invoke(repo, "patch", _TOKEN)
+        assert first.returncode == 0, first.stderr
+        assert (repo / _STATE).exists()
+        assert not (repo / _USED).exists()
+        again = _invoke(repo, "patch", _TOKEN)
+        assert "authorised_by: teamchat:$evt1" in again.stdout
+
+    def test_stage_0_command_carries_the_consume_token(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        out = _invoke(repo, "patch", _TOKEN).stdout
+        assert "release-slate-check --consume 'teamchat:$evt1'" in out
+
+    def test_terminal_stage_0_command_has_no_consume(self, repo: Path) -> None:
+        assert "--consume" not in _invoke(repo, "patch").stdout
+
+    def test_a_used_file_cannot_authorise_again(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        (repo / _STATE).rename(repo / _USED)
         _assert_refused(_invoke(repo, "patch", _TOKEN), "missing")
 
     def test_args_mismatch_is_refused_and_keeps_the_file(self, repo: Path) -> None:

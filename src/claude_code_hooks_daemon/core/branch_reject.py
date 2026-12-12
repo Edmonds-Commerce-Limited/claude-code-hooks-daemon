@@ -70,6 +70,7 @@ from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.model_fallback_records import parse_fallback_payload
 from claude_code_hooks_daemon.utils.model_tiers import OPUS, family_rank, resolve_model_family
+from claude_code_hooks_daemon.utils.transcript_tail import SYNTHETIC_MODEL
 
 #: The tier ``delete-branch`` reports for a removal this route made: the votes, not a
 #: recovery copy, are what justify it (Plan 00637 Phase 4, D8).
@@ -1293,9 +1294,11 @@ def _time_problems(
 def _reviewer_problems(reviewer: Reviewer) -> list[str]:
     problems: list[str] = []
     floor = family_rank(OPUS)
-    if not reviewer.models:
+    # #661: a record stored before the reader skipped '<synthetic>' may still list it.
+    models = [model for model in reviewer.models if model != SYNTHETIC_MODEL]
+    if not models:
         problems.append("the reviewer record names no model")
-    for model in reviewer.models:
+    for model in models:
         resolved = resolve_model_family(model)
         if resolved is None or floor is None or resolved[1] < floor:
             problems.append(f"reviewer model {model!r} is below Opus or unknown")
@@ -2259,7 +2262,8 @@ def read_review_transcript(path: Path) -> TranscriptFacts:
             message = record.get("message")
             model = message.get("model") if isinstance(message, dict) else None
             model = model if isinstance(model, str) else ""
-            if model not in models:
+            # #661: Claude Code writes this on records that are no API response.
+            if model != SYNTHETIC_MODEL and model not in models:
                 models.append(model)
             last = _assistant_text(record) or last
     return TranscriptFacts(first, turns, tuple(models), downgraded, last, damaged)

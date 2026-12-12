@@ -62,7 +62,11 @@ them twice produces the same tree, and `git diff` shows exactly what they did.
 whatever its size: no archive is made, so there is nothing to restore. It never
 touches a `.scratch-keep`, in-TTL or in-use entry, or this session's directory;
 a tracked file that names an entry does not keep it. "In use" means a process's
-working directory or a recorded background command. It prints one progress line
+working directory or a recorded background command. A checkout owned by root and
+swept by a non-root user keeps every entry: some root process is always unreadable,
+so the sweep cannot rule out that one works there. That fails safe. The branch
+hygiene run applies the same sweep in-process and adds its count to its one line;
+a `scratch.untracked_ttl` of `"*"` for `scratch` turns that off. It prints one progress line
 per entry, appends one event line per entry (path, size, file count, reason) to
 `untracked/scratch-disposal-events.jsonl` and ends with a summary. Archives an
 older version made are emptied once with `scratch-sweep purge-archives --apply`.

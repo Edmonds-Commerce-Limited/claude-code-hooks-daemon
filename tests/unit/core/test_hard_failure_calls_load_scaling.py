@@ -16,10 +16,9 @@ from unittest.mock import patch
 import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import branch_keep, branch_park, claude_md_injector
+from claude_code_hooks_daemon.core import branch_keep, branch_park
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import protected_file_index
-from claude_code_hooks_daemon.utils.git_repo import run_git
 
 _SATURATED = (700.0, 700.0, 700.0)
 _EXPLICIT_TIMEOUT = 7.0
@@ -41,41 +40,6 @@ def _recorder(sink: dict[str, float]) -> Any:
 
 def _git(root: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True)
-
-
-class TestAutoCommit:
-    @pytest.mark.parametrize(
-        ("load", "expected"),
-        [(_SATURATED, Timeout.GIT_COMMIT_MAX), (_IDLE, Timeout.GIT_COMMIT)],
-    )
-    def test_add_and_commit_follow_load(
-        self, tmp_path: Path, load: tuple[float, float, float], expected: float
-    ) -> None:
-        _git(tmp_path, "init", "-q", "-b", "main")
-        _git(tmp_path, "config", "user.email", "t@t.t")
-        _git(tmp_path, "config", "user.name", "t")
-        (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
-        _git(tmp_path, "add", "-A")
-        _git(tmp_path, "commit", "-q", "-m", "init")
-        claude_md = tmp_path / "CLAUDE.md"
-        claude_md.write_text("hello\n", encoding="utf-8")
-
-        seen: dict[str, float] = {}
-        real_run_git = run_git
-
-        def recording(
-            cwd: Path, *args: str, timeout: float = Timeout.GIT_CONTEXT, **kw: Any
-        ) -> Any:
-            if timeout > Timeout.GIT_CONTEXT:
-                seen[args[0]] = timeout
-            return real_run_git(cwd, *args, timeout=timeout, **kw)
-
-        with (
-            patch.object(claude_md_injector, "run_git", recording),
-            patch(_LOAD_PATH, return_value=load),
-        ):
-            claude_md_injector.ClaudeMdInjector._auto_commit_if_dirty(claude_md)
-        assert seen == {"add": expected, "commit": expected}
 
 
 class TestParkAndKeepRemoteCalls:

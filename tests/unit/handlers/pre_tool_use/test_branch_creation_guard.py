@@ -326,6 +326,7 @@ def test_rules_guidance_and_acceptance_tests(handler: BranchCreationGuardHandler
         "R-BRANCH-DORMANT",
         "R-BRANCH-PARKED-POOL",
         "R-BRANCH-MERGED-POOL",
+        "R-BRANCH-SINGLE-BRANCH-MODE",
     ]
     guidance = handler.get_claude_md()
     assert guidance is not None and "wip.cap" in guidance
