@@ -840,8 +840,7 @@ class TestRefusalNamesTheClosestLine:
     """N964 (#658), the safe half: a refused argument's message names the line meant.
 
     Only the message changes. Every case here refused before and still refuses with
-    the same error type; "auto" stays refused until the gate is widened after the
-    release it would apply to.
+    the same error type. "auto" is accepted (N975) and has its own class below.
     """
 
     @pytest.mark.parametrize(
@@ -868,6 +867,79 @@ class TestRefusalNamesTheClosestLine:
             parse_release_args(message)
         assert "did you mean" not in str(caught.value)
 
-    def test_auto_is_still_refused(self) -> None:
-        with pytest.raises(ReleaseAuthoriseError, match="unrecognised word 'auto'"):
-            parse_release_args("/release auto")
+    def test_a_near_miss_of_auto_names_auto(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="did you mean '/release auto'"):
+            parse_release_args("/release atuo")
+
+
+class TestAutoMeansNoBump:
+    """N975 (#658): "auto", the release skill's own default, is the same as no bump."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("/release auto", []),
+            ("/release auto accept-wip", ["accept-wip"]),
+            ("/release auto hotfix", ["hotfix"]),
+            ("/release auto -", []),
+        ],
+    )
+    def test_auto_parses_as_no_bump(self, text: str, expected: list[str]) -> None:
+        assert parse_release_args(text) == expected
+
+    def test_auto_and_no_bump_ask_for_the_same_release(self) -> None:
+        assert parse_release_args("/release auto\n/release") == []
+
+    @pytest.mark.parametrize(
+        "text",
+        ["/release AUTO", "/release auto minor", "/release auto auto", "/release minor auto"],
+    )
+    def test_auto_is_spelt_exactly_and_stands_alone_as_the_bump(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised word"):
+            parse_release_args(text)
+
+
+class TestASymbolAfterTheArgumentsRefuses:
+    """N976 (#658): a symbol or emoji after the arguments can ask, as "?" does.
+
+    Only separator punctuation may follow the arguments; anything else refuses,
+    naming the line to send. A false refusal costs one message, a false accept a
+    release.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "/release minor \N{THINKING FACE}",
+            "/release minor :)",
+            "/release minor ;)",
+            "/release \N{THINKING FACE}",
+            "/release patch accept-wip \N{PERSON WITH FOLDED HANDS}",
+            "/release minor \N{WHITE QUESTION MARK ORNAMENT}",
+            "/release minor \N{INTERROBANG}",
+            "/release minor *",
+        ],
+    )
+    def test_a_symbol_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="not punctuation") as caught:
+            parse_release_args(text)
+        assert not isinstance(caught.value, InvalidReleaseLine)
+
+    def test_the_refusal_names_the_line_to_send(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="send '/release minor'"):
+            parse_release_args("/release minor \N{THINKING FACE}")
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("/release minor .", ["minor"]),
+            ("/release minor !", ["minor"]),
+            ("/release patch \N{EN DASH}", ["patch"]),
+            ("/release patch \N{EM DASH} :", ["patch"]),
+        ],
+    )
+    def test_separator_punctuation_still_passes(self, text: str, expected: list[str]) -> None:
+        assert parse_release_args(text) == expected
+
+    def test_a_symbol_on_another_line_is_commentary(self) -> None:
+        assert parse_release_args("/release minor\n\N{THINKING FACE} fingers crossed") == ["minor"]

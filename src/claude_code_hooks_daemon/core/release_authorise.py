@@ -66,6 +66,11 @@ FUTURE_SKEW_MS: Final = 5 * 60 * 1000
 _RELEASE_WORD: Final = "/release"
 _BUMPS: Final = frozenset({"major", "minor", "patch"})
 _MODES: Final = frozenset({"accept-wip", "hotfix"})
+#: The release skill's own default, the same as giving no bump (N975).
+_AUTO: Final = "auto"
+#: The only characters a word after the arguments may be made of (N976). Any other
+#: symbol or emoji can ask, as "?" does; a false refusal costs one message.
+_SEPARATORS: Final = frozenset(".,;:!-\u2013\u2014")
 _VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 #: A version missing its patch number: the refusal suggests the `.0` release (N964).
 _PARTIAL_VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+$")
@@ -165,8 +170,9 @@ _LINE_TO_SEND: Final = (
 def _parse_release_line(line: str) -> list[str]:
     """The arguments of one line that starts with the ``/release`` word.
 
-    An optional bump (major, minor, patch or X.Y.Z) then an optional mode
-    (accept-wip or hotfix); punctuation may follow, a word may not.
+    An optional bump (major, minor, patch, X.Y.Z, or "auto" for none) then an
+    optional mode (accept-wip or hotfix); separator punctuation may follow, but
+    not a word, nor a symbol or emoji, which can ask as "?" does (N976).
 
     Raises:
         ReleaseAuthoriseError: On a word after the arguments, or a hotfix that is
@@ -174,7 +180,9 @@ def _parse_release_line(line: str) -> list[str]:
     """
     rest = line.split()[1:]
     args: list[str] = []
-    if rest and (rest[0] in _BUMPS or _VERSION.match(rest[0])):
+    if rest and rest[0] == _AUTO:
+        rest.pop(0)
+    elif rest and (rest[0] in _BUMPS or _VERSION.match(rest[0])):
         args.append(rest.pop(0))
     if rest and rest[0] in _MODES:
         args.append(rest.pop(0))
@@ -186,6 +194,13 @@ def _parse_release_line(line: str) -> list[str]:
                 f"refused: unrecognised word {token!r} after /release"
                 f"{_closest_line_hint(args, token)} "
                 f"(commentary belongs on its own line; {_LINE_TO_SEND})"
+            )
+        if not set(token) <= _SEPARATORS:
+            line_meant = " ".join([_RELEASE_WORD, *args])
+            raise ReleaseAuthoriseError(
+                f"refused: {token!r} after /release is not punctuation the line accepts; "
+                f"a symbol or emoji can ask, as '?' does, so send {line_meant!r} "
+                f"(commentary belongs on its own line)"
             )
     return args
 
@@ -209,7 +224,7 @@ def _edit_distance(left: str, right: str) -> int:
 
 def _nearest_argument(word: str) -> str | None:
     """The one bump or mode within the near-miss distance of ``word``; None when none or tied."""
-    scored = sorted((_edit_distance(word, name), name) for name in _BUMPS | _MODES)
+    scored = sorted((_edit_distance(word, name), name) for name in _BUMPS | _MODES | {_AUTO})
     best, name = scored[0]
     if best > _NEAR_MISS_EDITS or (len(scored) > 1 and scored[1][0] == best):
         return None
@@ -229,7 +244,11 @@ def _closest_line_hint(args: list[str], token: str) -> str:
     guess = f"{word}.0" if _PARTIAL_VERSION.match(word) else _nearest_argument(word)
     if guess is None:
         return ""
-    if guess in _MODES:
+    if guess == _AUTO:
+        if bump is not None:
+            return ""
+        bump = guess
+    elif guess in _MODES:
         if mode is not None:
             return ""
         mode = guess

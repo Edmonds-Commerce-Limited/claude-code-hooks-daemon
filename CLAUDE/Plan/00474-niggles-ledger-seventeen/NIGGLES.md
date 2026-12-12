@@ -11102,7 +11102,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Severity**: LOW. Every case refuses safely; the cost is one extra message from the human.
 
-**Status**: 🔄 In Progress. Done: the refusal names the closest valid line (2edb0f8ad). Remaining, after the v3.80.0 release because it widens the gate: accept "auto" as no bump, recreating the retired branch's unit test for it (#658 lists its commits).
+**Status**: ✅ Done locally, to push after the v3.80.0 release. The refusal names the closest valid line (2edb0f8ad), and "auto" now parses as no bump, spelt exactly and standing alone as the bump; a near miss of it names "/release auto". Tests: TestAutoMeansNoBump.
 
 ### N976 — a release line ending in a thinking emoji is accepted, while one ending in "?" is refused
 
@@ -11112,4 +11112,4 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Severity**: LOW. It takes a human to append the emoji to a line they otherwise typed as a command.
 
-**Status**: ⬜ Open. Wanted: decide whether any non-punctuation symbol after the arguments refuses like "?"; if so, refuse it with the line to send.
+**Status**: ✅ Done locally, to push after the v3.80.0 release. Decision, fail-closed: after the arguments only separator punctuation (. , ; : ! - and the en and em dashes) is accepted; an emoji, an emoticon such as ":)" or any other symbol refuses, naming the line to send. Tests: TestASymbolAfterTheArgumentsRefuses.
