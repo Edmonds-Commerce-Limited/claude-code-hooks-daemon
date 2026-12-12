@@ -326,6 +326,8 @@ class _Scanner:
         self._heredocs: list[Heredoc] = []
         self._breaks: list[int] = []
         self._stopped_at: int | None = None
+        #: ``keep_quoted``: the quoting a shell running the quoted body being read is in.
+        self._body_quoting = _ScriptQuoting()
 
     @property
     def text(self) -> str:
@@ -812,6 +814,7 @@ class _Scanner:
         """Read one body from the cursor; None when the scan had to stop."""
         text = self._text
         body_start = cursor = self._index
+        self._body_quoting = _ScriptQuoting()
         while cursor < limit:
             logical, line_end, joined = self._body_line(
                 operator, cursor, limit, inside_substitution
@@ -878,10 +881,16 @@ class _Scanner:
         """Record the backslash-newline ending this quoted-body line, unless
         removing it would change which line closes the body."""
         text = self._text
-        if not text.startswith(_CONTINUATION, line_end - 1) or line_end >= limit:
-            return
         if self._keep_quoted:
-            self.kept.add(line_end - 1)
+            # The body is a script a shell may run: it joins a backslash-newline as
+            # bash does (outside the body's own single quotes and comments) and keeps
+            # any other, which the shell then reads as a newline.
+            continued = _ends_in_script_continuation(text[cursor:line_end], self._body_quoting)
+            if not continued or line_end >= limit:
+                if text.startswith(_CONTINUATION, line_end - 1) and line_end < limit:
+                    self.kept.add(line_end - 1)
+                return
+        elif not text.startswith(_CONTINUATION, line_end - 1) or line_end >= limit:
             return
         next_end = _line_end(text, line_end + 1, limit)
         # The normalised line this one belongs to: back over the lines
@@ -1038,6 +1047,59 @@ def _line_end(text: str, start: int, limit: int) -> int:
 
 def _odd_trailing_backslashes(line: str) -> bool:
     return (len(line) - len(line.rstrip(_BACKSLASH))) % 2 == 1
+
+
+@dataclass
+class _ScriptQuoting:
+    """Where a shell reading a script line by line stands: its open quote, if any
+    (``'``, ``$'`` or ``"``), and the character before the cursor."""
+
+    quote: str = ""
+    previous: str = _NEWLINE
+
+
+_SINGLE: Final[str] = "'"
+_ANSI_C: Final[str] = "$'"
+_DOUBLE_QUOTE: Final[str] = '"'
+_COMMENT: Final[str] = "#"
+
+
+def _ends_in_script_continuation(line: str, state: _ScriptQuoting) -> bool:
+    """Does a shell running ``line`` (one line of a script) join it to the next?
+
+    Bash removes a backslash-newline outside single quotes, ANSI-C quotes and
+    comments, and keeps any other. ``state`` carries the quoting from line to
+    line and is advanced past ``line``. One linear pass.
+    """
+    index, length = 0, len(line)
+    while index < length:
+        char = line[index]
+        quote = state.quote
+        if char == _BACKSLASH and quote != _SINGLE:
+            if index + 1 == length:
+                # An unescaped backslash ending the line: joined, except in ANSI-C text.
+                return quote != _ANSI_C
+            index += 2
+            state.previous = line[index - 1]
+            continue
+        if quote in (_SINGLE, _ANSI_C):
+            if char == _SINGLE:
+                state.quote = ""
+        elif quote == _DOUBLE_QUOTE:
+            if char == _DOUBLE_QUOTE:
+                state.quote = ""
+        elif char == _COMMENT and state.previous in COMMENT_PRECEDERS:
+            state.previous = _NEWLINE
+            return False
+        elif line.startswith(_ANSI_C, index):
+            state.quote = _ANSI_C
+            index += 1
+        elif char in (_SINGLE, _DOUBLE_QUOTE):
+            state.quote = char
+        state.previous = line[index]
+        index += 1
+    state.previous = _NEWLINE
+    return False
 
 
 def _verbatim_span_end(text: str, start: int) -> int:
