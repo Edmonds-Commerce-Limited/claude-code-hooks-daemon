@@ -34,7 +34,12 @@ from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command,
     daemon_cli_command_for_docs,
 )
-from claude_code_hooks_daemon.utils.git_repo import is_mounted_worktree, meta_spec_for_checkout
+from claude_code_hooks_daemon.utils.git_repo import (
+    is_mounted_worktree,
+    load_plan_workflow_config,
+    main_checkout_of,
+    meta_spec_for_checkout,
+)
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
 logger = logging.getLogger(__name__)
@@ -78,6 +83,33 @@ def _unmounted_context(project_root: Path) -> list[str]:
     ]
 
 
+def _mismatch_context(project_root: Path) -> list[str]:
+    """Say so when this worktree's config asks for the plans branch but the main checkout's does not.
+
+    Storage follows the main checkout's config, so a worktree on a branch that already
+    carries ``storage: hybrid`` still creates plans in the tree while the main checkout
+    is parked on an older branch or has not pulled. Advisory only; two small file reads.
+    """
+    try:
+        main = main_checkout_of(project_root)
+        if main == project_root:
+            return []
+        here = load_plan_workflow_config(project_root)
+        there = load_plan_workflow_config(main)
+    except ValueError:
+        return []
+    if here.storage == "tree" or there.storage != "tree":
+        return []
+    return [
+        f"Plan storage mismatch: this worktree's config says storage '{here.storage}' but the "
+        f"main checkout ({main}) says 'tree', and storage follows the main checkout, so plans "
+        "made here still land in the tree.",
+        "",
+        f"  git -C {main} pull   (or check out the branch that carries the change there)",
+        "",
+    ]
+
+
 class PlanWorkflowAssetCheckerHandler(SessionStartHandlerBase):
     """Advise when plan_workflow is enabled but its assets are not provisioned."""
 
@@ -117,7 +149,10 @@ class PlanWorkflowAssetCheckerHandler(SessionStartHandlerBase):
         mkplan = plan_dir / MKPLAN_SCRIPT_NAME
         if mkplan.exists():
             # Daemon-owned scaffolder present => provisioning is intact.
-            return AdvisoryResult(decision=Decision.ALLOW, context=_unmounted_context(project_root))
+            return AdvisoryResult(
+                decision=Decision.ALLOW,
+                context=[*_mismatch_context(project_root), *_unmounted_context(project_root)],
+            )
 
         # mkplan.bash is missing — the plan tooling is broken. Name every core
         # asset that is also absent so a single deploy fixes them all.

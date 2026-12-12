@@ -9,12 +9,16 @@ from pathlib import Path
 import pytest
 from tests.support.git_fixtures import git_setup_timeout
 
+from claude_code_hooks_daemon import plans_meta
 from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 from claude_code_hooks_daemon.daemon.cli import cmd_find_plan
 from claude_code_hooks_daemon.daemon.plans_cli import cmd_plans
 from claude_code_hooks_daemon.handlers.utils.plan_numbering import next_plan_number_with_notice
 from claude_code_hooks_daemon.plans_meta import INDEX_NAME
-from claude_code_hooks_daemon.utils.git_repo import load_plan_workflow_for_checkout
+from claude_code_hooks_daemon.utils.git_repo import (
+    load_plan_workflow_for_checkout,
+    main_checkout_of,
+)
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -483,3 +487,92 @@ class TestOneConfigSourceForVerbs:
         linked = self._linked(tree, "hybrid")
         assert _plans(linked, "query", field="storage") == 0
         assert capsys.readouterr().out.strip() == "tree"
+
+
+class TestMainCheckoutRuleForReaders:
+    """find-plan and the pre-push guard read the clone's config, from any worktree."""
+
+    def test_find_plan_from_an_older_worktree_searches_the_plans_branch(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _plans(hybrid, "mount")
+        _create_plan(hybrid, "00002-fresh")
+        linked = TestOneConfigSourceForVerbs._linked(hybrid, "tree")
+        capsys.readouterr()
+        assert cmd_find_plan(_find(linked, "2")) == 0
+        out = capsys.readouterr().out
+        assert "fresh plan" in out
+        assert "[plans]" in out
+
+    def test_find_plan_takes_the_plan_directory_from_the_same_config(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        linked = TestOneConfigSourceForVerbs._linked(hybrid, "tree")
+        (linked / ".claude" / "hooks-daemon.yaml").write_text(
+            'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: hybrid\n'
+            "  directory: elsewhere/Plan\n"
+        )
+        capsys.readouterr()
+        assert cmd_find_plan(_find(linked, "1")) == 0
+        assert "CLAUDE/Plan/00001-old" in capsys.readouterr().out
+
+    def test_find_plan_reports_an_invalid_main_config_without_a_traceback(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (hybrid / ".claude" / "hooks-daemon.yaml").write_text(
+            'version: "2.0"\nplan_workflow:\n  storage: sideways\n'
+        )
+        assert cmd_find_plan(_find(hybrid, "1")) == 2
+        err = capsys.readouterr().err
+        assert "plan_workflow" in err
+        assert "Traceback" not in err
+
+    def test_an_invalid_main_config_is_a_plans_error(self, hybrid: Path) -> None:
+        (hybrid / ".claude" / "hooks-daemon.yaml").write_text("plan_workflow: [unclosed\n")
+        with pytest.raises(plans_meta.PlansError, match="plan_workflow"):
+            plans_meta.load_plans_meta(hybrid)
+
+    def test_a_missing_main_config_means_tree(self, tree: Path) -> None:
+        assert not plans_meta.load_plans_meta(tree).enabled
+
+    def test_the_pre_push_guard_publishes_with_the_clones_storage(
+        self, hybrid: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon import pre_push_guard
+
+        linked = TestOneConfigSourceForVerbs._linked(hybrid, "tree")
+        seen: list[bool] = []
+
+        def record(meta: plans_meta.PlansMeta, lines: object) -> None:
+            seen.append(meta.enabled)
+
+        monkeypatch.setattr("claude_code_hooks_daemon.plans_link.publish_stamped_plans", record)
+        pre_push_guard._publish_stamped_plans(linked, [])
+        assert seen == [True]
+
+
+class TestMainCheckoutResolution:
+    def test_a_linked_worktree_resolves_to_the_main_checkout(self, hybrid: Path) -> None:
+        linked = TestOneConfigSourceForVerbs._linked(hybrid, "tree")
+        assert main_checkout_of(linked) == hybrid
+
+    def test_a_bare_clone_falls_back_to_the_checkout_itself(self, tmp_path: Path) -> None:
+        bare = tmp_path / "bare.git"
+        _git(tmp_path, "init", "--quiet", "--bare", str(bare))
+        assert main_checkout_of(bare) == bare
+
+    def test_a_separate_git_dir_falls_back_to_the_checkout_itself(self, tmp_path: Path) -> None:
+        work = tmp_path / "work"
+        work.mkdir()
+        _git(
+            tmp_path,
+            "init",
+            "--quiet",
+            "--separate-git-dir",
+            str(tmp_path / "elsewhere"),
+            str(work),
+        )
+        assert main_checkout_of(work) == work
+
+    def test_outside_git_it_is_the_directory_itself(self, tmp_path: Path) -> None:
+        assert main_checkout_of(tmp_path) == tmp_path

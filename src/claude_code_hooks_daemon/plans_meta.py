@@ -585,6 +585,19 @@ def _sync_links(meta: PlansMeta) -> tuple[list[str], list[str]]:
     return linked, unlinked
 
 
+def _hooks_directory(meta: PlansMeta) -> tuple[Path, bool]:
+    """Git's hooks directory for this clone, and whether it is the clone's own ``<git dir>/hooks``.
+
+    The one place that decides it, for :func:`_install_hook` and for the reason it reports.
+    """
+    hooks = Path(
+        _git(
+            meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
+        ).strip()
+    )
+    return hooks, hooks.resolve() == (_common_dir(meta) / "hooks").resolve()
+
+
 def _install_hook(
     meta: PlansMeta,
     name: str = _HOOK_NAME,
@@ -598,11 +611,8 @@ def _install_hook(
     is never written to. An existing hook is moved to ``<name>.local`` and run first
     by ours (T13a); an existing ``<name>.local`` is never overwritten.
     """
-    answer = _git(
-        meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
-    ).strip()
-    hooks = Path(answer)
-    if hooks.resolve() != (_common_dir(meta) / "hooks").resolve():
+    hooks, owned = _hooks_directory(meta)
+    if not owned:
         return "manual"
     hooks.mkdir(parents=True, exist_ok=True)
     hook = hooks / name
@@ -624,14 +634,7 @@ REASON_HOOKS_PATH: Final[str] = "hooks-path"
 
 def _manual_reason(meta: PlansMeta) -> str:
     """Why :func:`_install_hook` answered ``manual``: a taken ``.local``, or a foreign hooks path."""
-    hooks = Path(
-        _git(
-            meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
-        ).strip()
-    )
-    if hooks.resolve() == (_common_dir(meta) / "hooks").resolve():
-        return REASON_LOCAL_HOOK
-    return REASON_HOOKS_PATH
+    return REASON_HOOKS_PATH if not _hooks_directory(meta)[1] else REASON_LOCAL_HOOK
 
 
 def mount(meta: PlansMeta) -> MountReport:
@@ -652,7 +655,7 @@ def mount(meta: PlansMeta) -> MountReport:
         linked, unlinked = _sync_links(meta)
         hook = _install_hook(meta)
         stamp_hook = _install_hook(meta, _STAMP_HOOK_NAME, _STAMP_HOOK_TEXT, _STAMP_HOOK_MARKER)
-    reason = _manual_reason(meta) if stamp_hook == "manual" else ""
+        reason = _manual_reason(meta) if stamp_hook == "manual" else ""
     return MountReport(
         created_branch, created_worktree, linked, unlinked, hook, stamp_hook, seed, reason
     )

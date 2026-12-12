@@ -758,6 +758,10 @@ run_journal_mode() {
     if [[ ${#matches[@]} -eq 0 && -n "$meta_dir" ]]; then
         # A checkout that never ran `plans mount` (another seat's plans are not here
         # yet) mounts on demand, as creating a plan does; the scan then sees them.
+        # There is deliberately no "does this number exist on plans?" pre-check before
+        # the mount: the local copy of origin/plans can be stale, so it would say "not
+        # found" for a plan another seat pushed since the last fetch. (The highest
+        # plans number already counts Completed/, so that is not the reason.)
         if [[ ! -d "$meta_dir/.git" && ! -f "$meta_dir/.git" ]]; then
             printf 'mkplan: plan %s is not in this checkout; mounting the plans branch to look for it\n' \
                 "$plan_arg" >&2

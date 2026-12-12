@@ -10730,23 +10730,27 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
         0 when at least one plan matched, 1 when none did, 2 on operational
         errors (unresolvable project root).
     """
-    from claude_code_hooks_daemon.config.models import Config
     from claude_code_hooks_daemon.plan_finder import find_plans
-    from claude_code_hooks_daemon.plans_meta import find_meta_plans, load_plans_meta
+    from claude_code_hooks_daemon.plans_meta import PlansError, find_meta_plans, load_plans_meta
 
     resolved_root = resolve_tree_root(args)
     if resolved_root is None:
         return 2
     project_root = resolved_root
-    config = Config.load_or_default(Config.project_config_path(project_root))
-    plan_dir_rel = config.plan_workflow.directory
+    # Plan 00649: one config source for storage AND the plan directory, the clone's
+    # (its main checkout's), whichever worktree this is.
+    try:
+        meta = load_plans_meta(project_root)
+    except PlansError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    plan_dir_rel = meta.plan_dir_rel
 
     query = " ".join(args.query) if args.query else ""
     matches = find_plans(project_root, plan_dir_rel, query, search_body=bool(args.body))
 
-    # Plan 00649: with hybrid storage, new plans live on the meta branch. Search
+    # With hybrid storage, new plans live on the meta branch. Search
     # both stores and label each match; tree mode prints exactly what it always did.
-    meta = load_plans_meta(project_root)
     if meta.enabled:
         real_worktree = meta.worktree.resolve()
         matches = [
