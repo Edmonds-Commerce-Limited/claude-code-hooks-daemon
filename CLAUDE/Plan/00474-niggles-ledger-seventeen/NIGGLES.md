@@ -11011,3 +11011,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A reporter has to reword an accurate reproduction, and the refusal names a "path" that is not one.
 
 **Status**: ⬜ Open. Wanted: the reproduction's path check skips git ref names (`refs/heads/`, `refs/remotes/`, `refs/tags/`).
+
+### N962 — niggle numbers are taken from main alone, so unpushed and unmerged branches keep colliding
+
+**Source**: hooks-daemon team, 11 December 2026 (Plan 00474).
+
+**Evidence**: N944 was written on two branches at once, and N961 again: one seat pushed N961 on a pull request while another held a local N961 on an unpushed stack. Each author picked the next number after the highest one it could see, which was main's ledger plus its own branch.
+
+**Severity**: LOW. A clash forces a renumbering commit before a push and leaves cross-references wrong until it is fixed.
+
+**Status**: ⬜ Open. Wanted: a niggle number is reserved when it is written, against every remote branch's ledger (and a local reservation record for unpushed work), not only main's.
