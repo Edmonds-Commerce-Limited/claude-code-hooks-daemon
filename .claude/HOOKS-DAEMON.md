@@ -1,6 +1,6 @@
 # Hooks Daemon - Active Configuration
 
-> Generated on 2026-12-11 (v3.79.0) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
+> Generated on 2026-12-12 (v3.79.0) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
 
 ## Active Handlers
 
@@ -289,7 +289,7 @@
 |----------|---------|----------|-------------|
 | 2 | DogfoodingReminderHandler | ADVISORY | Reminds developers of dogfooding workflow and bug handling protocol |
 
-### Project (7 handlers)
+### Project (8 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
@@ -300,6 +300,7 @@
 | 52 | RuffFormatBlockerHandler | BLOCKING | Deny `ruff format`; point at the project's actual formatter |
 | 54 | ReleaseMergeFreezeHandler | BLOCKING | Deny commands that move `main` while a release pull request is open |
 | 56 | OrchestratorSimulateHandler | ADVISORY | Record what orchestrator-only mode WOULD deny on the main thread; deny nothing |
+| 61 | CiBatchingGuardHandler | BLOCKING | Deny per-ticket PRs while CI is busy; advise on pushes that re-run CI |
 
 ### Pseudo Nitpick (2 handlers)
 

@@ -2032,6 +2032,10 @@ agents:
   docs_qa:
     enabled: true
 
+# Project handlers have no per-handler switch (ProjectHandlersConfig forbids
+# extra keys): a file in the directory is enabled while this master switch is on.
+# pre_tool_use/ci_batching_guard.py (Plan 00653) enforces the batched CI shape
+# of CLAUDE/QA.md; to turn it off, rename it with a leading underscore.
 project_handlers:
   enabled: true
   path: .claude/project-handlers
