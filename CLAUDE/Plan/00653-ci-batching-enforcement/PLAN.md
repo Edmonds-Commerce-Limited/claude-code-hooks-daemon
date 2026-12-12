@@ -41,6 +41,16 @@ shape. The evidence is in [EVIDENCE.md](EVIDENCE.md).
 - [x] ✅ **Task 1.3**: Handler `ci_batching_guard.py` (rule `R-CI-BATCH-PR-CREATE`, priority 61), reusing `simple_commands`, `peel_command_wrappers`, `make_gh_runner`, `cached_gh`, `is_acceptable_reason` and `unknown_verdict_allow`
 - [x] ✅ **Task 1.4**: Note it in `.claude/hooks-daemon.yaml` (project handlers are enabled by the master switch)
 
+### Phase 1b: Close the gaps against the owner rules
+
+Gap list: [JOURNAL/2026-12-12/043659Z-decision-16558b.md](JOURNAL/2026-12-12/043659Z-decision-16558b.md). Lands after v3.80.0.
+
+- [ ] 🔄 **Task 1.5**: A project-level strictness setting: `conditional` (the default, today's deny while another pull request's CI is busy) or `unconditional` (deny every pull request to main from outside `batch/*` and `release/*`, with no `gh` call). It changes only on the owner's ruling.
+- [x] ✅ **Task 1.6**: Docs state the rule as a paraphrase, cited "owner rule, 2026-12-09", and say the strictness is pending the owner. [QA.md](../../QA.md) holds the canonical text; [AgentTeam.md](../../AgentTeam.md) points to it.
+- [x] ✅ **Task 1.7**: A reproducible counting recipe for the promotion criteria, with a second measurement ([EVIDENCE.md](EVIDENCE.md)).
+- [ ] ⬜ **Task 1.8** (follow-up, coordinator ruling): check "local QA on the ticket branch" when a ticket is merged into `batch/*`, for example by requiring a passing targeted `llm_qa.py` record for the ticket's head.
+- [ ] ⬜ **Task 1.9**: Independent review, then a pull request titled "DO NOT MERGE until after v3.80.0".
+
 ### Phase 2: Dogfood
 
 - [ ] ⬜ **Task 2.1**: Restart the daemon on main after merge and confirm the handler loads

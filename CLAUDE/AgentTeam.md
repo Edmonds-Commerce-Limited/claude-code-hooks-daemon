@@ -280,6 +280,10 @@ The team lead (operating from `/workspace/`) is responsible for orchestrating th
 - Sync parent with main (`git merge main --no-edit`), then run targeted QA
   ONCE in the parent (`llm_qa.py changed`)
 - **Run Honesty Checker one final time on parent worktree** (verify integration)
+- Put the batch through CI once, not each child: CI runs on the batch, never
+  per ticket (owner rule, 2026-12-09; how strictly it is enforced is pending
+  the owner's ruling). See
+  [QA.md, "CI is batched, not run per ticket"](QA.md#ci-is-batched-not-run-per-ticket).
 - Land the parent on main with a merge commit (`git merge --no-ff`) once that
   run is green (a project that sets
   `worktree.merge_to_main_requires_human_approval: true` has the daemon deny
