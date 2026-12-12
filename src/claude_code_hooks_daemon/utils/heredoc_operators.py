@@ -328,6 +328,9 @@ class _Scanner:
         self._stopped_at: int | None = None
         #: ``keep_quoted``: the quoting a shell running the quoted body being read is in.
         self._body_quoting = _ScriptQuoting()
+        #: The last recorded quoted-body continuation and the closing view of the
+        #: normalised line through it, carried to the line it joins.
+        self._joined_through: tuple[int, str] | None = None
 
     @property
     def text(self) -> str:
@@ -817,7 +820,12 @@ class _Scanner:
         text = self._text
         body_start = cursor = self._index
         self._body_quoting = _ScriptQuoting()
+        lines = 0
         while cursor < limit:
+            lines += 1
+            if lines % CHECK_STRIDE == 0:
+                # One body is read inside a single scan step: the deadline is checked here.
+                check_evaluation_deadline()
             logical, line_end, joined = self._body_line(
                 operator, cursor, limit, inside_substitution
             )
@@ -895,15 +903,16 @@ class _Scanner:
         elif not text.startswith(_CONTINUATION, line_end - 1) or line_end >= limit:
             return
         next_end = _line_end(text, line_end + 1, limit)
-        # The normalised line this one belongs to: back over the lines
-        # already joined into it.
-        start = cursor
-        while start >= 2 and (start - 2) in self._continuations:
-            start = text.rfind(_NEWLINE, 0, start - 1) + 1
-        joined = (text[start : line_end - 1] + text[line_end + 1 : next_end]).replace(
-            _CONTINUATION, ""
-        )
         next_line = text[line_end + 1 : next_end]
+        # Only a bounded prefix of the normalised line decides whether it closes.
+        cap = len(operator.delimiter) + len(_SUBSTITUTION_CLOSE) + 1
+        through_this = _closing_view(
+            self._joined_prefix(cursor, operator.strip_tabs, cap),
+            text[cursor : line_end - 1],
+            operator.strip_tabs,
+            cap,
+        )
+        joined = _closing_view(through_this, next_line, operator.strip_tabs, cap)
 
         def closes(line: str) -> bool:
             candidate = line.lstrip(_TAB) if operator.strip_tabs else line
@@ -917,6 +926,29 @@ class _Scanner:
             self.kept.add(line_end - 1)
         else:
             self._continuations.add(line_end - 1)
+            self._joined_through = (line_end - 1, through_this)
+
+    def _joined_prefix(self, cursor: int, strip_tabs: bool, cap: int) -> str:
+        """The closing view of the normalised line before ``cursor``'s line joins it.
+
+        The previous quoted-body line's view is carried forward, so a run of
+        continuation lines is read once (linear). Only a line whose joined
+        predecessor was recorded elsewhere is walked back over, once.
+        """
+        if not (cursor >= 2 and (cursor - 2) in self._continuations):
+            return ""
+        carried = self._joined_through
+        if carried is not None and carried[0] == cursor - 2:
+            return carried[1]
+        text = self._text
+        start = cursor
+        steps = 0
+        while start >= 2 and (start - 2) in self._continuations:
+            start = text.rfind(_NEWLINE, 0, start - 1) + 1
+            steps += 1
+            if steps % CHECK_STRIDE == 0:
+                check_evaluation_deadline()
+        return _closing_view("", text[start:cursor].replace(_CONTINUATION, ""), strip_tabs, cap)
 
     def _redirection(self, frame: _Frame) -> bool:
         text, start = self._text, self._index
@@ -1045,6 +1077,19 @@ def _line_end(text: str, start: int, limit: int) -> int:
     """End of the line at ``start``; ``limit`` if it gets there first."""
     end = text.find(_NEWLINE, start, limit)
     return limit if end < 0 else end
+
+
+def _closing_view(prefix: str, piece: str, strip_tabs: bool, cap: int) -> str:
+    """The first ``cap`` characters a closer test sees of ``prefix`` joined to ``piece``.
+
+    ``prefix`` is already such a view. A ``<<-`` body strips the joined line's
+    leading tabs, which may run on into ``piece`` while ``prefix`` is empty.
+    Comparing the view to a delimiter shorter than ``cap`` decides the same as
+    comparing the whole line: a view ``cap`` long is longer than the delimiter.
+    """
+    if strip_tabs and not prefix:
+        piece = piece.lstrip(_TAB)
+    return (prefix + piece[:cap])[:cap]
 
 
 def _odd_trailing_backslashes(line: str) -> bool:
