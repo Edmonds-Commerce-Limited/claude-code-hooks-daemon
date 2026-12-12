@@ -11,12 +11,11 @@ Usage:
 """
 
 import hashlib
-import inspect
 import logging
 import re
-import subprocess  # nosec B404 - imported for the CompletedProcess type; git spawns live in utils.git_repo
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -25,19 +24,12 @@ from claude_code_hooks_daemon.constants.claude_md_format import (
     ClaudeMdRulesFormat,
 )
 from claude_code_hooks_daemon.constants.claude_md_hot_rules import HOT_RULE_IDS
-from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
-from claude_code_hooks_daemon.utils.conflict_markers import (
-    describe_markers,
-    find_conflict_markers_in_text,
-)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import is_linked_worktree, run_git
 from claude_code_hooks_daemon.utils.git_sync import current_branch, resolve_default_branch
-from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.markdown_format import format_markdown_document
-from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.token_estimate import estimate_tokens
 
 if TYPE_CHECKING:
@@ -45,22 +37,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Library handlers ship inside this package, so their sources are never the
-# project's to commit; only handlers defined elsewhere (plugins, project
-# handlers) can be documented ahead of the code that declares them.
-_DAEMON_PACKAGE_DIR = Path(__file__).resolve().parent.parent
-
 # Section delimiters — must match exactly when reading/replacing
 _OPEN_TAG = "<hooksdaemon>"
 _CLOSE_TAG = "</hooksdaemon>"
-
-# Porcelain status code for a path git does not track yet. `git commit --only`
-# refuses such a path ("pathspec ... did not match any file(s) known to git"),
-# so it is the one case where the auto-commit must stage first.
-_UNTRACKED_STATUS_PREFIX = "??"
-
-# Substring git puts in stderr when another process holds the index lock.
-_INDEX_LOCK_MARKER = "index.lock"
 
 # Auto-generated comment inside the section
 _AUTO_COMMENT = (
@@ -216,23 +195,13 @@ _RULE_IDS_PREFIX = "IDs: "
 #
 # An HTML comment is used because it is invisible to a human reader and
 # survives `format_markdown_text` untouched, exactly as `_AUTO_COMMENT` does.
-# The auto-commit deliberately commits the WHOLE file — its purpose is to stop
-# an agent seeing a dirty CLAUDE.md after a restart and trying to revert it. But
-# it gates only on "is the file dirty?", so a developer's in-progress edits get
-# swept in too. Committing them is fine; CLAIMING they were a regeneration is
-# not — that is how a real change gets skipped in review. Two messages, chosen
-# by whether the diff reaches outside the generated block.
-_COMMIT_MESSAGE_GENERATED = "Auto: hooks daemon regenerated CLAUDE.md handler guidance"
-_COMMIT_MESSAGE_WITH_USER_EDITS = (
-    "Auto: hooks daemon committed CLAUDE.md\n\n"
-    "This commit CHANGES CONTENT OUTSIDE the generated <hooksdaemon> block, so\n"
-    "it is not just a guidance regeneration. That content is either an\n"
-    "uncommitted hand edit the daemon swept up (it commits the whole file so\n"
-    "the tree is clean after a restart) or a reflow by the markdown formatter.\n"
-    "Either way it warrants a look, which the regeneration message would not\n"
-    "have prompted."
-)
+
+# The daemon never commits CLAUDE.md (Plan 00660, GitHub #648). This subject is
+# kept only because the landing-policy check recognises it on commits that
+# older daemon versions already made; nothing here creates one.
+COMMIT_MESSAGE_GENERATED = "Auto: hooks daemon regenerated CLAUDE.md handler guidance"
 _GIT_HEAD_REF = "HEAD"
+_LINKED_WORKTREE_REASON = "this checkout is a linked git worktree, which start-up leaves alone"
 # Shared tail of both unmatched-``branches.home`` notices. A single-branch clone
 # lacks the remote ref of a correct entry, so fetching is offered before editing.
 _UNMATCHED_HOME_ADVICE = (
@@ -245,47 +214,82 @@ _FORMAT_MEMORY_FILENAME = "hooks-daemon-claude-md-format"
 _FORMAT_MEMORY_FIELDS = 2  # input sha, output sha
 
 
-def _off_home_reason(cwd: Path, branches: "BranchesConfig | None") -> str | None:
-    """Why ``cwd`` is not on a home branch, or ``None`` when it is.
+class _Checkout(Enum):
+    """What kind of checkout the daemon is asked to write CLAUDE.md in."""
+
+    NOT_GIT = "not a git repository"
+    LINKED_WORKTREE = "linked worktree"
+    UNRESOLVED = "no branch to judge"
+    HOME = "home branch"
+    WORK = "work branch"
+
+
+def _classify_checkout(cwd: Path, branches: "BranchesConfig | None") -> tuple[_Checkout, str]:
+    """The kind of checkout ``cwd`` is, and a detail naming why or which branch.
 
     Home branches are ``branches.home`` or, when that is empty, the default
-    branch. A HEAD or default branch that cannot be resolved counts as off home
-    (fail safe: nothing is written or committed on a guess). A directory that
-    is not a git repository has no branch to protect, so the rule does not
-    apply to it.
+    branch. A HEAD or default branch that cannot be resolved is ``UNRESOLVED``
+    (fail safe: nothing is written on a guess); its detail is the reason. For
+    ``HOME`` and ``WORK`` the detail is the current branch. A directory that is
+    not a git repository has no branch to protect.
     """
     from claude_code_hooks_daemon.config.models import BranchesConfig
 
     if run_git(cwd, "rev-parse", "--git-dir").returncode != 0:
-        return None
+        return _Checkout.NOT_GIT, ""
     config = branches if branches is not None else BranchesConfig()
     head = current_branch(cwd)
     if head is None:
-        return "HEAD is detached or unreadable, so there is no home branch to be on"
+        return (
+            _Checkout.UNRESOLVED,
+            "HEAD is detached or unreadable, so there is no branch to write the block on",
+        )
+    if is_linked_worktree(cwd):
+        return _Checkout.LINKED_WORKTREE, ""
     home = _home_branches(cwd, config)
     if not home:
-        return "the default branch could not be resolved and branches.home is not set"
-    if head not in home:
-        return f"HEAD is on {head!r}, not a home branch ({', '.join(home)})"
-    return None
+        return (
+            _Checkout.UNRESOLVED,
+            "the default branch could not be resolved and branches.home is not set",
+        )
+    return (_Checkout.HOME if head in home else _Checkout.WORK), head
+
+
+def _home_branch_guidance(branch: str) -> str:
+    """What to do about a block that cannot be written on the home branch ``branch``."""
+    return (
+        f"this checkout is on the home branch {branch!r}, where the daemon never writes "
+        "CLAUDE.md in feature-branch mode (it never commits it either). Run "
+        f"`{daemon_cli_command_for_docs('regenerate-docs')}` on a work branch and commit the "
+        "result there"
+    )
+
+
+def _refusal(
+    kind: _Checkout, detail: str, branches: "BranchesConfig | None", on_request: bool
+) -> str | None:
+    """Why the block is not written in a checkout of ``kind``, or ``None`` when it is."""
+    if kind in (_Checkout.NOT_GIT, _Checkout.WORK):
+        return None
+    if kind is _Checkout.LINKED_WORKTREE:
+        return None if on_request else _LINKED_WORKTREE_REASON
+    if kind is _Checkout.UNRESOLVED:
+        return detail
+    if branches is not None and branches.single_branch:
+        return None
+    return _home_branch_guidance(detail)
 
 
 def regenerate_refusal(cwd: Path, branches: "BranchesConfig | None") -> str | None:
     """Why an explicit ``regenerate-docs`` must not write in ``cwd``, or ``None``.
 
-    Under ``branches.home_commit: false`` nothing is ever written on a home
-    branch, not even on request: an uncommitted CLAUDE.md there is what makes
-    the next ``git pull`` fail.
+    The daemon never commits CLAUDE.md, so a write is left uncommitted. That is
+    refused where an uncommitted file would be stranded: on a home branch in
+    feature-branch mode (home only takes reviewed commits), and on a detached
+    HEAD or where no home branch resolves.
     """
-    if branches is None or branches.home_commit:
-        return None
-    if _off_home_reason(cwd, branches) is not None:
-        return None
-    return (
-        "branches.home_commit is false and this checkout is on a home branch, where the "
-        "CLAUDE.md block is never written. Run `regenerate-docs` in a pull-request worktree "
-        "or branch and commit the result there."
-    )
+    kind, detail = _classify_checkout(cwd, branches)
+    return _refusal(kind, detail, branches, on_request=True)
 
 
 def block_not_refreshed_reason(
@@ -296,22 +300,20 @@ def block_not_refreshed_reason(
     """Why a daemon restart in ``cwd`` leaves a stale CLAUDE.md block alone, or ``None``.
 
     The upgrade script asks this after its restart, so it can say so rather than
-    claim the block was refreshed. Under ``home_commit: false`` on a home branch
-    the restart never writes, which only matters when the block is stale:
+    claim the block was refreshed. On a home branch in feature-branch mode the
+    restart never writes, which only matters when the block is stale:
     ``block_is_stale`` answers that, and without it the reason is given anyway.
     """
-    if is_linked_worktree(cwd):
-        return "this checkout is a linked git worktree, which start-up leaves alone"
-    off_home = _off_home_reason(cwd, branches)
-    if off_home is not None:
-        return off_home
-    if branches is not None and not branches.home_commit:
-        if block_is_stale is not None and not block_is_stale():
-            return None
-        return (
-            "branches.home_commit is false, so the daemon never writes CLAUDE.md on a home branch"
-        )
-    return None
+    kind, detail = _classify_checkout(cwd, branches)
+    reason = _refusal(kind, detail, branches, on_request=False)
+    if (
+        reason is not None
+        and kind is _Checkout.HOME
+        and block_is_stale is not None
+        and not block_is_stale()
+    ):
+        return None
+    return reason
 
 
 def _home_branches(cwd: Path, config: "BranchesConfig") -> list[str]:
@@ -392,6 +394,15 @@ _HANDLERS_MARKER_PATTERN = re.compile(
 _ANY_MARKER_PATTERN = re.compile(
     f"{_HANDLER_MARKER_PATTERN.pattern}|{_HANDLERS_MARKER_PATTERN.pattern}"
 )
+
+
+def _block_of(content: str) -> str | None:
+    """The ``<hooksdaemon>...</hooksdaemon>`` block of ``content``, or None when absent."""
+    open_pos = content.find(_OPEN_TAG)
+    close_pos = content.find(_CLOSE_TAG)
+    if open_pos == -1 or close_pos == -1 or close_pos < open_pos:
+        return None
+    return content[open_pos : close_pos + len(_CLOSE_TAG)]
 
 
 def handler_names_in_guidance(content: str) -> list[str]:
@@ -628,16 +639,15 @@ class ClaudeMdInjector:
                 every handler with declared ``get_rules()`` is reduced to
                 rule-table rows.
             on_request: The write was explicitly asked for (the ``regenerate-docs``
-                command). It bypasses the two start-up gates: a linked worktree is
-                left alone at start-up (the regeneration is auto-committed, so it
-                would land on the worktree's branch and conflict with the main
-                checkout's on every merge back), and a checkout that is not on a
-                home branch (``branches.home``) is not written at all. It is the
-                documented way to recover a conflict-marked block wherever that
-                block is. It still never commits off a home branch.
+                command). It bypasses the start-up gate on a linked worktree
+                (left alone at start-up so its branch carries only its own work).
+                It is still refused on a home branch in feature-branch mode, on
+                a detached HEAD and where no home branch resolves. The daemon
+                never commits CLAUDE.md: every write is left uncommitted.
             branches: The ``branches:`` config; ``branches.home`` names the
-                branches the block may be written and committed on. ``None``
-                means the defaults (the repo's default branch).
+                home branches (where the block is written only in single-branch
+                mode). ``None`` means the defaults (the repo's default branch,
+                feature-branch mode).
             ownership_statement: The ``claude_md.ownership`` sentence, written
                 right under the block's heading; ``None`` writes none.
             rules_format: ``claude_md.rules_format`` (Plan 00644); ``None``
@@ -670,8 +680,9 @@ class ClaudeMdInjector:
         # injector's life, so it is built once however often notices are asked.
         self._generated_block_cache: str | None = None
         # The last (sha256 of the input, formatted output). The formatter is pure, so
-        # a repeated staleness check (every SessionStart under home_commit: false,
-        # where nothing is written to record a format) does not re-run it.
+        # a repeated staleness check (every SessionStart on a home branch in
+        # feature-branch mode, where nothing is written to record a format) does
+        # not re-run it.
         self._formatted_cache: tuple[str, str] | None = None
 
     def inject(self) -> None:
@@ -721,36 +732,11 @@ class ClaudeMdInjector:
             )
             return
 
-        if not self._on_request and is_linked_worktree(self._workspace_root):
-            logger.info(
-                "ClaudeMdInjector: %s is a linked git worktree — leaving %s as its branch has "
-                "it, so the auto-committed regeneration cannot conflict with the main "
-                "checkout's on merge. `%s` writes it on request.",
-                self._workspace_root,
-                claude_md_path,
-                daemon_cli_command_for_docs("regenerate-docs"),
-            )
+        kind, detail = _classify_checkout(self._workspace_root, self._branches)
+        refusal = _refusal(kind, detail, self._branches, self._on_request)
+        if refusal is not None:
+            self._decline_to_write(kind, claude_md_path, refusal, generated)
             return
-
-        if self._on_request:
-            refusal = regenerate_refusal(self._workspace_root, self._branches)
-            if refusal is not None:
-                logger.warning("ClaudeMdInjector: not writing %s: %s", claude_md_path, refusal)
-                return
-        else:
-            off_home = _off_home_reason(self._workspace_root, self._branches)
-            if off_home is not None:
-                logger.info(
-                    "ClaudeMdInjector: not writing %s: %s. The block is only written on a home "
-                    "branch; `%s` writes it on request.",
-                    claude_md_path,
-                    off_home,
-                    daemon_cli_command_for_docs("regenerate-docs"),
-                )
-                return
-            if self._branches is not None and not self._branches.home_commit:
-                self._report_stale_block(claude_md_path, generated)
-                return
 
         if claude_md_path.exists():
             if not self._write_reconciling_concurrent_edits(claude_md_path, generated):
@@ -769,10 +755,28 @@ class ClaudeMdInjector:
             len(tiers.progressive),
             len(tiers.fallback),
         )
+        # The daemon never commits CLAUDE.md (Plan 00660): the session commits the
+        # regenerated block with its own work, and `current_notices` says so.
 
-        ClaudeMdInjector._auto_commit_if_dirty(
-            claude_md_path, self._external_handler_sources(self._handlers), self._branches
-        )
+    def _decline_to_write(
+        self, kind: _Checkout, claude_md_path: Path, refusal: str, generated: str
+    ) -> None:
+        """Say why the block was not written; a stale home-branch block is reported as such."""
+        if self._on_request:
+            logger.warning("ClaudeMdInjector: not writing %s: %s", claude_md_path, refusal)
+        elif kind is _Checkout.HOME:
+            self._report_stale_block(claude_md_path, generated)
+        elif kind is _Checkout.LINKED_WORKTREE:
+            logger.info(
+                "ClaudeMdInjector: %s is a linked git worktree — leaving %s as its branch has "
+                "it, so a regenerated block cannot conflict with the main checkout's on merge. "
+                "`%s` writes it on request.",
+                self._workspace_root,
+                claude_md_path,
+                daemon_cli_command_for_docs("regenerate-docs"),
+            )
+        else:
+            logger.info("ClaudeMdInjector: not writing %s: %s", claude_md_path, refusal)
 
     def _generated_block(self, tiers: "_CollectedTiers | None" = None) -> str | None:
         """The block this handler set generates, or ``None`` when no handler has guidance."""
@@ -810,7 +814,12 @@ class ClaudeMdInjector:
         that raises costs only its own notices.
         """
         return self._collect_notices(
-            (self._hot_rule_notices, self._size_notices, self._branch_notices)
+            (
+                self._hot_rule_notices,
+                self._size_notices,
+                self._branch_notices,
+                self._uncommitted_notices,
+            )
         )
 
     def stale_notices(self) -> list[str]:
@@ -929,17 +938,75 @@ class ClaudeMdInjector:
 
     def _branch_notices(self) -> list[str]:
         """The branch- and staleness-related notices of ``current_notices``."""
-        if is_linked_worktree(self._workspace_root):
+        kind, _ = _classify_checkout(self._workspace_root, self._branches)
+        if kind in (_Checkout.NOT_GIT, _Checkout.LINKED_WORKTREE):
             return []
-        if _off_home_reason(self._workspace_root, self._branches) is not None:
+        if kind is _Checkout.UNRESOLVED or kind is _Checkout.WORK:
             return self._unresolved_home_notices()
-        if self._branches is None or self._branches.home_commit:
+        if self._branches is not None and self._branches.single_branch:
             return []
         generated = self._generated_block()
         if generated is None:
             return []
         message = self._stale_message(self._workspace_root / "CLAUDE.md", generated)
         return [message] if message else []
+
+    def _block_differs_from_head(self) -> bool:
+        """True when the working tree's ``<hooksdaemon>`` block is not the one in HEAD.
+
+        Judged from the files on every call, so a block since committed, or a user
+        edit outside the block, earns nothing. A missing HEAD file or block counts
+        as differing; a git failure (unborn HEAD, timeout) means no answer, False.
+        """
+        path = self._workspace_root / "CLAUDE.md"
+        if not path.is_file():
+            return False
+        working = _block_of(path.read_text(encoding="utf-8"))
+        if working is None:
+            return False
+        listed = run_git(self._workspace_root, "ls-tree", "--name-only", "HEAD", "--", "CLAUDE.md")
+        if listed.returncode != 0:
+            logger.debug("ClaudeMdInjector: cannot read HEAD, no uncommitted notice")
+            return False
+        if not listed.stdout.strip():
+            return True
+        shown = run_git(self._workspace_root, "show", "HEAD:CLAUDE.md")
+        if shown.returncode != 0:
+            logger.debug("ClaudeMdInjector: cannot show HEAD:CLAUDE.md, no uncommitted notice")
+            return False
+        return working != _block_of(shown.stdout)
+
+    def _uncommitted_notices(self) -> list[str]:
+        """Tell the session the working tree's block is not yet committed.
+
+        The daemon never commits CLAUDE.md, so the regenerated block sits in the
+        working tree until the session commits it. Without this an agent that
+        sees a modified CLAUDE.md it did not touch tends to revert it. Silent
+        when the block equals HEAD's, whoever edited the rest of the file. The
+        advice never suggests discarding: the file may hold the user's own edits.
+        The advice follows where HEAD is NOW, not where the block was written: an
+        uncommitted file follows a checkout, so it may have been carried onto home.
+        """
+        if not self._block_differs_from_head():
+            return []
+        kind, branch = _classify_checkout(self._workspace_root, self._branches)
+        if kind in (_Checkout.NOT_GIT, _Checkout.LINKED_WORKTREE):
+            return []
+        prefix = "CLAUDE.md hooks-daemon block was regenerated by the daemon and left uncommitted"
+        if kind is _Checkout.WORK or (
+            kind is _Checkout.HOME and self._branches is not None and self._branches.single_branch
+        ):
+            return [
+                f"{prefix} on {branch} (the daemon never commits it): commit it with your work, "
+                "do not revert it."
+            ]
+        if kind is _Checkout.HOME:
+            return [
+                f"The uncommitted CLAUDE.md hooks-daemon block was carried here from a work "
+                f"branch: do NOT commit CLAUDE.md on {branch}. Switch back to the work branch "
+                "(e.g. `git switch -`) and commit it there."
+            ]
+        return [f"{prefix}: HEAD is detached or unresolved, so do not commit it here."]
 
     def _unresolved_home_notices(self) -> list[str]:
         """An agent-visible notice when no usable home branch could be resolved.
@@ -1010,96 +1077,23 @@ class ClaudeMdInjector:
         branch = current_branch(self._workspace_root) or _GIT_HEAD_REF
         return (
             f"CLAUDE.md hooks-daemon block is stale on {branch}; run "
-            f"`{daemon_cli_command_for_docs('regenerate-docs')}` in a pull-request worktree or "
-            "branch and commit it there (branches.home_commit is false, so the daemon never "
-            "writes it on a home branch)"
+            f"`{daemon_cli_command_for_docs('regenerate-docs')}` on a work branch and commit it "
+            "there (the daemon never commits CLAUDE.md, and never writes it on a home branch "
+            "in feature-branch mode)"
         )
 
     def _report_stale_block(self, claude_md_path: Path, generated: str) -> None:
-        """``branches.home_commit: false``: never write on a home branch, report drift instead.
+        """A home branch in feature-branch mode: never write, report drift instead.
 
-        A home branch that only takes pull requests cannot carry the block as a
-        local change: an uncommitted CLAUDE.md makes the next ``git pull`` of any
-        upstream change to that file fail, and the daemon's own guards deny the
-        usual ways out. So the file is left alone and the drift is logged;
+        A home branch only takes reviewed commits, and the daemon never commits
+        CLAUDE.md. An uncommitted file there would make the next ``git pull`` of
+        any upstream change to it fail, and the daemon's own guards deny the usual
+        ways out. So the file is left alone and the drift is logged;
         ``current_notices`` tells the agent at each SessionStart.
         """
         message = self._stale_message(claude_md_path, generated)
         if message is not None:
             logger.warning("ClaudeMdInjector: %s", message)
-
-    @staticmethod
-    def _external_handler_sources(handlers: list[Any]) -> list[Path]:
-        """Source files of plugin/project handlers (those defined outside the daemon package).
-
-        Derived from the loaded handler classes, so nothing is loaded twice.
-        A class with no discoverable source file (built dynamically) is skipped.
-        """
-        sources: set[Path] = set()
-        for handler in handlers:
-            source = ClaudeMdInjector._class_source_file(type(handler))
-            if source is None:
-                continue
-            path = Path(source).resolve()
-            if not path_is_relative_to(path, _DAEMON_PACKAGE_DIR):
-                sources.add(path)
-        return sorted(sources)
-
-    @staticmethod
-    def _class_source_file(handler_class: type) -> str | None:
-        """File defining ``handler_class``, or ``None`` when it has none (dynamic class).
-
-        ``inspect`` resolves a class through ``sys.modules``, which a plugin
-        loaded straight from a file path may not be in; the code object of any
-        method the class itself defines names its file regardless.
-        """
-        try:
-            return inspect.getsourcefile(handler_class)
-        except (TypeError, OSError) as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason=(
-                    f"inspect found no source file for {handler_class!r}; falling back to the code "
-                    "objects of the methods it defines"
-                ),
-                # Expected for every plugin loaded from a file path, on every
-                # restart: a WARNING with a traceback here would be noise.
-                level=logging.DEBUG,
-            )
-        for member in vars(handler_class).values():
-            code = getattr(member, "__code__", None)
-            if code is not None:
-                return str(code.co_filename)
-        return None
-
-    @staticmethod
-    def _uncommitted_handler_source(cwd: Path, sources: Sequence[Path]) -> str | None:
-        """Describe the first handler source git reports as untracked/modified, else ``None``.
-
-        Sources outside the repository are skipped (git cannot judge them).
-        A git failure returns a reason string, so the caller holds the commit:
-        an uncommitted CLAUDE.md is visible, a wrong commit is history.
-        """
-        if not sources:
-            return None
-        top = run_git(cwd, "rev-parse", "--show-toplevel")
-        if top.returncode != 0:
-            return "git could not locate the repository root"
-        root = Path(top.stdout.strip()).resolve()
-        inside: list[str] = []
-        for source in sources:
-            if path_is_relative_to(source, root):
-                inside.append(str(source))
-            else:
-                logger.debug("ClaudeMdInjector: handler source %s is outside the repo", source)
-        if not inside:
-            return None
-        status = run_git(cwd, "status", "--porcelain", "--", *inside)
-        if status.returncode != 0:
-            return "git status of the handler sources failed"
-        lines = [line for line in status.stdout.splitlines() if line.strip()]
-        return lines[0][3:] if lines else None
 
     def _write_reconciling_concurrent_edits(self, claude_md_path: Path, generated: str) -> bool:
         """Replace the generated block without discarding anything else.
@@ -1113,8 +1107,8 @@ class ClaudeMdInjector:
         A whole-file read-modify-write across that window silently discards
         anything that landed in it. That is not theoretical — in this repository
         CLAUDE.md was written byte-identical to a snapshot taken three minutes
-        earlier, dropping a line added in between, and ``_auto_commit_if_dirty``
-        then committed the result so the loss left no trace.
+        earlier, dropping a line added in between, and an automatic commit
+        then recorded the result so the loss left no trace.
 
         ``_is_user_content_preserved`` cannot see this: it compares ``original``
         against an ``updated`` derived from that same ``original``, so it checks
@@ -1254,183 +1248,6 @@ class ClaudeMdInjector:
                 exc,
             )
             return content
-
-    @staticmethod
-    def _auto_commit_if_dirty(
-        claude_md_path: Path,
-        handler_sources: Sequence[Path] = (),
-        branches: "BranchesConfig | None" = None,
-    ) -> None:
-        """Auto-commit CLAUDE.md if it has uncommitted changes.
-
-        Refused unless HEAD is attached to a home branch (``branches.home``):
-        a commit on a feature branch or a detached HEAD is how stray branches
-        and dangling commits get made.
-
-        Held back while any of ``handler_sources`` (plugin/project handler
-        files the block documents) is untracked or modified: the commit would
-        record a rule no committed code declares (GitHub #172).
-
-        Prevents LLMs from seeing a dirty CLAUDE.md after daemon restart
-        and attempting to revert or stash it. Only commits CLAUDE.md —
-        never touches other staged files. Advisory: logs errors but
-        never raises.
-
-        Runs on the daemon STARTUP path, and a restart is mandated after every
-        handler change — so this executes precisely when an agent is likely to be
-        running git in the same working tree. Every git invocation therefore goes
-        through :func:`run_git`, which declines git's OPTIONAL index lock: before
-        that, merely asking whether CLAUDE.md was dirty rewrote the index and took
-        ``.git/index.lock`` on every single start (Plan 00246).
-        """
-        cwd = claude_md_path.parent
-        filename = str(claude_md_path.name)
-
-        if run_git(cwd, "rev-parse", "--git-dir").returncode != 0:
-            return  # Not a git repo — nothing to commit
-
-        # Check if CLAUDE.md has changes (staged or unstaged). Costs no lock.
-        status = run_git(cwd, "status", "--porcelain", filename)
-        status_line = status.stdout.strip()
-        if not status_line:
-            return  # CLAUDE.md is clean — no commit needed
-
-        off_home = _off_home_reason(cwd, branches)
-        if off_home is not None:
-            logger.info("ClaudeMdInjector: not auto-committing %s: %s", filename, off_home)
-            return
-        if branches is not None and not branches.home_commit:
-            logger.info(
-                "ClaudeMdInjector: wrote %s but not committing it (branches.home_commit: "
-                "false); include it in your next pull request",
-                filename,
-            )
-            return
-        if run_git(cwd, "rev-parse", "--verify", "--quiet", _GIT_HEAD_REF).returncode != 0:
-            logger.info(
-                "ClaudeMdInjector: not auto-committing %s: the repository has no commit yet, and "
-                "the daemon never creates the root commit",
-                filename,
-            )
-            return
-
-        held_by = ClaudeMdInjector._uncommitted_handler_source(cwd, handler_sources)
-        if held_by is not None:
-            logger.info(
-                "ClaudeMdInjector: not auto-committing %s: handler source %s is not committed "
-                "yet; commit it and the next restart will commit the CLAUDE.md block",
-                claude_md_path,
-                held_by,
-            )
-            return
-
-        # Read once: the marker check and the commit message both judge it.
-        # Plan 00466 N211: this commit never passes the PreToolUse
-        # conflict_marker_commit_gate, so it refuses a marker itself.
-        # Ledger 00466 N224: text the marker check never saw is never committed.
-        # A file that vanished is named as such; any other read error propagates
-        # to inject(), which logs it, and nothing unread is committed.
-        if not claude_md_path.is_file():
-            logger.info(
-                "ClaudeMdInjector: %s vanished before its auto-commit; not auto-committing",
-                claude_md_path,
-            )
-            return
-        content = claude_md_path.read_text(encoding="utf-8", errors="replace")
-        markers = find_conflict_markers_in_text(content)
-        if markers:
-            logger.warning(
-                "ClaudeMdInjector: %s holds merge-conflict markers; not auto-committing:\n%s",
-                claude_md_path,
-                describe_markers(markers),
-            )
-            return
-
-        # Stage ONLY when git does not know the path yet. `commit --only <path>`
-        # scopes the commit to that path by itself, so for a tracked CLAUDE.md
-        # staging is a second index lock for nothing — but on an UNTRACKED path
-        # `--only` fails outright with `pathspec ... did not match any file(s)`,
-        # which is what a first install has.
-        if status_line.startswith(_UNTRACKED_STATUS_PREFIX):
-            # GIT_COMMIT, not the default: `add` takes the same REQUIRED index
-            # lock and writes the same index as the commit below, and the reason
-            # that constant is 30s is that subprocess KILLS the child on expiry —
-            # killing git mid-index-write is itself how `.git/index.lock` gets
-            # orphaned, which is the failure this whole area exists to avoid.
-            # These are the only two lock-taking writes left here, so they must
-            # share a budget that cannot cause it (Plan 00248 F4).
-            stage = run_git(
-                cwd,
-                "add",
-                filename,
-                timeout=scaled_timeout(Timeout.GIT_COMMIT, Timeout.GIT_COMMIT_MAX),
-            )
-            if stage.returncode != 0:
-                ClaudeMdInjector._log_git_failure("staging", stage)
-                return
-
-        # Commit with a message that reflects WHAT is actually in the commit.
-        commit = run_git(
-            cwd,
-            "commit",
-            "--only",
-            filename,
-            "-m",
-            ClaudeMdInjector._commit_message(cwd, filename, content),
-            timeout=scaled_timeout(Timeout.GIT_COMMIT, Timeout.GIT_COMMIT_MAX),
-        )
-        if commit.returncode != 0:
-            ClaudeMdInjector._log_git_failure("commit", commit)
-            return
-
-        logger.info("ClaudeMdInjector: auto-committed CLAUDE.md changes")
-
-    @staticmethod
-    def _log_git_failure(step: str, result: subprocess.CompletedProcess[str]) -> None:
-        """Report a failed auto-commit step, loudly when the index lock is held.
-
-        Contention with the agent's own git is the one failure mode worth
-        interrupting for, because its visible symptom appears somewhere else
-        entirely — a stale lock file, or an unrelated git command refusing to
-        run. Anything else here is a genuinely advisory failure and stays at
-        ``debug``.
-        """
-        reason = result.stderr.strip()
-        if _INDEX_LOCK_MARKER in reason:
-            logger.warning(
-                "ClaudeMdInjector: auto-commit %s blocked — another git process holds "
-                "the index lock (rc=%d): %s",
-                step,
-                result.returncode,
-                reason,
-            )
-            return
-        logger.debug(
-            "ClaudeMdInjector: auto-commit %s failed (rc=%d): %s", step, result.returncode, reason
-        )
-
-    @staticmethod
-    def _commit_message(cwd: Path, filename: str, current: str) -> str:
-        """Pick the message that is TRUE of what this commit contains.
-
-        Compares the content OUTSIDE the generated block against the committed
-        version. If it differs, the commit carries hand-written changes the
-        daemon did not author, and must not describe itself as a regeneration.
-        ``current`` is the working-tree text the caller has already read.
-
-        A file with no committed version yet (first commit, or a rename) has
-        nothing to compare against, so it keeps the plain message — there is no
-        prior user content that could be silently swept in.
-        """
-        show = run_git(cwd, "show", f"{_GIT_HEAD_REF}:./{filename}")
-        if show.returncode != 0:
-            return _COMMIT_MESSAGE_GENERATED
-
-        committed_user_content = ClaudeMdInjector._extract_user_content(show.stdout)
-        current_user_content = ClaudeMdInjector._extract_user_content(current)
-        if committed_user_content == current_user_content:
-            return _COMMIT_MESSAGE_GENERATED
-        return _COMMIT_MESSAGE_WITH_USER_EDITS
 
     @staticmethod
     def _extract_user_content(content: str) -> str:

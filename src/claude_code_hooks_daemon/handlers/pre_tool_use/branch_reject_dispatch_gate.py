@@ -148,9 +148,9 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         tool_input = hook_input.get(HookInputField.TOOL_INPUT)
         if not isinstance(tool_input, dict):
             return False
-        return is_reviewer_dispatch(
-            _text(tool_input, _SUBAGENT_TYPE_FIELD), _text(tool_input, _PROMPT_FIELD)
-        )
+        subagent_type = _text(tool_input, _SUBAGENT_TYPE_FIELD)
+        prompt = _text(tool_input, _PROMPT_FIELD)
+        return is_reviewer_dispatch(subagent_type, prompt)
 
     def get_rules(self) -> list[Rule]:
         """The single Rule backing this handler's deny."""
@@ -173,6 +173,16 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         """Every read the gate needs, made before anything is written."""
         from claude_code_hooks_daemon.core import branch_reject
 
+        call = self._dispatch_call(hook_input)
+        store = branch_reject.RejectStore(
+            branch_reject.main_checkout(self._project_root()) / self._branches.reject.state_dir
+        )
+        return call, store
+
+    def _dispatch_call(self, hook_input: dict[str, Any]) -> DispatchCall:
+        """The call as either review route judges it: type, model tier, resume, definition."""
+        from claude_code_hooks_daemon.core import branch_reject
+
         tool_input = hook_input[HookInputField.TOOL_INPUT]
         root = self._project_root()
         main_model = spawner_model(hook_input, self._untracked_dir())
@@ -192,10 +202,7 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             shipped is not None
             and classify_agent(spec_by_name(shipped), root) is AgentAssetState.CURRENT
         )
-        store = branch_reject.RejectStore(
-            branch_reject.main_checkout(root) / self._branches.reject.state_dir
-        )
-        call = branch_reject.DispatchCall(
+        return branch_reject.DispatchCall(
             session_id=_hook_text(hook_input, HookInputField.SESSION_ID),
             tool_use_id=_hook_text(hook_input, HookInputField.TOOL_USE_ID),
             subagent_type=subagent_type,
@@ -204,11 +211,11 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
             resume=_RESUME_FIELD in tool_input,
             definition_current=definition_current,
         )
-        return call, store
 
     @staticmethod
-    def _deny(detail: str) -> GatingResult:
-        return GatingResult.deny(f"{RuleFormatter().headline(_RULE)}\n\n{detail}\n\n{_RULE.fix}.")
+    def _deny(detail: str, *, fix: str = _RULE.fix, blocked: str | None = None) -> GatingResult:
+        headline = RuleFormatter().headline(_RULE, blocked=blocked)
+        return GatingResult.deny(f"{headline}\n\n{detail}\n\n{fix}.")
 
     def get_claude_md(self) -> str | None:
         """Resident guidance: how to dispatch a reviewer so the gate admits it."""

@@ -10604,7 +10604,9 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. Breaks the coordinator's sync of main.
 
-**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted.
+**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted. Tracked as GitHub #648; Plan 00660 removes the auto-commit entirely.
+
+**Further evidence** (Plan 00650 Task 5.2, 11 December 2026): `bin/hooks-daemon restart` on a clean local `main`, fast-forwarded to `origin/main` while `batch/v3.79.1` held main frozen, created `a767edf3e` on local `main`, leaving it ahead 1 and unable to fast-forward.
 
 ### N916 — Playbook drift: tests 73 and 57 expect text the deny reasons no longer carry
 
@@ -10625,6 +10627,8 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. They fail in every session run.
 
 **Status**: ⬜ Open. Wanted: mark all three `harness_cannot_produce`.
+
+**Further evidence** (Plan 00650 Task 5.2, outside Code Mode, 11 December 2026): test 77's setup is still denied (R-SECRET-BASH-MENTION). Test 256 (LspEnforcement, Bash `rg`) has the same fixture-plugin cause as 250/251, so it should be `harness_cannot_produce` too.
 
 ### N918 — Test 66 (ProjectContainment) is pre-empted by Claude Code's own /tmp permission rule
 
@@ -10887,3 +10891,163 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: MEDIUM. A release can look blocked when it is not.
 
 **Status**: ⬜ Open. Wanted: count only plans whose status is live, or flag a stale In Progress with its own message rather than counting it as a blocker.
+
+### N944 — the apply pass's per-entry liveness re-check rebuilds its path index for every entry
+
+**Source**: Issue #617 fix, 2026-12-09 (Plan 00474).
+
+**Evidence**: `scratch_archive_facts.entry_in_use` builds a fresh `LivenessInputs` for each entry it re-checks before packing, so the sorted cwd and open-file index (`PathIndex`, issue #617) is rebuilt once per entry rather than once per process-table reading. The classification indexes once per reading; the re-check is still linear in held paths per entry, as it was before #617.
+
+**Severity**: LOW. The re-check runs only for entries about to be packed, and is no slower than before #617.
+
+**Status**: ⬜ Open. Wanted: cache the index on the `ProcessCwdReading` that `SharedReading` holds, so one reading is indexed once.
+
+### N945 — #639 merged green although it broke the creation-verdict git-call budget
+
+**Source**: #642 review, 11 December 2026 (Plan 00474).
+
+**Evidence**: after #639 landed, main's CI was red. `test_event_budgets` and the load-scaling test saw 4 git calls for the creation verdict against a budget of 3 (and [10, 10] where [10] was expected). The cause was #639's separate holder-copy ref read in `core/branch_creation.py`. It reproduced on a clean checkout of main; #642 fixed it by folding the holder refs into the single for-each-ref read. #639's own CI did not report the failure.
+
+**Severity**: MEDIUM. A budget gate that a merge can pass while main goes red is not a gate.
+
+**Status**: ⬜ Open. Wanted: find why #639's CI run did not fail. Candidates: the base moved between its CI and its merge; the budget tests sit in a leg #639's run skipped; or the run was green on a stale merge ref. Then close that gap, for example by requiring an up-to-date branch or re-running the budget leg on the merge commit.
+
+### N946 — 28 unit tests fail locally on a clean main checkout and pass in CI
+
+**Source**: #642 pre-push runs, 11 December 2026 (Plan 00474).
+
+**Evidence**: on a clean worktree of main, 27 tests under `tests/unit/qa` fail (llm_qa venv resolution, the main-moved check, the run_test_matrix child pytest), plus the project_containment polluter pair. The same tests pass in CI. Each local full run has to be diffed against clean main by hand to separate these from real failures.
+
+**Severity**: MEDIUM. Known-red local tests hide new failures and cost every pre-push run a manual comparison.
+
+**Status**: ⬜ Open. Wanted: find which environmental assumption each one makes (venv path, a main ref, a child interpreter) and make it hold locally or skip with a stated reason.
+
+### N947 — issue-report refuses a reproduction that mentions a slash-command as if it were an absolute path
+
+**Source**: filing #646, 11 December 2026 (Plan 00474).
+
+**Evidence**: a reproduction naming the release slash-command (a slash followed by "release") was refused with "an absolute path carries the project root ... (offending: '/release')". The token is a command word, not a path, and naming the command is the whole subject of that report. The workaround was to describe it in prose.
+
+**Severity**: LOW. The refusal fails safe, but it pushes an accurate report towards a less exact one.
+
+**Status**: ⬜ Open. Wanted: treat a single-segment token that matches a known slash-command, or has no further path separator and does not exist on disk, as not a path. Or name the exception in the refusal.
+
+### N950 — a full branch pool can block cutting a release the owner has authorised
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: with 12 open work branches against a cap of 10 plus grace, R-BRANCH-WIP-CAP refused starting new work. `release/*` is not exempt: `branches.protected_names` defaults to main, master, develop and trunk, and `integration_lines` and `exempt` default empty. So `release/<version>`, which RELEASING.md Step 1b requires, would have been refused after the human had authorised the release. It was avoided only by parking an unrelated branch.
+
+**Severity**: HIGH. A human-authorised release can be stopped by unrelated open work.
+
+**Status**: ⬜ Open. Wanted: exempt the release branch pattern from the creation cap (a default `exempt` or `integration_lines` entry, or a release-state-aware allowance while `untracked/release-state.json` names that branch). Add a regression test that a release branch can be created with a full pool.
+
+### N951 — branches already merged into main still count as open work under the "unstarted" rule
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: `core/branch_creation.py` `_unstarted_refnames` holds a local branch open when it has no commit of its own, sits at a default-branch commit and is younger than `unstarted_grace_hours` (24). Four local branches of finished agents' worktrees sat at main commits that were already merged. They counted as open and helped fill the pool to its refusal point. One was a finished sub-agent's branch whose worktree outlived it.
+
+**Severity**: MEDIUM. The rule exists to protect just-created work, but a branch whose worktree's agent has finished is not new work, and it crowds out real work.
+
+**Status**: ⬜ Open. Wanted: age the grace from the worktree's last activity or its agent's end rather than branch creation; or count an unstarted branch in a separate pool that does not block creation; or let the merged-worktree disposal reap a finished agent's worktree with only regenerable leftovers.
+
+### N952 — a commit on a parked branch silently un-parks it
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: `post-3800-followups` was parked to free a branch-pool slot for the release branch. The next commit on it (adding ledger entries) ended the park without any message, and the open pool went straight back to its refusal point. Only a re-run of `branch-preflight` showed it. A park records the tip it was taken at, so any new commit voids it.
+
+**Severity**: MEDIUM. A pause meant to free capacity disappears on ordinary bookkeeping, and the next branch creation is refused unexpectedly.
+
+**Status**: ⬜ Open. Wanted: either keep the park across commits until its expiry or an explicit unpark, or say so at commit time ("this commit ends the park on X; the open pool is now N/M").
+
+### N957 — main's CI skips the targeted QA tier that pull requests run
+
+**Source**: #647, 11 December 2026 (Plan 00474).
+
+**Evidence**: #642 merged green and introduced two static findings: `authored-path-stat` in `docs_qa/checks/scratch_reference.py` and semgrep `pathlib-quadratic-containment` in `core/merged_worktree_disposal.py`. Main's own CI on the merge didn't run the targeted code-tier QA, so nothing caught them until the next pull request (#647) ran that tier over the whole tree and failed on code it never touched.
+
+**Severity**: MEDIUM. A finding on main surfaces as an unrelated PR's failure, and the release PR inherits it.
+
+**Status**: ⬜ Open. Wanted: main's CI runs every check a pull request runs, so a landing that introduces a finding is red on main itself.
+
+### N958 — acceptance setup for tests 149/151 is denied by R-GIT-CHECKOUT-DISCARD outside Code Mode
+
+**Source**: Plan 00650 Task 5.2 (non-Code-Mode acceptance), 2026-12-11.
+
+**Evidence**: The AncestryPreservingMerge setup chains `git -C untracked/acceptance-ancestry-ff checkout -q -b topic ... checkout -q main`. As an ordinary Bash call it is denied by R-GIT-CHECKOUT-DISCARD ("the command runs more than the one `git checkout`"). In Code Mode it ran through the hook-free REPL `$` shell, so the drift was never seen. The same setup with `git switch` runs.
+
+**Severity**: LOW. Playbook drift: a non-Code-Mode run cannot set up two tests as written.
+
+**Status**: ⬜ Open. Wanted: the setup uses `git switch` / `git switch -c`.
+
+### N959 — the GitHub workflow lint prints nothing when actionlint is missing
+
+**Source**: Plan 00650 Task 5.2, 2026-12-11.
+
+**Evidence**: Acceptance test 202 wrote a faulty workflow with no actionlint on PATH. Kotlin, Swift and Ansible each print "lint tool not found"; the workflow lint printed nothing at all. Task 4.1 blamed Code Mode's message suppression, but this non-Code-Mode run shows the advisory is not emitted.
+
+**Severity**: LOW. A missing linter goes unnoticed, so the workflow is not checked.
+
+**Status**: ⬜ Open. Wanted: the same "tool not found" advisory as the other languages.
+
+### N960 — `CLAUDE/Plan/mkplan.bash` is tracked non-executable, while docs and deny messages say to run it directly
+
+**Source**: Plan 00650 Task 5.2, 2026-12-11.
+
+**Evidence**: `git ls-files -s CLAUDE/Plan/mkplan.bash` shows mode 100644. `CLAUDE/Plan/mkplan.bash --journal ...` fails with "Permission denied" (exit 126), but the hooks-daemon CLAUDE.md guidance and the R-JOURNAL-HAND-WRITTEN-ENTRY fix both tell agents to run it that way. `bash CLAUDE/Plan/mkplan.bash ...` works.
+
+**Severity**: LOW. Every agent following the instruction hits an error first.
+
+**Status**: ⬜ Open. Wanted: track it as 100755, or have the guidance say `bash CLAUDE/Plan/mkplan.bash`.
+
+### N961 — `issue-report` refuses a git ref name in the reproduction as a client-tree path
+
+**Source**: filing issue #666, 2026-12-11.
+
+**Evidence**: `bin/hooks-daemon issue-report --fields ...` refused a reproduction step naming the ref of the main branch in full (`refs/` + `heads/main`). It said "this path is the client's own code, not the daemon's, so it cannot be published", and gave the ref as the offending path. It is a git ref name, not a file in the user's tree, and it carries nothing private. Rewording the step to "the main branch's full ref name" let the report generate.
+
+**Severity**: LOW. A reporter has to reword an accurate reproduction, and the refusal names a "path" that is not one.
+
+**Status**: ⬜ Open. Wanted: the reproduction's path check skips git ref names (`refs/heads/`, `refs/remotes/`, `refs/tags/`).
+
+### N962 — niggle numbers are taken from main alone, so unpushed and unmerged branches keep colliding
+
+**Source**: hooks-daemon team, 11 December 2026 (Plan 00474).
+
+**Evidence**: N944 was written on two branches at once, and N961 again: one seat pushed N961 on a pull request while another held a local N961 on an unpushed stack. Each author picked the next number after the highest one it could see, which was main's ledger plus its own branch.
+
+**Severity**: LOW. A clash forces a renumbering commit before a push and leaves cross-references wrong until it is fixed.
+
+**Status**: ⬜ Open. Wanted: a niggle number is reserved when it is written, against every remote branch's ledger (and a local reservation record for unpushed work), not only main's.
+
+### N963 — the daemon runs `gh` against a remote that is not on GitHub, and logs the expected failure as a traceback
+
+**Source**: Plan 00654 live run, 12 December 2026 (client fixture with a local bare remote).
+
+**Evidence**: with the project's only remote a local path, the fixture daemon ran `gh` itself twice: `forge_settings_advisor` at SessionStart, and branch hygiene's `gh pr list`. Both failed with "none of the git remotes configured for this repository point to a known GitHub host", and branch hygiene logged a full traceback at WARNING for that case (`CLAUDE/Plan/Completed/00654-single-branch-repo-mode/evidence/live-run-261212/`).
+
+**Severity**: LOW. Wasted subprocess calls on every session start and hygiene pass in a project hosted anywhere but GitHub, and a WARNING traceback that reads like a fault for a normal setup.
+
+**Status**: ⬜ Open. Wanted: the `gh` callers check the remote is a GitHub host before running `gh`, and a non-GitHub remote is a quiet skip (one DEBUG line), not a WARNING traceback.
+
+### N964 — in single-branch mode the stop guard counts the regenerated CLAUDE.md block as a dirty tree: should it?
+
+**Source**: Plan 00654 live run, 12 December 2026; worded as a question by the coordinator.
+
+**Evidence**: in `branches.mode: single-branch` the stop guard judges the default branch, and `_is_dirty` (`core/branch_stop_guard.py`) counts any `git status --porcelain` output. Plan 00660 makes the daemon write the regenerated guidance block into CLAUDE.md and never commit it (owner rule, issue #648). So after a regeneration on main, the stop guard asks the agent to commit CLAUDE.md, which recreates the generated-churn commits Plan 00660 stopped, only made by the agent instead of the daemon. Against that, 00660's own decision table (row "A home branch, `branches.mode: single-branch`") reads "Written, uncommitted; SessionStart says to commit it", so the stop guard's ask matches 00660 as written; the question is whether that row is what #648 intends.
+
+**Severity**: LOW to MEDIUM. Every regeneration in a single-branch project turns into an agent commit of generated content, against 00660's intent.
+
+**Status**: ⬜ Open, a question for the owner. Should a change confined to the generated `<hooksdaemon>` block count as dirty for the stop guard? Options: (a) yes, as today, so the agent commits it; (b) the stop guard ignores a diff confined to the generated block, so it stays uncommitted as in feature-branch mode; (c) something else 00660's owner prefers. No behaviour change before the v3.80.0 release (coordinator, 12 December 2026).
+
+### N965 — the plan index statistics drift from the tree: Completed is 3 over the folder count and Total lags the counter
+
+**Source**: review of PR 669 (the 00654 and 00660 archive), 12 December 2026.
+
+**Evidence**: `plan-qa --sweep`'s stats-recount gave Completed 552 on that branch, but the reviewer counted 549 `Completed/` folders on the branch and 547 on main, against main's stated 550: an offset of 3 that predates the PR. `Total Plans Created: 652` in the same section lags the `hooksdaemon.latestPlanNumber` counter, which is at 661 or above, and the folder-to-number reconciliation paragraph still sums the old figures.
+
+**Severity**: LOW. A reader can't trust the statistics, and each archiving commit copies the recount's number without a way to see that it disagrees with the tree.
+
+**Status**: ⬜ Open. Wanted: one counting rule shared by the stats-recount check and the README's stated method (decide whether the recount includes something the folder count does not), Total taken from the counter, and the reconciliation paragraph regenerated or dropped.

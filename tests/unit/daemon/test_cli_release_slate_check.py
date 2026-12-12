@@ -58,7 +58,7 @@ def _undetermined_report() -> SlateReport:
 
 
 def _args(**overrides: object) -> argparse.Namespace:
-    values: dict[str, object] = {"accept": False, "json": False}
+    values: dict[str, object] = {"accept": False, "json": False, "consume": None}
     values.update(overrides)
     return argparse.Namespace(**values)
 
@@ -380,3 +380,58 @@ class TestTheSubcommandIsRegistered:
         out = capsys.readouterr().out
         assert "--accept" in out
         assert "--json" in out
+
+
+class TestConsumeOnPass:
+    """#646 part B: ``--consume`` uses the teamchat authorisation up only on a 0 exit."""
+
+    def _run(
+        self, report: SlateReport, *, accept: bool = False, fail: str = ""
+    ) -> tuple[int, list[str]]:
+        seen: list[str] = []
+
+        def consume(event: str) -> None:
+            if fail:
+                raise cli.ReleaseAuthoriseError(fail)
+            seen.append(event)
+
+        code = cli.cmd_release_slate_check(
+            _args(accept=accept, consume="teamchat:$evt1"),
+            collect=lambda: report,
+            consume=consume,
+        )
+        return code, seen
+
+    def test_clean_consumes_once(self) -> None:
+        code, seen = self._run(_report(clean=True))
+        assert code == cli.RELEASE_SLATE_CLEAN
+        assert seen == ["teamchat:$evt1"]
+
+    def test_in_flight_does_not_consume(self) -> None:
+        code, seen = self._run(_report(clean=False))
+        assert code == cli.RELEASE_SLATE_IN_FLIGHT
+        assert seen == []
+
+    def test_accepted_in_flight_consumes(self) -> None:
+        code, seen = self._run(_report(clean=False), accept=True)
+        assert code == cli.RELEASE_SLATE_CLEAN
+        assert seen == ["teamchat:$evt1"]
+
+    def test_undetermined_does_not_consume(self) -> None:
+        code, seen = self._run(_undetermined_report())
+        assert code == cli.RELEASE_SLATE_UNDETERMINED
+        assert seen == []
+
+    def test_a_consume_that_refuses_aborts(self, capsys: pytest.CaptureFixture[str]) -> None:
+        code, _ = self._run(_report(clean=True), fail="refused: the authorisation is missing")
+        assert code == cli.RELEASE_SLATE_UNDETERMINED
+        assert "the authorisation is missing" in capsys.readouterr().err
+
+    def test_without_consume_nothing_is_consumed(self) -> None:
+        def consume(_event: str) -> None:
+            raise AssertionError("consume must not run without --consume")
+
+        code = cli.cmd_release_slate_check(
+            _args(), collect=lambda: _report(clean=True), consume=consume
+        )
+        assert code == cli.RELEASE_SLATE_CLEAN

@@ -102,13 +102,14 @@ class TestBudgetOrdering:
         assert Timeout.GIT_WORKTREE_UNDO_CALLS == 10
         expected = (
             attempts * Timeout.GIT_WORKTREE_ADD_MAX
+            + Timeout.GIT_WORKTREE_SEED_BASE
             + Timeout.GIT_WORKTREE_CLEANUP_MAX * cleanup_calls
             + Timeout.GIT_BRANCH_METADATA_MAX * Timeout.GIT_BRANCH_CREATION_CALLS
             + (Timeout.GIT_CREATOR_LOCK_WAIT_MAX + Timeout.GIT_BRANCH_METADATA_MAX)
             * Timeout.GIT_BRANCH_RECORD_CALLS
         )
         assert Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_CREATE] == expected
-        assert expected == 540
+        assert expected == 560
 
     def test_a_timed_out_add_and_its_retry_at_the_ceiling_fit_the_budget(
         self, tmp_path: Path

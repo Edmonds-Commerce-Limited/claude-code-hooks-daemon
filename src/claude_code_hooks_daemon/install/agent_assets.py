@@ -189,8 +189,9 @@ def _fact_check_feed_enabled(config: Config) -> bool:
 
 
 def _always_enabled(_config: Config) -> bool:
-    # The removal vote is unconditional, so the reviewer it dispatches is
-    # deployed everywhere; a flag gating only the agent would just break the route.
+    # The removal vote and the reviewed scratch clearing are unconditional, so the
+    # reviewers they dispatch are deployed everywhere; a flag gating only the agent
+    # would just break the route.
     return True
 
 

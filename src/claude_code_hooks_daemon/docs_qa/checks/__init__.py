@@ -8,6 +8,7 @@ from claude_code_hooks_daemon.docs_qa.checks import (
     at_import_census,
     duplicate_block,
     generated_doc_hand_edit,
+    linear_history_guidance,
     module_doc_budget,
     plan_promotion_disposition,
     pointer_resolves,
@@ -15,6 +16,7 @@ from claude_code_hooks_daemon.docs_qa.checks import (
     quote_source_stale,
     rules_file_orphan_shrink,
     rules_file_shape,
+    scratch_reference,
     source_tree_markdown,
     unenforced_approval_gate,
     unlisted_fake_value,
@@ -40,4 +42,6 @@ def all_checks() -> tuple[CheckSpec, ...]:
         *unenforced_approval_gate.CHECKS,
         *unlisted_fake_value.CHECKS,
         *untracked_evidence_citation.CHECKS,
+        *scratch_reference.CHECKS,
+        *linear_history_guidance.CHECKS,
     )

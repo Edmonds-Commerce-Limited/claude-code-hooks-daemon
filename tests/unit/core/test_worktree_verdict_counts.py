@@ -13,7 +13,6 @@ from claude_code_hooks_daemon.core.worktree_verdict import (
 
 _KEEP = WorktreeVerdict(VerdictKind.KEEP, "x", keep=KeepReason.UNMERGED)
 _REMOVE = WorktreeVerdict(VerdictKind.REMOVE, "nothing")
-_REMOVE_SCRATCH = WorktreeVerdict(VerdictKind.REMOVE, "scratch", scratch_first=True)
 _HUMAN = WorktreeVerdict(VerdictKind.HUMAN, "git could not say")
 _FOREIGN = WorktreeVerdict(VerdictKind.HUMAN, "other side", foreign_side=True)
 _COMMAND = "hooks-daemon worktree-reap --reap"
@@ -21,9 +20,9 @@ _COMMAND = "hooks-daemon worktree-reap --reap"
 
 class TestCounting:
     def test_each_verdict_is_counted_once_in_its_own_group(self) -> None:
-        counts = count_verdicts([_KEEP, _KEEP, _REMOVE, _REMOVE_SCRATCH, _HUMAN, _FOREIGN])
+        counts = count_verdicts([_KEEP, _KEEP, _REMOVE, _HUMAN, _FOREIGN])
         assert counts == VerdictCounts(
-            kept=2, removable=2, removable_scratch=1, human=1, foreign_side=1, incomplete=False
+            kept=2, removable=1, human=1, foreign_side=1, incomplete=False
         )
 
     def test_a_foreign_side_worktree_is_not_also_a_human_one(self) -> None:
@@ -32,7 +31,7 @@ class TestCounting:
         assert counts.foreign_side == 1
 
     def test_nothing_is_nothing(self) -> None:
-        assert count_verdicts([]) == VerdictCounts(0, 0, 0, 0, 0, False)
+        assert count_verdicts([]) == VerdictCounts(0, 0, 0, 0, False)
 
     def test_an_unfinished_read_is_carried(self) -> None:
         assert count_verdicts([_KEEP], incomplete=True).incomplete is True
@@ -41,16 +40,15 @@ class TestCounting:
 class TestSummaryLines:
     def test_every_group_is_counted_and_each_removable_group_names_its_command(self) -> None:
         lines = verdict_summary(
-            count_verdicts([_KEEP, _REMOVE, _REMOVE_SCRATCH, _HUMAN, _FOREIGN]),
+            count_verdicts([_KEEP, _REMOVE, _HUMAN, _FOREIGN]),
             reap_command=_COMMAND,
         )
         text = "\n".join(lines)
         assert "1 kept" in text
-        assert "2 removable" in text
+        assert "1 removable" in text
         assert "1 human" in text
         assert "1 foreign-side" in text
         assert f"`{_COMMAND}`" in text
-        assert "1 archives its scratch" in text
 
     def test_no_removable_group_means_no_clear_command(self) -> None:
         lines = verdict_summary(count_verdicts([_KEEP, _HUMAN]), reap_command=_COMMAND)

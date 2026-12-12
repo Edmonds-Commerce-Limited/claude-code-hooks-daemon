@@ -1,6 +1,7 @@
 # Plan 00650: code mode dogfood research
 
-**Status**: In Progress
+**Status**: Blocked
+**Blocked by**: the owner. The two open tasks (1.5(a), 4.2) need a teammate seat with a permission mode that asks; only someone on the host can launch it. The non-Code-Mode seat (Tasks 5.1, 5.2) runs bypassPermissions. Asked as hooks-daemon questions-room Q11 (`$rTJqDd2rn4b2FFFZBtD8fR-5YtMGyx_pYFBdURZpwOw`).
 **Created**: 2026-12-07
 **Owner**: dev
 **Priority**: Medium
@@ -147,12 +148,15 @@ Mode on for this repo's own sessions and proves the guards hold there.
 Owner direction (`JOURNAL/2026-12-09/090015Z-decision-7eb019.md`): Code Mode and non-Code-Mode are both supported for
 now, so acceptance runs in both.
 
-- [ ] ⬜ **Task 5.1**: Non-Code-Mode teammate seat, for acceptance and for
-  triaging non-Code-Mode reports. Launch requested from lts-ops; its host env
+- [x] ✅ **Task 5.1**: Non-Code-Mode teammate seat, for acceptance and for
+  triaging non-Code-Mode reports. Its host env
   sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0`, because `.claude/ccy/ccy.env`
-  defaults it on
-- [ ] ⬜ **Task 5.2**: The Task 5.1 seat runs the acceptance playbook in
-  non-Code-Mode
+  defaults it on. The seat is `claude-code-hooks-daemon.4` (no `REPL`; Grep and
+  Glob not offered; bypassPermissions, so it does not serve Task 1.5(a))
+- [x] ✅ **Task 5.2**: The Task 5.1 seat runs the acceptance playbook in
+  non-Code-Mode. 202 tests, 183 pass, no handler failure. The rest are terse
+  repeat-reason pattern misses, missing lint tools, Grep/Glob not offered, and
+  playbook drift; see `subagent-reports/261211-acceptance-non-code-mode-opus.md`
 - [x] ✅ **Task 5.3**: The bug reporters record Code Mode: `bug-report` and
   `issue-report` carry a "Code Mode" line: requested from the env var (shared
   `utils/code_mode.py`), and when this project's daemon last saw a `REPL`
@@ -168,7 +172,7 @@ now, so acceptance runs in both.
 - [x] Every blocking guard that covers searches covers `Grep` and `Glob` too
   (Task 2.3).
 - [x] Acceptance tests pass in a Code Mode session of this repo.
-- [ ] Acceptance tests pass in a non-Code-Mode teammate session (Tasks 5.1, 5.2).
+- [x] Acceptance tests pass in a non-Code-Mode teammate session (Tasks 5.1, 5.2).
 - [x] `bug-report` and `issue-report` bodies state whether Code Mode was
   requested and when the daemon last saw a REPL tool call (Task 5.3).
 - [x] `REPL` hook payload contracts are committed

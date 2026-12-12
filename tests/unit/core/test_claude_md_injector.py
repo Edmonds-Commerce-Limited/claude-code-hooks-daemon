@@ -10,7 +10,6 @@ from unittest.mock import patch
 import pytest
 
 from claude_code_hooks_daemon.constants.claude_md_format import ClaudeMdRulesFormat
-from claude_code_hooks_daemon.constants.timeout import Timeout
 
 _OPEN_TAG = "<hooksdaemon>"
 _CLOSE_TAG = "</hooksdaemon>"
@@ -51,8 +50,12 @@ def _seed_repo_without_a_claude_md(root: Path) -> None:
     subprocess.run(["git", "commit", "-m", "seed"], cwd=root, capture_output=True, check=True)
 
 
-def _init_git_repo(path: Path) -> None:
-    """Initialise a git repo with an initial commit containing CLAUDE.md."""
+def _init_git_repo(path: Path, work_branch: bool = True) -> None:
+    """Initialise a git repo with an initial commit containing CLAUDE.md.
+
+    HEAD is left on a work branch unless ``work_branch`` is False, which keeps it
+    on the branch ``git init`` created (a home branch).
+    """
     subprocess.run(["git", "init"], cwd=path, capture_output=True, check=True)
     subprocess.run(
         ["git", "config", "user.email", "test@test.com"], cwd=path, capture_output=True, check=True
@@ -64,6 +67,10 @@ def _init_git_repo(path: Path) -> None:
     claude_md.write_text("# Project\n")
     subprocess.run(["git", "add", "CLAUDE.md"], cwd=path, capture_output=True, check=True)
     subprocess.run(["git", "commit", "-m", "Initial"], cwd=path, capture_output=True, check=True)
+    # The daemon writes CLAUDE.md, uncommitted, on a work branch; a feature-branch
+    # home is left alone. Tests of the write path start on a work branch.
+    if work_branch:
+        subprocess.run(["git", "checkout", "-b", "work"], cwd=path, capture_output=True, check=True)
 
 
 class _StubHandler:
@@ -539,33 +546,30 @@ class TestClaudeMdInjectorContentLossProtection:
 class TestClaudeMdInjectorAutoCommit:
     """Tests for auto-committing CLAUDE.md after injection."""
 
-    def test_auto_commits_when_claude_md_dirty(self, tmp_path: Path) -> None:
-        """Injection auto-commits CLAUDE.md when content changes in a git repo."""
+    def test_writes_claude_md_uncommitted_when_content_changes(self, tmp_path: Path) -> None:
+        """Injection on a work branch leaves CLAUDE.md dirty and HEAD untouched."""
         from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
 
         _init_git_repo(tmp_path)
+        head_before = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
+        ).stdout
 
         handler = _StubHandler("h", "## H\n\nContent.")
-        injector = ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler])
-        injector.inject()
+        ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
 
-        # CLAUDE.md should be clean after inject (auto-committed)
-        result = subprocess.run(
+        assert _OPEN_TAG in (tmp_path / "CLAUDE.md").read_text()
+        status = subprocess.run(
             ["git", "status", "--porcelain", "CLAUDE.md"],
             cwd=tmp_path,
             capture_output=True,
             text=True,
         )
-        assert result.stdout.strip() == "", "CLAUDE.md should be clean after auto-commit"
-
-        # Verify commit message
-        log = subprocess.run(
-            ["git", "log", "--oneline", "-1"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-        )
-        assert "hooks daemon" in log.stdout.lower()
+        assert status.stdout.strip().startswith("M"), "CLAUDE.md should be left modified"
+        head_after = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
+        ).stdout
+        assert head_after == head_before, "the daemon must never commit CLAUDE.md"
 
     def test_a_claude_md_holding_conflict_markers_is_not_auto_committed(
         self, tmp_path: Path
@@ -593,170 +597,32 @@ class TestClaudeMdInjectorAutoCommit:
         assert head_after == head_before, "a conflict marker was auto-committed"
         assert f"{close_marker} main" in (tmp_path / "CLAUDE.md").read_text().splitlines()
 
-    def test_a_vanished_claude_md_is_not_auto_committed(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """Ledger 00466 N224: a CLAUDE.md deleted before the read is not committed.
-
-        Main read the file inside `_commit_message`, so a deletion raised there
-        and `inject()` logged a misleading "check file permissions" warning.
-        Git still reports the deletion as dirty, so the injector must name the
-        real cause and leave HEAD alone.
-        """
-        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
-
-        _init_git_repo(tmp_path)
-        claude_md = tmp_path / "CLAUDE.md"
-        claude_md.unlink()
-        head_before = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
-        ).stdout
-
-        with caplog.at_level(
-            logging.INFO, logger="claude_code_hooks_daemon.core.claude_md_injector"
-        ):
-            ClaudeMdInjector._auto_commit_if_dirty(claude_md)
-
-        head_after = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
-        ).stdout
-        assert head_after == head_before
-        assert "vanished" in caplog.text
-        assert "permission" not in caplog.text.lower()
-
-    def test_an_unreadable_claude_md_is_not_auto_committed(self, tmp_path: Path) -> None:
-        """Ledger 00466 N224: text the marker check never saw is never committed.
-
-        A read error propagates to `inject()`, which logs it; committing
-        unread text would record a marker the check never saw.
-        """
-        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
-
-        _init_git_repo(tmp_path)
-        claude_md = tmp_path / "CLAUDE.md"
-        claude_md.write_text("# Project\n\nedited\n")
-        head_before = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
-        ).stdout
-
-        real_read_text = Path.read_text
-
-        def _read_text(path: Path, *args: Any, **kwargs: Any) -> str:
-            if path == claude_md:
-                raise PermissionError("denied")
-            return real_read_text(path, *args, **kwargs)
-
-        with patch.object(Path, "read_text", _read_text), pytest.raises(PermissionError):
-            ClaudeMdInjector._auto_commit_if_dirty(claude_md)
-
-        head_after = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
-        ).stdout
-        assert head_after == head_before
-
-    def test_commit_message_flags_edits_from_outside_the_generated_block(
+    def test_first_injection_into_an_existing_file_keeps_the_prose_and_commits_nothing(
         self, tmp_path: Path
     ) -> None:
-        """A hand edit swept into the auto-commit must not be labelled a regeneration.
-
-        The auto-commit deliberately commits the WHOLE file — its purpose is to
-        stop an agent seeing a dirty CLAUDE.md and trying to revert it. But it
-        gates only on "is the file dirty?", so a developer's in-progress edits
-        land under a message claiming the daemon regenerated handler guidance.
-        That is how a real change gets skipped in review, which is exactly what
-        happened to this repository's own commit b355fd75.
-        """
+        """A hand-written CLAUDE.md with no block gains one; the prose survives, HEAD is unmoved."""
         from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
-
-        _init_git_repo(tmp_path)
-        handler = _StubHandler("h", "## H\n\nContent.")
-        ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
-
-        # A hand edit OUTSIDE the generated block, left uncommitted.
-        claude_md = tmp_path / "CLAUDE.md"
-        claude_md.write_text(
-            claude_md.read_text(encoding="utf-8") + "\n\nHand-written prose.\n",
-            encoding="utf-8",
-        )
-
-        ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
-
-        message = subprocess.run(
-            ["git", "log", "-1", "--pretty=%B"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout
-        assert "regenerated CLAUDE.md handler guidance" not in message, (
-            "commit swept up an edit from outside the generated block but still "
-            f"claims to be a regeneration: {message!r}"
-        )
-        assert "outside" in message.lower()
-
-    def test_commit_message_stays_plain_for_a_pure_regeneration(self, tmp_path: Path) -> None:
-        """Only the generated block changed — the original message is correct."""
-        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
-
-        _init_git_repo(tmp_path)
-        ClaudeMdInjector(
-            workspace_root=tmp_path,
-            handlers=[_StubHandler("h", "## H\n\nOne.")],
-            promoted_handlers=["h"],
-        ).inject()
-        ClaudeMdInjector(
-            workspace_root=tmp_path,
-            handlers=[_StubHandler("h", "## H\n\nTwo.")],
-            promoted_handlers=["h"],
-        ).inject()
-
-        message = subprocess.run(
-            ["git", "log", "-1", "--pretty=%B"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout
-        assert "regenerated CLAUDE.md handler guidance" in message
-
-    def test_first_injection_into_an_existing_file_does_not_crash(self, tmp_path: Path) -> None:
-        """HEAD has no <hooksdaemon> block at all — the comparison must still work.
-
-        On a client's very first daemon start, the committed CLAUDE.md is
-        hand-written with no block, so `_extract_user_content` returns the whole
-        file for HEAD and only the outside-the-block part for the new content.
-        The markdown formatter may also reflow the human's prose. Whichever
-        message comes out, it must be one of the two real ones and the commit
-        must succeed.
-        """
-        from claude_code_hooks_daemon.core.claude_md_injector import (
-            _COMMIT_MESSAGE_GENERATED,
-            _COMMIT_MESSAGE_WITH_USER_EDITS,
-            ClaudeMdInjector,
-        )
 
         _init_git_repo(tmp_path)
         claude_md = tmp_path / "CLAUDE.md"
         claude_md.write_text("# Project\n\nHand-written, no block here.\n", encoding="utf-8")
         subprocess.run(["git", "add", "CLAUDE.md"], cwd=tmp_path, check=True)
         subprocess.run(["git", "commit", "-m", "hand-written"], cwd=tmp_path, check=True)
+        head_before = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
+        ).stdout
 
         ClaudeMdInjector(
             workspace_root=tmp_path, handlers=[_StubHandler("h", "## H\n\nContent.")]
         ).inject()
 
-        assert "Hand-written, no block here." in claude_md.read_text(encoding="utf-8")
-        message = subprocess.run(
-            ["git", "log", "-1", "--pretty=%B"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-        assert message in (
-            _COMMIT_MESSAGE_GENERATED,
-            _COMMIT_MESSAGE_WITH_USER_EDITS.strip(),
-        ), f"unexpected auto-commit message: {message!r}"
+        written = claude_md.read_text(encoding="utf-8")
+        assert "Hand-written, no block here." in written
+        assert _OPEN_TAG in written
+        head_after = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
+        ).stdout
+        assert head_after == head_before
 
     def test_no_commit_when_content_unchanged(self, tmp_path: Path) -> None:
         """No extra commit when CLAUDE.md content is identical (idempotent)."""
@@ -826,8 +692,8 @@ class TestClaudeMdInjectorAutoCommit:
             "A"
         ), "other.txt should still be staged, not committed"
 
-    def test_auto_commit_failure_does_not_raise(self, tmp_path: Path) -> None:
-        """If git commit fails for any reason, inject still succeeds."""
+    def test_git_failure_does_not_raise(self, tmp_path: Path) -> None:
+        """If git cannot be run, inject does not raise; it reads as "not a repository"."""
         from unittest.mock import patch
 
         from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
@@ -838,14 +704,12 @@ class TestClaudeMdInjectorAutoCommit:
         injector = ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler])
 
         with patch(
-            "claude_code_hooks_daemon.core.claude_md_injector.subprocess.run",
+            "claude_code_hooks_daemon.utils.git_repo.subprocess.run",
             side_effect=OSError("git not found"),
         ):
             injector.inject()  # Must not raise
 
-        # CLAUDE.md should still be updated even if commit failed
-        content = (tmp_path / "CLAUDE.md").read_text()
-        assert _OPEN_TAG in content
+        assert _OPEN_TAG in (tmp_path / "CLAUDE.md").read_text()
 
 
 def _index_identity(repo: Path) -> tuple[int, int]:
@@ -915,185 +779,19 @@ class TestAutoCommitDoesNotFightTheAgentForTheIndexLock:
             "would pass vacuously — fix the fixture, not the assertion"
         )
 
-    def test_a_tracked_claude_md_is_not_staged_before_committing(self, tmp_path: Path) -> None:
-        """`commit --only` scopes to the path itself, so staging is a wasted lock."""
-        from unittest.mock import patch
-
-        from claude_code_hooks_daemon.core import claude_md_injector as module
-
-        _init_git_repo(tmp_path)
-        calls: list[tuple[str, ...]] = []
-        real = module.run_git
-
-        def spy(
-            cwd: Path, *args: str, timeout: float = Timeout.GIT_CONTEXT
-        ) -> subprocess.CompletedProcess[str]:
-            calls.append(args)
-            return real(cwd, *args, timeout=timeout)
-
-        handler = _StubHandler("h", "## H\n\nContent.")
-        with patch.object(module, "run_git", spy):
-            module.ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
-
-        assert any(args and args[0] == "commit" for args in calls), calls
-        assert not any(args and args[0] == "add" for args in calls), (
-            f"CLAUDE.md was already tracked, so staging it took a second index "
-            f"lock for nothing: {calls}"
-        )
-
-    def test_an_untracked_claude_md_is_still_committed(self, tmp_path: Path) -> None:
-        """The case that makes the staging call load-bearing — first install.
-
-        `git commit --only <path>` FAILS on a path git does not know
-        (`pathspec … did not match any file(s)`), so dropping the staging call
-        outright would silently stop committing a brand-new CLAUDE.md. No
-        pre-existing test covered this: the fixtures all commit one first.
-        """
+    def test_writing_a_stale_block_takes_no_lock_either(self, tmp_path: Path) -> None:
+        """A write that changes the file is still lock-free: the daemon no longer commits."""
         from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
 
-        _seed_repo_without_a_claude_md(tmp_path)
-        assert not (tmp_path / "CLAUDE.md").exists(), "precondition: no CLAUDE.md yet"
+        _init_git_repo(tmp_path)
+        _make_index_stale(tmp_path)
+        before = _index_identity(tmp_path)
 
         handler = _StubHandler("h", "## H\n\nContent.")
         ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
 
-        tracked = subprocess.run(
-            ["git", "ls-files", "CLAUDE.md"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert tracked.stdout.strip() == "CLAUDE.md", (
-            "a brand-new CLAUDE.md was not committed — the staging call is "
-            "load-bearing for an untracked file"
-        )
-
-    def test_the_staging_call_is_bounded_like_the_commit_not_like_a_read(
-        self, tmp_path: Path
-    ) -> None:
-        """Plan 00248 F4: both lock-taking writes need the same generous budget.
-
-        The criterion is not "every call carries a timeout" — the migration met
-        that — but "no call that takes the index lock carries a budget that can
-        kill git mid-write". `git add` writes the same index as the commit, and
-        `GIT_COMMIT` is 30s precisely because `subprocess` KILLS the child on
-        expiry and a killed git is how `.git/index.lock` gets orphaned.
-
-        Staging only runs for an UNTRACKED CLAUDE.md, which is a first install —
-        so the tracked-file fixtures cannot see this call at all.
-        """
-        from unittest.mock import patch
-
-        from claude_code_hooks_daemon.constants.timeout import Timeout
-        from claude_code_hooks_daemon.core import claude_md_injector as module
-
-        _seed_repo_without_a_claude_md(tmp_path)
-
-        timeouts: dict[str, float] = {}
-        real = module.run_git
-
-        def spy(
-            cwd: Path, *args: str, timeout: float = Timeout.GIT_CONTEXT
-        ) -> subprocess.CompletedProcess[str]:
-            if args:
-                timeouts[args[0]] = timeout
-            return real(cwd, *args, timeout=timeout)
-
-        handler = _StubHandler("h", "## H\n\nContent.")
-        with patch.object(module, "run_git", spy):
-            module.ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
-
-        assert "add" in timeouts, (
-            "precondition: an untracked CLAUDE.md must reach the staging call, "
-            "or this test proves nothing: " + repr(timeouts)
-        )
-        assert Timeout.GIT_COMMIT <= timeouts["add"] <= Timeout.GIT_COMMIT_MAX, (
-            "`git add` takes the same REQUIRED index lock as the commit, so a "
-            "budget that can kill it mid-write orphans .git/index.lock — the "
-            "very failure this area exists to avoid: " + repr(timeouts)
-        )
-
-    def test_the_commit_is_bounded_generously_not_by_the_read_default(self, tmp_path: Path) -> None:
-        """A commit needs a longer bound than a read, and both need one.
-
-        Every git call here goes through `run_git`, so a timeout applies by
-        construction. The commit overrides the read default deliberately: it may
-        run the repo's pre-commit hooks, and `subprocess` KILLS the child when a
-        timeout expires — killing git mid-commit is itself how `.git/index.lock`
-        gets orphaned, so too tight a bound would cause the reported symptom
-        rather than prevent it.
-        """
-        from unittest.mock import patch
-
-        from claude_code_hooks_daemon.constants.timeout import Timeout
-        from claude_code_hooks_daemon.core import claude_md_injector as module
-
-        _init_git_repo(tmp_path)
-        timeouts: dict[str, float] = {}
-        real = module.run_git
-
-        def spy(
-            cwd: Path, *args: str, timeout: float = Timeout.GIT_CONTEXT
-        ) -> subprocess.CompletedProcess[str]:
-            if args:
-                timeouts[args[0]] = timeout
-            return real(cwd, *args, timeout=timeout)
-
-        handler = _StubHandler("h", "## H\n\nContent.")
-        with patch.object(module, "run_git", spy):
-            module.ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
-
-        assert Timeout.GIT_COMMIT <= timeouts.get("commit", 0) <= Timeout.GIT_COMMIT_MAX, timeouts
-        assert timeouts["status"] > 0, timeouts
-        assert Timeout.GIT_COMMIT > Timeout.GIT_CONTEXT, (
-            "the commit bound must exceed the read bound — a commit can run "
-            "pre-commit hooks, a status cannot"
-        )
-        # `add` cannot be asserted here: this fixture's CLAUDE.md is already
-        # tracked, which is precisely when staging is skipped. See
-        # `test_the_staging_call_is_bounded_like_the_commit_not_like_a_read`.
-        assert "add" not in timeouts, timeouts
-
-    def test_lock_contention_is_reported_at_warning_with_gits_reason(
-        self, tmp_path: Path, caplog: Any
-    ) -> None:
-        """A collision must not vanish into a debug log.
-
-        Contention was logged at `debug`, so the only visible symptom was a
-        stale lock file or a mystifying failure in an unrelated command.
-        """
-        import logging
-        from unittest.mock import patch
-
-        from claude_code_hooks_daemon.core import claude_md_injector as module
-
-        _init_git_repo(tmp_path)
-        real = module.run_git
-        contention = (
-            "fatal: Unable to create '/repo/.git/index.lock': File exists.\n"
-            "Another git process seems to be running in this repository."
-        )
-
-        def fail_the_write(
-            cwd: Path, *args: str, timeout: float = Timeout.GIT_CONTEXT
-        ) -> subprocess.CompletedProcess[str]:
-            if args and args[0] in ("commit", "add"):
-                return subprocess.CompletedProcess(["git", *args], 128, "", contention)
-            return real(cwd, *args, timeout=timeout)
-
-        handler = _StubHandler("h", "## H\n\nContent.")
-        with (
-            caplog.at_level(logging.WARNING),
-            patch.object(module, "run_git", fail_the_write),
-        ):
-            module.ClaudeMdInjector(workspace_root=tmp_path, handlers=[handler]).inject()
-
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert warnings, "lock contention produced no WARNING"
-        assert any(
-            "index.lock" in r.getMessage() for r in warnings
-        ), f"the WARNING did not carry git's own reason: {[r.getMessage() for r in warnings]}"
+        assert _OPEN_TAG in (tmp_path / "CLAUDE.md").read_text()
+        assert _index_identity(tmp_path) == before, "the write path rewrote .git/index"
 
 
 class TestClaudeMdInjectorFormatting:
@@ -1328,7 +1026,7 @@ class TestConcurrentEditIsNotDiscarded:
         # `_format_fail_safe` is the real gap: it shells out to the markdown
         # formatter, and under load that window is wide.
         original_format = ClaudeMdInjector._format_fail_safe
-        raced = []
+        raced: list[bool] = []
 
         def _format_and_race_once(content: str) -> str:
             if not raced:
@@ -2138,114 +1836,6 @@ class TestGuidanceOrderIsIndependentOfDiscoveryOrder:
         assert forward == reverse
 
 
-_HANDLER_MODULE_SOURCE = """
-class SourceBackedHandler:
-    name = "source-backed"
-
-    def get_claude_md(self):
-        return "## Source backed\\n\\nContent."
-
-    def get_rules(self):
-        return []
-"""
-
-
-def _source_backed_handler(source_path: Path) -> Any:
-    """A handler whose class is defined in a real file at ``source_path``."""
-    import importlib.util
-
-    source_path.parent.mkdir(parents=True, exist_ok=True)
-    source_path.write_text(_HANDLER_MODULE_SOURCE)
-    spec = importlib.util.spec_from_file_location(f"src_backed_{source_path.stem}", source_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.SourceBackedHandler()
-
-
-def _claude_md_status(repo: Path) -> str:
-    return subprocess.run(
-        ["git", "status", "--porcelain", "CLAUDE.md"], cwd=repo, capture_output=True, text=True
-    ).stdout.strip()
-
-
-class TestAutoCommitWaitsForHandlerSources:
-    """GitHub #172: a CLAUDE.md block must not be committed ahead of the handler it documents."""
-
-    def _inject(self, repo: Path, handler: Any) -> None:
-        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
-
-        ClaudeMdInjector(workspace_root=repo, handlers=[handler]).inject()
-
-    def test_untracked_handler_source_holds_the_commit(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        _init_git_repo(tmp_path)
-        source = tmp_path / ".claude" / "plugins" / "my_plugin.py"
-        handler = _source_backed_handler(source)
-
-        with caplog.at_level(logging.INFO):
-            self._inject(tmp_path, handler)
-
-        assert _claude_md_status(tmp_path) != "", "CLAUDE.md must stay dirty"
-        held = [r.getMessage() for r in caplog.records if "my_plugin.py" in r.getMessage()]
-        assert len(held) == 1
-
-    def test_modified_tracked_handler_source_holds_the_commit(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        _init_git_repo(tmp_path)
-        source = tmp_path / ".claude" / "project-handlers" / "my_proj.py"
-        handler = _source_backed_handler(source)
-        subprocess.run(["git", "add", "."], cwd=tmp_path, capture_output=True, check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "handler"], cwd=tmp_path, capture_output=True, check=True
-        )
-        source.write_text(source.read_text() + "# edited\n")
-
-        with caplog.at_level(logging.INFO):
-            self._inject(tmp_path, handler)
-
-        assert _claude_md_status(tmp_path) != ""
-        assert any("my_proj.py" in r.getMessage() for r in caplog.records)
-
-    def test_clean_handler_source_commits_as_before(self, tmp_path: Path) -> None:
-        _init_git_repo(tmp_path)
-        source = tmp_path / ".claude" / "project-handlers" / "my_clean.py"
-        handler = _source_backed_handler(source)
-        subprocess.run(["git", "add", "."], cwd=tmp_path, capture_output=True, check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "handler"], cwd=tmp_path, capture_output=True, check=True
-        )
-
-        self._inject(tmp_path, handler)
-
-        assert _claude_md_status(tmp_path) == ""
-
-    def test_handler_source_outside_the_repo_does_not_block(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        _init_git_repo(repo)
-        handler = _source_backed_handler(tmp_path / "elsewhere" / "outside.py")
-
-        with caplog.at_level(logging.DEBUG):
-            self._inject(repo, handler)
-
-        assert _claude_md_status(repo) == ""
-        assert any(
-            r.levelno == logging.DEBUG and "outside.py" in r.getMessage() for r in caplog.records
-        )
-
-    def test_library_handlers_never_hold_the_commit(self, tmp_path: Path) -> None:
-        """A handler shipped in the daemon package is not a project source."""
-        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
-        from claude_code_hooks_daemon.handlers.pre_tool_use.sed_blocker import SedBlockerHandler
-
-        assert ClaudeMdInjector._external_handler_sources([SedBlockerHandler()]) == []
-
-
 def _git(path: Path, *args: str) -> str:
     """Run git in ``path`` and return stdout."""
     return subprocess.run(
@@ -2255,7 +1845,7 @@ def _git(path: Path, *args: str) -> str:
 
 def _init_repo_on_main(path: Path) -> None:
     """A committed repo whose only branch is ``main``."""
-    _init_git_repo(path)
+    _init_git_repo(path, work_branch=False)
     _git(path, "branch", "-M", "main")
 
 
@@ -2301,26 +1891,26 @@ class TestClaudeMdInjectorHomeBranch:
 
         assert BranchesConfig().home == []
 
-    def test_default_branch_writes_and_commits(self, tmp_path: Path) -> None:
-        _init_repo_on_main(tmp_path)
-        before = _git(tmp_path, "rev-list", "--count", "HEAD")
-        self._inject(tmp_path)
-        assert _has_block(tmp_path)
-        assert _claude_md_is_clean(tmp_path)
-        assert int(_git(tmp_path, "rev-list", "--count", "HEAD")) == int(before) + 1
-
-    def test_feature_branch_neither_writes_nor_commits(
+    def test_default_branch_is_not_written_in_feature_branch_mode(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         _init_repo_on_main(tmp_path)
-        _git(tmp_path, "checkout", "-q", "-b", "feature/x")
         head = _git(tmp_path, "rev-parse", "HEAD")
         with caplog.at_level(logging.INFO):
             self._inject(tmp_path)
         assert not _has_block(tmp_path)
+        assert _claude_md_is_clean(tmp_path)
         assert _git(tmp_path, "rev-parse", "HEAD") == head
         assert "regenerate-docs" in caplog.text
-        assert "feature/x" in caplog.text
+
+    def test_work_branch_is_written_uncommitted(self, tmp_path: Path) -> None:
+        _init_repo_on_main(tmp_path)
+        _git(tmp_path, "checkout", "-q", "-b", "feature/x")
+        head = _git(tmp_path, "rev-parse", "HEAD")
+        self._inject(tmp_path)
+        assert _has_block(tmp_path)
+        assert not _claude_md_is_clean(tmp_path)
+        assert _git(tmp_path, "rev-parse", "HEAD") == head
 
     def test_detached_head_neither_writes_nor_commits(self, tmp_path: Path) -> None:
         _init_repo_on_main(tmp_path)
@@ -2330,14 +1920,13 @@ class TestClaudeMdInjectorHomeBranch:
         assert not _has_block(tmp_path)
         assert _git(tmp_path, "rev-parse", "HEAD") == head
 
-    def test_configured_home_writes_and_commits_there(self, tmp_path: Path) -> None:
+    def test_configured_home_is_not_written_either(self, tmp_path: Path) -> None:
         _init_repo_on_main(tmp_path)
         _git(tmp_path, "checkout", "-q", "-b", "release-x")
-        before = _git(tmp_path, "rev-list", "--count", "HEAD")
+        head = _git(tmp_path, "rev-parse", "HEAD")
         self._inject(tmp_path, home=["release-x"])
-        assert _has_block(tmp_path)
-        assert _claude_md_is_clean(tmp_path)
-        assert int(_git(tmp_path, "rev-list", "--count", "HEAD")) == int(before) + 1
+        assert not _has_block(tmp_path)
+        assert _git(tmp_path, "rev-parse", "HEAD") == head
 
     def test_home_commit_defaults_to_true(self) -> None:
         from claude_code_hooks_daemon.config.models import BranchesConfig
@@ -2359,7 +1948,7 @@ class TestClaudeMdInjectorHomeBranch:
             branches=BranchesConfig(home_commit=False),
         )
         with caplog.at_level(logging.INFO):
-            assert injector.inject() is None
+            injector.inject()
         notices = injector.current_notices()
         assert not _has_block(tmp_path)
         assert _claude_md_is_clean(tmp_path)
@@ -2367,20 +1956,22 @@ class TestClaudeMdInjectorHomeBranch:
         assert any("stale on main" in n and "regenerate-docs" in n for n in notices)
         assert "stale on main" in caplog.text
 
-    def test_home_commit_false_with_a_current_block_reports_nothing(self, tmp_path: Path) -> None:
+    def test_a_current_block_on_a_home_branch_reports_nothing(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.config.models import BranchesConfig
         from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
 
         _init_repo_on_main(tmp_path)
         handlers = [_StubHandler("h", "## H\n\nContent.")]
+        _git(tmp_path, "checkout", "-q", "-b", "work")
         ClaudeMdInjector(workspace_root=tmp_path, handlers=handlers).inject()
+        _git(tmp_path, "commit", "-qam", "block")
+        _git(tmp_path, "checkout", "-q", "main")
+        _git(tmp_path, "merge", "-q", "--ff-only", "work")
         assert _claude_md_is_clean(tmp_path)
         injector = ClaudeMdInjector(
-            workspace_root=tmp_path,
-            handlers=handlers,
-            branches=BranchesConfig(home_commit=False),
+            workspace_root=tmp_path, handlers=handlers, branches=BranchesConfig()
         )
-        assert injector.inject() is None
+        injector.inject()
         assert injector.current_notices() == []
 
     def test_home_commit_false_leaves_a_pull_from_upstream_able_to_fast_forward(
@@ -2405,26 +1996,25 @@ class TestClaudeMdInjectorHomeBranch:
         _git(local, "pull", "--ff-only", "-q")
         assert "changed upstream" in (local / "CLAUDE.md").read_text()
 
-    def test_on_request_on_a_home_branch_with_home_commit_false_refuses(
+    def test_on_request_on_a_home_branch_refuses(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Plan 00594 round 2: `regenerate-docs` never writes on a home branch either."""
+        """`regenerate-docs` does not write on a home branch in feature-branch mode either."""
         from claude_code_hooks_daemon.config.models import BranchesConfig
         from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
 
         _init_repo_on_main(tmp_path)
         head = _git(tmp_path, "rev-parse", "HEAD")
         with caplog.at_level(logging.WARNING):
-            result = ClaudeMdInjector(
+            ClaudeMdInjector(
                 workspace_root=tmp_path,
                 handlers=[_StubHandler("h", "## H\n\nContent.")],
                 on_request=True,
-                branches=BranchesConfig(home_commit=False),
+                branches=BranchesConfig(),
             ).inject()
-        assert result is None
         assert not _has_block(tmp_path)
         assert _git(tmp_path, "rev-parse", "HEAD") == head
-        assert "pull-request" in caplog.text
+        assert "work branch" in caplog.text
 
     def test_on_request_off_home_with_home_commit_false_still_writes(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.config.models import BranchesConfig
@@ -2441,29 +2031,27 @@ class TestClaudeMdInjectorHomeBranch:
         assert _has_block(tmp_path)
 
     def test_configured_home_replaces_the_default_branch(self, tmp_path: Path) -> None:
+        """With `home` naming another branch, main is a work branch: written, uncommitted."""
         _init_repo_on_main(tmp_path)
         head = _git(tmp_path, "rev-parse", "HEAD")
         self._inject(tmp_path, home=["release-x"])
-        assert not _has_block(tmp_path)
-        assert _git(tmp_path, "rev-parse", "HEAD") == head
-
-    def test_forced_regenerate_off_home_writes_but_does_not_commit(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        _init_repo_on_main(tmp_path)
-        _git(tmp_path, "checkout", "-q", "-b", "feature/x")
-        head = _git(tmp_path, "rev-parse", "HEAD")
-        with caplog.at_level(logging.INFO):
-            self._inject(tmp_path, force=True)
         assert _has_block(tmp_path)
         assert not _claude_md_is_clean(tmp_path)
         assert _git(tmp_path, "rev-parse", "HEAD") == head
-        assert "not auto-committing" in caplog.text
+
+    def test_forced_regenerate_off_home_writes_but_does_not_commit(self, tmp_path: Path) -> None:
+        _init_repo_on_main(tmp_path)
+        _git(tmp_path, "checkout", "-q", "-b", "feature/x")
+        head = _git(tmp_path, "rev-parse", "HEAD")
+        self._inject(tmp_path, force=True)
+        assert _has_block(tmp_path)
+        assert not _claude_md_is_clean(tmp_path)
+        assert _git(tmp_path, "rev-parse", "HEAD") == head
 
     def test_unresolvable_default_branch_writes_nothing_and_says_where_to_look(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        _init_git_repo(tmp_path)
+        _init_git_repo(tmp_path, work_branch=False)
         _git(tmp_path, "branch", "-M", "trunk-like")
         _git(tmp_path, "branch", "other")
         head = _git(tmp_path, "rev-parse", "HEAD")
@@ -2473,22 +2061,27 @@ class TestClaudeMdInjectorHomeBranch:
         assert any("branches.home" in n for n in notices)
 
     def test_a_local_only_trunk_branch_is_the_home_branch(self, tmp_path: Path) -> None:
-        _init_git_repo(tmp_path)
+        """Home is resolved (no "set branches.home" notice), so it is reported stale, not written."""
+        _init_git_repo(tmp_path, work_branch=False)
         _git(tmp_path, "branch", "-M", "trunk")
-        before = int(_git(tmp_path, "rev-list", "--count", "HEAD"))
-        assert self._inject_notices(tmp_path) == []
-        assert _has_block(tmp_path)
-        assert int(_git(tmp_path, "rev-list", "--count", "HEAD")) == before + 1
+        head = _git(tmp_path, "rev-parse", "HEAD")
+        notices = self._inject_notices(tmp_path)
+        assert not _has_block(tmp_path)
+        assert _git(tmp_path, "rev-parse", "HEAD") == head
+        assert any("stale on trunk" in n for n in notices)
+        assert not any("branches.home" in n for n in notices)
 
     def test_init_default_branch_names_the_home_when_nothing_else_resolves(
         self, tmp_path: Path
     ) -> None:
-        _init_git_repo(tmp_path)
+        _init_git_repo(tmp_path, work_branch=False)
         _git(tmp_path, "branch", "-M", "develop")
         _git(tmp_path, "branch", "other")
         _git(tmp_path, "config", "--local", "init.defaultBranch", "develop")
-        assert self._inject_notices(tmp_path) == []
-        assert _has_block(tmp_path)
+        notices = self._inject_notices(tmp_path)
+        assert not _has_block(tmp_path)
+        assert any("stale on develop" in n for n in notices)
+        assert not any("branches.home" in n for n in notices)
 
     def test_init_default_branch_naming_a_missing_branch_is_not_the_home(
         self, tmp_path: Path
@@ -2498,11 +2091,12 @@ class TestClaudeMdInjectorHomeBranch:
         The setting is made explicitly in the repository rather than relying on
         the global git config the test suite blanks.
         """
-        _init_git_repo(tmp_path)
+        _init_git_repo(tmp_path, work_branch=False)
         _git(tmp_path, "branch", "-M", "trunk")
         _git(tmp_path, "config", "--local", "init.defaultBranch", "main")
-        assert self._inject_notices(tmp_path) == []
-        assert _has_block(tmp_path)
+        notices = self._inject_notices(tmp_path)
+        assert not _has_block(tmp_path)
+        assert any("stale on trunk" in n for n in notices)
 
     def test_init_default_branch_naming_another_name_does_not_hide_an_unborn_head(
         self, tmp_path: Path
@@ -2510,69 +2104,65 @@ class TestClaudeMdInjectorHomeBranch:
         _git(tmp_path, "init", "-q", "-b", "trunk")
         _git(tmp_path, "config", "--local", "init.defaultBranch", "main")
         (tmp_path / "CLAUDE.md").write_text("# Project\n")
-        assert self._inject_notices(tmp_path) == []
-        assert _has_block(tmp_path)
+        notices = self._inject_notices(tmp_path)
+        assert not _has_block(tmp_path)
+        assert any("stale on" in n for n in notices)
+        assert not any("branches.home" in n for n in notices)
 
     def test_a_home_resolved_from_the_remote_head_needs_no_local_branch(
         self, tmp_path: Path
     ) -> None:
+        """feature/x is a work branch of a home known only as origin/main: written, no home notice."""
         _init_repo_on_main(tmp_path)
         _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
         _git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         _git(tmp_path, "checkout", "-q", "-b", "feature/x")
         _git(tmp_path, "branch", "-q", "-D", "main")
         notices = self._inject_notices(tmp_path)
-        assert not _has_block(tmp_path)
-        assert notices == []
+        assert _has_block(tmp_path)
+        assert not any("branches.home" in n for n in notices)
+        assert any("left uncommitted" in n for n in notices)
 
-    def test_unborn_head_writes_the_block_but_creates_no_root_commit(self, tmp_path: Path) -> None:
+    def test_unborn_head_on_the_home_branch_is_not_written_and_gets_no_root_commit(
+        self, tmp_path: Path
+    ) -> None:
         _git(tmp_path, "init", "-q", "-b", "main")
         (tmp_path / "CLAUDE.md").write_text("# Project\n")
-        assert self._inject_notices(tmp_path) == []
-        assert _has_block(tmp_path)
+        notices = self._inject_notices(tmp_path)
+        assert not _has_block(tmp_path)
+        assert not any("branches.home" in n for n in notices)
         unborn = subprocess.run(
             ["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=tmp_path, capture_output=True
         )
         assert unborn.returncode != 0
 
-    def test_auto_commit_refuses_off_home_directly(self, tmp_path: Path) -> None:
-        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
-
-        _init_repo_on_main(tmp_path)
-        _git(tmp_path, "checkout", "-q", "-b", "feature/x")
-        claude_md = tmp_path / "CLAUDE.md"
-        claude_md.write_text("# Project\n\nedited\n")
-        head = _git(tmp_path, "rev-parse", "HEAD")
-        ClaudeMdInjector._auto_commit_if_dirty(claude_md)
-        assert _git(tmp_path, "rev-parse", "HEAD") == head
-
 
 class TestBlockNotRefreshedReason:
     """Plan 00594 I-4: the upgrade script names why a restart left the block alone."""
 
-    def test_none_on_a_home_branch(self, tmp_path: Path) -> None:
+    def test_a_home_branch_in_feature_branch_mode_is_a_reason(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.core.claude_md_injector import block_not_refreshed_reason
 
         _init_repo_on_main(tmp_path)
-        assert block_not_refreshed_reason(tmp_path, None) is None
+        reason = block_not_refreshed_reason(tmp_path, None)
+        assert reason is not None
+        assert "main" in reason
+        assert "regenerate-docs" in reason
 
-    def test_names_the_branch_off_home(self, tmp_path: Path) -> None:
+    def test_none_on_a_work_branch(self, tmp_path: Path) -> None:
+        """A restart on a work branch writes the block, so there is nothing to explain."""
         from claude_code_hooks_daemon.core.claude_md_injector import block_not_refreshed_reason
 
         _init_repo_on_main(tmp_path)
         _git(tmp_path, "checkout", "-q", "-b", "feature/x")
-        reason = block_not_refreshed_reason(tmp_path, None)
-        assert reason is not None
-        assert "feature/x" in reason
+        assert block_not_refreshed_reason(tmp_path, None) is None
 
-    def test_home_commit_false_is_a_reason_even_on_home(self, tmp_path: Path) -> None:
+    def test_none_on_a_home_branch_in_single_branch_mode(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.config.models import BranchesConfig
         from claude_code_hooks_daemon.core.claude_md_injector import block_not_refreshed_reason
 
         _init_repo_on_main(tmp_path)
-        reason = block_not_refreshed_reason(tmp_path, BranchesConfig(home_commit=False))
-        assert reason is not None
-        assert "home_commit" in reason
+        assert block_not_refreshed_reason(tmp_path, BranchesConfig(mode="single-branch")) is None
 
     def test_a_linked_worktree_is_a_reason(self, tmp_path: Path) -> None:
         from claude_code_hooks_daemon.core.claude_md_injector import block_not_refreshed_reason
@@ -2618,9 +2208,14 @@ class TestCurrentNotices:
         _init_repo_on_main(tmp_path)
         injector = self._injector(tmp_path)
         assert any("stale on main" in n for n in injector.current_notices())
+        # The block reaches main the way it must: written on a work branch and committed.
+        _git(tmp_path, "checkout", "-q", "-b", "work")
         ClaudeMdInjector(
             workspace_root=tmp_path, handlers=[_StubHandler("h", "## H\n\nContent.")]
         ).inject()
+        _git(tmp_path, "commit", "-qam", "block")
+        _git(tmp_path, "checkout", "-q", "main")
+        _git(tmp_path, "merge", "-q", "--ff-only", "work")
         assert injector.current_notices() == []
 
     def test_notice_follows_the_branch(self, tmp_path: Path) -> None:
@@ -2630,12 +2225,15 @@ class TestCurrentNotices:
         _git(tmp_path, "checkout", "-q", "-b", "feature/x")
         assert injector.current_notices() == []
 
-    def test_nothing_to_say_when_home_commit_is_true(self, tmp_path: Path) -> None:
+    def test_home_commit_has_no_effect_on_the_notice(self, tmp_path: Path) -> None:
         _init_repo_on_main(tmp_path)
-        assert self._injector(tmp_path, home_commit=True).current_notices() == []
+        assert self._injector(tmp_path, home_commit=True).current_notices() == (
+            self._injector(tmp_path, home_commit=False).current_notices()
+        )
+        assert any("stale on main" in n for n in self._injector(tmp_path, True).current_notices())
 
     def test_unresolved_home_is_noticed(self, tmp_path: Path) -> None:
-        _init_git_repo(tmp_path)
+        _init_git_repo(tmp_path, work_branch=False)
         _git(tmp_path, "branch", "-M", "trunk-like")
         _git(tmp_path, "branch", "other")
         assert any("branches.home" in n for n in self._injector(tmp_path).current_notices())
@@ -2680,7 +2278,7 @@ class TestCurrentNotices:
     def test_init_default_branch_naming_a_missing_branch_still_notices(
         self, tmp_path: Path
     ) -> None:
-        _init_git_repo(tmp_path)
+        _init_git_repo(tmp_path, work_branch=False)
         _git(tmp_path, "branch", "-M", "trunk-like")
         _git(tmp_path, "branch", "other")
         _git(tmp_path, "config", "init.defaultBranch", "nowhere")
@@ -2699,7 +2297,7 @@ class TestInjectCarriesNoNotices:
             workspace_root=tmp_path, handlers=[_StubHandler("h", "## H\n\nContent.")]
         )
         with patch.object(injector, "_unresolved_home_notices") as notices:
-            assert injector.inject() is None
+            injector.inject()
         notices.assert_not_called()
 
 

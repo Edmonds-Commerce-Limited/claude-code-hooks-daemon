@@ -1,0 +1,22 @@
+# A single-branch repository: work is committed on the default branch and pushed.
+# Full description: docs/guides/CONFIGURATION.md, "Single-branch repositories".
+#
+# Setting branches.mode is the project owner's decision. It lets direct commits
+# reach the default branch (as ancestry_preserving_merge's allow_direct_commits
+# does), and the session-start guard-drift report names the change.
+version: "2.0"
+
+branches:
+  mode: single-branch
+  # A sub-agent dispatched with isolation: "worktree" gets a throwaway branch.
+  # It must land on the default branch (git merge --no-ff) within this many hours;
+  # until an overdue one lands, no new worktree is made and the stop is held.
+  ephemeral_ttl_hours: 24
+  stop_guard:
+    mode: block
+
+handlers:
+  session_start:
+    git_upstream_checker:
+      enabled: true
+      # Unset, the mode is auto-pull in a single-branch repository.

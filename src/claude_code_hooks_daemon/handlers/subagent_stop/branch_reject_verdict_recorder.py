@@ -67,7 +67,8 @@ class BranchRejectVerdictRecorderHandler(SubagentStopHandlerBase):
         """
         if is_synthetic_event(hook_input):
             return False
-        return _text(hook_input, HookInputField.AGENT_TYPE) in REVIEW_AGENT_TYPES
+        agent_type = _text(hook_input, HookInputField.AGENT_TYPE)
+        return agent_type in REVIEW_AGENT_TYPES
 
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Hand the stop to the recorder core; always allow."""

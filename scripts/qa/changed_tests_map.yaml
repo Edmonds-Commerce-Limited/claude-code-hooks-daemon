@@ -15,6 +15,17 @@
 # cannot see it: declare it here with a `path_glob` per pattern it reads.
 # tests/unit/qa/test_glob_readers_are_declared.py fails on an undeclared one.
 rules:
+  - path_glob: "src/claude_code_hooks_daemon/handlers/pre_tool_use/worktree_file_copy.py"
+    tests:
+      - tests/unit/handlers/test_worktree_file_copy.py
+      - tests/unit/handlers/test_worktree_file_copy_careless.py
+      - tests/unit/handlers/test_worktree_file_copy_segments.py
+    why: its tests sit in tests/unit/handlers/, outside the pre_tool_use mirror the name mapping searches
+  - path_glob: "scripts/qa/llm_qa.py"
+    tests:
+      - tests/unit/qa/test_llm_qa_main_moved.py
+      - tests/integration/test_main_moved_branching_survives_errexit.py
+    why: the main-moved landing step and its documented snippet live in llm_qa.py; the name mapping looks for a test_llm_qa.py that does not exist
   - path_glob: "src/claude_code_hooks_daemon/skills/**/*.md"
     tests: [tests/unit/scripts/test_shipped_skill_docs_no_concrete_paths.py]
     why: it checks no shipped skill doc names a concrete checkout path
@@ -332,3 +343,12 @@ rules:
   - path_glob: ".claude/ccy/claude-supervise.py"
     tests: [tests/integration/test_client_owned_asset_lint.py]
     why: the shipped supervisor, linted under ruff's own defaults
+  - path_glob: "src/**/*.md"
+    tests: [tests/unit/test_scratch_deletion_wording.py]
+    why: scans all shipped text for a stale promise that deleted scratch is archived or restorable
+  - path_glob: "docs/guides/**/*.md"
+    tests: [tests/unit/test_scratch_deletion_wording.py]
+    why: scans the human guides for a stale promise that deleted scratch is archived or restorable
+  - path_glob: "CLAUDE/core/**/*.md"
+    tests: [tests/unit/test_scratch_deletion_wording.py]
+    why: scans the core agent docs for a stale promise that deleted scratch is archived or restorable

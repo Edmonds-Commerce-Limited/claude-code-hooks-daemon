@@ -519,22 +519,24 @@ class TestCleanSweep:
         assert not path.exists()
         assert report.deleted == ("feat",)
 
-    def test_skips_a_worktree_with_scratch_notes(self, repo: Path, tmp_path: Path) -> None:
+    def test_disposes_the_untracked_leftovers_of_a_merged_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
         _merged(repo, "feat")
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
         (path / "untracked" / "notes.md").write_text("keep\n", encoding="utf-8")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
-        assert report.removed_worktrees == ()
-        assert report.deleted == ()
-        assert (path / "untracked" / "notes.md").is_file()
-        assert any("untracked/notes.md" in line for line in report.skipped)
+        assert report.removed_worktrees == (path,)
+        assert report.deleted == ("feat",)
+        assert not path.exists()
 
     def test_blockers_are_capped_with_a_count(self, repo: Path, tmp_path: Path) -> None:
         _merged(repo, "feat")
         path = _worktree(repo, "feat")
         for index in range(13):
             (path / f"loose-{index:02d}.txt").write_text("x\n", encoding="utf-8")
+        _git(path, "add", "-A")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
         line = next(line for line in report.skipped if line.startswith("feat"))
         assert "and 3 more" in line

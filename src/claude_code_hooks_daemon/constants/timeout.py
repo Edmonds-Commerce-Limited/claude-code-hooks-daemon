@@ -32,6 +32,9 @@ class Timeout:
     # Unit conversion. Named so that a constant declared in one unit can be
     # re-expressed in another without a bare 1000 tripping the magic-value gate.
     MILLISECONDS_PER_SECOND = 1_000
+    SECONDS_PER_MINUTE = 60
+    MINUTES_PER_HOUR = 60
+    SECONDS_PER_HOUR = SECONDS_PER_MINUTE * MINUTES_PER_HOUR
 
     # Daemon timeouts (seconds, for daemon configuration)
     DAEMON_IDLE = 600  # 10 minutes (daemon idle before shutdown)
@@ -210,6 +213,9 @@ class Timeout:
     # Plan 00634: one `teamchat verify` call before a destructive act. A verify
     # that cannot answer in time is a deny, so a longer wait buys nothing.
     TEAMCHAT_VERIFY = 3
+    # Plan 00656 R6: one `teamchat questions --waiting` call at an over-cap stop. A
+    # reading that cannot answer in time is "unknown", which gives no exit.
+    TEAMCHAT_QUESTIONS = 3
     GIT_STATUS_SHORT = 0.5  # 0.5 seconds (quick git status check)
     GIT_CONTEXT = 5  # 5 seconds (git context gathering)
     GIT_FETCH_BACKGROUND = 30  # 30 seconds (background git fetch in status line)
@@ -232,6 +238,13 @@ class Timeout:
     # idle-host floors.
     GIT_WORKTREE_ADD_MAX = 120
     GIT_WORKTREE_CLEANUP_MAX = 10
+    # Plan 00661: before the add, the handler resolves the remote default branch,
+    # fetches it and verifies the ref, to seed the new branch from it rather than
+    # from local HEAD. The fetch is a network call with its own bound; the whole
+    # step runs under ONE deadline (GIT_WORKTREE_SEED_BASE) so the probes cannot
+    # add up past it. Past either, the handler falls back to local HEAD.
+    GIT_WORKTREE_SEED_FETCH = 15
+    GIT_WORKTREE_SEED_BASE = 20
     # The calls made at the cleanup budget. One branch pre-check, then per
     # failed add the undo: lock read, unlock, remove, prune, the second prune
     # after a partial directory is deleted, the branch-held check's worktree
@@ -348,6 +361,7 @@ class Timeout:
         # attempt's undo at theirs, then the branch-cap verdict and
         # creator-record calls.
         EventType.WORKTREE_CREATE: GIT_WORKTREE_ADD_ATTEMPTS * GIT_WORKTREE_ADD_MAX
+        + GIT_WORKTREE_SEED_BASE
         + GIT_WORKTREE_CLEANUP_MAX * GIT_WORKTREE_CLEANUP_CALLS
         + GIT_BRANCH_METADATA_MAX * GIT_BRANCH_CREATION_CALLS
         + (GIT_CREATOR_LOCK_WAIT_MAX + GIT_BRANCH_METADATA_MAX) * GIT_BRANCH_RECORD_CALLS,

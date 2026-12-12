@@ -153,7 +153,13 @@ _ALLOWED_CONFIG: Final[tuple[tuple[str, bool, frozenset[str]], ...]] = (
     (
         "remote",
         True,
-        frozenset({"url", "pushurl", "fetch", "push", "mirror", "tagopt", "prune"}),
+        # gh-resolved (written by `gh repo clone`) and the partial-clone keys are data git
+        # never runs; a promisor's lazy fetch cannot reach the network from a nested call,
+        # which sets GIT_NO_LAZY_FETCH and protocol.allow=never (issue #608).
+        frozenset(
+            {"url", "pushurl", "fetch", "push", "mirror", "tagopt", "prune"}
+            | {"gh-resolved", "promisor", "partialclonefilter"}
+        ),
     ),
     (
         "branch",
@@ -165,7 +171,7 @@ _ALLOWED_CONFIG: Final[tuple[tuple[str, bool, frozenset[str]], ...]] = (
         ),
     ),
     ("user", False, frozenset({"name", "email"})),
-    ("extensions", False, frozenset({"objectformat"})),
+    ("extensions", False, frozenset({"objectformat", "partialclone"})),
     ("init", False, frozenset({"defaultbranch"})),
     ("pull", False, frozenset({"rebase", "ff"})),
 )
@@ -227,6 +233,39 @@ class ProjectGit:
     remote_blobs: frozenset[str] | None
     #: The default branch's name (the reference set searches its local tip), if known.
     default_branch: str | None = None
+    #: What one run already asked git, shared by its roots and worktrees; None: ask every time.
+    scan_cache: ScanCache | None = None
+
+
+#: One ``git grep`` hit: ``(path, line, matched text)``.
+GrepHit = tuple[str, str, str]
+
+
+@dataclass
+class ScanCache:
+    """Answers git gave during ONE run, so the same question is not asked again (Task 2.11).
+
+    Every key carries the repository's common git directory (the ``scope``), so two
+    checkouts of one repository share an answer and two repositories never do. A
+    value is stored only for a question git answered; nothing is stored on a failure.
+    """
+
+    #: ``(scope, sha)`` or ``(scope, "tree:" + checkout)`` -> ``{relative root: hits}``.
+    greps: dict[tuple[str, str], dict[str, list[GrepHit]]] = field(default_factory=dict)
+    #: ``(scope, remote, branch names)`` -> the live tips ``ls-remote`` reported.
+    live: dict[tuple[str, str, tuple[str, ...]], dict[str, str]] = field(default_factory=dict)
+    #: Checkout -> scope; None when the common git directory could not be read.
+    scopes: dict[Path, str | None] = field(default_factory=dict)
+
+    def scope_of(self, checkout: Path, runner: GitRunner) -> str | None:
+        """The checkout's common git directory, or None: then nothing may be shared."""
+        if checkout not in self.scopes:
+            result = runner(checkout, "rev-parse", "--git-common-dir")
+            common = result.stdout.strip()
+            self.scopes[checkout] = (
+                os.path.realpath(checkout / common) if result.returncode == 0 and common else None
+            )
+        return self.scopes[checkout]
 
 
 @dataclass(frozen=True)
@@ -282,8 +321,13 @@ def build_project_git(
     default_branch: str | None,
     runner: GitRunner = run_git,
     live_tips: LiveTips | None = None,
+    scan_cache: ScanCache | None = None,
 ) -> ProjectGit:
-    """Read the project's worktrees, live-verified remote tips and remote-held blobs."""
+    """Read the project's worktrees, live-verified remote tips and remote-held blobs.
+
+    ``scan_cache`` is shared by a run's roots and worktrees: the live remote is asked
+    once for each set of branch names, not once per root.
+    """
     listing = runner(project_root, "worktree", "list", "--porcelain")
     worktrees: frozenset[Path] | None = None
     if listing.returncode == 0 and listing.stdout.startswith("worktree "):
@@ -307,7 +351,15 @@ def build_project_git(
             if ref != f"{prefix}HEAD":
                 tracking[ref] = sha
     names = sorted(ref.removeprefix(prefix) for ref in tracking)
-    live = (live_tips or _git_live_tips(runner))(project_root, remote, names)
+    ask = live_tips or _git_live_tips(runner)
+    scope = scan_cache.scope_of(project_root, runner) if scan_cache is not None else None
+    if scan_cache is not None and scope is not None and live_tips is None:
+        key = (scope, remote, tuple(names))
+        if key not in scan_cache.live:
+            scan_cache.live[key] = ask(project_root, remote, names)
+        live = scan_cache.live[key]
+    else:
+        live = ask(project_root, remote, names)
     verified = {
         ref: sha for ref, sha in tracking.items() if live.get(ref.removeprefix(prefix)) == sha
     }
@@ -320,7 +372,7 @@ def build_project_git(
         if tree.returncode == 0:
             blobs = _tree_blobs(tree.stdout)
     return ProjectGit(
-        project_root, remote, runner, worktrees, verified, note, blobs, default_branch
+        project_root, remote, runner, worktrees, verified, note, blobs, default_branch, scan_cache
     )
 
 
@@ -695,6 +747,14 @@ def _is_related(
         return "it is a shallow clone"
     if os.path.lexists(repo.common / "objects" / "info" / "alternates"):
         return "it borrows objects from another repository"
+    return _SHARED_HISTORY if _shares_history(repo, project, refs) else ""
+
+
+_SHARED_HISTORY: Final[str] = "it shares history with the project"
+
+
+def _shares_history(repo: _Repo, project: ProjectGit, refs: Mapping[str, str]) -> bool:
+    """Whether a root commit or ref tip of the repository is in the project's object store."""
     roots = _shas(
         _checked(
             _nested(repo, project, "rev-list", "--max-parents=0", "--all"),
@@ -705,12 +765,83 @@ def _is_related(
         raise _Broken(f"{repo.marker}: unparseable root-commit listing")
     candidates = sorted({*roots, *refs.values()})
     if not candidates:
-        return ""
+        return False
     held = project.runner(project.root, "rev-list", "--no-walk", "--ignore-missing", *candidates)
     present = _shas(_checked(held, "the project's object lookup"))
     if present is None:
         raise _Broken("the project's object lookup was unparseable")
-    return "it shares history with the project" if present else ""
+    return bool(present)
+
+
+def _held_by_own_remote(sha: str, repo: _Repo, project: ProjectGit) -> bool:
+    """Whether a remote-tracking ref of the clone ITSELF contains ``sha`` (issue #608).
+
+    A clone of another repository can never be proved against the project's remote.
+    Its own ``refs/remotes/`` record what its remote held at the last fetch; this
+    asks git inside the clone, under the nested isolation, so nothing is fetched.
+    """
+    result = _nested(
+        repo, project, "for-each-ref", "--contains", sha, "--format=%(refname)", _REMOTES
+    )
+    return result.returncode == 0 and any(
+        line and not line.endswith("/HEAD") for line in result.stdout.splitlines()
+    )
+
+
+def _local_remote_path(url: str, base: Path) -> Path | None:
+    """The directory a remote URL names on this host, or None for a network URL."""
+    if "://" in url:
+        scheme, _, rest = url.partition("://")
+        return Path(rest) if scheme == "file" else None
+    head = url.split("/", 1)[0]
+    if ":" in head:
+        return None  # scp-like host:path
+    return Path(os.path.normpath(base / url))
+
+
+def _foreign_problems(
+    repo: _Repo, project: ProjectGit, config: Sequence[tuple[str, str]], root: Path
+) -> list[str]:
+    """Why a foreign clone's own remote-tracking refs prove nothing (issue #608 review).
+
+    Its refs stand for a remote only when that remote is elsewhere and the clone holds
+    every object itself: a remote on a local path under the project (or the scratch
+    root) may be swept too, borrowed objects live in another store, and a shallow clone
+    or a partial clone missing promisor objects cannot be restored whole from itself.
+    """
+    problems: list[str] = []
+    base = repo.work_tree or repo.gitdir
+    places = [Path(os.path.realpath(project.root)), Path(os.path.realpath(root))]
+    for key, value in config:
+        if not _REMOTE_URL.fullmatch(key):
+            continue
+        local = _local_remote_path(value.strip(), base)
+        if local is not None and any(
+            _inside(Path(os.path.realpath(local)), place) for place in places
+        ):
+            problems.append(
+                f"its remote {key[len('remote.') : -len('.url')]} is a local path under the project"
+            )
+    if os.path.lexists(repo.common / "objects" / "info" / "alternates"):
+        problems.append("it borrows objects from another repository")
+    if os.path.lexists(repo.common / "shallow"):
+        problems.append("it is a shallow clone")
+    partial = any(
+        (key.endswith(".promisor") and value.strip().lower() in _GIT_TRUE)
+        or key == "extensions.partialclone"
+        for key, value in config
+    )
+    if partial:
+        listing = _checked(
+            _nested(repo, project, "rev-list", "--objects", "--all", "--missing=print"),
+            f"{repo.marker}: listing missing objects",
+        )
+        missing = [line for line in listing.splitlines() if line.startswith("?")]
+        if missing:
+            problems.append(
+                f"{len(missing)} object(s) are missing (a partial clone): only its remote holds them"
+            )
+    return problems
 
 
 def _held_by_verified(sha: str, project: ProjectGit) -> bool:
@@ -994,8 +1125,14 @@ def _related_problems(
     refs: Mapping[str, str],
     root: Path,
     worktree_heads: Sequence[str] = (),
+    *,
+    foreign: bool = False,
 ) -> list[str]:
-    """R6: why a related repository holds work that exists nowhere else."""
+    """R6: why a related repository holds work that exists nowhere else.
+
+    A ``foreign`` clone (its history is not the project's) is proved against its own
+    remote-tracking refs instead of the project's live-verified remote.
+    """
     problems = _dirty_problems(repo, project, root)
     if _STASH_REF in refs:
         problems.append("a stash")
@@ -1012,10 +1149,16 @@ def _related_problems(
         tips.add(head_sha[0])
     elif head.returncode != 1 or head.stdout.strip():
         raise _Broken(f"{repo.marker}: HEAD could not be read ({head.returncode})")
-    if not project.verified:
-        problems.append(f"no live-verified remote tip ({project.verified_note or 'none'})")
-    elif len(tips) > MAX_TIPS:
+    if len(tips) > MAX_TIPS:
         problems.append(f"{len(tips)} ref tips, more than {MAX_TIPS} are proved")
+    elif foreign:
+        unheld = [sha for sha in sorted(tips) if not _held_by_own_remote(sha, repo, project)]
+        if unheld:
+            problems.append(
+                f"{len(unheld)} commit tip(s) none of its own remote-tracking refs contains"
+            )
+    elif not project.verified:
+        problems.append(f"no live-verified remote tip ({project.verified_note or 'none'})")
     else:
         unheld = [sha for sha in sorted(tips) if not _held_by_verified(sha, project)]
         if unheld:
@@ -1151,9 +1294,15 @@ def _classify_one(
                 # Another tree depends on this git directory: a human decides.
                 raise _Decided(RepoKind.OUTSIDE_POINTING, "; ".join(worktree_problems))
             return RepoKind.STANDALONE, [], _standalone_roots(repo, root)
+        foreign = (
+            related != _SHARED_HISTORY
+            and any(ref.startswith(_REMOTES) for ref in refs)
+            and not _shares_history(repo, project, refs)
+        )
         problems = [
             *worktree_problems,
-            *_related_problems(repo, project, refs, root, worktree_heads),
+            *(_foreign_problems(repo, project, config, root) if foreign else ()),
+            *_related_problems(repo, project, refs, root, worktree_heads, foreign=foreign),
         ]
         if problems:
             return (
@@ -1194,10 +1343,12 @@ __all__ = [
     "NESTED_GIT_ENV",
     "NESTED_GIT_FLAGS",
     "GitRunner",
+    "GrepHit",
     "LiveTips",
     "ProjectGit",
     "RepoFindings",
     "RepoKind",
+    "ScanCache",
     "blob_id",
     "blob_length",
     "build_project_git",

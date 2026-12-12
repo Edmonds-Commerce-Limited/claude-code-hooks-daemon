@@ -19,7 +19,6 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import (
     blockers_line,
-    scratch_only,
     worktree_blockers,
 )
 from claude_code_hooks_daemon.core.worktree_reaping import (
@@ -31,7 +30,9 @@ from claude_code_hooks_daemon.core.worktree_reaping import (
     collect_worktree_states,
     default_process_cwds,
     default_worktree_age,
+    landed_proof_fn,
     problems_text,
+    proof_base_ref,
     reap_problems,
 )
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -130,10 +131,10 @@ def facts_for_state(
     locked_paths: frozenset[Path] | None,
     liveness_known: bool,
     blockers: Callable[[Path], Sequence[str]],
-    scratch_only_fn: Callable[[Path], bool],
     unstarted: Callable[[], str | None],
     run_fn: RunGit = run_git,
     foreign_side: bool = False,
+    disposable_fn: Callable[[Path, Sequence[str]], bool] | None = None,
 ) -> WorktreeFacts:
     """The facts for one collected worktree.
 
@@ -164,10 +165,14 @@ def facts_for_state(
         problems=problems,
         problems_text=problems_text(state, problems),
         blockers=lambda: blockers(state.path),
-        scratch_only=lambda: scratch_only_fn(state.path),
         describe_blockers=lambda found: blockers_line(state.path, found),
         unstarted=unstarted,
         unpushed=lambda: not tip_on_a_remote(state.path, run_fn=run_fn),
+        disposable=(
+            (lambda found: disposable_fn(state.path, found))
+            if disposable_fn is not None
+            else (lambda _found: False)
+        ),
         human=human,
         held=held,
         # A state collected from the other side's record is never judged removable here.
@@ -298,8 +303,16 @@ def _judge_all(
     # reading it as a worktree too would count it twice.
     spoken_for = {item.record.path for item in classified[1:] if item.side is not WorktreeSide.LIVE}
     cwds = process_cwds_fn()
+    # The same base and proofs as worktree-reap (#596), minus the remote listing: a
+    # hook-time read makes no network call, so only remote-held is left unproven here.
+    proof_base = proof_base_ref(repo, base, remote=config.remote, run_fn=budgeted)
     states = collect_worktree_states(
-        repo, base, run_fn=budgeted, process_cwds_fn=lambda: cwds, age_fn=age_fn
+        repo,
+        proof_base,
+        run_fn=budgeted,
+        process_cwds_fn=lambda: cwds,
+        age_fn=age_fn,
+        landed_fn=landed_proof_fn(repo, tuple(dict.fromkeys((proof_base, base))), remote=None),
     )
     holds = agent_ownership.running_holds(get_untracked_dir(repo), repo)
     locked = frozenset(item.record.path for item in classified if item.record.locked)
@@ -316,7 +329,6 @@ def _judge_all(
             locked_paths=locked,
             liveness_known=bool(cwds),
             blockers=lambda path: worktree_blockers(path, regenerable),
-            scratch_only_fn=lambda path: scratch_only(path, regenerable),
             unstarted=_unstarted_of(repo, state, config.unstarted_grace_hours),
             run_fn=budgeted,
         )

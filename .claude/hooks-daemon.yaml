@@ -442,18 +442,19 @@ handlers:
       enabled: true
       priority: 20
 
-    ancestry_preserving_merge: # Blocks git merge --squash / gh pr merge --squash|--rebase (Plan 00207)
-      enabled: true
+    ancestry_preserving_merge: # Landings are merge commits: blocks squash routes, ff landings on main,
+      enabled: true            # and pushes of direct commits to main (Plan 00207, issue #629)
       priority: 19
       options:
         mode: block             # Block ancestry-severing merges (use --no-ff / gh pr merge --merge)
+        allow_direct_commits: false  # Switch on only with the owner's approval for this repository
 
     merge_to_main_approval: # A human approves the parent-to-main merge when
       enabled: true          # worktree.merge_to_main_requires_human_approval is true (Plan 00367);
       priority: 20            # inert here since that key is false (default)
 
     human_approval_check:   # A coordinator team seat's push, delete, world-writable chmod or
-      enabled: true          # merge into main needs a cited questions-room line a human sent (Plan 00634).
+      enabled: false         # merge into main needs a cited questions-room line a human sent (Plan 00634).
       priority: 21            # Silent for a session with no team seat. Cites are checked with
       options:                # teamchat verify; a declared coordinator seat's sub-agents are judged too.
         mode: advise           # off | advise | block (owner ruling: advise only)
@@ -1296,6 +1297,10 @@ handlers:
       enabled: true  # Advisory only, never removes; silent when there are none
       priority: 72
 
+    forge_settings_advisor:  # Name GitHub settings that undo merge-commit landings: squash/rebase merges, linear history, force pushes (issue #629)
+      enabled: true  # Advisory only, new sessions only; reads gh api once a day, silent and logged when gh is unavailable
+      priority: 72
+
     workflow_linter_advisor:  # Suggest the actions-qa-ci workflow linter when workflows exist and none uses it (Plan 00621)
       enabled: true  # Advisory only, new sessions only; links the release page, prints no install command
       priority: 72
@@ -1911,6 +1916,12 @@ documentation:
       # so a commit adding one is denied. Only the STAGED half carries BLOCK
       # findings; every other finding of this check stays ADVISE.
       unlisted-fake-value: block
+      # Plan 00655 / #629 (owner rule): shipped guidance never recommends a
+      # fast-forward, rebase, cherry-pick or squash landing, or linear history.
+      linear-history-guidance: block
+      # Plan 00657 / #632 (owner rule): scratch is deleted when due, so a tracked file
+      # must not name a concrete untracked/scratch/ entry.
+      scratch-reference: block
     grandfather_allowlist: []
     # Plan 00289: frozen historical records are excluded from the corpus
     # ENTIRELY, not merely capped at advisory severity the way

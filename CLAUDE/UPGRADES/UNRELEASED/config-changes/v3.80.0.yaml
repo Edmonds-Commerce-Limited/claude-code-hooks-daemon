@@ -1,0 +1,138 @@
+# Drafted by Plan 00655 (issue #629: landings on the default branch are merge commits)
+# and Plan 00656 (branches.holder_namespaces), and Plan 00654 (issue #616:
+# single-branch repository mode).
+version: "3.80.0"
+date: "UNRELEASED"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: handlers.pre_tool_use.ancestry_preserving_merge.options.allow_direct_commits
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (issue #629). ancestry_preserving_merge now denies a git push that
+        adds non-merge commits to the default branch. Setting this option to
+        true lets such direct commits through the push guard and nothing else:
+        squash routes, fast-forward landings and squash/rebase merges stay
+        blocked. Default false. Switching it on is the repository owner's
+        decision and is reported as a guard weakening.
+      migration_note: >-
+        Nothing to do. Leave it off unless the repository owner has agreed to
+        direct commits on the default branch for this repository.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            ancestry_preserving_merge:
+              options:
+                allow_direct_commits: true
+    - key: handlers.session_start.forge_settings_advisor
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (issue #629). At session start, names any GitHub repository setting
+        that undoes merge-commit landings: squash or rebase merging allowed,
+        required linear history on the default branch, force pushes to it not
+        prevented, or branch protection the token cannot read. Reads gh api at
+        most once a day (cached); advisory only; without a usable gh it stays
+        silent and logs why.
+      example_yaml: |
+        handlers:
+          session_start:
+            forge_settings_advisor:
+              enabled: true
+              priority: 72
+    - key: branches.holder_namespaces
+      recommended: false
+      dormant: false
+      description: >-
+        NEW (Plan 00656 R1). Remote ref namespaces whose refs hold a branch's
+        work. A branch whose tip a ref in one of them contains is handed over:
+        the automatic hygiene run removes it and the open pool stops counting
+        it. Default ["refs/heads/*", "refs/archive/*"]. Branches are read
+        through the remote-tracking refs; any other namespace is mirrored by
+        the hygiene run into refs/hooks-daemon/holders/<remote>/, and every
+        delete first re-reads the holder's live tip from the remote. Each entry
+        must be refs/<path>/*.
+      migration_note: >-
+        Nothing to do. Add a namespace if your remote keeps finished work under
+        another ref prefix, or set ["refs/heads/*"] to count only branches.
+      example_yaml: |
+        branches:
+          holder_namespaces: ["refs/heads/*", "refs/archive/*"]
+    - key: branches.mode
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (issue #616). The repository's branch workflow: feature-branch
+        (default, unchanged) or single-branch. In single-branch mode work is
+        committed on the default branch and pushed: that push needs no cited
+        approval and ancestry_preserving_merge lets direct commits through;
+        every named branch creation is denied (R-BRANCH-SINGLE-BRANCH-MODE)
+        except an Agent dispatch with isolation "worktree", whose branch must
+        land with a true merge within branches.ephemeral_ttl_hours; the branch
+        pools do not apply; the stop guard judges the default branch; and
+        git_upstream_checker defaults to auto-pull. Choosing it is the
+        repository owner's decision, reported by the guard-drift check.
+      migration_note: >-
+        Nothing to do. Set it only when the repository owner has chosen to
+        work on the default branch alone. It cannot be combined with
+        worktree.merge_to_main_requires_human_approval: true.
+      example_yaml: |
+        branches:
+          mode: single-branch
+    - key: branches.ephemeral_ttl_hours
+      recommended: false
+      dormant: true
+      description: >-
+        NEW (issue #616). In single-branch mode, the hours a daemon-made
+        sub-agent branch may stay unlanded before the next worktree is refused
+        and a stop that touched it is held. Default 24, minimum 1. Read only
+        in single-branch mode.
+      example_yaml: |
+        branches:
+          ephemeral_ttl_hours: 12
+  removed:
+    - key: branches.evacuation_quiet_minutes
+      description: >-
+        Merged-worktree scratch is no longer archived, so there is no quiet
+        period to wait out (issue #632): the leftovers of a proven-merged
+        worktree are deleted with it. A config that still sets
+        evacuation_quiet_minutes keeps loading: the key is ignored and the
+        daemon logs one deprecation warning naming it.
+      migration_note: >-
+        Delete evacuation_quiet_minutes from branches in
+        .claude/hooks-daemon.yaml. Leaving it does no harm, but it does nothing.
+  changed:
+    - key: handlers.pre_tool_use.ancestry_preserving_merge
+      description: >-
+        Widened (issue #629) from squash/rebase merges to every route that lands
+        work without a merge commit: todo-rewriting rebases, git commit
+        --fixup/--squash, a reset followed by a commit, fast-forwards and
+        cherry-picks/rebases on the default branch, pushes of non-merge commits
+        to it, gh pr merge -s/-r, gh api squash/rebase merges and writes to the
+        default branch's ref, gh commands switching on squash/rebase
+        merging, linear history or force pushes, and pushes to the default
+        branch that re-land another branch's commits under new ids (matched by
+        git patch-id; Plan 00655). The MUST_SQUASH_BECAUSE escape
+        hatch is removed; there is none.
+      migration_note: >-
+        Land work with git merge --no-ff or gh pr merge --merge. Remove any
+        MUST_SQUASH_BECAUSE prefix from scripts or instructions; it no longer
+        bypasses anything.
+    - key: handlers.pre_tool_use.human_approval_check.enabled
+      recommended: true
+      recommended_value: false
+      description: >-
+        Default flipped from true to false. A coordinator team seat's push,
+        delete, world-writable chmod or merge into main no longer needs a cited
+        human approval unless the project opts in. Disabled pending the owner's
+        review of coordinator-level behaviours; behaviour is otherwise unchanged.
+      migration_note: >-
+        Nothing to do. To keep the old gate, set enabled: true.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            human_approval_check:
+              enabled: true

@@ -154,9 +154,21 @@ class TestThrottle:
         assert throttle.should_show("s2", Pool.OPEN, W) is True
 
     @pytest.mark.parametrize("level", [V, B])
-    def test_very_strong_and_block_are_never_rate_limited(self, level: LadderLevel) -> None:
+    def test_every_level_is_said_once_until_the_ledger_changes(self, level: LadderLevel) -> None:
+        """Plan 00656 R5: no level repeats on every call; a changed ledger says it again."""
         throttle = LadderThrottle()
-        assert all(throttle.should_show("s1", Pool.OPEN, level) for _ in range(50))
+        ledger = (11, ("a", "b"))
+        assert throttle.should_show("s1", Pool.OPEN, level, ledger) is True
+        assert not any(throttle.should_show("s1", Pool.OPEN, level, ledger) for _ in range(50))
+        assert throttle.should_show("s1", Pool.OPEN, level, (11, ("a", "c"))) is True
+        assert throttle.should_show("s1", Pool.OPEN, level, (12, ("a", "c"))) is True
+        assert throttle.should_show("s1", Pool.OPEN, level, (12, ("a", "c"))) is False
+
+    def test_a_drop_and_a_return_to_the_same_ledger_is_said_again(self) -> None:
+        throttle = LadderThrottle()
+        assert throttle.should_show("s1", Pool.OPEN, V, (11, ("a",))) is True
+        assert throttle.should_show("s1", Pool.OPEN, S, (10, ())) is True
+        assert throttle.should_show("s1", Pool.OPEN, V, (11, ("a",))) is True
 
     def test_none_is_never_shown(self) -> None:
         assert LadderThrottle().should_show("s1", Pool.OPEN, N) is False

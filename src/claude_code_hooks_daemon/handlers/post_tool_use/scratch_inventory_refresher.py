@@ -2,7 +2,7 @@
 
 Plan 00627 Task 5.1 (DESIGN.md section 8): the cached
 ``untracked/scratch-inventory.json`` is refreshed at SessionStart, after
-``scratch-sweep --apply``, and here, after a Bash command that creates a
+the housekeeping deletion step, and here, after a Bash command that creates a
 directory tree under the project's scratch root. The refresh runs in a
 background thread (one at a time); this handler never blocks and adds no
 context.

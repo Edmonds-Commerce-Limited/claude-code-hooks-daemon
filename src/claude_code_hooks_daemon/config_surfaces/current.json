@@ -178,6 +178,10 @@
       "model": "BranchDuplicatesConfig",
       "open": false
      },
+     "ephemeral_ttl_hours": {
+      "kind": "scalar",
+      "type": "int"
+     },
      "evacuation": {
       "fields": {
        "mode": {
@@ -192,10 +196,6 @@
       "kind": "model",
       "model": "BranchEvacuationConfig",
       "open": false
-     },
-     "evacuation_quiet_minutes": {
-      "kind": "scalar",
-      "type": "int"
      },
      "exempt": {
       "items": {
@@ -217,6 +217,13 @@
       "kind": "model",
       "model": "BranchForceRemovalConfig",
       "open": false
+     },
+     "holder_namespaces": {
+      "items": {
+       "kind": "scalar",
+       "type": "str"
+      },
+      "kind": "list"
      },
      "home": {
       "items": {
@@ -279,6 +286,13 @@
       "kind": "model",
       "model": "BranchMergedConfig",
       "open": false
+     },
+     "mode": {
+      "kind": "enum",
+      "values": [
+       "feature-branch",
+       "single-branch"
+      ]
      },
      "park": {
       "fields": {
@@ -1555,6 +1569,7 @@
        "disclosure_reset_session_start",
        "docs_qa_sweep",
        "failsafe_cron_session_advisor",
+       "forge_settings_advisor",
        "git_filemode_checker",
        "git_upstream_checker",
        "gitignore_safety_checker",
@@ -2829,6 +2844,11 @@
       "model": "ScratchFilingConfig",
       "open": false
      },
+     "finished_quiet_seconds": {
+      "kind": "scalar",
+      "nullable": true,
+      "type": "int"
+     },
      "keep": {
       "fields": {
        "max_hours": {
@@ -2858,6 +2878,10 @@
      },
      "sweep": {
       "fields": {
+       "auto_apply": {
+        "kind": "scalar",
+        "type": "bool"
+       },
        "max_listed": {
         "kind": "scalar",
         "type": "int"

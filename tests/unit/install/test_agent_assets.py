@@ -439,7 +439,7 @@ class TestSync:
     def test_deploy_agents_if_enabled_missing_config_is_noop_deploy(self, tmp_path: Path) -> None:
         report = deploy_agents_if_enabled(tmp_path, tmp_path / ".claude" / "hooks-daemon.yaml")
         actions = {r.name: r.action for r in report.results}
-        # Only the unconditional removal-vote agents deploy; every gated agent stays off.
+        # Only the unconditional reviewer agents deploy; every gated agent stays off.
         assert actions.pop(BRANCH_REJECT_REVIEWER_AGENT_NAME) is AgentAction.DEPLOYED
         assert actions.pop(BRANCH_REJECT_DECIDER_AGENT_NAME) is AgentAction.DEPLOYED
         assert all(a is AgentAction.SKIPPED_DISABLED for a in actions.values())

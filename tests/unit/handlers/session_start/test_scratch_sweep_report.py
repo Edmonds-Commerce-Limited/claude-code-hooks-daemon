@@ -96,6 +96,20 @@ def test_caps_at_warn_are_reported() -> None:
         )
     )
     assert "entries" in text and "WARN" in text
+    assert "apply --reviewed" not in text
+
+
+def test_a_cap_at_block_no_longer_names_a_reviewed_route() -> None:
+    """The reviewed archiving route is gone, so no advice names it."""
+    text = "\n".join(
+        _render(
+            InventoryReading(_inv(_entry("a"), _entry("b"), _entry("c")), ""),
+            entries={"warn": 2, "block": 3},
+        )
+    )
+    assert "BLOCK" in text
+    assert "scratch-sweep request" not in text
+    assert "scratch-sweep-apply" in text
 
 
 def test_handler_starts_a_refresh_and_appends_the_report(

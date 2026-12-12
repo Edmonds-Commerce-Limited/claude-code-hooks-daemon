@@ -1,0 +1,20 @@
+Daemon stopped
+Daemon started successfully (PID: 3191823)
+Socket: /workspace/untracked/dummy-client-repo/.claude/hooks-daemon/untracked/daemon-dummy-client-repo.sock
+Logs: in-memory (query with 'logs' command)
+restart exit=0
+{
+  "valid": true,
+  "errors": [],
+  "warnings": [],
+  "guidance": ""
+}
+validate exit=0
+Event socket dir too long and no private XDG_RUNTIME_DIR or /run/user/<uid> (owned by this user, mode 0700). Using this user's private directory under /tmp for per-event sockets. Set HOOKS_DAEMON_EVENTS_DIR to override.
+Daemon: RUNNING
+PID: 3191823
+Memory: 87 MiB RSS (peak 87 MiB)
+RSS ceiling: 768 MiB
+Socket: /workspace/untracked/dummy-client-repo/.claude/hooks-daemon/untracked/daemon-dummy-client-repo.sock (exists)
+PID file: /workspace/untracked/dummy-client-repo/.claude/hooks-daemon/untracked/daemon-dummy-client-repo.pid
+Per-event listeners: 31/31 active (/tmp/hooks-daemon-0/hooks-daemon-574e1412-dca3ea-events)

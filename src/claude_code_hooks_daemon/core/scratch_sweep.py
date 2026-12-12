@@ -28,10 +28,12 @@ from __future__ import annotations
 import dataclasses
 import enum
 import os
+import re
 import stat
 from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
@@ -81,12 +83,14 @@ from claude_code_hooks_daemon.core.scratch_verdict import (
 )
 from claude_code_hooks_daemon.core.scratch_walk import (
     EntryStats,
+    Node,
     NodeKind,
     ScandirFn,
     WalkBudget,
     list_entries,
     walk_entry,
 )
+from claude_code_hooks_daemon.core.scratch_walk_cursor import rotate
 from claude_code_hooks_daemon.core.scratch_worktree_release import RELEASE_REASON
 from claude_code_hooks_daemon.core.untracked_roots import SweepRoot
 from claude_code_hooks_daemon.utils.birth_time import birth_stamp
@@ -235,6 +239,35 @@ class SweepReport:
     sessions: tuple[SweepReport, ...] = ()
     #: A session sub-report's ``(st_dev, st_ino)``: the directory it listed, checked by apply.
     identity: tuple[int, int] | None = None
+    #: The incomplete reasons that stop every action (issue #608). The rest only defer
+    #: the entries whose walk did not finish, which are never actionable anyway. None:
+    #: every reason blocks (fail closed for a report built without the split).
+    blocking: tuple[str, ...] | None = None
+    #: The entry the next walk should start at, when this walk was cut short by its
+    #: budget (issue #617): the first entry it never started. None: start at the beginning.
+    resume_from: str | None = None
+
+
+def blocking_reasons(report: SweepReport) -> tuple[str, ...]:
+    """Why no entry of ``report`` may be acted on; empty when only some entries were deferred."""
+    return report.incomplete_reasons if report.blocking is None else report.blocking
+
+
+def unwalked_rows(report: SweepReport) -> tuple[str, ...]:
+    """``report``'s own entries (not its session children) whose walk did not finish."""
+    return tuple(row.name for row in report.rows if not row.walk_complete)
+
+
+def deferred_entries(report: SweepReport) -> tuple[str, ...]:
+    """Every entry, root and session children (``session/child``), whose walk did not finish.
+
+    Such an entry is kept for this run: it is never actionable, and it is the
+    reason a report can be incomplete while its other entries may still be swept.
+    """
+    children = [
+        f"{Path(sub.root).name}/{name}" for sub in report.sessions for name in unwalked_rows(sub)
+    ]
+    return (*unwalked_rows(report), *children)
 
 
 @dataclass(frozen=True)
@@ -287,6 +320,8 @@ def run_sweep(
     plan_dir: str | None = None,
     classify_young_repos: bool = False,
     evacuating: bool = False,
+    resume_from: str | None = None,
+    progress: SweepProgressFn | None = None,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
 
@@ -300,13 +335,18 @@ def run_sweep(
     ``classify_young_repos`` classifies the repositories of entries still inside
     their TTL as well; only a merged worktree's evacuation sets it (N846), so
     plain pressure mode never finds a young repository eligible.
-    ``evacuating`` marks a worktree evacuation, which archives every entry
-    restorably and never deletes one; only then does an unreadable git pointer
-    stop being a refusal of the whole sweep (N859).
+    ``evacuating`` marks a merged worktree's evacuation; only then does an
+    unreadable git pointer stop being a refusal of the whole sweep (N859).
 
     Each real session directory that is not itself a repository is judged again
     as a sub-root of its own (``SweepReport.sessions``): its children are the
     entries, one level only (Task 4.3).
+
+    The root's entries are walked from ``resume_from`` round to the one before
+    it (issue #617), so a walk the budget cuts short is continued by the next
+    run (``SweepReport.resume_from``); rows are reported in name order either
+    way. ``progress`` is called as ``(root, done, total)`` before the first
+    entry of the root and after each one.
     """
     return _run(
         sweep_root,
@@ -321,9 +361,11 @@ def run_sweep(
             plan_dir,
             classify_young_repos,
             evacuating,
+            progress,
         ),
         hash_budget or HashBudget(),
         None,
+        resume_from,
     )
 
 
@@ -341,6 +383,11 @@ class _Context:
     plan_dir: str | None
     classify_young_repos: bool = False
     evacuating: bool = False
+    progress: SweepProgressFn | None = None
+
+
+#: ``(root, entries judged, entries in all)``: see :class:`~.scratch_progress.SweepProgress`.
+SweepProgressFn = Callable[[str, int, int], None]
 
 
 def _run(
@@ -348,6 +395,7 @@ def _run(
     ctx: _Context,
     hashing: HashBudget,
     container: _Container | None,
+    resume_from: str | None = None,
 ) -> SweepReport:
     """One root's report; ``container`` is set when the root is a session directory."""
     config, now, budget, inputs = ctx.config, ctx.now, ctx.budget, ctx.inputs
@@ -391,8 +439,16 @@ def _run(
         if name not in sweep_root.skip and not (container and container_file(name))
     ]
     births = _entry_births(root, names, notes)
-    judged = [
-        _judge_entry(
+    # Only the top-level root reports progress: a line per session directory is noise.
+    progress = ctx.progress if container is None else None
+    order = rotate(names, resume_from if container is None else None)
+    if progress is not None:
+        progress(str(root), 0, len(order))
+    judged_by_name: dict[str, tuple[EntryRow, _Pointers]] = {}
+    next_start: str | None = None
+    for index, name in enumerate(order):
+        already_spent = bool(budget.spent_reason)
+        judged_by_name[name] = _judge_entry(
             root,
             resolved_root,
             relative_root,
@@ -410,9 +466,15 @@ def _run(
             ),
             filing,
         )
-        for name in names
-    ]
-    rows, dependency_unknown, depended_on = _with_dependencies(judged)
+        if not already_spent and budget.spent_reason and index + 1 < len(order):
+            # The entry that spent the budget is retried only once the walk wraps
+            # round, so one entry too large for a run cannot stall the cursor.
+            next_start = order[index + 1]
+        if progress is not None:
+            progress(str(root), index + 1, len(order))
+    judged = [judged_by_name[name] for name in names]
+    dependencies = _with_dependencies(judged)
+    rows, dependency_unknown = dependencies.rows, dependencies.unknown
     sessions: list[SweepReport] = []
     if container is None:
         for row in rows:
@@ -421,9 +483,10 @@ def _run(
                 held = _container_holds(
                     root,
                     row.name,
-                    _Parent(resolved_root, relative_root, references, depended_on),
+                    _Parent(resolved_root, relative_root, references, dependencies.depended_on),
                     inputs,
-                    dependency_unknown,
+                    dependency_unknown
+                    or (dependencies.deferred if row.name in dependencies.exposed else ""),
                 )
                 held = dataclasses.replace(held, identity=identity)
                 sub_root = dataclasses.replace(sweep_root, path=root / row.name, skip=(), notes=())
@@ -433,36 +496,55 @@ def _run(
         rows = [_carried_down(row, container) for row in rows]
     if hashing.spent:
         notes.append(P3_BUDGET_NOTE)
+    if container is None and inputs.skipped_other_users:
+        notes.append(
+            f"{inputs.skipped_other_users} process(es) of other users could not be read and "
+            "were skipped (an entry only they work in can be judged idle and deleted), "
+            "and only our own user's unreadable processes leave liveness unknown"
+        )
     if any(birth is None for birth in births.values()):
         # The filesystem reports no birth time for some entry: said once for all of them.
         notes.append(NO_BIRTH_NOTE)
     stopped = sum(not row.walk_complete for row in rows)
     reasons: list[str] = []
+    # Reasons that only defer the entries not walked to the end (issue #608), and the
+    # ones that block the whole run: each reason is filed in its kind where it is made.
+    deferring: list[str] = []
+    blocking: list[str] = []
+
+    def block(reason: str) -> None:
+        reasons.append(reason)
+        blocking.append(reason)
+
     if stopped:
         noun = "entry" if stopped == 1 else "entries"
-        reasons.append(f"{stopped} {noun} not walked to the end")
+        deferring.append(f"{stopped} {noun} not walked to the end")
     if budget.spent_reason:
-        reasons.append(budget.spent_reason)
+        deferring.append(budget.spent_reason)
+    if dependencies.deferred:
+        notes.append(dependencies.deferred)
+    reasons.extend(deferring)
     if liveness_unknown:
-        reasons.append(liveness_unknown)
+        block(liveness_unknown)
     if tracked is None:
-        reasons.append("the project's tracked files under the root could not be listed")
+        block("the project's tracked files under the root could not be listed")
     if references.unknown:
-        reasons.append(references.unknown)
+        block(references.unknown)
     if dependency_unknown:
         if ctx.evacuating:
-            # A worktree evacuation archives every entry restorably and never deletes one,
-            # and an unread pointer leaves each actionable row STUCK (archived
-            # never-expiring) while every real hold still holds; what the pointer could
-            # name is the files beside it plus refs in a git dir archiving never touches.
+            # In a worktree evacuation an unread pointer leaves each actionable row
+            # STUCK while every real hold still holds; what the pointer could name is
+            # the files beside it plus refs in a git dir the evacuation never touches.
             notes.append(dependency_unknown)
         else:
-            reasons.append(dependency_unknown)
-    reasons.extend(
-        f"session directory {Path(sub.root).name} is incomplete"
-        for sub in sessions
-        if not sub.complete
-    )
+            block(dependency_unknown)
+    for sub in sessions:
+        if not sub.complete:
+            incomplete = f"session directory {Path(sub.root).name} is incomplete"
+            if blocking_reasons(sub):
+                block(incomplete)
+            else:
+                reasons.append(incomplete)
     return SweepReport(
         str(root),
         tuple(rows),
@@ -471,6 +553,8 @@ def _run(
         tuple(notes),
         sessions=tuple(sessions),
         identity=None if container is None else container.identity,
+        blocking=tuple(blocking),
+        resume_from=next_start,
     )
 
 
@@ -481,6 +565,60 @@ class _Pointers:
     #: ``(target entry name, pointing path from the scratch root)``.
     into: tuple[tuple[str, str], ...] = ()
     unknown: tuple[str, ...] = ()
+    #: The entry was not walked to the end, so where its pointers lead is unknown.
+    unwalked: bool = False
+    #: The entry holds a path a git pointer can name (:func:`_holds_git_data`).
+    holds_git_data: bool = False
+
+
+#: Names of what a ``gitdir:``, ``commondir`` or ``alternates`` pointer leads into: a
+#: git directory, a repository's own files, or an object store. An entry holding none
+#: of them cannot be what an unwalked entry's pointer depends on (issue #608).
+_GIT_DATA_NAMES = frozenset(
+    {".git", "objects", "pack", "HEAD", "commondir", "gitdir", "refs", "packed-refs"}
+)
+#: An object store's own directories: an ``alternates`` line names the store
+#: itself, whatever it is called, so these mark one under any name.
+_OBJECT_STORE_DIRS = frozenset({"info", "pack"})
+#: A loose object: ``<2 hex>/<38 hex>`` (SHA-1) or ``<2 hex>/<62 hex>`` (SHA-256).
+_LOOSE_OBJECT = re.compile(r"[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})")
+
+
+def _holds_git_data(nodes: Iterable[Node]) -> bool:
+    """True when any node is something a git pointer can lead into.
+
+    A git name (:data:`_GIT_DATA_NAMES`), an object store's ``info/`` or
+    ``pack/`` directory, or a loose object file inside a two-hex-character
+    directory below the entry root (review of issue #608: a store of loose
+    objects alone carries no git name).
+    """
+    for node in nodes:
+        path = PurePosixPath(node.path)
+        if path.name in _GIT_DATA_NAMES:
+            return True
+        if node.kind is NodeKind.DIRECTORY and path.name in _OBJECT_STORE_DIRS:
+            return True
+        if (
+            node.kind is NodeKind.FILE
+            and len(path.parts) >= 3
+            and _LOOSE_OBJECT.fullmatch(f"{path.parent.name}/{path.name}")
+        ):
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class _Dependencies:
+    """What the pointer post-pass found across one root's entries."""
+
+    rows: list[EntryRow]
+    #: Why dependencies are unknown because a pointer could not be read; blocks the run.
+    unknown: str
+    depended_on: frozenset[str]
+    #: Why entries holding git data are held because some entry was not walked to the end.
+    deferred: str
+    #: The entries that hold git data while ``deferred`` is set: held this run.
+    exposed: frozenset[str]
 
 
 _GITDIR_PREFIX = "gitdir:"
@@ -517,8 +655,9 @@ def _entry_pointers(
     text itself is never reported, only the path of the file holding it.
     """
     if not walk.complete:
-        return _Pointers((), (f"{name} was not walked to the end",))
+        return _Pointers(unwalked=True)
     nodes = {node.path for node in walk.value.nodes}
+    holds_git_data = _holds_git_data(walk.value.nodes)
     into: set[tuple[str, str]] = set()
     unknown: list[str] = []
     for marker in walk.value.git_markers:
@@ -549,7 +688,7 @@ def _entry_pointers(
             objects = (root / node.path).parent.parent
             for line in lines:
                 into.update(_into(root, resolved_root, name, objects, line, node.path))
-    return _Pointers(tuple(sorted(into)), tuple(unknown))
+    return _Pointers(tuple(sorted(into)), tuple(unknown), holds_git_data=holds_git_data)
 
 
 #: A repository's list of other object stores it borrows from (N1).
@@ -589,16 +728,27 @@ def _into(
     return {(target, source) for target in targets if target and target != name}
 
 
-def _with_dependencies(
-    judged: list[tuple[EntryRow, _Pointers]],
-) -> tuple[list[EntryRow], str, frozenset[str]]:
+def _with_dependencies(judged: list[tuple[EntryRow, _Pointers]]) -> _Dependencies:
     """F-BYPS 2: protect an entry another entry's repository depends on.
 
-    Returns the rows, the incomplete reason when some pointer could not be read,
-    and every entry name some pointer leads into (whatever that entry's verdict).
+    An unreadable pointer leaves every dependency unknown: each actionable row is
+    STUCK and the reason blocks the run. An entry not walked to the end (issue #608)
+    only defers: its pointers could lead into an entry holding git data, so each such
+    actionable row is STUCK this run, while an entry holding none stays as judged.
     """
     dependents: dict[str, list[str]] = {}
     unknown: list[str] = []
+    unwalked = [row.name for row, pointers in judged if pointers.unwalked]
+    deferred = ""
+    if unwalked:
+        more = f" (and {len(unwalked) - 1} more)" if len(unwalked) > 1 else ""
+        deferred = (
+            f"{unwalked[0]}{more} was not walked to the end and may point into an entry "
+            "holding git data, so such entries are held this run"
+        )
+    exposed = frozenset(
+        row.name for row, pointers in judged if deferred and pointers.holds_git_data
+    )
     for _row, pointers in judged:
         unknown.extend(pointers.unknown)
         for target, source in pointers.into:
@@ -607,8 +757,7 @@ def _with_dependencies(
     if unknown:
         reason = (
             f"{len(unknown)} git pointer(s) unknown (first: {unknown[0]}), so which "
-            "entries other entries depend on is unknown; repair or delete that pointer "
-            "file by hand (a worktree evacuation instead archives it restorably)"
+            "entries other entries depend on is unknown"
         )
     rows: list[EntryRow] = []
     for row, _pointers in judged:
@@ -624,8 +773,10 @@ def _with_dependencies(
             # UNCERTAIN too: a repository's object store is never proved, so a
             # possible lender is UNCERTAIN, and an unread pointer may name it.
             row = _overruled(row, Verdict.STUCK, f"not judged: {reason}")
+        elif row.name in exposed and pending_verdict(row) in _ACTIONABLE:
+            row = _overruled(row, Verdict.STUCK, f"not judged: {deferred}")
         rows.append(row)
-    return rows, reason, frozenset(dependents)
+    return _Dependencies(rows, reason, frozenset(dependents), deferred, exposed)
 
 
 @dataclass(frozen=True)
@@ -699,7 +850,7 @@ def _container_holds(
     """
     holds: list[tuple[Verdict, str]] = []
     session = root / name
-    if keep_marker_present(session):
+    if keep_marker_present(session, root):
         holds.append((Verdict.KEPT, "the session directory holds a keep marker"))
     holds.extend(
         (Verdict.LIVE, reason)
@@ -761,8 +912,7 @@ def _entry_births(root: Path, names: list[str], notes: list[str]) -> dict[str, f
 
     Read by ``statx`` without following a link. Feeds the maximum-lifetime
     backstop (Plan 00646): past ``max_lifetime_hours`` from birth an entry is
-    due however fresh its mtimes, and is still archived first, never removed
-    unarchived, and never acted on while LIVE. A birth that cannot be read is
+    due however fresh its mtimes, and is still never acted on while LIVE. A birth that cannot be read is
     reported on ``notes`` by name: that entry is judged on its mtimes alone.
     """
     births: dict[str, float | None] = {}
@@ -1174,6 +1324,8 @@ __all__ = [
     "EntryRow",
     "HashBudget",
     "SweepReport",
+    "blocking_reasons",
+    "deferred_entries",
     "pending_verdict",
     "render_table",
     "report_json",

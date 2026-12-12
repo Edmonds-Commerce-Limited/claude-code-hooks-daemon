@@ -23,6 +23,8 @@ from claude_code_hooks_daemon.core.scratch_repos import build_project_git
 from claude_code_hooks_daemon.core.scratch_sweep import (
     HashBudget,
     SweepReport,
+    blocking_reasons,
+    deferred_entries,
     render_table,
     report_json,
     run_sweep,
@@ -804,17 +806,6 @@ class TestCrossEntryDependencies:
         assert not report.complete
         assert any("b/.git" in reason for reason in report.incomplete_reasons)
 
-    def test_n859_an_unreadable_pointer_refusal_names_the_way_out(self, tmp_path: Path) -> None:
-        gp = build_git_project(tmp_path)
-        gp.tree.file("a.log")
-        gp.tree.directory("b")
-        os.mkfifo(gp.tree.root / "b" / ".git")
-        now = _now()
-        _old(gp.tree, now)
-        report = _git_sweep(gp, now)
-        text = " ".join(report.incomplete_reasons)
-        assert "repair or delete that pointer" in text
-
     def test_n859_an_evacuation_judges_around_an_unreadable_pointer(self, tmp_path: Path) -> None:
         """Evacuation archives every entry restorably, so an unread pointer needs no refusal.
 
@@ -862,17 +853,6 @@ class TestCrossEntryDependencies:
         report = _git_sweep(gp, now, classify_young_repos=True)
         assert not report.complete
         assert any("b/.git" in reason for reason in report.incomplete_reasons)
-
-    def test_n859_the_refusal_advice_is_true_for_any_checkout(self, tmp_path: Path) -> None:
-        """A plain sweep may be the main checkout's own scratch: no 'evacuate' instruction."""
-        gp = build_git_project(tmp_path)
-        gp.tree.directory("b")
-        os.mkfifo(gp.tree.root / "b" / ".git")
-        now = _now()
-        _old(gp.tree, now)
-        text = " ".join(_git_sweep(gp, now).incomplete_reasons)
-        assert "repair or delete that pointer" in text
-        assert "evacuate the worktree" not in text
 
     def test_n1_an_entry_lending_its_objects_is_protected(self, tmp_path: Path) -> None:
         """N1: ``git clone --shared`` leaves the borrower needing the lender's objects."""
@@ -949,17 +929,70 @@ class TestCrossEntryDependencies:
         assert not report.complete
         assert any("alternates" in reason for reason in report.incomplete_reasons)
 
-    def test_an_entry_not_walked_to_the_end_makes_disposable_rows_stuck(
+    def test_an_entry_not_walked_to_the_end_holds_only_entries_with_git_data(
         self, tmp_path: Path
     ) -> None:
+        # Issue #608: its pointers could only lead into an entry holding git data.
         tree = build_scratch_tree(tmp_path)
         now = _now()
         tree.file("box/inner/a.txt")
         tree.file("cache/__pycache__/m.pyc", b"pyc")
+        tree.file("store/objects/pack/p.pack", b"pack")
         _old(tree, now)
         report = _sweep(tree, now=now, refused=("box/inner",))
-        assert _verdicts(report) == {"box": "STUCK", "cache": "STUCK"}
-        assert any("box was not walked" in reason for reason in report.incomplete_reasons)
+        verdicts = _verdicts(report)
+        assert (verdicts["box"], verdicts["cache"], verdicts["store"]) == (
+            "STUCK",
+            "DISPOSABLE",
+            "STUCK",
+        )
+        store = next(row for row in report.rows if row.name == "store")
+        assert any("box was not walked" in reason for reason in store.reasons)
+        assert not report.complete
+        assert blocking_reasons(report) == ()
+        assert deferred_entries(report) == ("box",)
+
+    @pytest.mark.parametrize(
+        "held",
+        ["ab/" + "c" * 38, "info/packs", "pack/p.pack"],
+        ids=["loose-objects", "info-directory", "pack-directory"],
+    )
+    def test_an_object_store_under_any_name_is_held_while_an_entry_is_unfinished(
+        self, tmp_path: Path, held: str
+    ) -> None:
+        # Review of #608: an alternates line names an object store directly, so a
+        # store/ holding only loose objects (no git-like name) is still git data.
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("zbig/objects/info/alternates", b"../../store\n")
+        tree.file("zbig/inner/a.txt")
+        tree.file(f"store/{held}", b"object")
+        _old(tree, now)
+        report = _sweep(tree, now=now, refused=("zbig/inner",))
+        store = next(row for row in report.rows if row.name == "store")
+        assert store.verdict.value == "STUCK"
+        assert any("zbig was not walked" in reason for reason in store.reasons)
+        assert deferred_entries(report) == ("zbig",)
+
+    def test_a_two_hex_directory_of_ordinary_files_is_not_git_data(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("zbig/inner/a.txt")
+        tree.file("notes/ab/readme.txt", b"notes")
+        _old(tree, now)
+        report = _sweep(tree, now=now, refused=("zbig/inner",))
+        notes = next(row for row in report.rows if row.name == "notes")
+        assert not any("zbig was not walked" in reason for reason in notes.reasons)
+
+    def test_an_unreadable_pointer_still_blocks_the_whole_report(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        now = _now()
+        tree.file("broken/.git", b"not a pointer\n")
+        tree.file("cache/__pycache__/m.pyc", b"pyc")
+        _old(tree, now)
+        report = _sweep(tree, now=now)
+        assert _verdicts(report)["cache"] == "STUCK"
+        assert any("git pointer(s) unknown" in reason for reason in blocking_reasons(report))
 
 
 _SESSION = "s-20261101T000000Z-abcdefgh"
@@ -1300,11 +1333,6 @@ class TestTtlHold:
     """
 
     def test_a_young_idle_entry_is_held_by_its_ttl_alone(self, tmp_path: Path) -> None:
-        from claude_code_hooks_daemon.core.scratch_archive_apply import (
-            Pressure,
-            pressured_count,
-        )
-
         tree = build_scratch_tree(tmp_path)
         now = _now()
         tree.file("cache/__pycache__/m.pyc", b"pyc")
@@ -1314,7 +1342,6 @@ class TestTtlHold:
         assert _held(report, "cache") is Verdict.DISPOSABLE
         assert _held(report, "notes.txt") is Verdict.UNCERTAIN
         assert report_json(report)["entries"][0]["ttl_hold"] in {"DISPOSABLE", "UNCERTAIN"}
-        assert pressured_count(report, Pressure(idle_hours=0.5, ttl_hours=168.0)) == 2
 
     def test_an_entry_with_a_process_in_it_has_no_ttl_hold(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)
@@ -1334,18 +1361,12 @@ class TestTtlHold:
 
     def test_a_young_repository_is_never_pressure_eligible(self, tmp_path: Path) -> None:
         """A real repository: plain pressure mode never classifies a young one (N846 review)."""
-        from claude_code_hooks_daemon.core.scratch_archive_apply import (
-            Pressure,
-            pressured_count,
-        )
-
         gp = build_git_project(tmp_path)
         now = _now()
         gp.standalone("clone")
         _old(gp.tree, now)
         report = _young_git_sweep(gp, now)
         assert _held(report, "clone") is Verdict.STUCK
-        assert pressured_count(report, Pressure(idle_hours=0.5, ttl_hours=168.0)) == 0
 
     def test_a_merged_worktree_evacuation_classifies_a_young_repository(
         self, tmp_path: Path
@@ -1524,92 +1545,6 @@ class TestOneKeepMarkerRule:
 
         monkeypatch.setattr(os, "lstat", lstat)
         assert _children(_sweep(tree, now=now))["cache"] == "KEPT"
-
-
-class TestSweepAndApplyAgreeForSiblings:
-    """Plan 00646 Task 2.5: the report and ``--apply`` judge a session's siblings alike."""
-
-    @staticmethod
-    def _judged(
-        tmp_path: Path, *, text: str | None, cwd_in: str | None
-    ) -> tuple[dict[str, str], dict[str, bool]]:
-        from claude_code_hooks_daemon.core.scratch_archive_apply import (
-            ApplyFacts,
-            session_facts,
-        )
-        from claude_code_hooks_daemon.core.scratch_archive_facts import (
-            container_in_use,
-            entry_in_use,
-        )
-        from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
-
-        tree = build_scratch_tree(tmp_path)
-        now = _now()
-        for child in ("cache", "work", "other"):
-            tree.file(f"{_SESSION}/{child}/x.txt", b"x")
-        tree.file(f"{_SESSION}/.scratch-session.json", b"{}")
-        _old(tree, now)
-        root = tree.root.resolve()
-        session = root / _SESSION
-        cwds = {1: Path("/elsewhere")}
-        if cwd_in is not None:
-            cwds[7] = session / cwd_in if cwd_in else session
-        texts = {}
-        if text is not None:
-            texts[9] = text.format(session=session, child=session / "work")
-        report = _sweep(tree, now=now, cwds=cwds, process_texts=texts)
-        reading = ProcessCwdReading(cwds, (), {}, texts)
-        background = BackgroundRecords(())
-        relative = "untracked/scratch"
-        parent = ApplyFacts(
-            classify=lambda: report,
-            entry_live=lambda name: pytest.fail("the session is judged as a container"),
-            referenced=lambda name: False,
-        )
-        facts = session_facts(
-            parent,
-            _SESSION,
-            session_dir=session,
-            child_live=lambda name: entry_in_use(
-                name,
-                root=session,
-                relative_root=f"{relative}/{_SESSION}",
-                reading=reading,
-                background=background,
-            ),
-            child_referenced=lambda name: False,
-            container_referenced=lambda: False,
-            container_live=lambda: container_in_use(
-                _SESSION,
-                root=root,
-                relative_root=relative,
-                reading=reading,
-                background=background,
-            ),
-        )
-        children = _children(report)
-        return children, {name: facts.entry_live(name) for name in children}
-
-    @pytest.mark.parametrize(
-        ("text", "cwd_in", "held"),
-        [
-            ("python job.py --out {child}/r.json", None, {"work"}),
-            ("python job.py --out {child}/r.json --lib /usr/lib/../share", None, {"work"}),
-            ("bash -c 'cd {child} && cat ../cache/x'", None, {"cache", "work", "other"}),
-            ("make -C {session}", None, {"cache", "work", "other"}),
-            (None, "work", {"work"}),
-            (None, "", {"cache", "work", "other"}),
-            (None, None, set()),
-        ],
-    )
-    def test_each_sibling_has_the_same_verdict_in_both(
-        self, tmp_path: Path, text: str | None, cwd_in: str | None, held: set[str]
-    ) -> None:
-        verdicts, applied = self._judged(tmp_path, text=text, cwd_in=cwd_in)
-        assert set(verdicts) == {"cache", "work", "other"}
-        for name, verdict in verdicts.items():
-            assert (verdict == "LIVE") == applied[name], (name, verdict, applied[name])
-            assert applied[name] == (name in held), name
 
 
 class TestQuietSecondsForTheFinishedRelease:

@@ -158,18 +158,13 @@ def render_inventory_report(
         lines.append(
             f"   Cap {check.key}: {check.count} is at {check.level.name} "
             f"(warn {check.warn}, block {check.block}){enforced}; run "
-            f"`{daemon_cli_command_for_docs('scratch-sweep')} --apply`."
+            f"`{daemon_cli_command_for_docs('housekeeping', '--run', 'scratch-sweep-apply')}`."
         )
     return lines
 
 
 def sweep_action_required(reading: InventoryReading, caps: ScratchCapsConfig) -> bool:
-    """Whether the must-do list should carry "run ``scratch-sweep --apply``".
-
-    True when an entry is due or any cap is at warn or worse (DESIGN section
-    10). An inventory that cannot be read says nothing either way, so it adds
-    no must-do item; the SessionStart report already says it is missing.
-    """
+    """Whether the must-do list should carry "run ``housekeeping --run scratch-sweep-apply``"""
     inventory = reading.inventory
     if inventory is None:
         return False
@@ -291,7 +286,7 @@ class ScratchSweepHandler(SessionStartVerifiable, SessionStartHandlerBase):
             "git carries it (a plan's `subagent-reports/`, a journal entry, a test). "
             "The same handler then reports, from the cached "
             "`untracked/scratch-inventory.json` only (refreshed in the background at each "
-            "SessionStart and by every `scratch-sweep --apply` run), the entries by verdict, the "
+            "SessionStart and by every scratch deletion run)"
             "overdue entries with their filing command, archives expiring within 48h with "
             "their restore command, and any cap at warn or block. It is silent when all of "
             "that is clean, and always speaks when the inventory is missing, incomplete or "

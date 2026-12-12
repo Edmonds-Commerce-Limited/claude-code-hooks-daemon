@@ -259,8 +259,9 @@ The team lead (operating from `/workspace/`) is responsible for orchestrating th
   `./scripts/qa/llm_qa.py changed` over the combined head. A child with no
   targeted result gets the static checks in [QA.md](QA.md), "Before Merging: the
   Coordinator's Check", first.
-- If the targeted run passes: fast-forward main to the parent. If main moved
-  meanwhile, merge it into the parent and run `changed` again.
+- If the targeted run passes: land the parent on main with a merge commit
+  (`git merge --no-ff`). If main moved meanwhile, merge it into the parent and
+  run `changed` again.
 - If the targeted run fails: find the child whose change broke it and send its
   failing checks to that developer. The developer fixes them on the CHILD
   branch with targeted runs; merge the child into the parent again and re-run
@@ -279,7 +280,8 @@ The team lead (operating from `/workspace/`) is responsible for orchestrating th
 - Sync parent with main (`git merge main --no-edit`), then run targeted QA
   ONCE in the parent (`llm_qa.py changed`)
 - **Run Honesty Checker one final time on parent worktree** (verify integration)
-- Fast-forward main to the parent once that run is green (a project that sets
+- Land the parent on main with a merge commit (`git merge --no-ff`) once that
+  run is green (a project that sets
   `worktree.merge_to_main_requires_human_approval: true` has the daemon deny
   that merge until a human runs `hooks-daemon approve-merge <branch>`)
 
@@ -1276,15 +1278,18 @@ git status  # MUST show "nothing to commit, working tree clean"
 # STEP 5: MERGE PARENT TO MAIN
 # ===================================================================
 git log worktree-plan-NNNNN --oneline  # Review changes
-# Fast-forward main to EXACTLY the head STEP 1 tested, by the sha it recorded,
-# never the branch name or the parent's current HEAD: a commit that reached the
-# branch after the run was never tested, so it stops here instead.
-# If --ff-only REFUSES, main moved after STEP 1: merge main into the parent,
-# run STEP 1 again, and repeat this step.
+# Land EXACTLY the head STEP 1 tested, by the sha it recorded, as a merge
+# commit (--no-ff), never the branch name or the parent's current HEAD: a
+# commit that reached the branch after the run was never tested, so it stops
+# here instead. A landing is always a merge commit: never a fast-forward,
+# rebase, cherry-pick or squash.
+# If the ancestry check REFUSES, main moved after STEP 1: merge main into the
+# parent, run STEP 1 again, and repeat this step.
 PARENT=/workspace/untracked/worktrees/worktree-plan-NNNNN
 tested=$(cat "$PARENT/untracked/tested-sha")
 [ "$(git -C "$PARENT" rev-parse HEAD)" = "$tested" ] || { echo "parent moved after STEP 1: run STEP 1 again"; exit 1; }
-git merge --ff-only "$tested"
+git merge-base --is-ancestor HEAD "$tested" || { echo "main moved after STEP 1: merge it into the parent and run STEP 1 again"; exit 1; }
+git merge --no-ff --no-edit "$tested"
 
 # ===================================================================
 # STEP 6: VERIFY MERGE SUCCEEDED IN MAIN
@@ -1316,7 +1321,7 @@ $CHILD_WT/bin/hooks-daemon stop 2>/dev/null || true
 git worktree remove untracked/worktrees/worktree-child-plan-NNNNN-task-a
 git branch -d worktree-child-plan-NNNNN-task-a  # merged, so -d is enough
 git worktree remove untracked/worktrees/worktree-plan-NNNNN
-git branch -d worktree-plan-NNNNN  # main was fast-forwarded to it, so -d is enough
+git branch -d worktree-plan-NNNNN  # main merged it, so -d is enough
 
 # ===================================================================
 # STEP 9: FINAL VERIFICATION
@@ -1333,9 +1338,9 @@ git status  # Confirm everything clean
 5. **Clean main**: Uncommitted changes cause merge failures
 6. **Human gate (opt-in)**: `worktree.merge_to_main_requires_human_approval`
    adds a final daemon-enforced gate before main is modified
-7. **Daemon check in main, before the push**: the fast-forwarded tree IS the
+7. **Daemon check in main, before the push**: the merge commit's tree IS the
    tested tree, so no second QA run; a failed restart is undone with
-   `git reset --keep` to the main sha from before the fast-forward, because
+   `git reset --keep` to the main sha from before the merge, because
    nothing is pushed yet
 8. **Cleanup last**: Keep the parent and child worktrees until the batch is on
    main, because a red run is fixed on a child branch
@@ -1775,20 +1780,21 @@ Task(subagent_type="general-purpose", team_name="plan-00028", name="final-honest
 # With `worktree.merge_to_main_requires_human_approval: true`, the merge
 # below is denied until a human runs `hooks-daemon approve-merge <branch>`.
 
-# Fast-forward main to the head Phase 4 tested, by the sha it recorded; a
-# parent that moved since then goes back through Phase 4
+# Land the head Phase 4 tested, by the sha it recorded, as a merge commit
+# (--no-ff); a parent that moved since then goes back through Phase 4
 PARENT=/workspace/untracked/worktrees/worktree-plan-00028
 tested=$(cat "$PARENT/untracked/tested-sha")
 [ "$(git -C "$PARENT" rev-parse HEAD)" = "$tested" ] || { echo "parent moved after Phase 4"; exit 1; }
 cd /workspace
-git merge --ff-only "$tested"
-# --ff-only refused? main moved after Phase 4: merge main into the parent,
+git merge-base --is-ancestor HEAD "$tested" || { echo "main moved after Phase 4"; exit 1; }
+git merge --no-ff --no-edit "$tested"
+# Ancestry check refused? main moved after Phase 4: merge main into the parent,
 # run `llm_qa.py changed` again, and repeat this block.
 
 ./bin/hooks-daemon restart
 ./bin/hooks-daemon status
 # FAILED? DO NOT PUSH. Undo locally, fix on a branch, merge again:
-#   git reset --keep <the main sha before the fast-forward>
+#   git reset --keep <the main sha before the merge>
 
 # Push to origin
 git push
@@ -1871,13 +1877,13 @@ Wave 2 audit revealed 50% of merged work was incomplete with false claims. The m
 - [ ] **Targeted QA, once**: `llm_qa.py changed` in the parent. Red → the fix
   lands on the child branch, which is merged in again, and the run repeats
 - [ ] **Spawn final Honesty Checker** to audit entire parent worktree
-- [ ] Final Honesty Checker approves → `git merge --ff-only <the tested sha>`
+- [ ] Final Honesty Checker approves → `git merge --no-ff --no-edit <the tested sha>`
   from main; if main moved, merge it into the parent and run `changed` again
   (if `worktree.merge_to_main_requires_human_approval` is on, report
   readiness and wait for a human to run
   `hooks-daemon approve-merge <branch>`)
 - [ ] Restart and check the daemon in main; if it fails, DO NOT PUSH:
-  `git reset --keep` to the main sha from before the fast-forward
+  `git reset --keep` to the main sha from before the merge
 - [ ] Push to origin
 - [ ] Stop parent and child daemons, cleanup their worktrees and branches
 

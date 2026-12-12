@@ -16,6 +16,7 @@ handler.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -32,8 +33,10 @@ from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     CreationVerdict,
     creation_verdict,
+    open_work_charge,
     read_labels,
 )
+from claude_code_hooks_daemon.core.branch_inventory import is_work_branch
 from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
@@ -44,6 +47,7 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_WORKTREE,
     created_branches,
@@ -54,6 +58,8 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +67,9 @@ _ISOLATION_KEY = "isolation"
 _ISOLATION_WORKTREE = "worktree"
 _NAME_KEY = "name"
 _SEVERITY = {"allow": 0, "warn": 1, "deny": 2}
+#: The plan scaffolder run as a command word; ``--journal`` writes into an existing plan.
+_MKPLAN = re.compile(r"(?:^|[\s/;&|(])mkplan\.bash\b")
+_JOURNAL_FLAG = "--journal"
 
 
 class BranchCreationGuardHandler(PreToolUseHandlerBase):
@@ -93,7 +102,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         self._dormant_rule = Rule(
             rule_id=RuleID.BRANCH_DORMANT,
             blocked="creating a branch while an unparked, unmerged branch is at the "
-            "`branches.dormancy` block stage",
+            "`branches.dormancy` block stage and the open pool is over `branches.wip.cap` "
+            "(under that cap it only warns)",
             why="A branch nobody has touched for weeks is work that is being forgotten; "
             "new work waits until each one is finished, parked or deleted",
             fix=f"Merge it, {POOL_PARK_CLAUSE} (`hooks-daemon branch-park <name> --reason ...`), "
@@ -120,8 +130,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         )
         self._merged_rule = Rule(
             rule_id=RuleID.BRANCH_MERGED_POOL,
-            blocked="creating a branch while the merged pool is past `branches.merged.cap` "
-            "(at the cap itself it only warns) or holds an unkept merged branch",
+            blocked="creating a branch while the open pool is over `branches.wip.cap` and the "
+            "merged pool is past `branches.merged.cap` or holds an unkept merged branch "
+            "(otherwise it only warns)",
             why="A merged branch is finished work: it is deleted, or kept on purpose with a "
             "reason, so merged branches never pile up unexplained",
             fix="Run the `branch-sweep --clean` line below (it deletes only what its proof shows "
@@ -133,16 +144,37 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 "  `branches.merged.max_age_days`. A branch a worktree holds is not stale."
             ),
         )
+        self._single_branch_rule = Rule(
+            rule_id=RuleID.BRANCH_SINGLE_BRANCH_MODE,
+            blocked="creating a named branch in a `branches.mode: single-branch` repository",
+            why="This repository's workflow is to commit on the default branch and push; "
+            "a named branch is the branching the workflow exists to avoid",
+            fix="commit on the default branch and push; for parallel sub-agent work dispatch "
+            'the Agent with `isolation: "worktree"`, whose branch lands on the default branch',
+            verbose=(
+                "WHY:\n"
+                "  `branches.mode: single-branch` declares a repository with no feature\n"
+                "  branches and no pull requests. Only the daemon-made worktree branch of an\n"
+                "  isolated sub-agent is allowed, and it must land on the default branch."
+            ),
+        )
         self._rules_by_id: dict[str, Rule] = {
             RuleID.BRANCH_DORMANT: self._dormant_rule,
             RuleID.BRANCH_PARKED_POOL: self._parked_rule,
             RuleID.BRANCH_MERGED_POOL: self._merged_rule,
         }
         self._formatter = RuleFormatter()
+        self._new_work_lines: list[str] = []
 
     def get_rules(self) -> list[Rule]:
         """Return the Rules backing this handler's deny paths."""
-        return [self._rule, self._dormant_rule, self._parked_rule, self._merged_rule]
+        return [
+            self._rule,
+            self._dormant_rule,
+            self._parked_rule,
+            self._merged_rule,
+            self._single_branch_rule,
+        ]
 
     def _project_root(self) -> Path:
         if self._project_root_override is not None:
@@ -162,8 +194,55 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE
         )
 
+    @staticmethod
+    def _is_new_work(hook_input: dict[str, Any]) -> bool:
+        """A sub-agent dispatch, or a command that scaffolds a new plan (Plan 00656 R3)."""
+        if hook_input.get(HookInputField.TOOL_NAME) in SUBAGENT_DISPATCH_TOOL_NAMES:
+            return True
+        command = get_bash_command(hook_input)
+        return (
+            command is not None and bool(_MKPLAN.search(command)) and (_JOURNAL_FLAG not in command)
+        )
+
+    def _over_cap_lines(self, hook_input: dict[str, Any]) -> list[str]:
+        """Why new work is refused: the open pool is over its cap in block mode; else none.
+
+        Counted from git on every call (no cached reading, no claim). A repository that
+        cannot be read refuses nothing here; the creation verdict reports its own failure.
+        """
+        wip = self._branches.wip
+        if wip.mode != "block":
+            return []
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        try:
+            labels = read_labels(self._project_root() / LABELS_RELATIVE_PATH)
+            count = open_work_charge(cwd, self._branches, labels=labels)
+        except RuntimeError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="branch_creation_guard: the open pool could not be counted; "
+                "nothing is refused for being over the cap",
+                level=logging.WARNING,
+            )
+            return []
+        cap = self._branches.effective_wip_cap()
+        if count <= cap:
+            return []
+        return [
+            f"Starting new work (a sub-agent dispatch or a new plan) is refused while the open "
+            f"pool is over its cap: {count} open, cap {cap}. Finish (merge) one, "
+            f"{POOL_PARK_CLAUSE}, or delete it ({POOL_DELETE_CONDITION}); every other tool "
+            "call still passes."
+        ]
+
     def matches(self, hook_input: dict[str, Any]) -> bool:
-        """A git command that creates a branch, or an isolated Agent dispatch."""
+        """A git command that creates a branch, an isolated dispatch, or new work over the cap."""
+        self._new_work_lines = (
+            self._over_cap_lines(hook_input) if self._is_new_work(hook_input) else []
+        )
+        if self._new_work_lines:
+            return True
         if self._is_isolated_dispatch(hook_input):
             return True
         command = get_bash_command(hook_input)
@@ -215,8 +294,70 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     lines.append(nested)
         return lines
 
+    @staticmethod
+    def _common_dir(directory: Path) -> Path | None:
+        """The repository ``directory`` belongs to (its git common dir), or None if unreadable."""
+        result = run_git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if result.returncode != 0 or not result.stdout.strip():
+            return None
+        return Path(result.stdout.strip()).resolve()
+
+    def _single_branch_refusals(self, hook_input: dict[str, Any]) -> list[str]:
+        """The new work-branch names a Bash command creates in this repository.
+
+        A creation in another repository, a name the config never counts (default,
+        exempt, protected, integration) and a name already in ``refs/heads`` (a
+        reset) are not refused. A directory git cannot read is refused: the mode
+        fails closed, as feature mode's pools do.
+        """
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        ours = self._common_dir(self._project_root())
+        refused: list[str] = []
+        for creation in created_branches(get_bash_command(hook_input) or ""):
+            directory = self._creation_directory(creation.invocation, cwd)
+            theirs = self._common_dir(directory)
+            if ours is not None and theirs is not None and theirs != ours:
+                continue
+            name = creation.name
+            if name and theirs is not None:
+                exists = run_git(directory, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
+                default = resolve_default_branch(self._branches, directory)
+                if exists.returncode == 0 or not is_work_branch(name, self._branches, default):
+                    continue
+            refused.append(name or "a new branch")
+        return refused
+
+    def _single_branch_verdict(self, hook_input: dict[str, Any]) -> GatingResult:
+        """Single-branch mode: an isolated dispatch passes, a new work branch here is refused."""
+        if self._is_isolated_dispatch(hook_input):
+            return GatingResult(decision=Decision.ALLOW)
+        refused = self._single_branch_refusals(hook_input)
+        if not refused:
+            return GatingResult(decision=Decision.ALLOW)
+        reason = "\n".join(
+            [
+                self._formatter.headline(self._single_branch_rule),
+                "",
+                f"Refused: {', '.join(f'`{name}`' for name in refused)}.",
+            ]
+        )
+        return GatingResult(decision=Decision.DENY, reason=reason)
+
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny at the cap in block mode; otherwise allow with any warning lines."""
+        if self._branches.single_branch:
+            return self._single_branch_verdict(hook_input)
+        if self._new_work_lines:
+            preflight = daemon_cli_command_for_docs("branch-preflight")
+            reason = "\n".join(
+                [
+                    self._formatter.headline(self._rule),
+                    "",
+                    *self._new_work_lines,
+                    f"Re-check every blocker and its fix at any time: `{preflight}`",
+                ]
+            )
+            return GatingResult(decision=Decision.DENY, reason=reason)
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)
@@ -265,7 +406,12 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`*-backup`) is told to archive under `refs/archive/<name>` "
             "instead, since pools count only branches; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
-            "nested."
+            "nested. While the OPEN pool is over `branches.wip.cap` (block mode), starting new "
+            "work is refused too: any Agent/Task dispatch and a new plan "
+            "(`mkplan.bash`, not `--journal`). Every other tool call passes, and under the "
+            "cap nothing is refused (Plan 00656). With `branches.mode: single-branch` there "
+            "are no pools: every named creation is denied (`R-BRANCH-SINGLE-BRANCH-MODE`) "
+            "and only an isolated Agent dispatch is allowed."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
@@ -302,26 +448,50 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 ],
                 safety_notes=(
                     "bash -n -c only parses the command. Setup writes one scratch branch and "
-                    "one completion record; cleanup removes both"
+                    "one completion record bound to its tip (a record with no tip names no work, so it is "
+                    "read as ended); cleanup points the branch at HEAD and deletes it with -d"
                 ),
                 setup_commands=[
                     "git branch acceptance-kept-probe "
                     '"$(git commit-tree "HEAD^{tree}" -p HEAD -m acceptance-kept-probe)"',
                     'd="$(git rev-parse --path-format=absolute --git-common-dir)/../'
                     'untracked/branch-reject-state/completions" && mkdir -p "$d" && '
+                    't="$(git rev-parse refs/heads/acceptance-kept-probe)" && '
                     'printf \'%s\' \'{"schema": 1, "verdict_id": "ace00000000000000000000000004a44", '
-                    '"branch": "acceptance-kept-probe", "tip": "", "commits": [], '
-                    '"remote": "", "recorded_at": '
+                    '"branch": "acceptance-kept-probe", "tip": "\'"$t"\'", '
+                    '"commits": ["\'"$t"\'"], "remote": "", "recorded_at": '
                     '\'"$(date +%s)"\', "citation": "", "extended_at": null, '
                     '"extension_reason": ""}\' > "$d/ace00000000000000000000000004a44.json"',
                 ],
                 cleanup_commands=[
                     'rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/../'
                     'untracked/branch-reject-state/completions/ace00000000000000000000000004a44.json"',
-                    "git update-ref -d refs/heads/acceptance-kept-probe",
+                    "git branch -f acceptance-kept-probe HEAD",
+                    "git branch -d acceptance-kept-probe",
                 ],
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,
                 requires_main_thread=False,
+            ),
+            AcceptanceTest(
+                title="a named branch is refused in a single-branch repository",
+                command="git switch -c acceptance-single-branch",
+                description=(
+                    "With branches.mode: single-branch every named creation is denied under "
+                    "R-BRANCH-SINGLE-BRANCH-MODE, pointing at commit-and-push and an isolated "
+                    "Agent dispatch (Plan 00654)"
+                ),
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[
+                    r"R-BRANCH-SINGLE-BRANCH-MODE",
+                    r"commit on the default branch",
+                ],
+                safety_notes="Never run: the harness cannot produce it",
+                test_type=TestType.BLOCKING,
+                harness_cannot_produce=(
+                    "This repository runs branches.mode: feature-branch, and a session cannot "
+                    "switch the mode. Covered by test_branch_creation_single_branch.py and the "
+                    "Plan 00654 client-mode probe in a single-branch fixture"
+                ),
             ),
         ]

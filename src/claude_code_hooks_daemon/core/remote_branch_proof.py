@@ -828,13 +828,13 @@ def _merged_tracking_tips(
                 if tracking[name] in found:
                     proven.add(tracking[name])
                     evidence[name] = found[tracking[name]]
+        doomed = {f"{REMOTES_PREFIX}{remote}/{n}" for n in (*names, *also_deleting)}
         # Not merged by any history evidence: is anything in it unique? Judged afresh
         # every time (a cached answer would not see a line or default moving), and
         # against surviving refs only, so a ref deleted with it cannot vouch for it.
         # Every holder is a remote-tracking ref (Plan 00626); each one relied on, and the
         # default that sets the merge base, is confirmed live by `_live_tip_problems`
         # through the anchors.
-        doomed = {f"{REMOTES_PREFIX}{remote}/{n}" for n in (*names, *also_deleting)}
         # Contained in another branch that survives this command (Q14): every commit
         # is held there, so the delete loses nothing. Tried after the cheaper history
         # tiers (so their evidence is the one cached) and never for an integration line.
@@ -873,6 +873,21 @@ def _merged_tracking_tips(
                 content_anchors[name] = list(dict.fromkeys([tracking_default, *finding.holders]))
             else:
                 content_gaps[name] = None if finding is None else finding.gaps
+        # Last, the same patch-id tier the local sweep uses, against each surviving
+        # integration line (Plan 00656, fedora-desktop): a feature cherry-picked onto a
+        # line that is not the default is held there. Only for what every tier above left
+        # unproven; anchored on the line AND the default, so both are confirmed live.
+        for target in _proof_targets(remote, default, branches, refs):
+            remaining = {tracking[n]: tips[n] for n in feature_names if tracking[n] not in proven}
+            if not remaining or target in default_targets or target in doomed:
+                continue
+            found = _offline_evidence(directory, remaining, [target], refs)
+            for name in sorted(feature_names):
+                if tracking[name] in found:
+                    proven.add(tracking[name])
+                    evidence[name] = found[tracking[name]]
+                    content_anchors[name] = [tracking_default, target]
+                    content_gaps.pop(name, None)
     lines = " or any integration line" if branches.integration_lines else ""
     unmerged: list[str] = []
     for name in list(tips):

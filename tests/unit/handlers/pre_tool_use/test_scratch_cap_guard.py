@@ -82,7 +82,17 @@ def test_denies_directory_creation_at_block(tmp_path: Path) -> None:
     assert result.reason is not None
     assert f"[{RuleID.SCRATCH_CAP}]" in result.reason
     assert "big-clone" in result.reason
-    assert "scratch-sweep --apply" in result.reason
+    assert "scratch-sweep-apply" in result.reason
+
+
+def test_the_deny_names_no_reviewed_route(tmp_path: Path) -> None:
+    """The reviewed archiving route is gone: the deny points at the deleting step."""
+    _write(tmp_path, _entry("big-clone", "UNCERTAIN", 120))
+    result = _handler(tmp_path).handle(_bash(MKDIR, tmp_path))
+    assert result.decision == Decision.DENY
+    assert result.reason is not None
+    assert "scratch-sweep request" not in result.reason
+    assert "scratch-sweep-apply" in result.reason
 
 
 @pytest.mark.parametrize(
@@ -109,6 +119,13 @@ def test_an_unlexable_command_that_creates_a_directory_is_denied(tmp_path: Path)
     handler = _handler(tmp_path)
     assert handler.matches(_bash(UNLEXABLE_MKDIR, tmp_path))
     assert handler.handle(_bash(UNLEXABLE_MKDIR, tmp_path)).decision == Decision.DENY
+
+
+def test_a_prefix_strip_before_a_multiline_string_is_allowed(tmp_path: Path) -> None:
+    """Issue #609: the ``#`` in ``${p#*|}`` is no comment, so nothing is unreadable."""
+    _write(tmp_path, _entry("a", "EXPIRED", 200, due=True))
+    command = "bash -c 'p=a|b; N=${p#*|}; echo \"line one\n\nline two\"'"
+    assert not _handler(tmp_path).matches(_bash(command, tmp_path))
 
 
 @pytest.mark.parametrize(

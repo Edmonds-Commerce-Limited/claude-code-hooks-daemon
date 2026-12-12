@@ -65,6 +65,13 @@ from claude_code_hooks_daemon.utils.repo_relative_path import (
 
 logger = logging.getLogger(__name__)
 
+# The ``branches.home_commit`` deprecation is logged once per process: Config.load
+# runs at every SessionStart and worktree creation, and repeating it is noise.
+_HOME_COMMIT_WARNED = False
+
+#: A ``branches`` key that no longer does anything but is still accepted (with a warning).
+_REMOVED_EVACUATION_QUIET_KEY = "evacuation_quiet_minutes"
+
 # Single source of truth for the hook event-type config keys handled by the
 # daemon, derived from the WIRED EventID entries (constants/events.py). Used by
 # HandlersConfig's dependency-validation loop so the iterated event list cannot
@@ -393,7 +400,7 @@ class HandlersConfig(BaseModel):
             ValueError: If child handler is enabled but parent is disabled
         """
         # Import here to avoid circular dependency
-        from claude_code_hooks_daemon.handlers.registry import HandlerRegistry, _to_snake_case
+        from claude_code_hooks_daemon.handlers.registry import HandlerRegistry, handler_config_key
 
         # Discover all handlers to check their shares_options_with attribute
         registry = HandlerRegistry()
@@ -412,7 +419,7 @@ class HandlersConfig(BaseModel):
             # We check by instantiating and seeing if they're configured for this event
             for handler_cls in all_handlers.values():
                 # Convert class name to config key (snake_case)
-                config_key = _to_snake_case(handler_cls.__name__)
+                config_key = handler_config_key(handler_cls.__name__)
 
                 # Get config for this handler in this event type
                 handler_config = event_config.get(config_key)
@@ -2363,6 +2370,11 @@ BRANCH_DORMANCY_PRESETS: dict[str, tuple[int, int, int]] = {
 #: ``branches.default`` value meaning "ask git" (``git_sync.default_branch``).
 BRANCH_DEFAULT_AUTO = "auto"
 
+#: ``branches.mode`` values (Plan 00654): work on named branches, or commit and push
+#: straight to the default branch.
+BRANCH_MODE_FEATURE: Literal["feature-branch"] = "feature-branch"
+BRANCH_MODE_SINGLE: Literal["single-branch"] = "single-branch"
+
 #: ``branches.wip.stack_max_depth`` default (Plan 00594 Task 4.6, DESIGN.md 7.1).
 DEFAULT_STACK_MAX_DEPTH = 5
 
@@ -2620,6 +2632,12 @@ class BranchRejectConfig(BaseModel):
         return normalised
 
 
+#: A holder namespace: ``refs/``, one or more plain components, then ``/*``.
+_HOLDER_NAMESPACE: Final[re.Pattern[str]] = re.compile(
+    r"refs(?:/(?!\.\.?/)[A-Za-z0-9_][A-Za-z0-9._-]*)+/\*"
+)
+
+
 class BranchesConfig(BaseModel):
     """Branch WIP limit and hygiene policy (Plan 00558, DESIGN.md section 1).
 
@@ -2635,23 +2653,28 @@ class BranchesConfig(BaseModel):
             never counted. A line is deletable, locally and on the remote, only once
             the DEFAULT branch holds every commit; being merged into another line
             is no proof, and an unmerged line is refused
+        holder_namespaces: Remote ref namespaces (``refs/<path>/*``) whose refs hold a
+            branch's work: a branch whose tip one of them contains is handed over.
+            ``refs/heads/*`` is read through the remote-tracking refs; any other
+            (default ``refs/archive/*``) is mirrored by the hygiene run, and every
+            delete re-reads the holder live from the remote
         exempt: Globs naming branches never counted, judged or deleted
         bot_owned: Globs naming branches a bot owns (``dependabot/*``): in no
             pool, never cleaned, listed in their own sweep group. Separate from
             ``exempt`` so a project's own exempt list does not drop the default
         protected_names: Branch names no delete command will remove
         home: Exact names (not globs) of the branches a main checkout lives on.
-            The daemon writes and commits the CLAUDE.md block only while HEAD
-            is attached to one of them. Empty means the default branch; a
-            configured list REPLACES that default (a checkout that sits on an
-            environment or release branch declares it here)
-        home_commit: Whether the daemon writes and commits the CLAUDE.md block
-            on a home branch. ``false`` for a home branch that only accepts
-            changes by pull request: the daemon never writes the block there
-            (an uncommitted CLAUDE.md would make the next ``git pull`` that
-            touches the file fail). It reports a stale block once, in the log
-            and at SessionStart; ``regenerate-docs`` on a pull-request branch
-            writes it, and it is committed there
+            In ``feature-branch`` mode the daemon never writes the CLAUDE.md
+            block while HEAD is on one of them (a stale block is reported at
+            SessionStart; ``regenerate-docs`` on a work branch writes it); in
+            ``single-branch`` mode it writes it there, uncommitted. Empty means
+            the default branch; a configured list REPLACES that default (a
+            checkout that sits on an environment or release branch declares it
+            here)
+        home_commit: DEPRECATED, with no effect (Plan 00660). The daemon never
+            commits CLAUDE.md on any branch, so there is nothing left for this
+            to switch. The key stays valid so existing configs load; setting
+            it logs a deprecation notice. Remove it from your config
         unstarted_grace_hours: How long a branch sitting at the default (or an
             integration line) tip that has made no commit of its own stays OPEN work
             instead of reading as merged. Without it a branch made for a sub-agent is
@@ -2663,25 +2686,28 @@ class BranchesConfig(BaseModel):
             the loose ref file's time, else the tip commit's date. Older than this the
             branch is merged
             again.
-        evacuation_quiet_minutes: How long an entry in a MERGED worktree's
-            ``untracked/scratch/`` must have been unchanged before its age
-            alone stops holding the worktree. ``branch-sweep --clean --apply``
-            and ``worktree-reap --reap`` archive such an entry (restorable) and
-            then remove the worktree, instead of waiting for its scratch TTL.
-            An entry something is using, and a kept, protected or stuck one,
-            still holds it. ``0`` archives a young entry at once. Plain
-            ``scratch-sweep --apply`` keeps honouring the TTL
+        mode: The branch workflow. ``feature-branch`` (default) is work on named
+            branches merged by pull request. ``single-branch`` is a repository
+            whose commits go straight to the default branch and are pushed:
+            that push needs no approval cite, and creating a named branch is
+            refused (Plan 00654)
+        ephemeral_ttl_hours: In ``single-branch`` mode, how long a sub-agent
+            worktree branch made by the daemon may live before it must have
+            landed on the default branch
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    mode: Literal["feature-branch", "single-branch"] = Field(default=BRANCH_MODE_FEATURE)
+    ephemeral_ttl_hours: int = Field(default=24, ge=1)
     default: str = Field(default=BRANCH_DEFAULT_AUTO, min_length=1)
     unstarted_grace_hours: int = Field(default=24, ge=1)
-    evacuation_quiet_minutes: int = Field(default=60, ge=0)
     home: list[str] = Field(default_factory=list)
     home_commit: bool = True
     remote: str = Field(default="origin", min_length=1)
     integration_lines: list[str] = Field(default_factory=list)
+    #: Remote ref namespaces whose refs HOLD a branch's work (Plan 00656 R1).
+    holder_namespaces: list[str] = Field(default_factory=lambda: ["refs/heads/*", "refs/archive/*"])
     exempt: list[str] = Field(default_factory=list)
     bot_owned: list[str] = Field(default_factory=lambda: ["dependabot/*"])
     protected_names: list[str] = Field(
@@ -2704,6 +2730,34 @@ class BranchesConfig(BaseModel):
 
     #: The retired ``branch_sweep`` option ``max_open_branches``, set by ``Config``.
     _legacy_wip_cap: int | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_removed_evacuation_quiet_minutes(cls, data: object) -> object:
+        """Accept the removed ``evacuation_quiet_minutes`` key, ignore it and warn once.
+
+        A config written before the option was removed must still load: failing
+        here would take every guard down. Any other unknown key is still refused.
+        """
+        if not isinstance(data, dict) or _REMOVED_EVACUATION_QUIET_KEY not in data:
+            return data
+        logger.warning(
+            "branches.%s was removed and is ignored; delete it from your hooks-daemon.yaml",
+            _REMOVED_EVACUATION_QUIET_KEY,
+        )
+        return {k: v for k, v in data.items() if k != _REMOVED_EVACUATION_QUIET_KEY}
+
+    @field_validator("holder_namespaces")
+    @classmethod
+    def _holder_namespaces_are_ref_globs(cls, value: list[str]) -> list[str]:
+        """Each entry is ``refs/<path>/*``: a plain path of ref components, then ``/*``."""
+        for entry in value:
+            if not _HOLDER_NAMESPACE.fullmatch(entry):
+                raise ValueError(
+                    f"holder_namespaces entry {entry!r} must be refs/<path>/* "
+                    "(letters, digits, '.', '_', '-' and '/' in the path, no '..')"
+                )
+        return value
 
     @field_validator("default", "remote")
     @classmethod
@@ -2730,6 +2784,23 @@ class BranchesConfig(BaseModel):
                 "branch names (unlike integration_lines, exempt and bot_owned, which take globs)"
             )
         return value
+
+    @model_validator(mode="after")
+    def warn_home_commit_deprecated(self) -> "BranchesConfig":
+        """``home_commit`` has no effect; setting it explicitly earns a deprecation notice."""
+        global _HOME_COMMIT_WARNED
+        if "home_commit" in self.model_fields_set and not _HOME_COMMIT_WARNED:
+            _HOME_COMMIT_WARNED = True
+            logger.warning(
+                "branches.home_commit is deprecated and has no effect: the daemon never commits "
+                "CLAUDE.md (Plan 00660). Remove it from .claude/hooks-daemon.yaml."
+            )
+        return self
+
+    @property
+    def single_branch(self) -> bool:
+        """True when the repository commits and pushes straight to its default branch."""
+        return self.mode == BRANCH_MODE_SINGLE
 
     def explicit_wip_cap(self) -> int | None:
         """``wip.cap`` when the config sets it, else None (unset falls back elsewhere)."""
@@ -2850,6 +2921,14 @@ class ScratchSweepConfig(BaseModel):
 
     max_listed: Annotated[int, Field(ge=1)] = Field(default=50)
     unowned_entry: Literal["advise", "block", "off"] = Field(default="advise")
+    auto_apply: bool = Field(
+        default=True,
+        description=(
+            "Whether the automatic branch-hygiene run also deletes expired scratch "
+            "(Plan 00656 Task 2.8). False leaves it to `housekeeping --run "
+            "scratch-sweep-apply`; branch hygiene itself is not affected."
+        ),
+    )
 
 
 class ScratchArchiveConfig(BaseModel):
@@ -2940,10 +3019,18 @@ class ScratchConfig(BaseModel):
         default=24,
         description=(
             "Upper limit on how long a tracked background command keeps the scratch "
-            "entries it names LIVE in scratch-sweep; a merged worktree's evacuation "
-            "releases one with no running process recorded once the entry is quiet "
-            "(branches.evacuation_quiet_minutes); a recorded pid that still runs also "
+            "entries it names LIVE in scratch-sweep; a recorded pid that still runs "
             "holds past it"
+        ),
+    )
+    finished_quiet_seconds: Annotated[int, Field(ge=0)] | None = Field(
+        default=None,
+        description=(
+            "How long a scratch entry must be unchanged before a tracked background command "
+            "that is no longer shown running (exited, or with no pid recorded) stops holding "
+            "it. Unset (the default): such a record holds its entry until "
+            "background_record_max_age_hours, as before. A running process, an open file or "
+            "a path a live command names still holds the entry whatever this says."
         ),
     )
     sweep: ScratchSweepConfig = Field(default_factory=ScratchSweepConfig)
@@ -4191,6 +4278,17 @@ class Config(BaseModel):
         """Hand the retired ``max_open_branches`` to ``branches`` for as long as it is read."""
         legacy = handler_options(self.handlers.session_start.get("branch_sweep"))
         self.branches.adopt_legacy_wip_cap(legacy.get("max_open_branches"))
+        return self
+
+    @model_validator(mode="after")
+    def refuse_single_branch_with_merge_approval(self) -> Self:
+        """A single-branch repository lands on its default branch; approving each landing contradicts it."""
+        if self.branches.single_branch and self.worktree.merge_to_main_requires_human_approval:
+            raise ValueError(
+                "branches.mode: single-branch cannot be combined with "
+                "worktree.merge_to_main_requires_human_approval: true; in single-branch mode "
+                "work lands on the default branch directly, so drop one of the two"
+            )
         return self
 
     @model_validator(mode="after")

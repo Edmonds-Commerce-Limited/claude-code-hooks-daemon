@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -30,6 +31,7 @@ from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
 )
+from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -324,6 +326,7 @@ def test_rules_guidance_and_acceptance_tests(handler: BranchCreationGuardHandler
         "R-BRANCH-DORMANT",
         "R-BRANCH-PARKED-POOL",
         "R-BRANCH-MERGED-POOL",
+        "R-BRANCH-SINGLE-BRANCH-MODE",
     ]
     guidance = handler.get_claude_md()
     assert guidance is not None and "wip.cap" in guidance
@@ -481,3 +484,54 @@ class TestKeptBranches:
         result = handler.handle(_bash("git checkout -b fresh", repo))
         assert result.reason is not None
         assert "one: kept and overdue" in result.reason
+
+
+def _acceptance_kept_test(handler: BranchCreationGuardHandler) -> Any:
+    return next(
+        test
+        for test in handler.get_acceptance_tests()
+        if test.title == "an uncited kept branch is named at creation"
+    )
+
+
+def _sh(repo: Path, command: str) -> None:
+    subprocess.run(["bash", "-c", command], cwd=repo, check=True, capture_output=True, text=True)
+
+
+class TestKeptAcceptanceFixture:
+    """The playbook test's own setup must hold live completion work (Plan 00637 D7).
+
+    A completion record is bound to the work it was written for (its tip), so a record
+    with no tip names no work and is read as ended: the setup records the probe's tip.
+    """
+
+    def test_setup_produces_the_expected_kept_lines(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        test = _acceptance_kept_test(handler)
+        handler._branches = BranchesConfig(
+            default="main", wip=BranchWipConfig(cap=9, mode="block", creation_grace=0)
+        )
+        for command in test.setup_commands:
+            _sh(repo, command)
+        result = handler.handle(_bash(test.command, repo))
+        assert result.decision == test.expected_decision
+        shown = "\n".join(result.context)
+        for pattern in test.expected_message_patterns:
+            assert re.search(pattern, shown), pattern
+
+    def test_cleanup_removes_both_and_passes_destructive_git(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        test = _acceptance_kept_test(handler)
+        for command in test.setup_commands:
+            _sh(repo, command)
+        guard = DestructiveGitHandler()
+        for command in test.cleanup_commands:
+            hook_input = _bash(command, repo)
+            if guard.matches(hook_input):
+                assert guard.handle(hook_input).decision != Decision.DENY, command
+            _sh(repo, command)
+        assert "acceptance-kept-probe" not in _git(repo, "branch", "--list")
+        completions = main_checkout(repo) / BranchesConfig().reject.state_dir / "completions"
+        assert not list(completions.glob("*.json"))

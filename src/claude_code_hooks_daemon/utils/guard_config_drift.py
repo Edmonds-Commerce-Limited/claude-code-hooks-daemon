@@ -34,6 +34,10 @@ _DAEMON_KEY: Final[str] = "daemon"
 _ENABLED_KEY: Final[str] = "enabled"
 _OPTIONS_KEY: Final[str] = "options"
 _EXCLUDE_PATHS_KEY: Final[str] = "exclude_paths"
+_BRANCHES_KEY: Final[str] = "branches"
+_MODE_KEY: Final[str] = "mode"
+#: The `branches.mode` value that lets direct commits reach the default branch (Plan 00654).
+_SINGLE_BRANCH: Final[str] = "single-branch"
 
 #: Reported as the owner of a daemon-wide exclusion, which belongs to no handler.
 DAEMON_SCOPE: Final[str] = "daemon"
@@ -51,6 +55,14 @@ class DriftKind(StrEnum):
     DISABLED = "disabled"
     REMOVED = "removed"
     EXCLUSIONS_WIDENED = "exclusions-widened"
+    HUMAN_ONLY_OPTION_ON = "human-only-option-on"
+
+
+#: Handler options only the project owner may switch on (issue #629), keyed by
+#: handler config key. Turning one on is reported like a guard turned off.
+HUMAN_ONLY_OPTIONS: Final[dict[str, frozenset[str]]] = {
+    "ancestry_preserving_merge": frozenset({"allow_direct_commits"}),
+}
 
 
 @dataclass(frozen=True)
@@ -231,6 +243,15 @@ def compare_guard_config(
                     detail=f"exempts {', '.join(added)}, which the committed config does not",
                 )
             )
+        switched_on = _human_only_options_switched_on(name, before_spec, after_spec)
+        changes.extend(
+            GuardChange(
+                handler=name,
+                kind=DriftKind.HUMAN_ONLY_OPTION_ON,
+                detail=f"`{option}` is now on; only the project owner may switch it on",
+            )
+            for option in switched_on
+        )
         # Only a difference that actually PRODUCED a finding is excused. Turning a
         # guard back ON is drift in the safe direction: it earns no weakening, but
         # it is still an uncommitted change to what the guards do, and counting it
@@ -241,6 +262,7 @@ def compare_guard_config(
             after_spec,
             reported_disable=reported_disable,
             reported_exclusions=bool(added),
+            reported_options=frozenset(switched_on),
         ):
             other += 1
 
@@ -257,8 +279,26 @@ def compare_guard_config(
             )
         )
 
+    single_branch_on = _single_branch_switched_on(before, after)
+    if single_branch_on:
+        changes.append(
+            GuardChange(
+                handler=_BRANCHES_KEY,
+                kind=DriftKind.HUMAN_ONLY_OPTION_ON,
+                detail=(
+                    f"`{_BRANCHES_KEY}.{_MODE_KEY}: {_SINGLE_BRANCH}` is now set, which lets "
+                    "direct commits reach the default branch; only the project owner may set it"
+                ),
+            )
+        )
+
     other += len(set(after_handlers) - set(before_handlers))
-    other += _other_top_level_changes(before, after, reported_daemon_exclusions=bool(daemon_added))
+    other += _other_top_level_changes(
+        before,
+        after,
+        reported_daemon_exclusions=bool(daemon_added),
+        reported_single_branch=single_branch_on,
+    )
 
     return DriftReport(guard_changes=tuple(changes), other_changes=other)
 
@@ -269,6 +309,7 @@ def _accounted_for(
     *,
     reported_disable: bool,
     reported_exclusions: bool,
+    reported_options: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether every difference between two handler specs was already reported.
 
@@ -289,11 +330,45 @@ def _accounted_for(
     if not (isinstance(before_options, dict) and isinstance(after_options, dict)):
         return before_options == after_options
 
-    ignored_options = {_EXCLUDE_PATHS_KEY} if reported_exclusions else set()
+    ignored_options = ({_EXCLUDE_PATHS_KEY} if reported_exclusions else set()) | reported_options
     return all(
         before_options.get(key) == after_options.get(key)
         for key in (set(before_options) | set(after_options)) - ignored_options
     )
+
+
+def _human_only_options_switched_on(
+    name: str, before_spec: dict[str, Any], after_spec: dict[str, Any]
+) -> list[str]:
+    """The owner-only options of handler ``name`` that are on now and were not before."""
+    guarded = HUMAN_ONLY_OPTIONS.get(name.split(".", 1)[-1])
+    if not guarded:
+        return []
+    before_options = before_spec.get(_OPTIONS_KEY) or {}
+    after_options = after_spec.get(_OPTIONS_KEY) or {}
+    if not (isinstance(before_options, dict) and isinstance(after_options, dict)):
+        return []
+    return sorted(
+        option
+        for option in guarded
+        if after_options.get(option) is True and before_options.get(option) is not True
+    )
+
+
+def _branch_mode(config: dict[str, Any]) -> Any:
+    branches = config.get(_BRANCHES_KEY)
+    return branches.get(_MODE_KEY) if isinstance(branches, dict) else None
+
+
+def _single_branch_switched_on(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Whether ``branches.mode`` is ``single-branch`` now and was not before."""
+    return bool(_branch_mode(after) == _SINGLE_BRANCH and _branch_mode(before) != _SINGLE_BRANCH)
+
+
+def _without_mode(block: Any) -> Any:
+    if not isinstance(block, dict):
+        return block
+    return {key: value for key, value in block.items() if key != _MODE_KEY}
 
 
 def _other_top_level_changes(
@@ -301,6 +376,7 @@ def _other_top_level_changes(
     after: dict[str, Any],
     *,
     reported_daemon_exclusions: bool,
+    reported_single_branch: bool = False,
 ) -> int:
     """Differing top-level keys other than ``handlers``, counted not named.
 
@@ -317,6 +393,9 @@ def _other_top_level_changes(
         if key == _DAEMON_KEY and reported_daemon_exclusions:
             before_value = _without_exclusions(before_value)
             after_value = _without_exclusions(after_value)
+        if key == _BRANCHES_KEY and reported_single_branch:
+            before_value = _without_mode(before_value)
+            after_value = _without_mode(after_value)
         if before_value != after_value:
             count += 1
     return count

@@ -11,8 +11,9 @@ The block point is where creation is actually refused, so the open pool's is
 
 Every surface (session start, the stop report, the every-prompt and every-tool-call
 advisories) renders the same :class:`PoolPressure` through :func:`pressure_lines`.
-Warn and strong show once per session per pool and level (:class:`LadderThrottle`);
-very strong and block are never rate-limited.
+On the every-call surfaces each level is said once per session and pool, and said
+again only when the pool or its branch ledger changes (:class:`LadderThrottle`,
+Plan 00656 R5): a warning repeated on every call is noise an agent learns to skip.
 """
 
 from __future__ import annotations
@@ -62,12 +63,6 @@ class LadderLevel(IntEnum):
     BLOCK = 4
 
 
-#: Levels that are never rate-limited: shown on every call until usage drops below.
-_ALWAYS_SHOWN: Final[frozenset[LadderLevel]] = frozenset(
-    {LadderLevel.VERY_STRONG, LadderLevel.BLOCK}
-)
-
-
 def _threshold_count(base: int, percent: int) -> int:
     """The count at which ``percent`` of ``base`` is reached, rounded UP (integer maths)."""
     return -(-base * percent // 100)
@@ -99,22 +94,32 @@ def pool_base(config: BranchesConfig, pool: Pool) -> int:
     return config.effective_pool_cap(pool) + 1
 
 
+#: What identifies a pool's state for the throttle: its count and its branch names.
+Ledger = tuple[object, ...]
+
+
 class LadderThrottle:
-    """Which warn and strong notices a session has already been shown."""
+    """What each session was last told about each pool (Plan 00656 R5)."""
 
     def __init__(self) -> None:
-        self._shown: set[tuple[str | None, Pool, LadderLevel]] = set()
+        self._last: dict[tuple[str | None, Pool], tuple[LadderLevel, Ledger]] = {}
 
-    def should_show(self, session_id: str | None, pool: Pool, level: LadderLevel) -> bool:
-        """True when the notice is due: always for very strong and block, once otherwise."""
+    def should_show(
+        self, session_id: str | None, pool: Pool, level: LadderLevel, ledger: Ledger = ()
+    ) -> bool:
+        """True when the level or the ledger differs from what this session was last told.
+
+        Every level, the block included, is said once and then held until the pool's
+        count or its branches change; the creation guard still refuses at the block
+        point whether or not the warning was repeated.
+        """
         if level == LadderLevel.NONE:
             return False
-        if level in _ALWAYS_SHOWN:
-            return True
-        key = (session_id, pool, level)
-        if key in self._shown:
+        key = (session_id, pool)
+        state = (level, ledger)
+        if self._last.get(key) == state:
             return False
-        self._shown.add(key)
+        self._last[key] = state
         return True
 
 
@@ -195,8 +200,7 @@ def pool_pressures(repo: Path, config: BranchesConfig, labels: Labels) -> list[P
 _HEADLINES: Final[dict[LadderLevel, str]] = {
     LadderLevel.WARN: "WARNING",
     LadderLevel.STRONG: "STRONG WARNING",
-    LadderLevel.VERY_STRONG: "VERY STRONG WARNING (shown on every tool call and prompt until "
-    "the pool drops below this level)",
+    LadderLevel.VERY_STRONG: "VERY STRONG WARNING",
 }
 _AT_LIMIT_REFUSING: Final[str] = "AT THE LIMIT (a new branch is refused)"
 #: A pool in ``mode: warn`` reaches its limit without ever refusing creation.
@@ -238,8 +242,8 @@ def _exit_advice(pool: Pool) -> str:
         keep = daemon_cli_command_for_docs("branch-keep")
         return (
             "A merged branch leaves the pool by being deleted (the sweep above deletes only "
-            "what its proof shows loses nothing, and first archives a merged worktree's "
-            "untracked/scratch/ restorably when nothing in it is kept, protected or in use) "
+            "what its proof shows loses nothing, and permanently deletes a merged worktree's "
+            "untracked/scratch/ with it when nothing in it is kept, protected or in use) "
             f"or kept on purpose with `{keep} <name> --reason ...`."
         )
     if pool == Pool.PARKED:
@@ -334,6 +338,9 @@ def ladder_notice(
     the pools or the labels yields no lines (silence), never an exception that a
     caller, or the handler chain in strict mode, could turn into a deny.
     """
+    if config.single_branch:
+        # Plan 00654: a single-branch repository has no branch pools to fill.
+        return []
     try:
         labels = read_labels(repo / LABELS_RELATIVE_PATH)
         pressures = (
@@ -342,7 +349,10 @@ def ladder_notice(
         moment = time.time() if now is None else now
         lines: list[str] = []
         for pressure in pressures:
-            if throttle is None or throttle.should_show(session_id, pressure.pool, pressure.level):
+            ledger = (pressure.count, tuple(sorted(work.name for work in pressure.work)))
+            if throttle is None or throttle.should_show(
+                session_id, pressure.pool, pressure.level, ledger
+            ):
                 lines.extend(pressure_lines(pressure, now=moment))
     except Exception as exc:  # advisory only: the ladder must never deny or hide a decision
         log_and_continue(

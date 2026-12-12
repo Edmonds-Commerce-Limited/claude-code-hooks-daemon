@@ -87,6 +87,11 @@ CURRENT_SURFACE_NAME: Final[str] = "current.json"
 
 _RELEASE_VERSION: Final[re.Pattern[str]] = re.compile(r"v?(\d+\.\d+\.\d+)")
 
+#: The key under which a ``union`` shape lists its member shapes. It is the
+#: JSON-schema word, not a handler block's ``options``; read it through
+#: :func:`union_members`.
+_UNION_MEMBERS_KEY: Final[str] = "options"
+
 #: The one shape recorded under ``definitions`` (see the ``def`` kind).
 _HANDLER_BLOCK_DEF: Final[str] = "HandlerConfig"
 
@@ -124,6 +129,10 @@ REVIEWED_COERCIONS: Final[dict[tuple[str, str], str]] = {
     ("DaemonConfig", "convert_path_to_str"): "Path to str; YAML cannot write a Path",
     ("ScratchConfig", "_keep_malformed_default"): "untracked_default_ttl is any",
     ("ScratchConfig", "_merge_untracked_ttl"): "untracked_ttl is any",
+    ("BranchesConfig", "_ignore_removed_evacuation_quiet_minutes"): (
+        "the removed evacuation_quiet_minutes is accepted and ignored; the surface omits it, "
+        "so a judgement against it flags that one key as unknown (the loader does not)"
+    ),
     ("UsageCeilingConfig", "require_percent_in_range"): "narrows only",
     ("Config", "refuse_release_call_in_main_config"): "narrows only",
     ("Config", "note_unreasoned_exceptions_under_strict_mode"): "logs only",
@@ -258,6 +267,18 @@ def resolve_shape(shape: dict[str, Any], definitions: Mapping[str, Any]) -> dict
     return {**definitions[name], **markers}
 
 
+def union_members(shape: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The member shapes of a ``union`` shape, in their recorded order.
+
+    Raises:
+        ValueError: If ``shape`` is not a union.
+    """
+    if shape.get("kind") != "union":
+        raise ValueError(f"not a union shape: kind {shape.get('kind')!r}")
+    members: list[dict[str, Any]] = shape[_UNION_MEMBERS_KEY]
+    return members
+
+
 def surface_file_name(version: str) -> str:
     """The file name a release's surface ships under, e.g. ``v1.2.3.json``.
 
@@ -362,7 +383,7 @@ def _enum_shape(values: list[Any]) -> _Shape:
 
 def _sorted_union(options: list[_Shape]) -> _Shape:
     ordered = sorted(options, key=lambda option: json.dumps(option, sort_keys=True))
-    return {"kind": "union", "options": ordered}
+    return {"kind": "union", _UNION_MEMBERS_KEY: ordered}
 
 
 class _Walker:

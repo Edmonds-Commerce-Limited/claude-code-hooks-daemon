@@ -110,16 +110,11 @@ deletes one by hand.
 - **Removal is by proof.** A `remove: lossless` worktree is removed by
   `worktree-reap --reap`, or by the sweep after its branch merges. The tip, the
   changed paths and the untracked set are read again just before the removal,
-  and any change keeps the worktree. Scratch is archived first, restorably
-  (`scratch-sweep restore <id>`).
+  and any change keeps the worktree. Its ignored leftovers (scratch and the like) are
+  deleted with it, never archived; an untracked file that is not ignored keeps it.
 - **After every merge** run `bin/hooks-daemon branch-sweep --clean --remote --apply`.
-  A merged worktree it keeps names its reason, usually scratch that a live
-  process or a recorded background command still names. A live process
-  holds it while it runs. A command's record with no running process
-  recorded (no pid, or an exited one) holds an entry only while the entry
-  changes inside `branches.evacuation_quiet_minutes` (N838, N846); a quiet
-  entry is archived restorably and the worktree is cleared. `scratch-sweep`
-  keeps the longer hold (`scratch.background_record_max_age_hours`).
+  A merged worktree it keeps names its reason: a live process, a git lock, a
+  `.scratch-keep` marker, a tracked change or an untracked file that is not ignored.
 - **This checkout is shared by a container and its host.** Worktree links are
   recorded under `/workspace/...`, so from the host every container worktree
   looks `prunable`. Such a record is `foreign-side`: it is judged and removed
@@ -208,9 +203,9 @@ A not-installed answer names the checkout it is answering for, so an answer
 about another checkout is visible in the response itself.
 
 **The worktree's daemon does not regenerate `CLAUDE.md` on restart.** In the
-main checkout every restart rewrites the `<hooksdaemon>` block and
-auto-commits it. In a linked worktree that commit would land on the worktree's
-branch while main's restarts land theirs on main, so the two generated blocks
+main checkout a restart rewrites the `<hooksdaemon>` block (uncommitted;
+the daemon never commits it). In a linked worktree that write would land on the
+worktree's branch while main's land on main, so the two generated blocks
 conflicted on every merge back. The startup injection therefore skips a linked
 worktree (it logs why), and the branch carries only the work done there; the
 block is regenerated on main, for the merged code, on the first restart after
@@ -277,8 +272,9 @@ the coordinator alike:
 
 A sub-agent hands over targeted results and a commit hash. The coordinator
 merges every ready branch `--no-ff` into ONE integration worktree created from
-current `main`, runs `llm_qa.py changed` over the combined head, and
-fast-forwards `main` to that head's SHA (never the branch name). If `main`
+current `main`, runs `llm_qa.py changed` over the combined head, and lands
+that head's SHA (never the branch name) on `main` with a merge commit,
+`git merge --no-ff`: never a fast-forward, rebase, cherry-pick or squash. If `main`
 moved meanwhile, merge it into the integration branch and run `changed` again.
 A branch with no targeted result of its own gets the static checks in
 [QA.md](QA.md), "Before Merging: the Coordinator's Check", first.

@@ -1000,7 +1000,7 @@ handlers:
 
 **`source_disable` (opt-in, ships off):** for a project that never wants the Artifact tool at all. On the first PreToolUse event after a daemon start, the handler ensures the project's `.claude/settings.json` carries `"enableArtifact": false` — the documented Claude Code switch (honoured in project settings from Claude Code v2.1.242; once any file sets it false, no file can turn it back on) that removes the tool and its multi-thousand-token schema from every **new** session. The write is additive (other keys preserved), idempotent (no write when already `false`), atomic, and takes a one-shot backup at `settings.json.bak.pre-artifact-source-disable` before the first rewrite; failures are logged, never raised. The call-time deny stays as the in-session backstop, since settings are read only at session start. Note the trade: a new session also loses the allowed `list` action, because the whole tool is gone.
 
-**No escape hatch — by design.** Unlike [`git_stash`](#git_stash) and [`ancestry_preserving_merge`](#ancestry_preserving_merge), this handler accepts no `MUST_..._BECAUSE` declaration. Those hatches cover actions whose consequences stay inside the repository; publishing leaves it. An agent able to type its own justification would have self-authorised disclosure, which is the precise thing this guard exists to prevent — the same reasoning behind `delete-branch` never deleting unproven work, whatever its caller declares.
+**No escape hatch — by design.** Unlike [`git_stash`](#git_stash), this handler accepts no `MUST_..._BECAUSE` declaration. Those hatches cover actions whose consequences stay inside the repository; publishing leaves it. An agent able to type its own justification would have self-authorised disclosure, which is the precise thing this guard exists to prevent — the same reasoning behind `delete-branch` never deleting unproven work, whatever its caller declares.
 
 **Not covered:** a human publishing through the claude.ai UI. The daemon sees tool calls, not browser clicks — the same honest limitation [`ancestry_preserving_merge`](#ancestry_preserving_merge) records about the GitHub merge button. This handler also does not scan artefact **content**; that is [`sensitive_content`](#sensitive_content)'s job and it already ran when the file was written.
 
@@ -1203,33 +1203,35 @@ handlers:
 | **Type**       | Blocking (block mode) or Advisory (warn mode) |
 | **Event**      | PreToolUse                                    |
 
-**Description:** Blocks (or, in `warn` mode, advises against) merge integrations that sever ancestry: `git merge --squash`, `gh pr merge --squash`, and `gh pr merge --rebase`. A squash merge collapses every commit into one new commit on the target; a rebase merge replays them with new shas. Either way the branch's commits never become ancestors of the target, so `git branch -d` (the safe, battle-tested delete) refuses the branch forever, even though its content is fully upstream. Only a `--no-ff` merge commit preserves ancestry.
+**Description:** Owner rule (issue #629), on by default: history is kept as it happened, and work reaches the default branch only as a merge commit. Blocks (or, in `warn` mode, advises against):
+
+- squash/rebase merges: `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`;
+- local squash routes: a `git rebase` that rewrites its todo list (`--autosquash`, a scripted `GIT_SEQUENCE_EDITOR` / `-c sequence.editor`, `--exec`), `git commit --fixup`/`--squash`, `git reset --soft`/`--mixed` to an older commit followed by a commit, and a bare `git reset --soft` on the default branch;
+- fast-forward landings (blocked) while the default branch is checked out: `git merge --ff-only`, `git merge --ff`, a plain `git merge` that would fast-forward, `git pull --ff-only <remote> <branch>`;
+- a `git push` whose new first-parent commits on the default branch include a non-merge commit, except the root commit, a commit touching only the plan directory, and the daemon's own regenerated CLAUDE.md commit;
+- re-applied commits while the default branch is checked out: `git cherry-pick`, `git rebase`, and a rebasing `git pull` (`--rebase`, `-r` or `pull.rebase`);
+- forge settings that linearise history: `gh repo edit --enable-squash-merge`/`--enable-rebase-merge`, and a `gh api` write switching on `allow_squash_merge`, `allow_rebase_merge`, `required_linear_history` or `allow_force_pushes`. The companion SessionStart advisory `forge_settings_advisor` names any of these already on (read through `gh api`, cached for a day, silent and logged when `gh` is unavailable).
 
 **Options:**
 
-| Option | Values          | Default | Description                                                                       |
-| ------ | --------------- | ------- | --------------------------------------------------------------------------------- |
-| `mode` | `block`, `warn` | `block` | `block` hard-blocks the ancestry-severing command; `warn` allows with an advisory |
+| Option                 | Values          | Default | Description                                                                                                                        |
+| ---------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                 | `block`, `warn` | `block` | `block` hard-blocks; `warn` allows with an advisory                                                                                |
+| `allow_direct_commits` | `true`, `false` | `false` | `true` lets the push guard pass direct commits to the default branch. Switch on only with the owner's approval for this repository |
 
-- **`block`** (default) -- Blocks `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`. This is the shipped default; ancestry survives every merge so `git branch -d` stays usable.
-- **`warn`** -- Allows the command through with an advisory warning naming the ancestry-preserving alternative.
+**No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
 
-**Escape hatch (block mode):** prefix the command with a non-empty `MUST_SQUASH_BECAUSE` reason and the handler stands aside (covers both the squash and rebase-merge spellings):
+**Always allowed:** `git merge --no-ff`, `gh pr merge --merge`, `git rebase` and `git cherry-pick` on your own topic branch, `--ff-only` on any other branch, and syncing the default branch with its own remote copy (`git pull --ff-only`, `git merge --ff-only origin/main`).
 
-```bash
-MUST_SQUASH_BECAUSE="platform mandates squash-only merging"; git merge --squash feature-branch
-```
-
-**Always allowed:** `git merge`, `git merge --no-ff`, `gh pr merge --merge` (all preserve ancestry), and a LOCAL `git rebase <branch>` on your own feature branch before merging -- it is the REBASE MERGE *integration button* that severs ancestry, not local rebasing.
-
-**Not covered:** a squash or rebase merge performed through the GitHub web UI. The daemon sees tool calls, not browser clicks.
+**Not covered:** a squash or rebase merge performed through the GitHub web UI. The daemon sees tool calls, not browser clicks, which is why `forge_settings_advisor` checks the settings themselves.
 
 **Example trigger:**
 
 ```bash
 git merge --squash feature-branch
-gh pr merge --squash 123
-gh pr merge --rebase 123
+git rebase --autosquash main
+git merge --ff-only feature-branch   # on main: blocked
+git push origin main                 # with a direct code commit on main
 ```
 
 **Config example:**
@@ -1241,7 +1243,8 @@ handlers:
       enabled: true
       priority: 19
       options:
-        mode: "block"  # default; use "warn" for advisory-only
+        mode: "block"                # default; use "warn" for advisory-only
+        allow_direct_commits: false  # owner's approval only
 ```
 
 ---
@@ -1287,7 +1290,9 @@ handlers:
 
 **Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions`.
 
-**Fires when:** the mode is not `off`, the payload carries a teamchat runtime, the command names one of those acts, and the seat is armed: a main thread whose seat is coordinator in some team or whose role cannot be read (with `coordinator_seats_only: true`), or any main-thread seat (with it false). A sub-agent is armed only when a held seat is declared coordinator, and is judged as that seat. A session with no team seat never probes and never changes. A merge whose current branch cannot be read counts as a merge into main; `gh pr merge` always does. Only forced branch deletes are detected (`branch -D`, `update-ref -d`), and the permission act is the world-writable `chmod` only.
+**Disabled by default** (pending the owner's review of coordinator-level behaviours). Enable it with `enabled: true`; until then it never fires.
+
+**Fires when:** the handler is enabled, the mode is not `off`, the payload carries a teamchat runtime, the command names one of those acts, and the seat is armed: a main thread whose seat is coordinator in some team or whose role cannot be read (with `coordinator_seats_only: true`), or any main-thread seat (with it false). A sub-agent is armed only when a held seat is declared coordinator, and is judged as that seat. A session with no team seat never probes and never changes. A merge whose current branch cannot be read counts as a merge into main; `gh pr merge` always does. Only forced branch deletes are detected (`branch -D`, `update-ref -d`), and the permission act is the world-writable `chmod` only.
 
 **Options:** `mode` (`off` | `advise` | `block`, default `advise`): `advise` allows with the refusal as context, `block` denies. `coordinator_seats_only` (default `true`). Binding switches, all off by default (owner question O4): `require_question` (the line must answer a `Q<n>`), `max_line_age_seconds` (`null` or 1 to 2592000), `single_use_cites` (each cite passes once per act class, recorded in the daemon's untracked directory; the record is bounded at 256 KiB by evicting its oldest entries, which makes those cites usable again, so pair it with `max_line_age_seconds` for a hard bound).
 
@@ -1299,7 +1304,7 @@ handlers:
 handlers:
   pre_tool_use:
     human_approval_check:
-      enabled: true
+      enabled: true # off by default
       priority: 21
       options:
         mode: advise
@@ -4048,7 +4053,7 @@ handlers:
 | **Type**       | Advisory              |
 | **Event**      | PostToolUse           |
 
-**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch when it is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` (`--only` may be repeated to name several worktrees) to archive the scratch and remove the worktree (no typed phrase for a started, merged branch). This handler packs and removes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
+**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch when it is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` (`--only` may be repeated to name several worktrees) to delete the scratch permanently and remove the worktree (no typed phrase for a started, merged branch). This handler deletes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
 
 **Config example:**
 
@@ -5009,7 +5014,7 @@ These handlers run when Claude stops generating a response.
 | **Type**       | Blocking            |
 | **Event**      | Stop                |
 
-**Description:** Refuses a stop (rule `R-BRANCH-STOP-GUARD`) while a branch this session touched is dirty, holds commits no remote contains, or is merged but not deleted. The message lists the commands that finish, park or hand over each branch. It yields to the usage-pause and release gates and gives way after 3 blocks; stops refused only on a branch the main thread touched in an unlocked `.claude/worktrees/` worktree with no work-queue record have a separate budget of 3, so they never spend the blocks owed to the session's other branches. `branches.stop_guard.mode: warn` only warns. A touched open branch past the dormancy block stage, or in an open pool over `branches.wip.cap` (branches on one tip counted once), refuses the stop only when `dormancy.mode` / `wip.mode` is `block`; `warn` reports it and allows the stop.
+**Description:** Refuses a stop (rule `R-BRANCH-STOP-GUARD`) while a branch this session touched is dirty, holds commits no remote contains, or is merged but not deleted. The message lists the commands that finish, park or hand over each branch. It yields to the usage-pause and release gates and gives way after 3 blocks; stops refused only on a branch the main thread touched in an unlocked `.claude/worktrees/` worktree with no work-queue record have a separate budget of 3, so they never spend the blocks owed to the session's other branches. `branches.stop_guard.mode: warn` only warns. A touched open branch past the dormancy block stage, or in an open pool over `branches.wip.cap` (branches on one tip counted once), refuses the stop only when `dormancy.mode` / `wip.mode` is `block`; `warn` reports it and allows the stop. An over-cap stop is also allowed when every remaining over-cap branch is named (as a whole token) in the headline of an open, waiting human question in the team's teamchat questions room, read with `teamchat questions --waiting` on each stop; this works for the coordinator seat only (any other seat, or no teamchat, gets no exit and the block-count fallback applies), and it never loosens any other finding.
 
 **Config example:**
 
@@ -5752,11 +5757,12 @@ A file the `secret_file_guard` protects (a vault password file, say) may be seed
 
 **Options:**
 
-| Option                | Default | Meaning                                                                                                                          |
-| --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `seed`                | none    | Files seeded into the worktree on creation                                                                                       |
-| `add_base_seconds`    | `30`    | Idle-host budget of one `git worktree add`; a positive number, at most `add_ceiling_seconds`                                     |
-| `add_ceiling_seconds` | `120`   | Most a loaded host can stretch one add to; a positive number, at most `120` (the WorktreeCreate event deadline is sized for it). |
+| Option                | Default  | Meaning                                                                                                                                                                                  |
+| --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `seed`                | none     | Files seeded into the worktree on creation                                                                                                                                               |
+| `add_base_seconds`    | `30`     | Idle-host budget of one `git worktree add`; a positive number, at most `add_ceiling_seconds`                                                                                             |
+| `add_ceiling_seconds` | `120`    | Most a loaded host can stretch one add to; a positive number, at most `120` (the WorktreeCreate event deadline is sized for it).                                                         |
+| `seed_from`           | `remote` | `remote` starts the new branch at the fetched remote default (the last-fetched copy if the fetch fails, local HEAD if there is none); `head` starts it at the main checkout's local HEAD |
 
 A value that fails validation is reported at session start and that option runs on its default.
 

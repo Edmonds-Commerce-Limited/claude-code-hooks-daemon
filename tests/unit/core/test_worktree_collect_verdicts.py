@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core import worktree_judging
 from claude_code_hooks_daemon.core.worktree_judging import (
     WorktreeReading,
     collect_verdicts,
@@ -19,7 +18,7 @@ from claude_code_hooks_daemon.core.worktree_judging import (
 )
 from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree, WorktreeSide
 from claude_code_hooks_daemon.core.worktree_verdict import KeepReason, VerdictKind, WorktreeVerdict
-from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, WorktreeRecord, run_git
+from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord, run_git
 
 _CONFIG = BranchesConfig(default="main")
 
@@ -78,7 +77,6 @@ class TestEachVerdictIsRead:
         _add_worktree(main, "agent-old")
         verdict = _the_verdict(_collect(main))
         assert verdict.kind is VerdictKind.REMOVE
-        assert verdict.scratch_first is False
 
     def test_a_worktree_with_uncommitted_work_is_kept_dirty(self, main: Path) -> None:
         path = _add_worktree(main, "agent-dirty")
@@ -87,7 +85,10 @@ class TestEachVerdictIsRead:
 
     def test_a_worktree_with_commits_on_no_remote_is_kept_unpushed(self, main: Path) -> None:
         path = _add_worktree(main, "agent-ahead")
-        _git(path, "commit", "-q", "--allow-empty", "-m", "work")
+        # A real change: an empty commit loses nothing, so delete-branch's proof clears it.
+        (path / "work.txt").write_text("work\n", encoding="utf-8")
+        _git(path, "add", "work.txt")
+        _git(path, "commit", "-q", "-m", "work")
         assert _the_verdict(_collect(main)).keep is KeepReason.UNPUSHED
 
     def test_a_just_made_worktree_is_kept_young(self, main: Path) -> None:
@@ -104,24 +105,12 @@ class TestEachVerdictIsRead:
         )
         assert _the_verdict(reading).keep is KeepReason.LIVE_PROCESS
 
-    def test_scratch_alone_is_removable_after_an_archive(self, main: Path) -> None:
-        path = _add_worktree(main, "agent-scratch")
-        # Started and merged: one commit of its own, fast-forwarded into the base.
-        _git(path, "commit", "-q", "--allow-empty", "-m", "work")
-        _git(main, "merge", "-q", "--ff-only", "agent-scratch")
-        scratch = path / "untracked" / "scratch"
-        scratch.mkdir(parents=True)
-        (scratch / "note.txt").write_text("n\n", encoding="utf-8")
-        verdict = _the_verdict(_collect(main))
-        assert verdict.kind is VerdictKind.REMOVE
-        assert verdict.scratch_first is True
-
-    def test_scratch_in_an_unstarted_branch_is_kept_young(self, main: Path) -> None:
+    def test_scratch_in_an_unstarted_branch_is_kept_dirty(self, main: Path) -> None:
         path = _add_worktree(main, "agent-unstarted")
         scratch = path / "untracked" / "scratch"
         scratch.mkdir(parents=True)
         (scratch / "note.txt").write_text("n\n", encoding="utf-8")
-        assert _the_verdict(_collect(main)).keep is KeepReason.YOUNG
+        assert _the_verdict(_collect(main)).keep is KeepReason.DIRTY
 
     def test_an_unreadable_process_table_is_for_a_human(self, main: Path) -> None:
         _add_worktree(main, "agent-blind")
@@ -220,31 +209,6 @@ class TestDeadlineInsideTheRead:
         )
         assert reading.incomplete is True
         assert len(reading.verdicts) < 2
-
-    def test_a_git_call_outside_the_budgeted_runner_gets_the_remaining_time_only(
-        self, main: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        path = _add_worktree(main, "agent-scratch", age_minutes=60)
-        _git(path, "commit", "-q", "--allow-empty", "-m", "work")
-        _git(main, "merge", "-q", "--ff-only", "agent-scratch")
-        scratch = path / "untracked" / "scratch"
-        scratch.mkdir(parents=True)
-        (scratch / "note.txt").write_text("n\n", encoding="utf-8")
-        clock = _Clock()
-        answers: list[int] = []
-
-        def late(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            clock.now += 100.0
-            done = run_git(cwd, *args, **kwargs)
-            answers.append(done.returncode)
-            return done
-
-        monkeypatch.setattr(worktree_judging, "run_git", late)
-        reading = collect_verdicts(
-            main, _CONFIG, budget_seconds=10.0, process_cwds_fn=_elsewhere, clock=clock
-        )
-        assert GIT_TIMED_OUT in answers
-        assert reading.incomplete is True
 
 
 class TestBudget:
