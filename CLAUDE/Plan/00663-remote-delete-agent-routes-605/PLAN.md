@@ -93,7 +93,7 @@ This phase loosens a delete guard, so it waits on the owner's coordinator-behavi
 
 Folded in from .4's plan review:
 
-- **A tag the agent pushes itself.** With Phase 2 as first drafted, `git tag k <tip>; git push origin k; git push --delete origin <b>` would make any branch deletable. Nothing would be lost, but unmerged work would leave the branch pools for a tag namespace nobody sweeps. Mitigation: only a release-shaped tag counts (one that matches the project's version pattern), and a tag the same command creates or pushes never counts. Phase 2 adds a test for each.
+- **A tag the agent pushes itself.** With Phase 2 as first drafted, `git tag k <tip>; git push origin k; git push --delete origin <b>` would make any branch deletable. Nothing would be lost, but unmerged work would leave the branch pools for a tag namespace nobody sweeps. Mitigation: only a tag that a published GitHub release names counts, read live with `gh release view <tag>` (an answered "not found" or any `gh` failure means it doesn't count), and never a tag the same command creates or pushes. Pushing a version-shaped tag in an earlier command therefore vouches for nothing until a release is published for it, which only the release pipeline does. Phase 2 adds a test for each.
 
 - **Other `gh api` ref-delete routes.** These include `gh api graphql` with a `deleteRef` mutation, an `X-HTTP-Method-Override: DELETE` header, a lowercase `--method delete`, a full `https://api.github.com/repos/…` URL, and `GH_REPO` or `GH_HOST` in the environment. Phase 1 proves that each one is either judged like the REST DELETE or denied. A route left unparsed is never allowed.
 
