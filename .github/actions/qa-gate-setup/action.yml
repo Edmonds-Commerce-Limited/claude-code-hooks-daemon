@@ -1,0 +1,79 @@
+# The provisioning every job that runs the QA tool set needs (N957): the
+# daemon for the acceptance gates, the relay for the transport gates, and warm
+# Swift, Go and Kotlin toolchains for the lint probes. Without it those gates
+# skip, and a skipped gate is not a passed one. The code tier's targeted job and
+# the full tier's tools job both use this one action, so their setup cannot drift.
+name: QA gate setup
+description: Start and keep alive the daemon, build the relay, warm the toolchains.
+runs:
+  using: composite
+  steps:
+    - name: Start daemon (for the acceptance gates)
+      shell: bash
+      run: |
+        echo "HOOKS_DAEMON_RELEASE_GATE=1" >> "$GITHUB_ENV"
+        printf 'HOOKS_DAEMON_ROOT_DIR="%s"\n' "$GITHUB_WORKSPACE" \
+          > .claude/hooks-daemon.env
+        ./bin/hooks-daemon restart
+        ./bin/hooks-daemon status
+
+    # The daemon exits after daemon.idle_timeout_seconds (600) with no connection;
+    # this job runs far longer than that before the harness reaches it. The shared
+    # script pings it every 60 s and restarts it if it is gone. Dies with the job.
+    - name: Keep the daemon alive during the run
+      shell: bash
+      run: |
+        bash scripts/ci/keep_daemon_alive.bash > untracked/daemon-keepalive.log 2>&1 &
+
+    - name: Build the relay (for the transport gates)
+      shell: bash
+      run: |
+        rustup target add x86_64-unknown-linux-musl
+        bash relay/build.sh
+        install -D -m 755 \
+          untracked/relay-build/hooks-relay-x86_64-unknown-linux-musl \
+          untracked/bin/hooks-relay
+
+    # The playbook probes' Swift and Go lint cases time out on a cold
+    # toolchain here exactly as they did in the qa job (see its warm steps
+    # below); this tier flaked on probes #221/#222 for it (ledger 00474 N544).
+    - name: Warm the Swift toolchain
+      shell: bash
+      if: ${{ !cancelled() }}
+      run: |
+        if command -v swiftc >/dev/null 2>&1; then
+          printf 'let warm = 1\n' > "${RUNNER_TEMP}/warm.swift"
+          time swiftc -typecheck "${RUNNER_TEMP}/warm.swift"
+        else
+          echo "swiftc not on this runner; the Swift lint probes skip via required_tools"
+        fi
+
+    - name: Warm the Go toolchain
+      shell: bash
+      if: ${{ !cancelled() }}
+      run: |
+        if command -v go >/dev/null 2>&1; then
+          mkdir -p "${RUNNER_TEMP}/warm-go"
+          printf 'module warm\n\ngo 1.21\n' > "${RUNNER_TEMP}/warm-go/go.mod"
+          printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("warm") }\n' \
+            > "${RUNNER_TEMP}/warm-go/main.go"
+          (cd "${RUNNER_TEMP}/warm-go" && time go vet ./...)
+        else
+          echo "go not on this runner; the Go lint probe skips via required_tools"
+        fi
+
+    # The Kotlin lint probe (#247) runs kotlinc, a JVM tool whose cold start
+    # outlived the 15 s lint budget on a busy runner and turned the blocking
+    # playbook harness gate red (ledger 00474 N822). One throwaway compile
+    # pulls its jars into the page cache first; the budget is not raised.
+    - name: Warm the Kotlin compiler
+      shell: bash
+      if: ${{ !cancelled() }}
+      run: |
+        if command -v kotlinc >/dev/null 2>&1; then
+          mkdir -p "${RUNNER_TEMP}/warm-kotlin"
+          printf 'fun main() { println("warm") }\n' > "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
+          time kotlinc -nowarn -d "${RUNNER_TEMP}/warm-kotlin/out" "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
+        else
+          echo "kotlinc not on this runner; the Kotlin lint probe skips via required_tools"
+        fi

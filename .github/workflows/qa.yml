@@ -124,72 +124,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      # Same daemon and relay provisioning as the qa job (Plan 00250, 00350):
-      # mapped tests include acceptance and transport gates that skip without
-      # them, and a skipped gate is not a passed one.
-      - name: Start daemon (for the acceptance gates)
-        run: |
-          echo "HOOKS_DAEMON_RELEASE_GATE=1" >> "$GITHUB_ENV"
-          printf 'HOOKS_DAEMON_ROOT_DIR="%s"\n' "$GITHUB_WORKSPACE" \
-            > .claude/hooks-daemon.env
-          ./bin/hooks-daemon restart
-          ./bin/hooks-daemon status
-
-      # The daemon exits after daemon.idle_timeout_seconds (600) with no connection;
-      # this job runs far longer than that before the harness reaches it. The shared
-      # script pings it every 60 s and restarts it if it is gone. Dies with the job.
-      - name: Keep the daemon alive during the run
-        run: |
-          bash scripts/ci/keep_daemon_alive.bash > untracked/daemon-keepalive.log 2>&1 &
-
-      - name: Build the relay (for the transport gates)
-        run: |
-          rustup target add x86_64-unknown-linux-musl
-          bash relay/build.sh
-          install -D -m 755 \
-            untracked/relay-build/hooks-relay-x86_64-unknown-linux-musl \
-            untracked/bin/hooks-relay
-
-      # The playbook probes' Swift and Go lint cases time out on a cold
-      # toolchain here exactly as they did in the qa job (see its warm steps
-      # below); this tier flaked on probes #221/#222 for it (ledger 00474 N544).
-      - name: Warm the Swift toolchain
-        if: ${{ !cancelled() }}
-        run: |
-          if command -v swiftc >/dev/null 2>&1; then
-            printf 'let warm = 1\n' > "${RUNNER_TEMP}/warm.swift"
-            time swiftc -typecheck "${RUNNER_TEMP}/warm.swift"
-          else
-            echo "swiftc not on this runner; the Swift lint probes skip via required_tools"
-          fi
-
-      - name: Warm the Go toolchain
-        if: ${{ !cancelled() }}
-        run: |
-          if command -v go >/dev/null 2>&1; then
-            mkdir -p "${RUNNER_TEMP}/warm-go"
-            printf 'module warm\n\ngo 1.21\n' > "${RUNNER_TEMP}/warm-go/go.mod"
-            printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("warm") }\n' \
-              > "${RUNNER_TEMP}/warm-go/main.go"
-            (cd "${RUNNER_TEMP}/warm-go" && time go vet ./...)
-          else
-            echo "go not on this runner; the Go lint probe skips via required_tools"
-          fi
-
-      # The Kotlin lint probe (#247) runs kotlinc, a JVM tool whose cold start
-      # outlived the 15 s lint budget on a busy runner and turned the blocking
-      # playbook harness gate red (ledger 00474 N822). One throwaway compile
-      # pulls its jars into the page cache first; the budget is not raised.
-      - name: Warm the Kotlin compiler
-        if: ${{ !cancelled() }}
-        run: |
-          if command -v kotlinc >/dev/null 2>&1; then
-            mkdir -p "${RUNNER_TEMP}/warm-kotlin"
-            printf 'fun main() { println("warm") }\n' > "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
-            time kotlinc -nowarn -d "${RUNNER_TEMP}/warm-kotlin/out" "${RUNNER_TEMP}/warm-kotlin/Warm.kt"
-          else
-            echo "kotlinc not on this runner; the Kotlin lint probe skips via required_tools"
-          fi
+      # Same daemon and relay provisioning as the full tier's tools job (Plan
+      # 00250, 00350, N957): mapped tests include acceptance and transport gates
+      # that skip without them, and a skipped gate is not a passed one.
+      - uses: ./.github/actions/qa-gate-setup
 
       # Code tier: the same static gates as the qa job.
       - name: Format (black)
@@ -375,17 +313,46 @@ jobs:
         if: ${{ !cancelled() }}
         run: deptry src/
 
-      # N957: the full tier also runs every tool the code tier's llm_qa
-      # "changed" set carries (semgrep, authored_path_stat, docs_qa, ...), so a
-      # landing that introduces a finding is red on main itself rather than on
-      # the next pull request. One Python is enough for static checks. The
-      # tool-set line is the code tier's, unchanged; the unit test
-      # tests/unit/qa/test_full_tier_runs_every_targeted_tool.py pins that.
+  # N957: the full tier also runs every tool the code tier's llm_qa "changed"
+  # set carries (semgrep, authored_path_stat, docs_qa, ...), so a landing that
+  # introduces a finding is red on main itself rather than on the next pull
+  # request. One Python is enough for static checks. The tool-set line is the
+  # code tier's, unchanged, and the setup is the same composite action; the unit
+  # test tests/unit/qa/test_full_tier_runs_every_targeted_tool.py pins both. The
+  # name keeps the "QA static (Python" prefix the release slate counts.
+  full-tools:
+    needs: classify
+    if: needs.classify.outputs.tier == 'full'
+    name: QA static (Python3.13, code-tier tools)
+    runs-on: ubuntu-latest
+    # The tool set took about 6 min on the code tier, plus daemon and relay setup.
+    timeout-minutes: 45
+    steps:
+      # fetch-depth 0: the acceptance conftest needs tags (see the qa job).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-env
+        with:
+          python-version: "3.13"
+
+      - uses: ./.github/actions/qa-gate-setup
+
       - name: Targeted QA tools (the code tier's set)
-        if: ${{ !cancelled() && matrix.python-version == '3.13' }}
+        if: ${{ !cancelled() }}
         run: |
           read -r -a checks <<< "$(python -c 'import sys; sys.path.insert(0, "scripts/qa"); import llm_qa; print(" ".join(n for n in llm_qa.CHANGED_TOOL_NAMES if n != "changed_tests"))')"
           ./scripts/qa/llm_qa.py "${checks[@]}"
+
+      - name: Upload QA output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-full-tools-output
+          path: untracked/qa/
+          if-no-files-found: warn
+          retention-days: 14
 
   # Plan 00572 Task 2.1: does the code or docs tier need the whole suite?
   # Only when the change mapper cannot cover a changed file (unmapped, which
@@ -657,7 +624,7 @@ jobs:
   # reshaped without touching branch protection.
   qa-gate:
     name: QA gate
-    needs: [classify, targeted, map, fallback-tests, qa, full-tests, perf-sweep, shell, daemon-load, native-builds]
+    needs: [classify, targeted, map, fallback-tests, qa, full-tools, full-tests, perf-sweep, shell, daemon-load, native-builds]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
