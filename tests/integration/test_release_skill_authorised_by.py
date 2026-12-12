@@ -20,6 +20,7 @@ _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _RELEASE_INVOKE: Final[Path] = _REPO_ROOT / ".claude" / "skills" / "release" / "invoke.sh"
 _STATE: Final[str] = "untracked/release-authorisation.json"
 _USED: Final[str] = "untracked/release-authorisation.used.json"
+_ROUTE: Final[str] = "untracked/release-route"
 
 
 def _invoke(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -207,3 +208,47 @@ class TestAuthorisedBy:
         text = (_REPO_ROOT / "CLAUDE" / "development" / "RELEASING.md").read_text()
         assert "authorised_by:" in text
         assert "release-authorisation.used.json" in text
+
+
+class TestRouteRecord:
+    """#657: invoke.sh records the route itself, so Step 13 need not trust the state file."""
+
+    def _route(self, repo: Path) -> str:
+        return (repo / _ROUTE).read_text(encoding="utf-8").strip()
+
+    def test_a_terminal_start_records_terminal(self, repo: Path) -> None:
+        assert _invoke(repo, "patch").returncode == 0
+        assert self._route(repo) == "terminal"
+
+    def test_an_accepted_token_records_the_teamchat_route(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        assert _invoke(repo, "patch", _TOKEN).returncode == 0
+        assert self._route(repo) == "teamchat:$evt1"
+
+    def test_a_refused_token_records_nothing(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        _invoke(repo, "minor", _TOKEN)
+        assert not (repo / _ROUTE).exists()
+
+    def test_a_resumed_release_leaves_the_record(self, repo: Path) -> None:
+        (repo / "untracked").mkdir()
+        (repo / _ROUTE).write_text("teamchat:$evt1\n", encoding="utf-8")
+        (repo / "untracked" / "release-state.json").write_text("{}", encoding="utf-8")
+        _invoke(repo, "patch")
+        assert self._route(repo) == "teamchat:$evt1"
+
+    def test_a_tokenless_rerun_keeps_a_pending_teamchat_route(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        _invoke(repo, "patch", _TOKEN)
+        again = _invoke(repo, "patch")
+        assert again.returncode == 0, again.stderr
+        assert self._route(repo) == "teamchat:$evt1"
+        assert "authorised_by: teamchat:$evt1" in again.stdout
+        assert "--consume 'teamchat:$evt1'" in again.stdout
+
+    def test_a_tokenless_run_after_the_consume_records_terminal(self, repo: Path) -> None:
+        _write_state(repo, ["patch"])
+        _invoke(repo, "patch", _TOKEN)
+        (repo / _STATE).rename(repo / _USED)
+        assert _invoke(repo, "patch").returncode == 0
+        assert self._route(repo) == "terminal"

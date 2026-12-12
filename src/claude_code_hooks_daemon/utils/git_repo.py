@@ -24,13 +24,16 @@ means the protected-path check cannot drift between the two routes.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import selectors
 import signal
+import stat as stat_module
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -921,6 +924,75 @@ def meta_worktree_spec_from_config(
     )
 
 
+#: How many config files' parsed specs are remembered. A daemon serves one project
+#: (plus its worktrees' main checkout), so a handful is generous.
+META_SPEC_CACHE_LIMIT: Final[int] = 8
+
+#: A file stamped this recently is never reused: coarse filesystems (and ``os.utime``) let a
+#: same-size edit land in the same timestamp tick, so 2 s covers a 2 s FAT-style granularity.
+META_SPEC_RACY_WINDOW_NS: Final[int] = 2_000_000_000
+
+
+#: The errnos ``Path.is_file`` treats as "not there"; every other stat failure is real.
+_ABSENT_ERRNOS: Final[frozenset[int]] = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP}
+)
+
+
+def _stat_config(path: Path) -> os.stat_result:
+    """Stat the config file; a seam so tests can simulate a coarse-timestamp filesystem."""
+    return path.stat()
+
+
+def _now_ns() -> int:
+    """The wall clock in nanoseconds, a seam so tests can inject the time."""
+    return time.time_ns()
+
+
+#: A file's identity as the cache sees it: ``(st_mtime_ns, st_size, st_ino, st_ctime_ns)``.
+#: ``st_ctime_ns`` is the kernel's own change time and cannot be set from user space,
+#: so it catches the same-size edit whose mtime was restored with ``os.utime`` or that
+#: landed inside one mtime tick, which ``(mtime, size, inode)`` alone would miss.
+_FileSignature = tuple[int, int, int, int]
+
+# A separate cache from ``utils.config_cache``: that one holds the FULL validated
+# ``Config`` (and fails when any block is invalid), whereas this reader deliberately
+# validates only ``plan_workflow`` so an unrelated bad block cannot hide the meta branch.
+_META_SPEC_CACHE: OrderedDict[tuple[Path, Path], tuple[_FileSignature, MetaWorktreeSpec | None]] = (
+    OrderedDict()
+)
+_META_SPEC_LOCK: Final[threading.Lock] = threading.Lock()
+
+
+def reset_meta_worktree_spec_cache() -> None:
+    """Drop every cached spec. For tests and a deliberate in-process reload."""
+    with _META_SPEC_LOCK:
+        _META_SPEC_CACHE.clear()
+
+
+def meta_worktree_spec_cache_size() -> int:
+    """How many config files currently have a cached spec."""
+    with _META_SPEC_LOCK:
+        return len(_META_SPEC_CACHE)
+
+
+def _parse_meta_worktree_spec(main_checkout: Path, path: Path) -> MetaWorktreeSpec | None:
+    """Parse ``path`` and build the spec, validating only the ``plan_workflow`` block."""
+    # Imported here: config imports this module's neighbours, so a top-level import cycles.
+    import yaml
+
+    from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
+    from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
+
+    try:
+        document = safe_load_yaml(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
+    block = document.get(_PLAN_WORKFLOW_KEY) if isinstance(document, dict) else None
+    config = PlanWorkflowConfig() if block is None else PlanWorkflowConfig.model_validate(block)
+    return meta_worktree_spec_from_config(main_checkout, config)
+
+
 def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
     """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage.
 
@@ -928,24 +1000,55 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
     listing reads this, so a block of the config this version cannot validate must
     not stop them (or hide the meta branch from them).
 
+    The parsed result is cached per config file and rebuilt whenever the file's
+    signature changes (see ``_FileSignature``). The spec is a frozen dataclass, so
+    sharing it between callers is safe. A failure is never cached: it raises again
+    on the next call.
+
+    On NFS a client may serve cached attributes for up to ``acregmax``, so an edit
+    made from another host can take that long to be seen here.
+
     Raises:
         ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
+        OSError: The config cannot be stat'ed for any reason other than being absent
+            (permissions, I/O), so a caller fails closed instead of seeing "no spec".
     """
-    # Imported here: config imports this module's neighbours, so a top-level import cycles.
-    import yaml
-
-    from claude_code_hooks_daemon.config.models import Config, PlanWorkflowConfig
+    from claude_code_hooks_daemon.config.models import Config
 
     path = Config.project_config_path(main_checkout)
-    if not path.is_file():
-        return None
+    stat: os.stat_result | None = None
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
-    block = document.get(_PLAN_WORKFLOW_KEY) if isinstance(document, dict) else None
-    config = PlanWorkflowConfig() if block is None else PlanWorkflowConfig.model_validate(block)
-    return meta_worktree_spec_from_config(main_checkout, config)
+        stat = _stat_config(path)
+    except OSError as exc:
+        # Only "no such file" shapes mean no config (the contract of ``Path.is_file``);
+        # EACCES, EIO and the rest re-raise so the caller fails closed, not open.
+        if exc.errno not in _ABSENT_ERRNOS:
+            raise
+    # An absent config is the documented answer: ``tree`` storage, no meta worktree.
+    if stat is None or not stat_module.S_ISREG(stat.st_mode):
+        return None
+    signature: _FileSignature = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns)
+    # Git's racy-clean rule: a file stamped within the window of now may still be edited
+    # inside the same timestamp tick, which no signature can show, so it is never reused.
+    racy = _now_ns() - max(stat.st_mtime_ns, stat.st_ctime_ns) < META_SPEC_RACY_WINDOW_NS
+    # The checkout as given is part of the key: the spec's worktree path is built from it,
+    # so two spellings of one config file must not share a spec.
+    key = (main_checkout, path.resolve())
+    # The parse runs under the lock so concurrent first callers parse once, not once each.
+    with _META_SPEC_LOCK:
+        cached = _META_SPEC_CACHE.get(key)
+        if not racy and cached is not None and cached[0] == signature:
+            _META_SPEC_CACHE.move_to_end(key)
+            return cached[1]
+        if racy:
+            _META_SPEC_CACHE.pop(key, None)
+            return _parse_meta_worktree_spec(main_checkout, path)
+        spec = _parse_meta_worktree_spec(main_checkout, path)
+        _META_SPEC_CACHE[key] = (signature, spec)
+        _META_SPEC_CACHE.move_to_end(key)
+        while len(_META_SPEC_CACHE) > META_SPEC_CACHE_LIMIT:
+            _META_SPEC_CACHE.popitem(last=False)
+        return spec
 
 
 def meta_worktree_for_checkout(checkout: Path) -> Path | None:

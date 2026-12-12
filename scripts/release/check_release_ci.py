@@ -44,6 +44,8 @@ CI_FIELDS: Final[frozenset[str]] = frozenset(INT_FIELDS + STR_FIELDS)
 USED_AUTHORISATION_FILE: Final[str] = "untracked/release-authorisation.used.json"
 #: The approval ``release-authorise`` wrote and Stage 0 has not used up yet.
 AUTHORISATION_FILE: Final[str] = "untracked/release-authorisation.json"
+#: The route invoke.sh records itself at a fresh start (#657); the agent never writes it.
+ROUTE_FILE: Final[str] = "untracked/release-route"
 AUTHORISED_BY_KEY: Final[str] = "authorised_by"
 TERMINAL_ROUTE: Final[str] = "terminal"
 TEAMCHAT_PREFIX: Final[str] = "teamchat:"
@@ -187,6 +189,35 @@ def _refuse_pending(root: Path, route: str, event_id: str) -> None:
         )
 
 
+def check_route_recorded(state: Mapping[str, Any], root: Path) -> None:
+    """Refuse when the state file's route is not the one invoke.sh recorded (#657).
+
+    ``authorised_by`` in the state file is written by the agent, so on its own it
+    could present a teamchat-started release as a terminal one and skip the
+    consume check. invoke.sh writes the route it judged to :data:`ROUTE_FILE` at
+    every fresh start; a missing record refuses, as does any difference.
+
+    Args:
+        state: The release state file's contents.
+        root: The main checkout, which holds the route record.
+    """
+    record = root / ROUTE_FILE
+    try:
+        recorded = record.read_text(encoding="utf-8").strip()
+    except FileNotFoundError as exc:
+        raise ReleaseCiError(
+            f"no-route-record: {record} is missing; start the release through invoke.sh"
+        ) from exc
+    except OSError as exc:
+        raise ReleaseCiError(f"no-route-record: {record} is unreadable: {exc}") from exc
+    route = state.get(AUTHORISED_BY_KEY)
+    if route != recorded:
+        raise ReleaseCiError(
+            f"route-mismatch: state file {AUTHORISED_BY_KEY} is {route!r} but invoke.sh "
+            f"recorded {recorded!r}"
+        )
+
+
 def check_authorisation_consumed(state: Mapping[str, Any], root: Path) -> None:
     """Refuse a teamchat-started release whose Stage 0 never used the authorisation up.
 
@@ -245,7 +276,9 @@ def main(
     try:
         state = load_state(args.state_file)
         # The state file is <main checkout>/untracked/release-state.json.
-        check_authorisation_consumed(state, args.state_file.resolve().parent.parent)
+        root = args.state_file.resolve().parent.parent
+        check_route_recorded(state, root)
+        check_authorisation_consumed(state, root)
         record = verify(state, head_sha=head_resolver(), fetch_run=fetch_run)
     except ReleaseCiError as exc:
         print(f"release-ci: {exc}", file=sys.stderr)
