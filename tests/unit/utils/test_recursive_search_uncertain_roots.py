@@ -172,11 +172,13 @@ class TestUncertainRoots:
         with pytest.raises(UncertainReadRootError):
             rs.search_reads("zip -r /dev/null x/+(sub)", str(tree))
 
-    @pytest.mark.parametrize("root", ["$'x'", "$OLDPWD/x/", "$HOME"])
-    def test_an_expansion_with_no_glob_or_parent_is_still_left_out(
-        self, tree: Path, root: str
-    ) -> None:
-        assert _roots(f"grep -R foo {root}", tree) == []
+    @pytest.mark.parametrize("root", ["$OLDPWD/x/", "$HOME"])
+    def test_an_expansion_root_cannot_be_placed(self, tree: Path, root: str) -> None:
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads(f"grep -R foo {root}", str(tree))
+
+    def test_ansi_c_quoting_is_placed_as_its_text(self, tree: Path) -> None:
+        assert _roots("grep -R foo $'x'", tree) == [f"{tree}/x"]
 
     def test_a_search_pattern_is_not_a_root(self, tree: Path) -> None:
         assert _roots("grep -R 'foo+(' x", tree) == [f"{tree}/x"]
@@ -208,10 +210,9 @@ class TestSubstitutionGroups:
     @pytest.mark.parametrize(
         "command", ["grep -R foo `git ls-files -m` x", "grep -R foo $(git ls-files -m) x"]
     )
-    def test_a_spaced_group_with_no_glob_or_parent_is_left_out_whole(
-        self, tree: Path, command: str
-    ) -> None:
-        assert _roots(command, tree) == [f"{tree}/x"]
+    def test_a_spaced_group_root_cannot_be_placed(self, tree: Path, command: str) -> None:
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads(command, str(tree))
 
 
 class TestDotGlobRoots:
@@ -281,13 +282,16 @@ class TestHookWorkingDirectory:
         with pytest.raises(UncertainReadRootError):
             rs.search_reads(command, str(tree))
 
-    def test_pwd_after_a_move_with_no_glob_or_parent_is_left_out(self, tree: Path) -> None:
-        assert _roots(f"{_CD} a && grep -R foo $PWD/x", tree) == []
+    def test_pwd_after_a_move_with_no_glob_or_parent_cannot_be_placed(self, tree: Path) -> None:
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads(f"{_CD} a && grep -R foo $PWD/x", str(tree))
 
-    def test_a_longer_name_is_not_pwd(self, tree: Path) -> None:
-        assert _roots("grep -R foo $PWDX/x", tree) == []
+    def test_a_longer_name_is_not_pwd_and_cannot_be_placed(self, tree: Path) -> None:
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads("grep -R foo $PWDX/x", str(tree))
 
-    def test_a_hook_cwd_the_shell_would_split_is_not_used(self, tmp_path: Path) -> None:
+    def test_a_hook_cwd_the_shell_would_split_cannot_be_placed(self, tmp_path: Path) -> None:
         spaced = tmp_path.resolve() / "s p"
         (spaced / "x").mkdir(parents=True)
-        assert _roots("grep -R foo $PWD/x", spaced) == []
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads("grep -R foo $PWD/x", str(spaced))
