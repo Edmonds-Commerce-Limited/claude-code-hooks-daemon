@@ -201,7 +201,9 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
     open was never re-watched; that was fixed. The second
     ([report](subagent-reports/261212-security-review-2-link-watch.md)) found a root reached through a symlink into
     an overlay, and a mount landing between the mount-table read and the poll's open. Under the coordinator's stop
-    rule (a slower guard is acceptable, a leaky one is not) the full scan stays.
+    rule (a slower guard is acceptable, a leaky one is not) the full scan stays. The benchmark and both reviews'
+    leak reproductions are in [evidence/task-2-8-watch-index/](evidence/task-2-8-watch-index/README.md); the code
+    is kept on `origin/perf-secret-link-index` at `6956217b3`.
   - [ ] Open: a cheaper approach that is correct by construction, such as narrowing what the scan covers, rather
     than caching its answer.
 
