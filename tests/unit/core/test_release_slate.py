@@ -12,6 +12,9 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from claude_code_hooks_daemon.core import release_slate
 from claude_code_hooks_daemon.core.release_slate import (
     CiLookup,
     CiRunState,
@@ -169,6 +172,17 @@ class TestAPrunableRecordIsNotALiveWorktree:
         _admin_entry(common, tmp_path / "untracked/scratch/gone-0", origin=Path("/elsewhere"))
         report = _collect(tmp_path, git=_FakeGit(prunable=1, common_dir=common))
         assert [p.name for p in report.worktrees] == ["gone-0"]
+
+    def test_an_unreadable_admin_entry_keeps_the_record_and_names_the_problem(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unreadable(*_: object) -> None:
+            raise PermissionError("admin entry unreadable")
+
+        monkeypatch.setattr(release_slate, "classify_worktree_records", unreadable)
+        report = _collect(tmp_path, git=_FakeGit(prunable=1, common_dir=tmp_path / ".git"))
+        assert [p.name for p in report.worktrees] == ["gone-0"]
+        assert "admin entry unreadable" in report.undetermined_reason
 
     def test_an_unknown_common_dir_keeps_every_prunable_record(self, tmp_path: Path) -> None:
         report = _collect(tmp_path, git=_FakeGit(prunable=1))

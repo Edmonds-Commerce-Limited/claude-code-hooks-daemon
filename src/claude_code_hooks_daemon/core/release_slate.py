@@ -12,7 +12,6 @@ item matters is scope, and scope is the human's call.
 
 from __future__ import annotations
 
-import logging
 import subprocess  # nosec B404 - imported for CompletedProcess/SubprocessError types only; nothing is spawned here
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -31,8 +30,6 @@ from claude_code_hooks_daemon.utils.git_repo import (
     parse_worktree_porcelain,
     strip_branch_ref,
 )
-
-logger = logging.getLogger(__name__)
 
 # A plan that is In Progress ONLY because it is waiting for this very release
 # says so in its status line. Recognising that from its own words is a
@@ -272,6 +269,10 @@ class _GitReads:
             return []
         return found
 
+    def note(self, failure: str) -> None:
+        """Record a failure that is not a git command's, so the slate cannot read as clean."""
+        self._failures.append(failure)
+
     @property
     def repo_root(self) -> Path:
         """The checkout every read runs in."""
@@ -319,7 +320,9 @@ def _worktrees(reads: _GitReads, repo_root: Path) -> tuple[Path, ...]:
     another side's live worktree is prunable too, so an unproved record stays listed.
     """
     records = parse_worktree_porcelain("\n".join(reads.lines("worktree", "list", "--porcelain")))
-    gone = _proved_gone(reads, records, repo_root)
+    gone, problem = _proved_gone(reads, records, repo_root)
+    if problem:
+        reads.note(problem)
     return tuple(
         record.path
         for record in records
@@ -329,23 +332,26 @@ def _worktrees(reads: _GitReads, repo_root: Path) -> tuple[Path, ...]:
 
 def _proved_gone(
     reads: _GitReads, records: tuple[WorktreeRecord, ...], repo_root: Path
-) -> frozenset[Path]:
-    """Paths of prunable records whose origin marker names this side's main checkout."""
+) -> tuple[frozenset[Path], str]:
+    """Paths of prunable records whose origin marker names this side's main checkout.
+
+    The second item is why no record could be judged, or "" when the sides were read.
+    """
     if not any(record.prunable for record in records):
-        return frozenset()
+        return frozenset(), ""
     common = reads.lines("rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common:
-        return frozenset()
+        return frozenset(), ""
     try:
         classified = classify_worktree_records(records, repo_root, Path(common[0].strip()))
     except OSError as exc:
-        logger.warning("release slate: worktree sides unreadable, prunable records kept: %s", exc)
-        return frozenset()
-    return frozenset(
+        return frozenset(), f"worktree sides unreadable, prunable records kept: {exc}"
+    gone = frozenset(
         item.record.path
         for item in classified
         if item.record.prunable and item.side is WorktreeSide.TRULY_GONE
     )
+    return gone, ""
 
 
 def _plan_docs(plan_root: Path, archive_dir_names: frozenset[str]) -> list[tuple[PlanDoc, Path]]:
