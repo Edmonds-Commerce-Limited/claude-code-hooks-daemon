@@ -53,6 +53,10 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     strip_transparent_reserved_words,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.evaluation_clock import (
+    check_evaluation_deadline,
+    evaluation_deadline,
+)
 from claude_code_hooks_daemon.utils.find_expression import find_regex_operand_indexes
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
@@ -4695,6 +4699,8 @@ def find_protected_mention_strict(
     patterns: tuple[str, ...],
     cwd: str | None = None,
     index: "ProtectedFileIndex | None" = None,
+    *,
+    deadline: float | None = None,
 ) -> str | None:
     """First protected glob a token of ``command`` mentions, requiring a REAL
     match in ``index`` (the protected files that exist) for any glob-shaped
@@ -4720,14 +4726,33 @@ def find_protected_mention_strict(
     Only a token with a glob character bash would expand is expanded (ledger
     00466 N238): one inside quotes or escaped is a literal, which bash
     hands on as written (``jq '.files["a"]'``, ``rg -g '**/*.md'``).
+
+    ``deadline`` (a ``time.monotonic()`` reading) bounds the check: past it a
+    :class:`TimeoutError` is raised, never an answer from a check that did not
+    finish.
     """
     if not command or not patterns:
         return None
+    if deadline is None:
+        return _find_protected_mention_strict(command, patterns, cwd, index)
+    with evaluation_deadline(deadline):
+        return _find_protected_mention_strict(command, patterns, cwd, index)
+
+
+def _find_protected_mention_strict(
+    command: str,
+    patterns: tuple[str, ...],
+    cwd: str | None,
+    index: "ProtectedFileIndex | None",
+) -> str | None:
+    """:func:`find_protected_mention_strict` within whatever deadline is bound."""
+    check_evaluation_deadline()
     project_root = resolve_project_root()
     tokens = _tokenise_with_offsets(command)
     # Spelling first, over every word: this is the second opinion on a scan that
     # gave up, so no filesystem failure it shares may hide a name (review 614b).
     for token, _start in tokens:
+        check_evaluation_deadline()
         for form in _normalised_token_forms(token):
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
@@ -4750,6 +4775,7 @@ def _strict_link_mention(
     bases = effective_cwds(command, cwd)
     default_globs = _default_globs_for(command)
     for token, start in tokens:
+        check_evaluation_deadline()
         word = unquoted[start : start + len(token)]
         has_glob_character = any(char in _GLOB_CHARACTERS for char in word)
         # Ledger 00474 N720 item 4: an extglob word holds none of `*?[` and still expands.

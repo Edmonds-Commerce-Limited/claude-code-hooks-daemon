@@ -43,6 +43,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     git_subcommand_index,
     strip_reserved_word_prefix,
 )
+from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
 from claude_code_hooks_daemon.utils.heredoc_operators import (
     COMMENT_PRECEDERS,
     Heredoc,
@@ -1009,6 +1010,8 @@ def shell_word_spans(text: str) -> list[tuple[int, int]]:
                 return spans
             index = end
         spans.append((start, index))
+        if len(spans) % CHECK_STRIDE == 0:
+            check_evaluation_deadline()
 
 
 def _quoted_span_end(text: str, index: int, depth: int = 0) -> int | None:
@@ -3098,8 +3101,13 @@ def split_unquoted_spans(
     # empty separator matches anywhere and keeps the full scan.
     first_chars = frozenset(sep[0] for sep in separators if sep)
     all_nonempty = all(separators)
+    steps = 0
 
     while index < len(text):
+        steps += 1
+        if steps % CHECK_STRIDE == 0:
+            # A guard's evaluation deadline, when one is bound (a no-op otherwise).
+            check_evaluation_deadline()
         char = text[index]
         unquoted = not in_single and not in_double
         may_separate = char in first_chars or not all_nonempty

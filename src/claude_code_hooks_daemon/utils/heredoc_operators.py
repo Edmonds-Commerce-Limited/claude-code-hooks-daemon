@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from claude_code_hooks_daemon.utils.ansi_c import ansi_c_string
+from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 
 #: Characters after which an unquoted ``#`` starts a WORD, and so a comment.
@@ -333,8 +334,12 @@ class _Scanner:
         return self._text
 
     def run(self) -> HeredocScan:
+        steps = 0
         while self._step():
-            pass
+            steps += 1
+            if steps % CHECK_STRIDE == 0:
+                # A guard's evaluation deadline, when one is bound (a no-op otherwise).
+                check_evaluation_deadline()
         return self._finish()
 
     def run_to_close(self) -> int | None:
