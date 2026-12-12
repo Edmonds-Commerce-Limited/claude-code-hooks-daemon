@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.config.models import Config, PlanWorkflowConfig
+from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
     default_remote,
@@ -37,8 +37,12 @@ from claude_code_hooks_daemon.handlers.utils.plan_numbering import (
 )
 from claude_code_hooks_daemon.plan_finder import PlanMatch, find_plans, find_plans_in_ref
 from claude_code_hooks_daemon.plans_gates import GateDenied, run_commit_gates, run_push_gates
-from claude_code_hooks_daemon.utils.cli_command import launcher_spellings
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command, launcher_spellings
+from claude_code_hooks_daemon.utils.git_repo import (
+    is_mounted_worktree,
+    load_plan_workflow_for_checkout,
+    run_git,
+)
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
@@ -138,6 +142,27 @@ done
 exit 0
 """
 
+
+def hook_snippet(call: str) -> str:
+    """Shell that finds this checkout's launcher and runs ``plans <call>``; safe to paste.
+
+    It ends by leaving the hook running (no ``exit``), so a project's own hook can carry it
+    anywhere. ``call`` may use the hook's own arguments (``"$1"``).
+    """
+    return f"""ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || ROOT=
+for LAUNCHER in {_HOOK_LAUNCHERS}; do
+    if [ -n "$ROOT" ] && [ -x "$LAUNCHER" ]; then
+        "$LAUNCHER" plans {call} --project-root "$ROOT" || true
+        break
+    fi
+done"""
+
+
+_STAMP_CALL: Final[str] = 'stamp "$1" --if-enabled'
+_MOUNT_CALL: Final[str] = "mount --if-enabled --quiet"
+STAMP_HOOK_SNIPPET: Final[str] = hook_snippet(_STAMP_CALL)
+MOUNT_HOOK_SNIPPET: Final[str] = hook_snippet(_MOUNT_CALL)
+
 _STAMP_HOOK_MARKER: Final[str] = "# hooks-daemon plans commit-msg"
 _STAMP_HOOK_NAME: Final[str] = "commit-msg"
 _STAMP_HOOK_TEXT: Final[str] = f"""#!/bin/sh
@@ -147,13 +172,7 @@ HOOK_DIR=$(dirname "$0")
 if [ -x "$HOOK_DIR/{_STAMP_HOOK_NAME}.local" ]; then
     "$HOOK_DIR/{_STAMP_HOOK_NAME}.local" "$@" || exit $?
 fi
-ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-for LAUNCHER in {_HOOK_LAUNCHERS}; do
-    if [ -x "$LAUNCHER" ]; then
-        "$LAUNCHER" plans stamp "$1" --if-enabled --project-root "$ROOT"
-        exit 0
-    fi
-done
+{STAMP_HOOK_SNIPPET}
 exit 0
 """
 
@@ -217,6 +236,7 @@ class MountReport:
     hook: str
     stamp_hook: str = ""
     seed: str = ""
+    stamp_hook_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -229,9 +249,36 @@ class PushReport:
 
 
 def load_plans_meta(project_root: Path) -> PlansMeta:
-    """:meth:`PlansMeta.from_config` using the project's own ``plan_workflow`` config."""
-    config = Config.load_or_default(Config.project_config_path(project_root))
-    return PlansMeta.from_config(project_root, config.plan_workflow)
+    """:meth:`PlansMeta.from_config` using the clone's ``plan_workflow`` config.
+
+    The config is the MAIN checkout's, whichever worktree ``project_root`` is: the
+    storage decision and the shared meta worktree belong to the clone, and a linked
+    worktree on an older branch must not decide differently.
+
+    Raises:
+        PlansError: When the ``plan_workflow`` config cannot be read, or from
+            :meth:`PlansMeta.from_config`.
+    """
+    try:
+        config = load_plan_workflow_for_checkout(project_root)
+    except ValueError as exc:
+        raise PlansError(f"plan_workflow config cannot be read: {exc}") from exc
+    return PlansMeta.from_config(project_root, config)
+
+
+def launcher_command(meta: PlansMeta, *args: str) -> str:
+    """A copy-paste runnable ``hooks-daemon plans <args>`` for this checkout, with its project root.
+
+    The wrapper is not on ``PATH``: the first launcher spelling that exists in this
+    checkout is named by absolute path (the daemon's own helper when none does).
+    """
+    for spelling in launcher_spellings():
+        candidate = meta.project_root / spelling
+        if candidate.is_file():
+            return " ".join(
+                [str(candidate), "plans", *args, "--project-root", str(meta.project_root)]
+            )
+    return " ".join([daemon_cli_command("plans", *args), "--project-root", str(meta.project_root)])
 
 
 def _require_valid_branch_name(project_root: Path, name: str) -> None:
@@ -293,7 +340,7 @@ def _require_mounted(meta: PlansMeta) -> None:
     if not meta.worktree.is_dir() or not _is_meta_worktree(meta):
         raise PlansError(
             f"the {meta.branch} worktree is not set up at {meta.worktree}; "
-            "run: hooks-daemon plans mount"
+            f"run: {launcher_command(meta, 'mount')}"
         )
 
 
@@ -411,13 +458,8 @@ def _network_timeout() -> float:
 
 
 def _is_meta_worktree(meta: PlansMeta) -> bool:
-    """True when the top level git reports at the worktree path IS that path.
-
-    The meta worktree sits inside the main checkout, so ``--is-inside-work-tree``
-    is true for any directory there; only the top level tells them apart.
-    """
-    probe = run_git(meta.worktree, "rev-parse", "--show-toplevel", timeout=_worktree_timeout())
-    return probe.returncode == 0 and Path(probe.stdout.strip()).resolve() == meta.worktree.resolve()
+    """True when the top level git reports at the worktree path IS that path."""
+    return is_mounted_worktree(meta.worktree, timeout=_worktree_timeout())
 
 
 def _is_registered(meta: PlansMeta) -> bool:
@@ -576,6 +618,22 @@ def _install_hook(
     return "installed"
 
 
+REASON_LOCAL_HOOK: Final[str] = "local"
+REASON_HOOKS_PATH: Final[str] = "hooks-path"
+
+
+def _manual_reason(meta: PlansMeta) -> str:
+    """Why :func:`_install_hook` answered ``manual``: a taken ``.local``, or a foreign hooks path."""
+    hooks = Path(
+        _git(
+            meta.main_checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
+        ).strip()
+    )
+    if hooks.resolve() == (_common_dir(meta) / "hooks").resolve():
+        return REASON_LOCAL_HOOK
+    return REASON_HOOKS_PATH
+
+
 def mount(meta: PlansMeta) -> MountReport:
     """Ensure the branch, worktree, links, exclude lines and hook. Idempotent.
 
@@ -594,7 +652,10 @@ def mount(meta: PlansMeta) -> MountReport:
         linked, unlinked = _sync_links(meta)
         hook = _install_hook(meta)
         stamp_hook = _install_hook(meta, _STAMP_HOOK_NAME, _STAMP_HOOK_TEXT, _STAMP_HOOK_MARKER)
-    return MountReport(created_branch, created_worktree, linked, unlinked, hook, stamp_hook, seed)
+    reason = _manual_reason(meta) if stamp_hook == "manual" else ""
+    return MountReport(
+        created_branch, created_worktree, linked, unlinked, hook, stamp_hook, seed, reason
+    )
 
 
 def _upgraded_index(text: str) -> tuple[str, bool]:

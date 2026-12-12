@@ -463,3 +463,96 @@ class TestUnmountedHybridCheckout:
         assert "hooks-daemon" in result.stderr
         assert not (repo / "CLAUDE" / "Plan" / "00209-plain").exists()
         assert _git(repo, "config", "--local", _COUNTER_KEY) == "208"
+
+
+def _linked_worktree_with_config(main: Path, storage: str) -> Path:
+    """A linked worktree whose branch carries a config saying ``storage`` (main's may differ)."""
+    linked = main.parent / "linked"
+    _git(main, "worktree", "add", "--quiet", "-b", "other-branch", str(linked))
+    config = linked / ".claude" / "hooks-daemon.yaml"
+    config.write_text(f'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: {storage}\n')
+    _git(linked, "config", "user.email", "mkplan-tester@test.invalid")
+    _git(linked, "config", "user.name", "Mkplan Tester")
+    _git(linked, "commit", "--quiet", "-am", "older config")
+    return linked
+
+
+class TestOneConfigSource:
+    """The main checkout's config decides the storage for every worktree of the clone."""
+
+    def test_a_worktree_with_an_older_tree_config_still_creates_on_plans(
+        self, tmp_path: Path, cli: Path
+    ) -> None:
+        main = _make_repo(tmp_path / "main", "hybrid")
+        linked = _linked_worktree_with_config(main, "tree")
+
+        result = _mkplan(linked, cli, "from-linked")
+
+        assert result.returncode == 0, result.stderr
+        link = linked / "CLAUDE" / "Plan" / "00209-from-linked"
+        assert link.is_symlink()
+        assert (main / "untracked" / "plan-meta" / "00209-from-linked" / "PLAN.md").is_file()
+        assert _git(linked, "status", "--porcelain") == ""
+
+    def test_an_older_worktree_numbers_past_origin_plans(self, tmp_path: Path, cli: Path) -> None:
+        second, _ = _other_seat(tmp_path, cli)
+        linked = _linked_worktree_with_config(second, "tree")
+
+        result = _mkplan(linked, cli, "past-origin")
+
+        assert result.returncode == 0, result.stderr
+        assert (linked / "CLAUDE" / "Plan" / "00210-past-origin").is_symlink()
+
+    def test_a_worktree_saying_hybrid_follows_a_main_that_says_tree(
+        self, tmp_path: Path, cli: Path
+    ) -> None:
+        main = _make_repo(tmp_path / "main", "tree")
+        linked = _linked_worktree_with_config(main, "hybrid")
+
+        result = _mkplan(linked, cli, "stays-in-tree")
+
+        assert result.returncode == 0, result.stderr
+        assert (linked / "CLAUDE" / "Plan" / "00209-stays-in-tree").is_dir()
+        assert not (linked / "CLAUDE" / "Plan" / "00209-stays-in-tree").is_symlink()
+        assert not (main / "untracked" / "plan-meta").exists()
+
+
+class TestJournalOfATreePlanNeedsNoCli:
+    def test_hybrid_config_without_a_cli_journals_a_tree_plan(self, tmp_path: Path) -> None:
+        repo = _make_repo(tmp_path / "nocli", "hybrid")
+        old = repo / "CLAUDE" / "Plan" / "00100-old"
+        old.mkdir()
+        (old / "PLAN.md").write_text("# Plan 00100: old\n")
+        body = tmp_path / "body.txt"
+        body.write_text("A note.\n")
+        env = dict(os.environ)
+        env.pop("MKPLAN_HOOKS_DAEMON", None)
+
+        result = subprocess.run(
+            [
+                str(repo / "CLAUDE" / "Plan" / "mkplan.bash"),
+                "--journal",
+                "100",
+                "action",
+                str(body),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=repo,
+            env=env,
+            timeout=_SHELL_TIMEOUT,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert any((old / "JOURNAL").rglob("*.md"))
+
+    def test_a_mount_on_demand_says_why(self, tmp_path: Path, cli: Path) -> None:
+        second, _ = _other_seat(tmp_path, cli)
+        body = tmp_path / "body.txt"
+        body.write_text("A note.\n")
+
+        result = _mkplan(second, cli, "--journal", "209", "finding", str(body))
+
+        assert result.returncode == 0, result.stderr
+        assert "not in this checkout" in result.stderr

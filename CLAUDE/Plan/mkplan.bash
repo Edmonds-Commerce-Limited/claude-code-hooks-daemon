@@ -479,7 +479,15 @@ resolve_meta_dir() {
     # plans branch needs the CLI, and then a missing or failing CLI is fatal:
     # guessing "tree" there would put the plan in the wrong store, and take a
     # number the plans branch could not use.
-    local config_file="$1/.claude/hooks-daemon.yaml" config_text=""
+    # The clone's config is the MAIN checkout's (where the shared plans worktree sits),
+    # whichever worktree this is: a linked worktree on an older branch must not decide
+    # the storage differently. The daemon's own readers use the same rule.
+    local config_root="$1" common_dir
+    if common_dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" &&
+        [[ "${common_dir##*/}" == ".git" ]]; then
+        config_root="${common_dir%/*}"
+    fi
+    local config_file="$config_root/.claude/hooks-daemon.yaml" config_text=""
     if [[ -f "$config_file" ]]; then
         config_text="$(<"$config_file")"
     fi
@@ -741,11 +749,18 @@ run_journal_mode() {
     # A plan on the plans branch is linked into the plan dir only while it sits
     # at the top of the meta worktree; once archived there (Completed/) it has
     # no link, so look in the meta worktree itself (Plan 00649).
-    resolve_meta_dir "$repo_root"
+    # The plans store is consulted only when the tree scan found nothing, or found a
+    # link into it: a plan that is a real tree folder needs no daemon CLI at all.
+    meta_dir=""
+    if [[ ${#matches[@]} -eq 0 || ( ${#matches[@]} -eq 1 && -L "${matches[0]%/}" ) ]]; then
+        resolve_meta_dir "$repo_root"
+    fi
     if [[ ${#matches[@]} -eq 0 && -n "$meta_dir" ]]; then
         # A checkout that never ran `plans mount` (another seat's plans are not here
         # yet) mounts on demand, as creating a plan does; the scan then sees them.
-        if [[ ! -d "$meta_dir" ]]; then
+        if [[ ! -d "$meta_dir/.git" && ! -f "$meta_dir/.git" ]]; then
+            printf 'mkplan: plan %s is not in this checkout; mounting the plans branch to look for it\n' \
+                "$plan_arg" >&2
             plans_cli mount --quiet >&2 || die "plans mount failed"
         fi
         for top in "$meta_dir"/*/; do

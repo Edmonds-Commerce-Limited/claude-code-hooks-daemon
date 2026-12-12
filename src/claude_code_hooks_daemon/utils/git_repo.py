@@ -921,12 +921,12 @@ def meta_worktree_spec_from_config(
     )
 
 
-def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
-    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage.
+def load_plan_workflow_config(main_checkout: Path) -> PlanWorkflowConfig:
+    """The ``plan_workflow`` block of ``main_checkout``'s config (the default when absent).
 
-    Only the ``plan_workflow`` block is validated: every branch sweep and worktree
-    listing reads this, so a block of the config this version cannot validate must
-    not stop them (or hide the meta branch from them).
+    Only that block is validated: every branch sweep and worktree listing reads
+    this, so a block of the config this version cannot validate must not stop
+    them (or hide the meta branch from them).
 
     Raises:
         ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
@@ -938,14 +938,57 @@ def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
 
     path = Config.project_config_path(main_checkout)
     if not path.is_file():
-        return None
+        return PlanWorkflowConfig()
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
     block = document.get(_PLAN_WORKFLOW_KEY) if isinstance(document, dict) else None
-    config = PlanWorkflowConfig() if block is None else PlanWorkflowConfig.model_validate(block)
-    return meta_worktree_spec_from_config(main_checkout, config)
+    return PlanWorkflowConfig() if block is None else PlanWorkflowConfig.model_validate(block)
+
+
+def main_checkout_of(checkout: Path) -> Path:
+    """The main checkout of the clone ``checkout`` belongs to; ``checkout`` itself outside git.
+
+    The plans meta worktree and the storage decision belong to the clone, not to
+    whichever branch a linked worktree happens to have checked out, so every
+    reader of ``plan_workflow`` asks the main checkout (a path read, no subprocess).
+    """
+    common = _common_git_dir(checkout)
+    if common is None or common.name != _GIT_DIR_ENTRY:
+        return checkout
+    return common.parent
+
+
+def load_plan_workflow_for_checkout(checkout: Path) -> PlanWorkflowConfig:
+    """The clone's ``plan_workflow`` config, read from its main checkout.
+
+    Raises:
+        ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
+    """
+    return load_plan_workflow_config(main_checkout_of(checkout))
+
+
+def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
+    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage.
+
+    Raises:
+        ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
+    """
+    return meta_worktree_spec_from_config(main_checkout, load_plan_workflow_config(main_checkout))
+
+
+def is_mounted_worktree(worktree: Path, *, timeout: float = 10.0) -> bool:
+    """True when ``worktree`` is itself a git work tree top level (the plans worktree is mounted).
+
+    The meta worktree sits inside the main checkout, where ``--is-inside-work-tree``
+    is true for any directory, so only the top level tells a mounted worktree from a
+    leftover directory.
+    """
+    if not worktree.is_dir():
+        return False
+    probe = run_git(worktree, "rev-parse", "--show-toplevel", timeout=timeout)
+    return probe.returncode == 0 and Path(probe.stdout.strip()).resolve() == worktree.resolve()
 
 
 def meta_worktree_for_checkout(checkout: Path) -> Path | None:

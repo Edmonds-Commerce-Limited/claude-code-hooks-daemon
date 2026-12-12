@@ -10732,7 +10732,7 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.config.models import Config
     from claude_code_hooks_daemon.plan_finder import find_plans
-    from claude_code_hooks_daemon.plans_meta import PlansMeta, find_meta_plans
+    from claude_code_hooks_daemon.plans_meta import find_meta_plans, load_plans_meta
 
     resolved_root = resolve_tree_root(args)
     if resolved_root is None:
@@ -10746,7 +10746,7 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
 
     # Plan 00649: with hybrid storage, new plans live on the meta branch. Search
     # both stores and label each match; tree mode prints exactly what it always did.
-    meta = PlansMeta.from_config(project_root, config.plan_workflow)
+    meta = load_plans_meta(project_root)
     if meta.enabled:
         real_worktree = meta.worktree.resolve()
         matches = [

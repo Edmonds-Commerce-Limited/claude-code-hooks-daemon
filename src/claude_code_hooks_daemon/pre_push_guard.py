@@ -25,7 +25,6 @@ from claude_code_hooks_daemon.utils.git_repo import run_git
 if TYPE_CHECKING:
     from argparse import _SubParsersAction
 
-    from claude_code_hooks_daemon.config.models import Config
 
 #: The guard refused the push. Distinct from 0 (allow), 1 (a Python crash) and
 #: 2 (an argparse error or a config the guard cannot read), which all fail open.
@@ -106,16 +105,16 @@ def install_pre_push_hook(project_root: Path) -> str:
     return "installed"
 
 
-def _publish_stamped_plans(project_root: Path, config: Config, lines: Sequence[str]) -> None:
+def _publish_stamped_plans(project_root: Path, lines: Sequence[str]) -> None:
     """Hybrid storage: publish the plans commits this push's trailers name (Plan 00649).
 
     Never refuses the push; whatever happens is one line on stderr.
     """
     from claude_code_hooks_daemon.plans_link import PLAN_COMMIT_KEY, publish_stamped_plans
-    from claude_code_hooks_daemon.plans_meta import PlansError, PlansMeta
+    from claude_code_hooks_daemon.plans_meta import PlansError, load_plans_meta
 
     try:
-        meta = PlansMeta.from_config(project_root, config.plan_workflow)
+        meta = load_plans_meta(project_root)
         note = publish_stamped_plans(meta, lines)
     except PlansError as exc:
         note = f"could not check this push's {PLAN_COMMIT_KEY} trailers: {exc}"
@@ -155,7 +154,7 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
             print(f"hooks-daemon pre-push: WARNING (mode: warn): {report}", file=sys.stderr)
     # Last, and only for a push that goes ahead: the landing verdict above is
     # already given whatever happens here, and a refused push publishes nothing.
-    _publish_stamped_plans(project_root, config, lines)
+    _publish_stamped_plans(project_root, lines)
     return 0
 
 

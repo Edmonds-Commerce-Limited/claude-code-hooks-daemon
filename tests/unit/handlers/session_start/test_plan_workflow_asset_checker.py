@@ -92,9 +92,32 @@ class TestHandle:
         assert "plans mount" in text
         assert "untracked/plan-meta" in text
 
-    def test_silent_when_hybrid_and_mounted(self, tmp_path: Path) -> None:
+    def test_advises_when_the_directory_is_there_but_is_not_the_plans_worktree(
+        self, tmp_path: Path
+    ) -> None:
         self._hybrid_project(tmp_path)
         (tmp_path / "untracked" / "plan-meta").mkdir(parents=True)
+        assert "plans mount" in "\n".join(self._context(tmp_path))
+
+    def test_silent_when_hybrid_and_mounted(self, tmp_path: Path) -> None:
+        self._hybrid_project(tmp_path)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@test.invalid", "-C", str(tmp_path)]
+        subprocess.run(
+            [*git, "commit", "--quiet", "--allow-empty", "-m", "x"], check=True, timeout=60
+        )
+        subprocess.run([*git, "branch", "plans"], check=True, timeout=60)
+        subprocess.run(
+            [
+                *git,
+                "worktree",
+                "add",
+                "--quiet",
+                str(tmp_path / "untracked" / "plan-meta"),
+                "plans",
+            ],
+            check=True,
+            timeout=60,
+        )
         assert self._context(tmp_path) == []
 
     def test_silent_when_storage_is_tree(self, tmp_path: Path) -> None:

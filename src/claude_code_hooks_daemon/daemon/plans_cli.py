@@ -18,11 +18,16 @@ from pathlib import Path
 
 from claude_code_hooks_daemon.plans_link import plan_state, stamp_message
 from claude_code_hooks_daemon.plans_meta import (
+    MOUNT_HOOK_SNIPPET,
+    REASON_LOCAL_HOOK,
+    STAMP_HOOK_SNIPPET,
+    MountReport,
     PlansError,
     PlansMeta,
     add_index_row,
     check_index,
     commit_plans,
+    launcher_command,
     load_plans_meta,
     meta_highest_number,
     mount,
@@ -37,6 +42,21 @@ def _resolve_root(args: argparse.Namespace) -> Path | None:
     from claude_code_hooks_daemon.daemon.cli import resolve_tree_root
 
     return resolve_tree_root(args)
+
+
+def _manual_cause(report: MountReport) -> str:
+    if report.stamp_hook_reason == REASON_LOCAL_HOOK:
+        return "a commit-msg.local already sits in this clone's hooks directory"
+    return "core.hooksPath points at a hooks directory this clone does not own"
+
+
+def _manual_remedy(meta: PlansMeta, report: MountReport) -> str:
+    if report.stamp_hook_reason == REASON_LOCAL_HOOK:
+        return (
+            "Merge or remove commit-msg.local, then run "
+            f"{launcher_command(meta, 'mount')} again, or add to your own commit-msg hook:"
+        )
+    return "Add to the commit-msg hook in that directory:"
 
 
 def _mount(meta: PlansMeta, args: argparse.Namespace) -> int:
@@ -55,17 +75,16 @@ def _mount(meta: PlansMeta, args: argparse.Namespace) -> int:
         print(f"  commit-msg hook: {report.stamp_hook}")
         if report.hook == "manual":
             print(
-                "  hooks directory is inside the work tree; add "
-                "'hooks-daemon plans mount --if-enabled --quiet' to your own post-checkout hook"
+                "  post-checkout hook left to the project; to re-link new plans on checkout, "
+                "add to your own post-checkout hook:\n" + MOUNT_HOOK_SNIPPET
             )
     # Said even under --quiet, which mkplan.bash and the post-checkout hook use: a commit-msg
     # hook left to the project means every code commit goes unstamped, and nothing else says so.
     if report.stamp_hook == "manual":
         print(
-            "plans mount: the commit-msg hook was not installed (the hooks directory is inside "
-            "the work tree, or a commit-msg.local already exists), so code commits are "
-            "unstamped: no Plan-Commit trailer, and 'plans state' cannot read them. Add "
-            "'hooks-daemon plans stamp \"$1\" --if-enabled' to your own commit-msg hook.",
+            f"plans mount: the commit-msg hook was not installed ({_manual_cause(report)}), so "
+            "code commits are unstamped: no Plan-Commit trailer, and 'plans state' cannot read "
+            f"them. {_manual_remedy(meta, report)}\n" + STAMP_HOOK_SNIPPET,
             file=sys.stderr,
         )
     # A seed that needs a person is said even under --quiet: the hook mounts quietly.

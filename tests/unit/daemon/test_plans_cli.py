@@ -9,11 +9,12 @@ from pathlib import Path
 import pytest
 from tests.support.git_fixtures import git_setup_timeout
 
-from claude_code_hooks_daemon.config.models import Config
+from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
 from claude_code_hooks_daemon.daemon.cli import cmd_find_plan
 from claude_code_hooks_daemon.daemon.plans_cli import cmd_plans
 from claude_code_hooks_daemon.handlers.utils.plan_numbering import next_plan_number_with_notice
 from claude_code_hooks_daemon.plans_meta import INDEX_NAME
+from claude_code_hooks_daemon.utils.git_repo import load_plan_workflow_for_checkout
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -297,13 +298,15 @@ class TestNumberingAcrossStores:
     ) -> None:
         _plans(hybrid, "mount")
         calls: list[Path] = []
-        original = Config.load_or_default
+        original = load_plan_workflow_for_checkout
 
-        def counting(path: Path) -> Config:
+        def counting(path: Path) -> PlanWorkflowConfig:
             calls.append(path)
             return original(path)
 
-        monkeypatch.setattr(Config, "load_or_default", staticmethod(counting))
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.plans_meta.load_plan_workflow_for_checkout", counting
+        )
         next_plan_number_with_notice(
             hybrid / "CLAUDE" / "Plan" / "00002-x", "CLAUDE/Plan", hybrid, include_remote=False
         )
@@ -377,3 +380,106 @@ class TestUnmountedHybridCheckout:
     ) -> None:
         assert _plans(other_seat, "state", commit="HEAD") == 1
         assert "Traceback" not in capsys.readouterr().err
+
+
+def _launcher(root: Path) -> Path:
+    launcher = root / "bin" / "hooks-daemon"
+    launcher.parent.mkdir(exist_ok=True)
+    launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$(dirname "$0")/calls.txt"\n')
+    launcher.chmod(0o755)
+    return launcher
+
+
+class TestRunnableAdvice:
+    def test_unmounted_refusal_names_the_launcher_and_the_project_root(
+        self, other_seat: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        launcher = _launcher(other_seat)
+        assert _plans(other_seat, "index-check") == 1
+        err = capsys.readouterr().err
+        assert f"{launcher} plans mount --project-root {other_seat}" in err
+
+    def test_the_pasted_stamp_snippet_runs_the_launcher(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    ) -> None:
+        launcher = _launcher(hybrid)
+        (hybrid / ".githooks").mkdir()
+        _git(hybrid, "config", "core.hooksPath", ".githooks")
+        _plans(hybrid, "mount", quiet=True)
+        err = capsys.readouterr().err
+        snippet = err[err.index("ROOT=") : err.index("\ndone") + 5]
+        message = tmp_path / "msg"
+        message.write_text("subject\n")
+
+        run = subprocess.run(
+            ["sh", "-c", f"{snippet}\nexit 0", "hook", str(message)],
+            cwd=hybrid,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=git_setup_timeout(),
+        )
+
+        assert run.returncode == 0, run.stderr
+        calls = (launcher.parent / "calls.txt").read_text()
+        assert f"plans stamp {message} --if-enabled --project-root {hybrid}" in calls
+
+    def test_a_chained_local_hook_is_named_as_the_reason(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        hooks = hybrid / ".git" / "hooks"
+        hooks.mkdir(exist_ok=True)
+        (hooks / "commit-msg").write_text("#!/bin/sh\nexit 0\n")
+        (hooks / "commit-msg.local").write_text("#!/bin/sh\nexit 0\n")
+        assert _plans(hybrid, "mount", quiet=True) == 0
+        err = capsys.readouterr().err
+        assert "commit-msg.local" in err
+        assert "core.hooksPath" not in err
+
+    def test_a_hooks_path_outside_the_work_tree_is_named_as_the_reason(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    ) -> None:
+        shared = tmp_path / "shared-hooks"
+        shared.mkdir()
+        _git(hybrid, "config", "core.hooksPath", str(shared))
+        assert _plans(hybrid, "mount", quiet=True) == 0
+        err = capsys.readouterr().err
+        assert "core.hooksPath" in err
+        assert "inside the work tree" not in err
+
+
+class TestOneConfigSourceForVerbs:
+    @staticmethod
+    def _linked(main: Path, storage: str) -> Path:
+        linked = main.parent / "linked"
+        _git(main, "worktree", "add", "--quiet", "-b", "older", str(linked))
+        (linked / ".claude").mkdir(exist_ok=True)
+        (linked / ".claude" / "hooks-daemon.yaml").write_text(
+            f'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: {storage}\n'
+        )
+        _git(linked, "add", "-A")
+        _git(linked, "commit", "--quiet", "-m", "older config")
+        return linked
+
+    def test_query_storage_follows_the_main_checkout(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        linked = self._linked(hybrid, "tree")
+        assert _plans(linked, "query", field="storage") == 0
+        assert capsys.readouterr().out.strip() == "hybrid"
+
+    def test_numbering_in_an_older_worktree_counts_the_plans_branch(self, hybrid: Path) -> None:
+        _plans(hybrid, "mount")
+        _create_plan(hybrid, "00007-seven")
+        linked = self._linked(hybrid, "tree")
+        number, _notice = next_plan_number_with_notice(
+            linked / "CLAUDE" / "Plan" / "00008-x", "CLAUDE/Plan", linked, include_remote=False
+        )
+        assert number == "00008"
+
+    def test_a_worktree_saying_hybrid_follows_a_tree_main(
+        self, tree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        linked = self._linked(tree, "hybrid")
+        assert _plans(linked, "query", field="storage") == 0
+        assert capsys.readouterr().out.strip() == "tree"

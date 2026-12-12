@@ -34,7 +34,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command,
     daemon_cli_command_for_docs,
 )
-from claude_code_hooks_daemon.utils.git_repo import meta_spec_for_checkout
+from claude_code_hooks_daemon.utils.git_repo import is_mounted_worktree, meta_spec_for_checkout
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
 logger = logging.getLogger(__name__)
@@ -67,11 +67,11 @@ def _unmounted_context(project_root: Path) -> list[str]:
         spec = meta_spec_for_checkout(project_root)
     except ValueError:
         return []
-    if spec is None or spec.worktree.is_dir():
+    if spec is None or is_mounted_worktree(spec.worktree):
         return []
     return [
         f"Plans branch not mounted: plan_workflow.storage is hybrid but {spec.worktree} "
-        f"does not exist, so plans made on the '{spec.branch}' branch are not visible "
+        f"is not a mounted worktree, so plans made on the '{spec.branch}' branch are not visible "
         "in this checkout.",
         "",
         f"  {daemon_cli_command('plans', 'mount')}",
