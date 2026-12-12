@@ -67,6 +67,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
     literal_screen,
+    pattern_literal_requirements,
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
@@ -4363,7 +4364,10 @@ def _token_mention_judged(
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
                 return matched
-            for anchored in _anchored_spellings(form, effective_cwds if context == "bash" else ()):
+            anchor_cwds = (
+                _screened_cwds(form, effective_cwds, patterns) if context == "bash" else ()
+            )
+            for anchored in _anchored_spellings(form, anchor_cwds):
                 matched = first_matching_glob(anchored, patterns, project_root=project_root)
                 if matched is not None:
                     return matched
@@ -8011,12 +8015,71 @@ def _anchored_spellings(form: str, cwds: tuple[str, ...]) -> list[str]:
         bases: tuple[str, ...] = ("",)
     else:
         bases = cwds
-    spellings: list[str] = []
+    spellings: dict[str, None] = {}
     for base in bases:
         collapsed = os.path.normpath(str(Path(base) / form) if base else form)
-        if collapsed != form and collapsed not in spellings:
-            spellings.append(collapsed)
-    return spellings
+        if collapsed != form:
+            spellings[collapsed] = None
+    return list(spellings)
+
+
+#: Distinct ``(patterns, cwds)`` pairs whose :class:`_AnchorScreen` is kept (one per evaluation).
+_ANCHOR_SCREEN_CACHE_SIZE: Final[int] = 16
+
+
+@dataclass(frozen=True)
+class _AnchorScreen:
+    """Which cwds hold each literal run the protected patterns need (:func:`_screened_cwds`)."""
+
+    requirements: tuple[tuple[str, ...], ...]
+    holders: dict[str, frozenset[int]]
+
+
+@functools.lru_cache(maxsize=_ANCHOR_SCREEN_CACHE_SIZE)
+def _anchor_screen(patterns: tuple[str, ...], cwds: tuple[str, ...]) -> _AnchorScreen | None:
+    """The screen for ``patterns`` over ``cwds``; None where it could not be sound.
+
+    It needs every pattern to carry literal runs
+    (:func:`pattern_literal_requirements`), no run to hold a ``/`` (it could
+    span the join of a cwd and a word) or be ``.`` (the project-relative
+    spelling of the root itself), and every cwd to be absolute (a relative one
+    is placed from the process cwd, whose own names would then count).
+    """
+    requirements = pattern_literal_requirements(patterns)
+    if requirements is None or not all(cwd.startswith("/") for cwd in cwds):
+        return None
+    literals = {literal for needed in requirements for literal in needed}
+    if any("/" in literal or literal == "." for literal in literals):
+        return None
+    holders = {
+        literal: frozenset(index for index, cwd in enumerate(cwds) if literal in cwd)
+        for literal in literals
+    }
+    return _AnchorScreen(requirements=requirements, holders=holders)
+
+
+def _screened_cwds(form: str, cwds: tuple[str, ...], patterns: tuple[str, ...]) -> tuple[str, ...]:
+    """The ``cwds`` from which relative ``form`` could reach a path some pattern matches.
+
+    Review F5 (many ``cd`` targets): each joined spelling cost a full match, so a
+    word cost one per cwd. A literal run without ``/`` lies inside one component
+    of the path matched, and every component of ``cwd/form`` collapsed is part
+    of ``cwd`` or of ``form``. So a pattern can match from a cwd only when that
+    cwd holds every run ``form`` lacks; any other cwd is skipped, in order, and
+    the first pattern matched is the one the full walk finds.
+    """
+    if not cwds or form.startswith(("/", "~")) or "\0" in form:
+        return cwds
+    screen = _anchor_screen(patterns, tuple(cwds))
+    if screen is None:
+        return cwds
+    chosen: set[int] = set()
+    for needed in screen.requirements:
+        missing = [literal for literal in needed if literal not in form]
+        if not missing:
+            return cwds
+        chosen.update(frozenset.intersection(*(screen.holders[literal] for literal in missing)))
+    return tuple(cwds[index] for index in sorted(chosen))
 
 
 #: Linux's PATH_MAX and NAME_MAX, in bytes: past them the kernel resolves no word either.

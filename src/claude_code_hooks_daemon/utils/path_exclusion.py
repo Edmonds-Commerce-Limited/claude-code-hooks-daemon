@@ -307,6 +307,27 @@ def _literals_present(tokens: list[_Token], text: str) -> bool:
     return all(token.literal in text for token in tokens if token.kind == "LITSTR")
 
 
+def pattern_literal_requirements(patterns: Sequence[str]) -> tuple[tuple[str, ...], ...] | None:
+    """The literal runs each non-empty pattern needs in a text it matches, in pattern order.
+
+    A text lacking any run of a pattern never matches it (:func:`_literals_present`).
+    ``None`` when no such fact holds for some pattern: one with no literal run
+    (``*``, ``**``) can match anything, and :data:`VENDOR_DIRS_TOKEN` is a
+    predicate, not a glob.
+    """
+    requirements: list[tuple[str, ...]] = []
+    for pattern in patterns:
+        if not pattern:
+            continue
+        if pattern == VENDOR_DIRS_TOKEN:
+            return None
+        literals = tuple(t.literal for t in _tokens_for(pattern) if t.kind == "LITSTR")
+        if not literals:
+            return None
+        requirements.append(literals)
+    return tuple(requirements)
+
+
 def literal_screen(patterns: Sequence[str]) -> Callable[[str], bool] | None:
     """A cheap test that rules out EVERY pattern for a path at once, or ``None``.
 
@@ -322,16 +343,9 @@ def literal_screen(patterns: Sequence[str]) -> Callable[[str], bool] | None:
     path is ruled out here, and the per-pattern matcher is never entered
     (N289b).
     """
-    requirements: list[tuple[str, ...]] = []
-    for pattern in patterns:
-        if not pattern:
-            continue
-        if pattern == VENDOR_DIRS_TOKEN:
-            return None
-        literals = tuple(t.literal for t in _tokens_for(pattern) if t.kind == "LITSTR")
-        if not literals:
-            return None
-        requirements.append(literals)
+    requirements = pattern_literal_requirements(patterns)
+    if requirements is None:
+        return None
 
     # One regex pass over the text finds whether ANY pattern's longest literal
     # is present -- necessary for that pattern, so a miss rules out them all.
