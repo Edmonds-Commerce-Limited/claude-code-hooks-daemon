@@ -11041,3 +11041,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW to MEDIUM. Every regeneration in a single-branch project turns into an agent commit of generated content, against 00660's intent.
 
 **Status**: ⬜ Open, a question for the owner. Should a change confined to the generated `<hooksdaemon>` block count as dirty for the stop guard? Options: (a) yes, as today, so the agent commits it; (b) the stop guard ignores a diff confined to the generated block, so it stays uncommitted as in feature-branch mode; (c) something else 00660's owner prefers. No behaviour change before the v3.80.0 release (coordinator, 12 December 2026).
+
+### N965 — the plan index statistics drift from the tree: Completed is 3 over the folder count and Total lags the counter
+
+**Source**: review of PR 669 (the 00654 and 00660 archive), 12 December 2026.
+
+**Evidence**: `plan-qa --sweep`'s stats-recount gave Completed 552 on that branch, but the reviewer counted 549 `Completed/` folders on the branch and 547 on main, against main's stated 550: an offset of 3 that predates the PR. `Total Plans Created: 652` in the same section lags the `hooksdaemon.latestPlanNumber` counter, which is at 661 or above, and the folder-to-number reconciliation paragraph still sums the old figures.
+
+**Severity**: LOW. A reader can't trust the statistics, and each archiving commit copies the recount's number without a way to see that it disagrees with the tree.
+
+**Status**: ⬜ Open. Wanted: one counting rule shared by the stats-recount check and the README's stated method (decide whether the recount includes something the folder count does not), Total taken from the counter, and the reconciliation paragraph regenerated or dropped.
