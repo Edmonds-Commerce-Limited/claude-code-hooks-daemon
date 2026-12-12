@@ -20,6 +20,22 @@ Trust:
   so a changed directory is listed again, as is a new one under it. A
   directory listed within :data:`RACY_SECONDS` of its ctime is listed again
   every time, because a change in the same clock tick leaves ctime unchanged.
+- **A warm index is proved current by a directory watch** (Plan 00652 Task 2.8,
+  :mod:`link_watch`). Stat-ing every directory per use was linear in the tree
+  (about 340 ms over 36,000 directories). A link can only appear, vanish or
+  move by changing the entries of some directory, and the kernel reports each
+  such change on a watched directory, synchronously with the syscall: the next
+  verification drains the events, re-lists exactly the directories named, arms
+  and lists any new ones, and so costs time in the changes, not the tree. Each
+  directory is watched BEFORE it is listed, so no change falls between the two.
+  The watch is used only where it can be exact: a local filesystem, every
+  directory armed, none unlistable. A queue overflow, a directory renamed or
+  unmounted, the root replaced, a read error or more changed directories than
+  :data:`VERIFY_RELIST_CAP` drops the watch and the call falls back to the full
+  check above (still correct, just slow) while a background rebuild re-arms it.
+  Chosen over a git-index approach, which cannot see ignored or untracked
+  trees (where seeded links live), and over directory mtimes, which still need
+  a stat per directory to read.
 - **Link kinds are never stored.** Each link is stat-ed again on every
   verification: its target can change with no change to the directory
   holding it.
@@ -49,6 +65,11 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils.bounded_walk import Bounded, finished, stopped
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.link_watch import (
+    DirectoryWatch,
+    WatchEvents,
+    watchable_filesystem,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +99,15 @@ _UNCLASSIFIED: Final[str] = "the project link index holds a link whose target ca
 _UNLISTED: Final[str] = "the project link index holds a directory that cannot be listed"
 
 _Identity = tuple[int, int, int]
+
+
+class _Applied(Enum):
+    """How applying the watch events to the stored listings ended."""
+
+    DONE = "done"
+    LOST = "lost"
+    DEADLINE = "deadline"
+    OVERFLOW = "overflow"
 
 
 @dataclass(frozen=True)
@@ -185,12 +215,52 @@ def _link_kind(link: str) -> _LinkKind:
 class LinkIndex:
     """One project's directories and links, checked against the filesystem on each use."""
 
-    def __init__(self, root: str, listings: dict[str, _Listing], *, overflowed: bool) -> None:
+    def __init__(
+        self,
+        root: str,
+        listings: dict[str, _Listing],
+        *,
+        overflowed: bool,
+        watch: DirectoryWatch | None = None,
+    ) -> None:
         self.root = root
         self._listings = listings
         self._overflowed = overflowed
         self._released: str | None = None
         self._lock = threading.Lock()
+        self._watch = watch
+        self._watch_lost = False
+        #: Paths of the listings that hold a link (or cannot be listed), in the order found.
+        self._holding: dict[str, None] = {
+            path: None for path, listing in listings.items() if _holds(listing)
+        }
+
+    @property
+    def watching(self) -> bool:
+        """Is a directory watch proving this index current (the warm path)?"""
+        return self._watch is not None
+
+    def take_watch_lost(self) -> bool:
+        """True once after an armed watch had to be given up (a rebuild re-arms it)."""
+        with self._lock:
+            lost, self._watch_lost = self._watch_lost, False
+            return lost
+
+    def close(self) -> None:
+        """Give up the directory watch (the index is being replaced or evicted)."""
+        with self._lock:
+            self._drop_watch()
+
+    def _drop_watch(self) -> None:
+        if self._watch is not None:
+            self._watch.close()
+            self._watch = None
+
+    def _lose_watch(self) -> None:
+        """Give up a watch that can no longer vouch for the listings; a rebuild is asked for."""
+        if self._watch is not None:
+            self._drop_watch()
+            self._watch_lost = True
 
     @property
     def overflowed(self) -> bool:
@@ -209,7 +279,9 @@ class LinkIndex:
         """
         with self._lock:
             self._listings = {}
+            self._holding = {}
             self._released = reason
+            self._drop_watch()
 
     def verify(self) -> Bounded[LinkScanResult]:
         """What the project holds NOW, or a stopped result naming why that cannot be told."""
@@ -219,7 +291,137 @@ class LinkIndex:
         with self._lock:
             if self._released is not None:
                 return stopped(empty, self._released)
+            if self._watch is not None:
+                answered = self._verify_watched(empty)
+                if answered is not None:
+                    return answered
             return self._verify_locked(empty)
+
+    def _overflow(self, empty: LinkScanResult) -> Bounded[LinkScanResult]:
+        self._overflowed = True
+        self._listings = {}
+        self._holding = {}
+        self._drop_watch()
+        return stopped(empty, _OVERFLOWED)
+
+    def _verify_watched(self, empty: LinkScanResult) -> Bounded[LinkScanResult] | None:
+        """The result from the watch events; None when the full check must answer instead."""
+        deadline = time.monotonic() + VERIFY_DEADLINE_SECONDS
+        found = _lstat(self.root)
+        if isinstance(found, OSError):
+            return stopped(empty, _UNREADABLE)
+        if len(self._listings) > BUILD_DIRECTORY_CAP:
+            return self._overflow(empty)
+        if time.monotonic() > deadline:
+            return stopped(empty, _DEADLINE)
+        top = self._listings.get(self.root)
+        if top is None or top.identity is None or top.identity[:2] != (found.st_dev, found.st_ino):
+            self._lose_watch()
+            return None
+        events = None if self._watch is None else self._watch.drain()
+        if events is None:
+            self._lose_watch()
+            return None
+        applied = self._apply(events, deadline)
+        if applied is _Applied.OVERFLOW:
+            return self._overflow(empty)
+        if applied is _Applied.LOST or self.root not in self._listings:
+            self._lose_watch()
+            return None
+        if applied is _Applied.DEADLINE:
+            # Events were taken but not all applied: the watch can no longer vouch.
+            self._lose_watch()
+            return stopped(empty, _DEADLINE)
+        return self._result_from_listings(empty, deadline)
+
+    def _result_from_listings(
+        self, empty: LinkScanResult, deadline: float
+    ) -> Bounded[LinkScanResult]:
+        holding = tuple(self._holding)
+        directory_links: list[str] = []
+        links: list[str] = []
+        unclassified = False
+        for path in holding:
+            if time.monotonic() > deadline:
+                return stopped(empty, _DEADLINE)
+            for link in self._listings[path].links:
+                links.append(link)
+                kind = _link_kind(link)
+                if kind is _LinkKind.UNKNOWN:
+                    unclassified = True
+                elif kind is _LinkKind.DIRECTORY:
+                    directory_links.append(link)
+        result = LinkScanResult(holding, tuple(directory_links), tuple(links))
+        return stopped(result, _UNCLASSIFIED) if unclassified else finished(result)
+
+    def _store(self, path: str, listing: _Listing) -> None:
+        self._listings[path] = listing
+        if _holds(listing):
+            self._holding[path] = None
+        else:
+            self._holding.pop(path, None)
+
+    def _drop_subtree(self, path: str) -> None:
+        """Forget ``path`` and every listing beneath it, and stop watching them."""
+        pending = [path]
+        while pending:
+            current = pending.pop()
+            listing = self._listings.pop(current, None)
+            self._holding.pop(current, None)
+            if self._watch is not None:
+                self._watch.forget(current)
+            if listing is not None:
+                pending.extend(listing.children)
+
+    def _apply(self, events: WatchEvents, deadline: float) -> _Applied:
+        """Bring the listings up to date with ``events``."""
+        for path in sorted(events.gone, key=lambda p: p.count("/")):
+            self._drop_subtree(path)
+        relisted = 0
+        for path in sorted(events.changed, key=lambda p: p.count("/")):
+            if path not in self._listings:
+                continue
+            if time.monotonic() > deadline:
+                return _Applied.DEADLINE
+            relisted += 1
+            if relisted > VERIFY_RELIST_CAP:
+                return _Applied.LOST
+            applied = self._refresh(path)
+            if applied is not _Applied.DONE:
+                return applied
+        return _Applied.DONE
+
+    def _refresh(self, path: str) -> _Applied:
+        """List ``path`` again, and arm and list every directory new under it."""
+        found = _lstat(path)
+        if not isinstance(found, os.stat_result):
+            if path == self.root:
+                return _Applied.LOST
+            # Gone: its parent reported the removal and lists without it.
+            self._drop_subtree(path)
+            return _Applied.DONE
+        previous = self._listings[path]
+        listing = _list(path, found)
+        if listing.unlistable:
+            return _Applied.LOST
+        self._store(path, listing)
+        for child in previous.children:
+            if child not in listing.children:
+                self._drop_subtree(child)
+        pending = [child for child in listing.children if child not in self._listings]
+        while pending:
+            child = pending.pop()
+            if self._watch is None or not self._watch.arm(child):
+                return _Applied.LOST
+            seen = _lstat(child)
+            fresh = _list(child, seen if isinstance(seen, os.stat_result) else None)
+            if fresh.unlistable:
+                return _Applied.LOST
+            self._store(child, fresh)
+            if len(self._listings) > BUILD_DIRECTORY_CAP:
+                return _Applied.OVERFLOW
+            pending.extend(fresh.children)
+        return _Applied.DONE
 
     def _verify_locked(self, empty: LinkScanResult) -> Bounded[LinkScanResult]:
         deadline = time.monotonic() + VERIFY_DEADLINE_SECONDS
@@ -260,9 +462,7 @@ class LinkIndex:
                 current = _list(path, now)
             seen[path] = current
             if len(seen) > BUILD_DIRECTORY_CAP:
-                self._overflowed = True
-                self._listings = {}
-                return stopped(empty, _OVERFLOWED)
+                return self._overflow(empty)
             if current.unlistable or current.links:
                 holding.append(path)
             # What lies under a directory that cannot be listed is unknown, and bash
@@ -277,6 +477,7 @@ class LinkIndex:
                     directory_links.append(link)
             queue.extend(current.children)
         self._listings = seen
+        self._holding = dict.fromkeys(holding)
         result = LinkScanResult(tuple(holding), tuple(directory_links), tuple(links))
         if unlisted:
             return stopped(result, _UNLISTED)
@@ -297,7 +498,8 @@ class LinkIndex:
         }
 
     def corrupt_for_tests(self) -> None:
-        """Store a child outside its parent (tests only)."""
+        """Store a child outside its parent (tests only); the full check must find it."""
+        self._drop_watch()
         listing = self._listings[self.root]
         self._listings[self.root] = _Listing(
             listing.identity,
@@ -306,6 +508,11 @@ class LinkIndex:
             listing.links,
             listing.unlistable,
         )
+
+
+def _holds(listing: _Listing) -> bool:
+    """Does ``listing`` count as a directory holding a link."""
+    return listing.unlistable or bool(listing.links)
 
 
 def _well_formed(path: str, listing: _Listing) -> bool:
@@ -323,15 +530,25 @@ def build_link_index(root: str) -> LinkIndex:
     deadline = time.monotonic() + BUILD_DEADLINE_SECONDS
     listings: dict[str, _Listing] = {}
     queue: deque[str] = deque([root])
+    watch = DirectoryWatch.open() if watchable_filesystem(root) else None
     while queue:
         if len(listings) >= BUILD_DIRECTORY_CAP or time.monotonic() > deadline:
+            if watch is not None:
+                watch.close()
             return LinkIndex(root, {}, overflowed=True)
         path = queue.popleft()
+        # Watched BEFORE it is listed: a change after the listing is then an event.
+        if watch is not None and not watch.arm(path):
+            watch.close()
+            watch = None
         found = _lstat(path)
         listing = _list(path, found if isinstance(found, os.stat_result) else None)
+        if listing.unlistable and watch is not None:
+            watch.close()
+            watch = None
         listings[path] = listing
         queue.extend(listing.children)
-    return LinkIndex(root, listings, overflowed=False)
+    return LinkIndex(root, listings, overflowed=False, watch=watch)
 
 
 # ── Cache, built in the background ──────────────────────────────────────────
@@ -356,6 +573,8 @@ def link_scan_for(root: str) -> Bounded[LinkScanResult] | None:
         _start_build(key)
         return None
     result = held.verify()
+    if held.take_watch_lost():
+        _start_build(key)
     if not result.complete and result.reason in (_OVERFLOWED, _STALE, _DEADLINE, _CORRUPT):
         if result.reason in (_STALE, _CORRUPT):
             # Neither recovers on a later verify; a deadline miss may, so it keeps its listings.
@@ -388,13 +607,19 @@ def _start_build(key: str) -> None:
 def _build_and_remember(key: str) -> None:
     try:
         built = build_link_index(key)
+        replaced: list[LinkIndex] = []
         with _lock:
+            previous = _indexes.get(key)
+            if previous is not None:
+                replaced.append(previous)
             _indexes[key] = built
             _indexes.move_to_end(key)
             while len(_indexes) > MAX_INDEXES:
-                _indexes.popitem(last=False)
+                replaced.append(_indexes.popitem(last=False)[1])
             if built.overflowed:
                 _retry_after[key] = time.monotonic() + RETRY_AFTER_SECONDS
+        for old in replaced:
+            old.close()
     except Exception as exc:
         # A thread's uncaught exception goes to stderr, which nothing reads.
         logger.warning("link index for %s could not be built: %s", key, type(exc).__name__)
@@ -417,5 +642,8 @@ def reset_link_indexes() -> None:
     """Forget every index (tests)."""
     wait_for_link_index(timeout=BUILD_DEADLINE_SECONDS)
     with _lock:
+        dropped = list(_indexes.values())
         _indexes.clear()
         _retry_after.clear()
+    for index in dropped:
+        index.close()
