@@ -11098,6 +11098,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Evidence**: `printf '%s' "<a 1,500-character status report>" | teamchat reply '<id>'` was denied as mentioning "a vault password file (entry 2 of 6 in the effective list)". The matched token is the entire quoted report, starting at line 1, column 14. The report names no protected path: it is prose about branches, commits, niggles and timings. The same text sent through `teamchat reply '<id>' < file` was not judged, as expected. The guard seems to treat any quoted argument as a candidate path, and to match a protected-path glob somewhere inside a long free-text string.
 
+A second seat hit it the same day: `bash -c 'printf "%s\n" "$1" | teamchat say --to "$2" --team hooks-daemon' _ '<text>' '<seat>'`, where the text was a short preamble plus the CHANGELOG 3.80.0 section, about 6,000 characters over many lines. It was denied as "a vault password file (entry 3 of 6)", with the token cut off in the deny. The text named no protected path.
+
+- Replacing glob stars and square brackets did not change the verdict.
+- Each line passed on its own as a no-op (`: '<line>'`).
+- The same text split into sections of up to about 2,000 characters, still over many lines, went through.
+- A no-op of the whole text was denied for a different reason: "where this command's paths lead could not be worked out ... a glob raised an error".
+
+So the false positive depends on length, or on lines combining, and two different protected-path entries fire.
+
 **Severity**: LOW. The fix for the sender is easy (send from a file), but the deny claims a secret was mentioned when none was, and this teaches agents to route text around the guard.
 
 **Status**: ⬜ Open. Wanted, test first: only judge a token as a path when it is shaped like one (no whitespace runs or newlines, or a path-like prefix). Or match protected globs against the token's path-shaped words rather than against the whole string, keeping every real mention, quoted or not, still denied. Reproduce with invented prose; do not put a real protected name in the test.
