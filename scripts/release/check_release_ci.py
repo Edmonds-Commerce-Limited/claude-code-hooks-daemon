@@ -238,6 +238,17 @@ def _not_consumed(route: str) -> ReleaseCiError:
     )
 
 
+def _read_surface(path: Path) -> bytes:
+    """The file's raw bytes, so the comparison really is byte for byte.
+
+    An unreadable file is a refusal with a reason, never a traceback.
+    """
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise ReleaseCiError(f"surface-unreadable: {path.name}: {exc.strerror or exc}") from exc
+
+
 def check_release_surface(state: Mapping[str, Any], surfaces_dir: Path) -> None:
     """Raise ReleaseCiError unless the release's config surface is the tree's current one.
 
@@ -253,8 +264,8 @@ def check_release_surface(state: Mapping[str, Any], surfaces_dir: Path) -> None:
     released = surfaces_dir / name
     if not released.is_file():
         raise ReleaseCiError(f"surface-missing: {name}; run {SURFACE_REGENERATE} {version}")
-    current = (surfaces_dir / CURRENT_SURFACE).read_text(encoding="utf-8")
-    if released.read_text(encoding="utf-8") != current:
+    released_bytes = _read_surface(released)
+    if released_bytes != _read_surface(surfaces_dir / CURRENT_SURFACE):
         raise ReleaseCiError(
             f"surface-stale: {name} differs from {CURRENT_SURFACE}; "
             f"run {SURFACE_REGENERATE} {version}"

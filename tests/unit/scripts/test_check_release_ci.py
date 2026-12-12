@@ -249,6 +249,26 @@ class TestReleaseSurface:
         with pytest.raises(check.ReleaseCiError, match="surface-unchecked"):
             check.check_release_surface(state, _surfaces(tmp_path))
 
+    def test_a_missing_current_surface_refuses_without_a_traceback(self, tmp_path: Path) -> None:
+        surfaces = _surfaces(tmp_path)
+        (surfaces / "current.json").unlink()
+        with pytest.raises(check.ReleaseCiError, match="surface-unreadable: current.json"):
+            check.check_release_surface(_state(), surfaces)
+
+    def test_an_unreadable_snapshot_refuses_without_a_traceback(self, tmp_path: Path) -> None:
+        surfaces = _surfaces(tmp_path)
+        (surfaces / "v3.60.0.json").unlink()
+        (surfaces / "v3.60.0.json").mkdir()
+        with pytest.raises(
+            check.ReleaseCiError, match="surface-(unreadable|missing): v3.60.0.json"
+        ):
+            check.check_release_surface(_state(), surfaces)
+
+    def test_a_snapshot_differing_only_in_line_endings_is_stale(self, tmp_path: Path) -> None:
+        surfaces = _surfaces(tmp_path, released='{\r\n"a": 1\r\n}', current='{\n"a": 1\n}')
+        with pytest.raises(check.ReleaseCiError, match="surface-stale"):
+            check.check_release_surface(_state(), surfaces)
+
 
 class TestMain:
     def _write(self, tmp_path: Path, state: dict[str, Any]) -> Path:
