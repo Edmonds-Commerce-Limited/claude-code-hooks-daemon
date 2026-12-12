@@ -91,10 +91,28 @@ This phase loosens a delete guard, so it waits on the owner's coordinator-behavi
 
 ## Risks
 
+Folded in from .4's plan review:
+
+- **A tag the agent pushes itself.** With Phase 2 as first drafted, `git tag k <tip>; git push origin k; git push --delete origin <b>` would make any branch deletable. Nothing would be lost, but unmerged work would leave the branch pools for a tag namespace nobody sweeps. Mitigation: only a release-shaped tag counts (one that matches the project's version pattern), and a tag the same command creates or pushes never counts. Phase 2 adds a test for each.
+
+- **Other `gh api` ref-delete routes.** These include `gh api graphql` with a `deleteRef` mutation, an `X-HTTP-Method-Override: DELETE` header, a lowercase `--method delete`, a full `https://api.github.com/repos/…` URL, and `GH_REPO` or `GH_HOST` in the environment. Phase 1 proves that each one is either judged like the REST DELETE or denied. A route left unparsed is never allowed.
+
+- **Ref-path decoding.** `heads/feat/x` and `heads/feat%2Fx` decode to the same branch before the proof runs. A path holding `..`, an empty segment or a trailing slash is refused, so the proof and the delete always name exactly the same ref.
+
+- **Pull-request lookup.** The "no pull request" check lists with `--state all`, uses a limit above one page, and matches the head owner as well as the branch name. A fork's pull request with the same head name does not count. Phase 3 adds a test for it.
+
+- **The delete runs in the nested clone.** `git -C <path> push --delete` and `cd <path> && …` are judged against that clone's remote and record, never the project's. Phase 4 adds a test for each spelling.
+
+- **Time between proof and delete.** The gap between the proof and the remote delete is the same accepted residual as on the push route, and is recorded here so it isn't rediscovered.
+
 - **A wrong repository match on `gh api`.** The command names owner and repo, not a directory. A loose match could prove a branch in one repository and delete it in another. Mitigation: match the remote URL exactly, with host, owner and repo normalised; refuse on no match or on several matches.
+
 - **Tags are movable.** A tag can be moved or deleted later, after it vouched for a branch. Mitigation: the tag is confirmed live at judgment time, and a tag delete stays guarded. A forced tag move on the remote is outside the guard's view; record it as an accepted residual.
+
 - **"No pull request" versus "`gh` could not answer".** Reading a failure as "none" would open the vote on a branch with an open pull request. Mitigation: only an answered empty list counts; every `GhError` refuses.
+
 - **Cross-repository records.** A `--repo` record must never satisfy a delete in the project, or the reverse. Mitigation: the repository key is part of the record and of the lease check, with a test for each direction.
+
 - **Interaction with the approval handler.** Two handlers judge the same `gh api` command, and a mismatch shows as either an unexplained deny or an unintended allow. Mitigation: Task 1.3 tests the pair together.
 
 ## Success Criteria
