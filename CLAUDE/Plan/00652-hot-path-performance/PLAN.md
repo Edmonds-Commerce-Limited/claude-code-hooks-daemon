@@ -153,6 +153,16 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   367.4 to 9.1 / 10.1; `find -L . -exec cat {} +` 334.4 to 8.2 and 368.8 to 9.4. Plain `find .` and `grep -r x .` never
   reach the scan (1.5 and 2.2 ms before and after: they follow no link and `find` alone reads nothing). Cost moved to the
   one-off background build: about 1.0 s to 3.2 s (one watch armed per directory). Design: JOURNAL entry of this task.
+  Security review ([report](subagent-reports/261212-security-review-link-watch.md)) found one leak, **L1**: a directory
+  removed and recreated at the same path while the old one was held open hid links in the replacement for good. Resolved:
+  L1 by identity (`st_dev`, `st_ino`) checks when a re-list reconciles children, watch-descriptor-keyed end events and
+  an arm-stat-arm check; **R1** (a mount over a watched directory raises no event) by polling the mount table on every
+  drain and dropping the watch on any change; **R2** by removing `overlay` from the watchable filesystems (a layer write
+  is not seen, and a container engine's storage is agent-reachable); **N1** by one relist cap and deadline over new
+  directories too; **N2** by watching IN_ATTRIB so a chmod'd directory is judged as the full scan judges it. Numbers
+  re-measured after the fixes, same 15-run method, 39,671-directory tree: `grep -R x .` 6.9 / 7.1, `find . -type f -exec cat {} +` 8.0 / 11.3, `find -L . -type f -exec cat {} +` 8.2 / 8.9 (unchanged; one warm verification 0.5 ms, the mount
+  poll 1.4 microseconds). This checkout now reads 17 / 18 ms because 25 links in its scratch trees are each resolved
+  by the link-reach step, a cost of the checkout's contents, not of the index.
 
 ### Phase 3: Re-baseline
 
