@@ -91,14 +91,30 @@ class TestPhysicalDirectoryChange:
         [
             f"{_CD} a/dl/.. && grep -R foo .",
             f"{_CD} -PL a/dl/.. && grep -R foo .",
-            f"set -P; set +P; {_CD} a/dl/.. && grep -R foo .",
-            f"set -o physical; set +o physical; {_CD} a/dl/.. && grep -R foo .",
             f"set -- -P; {_CD} a/dl/.. && grep -R foo .",
             f"set -e; {_CD} a/dl/.. && grep -R foo .",
         ],
     )
     def test_a_logical_move_lands_beside_the_spelling(self, tree: Path, command: str) -> None:
         assert _roots(command, tree) == [f"{tree}/a"]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"set -P; set +P; {_CD} a/dl/.. && grep -R foo .",
+            f"set -o physical; set +o physical; {_CD} a/dl/.. && grep -R foo .",
+            f"set -P; x=$(set +P); {_CD} a/dl/.. && grep -R foo .",
+            f"set -o physical; x=$(set +o physical); {_CD} a/dl/.. && grep -R foo .",
+            f"set -P; set +P | true; {_CD} a/dl/.. && grep -R foo .",
+            f"set -P; false && set +P; {_CD} a/dl/.. && grep -R foo .",
+            f"shopt -so physical; shopt -uo physical; {_CD} a/dl/.. && grep -R foo .",
+        ],
+    )
+    def test_physical_mode_only_turns_on_within_one_command(self, tree: Path, command: str) -> None:
+        """A later ``set +P`` may run in a subshell or be skipped: the move is judged both ways."""
+        roots = _roots(command, tree)
+        assert f"{tree}/x" in roots
+        assert f"{tree}/a" in roots
 
     def test_a_reversal_inside_a_subshell_does_not_end_the_mode(self, tree: Path) -> None:
         roots = _roots(f"set -P; (set +P); {_CD} a/dl/.. && grep -R foo .", tree)

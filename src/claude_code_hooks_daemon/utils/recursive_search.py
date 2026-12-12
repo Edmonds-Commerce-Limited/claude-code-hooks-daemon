@@ -926,8 +926,11 @@ def _pushd_refused(words: list[str], start: int) -> bool:
 def _physical_after_set(arguments: list[str], physical_possible: bool) -> bool:
     """Whether a ``cd`` may resolve physically after ``set`` with ``arguments``.
 
-    ``-P``/``-o physical`` turn it on and ``+P``/``+o physical`` off; the first word
-    that is not an option ends them. A word carrying an expansion may be either.
+    ``-P``/``-o physical`` turn it on; the first word that is not an option ends
+    them. A word carrying an expansion may be ``-P``. ``+P``/``+o physical`` never
+    turn it off: within one command the mode only turns on, because the ``set``
+    may run in a subshell (``$(set +P)``, a pipe stage) or be skipped
+    (``false && set +P``), and neither is visible here.
     """
     index = 0
     while index < len(arguments):
@@ -937,15 +940,15 @@ def _physical_after_set(arguments: list[str], physical_possible: bool) -> bool:
         if word in (_END_OF_OPTIONS, "-") or not word.startswith(("-", "+")):
             break
         on = word.startswith("-")
-        if _PHYSICAL_FLAG in word[1:]:
-            physical_possible = on
+        if on and _PHYSICAL_FLAG in word[1:]:
+            physical_possible = True
         if _SET_OPTION_NAME_FLAG in word[1:]:
             index += 1
             name = arguments[index] if index < len(arguments) else ""
             if _EXPANSION_ROOT.search(name):
                 return True
-            if name == _PHYSICAL_OPTION:
-                physical_possible = on
+            if on and name == _PHYSICAL_OPTION:
+                physical_possible = True
         index += 1
     return physical_possible
 

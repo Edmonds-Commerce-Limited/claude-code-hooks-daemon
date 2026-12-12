@@ -133,6 +133,17 @@ PHYSICAL_MOVES = [
     f"set -eP; {_CD} a/dl/.. && grep -R foo .",
 ]
 
+#: A later ``set +P`` may run in a subshell or be skipped: within one command the
+#: physical mode only turns on, so the move after it is still judged physically.
+PHYSICAL_MODE_ONLY_TURNS_ON = [
+    f"set -P; set +P; {_CD} a/dl/.. && grep -R foo .",
+    f"set -P; set +o physical; {_CD} a/dl/.. && grep -R foo .",
+    f"set -P; x=$(set +P); {_CD} a/dl/.. && grep -R foo .",
+    f"set -o physical; x=$(set +o physical); {_CD} a/dl/.. && grep -R foo .",
+    f"set -P; set +P | true; {_CD} a/dl/.. && grep -R foo .",
+    f"set -P; false && set +P; {_CD} a/dl/.. && grep -R foo .",
+]
+
 #: The same shapes through a link out of the project: the place they reach is indexed nowhere.
 OUT_OF_PROJECT = [
     "grep -R foo b/ol/../*/",
@@ -156,8 +167,6 @@ ALREADY_DENIED = [
 STILL_ALLOWED = [
     f"{_CD} a/dl/.. && grep -R foo .",
     f"{_CD} -PL a/dl/.. && grep -R foo .",
-    f"set -P; set +P; {_CD} a/dl/.. && grep -R foo .",
-    f"set -P; set +o physical; {_CD} a/dl/.. && grep -R foo .",
     f"{_CD} -P c && grep -R foo .",
     "grep -R foo a/*/",
     "grep -R foo c/*",
@@ -175,6 +184,13 @@ def test_a_glob_after_a_link_parent_is_placed_beside_the_target(
 
 @pytest.mark.parametrize("command", PHYSICAL_MOVES)
 def test_a_read_after_a_physical_move_is_placed_where_the_shell_is(
+    project: Project, command: str
+) -> None:
+    assert _bash(command, project.root) == Decision.DENY
+
+
+@pytest.mark.parametrize("command", PHYSICAL_MODE_ONLY_TURNS_ON)
+def test_a_later_reversal_of_physical_mode_still_judges_the_move_physically(
     project: Project, command: str
 ) -> None:
     assert _bash(command, project.root) == Decision.DENY
