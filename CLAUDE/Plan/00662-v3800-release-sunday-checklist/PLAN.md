@@ -40,6 +40,16 @@ This plan is the checklist the release seat works through on Sunday, after the b
 - [ ] ⬜ **Task 2.2**: Report the tag and release URL to the coordinator.
 - [ ] ⬜ **Task 2.3**: Once v3.80.0 is tagged, remove the backup ref `refs/backup/release-3.80.0-sat` from origin so it doesn't linger. A remote ref delete is guarded, so if the guard refuses, report its exact message to the coordinator rather than working around it.
 
+### Phase 3: Post-release landings
+
+The backup stack `refs/backup/w651-stack` is split at its commit boundaries into one ref per unit, on origin and locally. A unit becomes a branch only when it is pushed, so nothing waits in a branch pool. Land the units in this order, each with `gh pr merge <n> --merge --match-head-commit <full sha>` once CI is green and .4 has reviewed it. Before each push, fetch, merge origin/main into the unit (never a rebase), renumber any niggle a remote branch has passed, and rerun the unit's tests.
+
+- [ ] ⬜ **Task 3.1**: Unit A: name the closest valid line when a `/release` argument is refused (N964). Ref `refs/backup/post380-a-n964-closest-line` (b777d6cf5). Run `git branch n964-closest-line refs/backup/post380-a-n964-closest-line`, push it, and open the pull request.
+- [ ] ⬜ **Task 3.2**: Unit B: "auto" means no bump, and a symbol after the arguments is refused (N975, N976), with the N974 to N976 ledger records. Ref `refs/backup/post380-b-n975-n976-auto-symbol` (abebbbc1d), which builds on unit A. Branch and push it after unit A merges; its pull request then shows only its own commits.
+- [ ] ⬜ **Task 3.3**: Unit C: the N977 ledger record (detached-HEAD commits held by no ref). Ref `refs/backup/post380-c-n977-record` (8cba249b8, the stack's tip), which builds on unit B. Before pushing, update N977's status to cite #678 (the reaper half, merged) and the unit D pull request (the stop-guard half).
+- [ ] ⬜ **Task 3.4**: Unit D: the stop guard names a detached worktree whose commits only its HEAD reflog holds (#677, the stop-guard half). Ref `refs/backup/n977-stop-guard` (53aea4bd4), based on main, independent of A to C, so it can go up beside unit A. Its pull request says "Addresses #677". Once it merges, close #677 with a summary.
+- [ ] ⬜ **Task 3.5**: Once a unit's pull request has merged, delete that unit's backup ref from origin, and finally `refs/backup/w651-stack`. These are remote ref deletes, which are guarded; if the guard refuses one, report its exact message to the coordinator.
+
 ## Success Criteria
 
 - [ ] CHANGELOG `[3.80.0]` lists every pull request merged before the cut.
