@@ -317,7 +317,9 @@ class TestHandle:
         handler = WorktreeCreateHandler()
         result = handler.handle(self._input(repo))
         payload = result.to_json(EventType.WORKTREE_CREATE.value)
-        assert payload == {"worktreePath": result.worktree_path}
+        # This repo has no remote, so the seed warning rides along as systemMessage.
+        assert payload["worktreePath"] == result.worktree_path
+        assert set(payload) <= {"worktreePath", "systemMessage"}
         assert payload != {}
         assert "{}" not in str(payload["worktreePath"])
 
