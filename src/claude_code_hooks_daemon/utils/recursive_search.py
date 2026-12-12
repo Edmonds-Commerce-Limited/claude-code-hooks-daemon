@@ -1042,9 +1042,23 @@ def _shell_options(words: list[str]) -> _ShellOptions:
 _SHELL_STDIN_LETTER: Final[str] = "s"
 _HERE_STRING: Final[str] = "<<<"
 _HEREDOC: Final[str] = "<<"
+_ECHO: Final[str] = "echo"
+_PRINTF: Final[str] = "printf"
+_CAT: Final[str] = "cat"
 #: Producers whose operands ARE the text they write: a pipe from one hands it to the shell.
-_ECHOING_PRODUCERS: Final[frozenset[str]] = frozenset({"echo", "printf"})
-_ECHO_OPTIONS: Final[frozenset[str]] = frozenset({"-n", "-e", "-E", "-ne", "-en"})
+_ECHOING_PRODUCERS: Final[frozenset[str]] = frozenset({_ECHO, _PRINTF})
+#: A leading ``echo`` option cluster (``-n``, ``-neE``): any other leading word is text.
+_ECHO_OPTION_CLUSTER: Final[re.Pattern[str]] = re.compile(r"-[neE]+")
+_ECHO_NO_NEWLINE: Final[str] = "n"
+_ECHO_ESCAPES: Final[str] = "e"
+#: The one printf format modelled with arguments: each argument written on its own line.
+_PRINTF_LINE_FORMAT: Final[str] = "%s\\n"
+#: The one escape modelled in a printf format with no directive.
+_PRINTF_NEWLINE: Final[str] = "\\n"
+#: ANSI-C or locale quoting: the splitter keeps its ``$`` and none of its escapes are decoded.
+_DECODED_QUOTING: Final[re.Pattern[str]] = re.compile(r"\$['\"]")
+#: The script operand that reads the shell's own stdin: ``bash /dev/stdin <<< '...'``.
+_STDIN_SCRIPT: Final[str] = "/dev/stdin"
 
 
 def _stdin_shell_body(words: list[str], producer: str | None) -> _ShellBody | None:
@@ -1086,6 +1100,9 @@ def _stdin_shell_body(words: list[str], producer: str | None) -> _ShellBody | No
         elif _BARE_REDIRECTION.fullmatch(word):
             index += 1
         index += 1
+    if operands and operands[0] == _STDIN_SCRIPT:
+        # The script operand is the shell's own stdin: the rest are its arguments.
+        operands = []
     if operands and not options.reads_stdin:
         return None
     if here_strings:
@@ -1106,16 +1123,80 @@ def _stdin_shell_body(words: list[str], producer: str | None) -> _ShellBody | No
 
 
 def _literal_producer_text(producer: str) -> str | None:
-    """The text an ``echo``/``printf`` of literal words hands a shell; None for any other."""
+    """The exact text ``producer`` writes, when it is script text the command carries.
+
+    ``echo``/``printf`` of literal words, or ``cat`` of a here-string. None for
+    any other command, or words only the running shell expands (another
+    command's output gets main's verdict). Text the guard cannot rebuild exactly
+    (ANSI-C or locale quoting, an escape, a printf format other than
+    ``'%s\\n'`` or plain text with ``\\n``, ``echo -e``) raises
+    :class:`UncertainReadRootError`: a shell runs it, and it cannot be judged.
+    """
     words = _command_words(producer)
     head = posixpath.basename(words[0]) if words else ""
     arguments = words[1:]
-    if head not in _ECHOING_PRODUCERS or any(_EXPANSION_MARK.search(w) for w in arguments):
+    if head == _CAT:
+        here_strings = _cat_here_strings(arguments)
+        if here_strings is None:
+            return None
+        arguments = here_strings
+    elif head not in _ECHOING_PRODUCERS:
         return None
-    if head == "echo":
-        while arguments and arguments[0] in _ECHO_OPTIONS:
-            arguments = arguments[1:]
-    return " ".join(arguments).replace("\\n", "\n")
+    if _DECODED_QUOTING.search(producer):
+        raise UncertainReadRootError(head, "script text written with $'...' or $\"...\" quoting")
+    if any(_EXPANSION_MARK.search(word) for word in arguments):
+        return None
+    if head == _CAT:
+        return "".join(f"{text}\n" for text in arguments)
+    text = _echo_text(arguments) if head == _ECHO else _printf_text(arguments)
+    if text is None:
+        raise UncertainReadRootError(head, "script text the guard cannot rebuild exactly")
+    return text
+
+
+def _cat_here_strings(arguments: list[str]) -> list[str] | None:
+    """The here-strings a ``cat`` with no file operand writes, else None."""
+    here_strings: list[str] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word == _HERE_STRING and index + 1 < len(arguments):
+            here_strings.append(arguments[index + 1])
+            index += 2
+            continue
+        if word.startswith(_HERE_STRING):
+            here_strings.append(word[len(_HERE_STRING) :])
+        elif word != "-":
+            return None
+        index += 1
+    return here_strings or None
+
+
+def _echo_text(arguments: list[str]) -> str | None:
+    """What ``echo`` writes for ``arguments``; None where an escape may be interpreted."""
+    newline = "\n"
+    while arguments and _ECHO_OPTION_CLUSTER.fullmatch(arguments[0]):
+        if _ECHO_ESCAPES in arguments[0]:
+            return None
+        if _ECHO_NO_NEWLINE in arguments[0]:
+            newline = ""
+        arguments = arguments[1:]
+    if any("\\" in word for word in arguments):
+        # Some shells' echo interprets escapes with no option: not exact.
+        return None
+    return " ".join(arguments) + newline
+
+
+def _printf_text(arguments: list[str]) -> str | None:
+    """What ``printf`` writes for the two modelled formats; None for any other."""
+    if not arguments:
+        return None
+    form, rest = arguments[0], arguments[1:]
+    if form == _PRINTF_LINE_FORMAT:
+        return "".join(f"{word}\n" for word in rest or [""])
+    if rest or form.startswith("-") or "%" in form or "\\" in form.replace(_PRINTF_NEWLINE, ""):
+        return None
+    return form.replace(_PRINTF_NEWLINE, "\n")
 
 
 def _change_resolution(words: list[str], start: int, physical_possible: bool) -> _Resolution:
@@ -1470,10 +1551,13 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
     saved: list[tuple[str, ...]] = []
     # The resolution mode each open subshell started with: a `set +P` inside one ends there.
     saved_modes: list[bool] = []
-    command, lifted = _lifted_process_substitutions(command)
-    for body in lifted:
+    lifted = _lifted_process_substitutions(command)
+    command = lifted.command
+    for body in lifted.bodies:
         # Each `<( )`/`>( )` runs its own command, from where the shell is: judged as one.
         yield from _reads(body, current, depth + 1, tracker)
+    for consumer, body in lifted.run:
+        yield from _sourced_group_reads(consumer, body, current, depth, tracker)
     previous: str | None = None
     evaluation = _current_evaluation()
     for raw, piped_in in evaluation.statements(command):
@@ -1637,6 +1721,11 @@ def _command_reads(
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
     shell_body = _shell_body(words) or _stdin_shell_body(words, producer if piped_in else None)
+    if shell_body is not None and _DECODED_QUOTING.search(segment):
+        # `bash -c $'grep -r x\nd'`: the splitter decodes no ANSI-C or locale escape.
+        raise UncertainReadRootError(
+            shell_body.invocation, "a shell given script text in $'...' or $\"...\" quoting"
+        )
     if shell_body is not None:
         yield from _shell_body_reads(shell_body, here, depth, tracker)
     elif head == _EVAL:
@@ -1693,6 +1782,40 @@ def _shell_body_reads(
             body.invocation, "a shell that may run a startup file reads a tree"
         )
     yield from reads
+
+
+#: Commands after which the sourcing shell is no longer where the walk placed it.
+_SHELL_STATE_CHANGERS: Final[frozenset[str]] = frozenset(
+    {*_DIRECTORY_CHANGERS, _POPD, _SET, _SHOPT, _ALIAS}
+)
+
+
+def _sourced_group_reads(
+    consumer: str, body: str, here: tuple[str, ...], depth: int, tracker: _SearchCwds
+) -> Iterator[Read]:
+    """The trees the script a ``<( )`` group writes reads, when ``consumer`` runs it.
+
+    ``source <(echo ...)``, ``. <(printf ...)`` and ``bash <(echo ...)`` run the
+    text the group's ``echo``/``printf``/``cat <<<`` writes: it is judged as a
+    script (text that cannot be rebuilt exactly is denied). A group of several
+    statements writes text that is not rebuilt: denied. Any other command's
+    output gets main's verdict. A sourced script that moves the shell or changes
+    how it resolves leaves every later reader unplaceable.
+    """
+    statements = command_segments(body)
+    if len(statements) != 1:
+        raise UncertainReadRootError(consumer, "a shell runs what several commands write")
+    text = _literal_producer_text(statements[0][0])
+    if text is None:
+        return
+    script = _ShellBody(text=text, invocation=consumer, physical=None, startup_files=False)
+    yield from _shell_body_reads(script, here, depth, tracker)
+    if consumer in _SOURCING:
+        for raw, _piped_in in command_segments(text):
+            words = _command_words(_unwrapped(raw)[0])
+            if words and posixpath.basename(words[0]) in _SHELL_STATE_CHANGERS:
+                tracker.unplaceable = consumer
+                return
 
 
 #: A body that may run its handed words from past ``$1``: ``$2``.., ``${N}``, an indirect
@@ -3338,7 +3461,50 @@ _UNMODELLED_OPENER_CAP: Final[int] = 64
 _LIFTED_GROUP: Final[str] = ".lifted-process-substitution"
 
 
-def _lifted_process_substitutions(command: str) -> tuple[str, list[str]]:
+@dataclass(frozen=True)
+class _LiftedGroups:
+    """A command with its ``<( )`` groups lifted out (:func:`_lifted_process_substitutions`)."""
+
+    command: str
+    #: Every group's body, each judged as a command of its own.
+    bodies: list[str]
+    #: The groups whose OUTPUT a shell runs (``source <(...)``): the consumer and the body.
+    run: list[tuple[str, str]]
+
+
+#: Commands that run the script a file names in the current shell.
+_SOURCING: Final[frozenset[str]] = frozenset({"source", "."})
+#: What ends the statement a ``<( )`` group stands in, looking back from the group.
+_STATEMENT_START: Final[frozenset[str]] = frozenset(";&|(){}`\n")
+
+
+def _group_consumer(line: str, start: int) -> str | None:
+    """The ``source``/``.``/shell that runs the output of the group at ``line[start]``, or None.
+
+    A shell given ``-c`` takes the group as an argument, not as its script. The
+    text is read back from the group only to the nearest statement boundary (an
+    earlier group's own ``)`` is one), so the groups of a line cost one pass.
+    """
+    begin = start
+    while begin and line[begin - 1] not in _STATEMENT_START:
+        begin -= 1
+    words = line[begin:start].split()
+    if not words:
+        return None
+    head = posixpath.basename(words[0])
+    if head in _SOURCING and len(words) == 1:
+        return head
+    if head in SHELL_NAMES and not any(
+        word.startswith("-")
+        and not word.startswith(_LONG_OPTION_PREFIX)
+        and _SHELL_BODY_LETTER in word
+        for word in words[1:]
+    ):
+        return head
+    return None
+
+
+def _lifted_process_substitutions(command: str) -> _LiftedGroups:
     """``command`` with each ``<( )``/``>( )`` group replaced, and the bodies it held.
 
     The segment splitter would cut a group at its inner ``&&``/``|`` and hand its
@@ -3346,15 +3512,17 @@ def _lifted_process_substitutions(command: str) -> tuple[str, list[str]]:
     groups are lifted out first and each body judged as a command of its own. A
     line holding a group the scan cannot model (a backtick, ANSI-C quoting, an
     unclosed group, a heredoc) is denied when the text after an opener could
-    read a tree: a body that cannot be found cannot be judged.
+    read a tree, or when a shell runs the group's output: a body that cannot be
+    found cannot be judged.
     """
     if not any(opener in command for opener in _PROCESS_SUBSTITUTION_OPENERS):
-        return command, []
+        return _LiftedGroups(command, [], [])
     if _HEREDOC in command:
         _refuse_unmodelled_groups(command)
-        return command, []
+        return _LiftedGroups(command, [], [])
     lines: list[str] = []
     bodies: list[str] = []
+    run: list[tuple[str, str]] = []
     for line in command.split("\n"):
         if not any(opener in line for opener in _PROCESS_SUBSTITUTION_OPENERS):
             lines.append(line)
@@ -3369,11 +3537,15 @@ def _lifted_process_substitutions(command: str) -> tuple[str, list[str]]:
         for start, end in spans:
             kept.append(line[last:start])
             kept.append(f" {_LIFTED_GROUP} ")
-            bodies.append(line[start + 2 : end - 1])
+            body = line[start + 2 : end - 1]
+            bodies.append(body)
+            consumer = _group_consumer(line, start)
+            if consumer is not None:
+                run.append((consumer, body))
             last = end
         kept.append(line[last:])
         lines.append("".join(kept))
-    return "\n".join(lines), bodies
+    return _LiftedGroups("\n".join(lines), bodies, run)
 
 
 def _refuse_unmodelled_groups(text: str) -> None:
@@ -3390,7 +3562,7 @@ def _refuse_unmodelled_groups(text: str) -> None:
         start = text.find(opener)
         while start != -1:
             _current_evaluation().check_deadline(opener)
-            if _could_read(text[start + len(opener) :]):
+            if _group_consumer(text, start) is not None or _could_read(text[start + len(opener) :]):
                 raise UncertainReadRootError(
                     opener, "a process substitution whose command cannot be found"
                 )
