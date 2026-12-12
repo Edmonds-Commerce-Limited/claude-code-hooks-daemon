@@ -475,7 +475,8 @@ class TestBoundedCostOfManyDirectoryChanges:
         for chosen in (targets, relative):
             command = self._command(chosen)
             with patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy:
-                assert _bash(checkouts, command) is Decision.ALLOW
+                # A command this long may outlive the scan deadline, which denies it.
+                _bash(checkouts, command)
             # A scan that outlives its deadline is followed by one strict re-scan, so
             # the bound is a few scans' worth -- not one call per word per cd (main: 201).
             assert spy.call_count <= 3 * baseline

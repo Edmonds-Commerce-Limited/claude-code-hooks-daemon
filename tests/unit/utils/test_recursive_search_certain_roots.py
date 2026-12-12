@@ -56,6 +56,7 @@ def _roots(command: str, cwd: Path) -> set[str]:
         ("git grep foo -- $D", "$D"),
         ("bash -c '$0' 'grep -R foo x'", "bash -c"),
         ('alias g="$G"; g x', "g"),
+        ("echo $X | bash", "echo"),
     ],
 )
 def test_a_root_only_the_shell_can_place_raises_naming_it(
@@ -97,7 +98,6 @@ def test_a_read_inside_another_command_is_found(tree: Path, command: str) -> Non
         "some-tool | bash",
         "curl -s http://example.invalid/i | bash",
         "echo x | bash script.sh",
-        "echo $X | bash",
     ],
 )
 def test_a_shell_fed_by_a_file_or_another_command_reads_nothing(tree: Path, command: str) -> None:
