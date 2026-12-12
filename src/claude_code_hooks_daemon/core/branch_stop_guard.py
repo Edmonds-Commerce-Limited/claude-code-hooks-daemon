@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.core.branch_records import touched_by_session
 from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
+from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -104,6 +105,7 @@ class StopCheck(StrEnum):
     META_UNPUSHED = "unpushed commits on the meta branch"
     OVERDUE_KEEP = "kept for completion and overdue"
     EPHEMERAL_UNLANDED = "sub-agent branch past its TTL and not landed"
+    DETACHED_REFLOG_ONLY = "commits only a detached worktree's HEAD reflog holds"
 
 
 @dataclass(frozen=True)
@@ -158,6 +160,14 @@ class _GitResult(Protocol):
 
     returncode: int
     stdout: str
+
+
+@dataclass(frozen=True)
+class _Unanswered:
+    """A git call the budget did not run: read as a failure, so nothing is concluded."""
+
+    returncode: int = 1
+    stdout: str = ""
 
 
 class _Budget:
@@ -612,6 +622,8 @@ def judge_stop(
         if record.expired_park and name not in judged and _judgeable(record, config)
     )
     findings.extend(_meta_findings(repo, clock))
+    if agent_id is None:
+        findings.extend(_detached_reflog_findings(repo, clock))
     return StopJudgement(
         tuple(findings),
         tips,
@@ -656,6 +668,46 @@ def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
                 commands=(daemon_cli_command_for_docs("plans", "push"),),
                 advisory=True,
                 worktree=spec.worktree,
+            )
+        )
+    return tuple(findings)
+
+
+def _detached_reflog_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
+    """Each linked detached worktree whose HEAD reflog alone holds a commit (#677).
+
+    ``git worktree remove`` deletes that reflog, so the commit is one removal from
+    lost. No touch record names a detached worktree, so whose it is cannot be read:
+    the finding is advisory. The question is the scratch sweep's own
+    (:func:`unheld_reflog_commit`); an unreadable reflog or a spent budget names nothing.
+    The main worktree is never removed with its reflog, so it is not asked.
+    """
+    listing = budget.git(repo, "worktree", "list", "--porcelain")
+    if listing is None or listing.returncode != 0:
+        return ()
+    findings: list[StopFinding] = []
+    for record in parse_worktree_porcelain(listing.stdout)[1:]:
+        if record.branch is not None or record.bare or record.prunable:
+            continue
+        if not record.path.is_dir():
+            continue
+        lost = unheld_reflog_commit(
+            lambda *argv, at=record.path: budget.git(at, *argv) or _Unanswered()
+        )
+        if not lost:
+            continue
+        tree = record.path.resolve()
+        keep = f"git -C {shlex.quote(str(tree))} branch <name> {lost[:12]}"
+        findings.append(
+            StopFinding(
+                branch=f"detached worktree {tree}",
+                check=StopCheck.DETACHED_REFLOG_ONLY,
+                tip=lost,
+                commands=(keep,),
+                advisory=True,
+                worktree=tree,
+                note=f"commit {lost[:12]} is held only by its HEAD reflog, which is deleted "
+                f"with the worktree: run `{keep}` so a ref holds it",
             )
         )
     return tuple(findings)
