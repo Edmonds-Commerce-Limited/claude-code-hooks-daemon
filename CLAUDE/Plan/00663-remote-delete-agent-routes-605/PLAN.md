@@ -65,7 +65,9 @@ Held until after the v3.80.0 release (Plan 00662). .4 reviews this plan before a
   - A tag whose live remote object differs from the local one does not.
 - [ ] ⬜ **Task 2.2**: In `_surviving_holder`, list `refs/tags/` with `--contains` beside the remote-tracking refs. Confirm the chosen tag by `ls-remote --tags <remote> <tag>` (the peeled `^{}` object) before it counts, the way a remote-tracking holder is anchored.
 
-### Phase 3: `branch-reject request --remote-only` with no pull request
+### Phase 3: `branch-reject request --remote-only` with no pull request (owner review)
+
+This phase loosens a delete guard, so it waits on the owner's coordinator-behaviour review before it is built. Phases 1, 2, 4 and 5 tighten or are neutral, and proceed after the release.
 
 - [ ] ⬜ **Task 3.1**: Tests first.
   - A branch for which `gh` lists no pull request in any state goes to the vote.
