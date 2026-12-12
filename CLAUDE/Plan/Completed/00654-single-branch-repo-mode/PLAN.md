@@ -1,6 +1,6 @@
 # Plan 00654: single branch repo mode
 
-**Status**: In Progress
+**Status**: Complete
 **Created**: 2026-12-09
 **Owner**: dev
 **Priority**: Medium
@@ -187,8 +187,13 @@ evacuation path that exists today.
 - [x] With `branches.mode: single-branch`, a coordinator seat's `git commit && git push` to the
   default branch is allowed with no cite.
 - [x] Every named branch creation route is denied under `R-BRANCH-SINGLE-BRANCH-MODE`.
-- [ ] An `isolation: worktree` sub-agent works, lands on the default branch and its branch is deleted.
-- [ ] Feature-branch mode behaviour is unchanged (full QA passes).
+- [x] An `isolation: worktree` sub-agent works, lands on the default branch and its branch is deleted. The hook
+  path and every landing guard ran live in a real client install in single-branch mode: the worktree-create hook
+  made the branch from origin, a fast-forward landing was refused (`R-GIT-MERGE-FF-DEFAULT`), the true merge and push
+  were allowed, and the worktree-remove hook deleted the worktree and its branch. The model-driven Agent dispatch
+  could not run, because a nested `claude` cannot log in here (harness limit, as in Plans 00501 and 00467).
+  Evidence: [evidence/live-run-261212/README.md](evidence/live-run-261212/README.md); coordinator ruling journalled.
+- [x] Feature-branch mode behaviour is unchanged (full QA passes): CI on #659 at `56f094b33`, green.
 - [x] The change is recorded in the pending-release holding area before the plan is marked Complete.
 
 ## Delivery & Milestones

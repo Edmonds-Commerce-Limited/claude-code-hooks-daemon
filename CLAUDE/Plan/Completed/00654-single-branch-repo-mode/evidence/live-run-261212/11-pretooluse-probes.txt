@@ -1,0 +1,12 @@
+=== git merge --ff-only agent-live00654-2290bad6
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "BLOCKED [R-GIT-MERGE-FF-DEFAULT]: a `git merge`/`git pull` that fast-forwards the default branch onto other work\n\nWHY THIS MATTERS:\nOwner rule (issue #629): a landing on the default branch is a merge commit. A fast-forward moves the default branch onto the topic's own commits, so no merge commit records that the topic landed. Syncing the default branch with its own remote copy (git pull --ff-only, git merge --ff-only origin/main) lands nothing and stays allowed.\n\nUSE INSTEAD:\n  git merge --no-ff <branch>\n  gh pr merge --merge <number>\n\nWould fast-forward: git merge --ff-only agent-live00654-2290bad6\n\nFix: Use git merge --no-ff <branch> or gh pr merge --merge\nFull detail: .claude/hooks-daemon/bin/hooks-daemon explain-rule R-GIT-MERGE-FF-DEFAULT\n\nTo disable: handlers.pre_tool_use.ancestry_preserving_merge  (set enabled: false and record why beside it)\n\n\u26a0\ufe0f Tool calls batched with this one may ALREADY HAVE RUN \u2014 check their results before re-issuing anything, and don't batch dependent calls with blockable ones. Then adapt and continue."}}
+
+exit=0
+=== git merge --no-ff agent-live00654-2290bad6 -m 'Land live-run sub-agent branch'
+{}
+
+exit=0
+=== git push origin main
+{}
+
+exit=0
