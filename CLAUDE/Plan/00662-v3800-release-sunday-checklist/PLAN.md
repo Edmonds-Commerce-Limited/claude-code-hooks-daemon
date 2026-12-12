@@ -38,6 +38,7 @@ This plan is the checklist the release seat works through on Sunday, after the b
 
 - [ ] ⬜ **Task 2.1**: `release-authorise` on the standing grant, then `invoke.sh` and Stage 0, then the full pipeline; the CHANGELOG review goes to seat .4 in its main thread.
 - [ ] ⬜ **Task 2.2**: Report the tag and release URL to the coordinator.
+- [ ] ⬜ **Task 2.3**: Once v3.80.0 is tagged, remove the backup ref `refs/backup/release-3.80.0-sat` from origin so it doesn't linger. A remote ref delete is guarded, so if the guard refuses, report its exact message to the coordinator rather than working around it.
 
 ## Success Criteria
 
