@@ -195,6 +195,15 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   load). Profiled and recorded in [HOTSPOT3-FINDING.md](HOTSPOT3-FINDING.md): a plain Bash command costs about
   2.2 ms with no single hot spot, and the cheap prototypes save 8 to 11%, so none is landed. Acceptance: a `find .`
   on a warm index costs under 50 ms whatever the tree size, with the guard's whole test suite unchanged and green.
+  - Frozen: the inotify watch index (branch `perf-secret-link-index`, tip `06161d9a4`, not merged). It met the
+    target, but two independent security reviews each found a path that lets a protected link through. The first
+    ([report](subagent-reports/261212-security-review-link-watch.md)) found a directory recreated while still held
+    open was never re-watched; that was fixed. The second
+    ([report](subagent-reports/261212-security-review-2-link-watch.md)) found a root reached through a symlink into
+    an overlay, and a mount landing between the mount-table read and the poll's open. Under the coordinator's stop
+    rule (a slower guard is acceptable, a leaky one is not) the full scan stays.
+  - [ ] Open: a cheaper approach that is correct by construction, such as narrowing what the scan covers, rather
+    than caching its answer.
 
 ### Phase 3: Re-baseline
 
