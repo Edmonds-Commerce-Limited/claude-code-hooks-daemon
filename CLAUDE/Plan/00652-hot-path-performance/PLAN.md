@@ -182,6 +182,19 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
 - [ ] ⬜ **Task 2.6 (H6, H7)**: reuse a dispatch thread instead of starting one per chain if the timeout contract
   holds; cache `_to_snake_case`. Acceptance: `read` request p50 down by at least 1 ms; one config load at least 40%
   cheaper. H7 done: one config load 61.35 to 25.73 ms CPU (MEASUREMENTS.md section 9); H6 open.
+- [x] ✅ **Task 2.7 (hot spot 2)**: cache `load_meta_worktree_spec` per config file, keyed by checkout plus resolved
+  path plus `(st_mtime_ns, st_size, st_ino, st_ctime_ns)`, bounded to 8, locked, frozen spec. A new cache in
+  `utils/git_repo.py`, because `config_cache` holds the fully validated `Config`, which would let an unrelated bad block
+  hide the meta branch. A file stamped within a 2 s racy window of now is never reused (git's racy-clean rule), only a
+  regular file counts (`S_ISREG`), the parse uses the libyaml helper `safe_load_yaml`, and a stat error other than
+  ENOENT, ENOTDIR, EBADF or ELOOP re-raises so the caller fails closed (as `Path.is_file` did). Staleness tests
+  simulate a coarse filesystem through the `_stat_config` seam. Done: destructive_git deny of a `git reset --hard` payload (200 fresh events, in process) p50
+  141.2 to 1.09 ms, p95 189.7 to 1.18 ms; `load_meta_worktree_spec` cold 139.4 ms, warm 138.5 to 0.054 ms.
+- [ ] ⬜ **Task 2.8 (hot spot 3)**: the secret-file guard's link scan re-checks every directory under the checkout on
+  a recursive search command (about 410 ms per `find .` over 36,127 directories, near the 2 s verify deadline under
+  load). Profiled and recorded in [HOTSPOT3-FINDING.md](HOTSPOT3-FINDING.md): a plain Bash command costs about
+  2.2 ms with no single hot spot, and the cheap prototypes save 8 to 11%, so none is landed. Acceptance: a `find .`
+  on a warm index costs under 50 ms whatever the tree size, with the guard's whole test suite unchanged and green.
 
 ### Phase 3: Re-baseline
 
