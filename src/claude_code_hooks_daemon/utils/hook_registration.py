@@ -372,8 +372,14 @@ def validate_hook_commands(settings: dict[str, object]) -> list[str]:
         # Check that the command ends with the expected script name
         expected_suffix = f"/.claude/hooks/{expected_bash_key}"
         command = commands[0]
-        if relay_direct_command_bash_key(command) == expected_bash_key:
-            continue  # the relay-direct form: it names the wrapper as its fallback
+        if (
+            relay_direct_command_bash_key(command) == expected_bash_key
+            and expected_bash_key in _relay_eligible_bash_keys()
+        ):
+            # The relay-direct form: it names the wrapper as its fallback. Only an
+            # event the relay can serve may carry it; on Stop, WorktreeCreate or
+            # StatusLine it would skip the client-side translation the forwarder owns.
+            continue
         if not command.endswith(expected_suffix):
             issues.append(
                 f"{json_key} command does not end with {expected_suffix}: got {command!r}"

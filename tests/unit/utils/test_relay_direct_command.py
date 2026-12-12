@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.utils.hook_command_migration import (
 )
 from claude_code_hooks_daemon.utils.hook_registration import (
     HOOK_COMMAND_TEMPLATE,
+    RELAY_DIRECT_COMMAND_TEMPLATE,
     RelayDirectSpec,
     build_hook_registration,
     canonical_hook_entry,
@@ -185,6 +186,23 @@ class TestValidator:
         )
         issues = validate_hook_commands(settings)
         assert any("PreToolUse" in issue for issue in issues)
+
+    @pytest.mark.parametrize(
+        ("json_key", "bash_key"),
+        [("Stop", "stop"), ("WorktreeCreate", "worktree-create")],
+    )
+    def test_relay_form_on_an_ineligible_event_is_reported(
+        self, json_key: str, bash_key: str
+    ) -> None:
+        """The relay is a byte pump and cannot serve these; the shape alone is not enough."""
+        settings = _settings_with_relay_form()
+        command = RELAY_DIRECT_COMMAND_TEMPLATE.replace("@bash_key@", bash_key)
+        command = command.replace("@untracked@", _SPEC.untracked_dir)
+        command = command.replace("@timeout_ms@", str(_SPEC.timeout_ms))
+        assert relay_direct_command_bash_key(command) == bash_key  # the shape matches
+        settings["hooks"][json_key][0]["hooks"][0]["command"] = command
+        issues = validate_hook_commands(settings)
+        assert any(json_key in issue for issue in issues), issues
 
     def test_relay_form_plus_bash_form_is_a_duplicate(self) -> None:
         settings = _settings_with_relay_form()

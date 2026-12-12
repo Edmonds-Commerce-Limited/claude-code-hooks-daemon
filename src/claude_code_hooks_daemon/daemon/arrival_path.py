@@ -9,11 +9,22 @@ the forwarder.
 
 What the daemon can see:
 
-- the legacy socket (an enveloped request) is the bash forwarder's own path;
+- the legacy socket (an enveloped request) is the bash forwarder's own path, so
+  every call on it is counted as forwarder, including one whose peer credentials
+  (``SO_PEERCRED``) could not be read: the socket names the path, the peer does
+  not;
 - an event-socket peer carrying ``HOOKS_DAEMON_RELAY_DAEMON_ROOT`` was started by
   the forwarder's relay guard, which is what sets it; a relay started by a
   settings command derives the daemon root itself and does not;
-- a peer whose environment cannot be read is counted on its own, never guessed.
+- a peer whose environment cannot be read (including a failed ``SO_PEERCRED``) is
+  counted on its own as unknown, never guessed.
+
+Known limit: the marker is tested for presence, not compared with this daemon's
+root. A ``HOOKS_DAEMON_RELAY_DAEMON_ROOT`` leaked into Claude Code's own
+environment is inherited by every relay it starts, so every direct call then
+counts as forwarder. The value is not checked because the forwarder bakes its own
+spelling of the root (symlinks, relative segments) and a mismatch there would
+count real forwarder calls as direct, which is the worse error.
 """
 
 from __future__ import annotations

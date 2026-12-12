@@ -174,6 +174,32 @@ class TestDaemonCountsArrivals:
         assert _arrivals(daemon)["unknown"] == 1
 
     @pytest.mark.anyio
+    async def test_legacy_socket_call_without_peer_credentials_is_still_counted(self) -> None:
+        """SO_PEERCRED failing must not drop the call: the legacy socket is the forwarder's."""
+        daemon = _daemon()
+        envelope = {"event": "PreToolUse", "hook_input": {"tool_name": "Read", "tool_input": {}}}
+        await daemon._process_request(
+            json.dumps(envelope), peer=(None, "SO_PEERCRED query failed: boom")
+        )
+        arrivals = _arrivals(daemon)
+        assert arrivals["via_forwarder"] == 1
+        assert sum(arrivals[k] for k in ("via_forwarder", "direct", "unknown")) == 1
+
+    @pytest.mark.anyio
+    async def test_a_leaked_daemon_root_marker_counts_a_direct_call_as_forwarder(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Documented limit: the marker is tested for presence, not compared with the root."""
+        monkeypatch.setattr(
+            server,
+            "process_environ",
+            lambda pid: ({RELAY_DAEMON_ROOT_ENV: "/some/other/root"}, None),
+        )
+        daemon = _daemon()
+        await _event_call(daemon)
+        assert _arrivals(daemon)["via_forwarder"] == 1
+
+    @pytest.mark.anyio
     async def test_legacy_socket_event_counts_as_forwarder_and_system_calls_do_not(self) -> None:
         daemon = _daemon()
         envelope = {"event": "PreToolUse", "hook_input": {"tool_name": "Read", "tool_input": {}}}

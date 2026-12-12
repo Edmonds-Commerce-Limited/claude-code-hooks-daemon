@@ -162,12 +162,15 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   Done: the reviewer's proposal taken. `--event` mode with `--fallback` exits 14 on connect failure and never execs;
   the case is `13|14|126|127`; socket-path calls still exec. Test `test_relay_direct_fallback_runs_once.py`; decision
   in the journal (2026-12-12 `decision` entry).
-- [ ] ⬜ **Task 2.3b (review F2-F4)**: F2: `validate_hook_commands` accepts the relay form only for relay-eligible
+- [x] ✅ **Task 2.3b (review F2-F4)**: F2: `validate_hook_commands` accepts the relay form only for relay-eligible
   event keys (not Stop, WorktreeCreate or StatusLine). F3: a legacy-socket call with no peer is counted as UNKNOWN,
   not dropped, and the docstring says a `HOOKS_DAEMON_RELAY_DAEMON_ROOT` leaked into Claude Code's own environment
   counts direct calls as forwarder (or the value is checked against this daemon's root). F4: `utils/settings_repair`
   imports `install.relay_direct_specs` inside the function, so `utils` no longer depends on `install` and the
   flag-off path loads no config. Each with a failing test first.
+  Done: F2 the validator accepts the relay form only for relay-eligible keys. F3 a legacy-socket call with no peer pid
+  was already counted (as forwarder, since the socket names the path; pinned by a test), the leaked-root-marker limit
+  is documented, not checked (a spelling mismatch would miscount real forwarder calls). F4 lazy import plus an AST test.
 - [x] ✅ **Task 2.4 (H4)**: hand the parsed payload to the controller without the encode and decode round trip; read
   the peer's environment once per connection. Acceptance: the socket-minus-in-process gap for `read` halved. Done,
   acceptance not met: both steps removed, 0.06 ms CPU saved per `read` (0.14 ms per 16 KB Write) of a gap of about
