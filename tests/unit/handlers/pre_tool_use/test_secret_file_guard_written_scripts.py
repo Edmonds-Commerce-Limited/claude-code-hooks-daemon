@@ -37,6 +37,9 @@ WRITTEN_READERS = [
     ". <(printf 'grep -R foo x\\n')",
     "bash <(echo grep -R foo x)",
     "source <(echo " + _CD + " x); grep -R foo sub",
+    "bash <<< $'grep -R foo \\x78'",
+    "bash -c $'grep -R foo \\170'",
+    "bash -c $'ls\\ngrep -R foo x'",
 ]
 
 #: A format, flag, escape or quoting that is not decoded exactly, run by a shell.
@@ -50,9 +53,10 @@ INEXACT_SCRIPTS = [
     "echo -e 'ls\\ngrep -R foo x' | bash",
     "echo 'ls\\ngrep -R foo x' | bash",
     "echo $'ls\\ngrep -R foo x' | bash",
-    "bash -c $'grep -R foo x'",
-    "bash -c $'ls\\ngrep -R foo x'",
-    "bash <<< $'grep -R foo x'",
+    "bash -c $'grep -R foo \\u0078'",
+    "bash -c $'grep -R foo \\cx'",
+    "bash -c $'grep -R foo \\xff'",
+    'bash -c $"grep -R foo x"',
     "cat <<< $'grep -R foo x' | bash",
     "source <(echo -e 'grep -R foo x')",
 ]
@@ -70,6 +74,9 @@ EVERYDAY_WRITTEN = [
     "source <(echo ls)",
     "bash -c 'grep -R foo src'",
     "diff <(sort a) <(sort b)",
+    "bash <<< $'echo \\x7ba,b\\x7d'",
+    "bash -c $'ls\\npwd'",
+    "bash -c $'grep -R foo src\\n'",
 ]
 
 

@@ -1154,6 +1154,116 @@ def _literal_producer_text(producer: str) -> str | None:
     return text
 
 
+#: The single-letter ANSI-C escapes bash decodes, and what each stands for.
+_ANSI_C_LETTERS: Final[dict[str, str]] = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+#: ANSI-C escapes not decoded here (Unicode, control characters): the text is denied.
+_ANSI_C_UNMODELLED: Final[frozenset[str]] = frozenset("uUc")
+_HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789abcdefABCDEF")
+_OCTAL_DIGITS: Final[frozenset[str]] = frozenset("01234567")
+
+
+def _ansi_c_decoded(segment: str) -> str | None:
+    """``segment`` with each ``$'...'`` replaced by a single-quoted word of its decoded text.
+
+    One linear scan that follows quoting: ``$'`` is decoded only outside quotes.
+    None where the text cannot be decoded exactly: locale quoting (``$"..."``),
+    a Unicode or control escape, a NUL (bash cuts the word there), or an
+    unclosed quote.
+    """
+    out: list[str] = []
+    index, length = 0, len(segment)
+    while index < length:
+        char = segment[index]
+        if char == "\\":
+            out.append(segment[index : index + 2])
+            index += 2
+        elif char == "'" or char == '"':
+            close = _quote_end(segment, index)
+            if close is None:
+                return None
+            out.append(segment[index:close])
+            index = close
+        elif segment.startswith('$"', index):
+            return None
+        elif segment.startswith("$'", index):
+            decoded = _ansi_c_body(segment, index + 2)
+            if decoded is None:
+                return None
+            text, index = decoded
+            out.append(shlex.quote(text))
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+def _ansi_c_body(segment: str, index: int) -> tuple[str, int] | None:
+    """The decoded text of the ``$'`` body starting at ``index``, and where it ends."""
+    text: list[str] = []
+    length = len(segment)
+    while index < length:
+        char = segment[index]
+        if char == "'":
+            decoded = "".join(text)
+            return None if "\0" in decoded else (decoded, index + 1)
+        if char != "\\":
+            text.append(char)
+            index += 1
+            continue
+        letter = segment[index + 1 : index + 2]
+        if not letter or letter in _ANSI_C_UNMODELLED:
+            return None
+        if letter in _ANSI_C_LETTERS:
+            text.append(_ANSI_C_LETTERS[letter])
+            index += 2
+        elif letter == "x":
+            end = index + 2
+            while end < min(index + 4, length) and segment[end] in _HEX_DIGITS:
+                end += 1
+            if end == index + 2:
+                text.append("\\x")
+            else:
+                text.append(_ascii_byte(int(segment[index + 2 : end], 16)))
+            index = end
+        elif letter in _OCTAL_DIGITS:
+            end = index + 1
+            while end < min(index + 4, length) and segment[end] in _OCTAL_DIGITS:
+                end += 1
+            text.append(_ascii_byte(int(segment[index + 1 : end], 8)))
+            index = end
+        else:
+            # bash keeps an unknown escape as written.
+            text.append(segment[index : index + 2])
+            index += 2
+    return None
+
+
+#: The first byte value that is not ASCII: a lone such byte has no exact text form.
+_FIRST_NON_ASCII: Final[int] = 0x80
+
+
+def _ascii_byte(value: int) -> str:
+    """The character an escaped byte stands for; NUL for a byte with no exact text form.
+
+    A NUL makes the caller deny the text, as it does for a decoded NUL.
+    """
+    return chr(value) if value < _FIRST_NON_ASCII else "\0"
+
+
 def _cat_here_strings(arguments: list[str]) -> list[str] | None:
     """The here-strings a ``cat`` with no file operand writes, else None."""
     here_strings: list[str] = []
@@ -1722,10 +1832,22 @@ def _command_reads(
         tracker.made_links.append(made)
     shell_body = _shell_body(words) or _stdin_shell_body(words, producer if piped_in else None)
     if shell_body is not None and _DECODED_QUOTING.search(segment):
-        # `bash -c $'grep -r x\nd'`: the splitter decodes no ANSI-C or locale escape.
-        raise UncertainReadRootError(
-            shell_body.invocation, "a shell given script text in $'...' or $\"...\" quoting"
+        # `bash -c $'grep -r x\nd'`: the splitter decodes no ANSI-C escape, so the
+        # segment is judged with each `$'...'` decoded exactly, or denied.
+        decoded = _ansi_c_decoded(segment)
+        if decoded is None:
+            raise UncertainReadRootError(
+                shell_body.invocation, "a shell given script text in quoting not decoded exactly"
+            )
+        decoded_words = _command_words(decoded)
+        invocation = shell_body.invocation
+        shell_body = (
+            _shell_body(decoded_words) or _stdin_shell_body(decoded_words, None)
+            if decoded_words
+            else None
         )
+        if shell_body is None:
+            raise UncertainReadRootError(invocation, "a shell whose decoded script is not found")
     if shell_body is not None:
         yield from _shell_body_reads(shell_body, here, depth, tracker)
     elif head == _EVAL:
