@@ -11021,3 +11021,23 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A clash forces a renumbering commit before a push and leaves cross-references wrong until it is fixed.
 
 **Status**: ⬜ Open. Wanted: a niggle number is reserved when it is written, against every remote branch's ledger (and a local reservation record for unpushed work), not only main's.
+
+### N963 — the daemon runs `gh` against a remote that is not on GitHub, and logs the expected failure as a traceback
+
+**Source**: Plan 00654 live run, 12 December 2026 (client fixture with a local bare remote).
+
+**Evidence**: with the project's only remote a local path, the fixture daemon ran `gh` itself twice: `forge_settings_advisor` at SessionStart, and branch hygiene's `gh pr list`. Both failed with "none of the git remotes configured for this repository point to a known GitHub host", and branch hygiene logged a full traceback at WARNING for that case (`CLAUDE/Plan/Completed/00654-single-branch-repo-mode/evidence/live-run-261212/`).
+
+**Severity**: LOW. Wasted subprocess calls on every session start and hygiene pass in a project hosted anywhere but GitHub, and a WARNING traceback that reads like a fault for a normal setup.
+
+**Status**: ⬜ Open. Wanted: the `gh` callers check the remote is a GitHub host before running `gh`, and a non-GitHub remote is a quiet skip (one DEBUG line), not a WARNING traceback.
+
+### N964 — in single-branch mode the stop guard counts the regenerated CLAUDE.md block as a dirty tree: should it?
+
+**Source**: Plan 00654 live run, 12 December 2026; worded as a question by the coordinator.
+
+**Evidence**: in `branches.mode: single-branch` the stop guard judges the default branch, and `_is_dirty` (`core/branch_stop_guard.py`) counts any `git status --porcelain` output. Plan 00660 makes the daemon write the regenerated guidance block into CLAUDE.md and never commit it (owner rule, issue #648). So after a regeneration on main, the stop guard asks the agent to commit CLAUDE.md, which recreates the generated-churn commits Plan 00660 stopped, only made by the agent instead of the daemon. Against that, 00660's own decision table (row "A home branch, `branches.mode: single-branch`") reads "Written, uncommitted; SessionStart says to commit it", so the stop guard's ask matches 00660 as written; the question is whether that row is what #648 intends.
+
+**Severity**: LOW to MEDIUM. Every regeneration in a single-branch project turns into an agent commit of generated content, against 00660's intent.
+
+**Status**: ⬜ Open, a question for the owner. Should a change confined to the generated `<hooksdaemon>` block count as dirty for the stop guard? Options: (a) yes, as today, so the agent commits it; (b) the stop guard ignores a diff confined to the generated block, so it stays uncommitted as in feature-branch mode; (c) something else 00660's owner prefers. No behaviour change before the v3.80.0 release (coordinator, 12 December 2026).
