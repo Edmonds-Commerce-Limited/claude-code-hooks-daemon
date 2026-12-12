@@ -38,6 +38,7 @@ import posixpath
 import re
 import shlex
 import stat
+import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -590,6 +591,68 @@ class Read:
     physical: bool = False
 
 
+#: How long the whole recursive-read evaluation of one command may run, well under the
+#: hook's own timeout: past it the command is denied, never left to run unjudged.
+EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
+#: The most script text one command may have judged, counting a script each time it runs
+#: (a script sourced a thousand times costs a thousand judgements): past it, denied.
+SCRIPT_BYTE_BUDGET: Final[int] = 1024 * 1024
+#: The longest a token naming the statement that ran out of time is shown.
+_TOKEN_PREVIEW: Final[int] = 60
+
+
+@dataclass
+class _Evaluation:
+    """What one :func:`search_reads` call has spent, and what it already read and split."""
+
+    deadline: float
+    script_bytes: int = 0
+    #: Each script's text, by the real path it was read from.
+    texts: dict[str, str] = field(default_factory=dict)
+    #: Each text's statements, as :func:`command_segments` splits them.
+    segments: dict[str, list[tuple[str, bool]]] = field(default_factory=dict)
+    #: Each segment's command words (:func:`_command_words`), split once.
+    words: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Each segment's shell words (:func:`_split_words`); None: it cannot be split.
+    split: dict[str, tuple[str, ...] | None] = field(default_factory=dict)
+
+    def check_deadline(self, token: str) -> None:
+        """Raise :class:`UncertainReadRootError` once the evaluation has run out of time."""
+        if time.monotonic() > self.deadline:
+            raise UncertainReadRootError(
+                token.strip()[:_TOKEN_PREVIEW], "the command takes too long to judge"
+            )
+
+    def charge(self, name: str, size: int) -> None:
+        """Count ``size`` bytes of script ``name`` against the command's budget."""
+        self.script_bytes += size
+        if self.script_bytes > SCRIPT_BYTE_BUDGET:
+            raise UncertainReadRootError(
+                name, "the scripts the command runs are too large to judge"
+            )
+
+    def statements(self, text: str) -> list[tuple[str, bool]]:
+        """:func:`command_segments` of ``text``, split once per evaluation."""
+        found = self.segments.get(text)
+        if found is None:
+            found = self.segments[text] = command_segments(text)
+        return found
+
+
+#: The evaluation in progress: set by :func:`search_reads` for the duration of one call.
+_evaluation: Final[contextvars.ContextVar[_Evaluation | None]] = contextvars.ContextVar(
+    "_evaluation", default=None
+)
+
+
+def _current_evaluation() -> _Evaluation:
+    """The evaluation :func:`search_reads` started; a read judged outside one is a defect."""
+    evaluation = _evaluation.get()
+    if evaluation is None:
+        raise RuntimeError("a recursive read was judged outside search_reads")
+    return evaluation
+
+
 @fails_closed
 def search_reads(command: str, cwd: str | None) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
@@ -600,6 +663,9 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
     place raises :class:`UncertainReadRootError`.
     """
     bases = (cwd,) if cwd is not None and posixpath.isabs(cwd) else ()
+    evaluation_reset = _evaluation.set(
+        _Evaluation(deadline=time.monotonic() + EVALUATION_DEADLINE_SECONDS)
+    )
     reset = _rg_config_named.set(RG_CONFIG_ENV in command)
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)
     follow_reset = _follow_steering_named.set(_FOLLOW_STEERING.search(command) is not None)
@@ -622,6 +688,7 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
         _follow_steering_named.reset(follow_reset)
         _git_environment_named.reset(git_reset)
         _rg_config_named.reset(reset)
+        _evaluation.reset(evaluation_reset)
     if tracker.physical_places:
         reads = _marked_physical(reads, tracker.physical_places)
     if not any(read.glob for read in reads):
@@ -1128,27 +1195,44 @@ def _producer_script(producer: str, here: tuple[str, ...]) -> str:
 
 
 def _script_text(name: str, here: tuple[str, ...]) -> str:
-    """The text of the script file ``name`` from each of ``here``; uncertain when unreadable."""
+    """The text of the script file ``name`` from each of ``here``; uncertain when unreadable.
+
+    Each file is read from disk once per evaluation, by its real path, and every
+    text handed back is counted against the command's byte budget, so a script
+    run many times costs its size each time it is judged.
+    """
+    evaluation = _current_evaluation()
     texts: list[str] = []
     for base in here or (None,):
+        evaluation.check_deadline(name)
         placed = _place(name, base)
         if placed is None:
             raise UncertainReadRootError(name, "a script file a shell reads cannot be placed")
         # Through the calling process's own view the daemon would read its own descriptors.
         refuse_process_view(placed)
-        try:
-            # Non-blocking, so a FIFO named here never stalls the hook.
-            descriptor = os.open(placed, os.O_RDONLY | os.O_NONBLOCK)
-            with os.fdopen(descriptor, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    raise UncertainReadRootError(name, "a script a shell reads is no regular file")
-                data = handle.read(_STDIN_SCRIPT_CAP + 1)
-        except OSError as exc:
-            raise UncertainReadRootError(name, "a script file a shell reads is unreadable") from exc
-        if len(data) > _STDIN_SCRIPT_CAP:
-            raise UncertainReadRootError(name, "a script file a shell reads is too large to judge")
-        texts.append(data.decode("utf-8", errors="replace"))
+        real = os.path.realpath(placed)
+        text = evaluation.texts.get(real)
+        if text is None:
+            text = evaluation.texts[real] = _read_script_file(placed, name)
+        evaluation.charge(name, len(text))
+        texts.append(text)
     return "\n".join(texts)
+
+
+def _read_script_file(placed: str, name: str) -> str:
+    """The text of the regular file at ``placed`` (written ``name``), at most the size cap."""
+    try:
+        # Non-blocking, so a FIFO named here never stalls the hook.
+        descriptor = os.open(placed, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise UncertainReadRootError(name, "a script a shell reads is no regular file")
+            data = handle.read(_STDIN_SCRIPT_CAP + 1)
+    except OSError as exc:
+        raise UncertainReadRootError(name, "a script file a shell reads is unreadable") from exc
+    if len(data) > _STDIN_SCRIPT_CAP:
+        raise UncertainReadRootError(name, "a script file a shell reads is too large to judge")
+    return data.decode("utf-8", errors="replace")
 
 
 def _change_resolution(words: list[str], start: int, physical_possible: bool) -> _Resolution:
@@ -1479,6 +1563,10 @@ class _SearchCwds:
         return tuple(dict.fromkeys((*matched, *stayed)))
 
 
+#: A statement that is one comment and nothing else: no newline, so no code after it.
+_COMMENT_LINE: Final[re.Pattern[str]] = re.compile(r"[ \t]*(?:#[^\n]*)?")
+
+
 def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds) -> Iterator[Read]:
     """Every tree a search anywhere in ``command`` reads, from each of ``cwds``.
 
@@ -1504,7 +1592,12 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         # Each `<( )`/`>( )` runs its own command, from where the shell is: judged as one.
         yield from _reads(body, current, depth + 1, tracker)
     previous: str | None = None
-    for raw, piped_in in command_segments(command):
+    evaluation = _current_evaluation()
+    for raw, piped_in in evaluation.statements(command):
+        evaluation.check_deadline(raw)
+        if _COMMENT_LINE.fullmatch(raw):
+            # A whole-line comment (a script's are most of its lines) runs nothing.
+            continue
         for body in _substitution_bodies(raw):
             yield from _reads(body, current, depth + 1, tracker)
         segment, opens, closes = _unwrapped(raw)
@@ -1623,7 +1716,7 @@ def _command_reads(
     relocating_env = _assigns_a_relocating_variable(segment, words)
     # `env -C dir cmd` runs cmd in dir; the wrapper is peeled from `words`. The
     # segment already split cleanly into `words`, so this split cannot raise.
-    raw_words = _past_command_prefix(linear_shlex.split(segment))
+    raw_words = _past_command_prefix(_split_words(segment))
     wrapper = posixpath.basename(raw_words[0]) if raw_words else ""
     if wrapper in _CHDIR_WRAPPERS:
         _unmoved_pwd.set(None)
@@ -2209,7 +2302,7 @@ def _assigns_a_relocating_variable(segment: str, words: list[str]) -> bool:
     segment holds before its command word, as a prefix or after ``env``.
     """
     try:
-        every_word = linear_shlex.split(segment)
+        every_word = _split_words(segment)
     except ValueError:
         return False
     stripped = every_word[: len(every_word) - len(words)]
@@ -2223,10 +2316,38 @@ def _command_words(segment: str) -> list[str]:
     """The words of the command a segment runs, past assignments and wrappers.
 
     An unparseable segment yields nothing: the text scan already denies an
-    unclosed quote, and nothing here can place its roots.
+    unclosed quote, and nothing here can place its roots. Within one evaluation a
+    segment is split once, however many times it is asked about.
     """
+    evaluation = _evaluation.get()
+    if evaluation is None:
+        return _split_command_words(segment)
+    found = evaluation.words.get(segment)
+    if found is None:
+        found = evaluation.words[segment] = tuple(_split_command_words(segment))
+    return list(found)
+
+
+def _split_words(segment: str) -> list[str]:
+    """``linear_shlex.split(segment)``, split once per evaluation; ValueError when unparseable."""
+    evaluation = _evaluation.get()
+    if evaluation is None:
+        return linear_shlex.split(segment)
+    if segment not in evaluation.split:
+        try:
+            evaluation.split[segment] = tuple(linear_shlex.split(segment))
+        except ValueError:
+            evaluation.split[segment] = None
+    found = evaluation.split[segment]
+    if found is None:
+        raise ValueError(f"unparseable segment: {segment[:_TOKEN_PREVIEW]}")
+    return list(found)
+
+
+def _split_command_words(segment: str) -> list[str]:
+    """:func:`_command_words`, split afresh."""
     try:
-        words = _joined_substitutions(linear_shlex.split(segment))
+        words = _joined_substitutions(_split_words(segment))
     except ValueError:
         return []
     while True:
