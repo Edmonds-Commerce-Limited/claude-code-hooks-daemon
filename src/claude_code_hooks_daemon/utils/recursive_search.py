@@ -58,7 +58,11 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
     ProtectedFileIndex,
     TreeView,
 )
-from claude_code_hooks_daemon.utils.resolution_failure import IncompleteScanError, fails_closed
+from claude_code_hooks_daemon.utils.resolution_failure import (
+    IncompleteScanError,
+    UncertainReadRootError,
+    fails_closed,
+)
 from claude_code_hooks_daemon.utils.secret_file_matching import (
     CDPATH_VARIABLE,
     EXTGLOB_OPENERS,
@@ -195,6 +199,10 @@ _UNPLACEABLE_ROOT: Final[re.Pattern[str]] = re.compile(r"[$`*?\[{]")
 # Of those, the ones that are not a glob: a glob root carrying one is not judged.
 _EXPANSION_ROOT: Final[re.Pattern[str]] = re.compile(r"[$`{]")
 _DIRECTORY_GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
+# What is left of ANSI-C/locale quoting, an expansion or a substitution once the word is split.
+_EXPANSION_MARK: Final[re.Pattern[str]] = re.compile(r"[$`]")
+# Beside one of those, a glob, an escape or a `..` makes where the root reads unknowable.
+_PATH_SIGNIFICANT: Final[re.Pattern[str]] = re.compile(r"[*?\[\\]|\.\.")
 
 
 @dataclass
@@ -594,6 +602,7 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
         cdpath=CDPATH_VARIABLE in command,
         command=command,
         physical_possible=_PHYSICAL_STEERING.search(command) is not None,
+        startup_environment=_STARTUP_ENVIRONMENT.search(command) is not None,
     )
     try:
         # One link scan for the command's many computed moves, even outside a guard's scope.
@@ -788,6 +797,96 @@ _SET_OPTION_NAME_FLAG: Final[str] = "o"
 #: Words that may turn physical resolution on where no ``set`` word is read (a shell's own
 #: ``-o physical``, an inherited SHELLOPTS): every move is then judged both ways.
 _PHYSICAL_STEERING: Final[re.Pattern[str]] = re.compile(r"\bphysical\b|SHELLOPTS")
+#: Variables naming a file a shell runs before a ``-c`` body (bash's, and sh's when interactive).
+_STARTUP_ENVIRONMENT: Final[re.Pattern[str]] = re.compile(r"\b(?:BASH_)?ENV\b")
+#: Option letters that make a shell interactive or a login shell, which reads startup files.
+_SHELL_STARTUP_LETTERS: Final[frozenset[str]] = frozenset("il")
+#: Option letters whose value is the next word (``-o name``, ``-O name``).
+_SHELL_NAMED_OPTION_LETTERS: Final[frozenset[str]] = frozenset("oO")
+_SHELL_NAMED_OPTION_SET: Final[str] = "o"
+_SHELL_BODY_LETTER: Final[str] = "c"
+#: Long options that make a shell read a startup file; the valued ones take the next word.
+_SHELL_STARTUP_LONG: Final[frozenset[str]] = frozenset({"--login"})
+_SHELL_STARTUP_VALUED_LONG: Final[frozenset[str]] = frozenset({"--rcfile", "--init-file"})
+#: Shells that read a startup file (``.zshenv``) before every body, interactive or not.
+_ALWAYS_STARTUP_SHELLS: Final[frozenset[str]] = frozenset({"zsh"})
+
+
+@dataclass(frozen=True)
+class _ShellBody:
+    """The ``-c`` body a shell runs, and how its own options start that body.
+
+    ``physical`` is True when the body starts with physical moves or may (``-P``,
+    ``-o physical``, an option the reader cannot see), False when it starts logical
+    (``+P``, ``+o physical``), None when the options say nothing. ``startup_files``
+    says a startup file may run first, which can set any option or move anywhere.
+    """
+
+    text: str
+    invocation: str
+    physical: bool | None
+    startup_files: bool
+
+
+def _shell_body(words: list[str]) -> _ShellBody | None:
+    """The body ``words`` run when they are a ``bash``/``sh``/... ``-c`` call, else None.
+
+    Options are read up to the first operand: ``c`` in any cluster (``-Pc``, ``-ec``)
+    makes that operand the body. A ``-c`` past an operand is still read as the body,
+    as before, because a body there is better judged than missed.
+    """
+    head = posixpath.basename(words[0])
+    if head not in SHELL_NAMES:
+        return None
+    physical: bool | None = None
+    startup = head in _ALWAYS_STARTUP_SHELLS
+    takes_body = False
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word in (_END_OF_OPTIONS, _LONE_DASH):
+            index += 1
+            break
+        if not takes_body and _EXPANSION_MARK.search(word):
+            # Options only known at run time: any of them may be `-P` or `-i`.
+            physical, startup = True, True
+            index += 1
+            continue
+        if word.startswith(_LONG_OPTION_PREFIX):
+            name, equals, _value = word.partition("=")
+            startup = startup or name in _SHELL_STARTUP_LONG or name in _SHELL_STARTUP_VALUED_LONG
+            index += 2 if name in _SHELL_STARTUP_VALUED_LONG and not equals else 1
+            continue
+        if len(word) < 2 or word[0] not in "-+":
+            break
+        on = word[0] == "-"
+        index += 1
+        for letter in word[1:]:
+            if letter == _SHELL_BODY_LETTER:
+                takes_body = takes_body or on
+            elif letter == _PHYSICAL_FLAG:
+                physical = on
+            elif letter in _SHELL_STARTUP_LETTERS:
+                startup = startup or on
+            elif letter in _SHELL_NAMED_OPTION_LETTERS:
+                name = words[index] if index < len(words) else ""
+                index += 1
+                if _EXPANSION_MARK.search(name):
+                    physical = True
+                elif letter == _SHELL_NAMED_OPTION_SET and name == _PHYSICAL_OPTION:
+                    physical = on
+    if takes_body and index < len(words):
+        body_index = index
+    elif _SHELL_COMMAND_FLAG in words[1:-1]:
+        body_index = words.index(_SHELL_COMMAND_FLAG, 1) + 1
+    else:
+        return None
+    return _ShellBody(
+        text=words[body_index],
+        invocation=" ".join(words[:body_index]),
+        physical=physical,
+        startup_files=startup,
+    )
 
 
 def _change_resolution(words: list[str], start: int, physical_possible: bool) -> _Resolution:
@@ -948,6 +1047,8 @@ class _SearchCwds:
     physical_possible: bool = False
     # Where a physical move landed apart from the lexical place: a read below one is physical.
     physical_places: list[str] = field(default_factory=list)
+    # The command names BASH_ENV or ENV: a nested shell may run a startup file before its body.
+    startup_environment: bool = False
 
     def indeterminate(self) -> tuple[str, ...]:
         """A move that cannot be placed: the project root, every named target and the hook cwd.
@@ -1217,9 +1318,9 @@ def _segment_reads(
     made = _made_link(words, here, segment)
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
-    if head in SHELL_NAMES and _SHELL_COMMAND_FLAG in words[1:-1]:
-        inner = words[words.index(_SHELL_COMMAND_FLAG, 1) + 1]
-        yield from _reads(inner, here, depth + 1, tracker)
+    shell_body = _shell_body(words)
+    if shell_body is not None:
+        yield from _shell_body_reads(shell_body, here, depth, tracker)
     elif head == _EVAL:
         yield from _reads(" ".join(words[1:]), here, depth + 1, tracker)
     elif head in _FIND_COMMANDS:
@@ -1244,6 +1345,30 @@ def _segment_reads(
     elif _is_search(words):
         for base in here or (None,):
             yield from _search_reads(words, base, piped_in=piped_in, relocating_env=relocating_env)
+
+
+def _shell_body_reads(
+    body: _ShellBody, here: tuple[str, ...], depth: int, tracker: _SearchCwds
+) -> Iterator[Read]:
+    """The trees a nested shell's body reads, started in the mode the shell's options set.
+
+    A shell that may run a startup file first (which can set any option or move
+    anywhere) has no body read placed: one that reads a tree is not placeable. The
+    mode the options set lasts for the body only: the shell is a child process.
+    """
+    if body.startup_files or tracker.startup_environment:
+        if _could_read(body.text):
+            raise UncertainReadRootError(
+                body.invocation, "a shell that may run a startup file reads a tree"
+            )
+        return
+    outer = tracker.physical_possible
+    if body.physical is not None:
+        tracker.physical_possible = body.physical
+    try:
+        yield from _reads(body.text, here, depth + 1, tracker)
+    finally:
+        tracker.physical_possible = outer
 
 
 # --- A link made earlier in the same command (Plan 00613 F-BYPS F5) ------------------------------
@@ -1515,8 +1640,9 @@ def _could_read(command: str) -> bool:
             if not words:
                 continue
             head = posixpath.basename(words[0])
-            if head in SHELL_NAMES and _SHELL_COMMAND_FLAG in words[1:-1]:
-                inner = words[words.index(_SHELL_COMMAND_FLAG, 1) + 1]
+            shell_body = _shell_body(words)
+            if shell_body is not None:
+                inner = shell_body.text
                 # A body no shorter than its command is not looked into: it may read.
                 if len(inner) >= len(command) or _could_read(inner):
                     return True
@@ -1536,7 +1662,7 @@ def _reads_files(words: list[str], head: str) -> bool:
         head in _FIND_COMMANDS
         or head in (_XARGS, _EVAL)
         or _fd_exec_roots(words) is not None
-        or (head in SHELL_NAMES and _SHELL_COMMAND_FLAG in words[1:-1])
+        or _shell_body(words) is not None
         or _directory_reader_roots(words) is not None
         or (_is_search(words) and not _git_reads_no_tree(words))
     )
@@ -2324,6 +2450,8 @@ def _reads_of_roots(
     if unlistable:
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
         return
+    for root in roots:
+        _require_placeable_root(root)
     if any(unknown_tilde(root) for root in roots):
         # `~-`/`~N` is a real directory this hook cannot see: judge every indexed file.
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
@@ -2348,6 +2476,21 @@ def _reads_of_roots(
                 follows=follows,
                 physical=True,
             )
+
+
+def _require_placeable_root(root: str) -> None:
+    """Raise :class:`UncertainReadRootError` for a root whose spelling hides where it reads.
+
+    An extended glob (``+(sub)``, ``@(a|b)``) names directories no plain glob lists.
+    ANSI-C or locale quoting, an expansion or a substitution leaves a ``$`` or a
+    backtick in the split word: beside a glob, an escape or a ``..`` the word the
+    reader sees is not the one written (``$'..'``, ``$'s'*``, ``$PWD/a/../*``). A
+    plain expansion with neither is left out, as any root that cannot be placed.
+    """
+    if any(opener in root for opener in EXTGLOB_OPENERS):
+        raise UncertainReadRootError(root, "an extended glob root")
+    if _EXPANSION_MARK.search(root) and _PATH_SIGNIFICANT.search(root):
+        raise UncertainReadRootError(root, "a quoted or expanded root beside a glob or `..`")
 
 
 def _physical_glob_reads(

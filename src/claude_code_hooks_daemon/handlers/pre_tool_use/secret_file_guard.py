@@ -77,6 +77,7 @@ from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileInd
 from claude_code_hooks_daemon.utils.resolution_failure import (
     LinkUnresolvedError,
     ResolutionFailedError,
+    UncertainReadRootError,
     UnscannedWordError,
     fail_closed_finding,
     refuse_process_view,
@@ -238,6 +239,18 @@ _UNSCANNED_WORD_CAUSE: Final[str] = (
     "absolute path, or use `git -C <dir>` instead of `cd`. A `cd` that is followed only "
     "by command names is not denied."
 )
+#: The pattern of a finding for a recursive read whose root, or starting directory, the
+#: guard could not place with certainty: the word is named, no protected pattern matched it.
+_UNCERTAIN_READ_ROOT_PATTERN: Final[str] = "<uncertain-read-root>"
+_UNCERTAIN_READ_ROOT_CAUSE: Final[str] = (
+    "Denied because the guard could not resolve this recursive read's root, or the "
+    "directory it starts in, with certainty: the word named below uses ANSI-C or locale "
+    "quoting ($'...', $\"...\") or an expansion beside a glob or `..`, is an extended "
+    "glob (`+(...)`, `@(...)`, `!(...)`), or is a shell that may run a startup file "
+    "before its body (`-i`, `-l`, `--login`, `--rcfile`, BASH_ENV, ENV, any zsh). No "
+    "protected pattern matched it. Rephrase with a plain path: plain or simply quoted "
+    "words, an ordinary `*`/`?`/`[...]` glob, and a plain `bash -c` for a nested shell."
+)
 #: A directory change whose operand is built at run time (`cd "$R"`, `tar -C "${R}"`).
 _COMPUTED_CHDIR_RE: Final[re.Pattern[str]] = re.compile(
     r"""(?:(?<![\w./-])(?P<kw>cd|pushd)\s+(?:-\S+\s+)*|(?<!\S)(?P<opt>-[CD])\s*"""
@@ -293,6 +306,7 @@ _UNPLACED_CAUSES: Final[dict[str, str]] = {
     _FILE_NOT_JUDGED_PATTERN: _FILE_NOT_JUDGED_CAUSE,
     _UNRESOLVED_LINK_PATTERN: _UNRESOLVED_LINK_CAUSE,
     _UNSCANNED_WORD_PATTERN: _UNSCANNED_WORD_CAUSE,
+    _UNCERTAIN_READ_ROOT_PATTERN: _UNCERTAIN_READ_ROOT_CAUSE,
 }
 #: The deny cause of each finding that names no protected word.
 _CAUSE_BY_TOKEN: Final[dict[str, str]] = {
@@ -1669,6 +1683,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except LinkUnresolvedError as exc:
             logger.info("secret_file_guard: a word could not be resolved through a link (%s)", exc)
             return self._unresolved_link_finding(hook_input, exc.token)
+        except UncertainReadRootError as exc:
+            logger.info("secret_file_guard: a recursive read could not be placed (%s)", exc)
+            return self._unresolved_link_finding(
+                hook_input, exc.token, pattern=_UNCERTAIN_READ_ROOT_PATTERN
+            )
         except ResolutionFailedError:
             logger.exception("secret_file_guard: placing the command's words raised; denying")
             return self._unresolved_finding(hook_input)
