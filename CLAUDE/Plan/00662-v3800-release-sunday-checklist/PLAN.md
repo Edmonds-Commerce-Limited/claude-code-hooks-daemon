@@ -46,9 +46,9 @@ The backup stack `refs/backup/w651-stack` is split at its commit boundaries into
 
 - [ ] ⬜ **Task 3.1**: Unit A: name the closest valid line when a `/release` argument is refused (N964). Ref `refs/backup/post380-a-n964-closest-line` (b777d6cf5). Run `git branch n964-closest-line refs/backup/post380-a-n964-closest-line`, push it, and open the pull request.
 - [ ] ⬜ **Task 3.2**: Unit B: "auto" means no bump, and a symbol after the arguments is refused (N975, N976), with the N974 to N976 ledger records. Ref `refs/backup/post380-b-n975-n976-auto-symbol` (abebbbc1d), which builds on unit A. Branch and push it after unit A merges; its pull request then shows only its own commits.
-- [ ] ⬜ **Task 3.3**: Unit C: the N977 ledger record (detached-HEAD commits held by no ref). Ref `refs/backup/post380-c-n977-record` (8cba249b8, the stack's tip), which builds on unit B. Before pushing, update N977's status to cite #678 (the reaper half, merged) and the unit D pull request (the stop-guard half).
+- [ ] ⬜ **Task 3.3**: Unit C: the N977 ledger record (detached-HEAD commits held by no ref). Ref `refs/backup/post380-c-n977-record` (d2f2afb30, the stack's tip), which builds on unit B and also carries N978 (should `refs/backup/*` count toward a branch pool). N977 already cites #678; before pushing, add the unit D pull request number to it.
 - [ ] ⬜ **Task 3.4**: Unit D: the stop guard names a detached worktree whose commits only its HEAD reflog holds (#677, the stop-guard half). Ref `refs/backup/n977-stop-guard` (53aea4bd4), based on main, independent of A to C, so it can go up beside unit A. Its pull request says "Addresses #677". Once it merges, close #677 with a summary.
-- [ ] ⬜ **Task 3.5**: Once a unit's pull request has merged, delete that unit's backup ref from origin, and finally `refs/backup/w651-stack`. These are remote ref deletes, which are guarded; if the guard refuses one, report its exact message to the coordinator.
+- [ ] ⬜ **Task 3.5**: As soon as a unit's pull request is open (its branch now holds the work), delete that unit's backup ref from origin and locally; delete `refs/backup/w651-stack` once units A to C are all up. These are remote ref deletes, which are guarded; if the guard refuses one, report its exact message to the coordinator.
 
 ## Success Criteria
 
