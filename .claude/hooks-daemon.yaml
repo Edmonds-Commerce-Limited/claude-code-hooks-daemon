@@ -1812,6 +1812,10 @@ plan_workflow:
   enabled: true
   directory: "CLAUDE/Plan"
   workflow_docs: "CLAUDE/PlanWorkflow.md"
+  # Plan 00649: new plans are created on the orphan `plans` branch (mounted per
+  # folder, shared worktree untracked/plan-meta); every existing plan stays here
+  # in the tree. A checkout runs `bin/hooks-daemon plans mount` once.
+  storage: hybrid
   enforce_claude_code_sync: false
   # Plan 00367: a fully completed plan is closed by the agent that completed
   # it. true makes plan_close_approval deny an agent's terminal status flip

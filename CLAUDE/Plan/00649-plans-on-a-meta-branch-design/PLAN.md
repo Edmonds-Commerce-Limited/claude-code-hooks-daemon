@@ -85,6 +85,11 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
     - Commit-scoped checks never matched a meta-side staged path, which has no prefix (`CheckContext.plan_dir_prefix`).
     - The seeded `plans` index used a table, which plan QA does not read as rows, and it had no `Completed/` archive. The index now uses the row grammar, `Completed/README.md` is seeded, and `mkplan.bash` writes the new plan's row (`plans index-add`) into its create commit.
 - [ ] ⬜ **Task 2.3**: Switch this repository on: `storage: hybrid`, `plans mount`, the pointer line in `CLAUDE/Plan/README.md`, push `plans`, and confirm `gh run list --branch plans` stays empty.
+  - [x] Unmounted hybrid checkout (config says hybrid, `plans mount` never run, which every other seat is the moment this merges) made safe, each with a test ([decision](JOURNAL/2026-12-12/024642Z-decision-d64c71.md)): `mkplan.bash --journal` mounts on demand; a hybrid config with no daemon CLI refuses instead of writing a plan into the tree; `plans commit`/`push`/`index-add`/`index-check` refuse naming `plans mount` (`index-add` used to raise a traceback); SessionStart advises `plans mount`. `mkplan.bash` create, `find-plan`, numbering, `plans state`, plan QA and the stop guard already behaved.
+  - [x] `plan_workflow.storage: hybrid` in `.claude/hooks-daemon.yaml` (`config-validate` passes).
+  - [x] The pointer line in `CLAUDE/Plan/README.md`.
+  - [x] `tests/integration/test_ci_ignores_plans_branch.py`: no workflow's `push` trigger matches `plans` (the structural half of the empty `gh run list`).
+  - [ ] ⬜ Live steps, only after this branch is on main: run `bin/hooks-daemon plans mount` in the real checkout, push `plans`, confirm `gh run list --branch plans` is empty. Do not tick Task 2.3 before this.
 - [x] ✅ **Task 2.4**: The commit link: `commit-msg` trailers with the stale `Plan-Commit` warning, the push-reachability check, and `plan-state`.
   - [x] `plans_link.py`: `stamp_message` (the trailers, kept on restamp; the stale warning) and `plan_state` (top level, `Completed/` or `Cancelled/`; the plans commits since the parent's stamp).
   - [x] `plans mount` installs a chaining `commit-msg` hook beside `post-checkout`; verbs `plans stamp <file> [--if-enabled]` and `plans state <commit> [NNNNN]`.

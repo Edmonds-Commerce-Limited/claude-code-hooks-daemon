@@ -2,6 +2,8 @@
 
 This directory contains implementation plans for the Claude Code Hooks Daemon project. Plans follow the workflow defined in `/workspace/CLAUDE/PlanWorkflow.md`.
 
+**New plans live on the `plans` branch** (Plan 00649, `plan_workflow.storage: hybrid`): plans created after the switch are not in this index. They are indexed in `README.md` on `plans`, and reach this directory as links once `bin/hooks-daemon plans mount` has run in the checkout. Find any plan, here or there, with `bin/hooks-daemon find-plan <number|words>` (no argument lists every plan, each labelled `tree` or `plans`). The plans listed below stay in the tree.
+
 ## Active Plans
 
 Ordered as the roadmap: tiers run top to bottom in the order the work will be done.
