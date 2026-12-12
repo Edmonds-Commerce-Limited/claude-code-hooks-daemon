@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     check_evaluation_deadline,
+    deadline_within,
     evaluation_deadline,
 )
 from claude_code_hooks_daemon.utils.find_expression import find_regex_operand_indexes
@@ -6737,9 +6738,14 @@ class _DirectoryWalk:
             self._add(cwd)
 
     def check_deadline(self) -> None:
-        """Raise :class:`TimeoutError` once the walk has run past its deadline."""
+        """Raise :class:`TimeoutError` once the walk has run past its deadline.
+
+        The evaluation deadline a guard bound is checked too: a walk started late
+        in an evaluation, or in its short re-check, ends with it, not 5 s later.
+        """
         if self.deadline is not None and time.monotonic() > self.deadline:
             raise TimeoutError("the directory walk ran past the scan deadline")
+        check_evaluation_deadline()
 
     def cdpath_entries(self) -> list[str | None]:
         """:func:`cdpath_entries` of the command, computed on first use only."""
@@ -7981,7 +7987,7 @@ def effective_cwds(command: str, cwd: str | None) -> CwdSet:
         cwd,
         cdpath=CDPATH_VARIABLE in command,
         command=command,
-        deadline=time.monotonic() + SCAN_DEADLINE_SECONDS,
+        deadline=deadline_within(SCAN_DEADLINE_SECONDS),
     )
     run_text = strip_never_run_heredoc_bodies(command) if _HEREDOC_OPERATOR in command else command
     run_text = _blank_grep_quoted_operands(run_text)

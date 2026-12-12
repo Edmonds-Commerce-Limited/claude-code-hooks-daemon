@@ -67,7 +67,11 @@ from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.evaluation_clock import evaluation_deadline
+from claude_code_hooks_daemon.utils.evaluation_clock import (
+    deadline_within,
+    evaluation_deadline,
+    evaluation_deadline_passed,
+)
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
@@ -349,6 +353,9 @@ def _holds_search_or_glob(hook_input: dict[str, Any]) -> bool:
     command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
     if tool_name != ToolName.BASH or not isinstance(command, str):
         return False
+    if evaluation_deadline_passed():
+        # Past the evaluation's budget the scan below would only raise: it holds one.
+        return True
     raw_cwd = hook_input.get(HookInputField.CWD)
     cwd = raw_cwd if isinstance(raw_cwd, str) and Path(raw_cwd).is_absolute() else _PLACEHOLDER_CWD
     try:
@@ -1697,18 +1704,23 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         with evaluation_deadline(started + sfm.SCAN_DEADLINE_SECONDS):
             found = self._timed_pattern_and_route(hook_input, started)
         if found is _SCAN_TIMED_OUT:
-            return self._timed_out_finding(hook_input)
+            return self._timed_out_finding(hook_input, started)
         return found
 
-    def _timed_out_finding(self, hook_input: dict[str, Any]) -> tuple[str, str, str] | None:
+    def _timed_out_finding(
+        self, hook_input: dict[str, Any], started: float
+    ) -> tuple[str, str, str] | None:
         """The verdict on a Bash command whose scan ran out of time: always a deny.
 
         Within a short grace of its own, the command is judged on its literal
         paths and searches, so a deny can still name what it found; where
         nothing is found the scan did not reach all of the command, so the
-        advisory a give-up would get is a deny instead.
+        advisory a give-up would get is a deny instead. The grace ends no later
+        than the whole evaluation's budget (``started`` plus the scan deadline
+        and the grace), so a scan that overran its deadline shortens it.
         """
-        with evaluation_deadline(time.monotonic() + _RECHECK_GRACE_SECONDS):
+        budget_end = started + sfm.SCAN_DEADLINE_SECONDS + _RECHECK_GRACE_SECONDS
+        with evaluation_deadline(min(time.monotonic() + _RECHECK_GRACE_SECONDS, budget_end)):
             found = self._gave_up_finding_or_advisory(hook_input, "the scan deadline passed")
         if found is not None and found[2] == _ADVISORY_ROUTE:
             return self._too_slow_finding(hook_input)
@@ -1792,7 +1804,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     command,
                     self._patterns(),
                     cwd,
-                    deadline=time.monotonic() + _RECHECK_GRACE_SECONDS,
+                    deadline=deadline_within(_RECHECK_GRACE_SECONDS),
                 ) or self._brace_spelled_literal(command, cwd)
             except ResolutionFailedError:
                 logger.exception("secret_file_guard: the literal re-check could not place a word")
@@ -2081,7 +2093,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         self, command: str, patterns: tuple[str, ...], cwd: str | None
     ) -> tuple[str, str, str] | None:
         """The Bash route's mention scan and exemptions, under the active process-view mode."""
-        deadline = time.monotonic() + sfm.SCAN_DEADLINE_SECONDS
+        deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
         # review 7 follow-up (team-lead's double-scan finding): decode
         # ONCE, up front, when it is provably safe to share with BOTH
         # the ordinary scan below and the one-liner fallback further
@@ -2323,7 +2335,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if (is_shell_extension or is_makefile or is_ci_yaml or is_shebang_shell)
             else "content"
         )
-        deadline = time.monotonic() + sfm.SCAN_DEADLINE_SECONDS
+        deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
         try:
@@ -2520,7 +2532,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 sfm.find_protected_mention_detail(
                     text,
                     self._patterns(),
-                    deadline=time.monotonic() + sfm.SCAN_DEADLINE_SECONDS,
+                    deadline=deadline_within(sfm.SCAN_DEADLINE_SECONDS),
                     cwd=cwd,
                     context="bash",
                 )

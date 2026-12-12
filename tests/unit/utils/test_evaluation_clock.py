@@ -9,7 +9,9 @@ import pytest
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     EvaluationDeadlineError,
     check_evaluation_deadline,
+    deadline_within,
     evaluation_deadline,
+    evaluation_deadline_passed,
 )
 
 
@@ -41,6 +43,30 @@ def test_a_nested_scope_never_extends_the_outer_deadline() -> None:
         pytest.raises(EvaluationDeadlineError),
     ):
         check_evaluation_deadline()
+
+
+def test_a_local_deadline_with_nothing_bound_is_its_own_budget() -> None:
+    before = time.monotonic()
+    assert before + 5.0 <= deadline_within(5.0) <= time.monotonic() + 5.0
+
+
+def test_a_local_deadline_never_outlasts_the_bound_one() -> None:
+    bound = time.monotonic() + 1.0
+    with evaluation_deadline(bound):
+        assert deadline_within(5.0) == bound
+
+
+def test_a_local_deadline_may_end_before_the_bound_one() -> None:
+    with evaluation_deadline(time.monotonic() + 60.0):
+        assert deadline_within(1.0) <= time.monotonic() + 1.0
+
+
+def test_whether_the_deadline_passed_is_told_without_raising() -> None:
+    assert evaluation_deadline_passed() is False
+    with evaluation_deadline(time.monotonic() + 60.0):
+        assert evaluation_deadline_passed() is False
+    with evaluation_deadline(time.monotonic() - 1.0):
+        assert evaluation_deadline_passed() is True
 
 
 def test_a_nested_scope_may_shorten_the_deadline() -> None:

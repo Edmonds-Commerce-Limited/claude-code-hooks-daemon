@@ -51,6 +51,7 @@ from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_sta
 from claude_code_hooks_daemon.utils.command_evasion import GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.evaluation_clock import deadline_within
 from claude_code_hooks_daemon.utils.find_expression import FIND_EXEC_ACTIONS, find_exec_end
 from claude_code_hooks_daemon.utils.git_repo import RELOCATING_VARIABLES
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
@@ -670,7 +671,7 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
     """
     bases = (cwd,) if cwd is not None and posixpath.isabs(cwd) else ()
     evaluation_reset = _evaluation.set(
-        _Evaluation(deadline=time.monotonic() + EVALUATION_DEADLINE_SECONDS)
+        _Evaluation(deadline=deadline_within(EVALUATION_DEADLINE_SECONDS))
     )
     reset = _rg_config_named.set(RG_CONFIG_ENV in command)
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)

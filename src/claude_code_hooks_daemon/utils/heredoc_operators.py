@@ -764,14 +764,16 @@ class _Scanner:
         if self._keep_quoted:
             return
         text = self._text
-        index = start
-        while index < end:
-            if text[index] == _BACKSLASH:
-                if text.startswith(_CONTINUATION, index) and index + 1 < end:
-                    self._continuations.add(index)
-                index += 2 if escapes else 1
-            else:
-                index += 1
+        found = text.find(_CONTINUATION, start, end)
+        while found >= 0:
+            # Jumped to with `find`, so a long span costs no Python step per character.
+            # With escapes, a backslash after an odd run of them is the second of a pair.
+            before = found
+            while escapes and before > start and text[before - 1] == _BACKSLASH:
+                before -= 1
+            if (found - before) % 2 == 0:
+                self._continuations.add(found)
+            found = text.find(_CONTINUATION, found + 2, end)
 
     # -- heredocs ----------------------------------------------------------
 

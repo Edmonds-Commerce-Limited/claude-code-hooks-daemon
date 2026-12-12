@@ -46,6 +46,23 @@ def evaluation_deadline(deadline: float) -> Iterator[None]:
         _deadline.reset(token)
 
 
+def deadline_within(seconds: float) -> float:
+    """A ``time.monotonic()`` deadline ``seconds`` from now, never past the bound one.
+
+    A step that keeps a deadline of its own (a walk, a re-check) takes it from
+    here, so it ends with the evaluation it runs in rather than outlasting it.
+    """
+    local = time.monotonic() + seconds
+    bound = _deadline.get()
+    return local if bound is None else min(local, bound)
+
+
+def evaluation_deadline_passed() -> bool:
+    """Has the bound deadline passed? False with nothing bound."""
+    deadline = _deadline.get()
+    return deadline is not None and time.monotonic() > deadline
+
+
 def check_evaluation_deadline() -> None:
     """Raise :class:`EvaluationDeadlineError` once the bound deadline has passed."""
     deadline = _deadline.get()
