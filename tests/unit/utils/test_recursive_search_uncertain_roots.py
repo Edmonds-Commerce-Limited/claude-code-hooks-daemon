@@ -103,6 +103,47 @@ class TestShellStartupMode:
     ) -> None:
         assert rs.search_reads(command, str(tree)) == []
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "bash -lc 'grep -E \"^(x|y)/.*:[0-9]+\" README.md'",
+            "zsh -c 'find . -name x'",
+        ],
+    )
+    def test_a_startup_shell_whose_body_reads_no_tree_is_judged_as_plain(
+        self, tree: Path, command: str
+    ) -> None:
+        assert rs.search_reads(command, str(tree)) == []
+
+
+class TestProcessSubstitutionPieces:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'diff <(grep "^x/.*_y\\.py$" l.txt) o.txt',
+            "diff <(grep '^x/.*_y\\.py$' l.txt) o.txt",
+        ],
+    )
+    def test_a_word_inside_the_group_is_not_an_uncertain_root(
+        self, tree: Path, command: str
+    ) -> None:
+        rs.search_reads(command, str(tree))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "grep -R foo <(echo .*) .*",
+            "grep -R foo '<(' $OLDPWD/x/*/ ')'",
+            "grep -R foo <(echo `a`) $OLDPWD/x/*/",
+            "grep -R foo <(echo $OLDPWD/x/*/) $OLDPWD/x/*/",
+        ],
+    )
+    def test_a_word_outside_every_real_group_is_still_checked(
+        self, tree: Path, command: str
+    ) -> None:
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads(command, str(tree))
+
 
 class TestUncertainRoots:
     @pytest.mark.parametrize(

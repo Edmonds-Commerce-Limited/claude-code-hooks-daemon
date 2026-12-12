@@ -1285,6 +1285,22 @@ def _segment_reads(
     tracker: _SearchCwds,
 ) -> Iterator[Read]:
     """The trees the one command of ``segment`` reads, from each of ``current``."""
+    pieces = _process_substitution_pieces.set(_pieces_of_process_substitutions(segment))
+    try:
+        yield from _command_reads(segment, piped_in, fed_by, current, depth, tracker)
+    finally:
+        _process_substitution_pieces.reset(pieces)
+
+
+def _command_reads(
+    segment: str,
+    piped_in: bool,
+    fed_by: tuple[str, ...] | None,
+    current: tuple[str, ...],
+    depth: int,
+    tracker: _SearchCwds,
+) -> Iterator[Read]:
+    """:func:`_segment_reads` once the segment's process-substitution pieces are bound."""
     words = _command_words(segment)
     if not words:
         # `$(<file)` runs no command word and still reads its redirect (re-review R4).
@@ -1361,22 +1377,23 @@ def _shell_body_reads(
     """The trees a nested shell's body reads, started in the mode the shell's options set.
 
     A shell that may run a startup file first (which can set any option or move
-    anywhere) has no body read placed: one that reads a tree is not placeable. The
-    mode the options set lasts for the body only: the shell is a child process.
+    anywhere) has no body read placed: a body the plain-shell judgement finds a
+    tree read in is not placeable. A body with no tree read is judged exactly as a
+    plain ``-c`` body is. The mode the options set lasts for the body only: the
+    shell is a child process.
     """
-    if body.startup_files or tracker.startup_environment:
-        if _could_read(body.text):
-            raise UncertainReadRootError(
-                body.invocation, "a shell that may run a startup file reads a tree"
-            )
-        return
     outer = tracker.physical_possible
     if body.physical is not None:
         tracker.physical_possible = body.physical
     try:
-        yield from _reads(body.text, here, depth + 1, tracker)
+        reads = list(_reads(body.text, here, depth + 1, tracker))
     finally:
         tracker.physical_possible = outer
+    if reads and (body.startup_files or tracker.startup_environment):
+        raise UncertainReadRootError(
+            body.invocation, "a shell that may run a startup file reads a tree"
+        )
+    yield from reads
 
 
 # --- A link made earlier in the same command (Plan 00613 F-BYPS F5) ------------------------------
@@ -2530,13 +2547,117 @@ def _require_placeable_root(root: str) -> None:
     backtick in the split word: beside a glob, an escape or a ``..`` the word the
     reader sees is not the one written (``$'..'``, ``$'s'*``, ``$PWD/a/../*``). A
     plain expansion with neither is left out, as any root that cannot be placed.
+
+    A word the segment holds only inside a process substitution is a piece of that
+    command's text (a grep regex), not a root the reader is handed: it is placed,
+    or left out, as any other word, and never raises here.
     """
+    if root in _process_substitution_pieces.get():
+        return
     if any(opener in root for opener in EXTGLOB_OPENERS):
         raise UncertainReadRootError(root, "an extended glob root")
     if _EXPANSION_MARK.search(root) and _PATH_SIGNIFICANT.search(root):
         raise UncertainReadRootError(root, "a quoted or expanded root beside a glob or `..`")
     if any(_matches_parent(part) for part in root.split("/")):
         raise UncertainReadRootError(root, "a dot glob that can match `..`")
+
+
+#: The words of the segment being judged that occur only inside a ``<( )``/``>( )`` group.
+_process_substitution_pieces: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "_process_substitution_pieces", default=frozenset()
+)
+_PROCESS_SUBSTITUTION_OPENERS: Final[tuple[str, ...]] = ("<(", ">(")
+#: Unquoted text the scan does not model: a backtick, and a newline that may start a heredoc
+#: body. A ``$`` before a quote (ANSI-C or locale quoting) is refused beside them.
+_UNMODELLED_UNQUOTED: Final[str] = "`\n"
+_BACKTICK_CHAR: Final[str] = "`"
+
+
+def _pieces_of_process_substitutions(segment: str) -> frozenset[str]:
+    """The words ``segment`` holds only inside an unquoted ``<( )``/``>( )`` group.
+
+    ``diff <(grep "re" a) b`` splits into ``<(grep``, ``re``, ``a)``: the middle words
+    are the inner command's text. Each group is found in the raw text, quotes
+    respected, so a quoted ``'<('`` opens none. A word that also stands outside
+    every group is left out, so it is still checked as a root. Text the scan does
+    not model, or a group that never closes, exempts nothing.
+    """
+    spans = _process_substitution_spans(segment)
+    if not spans:
+        return frozenset()
+    outer: list[str] = []
+    inside: set[str] = set()
+    last = 0
+    try:
+        for start, end in spans:
+            outer.append(segment[last:start])
+            inside.update(linear_shlex.split(segment[start:end]))
+            last = end
+        outer.append(segment[last:])
+        outside = set(linear_shlex.split(" ".join(outer)))
+    except ValueError:
+        return frozenset()
+    return frozenset(inside - outside)
+
+
+def _process_substitution_spans(segment: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of each top-level unquoted ``<(...)``/``>(...)``, opener and closer kept.
+
+    Empty when any group does not close, a comment starts, or the text holds
+    quoting the scan does not model (a backtick, ``$'...'``, ``$"..."``, a newline
+    outside quotes): a scan that may have lost its place exempts nothing.
+    """
+    spans: list[tuple[int, int]] = []
+    index = 0
+    depth = 0
+    start = 0
+    length = len(segment)
+    while index < length:
+        char = segment[index]
+        if char in _UNMODELLED_UNQUOTED or segment.startswith(("$'", '$"'), index):
+            return []
+        if char == "\\":
+            index += 2
+            continue
+        if char in "'\"":
+            close = _quote_end(segment, index)
+            if close is None:
+                return []
+            index = close
+            continue
+        if char == "#" and (index == 0 or segment[index - 1] in " \t;&|("):
+            return []
+        if depth == 0 and segment.startswith(_PROCESS_SUBSTITUTION_OPENERS, index):
+            start, depth, index = index, 1, index + 2
+            continue
+        if depth and char == "(":
+            depth += 1
+        elif depth and char == ")":
+            depth -= 1
+            if depth == 0:
+                spans.append((start, index + 1))
+        index += 1
+    return [] if depth else spans
+
+
+def _quote_end(segment: str, index: int) -> int | None:
+    """The index just past the quote opened at ``segment[index]``, else None.
+
+    None too for a backtick inside double quotes, a substitution this scan does not model.
+    """
+    quote = segment[index]
+    position = index + 1
+    while position < len(segment):
+        char = segment[position]
+        if quote == '"' and char == _BACKTICK_CHAR:
+            return None
+        if quote == '"' and char == "\\":
+            position += 2
+            continue
+        if char == quote:
+            return position + 1
+        position += 1
+    return None
 
 
 #: A component naming its leading dot literally, then a wildcard: only these can match `..`.
