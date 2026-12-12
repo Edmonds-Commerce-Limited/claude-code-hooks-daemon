@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.hook_registration import (
     RelayDirectSpec,
     relay_direct_hook_command,
@@ -48,7 +49,7 @@ def _run(project: Path, binary: Path) -> subprocess.CompletedProcess[bytes]:
         capture_output=True,
         env=env,
         check=False,
-        timeout=20,
+        timeout=Timeout.REQUEST_DEFAULT,
     )
 
 

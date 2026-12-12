@@ -12,7 +12,10 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.constants.events import wired_event_metas
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.install.settings_equivalence import (
+    SettingsUnreadableError,
+    load_settings,
     main,
     settings_equivalent,
 )
@@ -124,6 +127,22 @@ class TestEntryPoint:
         _, b = self._files(tmp_path, _relay())
         assert main([str(tmp_path / "absent.json"), str(b)]) == 1
 
+    def test_an_unreadable_file_names_itself_and_the_reason_on_stderr(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        a, b = self._files(tmp_path, _relay())
+        a.write_text("{ not json", encoding="utf-8")
+        assert main([str(a), str(b)]) == 1
+        assert str(a) in capsys.readouterr().err
+
+    def test_a_non_object_document_is_named_on_stderr(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        a, b = self._files(tmp_path, _relay())
+        a.write_text("[1, 2]", encoding="utf-8")
+        assert main([str(a), str(b)]) == 1
+        assert "not a JSON object" in capsys.readouterr().err
+
     def test_runs_as_a_module(self, tmp_path: Path) -> None:
         a, b = self._files(tmp_path, _relay())
         result = subprocess.run(
@@ -137,10 +156,27 @@ class TestEntryPoint:
             capture_output=True,
             text=True,
             check=False,
-            timeout=60,
+            timeout=Timeout.REQUEST_LONG,
         )
         assert result.returncode == 0, result.stderr
 
     @pytest.mark.parametrize("argv", [[], ["only-one"]])
     def test_wrong_argument_count_is_a_usage_error(self, argv: list[str]) -> None:
         assert main(argv) == 2
+
+
+class TestLoad:
+    def test_returns_the_parsed_object(self, tmp_path: Path) -> None:
+        path = tmp_path / "s.json"
+        path.write_text('{"a": 1}', encoding="utf-8")
+        assert load_settings(path) == {"a": 1}
+
+    @pytest.mark.parametrize("content", [None, "{ not json", "[1]"])
+    def test_raises_a_specific_error_when_unreadable(
+        self, tmp_path: Path, content: str | None
+    ) -> None:
+        path = tmp_path / "s.json"
+        if content is not None:
+            path.write_text(content, encoding="utf-8")
+        with pytest.raises(SettingsUnreadableError):
+            load_settings(path)

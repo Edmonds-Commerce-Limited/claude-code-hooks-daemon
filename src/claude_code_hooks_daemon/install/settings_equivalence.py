@@ -61,13 +61,24 @@ def settings_equivalent(left: Mapping[str, Any], right: Mapping[str, Any]) -> bo
     return _canonical(left) == _canonical(right)
 
 
-def _load(path: Path) -> Mapping[str, Any] | None:
-    """The parsed document, or None when it is absent or not a JSON object."""
+class SettingsUnreadableError(Exception):
+    """A settings file is absent, unreadable, not JSON, or not a JSON object."""
+
+
+def load_settings(path: Path) -> Mapping[str, Any]:
+    """The parsed settings document at ``path``.
+
+    Raises:
+        SettingsUnreadableError: the file cannot be read, is not valid JSON, or
+            is not a JSON object; the message names the file and the cause.
+    """
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return loaded if isinstance(loaded, dict) else None
+    except (OSError, ValueError) as error:
+        raise SettingsUnreadableError(f"{path} could not be read as JSON: {error}") from error
+    if not isinstance(loaded, dict):
+        raise SettingsUnreadableError(f"{path} is not a JSON object")
+    return loaded
 
 
 def main(argv: Sequence[str]) -> int:
@@ -75,8 +86,10 @@ def main(argv: Sequence[str]) -> int:
     if len(argv) != _ARGUMENT_COUNT:
         print("usage: settings_equivalence LEFT.json RIGHT.json", file=sys.stderr)
         return _USAGE_EXIT
-    left, right = _load(Path(argv[0])), _load(Path(argv[1]))
-    if left is None or right is None:
+    try:
+        left, right = load_settings(Path(argv[0])), load_settings(Path(argv[1]))
+    except SettingsUnreadableError as error:
+        print(f"settings_equivalence: {error}", file=sys.stderr)
         return 1
     return 0 if settings_equivalent(left, right) else 1
 

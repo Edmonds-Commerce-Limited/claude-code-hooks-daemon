@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.install.forwarder_generator import client_timeout_
 from claude_code_hooks_daemon.utils import hook_registration
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.hook_registration import RelayDirectSpec
+from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ def relay_direct_specs(project_root: Path) -> dict[str, RelayDirectSpec]:
     transport = _project_config(project_root).daemon.transport
     if not transport.relay_enabled or transport.relay_binary:
         return {}
-    untracked = get_untracked_dir(project_root).relative_to(project_root).as_posix()
+    untracked = path_relative_to(get_untracked_dir(project_root), project_root).as_posix()
     return {
         meta.bash_key: RelayDirectSpec(
             untracked_dir=untracked,
