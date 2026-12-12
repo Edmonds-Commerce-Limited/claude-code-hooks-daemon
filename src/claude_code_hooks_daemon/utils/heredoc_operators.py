@@ -245,7 +245,7 @@ def substitution_end(text: str, open_paren: int) -> int | None:
     return scanner.run_to_close()
 
 
-def remove_line_continuations(command: str) -> str:
+def remove_line_continuations(command: str, *, keep_quoted: bool = False) -> str:
     """``command`` with each backslash-newline in ``scan.continuations`` removed.
 
     Derived from the scan, so a rescan of the result finds the same heredocs,
@@ -260,10 +260,14 @@ def remove_line_continuations(command: str) -> str:
     read as commands, and a pattern split across lines must be seen whole.
     Two stay, because joining either would undo the stop in the rescan: one a
     quoted body kept to keep its closer, and a glue past the join bound.
+
+    With ``keep_quoted`` a backslash-newline inside single quotes, ANSI-C quotes
+    or a quoted heredoc body is kept, as bash keeps it, for a caller that judges
+    the text a shell later runs from it.
     """
     if _CONTINUATION not in command:
         return command
-    scanner = _Scanner(command, join_glue=True)
+    scanner = _Scanner(command, join_glue=True, keep_quoted=keep_quoted)
     scan = scanner.run()
     text = scanner.text
     removed = dict.fromkeys(scan.continuations, len(_CONTINUATION))
@@ -302,9 +306,11 @@ class _Scanner:
         start: int = 0,
         outer: _Frame | None = None,
         join_glue: bool = False,
+        keep_quoted: bool = False,
     ) -> None:
         self._text = text
         self._join_glue = join_glue
+        self._keep_quoted = keep_quoted
         self._glue_joins = 0
         #: Quoted-body continuations kept because removing one moves a closer.
         self.kept: set[int] = set()
@@ -745,8 +751,11 @@ class _Scanner:
 
         Removing them moves no boundary and lets a pattern read ``'git
         pu\\⏎sh'`` handed to ``bash -c`` as the command it becomes. In an
-        ANSI-C string ``\\\\`` is one escape, so pairs are walked.
+        ANSI-C string ``\\\\`` is one escape, so pairs are walked. With
+        ``keep_quoted`` none is recorded.
         """
+        if self._keep_quoted:
+            return
         text = self._text
         index = start
         while index < end:
@@ -865,6 +874,9 @@ class _Scanner:
         removing it would change which line closes the body."""
         text = self._text
         if not text.startswith(_CONTINUATION, line_end - 1) or line_end >= limit:
+            return
+        if self._keep_quoted:
+            self.kept.add(line_end - 1)
             return
         next_end = _line_end(text, line_end + 1, limit)
         # The normalised line this one belongs to: back over the lines

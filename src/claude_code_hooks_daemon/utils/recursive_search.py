@@ -41,7 +41,7 @@ import re
 import shlex
 import stat
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final
@@ -246,14 +246,23 @@ def command_segments(command: str) -> list[tuple[str, bool]]:
     operand reads that stdin instead of the working directory.
     """
     segments: list[tuple[str, bool]] = []
-    for statement in split_statements(command, heredoc_bodies_executable=True):
+    for statement in split_statements(
+        command, heredoc_bodies_executable=True, quoted_continuations_kept=True
+    ):
         for start, end in split_unquoted_spans(statement, SPAN_SEPARATORS):
             segment = statement[start:end].strip()
-            if not segment:
-                continue
-            before = statement[:start].rstrip()
-            segments.append((segment, before.endswith("|") and not before.endswith("||")))
+            piped = statement[:start].rstrip().endswith("|")
+            piped = piped and not statement[:start].rstrip().endswith("||")
+            if piped and segment.startswith(_PIPE_STDERR_TAIL):
+                # `a |& b` pipes stdout and stderr: the `&` is the operator's, not b's.
+                segment = segment[len(_PIPE_STDERR_TAIL) :].lstrip()
+            if segment:
+                segments.append((segment, piped))
     return segments
+
+
+#: What the ``|`` split leaves of a ``|&`` operator at the head of the next segment.
+_PIPE_STDERR_TAIL: Final[str] = "&"
 
 
 def search_command(words: list[str]) -> tuple[str, int, bool] | None:
@@ -1057,20 +1066,40 @@ _PRINTF_LINE_FORMAT: Final[str] = "%s\\n"
 _PRINTF_NEWLINE: Final[str] = "\\n"
 #: ANSI-C or locale quoting: the splitter keeps its ``$`` and none of its escapes are decoded.
 _DECODED_QUOTING: Final[re.Pattern[str]] = re.compile(r"\$['\"]")
-#: The script operand that reads the shell's own stdin: ``bash /dev/stdin <<< '...'``.
-_STDIN_SCRIPT: Final[str] = "/dev/stdin"
+#: Script operands that read the shell's own stdin: ``bash /dev/stdin <<< '...'``, and
+#: the spellings of its descriptor 0.
+_STDIN_SCRIPTS: Final[frozenset[str]] = frozenset(
+    {
+        "/dev/stdin",
+        "/".join(("", "dev", "fd", "0")),
+        "/".join(("", "proc", "self", "fd", "0")),
+        "/".join(("", "proc", "thread-self", "fd", "0")),
+    }
+)
+#: The producer recorded for a pipe a command group feeds: the text it writes is not
+#: rebuilt, so a shell that runs it is denied.
+_GROUPED_OUTPUT: Final[str] = "<command group>"
+#: Compound-command closers: what such a command writes is a group's output.
+_COMPOUND_CLOSERS: Final[frozenset[str]] = frozenset({"fi", "done", "esac"})
+#: Commands that pass their stdin through to their stdout unchanged (with no file operand).
+_PASS_THROUGH: Final[frozenset[str]] = frozenset({"cat", "tee"})
 
 
-def _stdin_shell_body(words: list[str], producer: str | None) -> _ShellBody | None:
+def _stdin_shell_body(words: list[str], producer: str | None, segment: str) -> _ShellBody | None:
     """The script text the command itself writes into a shell's stdin, judged like ``-c``.
 
-    A here-string (``bash <<< '...'``) and a pipe from ``echo``/``printf`` of
-    literal words carry their script in the command. A file redirected in
+    ``segment`` is the text ``words`` were split from. A here-string
+    (``bash <<< '...'``) and a pipe from ``echo``/``printf`` of literal words
+    carry their script in the command; one the outer shell expands first
+    (``bash <<< "$X"``) is not known and is denied. A file redirected in
     (``bash < f``), a pipe from ``cat f`` or from any other command, and a
     script FILE operand are programs the command does not show: None, and no
     file is read. A heredoc's body is judged as part of the command.
     """
-    if posixpath.basename(words[0]) not in SHELL_NAMES:
+    head = posixpath.basename(words[0])
+    # `source` or `.` of a stdin path (_STDIN_SCRIPTS) runs the stdin as a shell does.
+    sourcing = head in _SOURCING
+    if head not in SHELL_NAMES and not sourcing:
         return None
     options = _shell_options(words)
     if options.takes_body:
@@ -1100,12 +1129,19 @@ def _stdin_shell_body(words: list[str], producer: str | None) -> _ShellBody | No
         elif _BARE_REDIRECTION.fullmatch(word):
             index += 1
         index += 1
-    if operands and operands[0] == _STDIN_SCRIPT:
+    if operands and operands[0] in _STDIN_SCRIPTS:
         # The script operand is the shell's own stdin: the rest are its arguments.
         operands = []
+    elif sourcing:
+        # A sourced file is a program the command does not show.
+        return None
     if operands and not options.reads_stdin:
         return None
     if here_strings:
+        if _outer_shell_expands(segment):
+            raise UncertainReadRootError(
+                words[0], "a here-string the outer shell expands before a shell runs it"
+            )
         text = "\n".join(here_strings)
     elif redirected or producer is None:
         return None
@@ -1132,6 +1168,8 @@ def _literal_producer_text(producer: str) -> str | None:
     ``'%s\\n'`` or plain text with ``\\n``, ``echo -e``) raises
     :class:`UncertainReadRootError`: a shell runs it, and it cannot be judged.
     """
+    if producer == _GROUPED_OUTPUT:
+        raise UncertainReadRootError(producer, "a shell runs what a command group writes")
     words = _command_words(producer)
     head = posixpath.basename(words[0]) if words else ""
     arguments = words[1:]
@@ -1144,14 +1182,57 @@ def _literal_producer_text(producer: str) -> str | None:
         return None
     if _DECODED_QUOTING.search(producer):
         raise UncertainReadRootError(head, "script text written with $'...' or $\"...\" quoting")
-    if any(_EXPANSION_MARK.search(word) for word in arguments):
-        return None
+    if _outer_shell_expands(producer):
+        # A `$` or backtick inside single quotes is literal text the shell is handed; any
+        # other one is expanded first, so the text the shell runs is not known.
+        raise UncertainReadRootError(
+            head, "script text the outer shell expands before a shell runs it"
+        )
     if head == _CAT:
         return "".join(f"{text}\n" for text in arguments)
     text = _echo_text(arguments) if head == _ECHO else _printf_text(arguments)
     if text is None:
         raise UncertainReadRootError(head, "script text the guard cannot rebuild exactly")
     return text
+
+
+def _outer_shell_expands(text: str) -> bool:
+    """Does the shell running ``text`` expand a ``$`` or backtick in it before using it?
+
+    One linear scan: a single-quoted or ANSI-C quoted span is skipped, as nothing
+    in it is expanded. A ``$`` or backtick anywhere else counts, an escaped one too (it is
+    literal, but counting it only denies more), and so does an unclosed quote.
+    """
+    index, length = 0, len(text)
+    in_double = False
+    while index < length:
+        char = text[index]
+        if not in_double and text.startswith("$'", index):
+            # ANSI-C quoting expands nothing either; it is decoded where it is judged.
+            decoded = _ansi_c_body(text, index + 2)
+            if decoded is None:
+                return True
+            index = decoded[1]
+            continue
+        if char in _EXPANSION_CHARACTERS:
+            return True
+        if char == "\\":
+            index += 2
+            if text[index - 1 : index] in _EXPANSION_CHARACTERS:
+                return True
+            continue
+        if char == '"':
+            in_double = not in_double
+        elif char == "'" and not in_double:
+            close = text.find("'", index + 1)
+            if close == -1:
+                return True
+            index = close
+        index += 1
+    return in_double
+
+
+_EXPANSION_CHARACTERS: Final[frozenset[str]] = frozenset("$`")
 
 
 #: The single-letter ANSI-C escapes bash decodes, and what each stands for.
@@ -1174,6 +1255,16 @@ _ANSI_C_LETTERS: Final[dict[str, str]] = {
 _ANSI_C_UNMODELLED: Final[frozenset[str]] = frozenset("uUc")
 _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789abcdefABCDEF")
 _OCTAL_DIGITS: Final[frozenset[str]] = frozenset("01234567")
+
+
+def _decoded_or_denied(segment: str) -> str:
+    """``segment`` with each ``$'...'`` decoded (:func:`_ansi_c_decoded`); raise if it cannot be."""
+    decoded = _ansi_c_decoded(segment)
+    if decoded is None:
+        raise UncertainReadRootError(
+            segment.strip()[:_TOKEN_PREVIEW], "script text in quoting not decoded exactly"
+        )
+    return decoded
 
 
 def _ansi_c_decoded(segment: str) -> str | None:
@@ -1669,6 +1760,8 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
     for consumer, body in lifted.run:
         yield from _sourced_group_reads(consumer, body, current, depth, tracker)
     previous: str | None = None
+    # What wrote the previous segment's stdin, for a stage that passes it on unchanged.
+    previous_source: str | None = None
     evaluation = _current_evaluation()
     for raw, piped_in in evaluation.statements(command):
         evaluation.check_deadline(raw)
@@ -1681,13 +1774,15 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         saved.extend([current] * opens)
         saved_modes.extend([tracker.physical_possible] * opens)
         fed_by = feeder if piped_in else None
+        source = _stdin_source(previous, previous_source) if piped_in else None
         # The segment as written is judged too: unwrapping is a guess that can
         # misread one (`FOO=$(true) grep -r x .`, `grep -r x a\(1\)`), and it
         # may only ever add reads.
         for judged in dict.fromkeys((raw, segment)):
-            tracker.producer = previous if piped_in else None
+            tracker.producer = source
             yield from _segment_reads(judged, piped_in, fed_by, current, depth, tracker)
-        previous = segment
+        previous_source = source
+        previous = _GROUPED_OUTPUT if _ends_a_group(segment, opens, closes) else segment
         feeder, current = _segment_state(segment, fed_by, current, tracker)
         if len(current) > SEARCH_DIRECTORY_CAP:
             # Each failed `cd` keeps its base beside its target, so the set can double
@@ -1700,6 +1795,35 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             # As for the directories, which closer ends which group is a guess: a mode
             # either side of it may hold, so a physical one is kept.
             tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
+
+
+def _ends_a_group(segment: str, opens: int, closes: int) -> bool:
+    """Does the segment close a group or compound command opened in an earlier statement?
+
+    ``{ echo a; echo b; } | bash`` pipes the whole group's output, which no single
+    statement's text describes.
+    """
+    if closes > opens:
+        return True
+    words = _command_words(segment)
+    return bool(words) and words[0] in _COMPOUND_CLOSERS
+
+
+def _stdin_source(previous: str | None, previous_source: str | None) -> str | None:
+    """The command whose output a piped segment reads: ``previous``, or what fed it.
+
+    A ``cat`` or ``tee`` stage passes its own stdin on unchanged, so the text
+    ``echo '...' | cat | bash`` hands the shell is what ``echo`` wrote.
+    """
+    if previous is None or previous_source is None or previous == _GROUPED_OUTPUT:
+        return previous
+    words = _command_words(previous)
+    if not words or posixpath.basename(words[0]) not in _PASS_THROUGH:
+        return previous
+    if posixpath.basename(words[0]) == _CAT and any(not word.startswith("-") for word in words[1:]):
+        # `cat f` writes the file, not its stdin; `cat <<< '...'` is a producer of its own.
+        return previous
+    return previous_source
 
 
 def _segment_state(
@@ -1779,6 +1903,11 @@ def _command_reads(
     """:func:`_segment_reads` once the segment's process-substitution pieces are bound."""
     producer = tracker.producer
     words = _command_words(segment)
+    if not words and _DECODED_QUOTING.search(segment):
+        # `bash -c $'echo it\'s'`: the splitter cannot read an escaped quote in ANSI-C
+        # text, so the segment is judged with each `$'...'` decoded, or denied.
+        segment = _decoded_or_denied(segment)
+        words = _command_words(segment)
     if not words:
         # `$(<file)` runs no command word and still reads its redirect (re-review R4).
         yield from _reads_through_made_links(words, segment, current, tracker)
@@ -1830,26 +1959,33 @@ def _command_reads(
     made = _made_link(words, here, segment)
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
-    shell_body = _shell_body(words) or _stdin_shell_body(words, producer if piped_in else None)
-    if shell_body is not None and _DECODED_QUOTING.search(segment):
-        # `bash -c $'grep -r x\nd'`: the splitter decodes no ANSI-C escape, so the
-        # segment is judged with each `$'...'` decoded exactly, or denied.
-        decoded = _ansi_c_decoded(segment)
-        if decoded is None:
-            raise UncertainReadRootError(
-                shell_body.invocation, "a shell given script text in quoting not decoded exactly"
-            )
-        decoded_words = _command_words(decoded)
-        invocation = shell_body.invocation
-        shell_body = (
-            _shell_body(decoded_words) or _stdin_shell_body(decoded_words, None)
-            if decoded_words
-            else None
-        )
-        if shell_body is None:
-            raise UncertainReadRootError(invocation, "a shell whose decoded script is not found")
+    fed = producer if piped_in else None
+    body_flag = _shell_body(words)
+    shell_body = body_flag or _stdin_shell_body(words, fed, segment)
+    if (shell_body is not None or head == _EVAL) and _DECODED_QUOTING.search(segment):
+        # `bash -c $'grep -r x\nd'`, `eval $'...'`: the splitter decodes no ANSI-C escape,
+        # so the segment is judged with each `$'...'` decoded exactly, or denied.
+        invocation = shell_body.invocation if shell_body is not None else _EVAL
+        decoded = _decoded_or_denied(segment)
+        words = _command_words(decoded)
+        if head == _EVAL and shell_body is None:
+            if not words or posixpath.basename(words[0]) != _EVAL:
+                raise UncertainReadRootError(invocation, "an eval whose decoded text is not found")
+        else:
+            body_flag = _shell_body(words) if words else None
+            shell_body = body_flag or (_stdin_shell_body(words, None, decoded) if words else None)
+            if shell_body is None:
+                raise UncertainReadRootError(
+                    invocation, "a shell whose decoded script is not found"
+                )
+    if body_flag is not None and fed is not None:
+        # `echo '...' | bash -c 'bash'`: the body may run its stdin as a script (a nested
+        # shell, `source /dev/stdin`, `"$(cat)"`), so written text it is fed is judged too.
+        yield from _written_script_reads(fed, body_flag.invocation, here, depth, tracker)
     if shell_body is not None:
         yield from _shell_body_reads(shell_body, here, depth, tracker)
+        if head in _SOURCING:
+            _note_sourced_state(head, shell_body.text, tracker)
     elif head == _EVAL:
         yield from _reads(" ".join(words[1:]), here, depth + 1, tracker)
     elif head in _FIND_COMMANDS:
@@ -1927,17 +2063,38 @@ def _sourced_group_reads(
     statements = command_segments(body)
     if len(statements) != 1:
         raise UncertainReadRootError(consumer, "a shell runs what several commands write")
-    text = _literal_producer_text(statements[0][0])
+    producer, opens, closes = _unwrapped(statements[0][0])
+    if opens != closes:
+        # `<((echo ...) )`, `<({ echo ...; })`: a group writes it, which is not rebuilt.
+        raise UncertainReadRootError(consumer, "a shell runs what a command group writes")
+    text = yield from _written_script_reads(producer, consumer, here, depth, tracker)
+    if text is not None and consumer in _SOURCING:
+        _note_sourced_state(consumer, text, tracker)
+
+
+def _written_script_reads(
+    producer: str, invocation: str, here: tuple[str, ...], depth: int, tracker: _SearchCwds
+) -> Generator[Read, None, str | None]:
+    """The trees the script text ``producer`` writes reads when a shell runs it.
+
+    Returns that text; None when ``producer`` is another command, whose output
+    keeps main's verdict. Text that cannot be rebuilt exactly raises.
+    """
+    text = _literal_producer_text(producer)
     if text is None:
-        return
-    script = _ShellBody(text=text, invocation=consumer, physical=None, startup_files=False)
+        return None
+    script = _ShellBody(text=text, invocation=invocation, physical=None, startup_files=False)
     yield from _shell_body_reads(script, here, depth, tracker)
-    if consumer in _SOURCING:
-        for raw, _piped_in in command_segments(text):
-            words = _command_words(_unwrapped(raw)[0])
-            if words and posixpath.basename(words[0]) in _SHELL_STATE_CHANGERS:
-                tracker.unplaceable = consumer
-                return
+    return text
+
+
+def _note_sourced_state(consumer: str, text: str, tracker: _SearchCwds) -> None:
+    """Leave later readers unplaceable when a sourced script moves the shell or its modes."""
+    for raw, _piped_in in command_segments(text):
+        words = _command_words(_unwrapped(raw)[0])
+        if words and posixpath.basename(words[0]) in _SHELL_STATE_CHANGERS:
+            tracker.unplaceable = consumer
+            return
 
 
 #: A body that may run its handed words from past ``$1``: ``$2``.., ``${N}``, an indirect
@@ -2514,12 +2671,26 @@ def _split_command_words(segment: str) -> list[str]:
         words = _joined_substitutions(_split_words(segment))
     except ValueError:
         return []
+    return _command_of(words)
+
+
+#: Wrappers the shared wrapper table does not peel, which take no valued option.
+_PLAIN_WRAPPERS: Final[frozenset[str]] = frozenset({"setsid"})
+
+
+def _command_of(words: list[str]) -> list[str]:
+    """``words`` from the command they run: past assignments, redirections and wrappers."""
     while True:
         words = _past_command_prefix(words)
         _names, start = peel_command_wrappers(words)
         if start == 0 and len(words) > 1 and posixpath.basename(words[0]) in _MULTI_CALL:
             # `busybox sh -c ...`, `toybox grep -r ...`: the applet is the command.
             start = 1
+        if start == 0 and words and posixpath.basename(words[0]) in _PLAIN_WRAPPERS:
+            # `setsid -f bash`: the options, then the command.
+            start = 1
+            while start < len(words) and words[start].startswith("-"):
+                start += 1
         if start == 0:
             return words
         # ``env VAR=x rg ...``: assignments can follow a wrapper too.
@@ -3596,6 +3767,10 @@ class _LiftedGroups:
 
 #: Commands that run the script a file names in the current shell.
 _SOURCING: Final[frozenset[str]] = frozenset({"source", "."})
+#: Reserved words a command may follow in the same statement.
+_GROUP_RESERVED_WORDS: Final[frozenset[str]] = frozenset(
+    {"then", "do", "else", "elif", "if", "while", "until", "!", "time", "{"}
+)
 #: What ends the statement a ``<( )`` group stands in, looking back from the group.
 _STATEMENT_START: Final[frozenset[str]] = frozenset(";&|(){}`\n")
 
@@ -3611,11 +3786,23 @@ def _group_consumer(line: str, start: int) -> str | None:
     while begin and line[begin - 1] not in _STATEMENT_START:
         begin -= 1
     words = line[begin:start].split()
+    while words and words[0] in _GROUP_RESERVED_WORDS:
+        # `then source <(...)`, `do bash <(...)`: the command follows the keyword.
+        words = words[1:]
+    redirected = bool(words) and words[-1] == _INPUT_REDIRECT
+    if redirected:
+        # `bash < <(...)`, `source /dev/stdin < <(...)`: the group is the command's stdin.
+        words = words[:-1]
+    # `builtin source`, `command source`, `sudo bash`, `env bash`: the command they run.
+    words = _command_of(words)
     if not words:
         return None
     head = posixpath.basename(words[0])
-    if head in _SOURCING and len(words) == 1:
-        return head
+    if head in _SOURCING:
+        sourced_stdin = len(words) == 2 and words[1] in _STDIN_SCRIPTS
+        return (
+            head if (len(words) == 1 and not redirected) or (redirected and sourced_stdin) else None
+        )
     if head in SHELL_NAMES and not any(
         word.startswith("-")
         and not word.startswith(_LONG_OPTION_PREFIX)

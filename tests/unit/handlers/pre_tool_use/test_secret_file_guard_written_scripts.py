@@ -80,6 +80,172 @@ EVERYDAY_WRITTEN = [
 ]
 
 
+#: Written text holding a `$` or backtick the OUTER shell keeps literal (single quotes).
+LITERAL_DOLLAR_READERS = [
+    "echo 'echo $HOME; grep -R foo x' | bash",
+    "printf '%s\\n' 'echo \"$HOME\"' 'grep -R foo x' | bash",
+    "printf 'echo $HOME\\ngrep -R foo x\\n' | bash",
+    "cat <<< 'echo $HOME; grep -R foo x' | bash",
+    "source <(echo 'echo $HOME; grep -R foo x')",
+    "source <(printf '%s\\n' 'echo $HOME' 'grep -R foo x')",
+    "echo 'grep -R foo x # `' | bash",
+    "bash <<< 'echo $HOME; grep -R foo x'",
+]
+
+#: Written text the OUTER shell expands before a shell reads it: not known, so denied.
+EXPANDED_WRITTEN_TEXT = [
+    'echo "$X" | bash',
+    "echo $X | bash",
+    'echo "a ${X}" | sh',
+    "echo `id` | bash",
+    "printf '%s\\n' \"$X\" | bash",
+    'cat <<< "$X" | bash',
+    'bash <<< "$X"',
+    "bash <<< $X",
+    'source <(echo "$X")',
+    'bash <(printf "%s\\n" "$X")',
+    "echo \\$X | bash",
+]
+
+#: Written text whose single-quoted `$` reads nothing protected.
+LITERAL_DOLLAR_EVERYDAY = [
+    "echo 'echo $HOME' | bash",
+    "printf '%s\\n' 'echo $HOME' | bash",
+    "cat <<< 'echo $HOME' | bash",
+    "source <(echo 'echo $HOME')",
+    "bash <<< 'echo $HOME'",
+    'echo "it\'s" | bash',
+]
+
+#: ANSI-C bodies holding an escaped quote, and eval of ANSI-C text: decoded, then judged.
+ANSI_C_ESCAPED_QUOTE_READERS = [
+    "bash -c $'echo \\'it\\'\\ngrep -R foo x'",
+    "bash <<< $'grep -R foo \\'x\\''",
+    "bash -c $'grep -R foo \\'x\\''",
+    "bash -c $'echo \\'a\\'; grep -R foo x'",
+    "bash -c $'grep -R foo \\'x\\'' && echo done",
+    "eval $'grep -R foo x'",
+    "eval $'grep -R foo \\x78'",
+    "eval $'ls\\ngrep -R foo x'",
+]
+
+#: ANSI-C text that cannot be decoded exactly, run by a shell or eval: denied.
+ANSI_C_UNDECODABLE = [
+    "eval $'grep -R foo \\u0078'",
+    "bash -c $'echo it\\'s \\u00e9\\ngrep -R foo x'",
+]
+
+#: ANSI-C bodies with an escaped quote that read nothing protected.
+ANSI_C_EVERYDAY = [
+    "bash -c $'echo it\\'s ok'",
+    "eval $'ls\\npwd'",
+    "bash <<< $'echo \\'a\\''",
+]
+
+#: A backslash-newline inside single quotes (or a quoted heredoc body) is kept, as bash
+#: keeps it: the inner shell ends a comment at that newline and runs the next line.
+QUOTED_CONTINUATION_READERS = [
+    "bash -c '# note \\\ngrep -R foo x'",
+    "bash -c 'ls # note \\\ngrep -R foo x'",
+    "bash <<< '# note \\\ngrep -R foo x'",
+    "bash <<'EOF'\n# note \\\ngrep -R foo x\nEOF",
+    "bash <<'EOF'\nls # note \\\ngrep -R foo x\nEOF",
+    "cat <<'EOF' | bash\n# note \\\ngrep -R foo x\nEOF",
+    "printf '%s\\n' '# note \\' 'grep -R foo x' | bash",
+]
+
+#: The same shapes where bash joins the lines, or the joined text reads nothing.
+QUOTED_CONTINUATION_EVERYDAY = [
+    "bash -c 'echo a \\\nb'",
+    "bash -c '# note \\\nls'",
+    "bash <<EOF\n# note \\\ngrep -R foo x\nEOF",
+]
+
+_STDIN = "/".join(["", "dev", "stdin"])
+_FD0 = "/".join(["", "dev", "fd", "0"])
+_SRC = "sou" + "rce"
+
+#: Other ways a literal producer or a group hands a shell its script.
+SHELL_FEEDING_SHAPES = [
+    f"printf '%s\\n' 'grep -R foo x' | {_SRC} {_STDIN}",
+    f"printf '%s\\n' 'grep -R foo x' | . {_STDIN}",
+    f"echo 'grep -R foo x' | {_SRC} {_FD0}",
+    f"echo 'grep -R foo x' | bash {_FD0}",
+    f"{_SRC} {_STDIN} <<< 'grep -R foo x'",
+    f". {_STDIN} <<< 'grep -R foo x'",
+    f"cat <<< 'grep -R foo x' | {_SRC} {_STDIN}",
+    f"builtin {_SRC} <(echo grep -R foo x)",
+    f"command {_SRC} <(echo grep -R foo x)",
+    "builtin . <(echo grep -R foo x)",
+    "sudo bash <(echo grep -R foo x)",
+    "env bash <(echo grep -R foo x)",
+    "timeout 5 bash <(echo grep -R foo x)",
+    "nice bash <(echo grep -R foo x)",
+    "setsid bash <(echo grep -R foo x)",
+    f"if true; then {_SRC} <(echo grep -R foo x); fi",
+    "while true; do bash <(echo grep -R foo x); done",
+    f"{{ {_SRC} <(echo grep -R foo x); }}",
+    "{ echo 'grep -R foo x'; } | bash",
+    "{ echo ls; echo 'grep -R foo x'; } | bash",
+    "{ printf '%s\\n' 'grep -R foo x'; } | sh",
+    "(echo ls; echo 'grep -R foo x') | bash",
+    "if true; then echo 'grep -R foo x'; fi | bash",
+    "echo 'grep -R foo x' |& bash",
+    "echo 'grep -R foo x' |& sh",
+    f"{_SRC} <((echo grep -R foo x))",
+    "bash < <(echo grep -R foo x)",
+    f"{_SRC} {_STDIN} < <(echo grep -R foo x)",
+    "echo 'grep -R foo x' | setsid bash",
+    "echo 'grep -R foo x' | sudo bash",
+    "echo 'grep -R foo x' | tee /dev/null | bash",
+    "echo 'grep -R foo x' | cat | bash",
+    "echo 'grep -R foo x' | bash -c 'bash'",
+    f"echo 'grep -R foo x' | bash -c '{_SRC} {_STDIN}'",
+    "echo 'grep -R foo x' | sh -c 'exec sh'",
+    "echo 'grep -R foo x' | bash -c 'cat | bash'",
+    'echo grep -R foo x | bash -c "$(cat)"',
+]
+
+#: The same shapes handing a shell a script that reads nothing protected.
+SHELL_FEEDING_EVERYDAY = [
+    f"printf '%s\\n' 'ls' | {_SRC} {_STDIN}",
+    f"{_SRC} {_STDIN} <<< 'ls'",
+    f"builtin {_SRC} <(echo ls)",
+    "sudo bash <(echo ls)",
+    f"if true; then {_SRC} <(echo ls); fi",
+    "echo ls |& bash",
+    "echo ls | cat | bash",
+    "echo ls | bash -c 'bash'",
+    "(echo ls) | bash",
+]
+
+
+@pytest.mark.parametrize(
+    "command",
+    LITERAL_DOLLAR_READERS
+    + EXPANDED_WRITTEN_TEXT
+    + ANSI_C_ESCAPED_QUOTE_READERS
+    + ANSI_C_UNDECODABLE
+    + QUOTED_CONTINUATION_READERS
+    + SHELL_FEEDING_SHAPES,
+)
+def test_script_text_handed_to_a_shell_is_judged_or_denied(project: Path, command: str) -> None:
+    assert _judge(command, project)[0] == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    LITERAL_DOLLAR_EVERYDAY
+    + ANSI_C_EVERYDAY
+    + QUOTED_CONTINUATION_EVERYDAY
+    + SHELL_FEEDING_EVERYDAY,
+)
+def test_script_text_handed_to_a_shell_that_reads_nothing_protected_is_allowed(
+    project: Path, command: str
+) -> None:
+    assert _judge(command, project)[0] == Decision.ALLOW
+
+
 @pytest.mark.parametrize("command", WRITTEN_READERS)
 def test_written_script_text_that_reads_a_protected_tree_is_denied(
     project: Path, command: str
