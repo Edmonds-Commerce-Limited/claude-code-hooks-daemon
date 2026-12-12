@@ -52,12 +52,13 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
+from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -146,6 +147,8 @@ WorktreeAgeFn = Callable[[Path], "float | None"]
 #: genuinely finished worktree is disk; the cost of guessing wrong the other
 #: way is unrecoverable work (Plan 00372).
 MINIMUM_AGE_SECONDS = 15 * 60
+#: Characters of a commit id a refusal prints.
+_SHORT_SHA: Final[int] = 12
 
 #: Read once per collection run, not once per worktree — see
 #: `default_process_cwds`.
@@ -385,6 +388,9 @@ class WorktreeState:
     side: WorktreeSide = WorktreeSide.LIVE
     #: `delete-branch`'s proof for the branch, read only when commits are ahead.
     landed: LandedProof | None = None
+    #: For a detached worktree, the newest commit only its HEAD reflog holds (#677): ""
+    #: when none, None when the reflog could not be read. Read only when detached.
+    reflog_unheld: str | None = ""
 
     def landed_at_tip(self) -> bool:
         """Whether :attr:`landed` proves the tip this state was read at, with counts read."""
@@ -433,6 +439,26 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
             Problem(
                 KeepReason.UNMERGED,
                 f"{state.unlanded_patches} patch(es) git cherry cannot find on the base",
+            )
+        )
+
+    # #677: removing the worktree deletes its HEAD reflog, so a commit only the reflog
+    # holds would go with it, whatever <base>..HEAD says.
+    if state.reflog_unheld is None:
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                "its HEAD reflog could not be read, so it is not proven that removing it "
+                "loses no commit",
+            )
+        )
+    elif state.reflog_unheld:
+        sha = state.reflog_unheld[:_SHORT_SHA]
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                f"commit {sha} is held only by its HEAD reflog, which is deleted with the "
+                f"worktree: run `git branch <name> {sha}` in it so a ref holds it",
             )
         )
 
@@ -719,6 +745,11 @@ def collect_worktree_states(
                 live_process_pids=live_pids_under(path, process_cwds),
                 age_seconds=age_fn(path),
                 tip=head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None,
+                reflog_unheld=(
+                    unheld_reflog_commit(lambda *argv, at=path: run_fn(at, *argv))
+                    if entry.branch is None
+                    else ""
+                ),
                 landed=(
                     landed_fn(entry.branch)
                     if landed_fn is not None and entry.branch is not None and diverged
