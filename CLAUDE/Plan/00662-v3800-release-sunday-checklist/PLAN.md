@@ -1,0 +1,51 @@
+# Plan 00662: v3.80.0 release, Sunday checklist
+
+**Status**: Not Started
+**Created**: 2026-12-12
+**Owner**: dev
+**Priority**: High
+**Recommended Executor**: Opus
+**Execution Strategy**: Main thread (release seat)
+
+## Overview
+
+The v3.80.0 release prep (branch `release/3.80.0`, held at e60ded4ea) was cut from main ad433acb4 and parked by the owner's decision until Sunday 13 December 2026. A local rehearsal against main d177842cc rebased the three prep commits cleanly except for the niggle ledger, and found what the prep commit no longer covers: everything merged after it was cut.
+
+This plan is the checklist the release seat works through on Sunday, after the batch has landed and main is green, before `release-authorise` consumes the standing grant. It lives on the release branch so it survives a context reset and ships with the release it describes.
+
+## Goals
+
+- The release ships notes, guide and config snapshot that cover every pull request merged up to the release cut.
+- No niggle number on the release branch collides with one on any remote branch.
+
+## Non-Goals
+
+- Changing release behaviour, the grant grammar or any gate (N965 lands after Sunday).
+- Publishing anything before Stage 0 passes.
+
+## Tasks
+
+### Phase 1: Rebase and regenerate (before release-authorise)
+
+- [ ] ⬜ **Task 1.1**: Fetch, then rebase `release/3.80.0` onto origin/main (never local main). Expected conflict: the Plan 00474 niggle ledger and its status index only. Keep main's entries and renumber the release's Claude Code review niggle (currently N963) past the highest niggle number on ANY remote branch at push time.
+- [ ] ⬜ **Task 1.2**: Regenerate CHANGELOG `[3.80.0]` from every pull request merged since the last release, including at least #656, #659, #662, #663, #665 and #667, plus whatever lands before the cut (#664, #660, #668, #651 and any later ones). Rewrite the italic summary line to name them.
+- [ ] ⬜ **Task 1.3**: Move every callout still in `CLAUDE/UPGRADES/UNRELEASED/release-notes/` (007 to 010 at least: never commits CLAUDE.md, single-branch repository mode, scratch swept with branch hygiene, and any added later) into `CLAUDE/UPGRADES/v3/v3.79.0-to-v3.80.0/release-notes/`; cover them in the guide text and in `RELEASES/v3.80.0.md`; decide whether single-branch mode needs a post-upgrade task.
+- [ ] ⬜ **Task 1.4**: Regenerate the config surface with `scripts/release/write_config_surface.py --release 3.80.0`, so `config_surfaces/v3.80.0.json` equals `current.json` (Step 13 refuses otherwise once the stale-snapshot gate is merged).
+- [ ] ⬜ **Task 1.5**: Set the release date to Sunday's in the CHANGELOG heading and in `CLAUDE/UPGRADES/config-changes/v3.80.0.yaml`.
+- [ ] ⬜ **Task 1.6**: Rerun the version-bump completeness and shipped-config-surface tests and the repo-hygiene selection on the rebased tree.
+
+### Phase 2: Release
+
+- [ ] ⬜ **Task 2.1**: `release-authorise` on the standing grant, then `invoke.sh` and Stage 0, then the full pipeline; the CHANGELOG review goes to seat .4 in its main thread.
+- [ ] ⬜ **Task 2.2**: Report the tag and release URL to the coordinator.
+
+## Success Criteria
+
+- [ ] CHANGELOG `[3.80.0]` lists every pull request merged before the cut.
+- [ ] The pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/release-notes/` holds no callout after the move (README only).
+- [ ] `config_surfaces/v3.80.0.json` is byte-identical to `current.json` at tag time.
+- [ ] No niggle number on the pushed release branch exists on another remote branch.
+
+## Delivery & Milestones
+
+- Rehearsal 1 against main d177842cc: conflicts in the niggle ledger only; gaps recorded as Tasks 1.2 to 1.5.
