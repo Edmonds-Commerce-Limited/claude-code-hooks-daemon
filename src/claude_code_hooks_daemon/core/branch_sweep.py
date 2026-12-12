@@ -15,8 +15,10 @@ unpushed local ref gets no delete command.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
@@ -24,10 +26,12 @@ from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIP
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
+    BranchInventoryError,
     BranchRecord,
     BranchState,
     Containment,
     Pool,
+    build_inventory,
     pool_of,
 )
 from claude_code_hooks_daemon.core.branch_park import EXPIRED_PARK_ROUTES
@@ -38,12 +42,63 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     open_work_charge,
     stack_line,
 )
+from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
 from claude_code_hooks_daemon.core.ownership import HINT_TEXT, OwnershipHint
 from claude_code_hooks_daemon.core.worktree_side import WorktreeSide, other_side_note
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 
 #: Entry lines the SessionStart summary prints before "and N more".
 MAX_SUMMARY_LINES = 10
+
+#: Branches single-branch mode never reports: they are not work branches.
+_SINGLE_BRANCH_IGNORED = frozenset(
+    {BranchState.DEFAULT, BranchState.EXEMPT, BranchState.BOT_OWNED, BranchState.PROTECTED}
+)
+
+
+def _overdue_names(repo: Path, config: BranchesConfig, default: str | None) -> set[str]:
+    if default is None:
+        return set()
+    overdue = expired_unlanded(repo, default, ttl_hours=config.ephemeral_ttl_hours, now=time.time())
+    return {branch.name for branch in overdue}
+
+
+def single_branch_lines(repo: Path, config: BranchesConfig) -> list[str]:
+    """The SessionStart lines of a ``branches.mode: single-branch`` repository (Plan 00654).
+
+    Every non-default branch is a violation, except a daemon-made sub-agent branch
+    inside its TTL; one past its TTL and not landed is named with the landing fix.
+    Nothing in feature-branch mode, and nothing when the branches cannot be read.
+    """
+    if not config.single_branch:
+        return []
+    try:
+        inventory = build_inventory(repo, config)
+        default = inventory.default_branch
+        overdue = _overdue_names(repo, config, default)
+        lines: list[str] = []
+        for name, record in sorted(inventory.records.items()):
+            if record.state in _SINGLE_BRANCH_IGNORED or name == default:
+                continue
+            if record.local_tip is not None and is_ephemeral(repo, name):
+                if name in overdue:
+                    lines.append(
+                        f"  {name}: sub-agent branch past its TTL and not landed; land it on "
+                        f"{default} (`git merge --no-ff {name}`), then remove "
+                        "its worktree and branch"
+                    )
+                continue
+            where = "local" if record.local_tip is not None else "on the remote only"
+            lines.append(f"  {name} ({where}): a named branch in a single-branch repository")
+    except (BranchInventoryError, RuntimeError):
+        return []
+    if not lines:
+        return []
+    return [
+        "Single-branch repository (`branches.mode: single-branch`): commit on the default "
+        "branch and push. Branches that should not be here:",
+        *lines,
+    ]
 
 
 def sweep_command() -> str:

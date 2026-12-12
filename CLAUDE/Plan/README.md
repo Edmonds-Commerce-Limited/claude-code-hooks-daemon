@@ -8,7 +8,6 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Now (in flight)
 
-- [00657: scratch and worktree size gate](00657-scratch-and-worktree-size-gate/PLAN.md) - In Progress (issue #632: scratch deleted outright when due, merged worktree leftovers deleted with the worktree, scratch-reference docs QA check, purge-archives)
 - [00656: branch hygiene merged is handover](00656-branch-hygiene-merged-is-handover/PLAN.md) - In Progress, High (owner-approved Q14 spec: a branch whose tip is in another remote branch is handed over and auto-removed local and remote; selective over-cap blocking; quiet pool warning; one teamchat exit for an over-cap stop)
 
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - In Progress (owner request: plans and journals on an orphan `plans` branch mounted at `CLAUDE/Plan`, linked to code commits by trailers, so plan-only commits run no code CI; Phase 1 design written (DESIGN.md, TRIALS.md, INVENTORY.md); next: the owner's review in the hooks-daemon question 3 thread, then the Phase 2 dogfood)
@@ -205,7 +204,15 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00661: worktree seed from origin](Completed/00661-worktree-seed-from-origin/PLAN.md) - Complete at the merge of PR 664 + the archiving commit (GitHub #655: a new worktree branch starts at freshly fetched `<remote>/<default>`, falling back to the last-fetched tracking ref, or local HEAD with none, with a warning; `seed_from: head` keeps the old behaviour; release note 010, shipping in v3.80.0)
+
+- [00660: the daemon never commits CLAUDE.md](Completed/00660-claude-md-never-auto-commit/PLAN.md) - Complete at the merge of PR 665 (`b1980e792`) + the archiving commit (GitHub #648, closed: a restart's regenerated block is written uncommitted or reported stale, never auto-committed; single-branch repos still refreshed; `branches.home_commit` deprecated; live check: the main checkout's daemon restarted on main and made no commit; release note 007; follow-up question N964)
+
+- [00657: scratch and worktree size gate](Completed/00657-scratch-and-worktree-size-gate/PLAN.md) - Complete at merges of PR 642 (`caeba9e0a`) and 647 (`ad433acb4`) + the archiving commit (GitHub #632: due scratch is deleted outright, never archived; a merged worktree's untracked leftovers go with it in worktree-reap and branch-sweep; scratch-reference docs QA check; purge-archives; release note 005)
+
 - [00655: merge commit only landings](Completed/00655-merge-commit-only-landings/PLAN.md) - Complete at merges of PR 633 (`e855dcd9b`), 634 (`a24c93147`), 635 (`bfacf971f`) and 636 (`7eff0f24a`) + the archiving commit (GitHub #629: guards block squash, ff-only and cherry-pick landings, non-merge pushes and re-landed topics)
+
+- [00654: single branch repo mode](Completed/00654-single-branch-repo-mode/PLAN.md) - Complete at the merge of PR 659 (`c680f882f`) + the archiving commit (GitHub #616, closed: `branches.mode: single-branch` lets commit-to-main repositories push to the default branch with no cite, refuses named branches, and keeps daemon-made sub-agent worktree branches TTL-bound and landed by a true merge; live run in a client install; release note 008; follow-ups N963, N964)
 
 - [00648: daemon memory trim](Completed/00648-daemon-memory-trim/PLAN.md) - Complete at merges of PR 427-429, 431, 433-435, 438, 440-442 and 445 + the archiving commit (GitHub #401: measured, then trimmed transcript reads, caches, the git scan and three whole-tree jobs, plus a recycling RSS ceiling; live daemon 371 MiB at 14 minutes before, 139 MiB after)
 
@@ -243,8 +250,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00621: actions qa ci advisory and workflow lint on edit](Completed/00621-actions-qa-ci-advisory-and-workflow-lint-on-edit/PLAN.md) - Complete at merge `4f97728de` + the archiving commit, shipping in v3.76.0 (a `.github/workflows/` file is run through the optional `actions-qa` linter on edit and at commit, and a session-start advisory suggests the linter; release note 013 and a truth-change entry recorded)
 
-- [00620: agent no value branch removal verdict](Completed/00620-agent-no-value-branch-removal-verdict/PLAN.md) - Complete at merge `69e375788` + `662750cf4` + the archiving commit (owner proposal: an Opus sub-agent verdict, bound to the tip, plus a recovery bundle the guard verifies, lets an agent remove unproven work; local delete only; reviews of 8260463ff/09e744603 signed off, main CI green at `61a916143`; release note 014; follow-up Plan 00629, niggle N688)
-
 - [00619: branch pool graduated warnings](Completed/00619-branch-pool-graduated-warnings/PLAN.md) - Complete at merge `1dc7ca3e0` + the archiving commit (each branch pool warns at 60, 80 and 90 percent of the point where creation is refused; the 90 percent warning shows on every tool call and prompt until usage drops; session start and the stop report share the ladder; the block and every guard decision are unchanged; release note 001)
 
 - [00618: release 3 75 0 code review findings](Completed/00618-release-3-75-0-code-review-findings/PLAN.md) - Complete at tag `v3.75.0` (PR 209, `1e194b693`) + the archiving commit (the Step 10 review's 5 blocking findings and the re-run's S-1 fixed test-first; 17 non-blocking defects and 12 nits fixed; owner decisions D-1/D-2 yes, D-3 no, D-4 option A; release notes 089 to 095 shipped in v3.75.0; residuals ledgered N630 to N644 and N650 to N659, audit in CLOSEOUT-AUDIT.md)
@@ -258,12 +263,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 - [00613: worktree link secret verb](Completed/00613-worktree-link-secret-verb/PLAN.md) - Complete at merge `69e375788` + `2f1c14e80` (live-daemon check) + the archiving commit (a protected file is seeded into a worktree as a link from the committed seed list, by the creation hook or `seed-worktree`; copy refused; reads through the link denied on a live daemon, N683 to N685 open; release notes 009, 019; peer reply drafted, owner to send)
 
 - [00612: secret guard dir glob false allows](Completed/00612-secret-guard-dir-glob-false-allows/PLAN.md) - Complete at merge `245b6d98f` + `fbbf9ca5f` (main CI 43862059384 green) + the archiving commit (POSIX bracket classes, symlinked directories and bare globs no longer let a recursive reader past `secret_file_guard`; release note 088)
-
-- [00610: secret guard trailing slash glob](Completed/00610-secret-guard-trailing-slash-glob/PLAN.md) - Complete at merge `31a2cce4f` (main CI 43816232915 green) + the archiving commit (GitHub #204: a glob ending in `/` is judged as the directories it expands to, so `ls -d */` is allowed and `grep -r x */` still denied; release note 084; follow-ups in PLAN.md)
-
-- [00609: tracked hook wrappers machine independent](Completed/00609-tracked-hook-wrappers-machine-independent/PLAN.md) - Complete at merge `8ea7c03c6` (CI run 43822592185 green) + the archiving commit (generated wrappers resolve the checkout root at run time and carry no machine-specific path; the daemon publishes an overflowing socket location in a file the wrapper trusts only for its own checkout; an older `init.sh` PID-path boundary defect fixed in the same merge; release note 085)
-
-- [00608: provision sh provisions the relay binary](Completed/00608-provision-sh-provisions-the-relay-binary/PLAN.md) - Complete at merge `71bc70cfd` (main CI run 43780371862 green) + the archiving commit (a foreground `provision.sh` provisions the relay binary through `relay_deploy --check`, a background run reports it; review fixes `a3707d629`; release note 078; follow-ups: repair at daemon startup, log the silent branch, repair state in `status`)
 
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
@@ -321,15 +320,15 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 548 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 552 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 80 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 81 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
 - **Cancelled/Abandoned**: 14 on disk (count = `Cancelled/` folders: 00516 superseded by 00642, 00032/00034/00035 won't do — delegate mode no longer exists, 00044 approach retired, 00081 superseded by 00082, 00087 client-side limitation, 00091 superseded by 00102, 00108 superseded by 00117, 00131 residue declined, 00132 superseded by 00284, 00174 superseded by 00175, 00199 superseded by 00213, 00135 superseded by the supervisor workstream)
 
-- **Folder-to-number reconciliation**: 80 + 548 + 14 = **642 folders**, spanning
+- **Folder-to-number reconciliation**: 79 + 549 + 14 = **642 folders**, spanning
   **638 distinct plan numbers** — three numbers carry two folders each, the
   historic collisions already held in `collision_allowlist` (00034, 00039,
   00041). Plans 1–3 are on disk under the pre-zero-padding names

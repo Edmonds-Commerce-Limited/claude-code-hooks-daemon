@@ -181,6 +181,17 @@ class TestConfigTemplate:
             assert block[pool] == {"cap": None, "max_age_days": None, "mode": "block"}
         assert block["bot_owned"] == ["dependabot/*"]
 
+    def test_upstream_checker_mode_is_left_to_the_branch_mode(self) -> None:
+        """Plan 00654: unset, the mode is warn, or auto-pull in a single-branch repository.
+
+        A pinned `mode: warn` in every generated config made that default unreachable.
+        """
+        import yaml
+
+        handlers = yaml.safe_load(ConfigTemplate.generate_full())["handlers"]
+        options = handlers["session_start"]["git_upstream_checker"].get("options") or {}
+        assert "mode" not in options
+
 
 class TestGenerateConfig:
     """Tests for generate_config convenience function."""

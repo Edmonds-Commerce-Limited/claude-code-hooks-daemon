@@ -233,6 +233,39 @@ class ProjectGit:
     remote_blobs: frozenset[str] | None
     #: The default branch's name (the reference set searches its local tip), if known.
     default_branch: str | None = None
+    #: What one run already asked git, shared by its roots and worktrees; None: ask every time.
+    scan_cache: ScanCache | None = None
+
+
+#: One ``git grep`` hit: ``(path, line, matched text)``.
+GrepHit = tuple[str, str, str]
+
+
+@dataclass
+class ScanCache:
+    """Answers git gave during ONE run, so the same question is not asked again (Task 2.11).
+
+    Every key carries the repository's common git directory (the ``scope``), so two
+    checkouts of one repository share an answer and two repositories never do. A
+    value is stored only for a question git answered; nothing is stored on a failure.
+    """
+
+    #: ``(scope, sha)`` or ``(scope, "tree:" + checkout)`` -> ``{relative root: hits}``.
+    greps: dict[tuple[str, str], dict[str, list[GrepHit]]] = field(default_factory=dict)
+    #: ``(scope, remote, branch names)`` -> the live tips ``ls-remote`` reported.
+    live: dict[tuple[str, str, tuple[str, ...]], dict[str, str]] = field(default_factory=dict)
+    #: Checkout -> scope; None when the common git directory could not be read.
+    scopes: dict[Path, str | None] = field(default_factory=dict)
+
+    def scope_of(self, checkout: Path, runner: GitRunner) -> str | None:
+        """The checkout's common git directory, or None: then nothing may be shared."""
+        if checkout not in self.scopes:
+            result = runner(checkout, "rev-parse", "--git-common-dir")
+            common = result.stdout.strip()
+            self.scopes[checkout] = (
+                os.path.realpath(checkout / common) if result.returncode == 0 and common else None
+            )
+        return self.scopes[checkout]
 
 
 @dataclass(frozen=True)
@@ -288,8 +321,13 @@ def build_project_git(
     default_branch: str | None,
     runner: GitRunner = run_git,
     live_tips: LiveTips | None = None,
+    scan_cache: ScanCache | None = None,
 ) -> ProjectGit:
-    """Read the project's worktrees, live-verified remote tips and remote-held blobs."""
+    """Read the project's worktrees, live-verified remote tips and remote-held blobs.
+
+    ``scan_cache`` is shared by a run's roots and worktrees: the live remote is asked
+    once for each set of branch names, not once per root.
+    """
     listing = runner(project_root, "worktree", "list", "--porcelain")
     worktrees: frozenset[Path] | None = None
     if listing.returncode == 0 and listing.stdout.startswith("worktree "):
@@ -313,7 +351,15 @@ def build_project_git(
             if ref != f"{prefix}HEAD":
                 tracking[ref] = sha
     names = sorted(ref.removeprefix(prefix) for ref in tracking)
-    live = (live_tips or _git_live_tips(runner))(project_root, remote, names)
+    ask = live_tips or _git_live_tips(runner)
+    scope = scan_cache.scope_of(project_root, runner) if scan_cache is not None else None
+    if scan_cache is not None and scope is not None and live_tips is None:
+        key = (scope, remote, tuple(names))
+        if key not in scan_cache.live:
+            scan_cache.live[key] = ask(project_root, remote, names)
+        live = scan_cache.live[key]
+    else:
+        live = ask(project_root, remote, names)
     verified = {
         ref: sha for ref, sha in tracking.items() if live.get(ref.removeprefix(prefix)) == sha
     }
@@ -326,7 +372,7 @@ def build_project_git(
         if tree.returncode == 0:
             blobs = _tree_blobs(tree.stdout)
     return ProjectGit(
-        project_root, remote, runner, worktrees, verified, note, blobs, default_branch
+        project_root, remote, runner, worktrees, verified, note, blobs, default_branch, scan_cache
     )
 
 
@@ -1297,10 +1343,12 @@ __all__ = [
     "NESTED_GIT_ENV",
     "NESTED_GIT_FLAGS",
     "GitRunner",
+    "GrepHit",
     "LiveTips",
     "ProjectGit",
     "RepoFindings",
     "RepoKind",
+    "ScanCache",
     "blob_id",
     "blob_length",
     "build_project_git",
