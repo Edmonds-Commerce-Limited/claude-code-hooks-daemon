@@ -244,18 +244,23 @@ def check_authorisation_consumed(state: Mapping[str, Any], root: Path) -> None:
         raise ReleaseCiError(f"no-authorised-by: state file {AUTHORISED_BY_KEY} names no event")
     _refuse_pending(root, route, event_id)
     used = root / USED_AUTHORISATION_FILE
+    if not used.exists():
+        raise _not_consumed(route)
     try:
         record = json.loads(used.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        record = None
     except (OSError, json.JSONDecodeError) as exc:
         raise ReleaseCiError(f"authorisation-not-consumed: {used} is unreadable: {exc}") from exc
     if not isinstance(record, dict) or record.get("event_id") != event_id:
-        raise ReleaseCiError(
-            f"authorisation-not-consumed: Stage 0 did not use up {route}; run "
-            f"bin/hooks-daemon release-slate-check --consume '{route}' (add --accept "
-            "if the release accepts in-flight work)"
-        )
+        raise _not_consumed(route)
+
+
+def _not_consumed(route: str) -> ReleaseCiError:
+    """The error for an authorisation Stage 0 never used up."""
+    return ReleaseCiError(
+        f"authorisation-not-consumed: Stage 0 did not use up {route}; run "
+        f"bin/hooks-daemon release-slate-check --consume '{route}' (add --accept "
+        "if the release accepts in-flight work)"
+    )
 
 
 def main(

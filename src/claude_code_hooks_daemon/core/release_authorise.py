@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -22,7 +23,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, TextIO
 
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+
+_LOG = logging.getLogger(__name__)
 
 #: Untracked ledger of every accepted event id (one JSON object per line).
 LEDGER_FILE: Final = "untracked/release-authorisations.jsonl"
@@ -234,17 +238,17 @@ def parse_release_args(text: str) -> list[str]:
             lines disagree; the text says which, and what to send.
     """
     parsed: list[tuple[str, list[str]]] = []
-    first_error: ReleaseAuthoriseError | None = None
+    errors: list[ReleaseAuthoriseError] = []
     for line in _release_lines(text):
         try:
             parsed.append((line.strip(), _parse_release_line(line)))
         except InvalidReleaseLine:
             raise
         except ReleaseAuthoriseError as exc:
-            first_error = first_error or exc
+            errors.append(exc)
     if not parsed:
-        if first_error is not None:
-            raise first_error
+        if errors:
+            raise errors[0]
         raise ReleaseAuthoriseError(f"refused: no line starts with /release ({_LINE_TO_SEND})")
     first_line, args = parsed[0]
     for line, other in parsed[1:]:
@@ -275,29 +279,29 @@ def _parse_grant_line(line: str) -> Grant:
     uses = 1
     seen: set[str] = set()
     while rest:
-        token = rest.pop(0)
-        if token in _GRANT_KEYWORDS:
-            if token in seen:
-                raise _grant_refusal(f"{token!r} appears more than once in the grant")
-            seen.add(token)
-        if token == "accept-wip":
+        word = rest.pop(0)
+        if word in _GRANT_KEYWORDS:
+            if word in seen:
+                raise _grant_refusal(f"{word!r} appears more than once in the grant")
+            seen.add(word)
+        if word == "accept-wip":
             accept_wip = True
-        elif token == "until":
+        elif word == "until":
             stamp = rest.pop(0) if rest else ""
             if not _GRANT_STAMP.match(stamp):
                 raise _grant_refusal(f"the grant's until {stamp!r} is not YYYY-MM-DDTHH:MMZ")
             moment = datetime.strptime(stamp, _GRANT_STAMP_FORMAT).replace(tzinfo=UTC)
             until_ms = int(moment.timestamp() * 1000)
-        elif token == "uses":
+        elif word == "uses":
             count = rest.pop(0) if rest else ""
             if not (count.isascii() and count.isdigit() and 1 <= int(count) <= MAX_GRANT_USES):
                 raise _grant_refusal(
                     f"the grant's uses {count!r} is not a whole number from 1 to {MAX_GRANT_USES}"
                 )
             uses = int(count)
-        elif any(char.isalnum() for char in token):
+        elif any(char.isalnum() for char in word):
             raise _grant_refusal(
-                f"unrecognised word {token!r} in the grant "
+                f"unrecognised word {word!r} in the grant "
                 f"(accepted after the bumps: {', '.join(_GRANT_KEYWORDS)})"
             )
     if until_ms is None:
@@ -503,10 +507,19 @@ def _refuse_pending_other(root: Path, event_id: str, now_ms: int) -> None:
 
     An expired or unreadable file is replaced: it can authorise nothing.
     """
-    try:
-        pending = json.loads((root / AUTHORISATION_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    path = root / AUTHORISATION_FILE
+    if not path.exists():
         return
+    pending: object = None
+    try:
+        pending = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            _LOG,
+            exc,
+            reason="an unreadable pending authorisation can authorise nothing, so it is replaced",
+            level=logging.INFO,
+        )
     if not isinstance(pending, dict) or pending.get("event_id") == event_id:
         return
     until = pending.get("valid_until_ms")

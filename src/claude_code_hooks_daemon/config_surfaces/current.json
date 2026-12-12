@@ -178,6 +178,10 @@
       "model": "BranchDuplicatesConfig",
       "open": false
      },
+     "ephemeral_ttl_hours": {
+      "kind": "scalar",
+      "type": "int"
+     },
      "evacuation": {
       "fields": {
        "mode": {
@@ -282,6 +286,13 @@
       "kind": "model",
       "model": "BranchMergedConfig",
       "open": false
+     },
+     "mode": {
+      "kind": "enum",
+      "values": [
+       "feature-branch",
+       "single-branch"
+      ]
      },
      "park": {
       "fields": {
@@ -2833,6 +2844,11 @@
       "model": "ScratchFilingConfig",
       "open": false
      },
+     "finished_quiet_seconds": {
+      "kind": "scalar",
+      "nullable": true,
+      "type": "int"
+     },
      "keep": {
       "fields": {
        "max_hours": {
@@ -2862,6 +2878,10 @@
      },
      "sweep": {
       "fields": {
+       "auto_apply": {
+        "kind": "scalar",
+        "type": "bool"
+       },
        "max_listed": {
         "kind": "scalar",
         "type": "int"
