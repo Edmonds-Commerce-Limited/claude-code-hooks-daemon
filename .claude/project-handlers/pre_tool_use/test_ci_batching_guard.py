@@ -11,6 +11,7 @@ import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
+from subprocess import CompletedProcess
 from typing import Any
 
 import pytest
@@ -57,6 +58,30 @@ class FakeGh:
 @pytest.fixture(autouse=True)
 def _branch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("ci_batching_guard.current_branch", lambda _directory: _CURRENT)
+
+
+_OURS = "Edmonds-Commerce-Limited/claude-code-hooks-daemon"
+
+
+class FakeGit:
+    """A stand-in for ``run_git`` answering ``remote get-url origin``."""
+
+    def __init__(self) -> None:
+        self.url: str | None = f"git@github.com-lts:{_OURS}.git"
+        self.calls: list[tuple[Path, tuple[str, ...]]] = []
+
+    def __call__(self, cwd: Path, *args: str, **_kwargs: Any) -> CompletedProcess[str]:
+        self.calls.append((cwd, args))
+        if self.url is None:
+            return CompletedProcess(["git", *args], 2, "", "error: No such remote 'origin'")
+        return CompletedProcess(["git", *args], 0, f"{self.url}\n", "")
+
+
+@pytest.fixture(autouse=True)
+def fake_git(monkeypatch: pytest.MonkeyPatch) -> FakeGit:
+    git = FakeGit()
+    monkeypatch.setattr("ci_batching_guard.run_git", git)
+    return git
 
 
 def _input(command: str, tmp_path: Path) -> dict[str, Any]:
@@ -549,3 +574,139 @@ class TestOtherRepository:
     def test_global_flag_before_subcommand_is_still_recognised(self, tmp_path: Path) -> None:
         handler = _handler(FakeGh([BUSY_TICKET]))
         assert handler.matches(_input("gh pr --help create --fill", tmp_path)) is True
+
+
+class TestRepoNamingThisRepository:
+    """`--repo`/`GH_REPO` only takes a create out of scope when it names ANOTHER repo."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"gh pr create -H feat --repo {_OURS}",
+            f"GH_REPO={_OURS} gh pr create -H feat",
+            "GH_REPO= gh pr create -H feat",
+            f"env GH_REPO={_OURS} gh pr create -H feat",
+            f"gh pr create -H feat -R{_OURS.upper()}",
+            f"gh pr create -H feat --repo=github.com/{_OURS}",
+            f"gh pr create -H feat --repo https://github.com/{_OURS}.git",
+            f"gh pr -R {_OURS} create -H feat",
+            f"GH_REPO=o/other gh pr create -H feat --repo {_OURS}",
+        ],
+    )
+    def test_this_repository_is_judged(self, command: str, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        result = _handler(gh).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            f"https://github.com/{_OURS}",
+            f"https://github.com/{_OURS}.git",
+            f"git@github.com:{_OURS}.git",
+            f"git@github.com-lts:{_OURS}.git",
+            f"ssh://git@github.com/{_OURS}.git",
+        ],
+    )
+    def test_origin_spellings_are_parsed(self, url: str, fake_git: FakeGit, tmp_path: Path) -> None:
+        fake_git.url = url
+        command = f"gh pr create -H feat --repo {_OURS}"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is True
+        command = "gh pr create -H feat --repo o/other"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+    @pytest.mark.parametrize("url", [None, "not a url", "/srv/git/plain"])
+    def test_unreadable_origin_means_in_scope(
+        self, url: str | None, fake_git: FakeGit, tmp_path: Path
+    ) -> None:
+        fake_git.url = url
+        command = "gh pr create -H feat --repo o/other"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is True
+
+    def test_origin_is_read_in_the_step_directory(self, fake_git: FakeGit, tmp_path: Path) -> None:
+        (tmp_path / "sub").mkdir()
+        handler = _handler(FakeGh([BUSY_TICKET]))
+        handler.matches(_input("cd sub && gh pr create -H feat -R o/other", tmp_path))
+        assert [cwd for cwd, _args in fake_git.calls] == [tmp_path / "sub"]
+        assert fake_git.calls[0][1] == ("remote", "get-url", "origin")
+
+    def test_no_git_call_without_a_repo_value(self, fake_git: FakeGit, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        _handler(gh).matches(_input("gh pr create -H feat", tmp_path))
+        assert fake_git.calls == []
+        assert gh.calls == []
+
+
+class TestFlagWalk:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh pr create -H feat --title -Rfoo",
+            'gh pr create -H feat --title "-Bdev fix"',
+            "gh pr create -H feat -t -Hbatch/x",
+            "gh pr create -H feat --body --repo=o/x",
+            "gh pr create -H feat --recover -Bdev",
+            "gh pr create -H feat -- -Bdev",
+        ],
+    )
+    def test_other_flags_values_are_not_read_as_flags(self, command: str, tmp_path: Path) -> None:
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh pr create -dB dev -H feat",
+            "gh pr create -dBdev -H feat",
+            "gh pr create -wdB=dev -H feat",
+            "gh pr create -fH batch/x",
+            "gh pr create -dRo/other -H feat",
+        ],
+    )
+    def test_combined_short_flags_are_split(self, command: str, tmp_path: Path) -> None:
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+    def test_last_value_wins(self, tmp_path: Path) -> None:
+        handler = _handler(FakeGh([BUSY_TICKET]))
+        assert handler.matches(_input("gh pr create -B dev -B main -H feat", tmp_path)) is True
+
+
+class TestSeveralCreates:
+    COMMAND = "(cd a && gh pr create -H x); (cd b && gh pr create -H y)"
+
+    def _handler(
+        self,
+        answers: dict[Path, list[dict[str, Any]] | None],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> CiBatchingGuardHandler:
+        handler = CiBatchingGuardHandler(runner=FakeGh([]))
+
+        def runner_for(directory: Path) -> FakeGh:
+            prs = answers[directory]
+            return FakeGh(prs or [], fail=prs is None)
+
+        monkeypatch.setattr(handler, "_gh", runner_for)
+        return handler
+
+    def _dirs(self, tmp_path: Path) -> tuple[Path, Path]:
+        a, b = tmp_path / "a", tmp_path / "b"
+        a.mkdir()
+        b.mkdir()
+        return a, b
+
+    def test_failed_first_lookup_does_not_excuse_a_later_deny(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a, b = self._dirs(tmp_path)
+        handler = self._handler({a: None, b: [BUSY_TICKET]}, monkeypatch)
+        result = handler.handle(_input(self.COMMAND, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_all_failing_or_quiet_fails_open(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a, b = self._dirs(tmp_path)
+        handler = self._handler({a: None, b: []}, monkeypatch)
+        result = handler.handle(_input(self.COMMAND, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("could not fully decide" in line for line in result.context)

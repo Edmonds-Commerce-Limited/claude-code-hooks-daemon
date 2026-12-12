@@ -39,6 +39,7 @@ from typing import Any, Final
 
 import yaml
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import AcceptanceTest, GatingResult, TestType
 from claude_code_hooks_daemon.core.branch_block import cached_gh
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
@@ -55,6 +56,7 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import current_branch
 from claude_code_hooks_daemon.utils.github_issue_validity import (
     GhError,
@@ -119,13 +121,20 @@ _URGENT: Final[re.Pattern[str]] = re.compile(r"\A#\s*ci-urgent:(.*)\Z", re.DOTAL
 
 _REPO_ENV: Final[str] = "GH_REPO="
 
-_PR_CREATE_VALUED:Final[frozenset[str]] = frozenset(
-    {
-        "-H", "--head", "-B", "--base", "-t", "--title", "-b", "--body", "-F",
-        "--body-file", "-a", "--assignee", "-l", "--label", "-m", "--milestone",
-        "-p", "--project", "-r", "--reviewer", "-T", "--template", "-R", "--repo",
-    }
-)  # fmt: skip
+#: `gh pr create --help`: the short flags that take a value, by long name.
+_PR_CREATE_VALUED_SHORT: Final[dict[str, str]] = {
+    "a": "assignee", "B": "base", "b": "body", "F": "body-file", "H": "head",
+    "l": "label", "m": "milestone", "p": "project", "r": "reviewer", "t": "title",
+    "T": "template", "R": "repo",
+}  # fmt: skip
+#: Every long flag that takes a value; any other flag is a boolean
+#: (-d/--draft, -f/--fill, --fill-first, --fill-verbose, -w/--web, --dry-run,
+#: --no-maintainer-edit, and -h/--help).
+_PR_CREATE_VALUED_LONG: Final[frozenset[str]] = frozenset(
+    {*_PR_CREATE_VALUED_SHORT.values(), "recover"}
+)
+_END_OF_FLAGS: Final[str] = "--"
+_LOCAL_REMOTE_PREFIXES: Final[tuple[str, ...]] = ("/", ".", "file:")
 _PUSH_VALUED: Final[frozenset[str]] = frozenset(
     {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 )
@@ -201,16 +210,81 @@ class _OpenPr:
     busy: bool
 
 
-def _flag_value(argv: Sequence[str], short: str, long: str) -> str | None:
-    """The value of ``short``/``long`` in ``argv`` (``-H x``, ``--head x``, ``--head=x``)."""
-    for index, word in enumerate(argv):
-        if word.startswith(f"{long}="):
-            return word.split("=", 1)[1]
-        if word in (short, long) and index + 1 < len(argv):
-            return argv[index + 1]
-        if word.startswith(short) and len(word) > len(short):
-            return word[len(short) :]  # attached: `-Bdev`
-    return None
+def _create_flags(argv: Sequence[str]) -> dict[str, str]:
+    """The valued flags of a ``gh pr create`` argv, by long name; the last one wins.
+
+    One walk, as gh's flag parser reads it: the word after every valued flag is
+    its value (so ``--title -Rfoo`` sets the title, not the repository), short
+    flags combine (``-dB dev``, ``-dBdev``, ``-dB=dev``) with the first valued one
+    taking the rest of the word or the next word, and ``--`` ends the flags.
+    """
+    flags: dict[str, str] = {}
+    index = 0
+    while index < len(argv):
+        word = argv[index]
+        index += 1
+        if word == _END_OF_FLAGS:
+            break
+        if word.startswith("--"):
+            name, joined, attached = word[2:].partition("=")
+            if name not in _PR_CREATE_VALUED_LONG:
+                continue
+            if joined:
+                flags[name] = attached
+            elif index < len(argv):
+                flags[name] = argv[index]
+                index += 1
+        elif word.startswith("-") and word != "-":
+            for position, letter in enumerate(word[1:], start=2):
+                long_name = _PR_CREATE_VALUED_SHORT.get(letter)
+                if long_name is None:
+                    continue  # a boolean, or a letter gh would reject
+                rest = word[position:]
+                if rest:
+                    flags[long_name] = rest.removeprefix("=")
+                elif index < len(argv):
+                    flags[long_name] = argv[index]
+                    index += 1
+                break
+    return flags
+
+
+def _repo_slug(value: str) -> str | None:
+    """``owner/name`` (lowercase) from a repository spelling, or None.
+
+    Reads a remote URL (``https://host/o/n(.git)``, ``ssh://git@host/o/n.git``,
+    the scp-like ``git@host:o/n.git`` including host aliases such as
+    ``github.com-lts:o/n.git``) and gh's ``--repo`` forms ``HOST/o/n`` and ``o/n``.
+    """
+    text = value.strip().removesuffix("/").removesuffix(".git")
+    if "://" in text:
+        _scheme, _, rest = text.partition("://")
+        _host, _, text = rest.partition("/")
+    elif ":" in text:
+        text = text.split(":", 1)[1]
+    parts = [part for part in text.split("/") if part]
+    if len(parts) < 2 or len(parts) > 3:
+        return None
+    return "/".join(parts[-2:]).lower()
+
+
+def _origin_slug(directory: Path) -> str | None:
+    """``owner/name`` of ``directory``'s ``origin``, or None when unreadable."""
+    result = run_git(directory, "remote", "get-url", "origin", timeout=Timeout.GIT_CONTEXT)
+    url = result.stdout.strip()
+    if result.returncode != 0 or url.startswith(_LOCAL_REMOTE_PREFIXES):
+        return None  # a local-path remote names no GitHub repository
+    return _repo_slug(url)
+
+
+def _names_other_repository(repo: str, directory: Path) -> bool:
+    """True only when ``repo`` names a repository other than ``directory``'s origin.
+
+    An unreadable or unparseable origin is NOT another repository: the create is
+    judged, never skipped.
+    """
+    origin = _origin_slug(directory)
+    return origin is not None and _repo_slug(repo) != origin
 
 
 def _trailing_comment(command: str) -> str | None:
@@ -245,14 +319,23 @@ def _exempt(branch: str | None) -> bool:
     return branch is not None and (branch == _MAIN or branch.startswith(_EXEMPT_PREFIXES))
 
 
-def _gh_pr_create_argv(step: SimpleCommand) -> tuple[str, ...] | None:
-    """The words after ``gh pr create`` when ``step`` runs it, else None."""
+def _gh_pr_create_argv(step: SimpleCommand) -> tuple[tuple[str, ...], str | None] | None:
+    """The words after ``gh pr create`` and its ``GH_REPO`` value, when ``step`` runs it.
+
+    None when ``step`` is not a ``gh pr create``.
+    """
     words = step.words
+    # Assignments and wrappers interleave (`env GH_REPO=x gh ...`, `X=1 env gh ...`),
+    # so both are peeled until neither moves.
     start = 0
-    while start < len(words) and is_assignment_word(words[start]):
-        start += 1
-    _, offset = peel_command_wrappers(words[start:])
-    argv = words[start + offset :]
+    while True:
+        while start < len(words) and is_assignment_word(words[start]):
+            start += 1
+        _, offset = peel_command_wrappers(words[start:])
+        if offset == 0:
+            break
+        start += offset
+    argv = words[start:]
     if len(argv) < 3 or argv[0].rsplit("/", 1)[-1] != "gh" or argv[1] != "pr":
         return None
     # Flags may sit between `pr` and the subcommand (`gh pr -R x create`); they stay
@@ -264,9 +347,11 @@ def _gh_pr_create_argv(step: SimpleCommand) -> tuple[str, ...] | None:
     if index >= len(rest) or rest[index] != "create":
         return None
     flags, after = rest[:index], rest[index + 1 :]
-    if any(word.startswith(_REPO_ENV) for word in words[: start + offset]):
-        return None  # GH_REPO names another repository, like `--repo`
-    return (*flags, *after)
+    env_repo = None
+    for word in words[:start]:
+        if word.startswith(_REPO_ENV):
+            env_repo = word.removeprefix(_REPO_ENV)
+    return (*flags, *after), env_repo
 
 
 def _step_directory(step: SimpleCommand, cwd: Path) -> Path | None:
@@ -289,13 +374,15 @@ def _step_directory(step: SimpleCommand, cwd: Path) -> Path | None:
     return invocation_directory(run, cwd)
 
 
-def _create_intent(argv: tuple[str, ...], directory: Path) -> _Intent | None:
-    if _flag_value(argv, "-R", "--repo") is not None:
+def _create_intent(argv: tuple[str, ...], env_repo: str | None, directory: Path) -> _Intent | None:
+    flags = _create_flags(argv)
+    repo = flags.get("repo", env_repo)  # `--repo` beats `GH_REPO`, as in gh
+    if repo and _names_other_repository(repo, directory):
         return None  # another repository: its CI is not this guard's to judge
-    base = _flag_value(argv, "-B", "--base")
+    base = flags.get("base")
     if base is not None and base != _MAIN:
         return None
-    head = _flag_value(argv, "-H", "--head")
+    head = flags.get("head")
     branch = head.rsplit(":", 1)[-1] if head else current_branch(directory)
     if branch is None or _exempt(branch):
         return None  # no branch to name (not a repository, detached): fail open
@@ -407,16 +494,16 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         intents: list[_Intent] = []
         for step in simple_commands(command):
             is_push = step.git is not None and step.git.subcommand == "push"
-            argv = _gh_pr_create_argv(step) if wants_create and not is_push else None
-            if not is_push and argv is None:
+            create = _gh_pr_create_argv(step) if wants_create and not is_push else None
+            if not is_push and create is None:
                 continue
             directory = _step_directory(step, cwd)
             if directory is None:
                 continue  # cannot say which repository it runs in: fail open
             if step.git is not None and is_push:
                 intents.extend(_push_intents(step.git, directory))
-            elif argv is not None:
-                intent = _create_intent(argv, directory)
+            elif create is not None:
+                intent = _create_intent(*create, directory)
                 if intent is not None:
                     intents.append(intent)
         return intents
@@ -488,15 +575,21 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
             return GatingResult(
                 decision=Decision.DENY, reason=self._unconditional_reason(creates[0].branch)
             )
-        try:
-            for intent in creates:
+        # Each create is judged on its own lookup: one unreachable repository never
+        # excuses another create's deny. Fail open only when no create denies.
+        unknown: GhError | None = None
+        for intent in creates:
+            try:
                 deny = self._judge_create(intent.directory, intent.branch)
-                if deny is not None:
-                    return GatingResult(decision=Decision.DENY, reason=deny)
-        except GhError as exc:
+            except GhError as exc:
+                unknown = unknown or exc
+                continue
+            if deny is not None:
+                return GatingResult(decision=Decision.DENY, reason=deny)
+        if unknown is not None:
             return unknown_verdict_allow(
                 _GUARD,
-                f"whether pull requests to main have CI running, because {exc}",
+                f"whether pull requests to main have CI running, because {unknown}",
                 f"Batch per {_QA_DOC} anyway; the guard retries gh after "
                 f"{FAILURE_MEMORY_SECONDS:g}s",
             )
