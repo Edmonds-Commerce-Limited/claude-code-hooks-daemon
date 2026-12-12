@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.core.release_authorise import (
     LEDGER_FILE,
     MAX_AGE_MS,
     USED_AUTHORISATION_FILE,
+    InvalidReleaseLine,
     ReleaseAuthoriseError,
     authorise,
     consume_authorisation,
@@ -833,3 +834,40 @@ class TestPendingApprovalIsKept:
         (tmp_path / AUTHORISATION_FILE).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / AUTHORISATION_FILE).write_text(json.dumps(stale), encoding="utf-8")
         assert _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor")).args == ["minor"]
+
+
+class TestRefusalNamesTheClosestLine:
+    """N964 (#658), the safe half: a refused argument's message names the line meant.
+
+    Only the message changes. Every case here refused before and still refuses with
+    the same error type; "auto" stays refused until the gate is widened after the
+    release it would apply to.
+    """
+
+    @pytest.mark.parametrize(
+        ("message", "meant"),
+        [
+            ("/release majro", "/release major"),
+            ("/release pacth", "/release patch"),
+            ("/release MINOR", "/release minor"),
+            ("/release 3.78", "/release 3.78.0"),
+            ("/release accept-wip minor", "/release minor accept-wip"),
+            ("/release minor accpet-wip", "/release minor accept-wip"),
+        ],
+    )
+    def test_a_near_miss_names_the_line_meant(self, message: str, meant: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError) as caught:
+            parse_release_args(message)
+        assert not isinstance(caught.value, InvalidReleaseLine)
+        assert "unrecognised word" in str(caught.value)
+        assert f"did you mean '{meant}'" in str(caught.value)
+
+    @pytest.mark.parametrize("message", ["/release please", "/release minor now please"])
+    def test_a_word_far_from_any_argument_gets_no_guess(self, message: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError) as caught:
+            parse_release_args(message)
+        assert "did you mean" not in str(caught.value)
+
+    def test_auto_is_still_refused(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised word 'auto'"):
+            parse_release_args("/release auto")

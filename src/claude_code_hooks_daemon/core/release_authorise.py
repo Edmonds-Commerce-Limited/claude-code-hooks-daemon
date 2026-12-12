@@ -67,6 +67,10 @@ _RELEASE_WORD: Final = "/release"
 _BUMPS: Final = frozenset({"major", "minor", "patch"})
 _MODES: Final = frozenset({"accept-wip", "hotfix"})
 _VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+#: A version missing its patch number: the refusal suggests the `.0` release (N964).
+_PARTIAL_VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+$")
+#: Edits within which an unrecognised word is taken as a misspelt argument (N964).
+_NEAR_MISS_EDITS: Final = 2
 #: Bumps a hotfix may not take: invoke.sh refuses them, so the parser does too.
 _NOT_HOTFIX_BUMPS: Final = frozenset({"major", "minor"})
 _INVOKE_PREFIX: Final = "bash .claude/skills/release/invoke.sh"
@@ -179,10 +183,64 @@ def _parse_release_line(line: str) -> list[str]:
     for token in rest:
         if any(char.isalnum() for char in token) or "?" in token:
             raise ReleaseAuthoriseError(
-                f"refused: unrecognised word {token!r} after /release "
+                f"refused: unrecognised word {token!r} after /release"
+                f"{_closest_line_hint(args, token)} "
                 f"(commentary belongs on its own line; {_LINE_TO_SEND})"
             )
     return args
+
+
+def _edit_distance(left: str, right: str) -> int:
+    """The Levenshtein distance between two short words."""
+    previous = list(range(len(right) + 1))
+    for row, left_char in enumerate(left, start=1):
+        current = [row]
+        for column, right_char in enumerate(right, start=1):
+            current.append(
+                min(
+                    previous[column] + 1,
+                    current[column - 1] + 1,
+                    previous[column - 1] + (left_char != right_char),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _nearest_argument(word: str) -> str | None:
+    """The one bump or mode within the near-miss distance of ``word``; None when none or tied."""
+    scored = sorted((_edit_distance(word, name), name) for name in _BUMPS | _MODES)
+    best, name = scored[0]
+    if best > _NEAR_MISS_EDITS or (len(scored) > 1 and scored[1][0] == best):
+        return None
+    return name
+
+
+def _closest_line_hint(args: list[str], token: str) -> str:
+    """``; did you mean '/release ...'?`` for a near-miss argument, else "" (N964).
+
+    A hint only: the line is refused either way. No guess is offered for a second
+    bump or mode, for a word far from every argument, or when the guess would be a
+    line the parser refuses (a hotfix that is not a patch).
+    """
+    word = token.lower()
+    bump = next((arg for arg in args if arg in _BUMPS or _VERSION.match(arg)), None)
+    mode = next((arg for arg in args if arg in _MODES), None)
+    guess = f"{word}.0" if _PARTIAL_VERSION.match(word) else _nearest_argument(word)
+    if guess is None:
+        return ""
+    if guess in _MODES:
+        if mode is not None:
+            return ""
+        mode = guess
+    else:
+        if bump is not None:
+            return ""
+        bump = guess
+    if mode == "hotfix" and bump in _NOT_HOTFIX_BUMPS:
+        return ""
+    line = " ".join([_RELEASE_WORD, *(part for part in (bump, mode) if part)])
+    return f"; did you mean {line!r}?"
 
 
 def _release_lines(text: str) -> list[str]:
