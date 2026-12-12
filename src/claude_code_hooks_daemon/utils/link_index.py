@@ -28,11 +28,18 @@ Trust:
   verification drains the events, re-lists exactly the directories named, arms
   and lists any new ones, and so costs time in the changes, not the tree. Each
   directory is watched BEFORE it is listed, so no change falls between the two.
-  The watch is used only where it can be exact: a local filesystem, every
-  directory armed, none unlistable. A queue overflow, a directory renamed or
-  unmounted, the root replaced, a read error or more changed directories than
-  :data:`VERIFY_RELIST_CAP` drops the watch and the call falls back to the full
-  check above (still correct, just slow) while a background rebuild re-arms it.
+  The watch is used only where it can be exact: a local filesystem (not an
+  overlay, whose layers can be written without an event), every directory armed
+  and stat-ed before and after arming, none unlistable. Directories are told
+  apart by inode and watch descriptor, never by path alone: a directory
+  replaced at the same name while the old one is held open (which delays the old
+  one's end event) is listed afresh, and the old one's late end never drops the
+  new one. A mount over a watched directory raises no event, so every drain
+  first polls the mount table. A queue overflow, a directory renamed or
+  unmounted, the root replaced, a mount table change, a read error or more
+  changed directories than :data:`VERIFY_RELIST_CAP` (new ones included) drops
+  the watch and the call falls back to the full check above (still correct,
+  just slow) while a background rebuild re-arms it.
   Chosen over a git-index approach, which cannot see ignored or untracked
   trees (where seeded links live), and over directory mtimes, which still need
   a stat per directory to read.
@@ -108,6 +115,21 @@ class _Applied(Enum):
     LOST = "lost"
     DEADLINE = "deadline"
     OVERFLOW = "overflow"
+
+
+@dataclass
+class _Budget:
+    """What one watched verification may still spend listing directories."""
+
+    deadline: float
+    relisted: int = 0
+
+    def spend(self) -> _Applied:
+        """Count one directory listed; the reason to stop (LOST: too many, DEADLINE) or DONE."""
+        if time.monotonic() > self.deadline:
+            return _Applied.DEADLINE
+        self.relisted += 1
+        return _Applied.LOST if self.relisted > VERIFY_RELIST_CAP else _Applied.DONE
 
 
 @dataclass(frozen=True)
@@ -187,6 +209,24 @@ def _lstat(path: str) -> os.stat_result | OSError:
             level=logging.DEBUG,
         )
         return exc
+
+
+def arm_checked(watch: DirectoryWatch, path: str) -> os.stat_result | None:
+    """Watch directory ``path`` and return its stat, taken before it is listed.
+
+    None unless the watch provably sits on the directory the stat describes: the path
+    is stat-ed before and after it is armed and must name the same ``(st_dev, st_ino)``
+    both times, so a directory swapped in between is never listed under another's watch.
+    """
+    before = _lstat(path)
+    if not isinstance(before, os.stat_result) or not watch.arm(path):
+        return None
+    after = _lstat(path)
+    if not isinstance(after, os.stat_result):
+        return None
+    if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+        return None
+    return after
 
 
 class _LinkKind(Enum):
@@ -376,22 +416,33 @@ class LinkIndex:
     def _apply(self, events: WatchEvents, deadline: float) -> _Applied:
         """Bring the listings up to date with ``events``."""
         for path in sorted(events.gone, key=lambda p: p.count("/")):
+            if self._parent_still_lists(path) and _parent_of(path) not in events.changed:
+                # A directory ended but nothing said its parent changed: not understood.
+                return _Applied.LOST
             self._drop_subtree(path)
-        relisted = 0
+        budget = _Budget(deadline)
         for path in sorted(events.changed, key=lambda p: p.count("/")):
             if path not in self._listings:
                 continue
-            if time.monotonic() > deadline:
-                return _Applied.DEADLINE
-            relisted += 1
-            if relisted > VERIFY_RELIST_CAP:
-                return _Applied.LOST
-            applied = self._refresh(path)
+            spent = budget.spend()
+            if spent is not _Applied.DONE:
+                return spent
+            applied = self._refresh(path, budget)
             if applied is not _Applied.DONE:
                 return applied
         return _Applied.DONE
 
-    def _refresh(self, path: str) -> _Applied:
+    def _parent_still_lists(self, path: str) -> bool:
+        parent = self._listings.get(_parent_of(path))
+        return parent is not None and path in parent.children
+
+    def _arm_and_stat(self, path: str) -> os.stat_result | None:
+        """Watch directory ``path`` and stat it; None unless the watch is on that very directory."""
+        if self._watch is None:
+            return None
+        return arm_checked(self._watch, path)
+
+    def _refresh(self, path: str, budget: _Budget) -> _Applied:
         """List ``path`` again, and arm and list every directory new under it."""
         found = _lstat(path)
         if not isinstance(found, os.stat_result):
@@ -408,13 +459,24 @@ class LinkIndex:
         for child in previous.children:
             if child not in listing.children:
                 self._drop_subtree(child)
-        pending = [child for child in listing.children if child not in self._listings]
+        pending: list[str] = []
+        for child in listing.children:
+            if child not in self._listings:
+                pending.append(child)
+            elif not self._still_the_watched_directory(child):
+                # The name now holds another directory (the old one may be held open, which
+                # delays its end): the old listing and watch are dropped, the new one is read.
+                self._drop_subtree(child)
+                pending.append(child)
         while pending:
+            spent = budget.spend()
+            if spent is not _Applied.DONE:
+                return spent
             child = pending.pop()
-            if self._watch is None or not self._watch.arm(child):
+            seen = self._arm_and_stat(child)
+            if seen is None:
                 return _Applied.LOST
-            seen = _lstat(child)
-            fresh = _list(child, seen if isinstance(seen, os.stat_result) else None)
+            fresh = _list(child, seen)
             if fresh.unlistable:
                 return _Applied.LOST
             self._store(child, fresh)
@@ -422,6 +484,14 @@ class LinkIndex:
                 return _Applied.OVERFLOW
             pending.extend(fresh.children)
         return _Applied.DONE
+
+    def _still_the_watched_directory(self, path: str) -> bool:
+        """Is ``path`` the very directory its stored listing (and watch) describe."""
+        stored = self._listings[path]
+        found = _lstat(path)
+        if stored.identity is None or not isinstance(found, os.stat_result):
+            return False
+        return stored.identity[:2] == (found.st_dev, found.st_ino)
 
     def _verify_locked(self, empty: LinkScanResult) -> Bounded[LinkScanResult]:
         deadline = time.monotonic() + VERIFY_DEADLINE_SECONDS
@@ -510,6 +580,10 @@ class LinkIndex:
         )
 
 
+def _parent_of(path: str) -> str:
+    return str(Path(path).parent)
+
+
 def _holds(listing: _Listing) -> bool:
     """Does ``listing`` count as a directory holding a link."""
     return listing.unlistable or bool(listing.links)
@@ -538,10 +612,14 @@ def build_link_index(root: str) -> LinkIndex:
             return LinkIndex(root, {}, overflowed=True)
         path = queue.popleft()
         # Watched BEFORE it is listed: a change after the listing is then an event.
-        if watch is not None and not watch.arm(path):
-            watch.close()
-            watch = None
-        found = _lstat(path)
+        found: os.stat_result | OSError | None = None
+        if watch is not None:
+            found = arm_checked(watch, path)
+            if found is None:
+                watch.close()
+                watch = None
+        if found is None:
+            found = _lstat(path)
         listing = _list(path, found if isinstance(found, os.stat_result) else None)
         if listing.unlistable and watch is not None:
             watch.close()

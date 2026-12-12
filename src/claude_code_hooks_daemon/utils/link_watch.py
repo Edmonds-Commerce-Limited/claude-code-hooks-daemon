@@ -8,7 +8,8 @@ change, and asking "did anything change" costs one non-blocking read.
 
 The watch never guesses. :meth:`DirectoryWatch.drain` answers ``None`` (cannot
 be trusted) when the kernel queue overflowed, a directory was unmounted or
-renamed (the stored paths would be wrong), or the read failed; the caller then
+renamed (the stored paths would be wrong), the mount table changed (a mount over
+a watched directory raises no event), or the read failed; the caller then
 falls back to the full check. :meth:`DirectoryWatch.arm` refuses a directory it
 cannot watch exactly (a watch limit, a second path to the same directory).
 :func:`watchable_filesystem` limits the watch to local filesystems, where the
@@ -22,6 +23,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import select
 import struct
 import sys
 from dataclasses import dataclass
@@ -34,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 IN_MOVED_FROM: Final[int] = 0x40
 IN_MOVED_TO: Final[int] = 0x80
+IN_ATTRIB: Final[int] = 0x4
 IN_CREATE: Final[int] = 0x100
 IN_DELETE: Final[int] = 0x200
 IN_DELETE_SELF: Final[int] = 0x400
@@ -49,13 +52,25 @@ _IN_CLOEXEC: Final[int] = os.O_CLOEXEC
 
 #: What changes a directory's entries: an entry added, removed, or renamed in or out.
 _ENTRY_EVENTS: Final[int] = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO
+#: IN_ATTRIB is watched so a directory whose own mode changed (``chmod 000``) is
+#: listed again and judged exactly as the full check judges it; an attribute change
+#: of an ENTRY (an event that names one) changes no entry list and is ignored.
 _WATCH_MASK: Final[int] = (
-    _ENTRY_EVENTS | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW
+    _ENTRY_EVENTS | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW
 )
 _HEADER: Final[struct.Struct] = struct.Struct("iIII")
 _READ_SIZE: Final[int] = 65536
 
 #: Filesystems on which the kernel reports every change made to them.
+#:
+#: ``overlay`` is deliberately absent. inotify on an overlay reports what is written
+#: through the merged view, but not a write made straight to one of its layers
+#: (an upper or lower directory), and a guarded agent can reach one: with access to
+#: a container engine's socket it can mount the engine's storage directory into a
+#: container and write a layer. Such a link would appear with no event, so a tree on
+#: an overlay is checked directory by directory, as it was before the watch (slower,
+#: never wrong). A writable project is normally a bind mount of a real filesystem,
+#: which this list does cover.
 LOCAL_FILESYSTEMS: Final[frozenset[str]] = frozenset(
     {
         "ext2",
@@ -65,7 +80,6 @@ LOCAL_FILESYSTEMS: Final[frozenset[str]] = frozenset(
         "btrfs",
         "tmpfs",
         "ramfs",
-        "overlay",
         "f2fs",
         "zfs",
         "reiserfs",
@@ -115,27 +129,74 @@ class WatchEvents:
     gone: frozenset[str]
 
 
-class DirectoryWatch:
-    """An inotify instance and the directories it watches, by absolute path."""
+def _open_mount_table() -> int:
+    """A read-only descriptor on the mount table, for :func:`_mount_table_changed`."""
+    return os.open(_MOUNTINFO, os.O_RDONLY | os.O_CLOEXEC)
 
-    def __init__(self, fd: int) -> None:
+
+def _mount_table_changed(fd: int) -> bool:
+    """Has the mount table changed since ``fd`` was opened.
+
+    The kernel reports a mount or unmount to a poll on the table's descriptor as
+    POLLPRI | POLLERR, and nothing else does: mounting over a watched directory
+    produces no inotify event, and the watch would go on describing the covered
+    directory. A poll that cannot be asked counts as a change (fail closed).
+    """
+    poller = select.poll()
+    poller.register(fd, select.POLLPRI | select.POLLERR)
+    try:
+        return bool(poller.poll(0))
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="a mount table that cannot be polled is treated as changed, so the full check answers",
+            level=logging.DEBUG,
+        )
+        return True
+
+
+class DirectoryWatch:
+    """An inotify instance and the directories it watches, by absolute path.
+
+    Directories are told apart by watch descriptor, never by path alone: a path
+    can name a different directory by the time an event for the old one arrives.
+    """
+
+    def __init__(self, fd: int, mount_table_fd: int) -> None:
         self._fd = fd
+        self._mount_table_fd = mount_table_fd
         self._paths: dict[int, str] = {}
         self._wds: dict[str, int] = {}
         self._closed = False
 
     @classmethod
     def open(cls) -> DirectoryWatch | None:
-        """A new watch, or None where there is no inotify or the kernel refuses one."""
+        """A new watch, or None where there is no inotify or the kernel refuses one.
+
+        The mount table is opened here, before anything is armed, so a mount made
+        after the first directory is watched is seen by every later drain.
+        """
         if sys.platform != "linux":
             return None
         try:
-            return cls(_init())
+            fd = _init()
         except OSError as exc:
             log_and_continue(
                 logger,
                 exc,
                 reason="no directory watch could start, so the link index re-checks every directory instead",
+                level=logging.DEBUG,
+            )
+            return None
+        try:
+            return cls(fd, _open_mount_table())
+        except OSError as exc:
+            os.close(fd)
+            log_and_continue(
+                logger,
+                exc,
+                reason="a watch that cannot see mounts cannot vouch for the tree, so the index re-checks every directory instead",
                 level=logging.DEBUG,
             )
             return None
@@ -162,6 +223,11 @@ class DirectoryWatch:
         if known is not None and known != path:
             # One kernel watch for two paths: an event could not say which one changed.
             return False
+        superseded = self._wds.get(path)
+        if superseded is not None and superseded != wd:
+            # The path now names another directory: the old one's watch is released.
+            self._paths.pop(superseded, None)
+            _rm_watch(self._fd, superseded)
         self._paths[wd] = path
         self._wds[path] = wd
         return True
@@ -178,6 +244,8 @@ class DirectoryWatch:
     def drain(self) -> WatchEvents | None:
         """The changes since the last drain; None when they cannot be told exactly."""
         if self._closed:
+            return None
+        if _mount_table_changed(self._mount_table_fd):
             return None
         changed: set[str] = set()
         gone: set[str] = set()
@@ -215,8 +283,15 @@ class DirectoryWatch:
             if path is None:
                 continue
             if mask & (IN_DELETE_SELF | IN_IGNORED):
-                gone.add(path)
-            if mask & _ENTRY_EVENTS:
+                # This descriptor is finished. The path is reported gone only while
+                # the descriptor is still the one stored for it: an old directory's
+                # delayed end must not drop what now stands at its path.
+                del self._paths[wd]
+                if self._wds.get(path) == wd:
+                    del self._wds[path]
+                    gone.add(path)
+                continue
+            if mask & _ENTRY_EVENTS or (mask & IN_ATTRIB and length == 0):
                 changed.add(path)
         return True
 
@@ -228,6 +303,7 @@ class DirectoryWatch:
         self._paths.clear()
         self._wds.clear()
         os.close(self._fd)
+        os.close(self._mount_table_fd)
 
     def __del__(self) -> None:
         if not getattr(self, "_closed", True):
