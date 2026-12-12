@@ -89,6 +89,7 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
     expand_braces,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    iter_shell_words,
     peel_command_wrappers,
     split_unquoted_spans,
 )
@@ -807,6 +808,8 @@ _GLOB_CHARACTERS: Final[frozenset[str]] = frozenset("*?[")
 #: A redirection with its file glued on (``>/dev/null``, ``2>&1``), and one without (``2>``).
 _REDIRECTION_WORD: Final[re.Pattern[str]] = re.compile(r"\d*(?:&>>?|>>?|<>?|>&|<&)\S+")
 _BARE_REDIRECTION: Final[re.Pattern[str]] = re.compile(r"\d*(?:&>>?|>>?|<>?|>&|<&)")
+#: The start of any redirection word, its operand attached or not (``<<<$'...'``, ``2>f``).
+_REDIRECTION_START: Final[re.Pattern[str]] = re.compile(r"\d*(?:&>|[<>])")
 
 
 #: A segment head that opens a subshell: a ``cd`` behind it ADDS a directory.
@@ -1015,6 +1018,11 @@ def _shell_options(words: list[str]) -> _ShellOptions:
         if word in (_END_OF_OPTIONS, _LONE_DASH):
             index += 1
             break
+        if _REDIRECTION_START.match(word):
+            # `bash <<<$'...' -s`: a redirection, attached or spaced, is no option (nor an
+            # unknown one for its `$`); the stdin reader collects it from every word.
+            index += 2 if _takes_next_word(word) else 1
+            continue
         if not takes_body and _EXPANSION_MARK.search(word):
             # Options only known at run time: any of them may be `-P` or `-i`.
             physical, startup = True, True
@@ -1046,6 +1054,11 @@ def _shell_options(words: list[str]) -> _ShellOptions:
                 elif letter == _SHELL_NAMED_OPTION_SET and name == _PHYSICAL_OPTION:
                     physical = on
     return _ShellOptions(physical, startup, takes_body, reads_stdin, index)
+
+
+def _takes_next_word(word: str) -> bool:
+    """Is ``word`` a redirection operator whose operand is the next word (``<<<``, ``2>``)?"""
+    return word == _HERE_STRING or _BARE_REDIRECTION.fullmatch(word) is not None
 
 
 _SHELL_STDIN_LETTER: Final[str] = "s"
@@ -1104,14 +1117,14 @@ def _stdin_shell_body(words: list[str], producer: str | None, segment: str) -> _
     options = _shell_options(words)
     if options.takes_body:
         return None
-    rest = words[options.index :]
     here_strings: list[str] = []
     redirected: list[str] = []
     operands: list[str] = []
-    index = 0
-    while index < len(rest):
-        word = rest[index]
-        following = rest[index + 1] if index + 1 < len(rest) else ""
+    # Redirections are read wherever they stand, before the options too (`bash <<<'x' -s`).
+    index = 1
+    while index < len(words):
+        word = words[index]
+        following = words[index + 1] if index + 1 < len(words) else ""
         if word == _HERE_STRING:
             here_strings.append(following)
             index += 2
@@ -1124,10 +1137,10 @@ def _stdin_shell_body(words: list[str], producer: str | None, segment: str) -> _
             continue
         elif word.startswith(_INPUT_REDIRECT) and not word.startswith((_HEREDOC, "<(", "<&", "<>")):
             redirected.append(word[1:])
-        elif not _BARE_REDIRECTION.fullmatch(word) and not _REDIRECTION_WORD.fullmatch(word):
-            operands.append(word)
         elif _BARE_REDIRECTION.fullmatch(word):
             index += 1
+        elif not _REDIRECTION_WORD.fullmatch(word) and index >= options.index:
+            operands.append(word)
         index += 1
     if operands and operands[0] in _STDIN_SCRIPTS:
         # The script operand is the shell's own stdin: the rest are its arguments.
@@ -1961,6 +1974,12 @@ def _command_reads(
         tracker.made_links.append(made)
     fed = producer if piped_in else None
     body_flag = _shell_body(words)
+    if body_flag is not None and _body_word_expands(segment, body_flag):
+        raise UncertainReadRootError(
+            body_flag.invocation, "a -c body the outer shell expands before a shell runs it"
+        )
+    if head == _EVAL and _outer_shell_expands(segment):
+        raise UncertainReadRootError(_EVAL, "eval text the outer shell expands before eval runs it")
     shell_body = body_flag or _stdin_shell_body(words, fed, segment)
     if (shell_body is not None or head == _EVAL) and _DECODED_QUOTING.search(segment):
         # `bash -c $'grep -r x\nd'`, `eval $'...'`: the splitter decodes no ANSI-C escape,
@@ -1987,7 +2006,10 @@ def _command_reads(
         if head in _SOURCING:
             _note_sourced_state(head, shell_body.text, tracker)
     elif head == _EVAL:
-        yield from _reads(" ".join(words[1:]), here, depth + 1, tracker)
+        evaluated = " ".join(words[1:])
+        yield from _reads(evaluated, here, depth + 1, tracker)
+        # eval runs in this shell: a move inside it leaves later readers unplaceable.
+        _note_sourced_state(_EVAL, evaluated, tracker)
     elif head in _FIND_COMMANDS:
         if _find_execs_a_reader(words):
             # find hands each link it lists to its command, which may follow it
@@ -2014,6 +2036,28 @@ def _command_reads(
     elif _is_search(words):
         for base in here or (None,):
             yield from _search_reads(words, base, piped_in=piped_in, relocating_env=relocating_env)
+
+
+def _body_word_expands(segment: str, body: _ShellBody) -> bool:
+    """Does the outer shell expand anything in the ``-c`` body word of ``segment``?
+
+    A body with no ``$`` or backtick holds nothing to expand. Otherwise the body
+    word is found as written (counted back from the end past its arguments) and
+    checked with :func:`_outer_shell_expands`; a word that cannot be found or does
+    not unquote to the body counts as expanded.
+    """
+    if not _EXPANSION_MARK.search(body.text):
+        return False
+    written = list(iter_shell_words(segment))
+    position = len(written) - len(body.arguments) - 1
+    raw = written[position] if position >= 0 and None not in written else None
+    if raw is None:
+        return True
+    try:
+        unquoted = linear_shlex.split(raw)
+    except ValueError:
+        return True
+    return unquoted != [body.text] or _outer_shell_expands(raw)
 
 
 def _shell_body_reads(

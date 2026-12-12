@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_certain_roots import (
     _CD,
+    _FROM_C,
     _judge,
     project,
 )
@@ -129,6 +130,27 @@ ANSI_C_ESCAPED_QUOTE_READERS = [
     "eval $'ls\\ngrep -R foo x'",
 ]
 
+#: A here-string attached to its operator is read as the spaced form is: decoded, judged.
+ATTACHED_HERE_STRING_READERS = [
+    "bash <<<$'grep -R foo x'",
+    "bash <<<$'# a\\ngrep -R foo x'",
+    "sh <<<$'grep -R foo x'",
+    "bash -s <<<$'grep -R foo x'",
+    "bash <<<'ls'$'\\n''grep -R foo x'",
+    "bash <<< 'ls'$'\\n''grep -R foo x'",
+    "bash <<<$'grep -R foo \\x78'",
+    "bash <<<$'grep -R foo \\u0078'",
+    "bash >/dev/null <<<$'grep -R foo x'",
+    "bash <<<$'ls' 2>/dev/null <<<$'grep -R foo x'",
+]
+
+#: The same attached spellings handing a shell a script that reads nothing protected.
+ATTACHED_HERE_STRING_EVERYDAY = [
+    "bash <<<$'make test'",
+    "bash <<<'make test'",
+    "bash <<<$'ls\\npwd'",
+]
+
 #: ANSI-C text that cannot be decoded exactly, run by a shell or eval: denied.
 ANSI_C_UNDECODABLE = [
     "eval $'grep -R foo \\u0078'",
@@ -159,6 +181,33 @@ QUOTED_CONTINUATION_EVERYDAY = [
     "bash -c 'echo a \\\nb'",
     "bash -c '# note \\\nls'",
     "bash <<EOF\n# note \\\ngrep -R foo x\nEOF",
+    "bash <<'EOF'\nmake \\\n  test\nEOF",
+    "bash <<'EOF'\necho 'a \\\nb'\nmake test\nEOF",
+    "cat <<'EOF' | bash\nmake \\\n  test\nEOF",
+]
+
+
+def _fed(head: str, body: str, opener: str = "<<'EOF'", closer: str = "EOF") -> str:
+    """``head`` fed a quoted heredoc ``body``, run from the fixture's ``c`` directory."""
+    return f"{_FROM_C}{head} {opener}\n{body}\n{closer}"
+
+
+_CONTINUED_READ = "grep -R foo \\\n../x"
+
+#: A quoted heredoc body a shell runs: the body's bytes are kept as written, and the
+#: shell running it joins a backslash-newline outside the body's own single quotes, so
+#: the read root on the continued line is part of the read.
+FED_BODY_CONTINUATION_READERS = [
+    _fed("bash", _CONTINUED_READ),
+    _fed("cat", _CONTINUED_READ).replace("cat <<'EOF'", "cat <<'EOF' | sh"),
+    _fed("cat", _CONTINUED_READ).replace("cat <<'EOF'", "cat <<'EOF' | bash"),
+    _fed("sou" + "rce " + "/".join(["", "dev", "stdin"]), _CONTINUED_READ),
+    _fed("bash -s", "\t" + _CONTINUED_READ, "<<-'EOF'", "\tEOF"),
+    _fed(". " + "/".join(["", "dev", "stdin"]), _CONTINUED_READ),
+    _fed("bash", _CD + " \\\n..; grep -R foo x"),
+    _fed("bash", _CD + " .. \\\n&& grep -R foo x"),
+    _fed("bash", 'echo "a \\\nb"; ' + _CONTINUED_READ),
+    _fed("bash", "echo 'a \\\n' && " + _CONTINUED_READ),
 ]
 
 _STDIN = "/".join(["", "dev", "stdin"])
@@ -226,7 +275,9 @@ SHELL_FEEDING_EVERYDAY = [
     + EXPANDED_WRITTEN_TEXT
     + ANSI_C_ESCAPED_QUOTE_READERS
     + ANSI_C_UNDECODABLE
+    + ATTACHED_HERE_STRING_READERS
     + QUOTED_CONTINUATION_READERS
+    + FED_BODY_CONTINUATION_READERS
     + SHELL_FEEDING_SHAPES,
 )
 def test_script_text_handed_to_a_shell_is_judged_or_denied(project: Path, command: str) -> None:
@@ -237,6 +288,7 @@ def test_script_text_handed_to_a_shell_is_judged_or_denied(project: Path, comman
     "command",
     LITERAL_DOLLAR_EVERYDAY
     + ANSI_C_EVERYDAY
+    + ATTACHED_HERE_STRING_EVERYDAY
     + QUOTED_CONTINUATION_EVERYDAY
     + SHELL_FEEDING_EVERYDAY,
 )
