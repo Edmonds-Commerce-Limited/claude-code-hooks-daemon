@@ -16,6 +16,7 @@ from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner
 from claude_code_hooks_daemon.core.branch_ladder import LadderThrottle, PressureCache
+from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult
 from claude_code_hooks_daemon.handlers.user_prompt_submit.branch_pool_pressure_prompt import (
     BranchPoolPressurePromptHandler,
 )
@@ -82,6 +83,43 @@ class TestPromptHandler:
         assert len(lines) == 1
         assert "feat" in lines[0]
         assert handler.matches(PROMPT) is False
+
+    def test_the_prompting_session_id_reaches_the_hygiene_scratch_step(
+        self, tmp_path: Path
+    ) -> None:
+        """Review r1: the automatic scratch delete must know whose session is prompting."""
+        seen: list[str | None] = []
+
+        def step(_repo: Path, session_id: str | None) -> ScratchApplyResult:
+            seen.append(session_id)
+            return ScratchApplyResult()
+
+        handler = _handler(tmp_path, 1)
+        handler._hygiene = HygieneRunner(
+            sweep=lambda repo, config: HandoverRemoval(),
+            scratch=step,
+            start=lambda job: job(),
+            clock=lambda: 0.0,
+        )
+        handler.matches({"session_id": "sess-9", "prompt": "hello"})
+        assert seen == ["sess-9"]
+
+    def test_a_prompt_without_a_session_id_passes_none(self, tmp_path: Path) -> None:
+        seen: list[str | None] = []
+
+        def step(_repo: Path, session_id: str | None) -> ScratchApplyResult:
+            seen.append(session_id)
+            return ScratchApplyResult()
+
+        handler = _handler(tmp_path, 1)
+        handler._hygiene = HygieneRunner(
+            sweep=lambda repo, config: HandoverRemoval(),
+            scratch=step,
+            start=lambda job: job(),
+            clock=lambda: 0.0,
+        )
+        handler.matches({"prompt": "hello"})
+        assert seen == [None]
 
     def test_never_terminal(self) -> None:
         assert BranchPoolPressurePromptHandler().terminal is False

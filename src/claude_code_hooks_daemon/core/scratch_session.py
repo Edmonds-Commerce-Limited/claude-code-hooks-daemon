@@ -109,6 +109,17 @@ def is_session_dir_name(name: str) -> bool:
     return _DIR_NAME.fullmatch(name) is not None
 
 
+def is_session_dir_of(name: str, session_id: str) -> bool:
+    """True when ``name`` is a session directory made for ``session_id`` (its 8-char short id).
+
+    False for an id outside the strict charset: no directory is then taken to be its own.
+    """
+    match = _DIR_NAME.fullmatch(name)
+    if match is None or _SESSION_ID.fullmatch(session_id) is None:
+        return False
+    return match.group(1) == session_id[:_SHORT_ID_LENGTH]
+
+
 def check_entry_name(name: str) -> str:
     """``name`` if it is one safe path segment; raises SessionError otherwise."""
     if _ENTRY_NAME.fullmatch(name) is None or name in (".", ".."):
