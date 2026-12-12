@@ -11031,3 +11031,23 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. Forging the record is a deliberate deviation on top of the one the check already catches.
 
 **Status**: ⬜ Open. Wanted: a `write_protected_paths` entry for `untracked/release-route`, so only invoke.sh's own write reaches it.
+
+### N964 — a mistyped /release argument is refused without naming the closest valid one, and "auto" is refused
+
+**Source**: triage of #658 (the retired a4f065f0 branch's ideas), 12 December 2026 (Plan 00474).
+
+**Evidence**: Since #656, `parse_release_args` refuses `/release majro`, `/release 3.78`, `/release MINOR` and `/release accept-wip minor` with the same "unrecognised word" text, so #658's headline (a typo authorising an auto bump) no longer holds. Two asks remain. The refusal does not name the argument the human most likely meant (within two edits of a bump or mode, or a version missing its patch number). `/release auto` is refused, although "auto" is the release skill's own default and means the same as no bump.
+
+**Severity**: LOW. Every case refuses safely; the cost is one extra message from the human.
+
+**Status**: ⬜ Open. Wanted: the refusal names the closest valid argument (and says arguments are lower-case, bump before mode, when that is the cause), and "auto" is accepted as no bump; recreate the retired branch's unit tests for both (#658 lists its commits).
+
+### N965 — a release line ending in a thinking emoji is accepted, while one ending in "?" is refused
+
+**Source**: triage of #658, 12 December 2026 (Plan 00474).
+
+**Evidence**: `/release minor?` is refused as a question, but `/release minor 🤔` and `/release minor :)` authorise a minor release, because only "?" and alphanumeric words count after the arguments. A thinking or questioning emoji says the same thing as "?".
+
+**Severity**: LOW. It takes a human to append the emoji to a line they otherwise typed as a command.
+
+**Status**: ⬜ Open. Wanted: decide whether any non-punctuation symbol after the arguments refuses like "?"; if so, refuse it with the line to send.
