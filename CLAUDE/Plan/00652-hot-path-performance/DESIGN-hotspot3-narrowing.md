@@ -4,7 +4,9 @@ Plan 00652 Task 2.8. This is a design only, with no code. The inotify watch inde
 frozen (see the Task 2.8 "Frozen" note in [PLAN.md](PLAN.md) and the two reports in `subagent-reports/`). This
 document looks for a cheaper approach whose correctness follows from what it computes, not from case-by-case reasoning
 about stale state. Its security review returned SAFE WITH CONDITIONS; the conditions are requirements R1 to R4 in
-section 3.
+section 3. The re-review of the amended design
+([security review 4](subagent-reports/261212-security-review-4-amended-design.md)) returned PASS WITH EDITS; its
+edits E1 to E5 are folded into R1 to R4 and the section 4 tests.
 
 ## 1. What the scan answers, and the invariant
 
@@ -253,6 +255,14 @@ deadline. The recommendation holds only with these four requirements. The tests 
     are shared instead, a result for scope `H` is reused for scope `N` only when `N == H` or
     `N.startswith(H.rstrip('/') + '/')`, never a bare string-prefix test, which would treat a sibling whose name
     merely starts with `H`'s name as contained.
+  - Reuse replaces only the directory's identity check and re-listing. Every scoped BFS still visits every directory
+    in its own scope, including ones already proved in this judgement, and reports all of their links. No directory,
+    subtree or link is left out of a scope's answer because an earlier scope or read in the same judgement visited it.
+    Today's once-per-`_Links` cache (`_scan_read` / `_indexed`) is replaced by the share, not kept beside it (review
+    4, E1).
+  - Only a listing that the index's per-directory proof produced or confirmed in this judgement enters the share. It
+    is keyed in the index's spelling, the same key `verify_under` looks it up by. Results of the fallback `_walk`,
+    which is spelled lexically, never enter the share (review 4, E2).
   - Only a complete result is reused. A stopped result is never filtered as if complete.
   - The share is a context variable set per `protected_reached` (or `reached_through_links`) call. It is separate
     from `_link_scan_scope`, whose dict is keyed by project root and feeds `scan_project_links`, which needs the whole
@@ -264,6 +274,12 @@ deadline. The recommendation holds only with these four requirements. The tests 
   the 2 s `DEADLINE_SECONDS`. It fails closed at the chain deadline, so there is no leak, but stragglers holding the index lock can
   saturate dispatch and deny every call: an availability cost today's code does not have. Required:
   - Check the judgement deadline before every `beneath`, and pass `min(remaining judgement deadline, VERIFY_DEADLINE_SECONDS)` into `verify_under`.
+  - When the judgement deadline has passed before a `beneath`, the judgement stops and the read fails closed. Links
+    collected so far are never returned as an answer. A scoped verify stopped because the judgement's remaining budget
+    ran out, rather than because `VERIFY_DEADLINE_SECONDS` was exceeded, neither releases the index nor starts a
+    rebuild. Its reason is distinguishable from the index's own deadline miss. Today's `link_scan_for` releases and
+    rebuilds after any deadline stop, so without this a tree crafted to exhaust the judgement budget could keep
+    whole-project builds running one after another (review 4, E3).
   - Share proven directories across the judgement (R1's preferred shape), so total work per judgement is at most one
     whole verify. Alternatively, switch to a single whole verify once the scoped directories visited exceed the
     index's size.
@@ -273,7 +289,12 @@ deadline. The recommendation holds only with these four requirements. The tests 
   trees persist until a whole verify runs, and the index can grow past `BUILD_DIRECTORY_CAP` unchecked, since the
   overflow check counts only the current call's `seen`. Required:
   - On a complete scoped verify, delete every key strictly under the scope that is not in `seen`, then insert `seen`.
-  - Count the index's total size against `BUILD_DIRECTORY_CAP`.
+  - Count the index's total size against `BUILD_DIRECTORY_CAP`. Exceeding the cap takes today's overflow path: the
+    result is stopped, the index is marked overflowed and cleared, and the rebuild is subject to the existing retry
+    delay. Listings are never silently truncated or evicted to fit (review 4, E4).
+  - For a scope whose lstat shows a non-directory or ENOENT/ENOTDIR (the empty finished result), the write-back either
+    removes the stored keys at and under the scope or writes nothing. The implementation states which. Both are safe,
+    because no stored listing is trusted without its identity check in the current call (review 4, E4).
   - A stopped scoped verify writes nothing, as `_verify_locked` writes nothing on any early return today.
   - Tests: section 4 items 1 and 6.
 - **R4 (review F4): derive the scope from the real path only, and stop on a scope that is a link.** Verifying the
@@ -281,8 +302,10 @@ deadline. The recommendation holds only with these four requirements. The tests 
   swapped for a link after the `realpath` is within the accepted race, yet answering a link as "no links" is the wrong
   default to code in. Required:
   - The scope comes only from `_in_project(os.path.realpath(R))`. A real path outside the project keeps `_walk`.
-  - In `verify_under`, an lstat of the scope showing `S_ISLNK` stops the result (deny) or re-resolves. It never
-    returns the non-directory empty result.
+  - In `verify_under`, an lstat of the scope showing `S_ISLNK` stops the result, which then takes the same path as
+    every other stopped scoped result (the bounded fresh walk under the judgement deadline, or a deny). It never
+    returns the non-directory empty result. At most one re-resolve is allowed. If the re-resolved scope is again a
+    link, the result stops (review 4, E5).
   - Keep the assertion that the scope equals its own realpath in the index's spelling.
   - Tests: section 4 item 7.
 
@@ -337,22 +360,28 @@ descriptions.
    warm index and inside the racy window. Run a scoped verify of a random scope before each whole verify, to exercise
    the write-back, and assert the resulting index's whole verify equals a fresh build.
 2. **C2 keying** (R1). Every way a shared result could be reused for a scope it does not cover denies as today: a
-   followed directory link's target, a chain and a loop of directory links, two read roots in one command, and two
-   sibling directories whose names share a prefix.
+   followed directory link's target, a chain and a loop of directory links, two read roots in one command, two
+   sibling directories whose names share a prefix, and two reads in one call that differ in link-follow mode, the
+   second over a scope nested in the first's, with a directory link only the second follows (review 4, E1). A result
+   of the fallback `_walk` never enters the share (review 4, E2).
 3. **C2 isolation** (R1). No scoped result appears in `_link_scan_scope`. `scan_project_links` returns a
    whole-project scan after a scoped read in the same call. The share is gone after the call and is not visible from
    another thread or context.
 4. **Stopped results** (R1). A stopped scoped result is never reused for a nested scope. An unlistable directory
    inside the scope denies. An unlistable directory outside the scope does not affect the scoped answer.
 5. **Deadline** (R2). A tree built to maximise overlapping scoped verifies answers within `DEADLINE_SECONDS` plus a
-   small margin, or fails closed. The total directories proved per judgement is at most the whole index's size.
+   small margin, or fails closed. The total directories proved per judgement is at most the whole index's size. A
+   passed judgement deadline denies and never returns a partial answer, and repeated judgement-budget stops start no
+   index build (review 4, E3).
 6. **Write-back hygiene** (R3). After a scoped verify of a subtree whose children were deleted, no key under it
    remains that the filesystem lacks. A stopped scoped verify writes nothing. The index's total size is counted
-   against `BUILD_DIRECTORY_CAP`.
+   against `BUILD_DIRECTORY_CAP`, and exceeding it takes today's overflow path with no listing truncated or evicted.
+   The write-back for a scope that is a file or missing does what the implementation states (review 4, E4).
 7. **Scope shapes** (R4). Each gives today's verdict: a symlinked ancestor, a root that is a link, a file root, a
    missing root, a root swapped for a link between the `realpath` and the lstat (must stop, not return empty), a glob
    whose literal directory is a link out of the project, a root above the project, a root outside it, and a physical
-   `..` read.
+   `..` read. A scope that is a link re-resolves at most once, and a stop takes the normal stopped-result path
+   (review 4, E5).
 8. **The frozen branch's reproductions as a regression corpus.** Every case in `review1_drive.py`,
    `review1_e2e.py` and `review2_drive.py`, read with
    `git show 6956217b3:CLAUDE/Plan/00652-hot-path-performance/evidence/task-2-8-watch-index/<file>` from

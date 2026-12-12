@@ -208,7 +208,9 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   - [ ] Design for a correct-by-construction narrowing: [DESIGN-hotspot3-narrowing.md](DESIGN-hotspot3-narrowing.md).
     Design security review: SAFE WITH CONDITIONS
     ([report](subagent-reports/261212-security-review-3-narrowing-design.md)); its conditions are folded into the
-    design as requirements R1 to R4 with their required tests. Implementation awaits the coordinator's go.
+    design as requirements R1 to R4 with their required tests. Re-review of the amended design: PASS WITH EDITS
+    ([report](subagent-reports/261212-security-review-4-amended-design.md)); its edits E1 to E5 are applied. The
+    implementation follows the guard fix and lands after v3.80.0.
 
 ### Phase 3: Re-baseline
 
