@@ -210,7 +210,8 @@ checked by local QA on its own branch. Ready tickets are merged into one
 release or batch branch, and that branch goes through CI once, as a whole.
 
 The project handler `ci_batching_guard` (Plan 00653) enforces this on
-`gh pr create`. It has two levels of strictness, chosen by a project-level setting:
+`gh pr create`. It has two levels of strictness, chosen by `mode:` in
+`.claude/project-handlers/pre_tool_use/ci_batching_guard.settings.yaml`:
 
 - **conditional** (the default): a pull request to `main` from a branch outside
   `batch/*` and `release/*` is denied while another non-release pull request

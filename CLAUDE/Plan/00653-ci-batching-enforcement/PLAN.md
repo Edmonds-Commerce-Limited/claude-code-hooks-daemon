@@ -45,7 +45,7 @@ shape. The evidence is in [EVIDENCE.md](EVIDENCE.md).
 
 Gap list: [JOURNAL/2026-12-12/043659Z-decision-16558b.md](JOURNAL/2026-12-12/043659Z-decision-16558b.md). Lands after v3.80.0.
 
-- [ ] 🔄 **Task 1.5**: A project-level strictness setting: `conditional` (the default, today's deny while another pull request's CI is busy) or `unconditional` (deny every pull request to main from outside `batch/*` and `release/*`, with no `gh` call). It changes only on the owner's ruling.
+- [x] ✅ **Task 1.5**: A project-level strictness setting, `mode:` in `ci_batching_guard.settings.yaml` beside the handler: `conditional` (the default, today's deny while another pull request's CI is busy) or `unconditional` (deny every pull request to main from outside `batch/*` and `release/*`, with no `gh` call). It changes only on the owner's ruling.
 - [x] ✅ **Task 1.6**: Docs state the rule as a paraphrase, cited "owner rule, 2026-12-09", and say the strictness is pending the owner. [QA.md](../../QA.md) holds the canonical text; [AgentTeam.md](../../AgentTeam.md) points to it.
 - [x] ✅ **Task 1.7**: A reproducible counting recipe for the promotion criteria, with a second measurement ([EVIDENCE.md](EVIDENCE.md)).
 - [ ] ⬜ **Task 1.8** (follow-up, coordinator ruling): check "local QA on the ticket branch" when a ticket is merged into `batch/*`, for example by requiring a passing targeted `llm_qa.py` record for the ticket's head.
