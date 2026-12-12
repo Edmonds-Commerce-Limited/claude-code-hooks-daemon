@@ -60,7 +60,7 @@ SHAPES = [
     f"{_CD} {_REPO} && cat shellscripts/toolbox/README.txt",
     f"{_CD} {_REPO}; source shellscripts/toolbox/lib.sh",
     f"{_CD} {_REPO} && ./shellscripts/toolbox/run.sh",
-    f"push{_CD} {_REPO} && shellscripts/toolbox/run.sh",
+    f"push{_CD[1:]} {_REPO} && shellscripts/toolbox/run.sh",
 ]
 
 #: A script preamble in the reported style.

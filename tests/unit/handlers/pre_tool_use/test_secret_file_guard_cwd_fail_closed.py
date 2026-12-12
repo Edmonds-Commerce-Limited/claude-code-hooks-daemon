@@ -541,6 +541,9 @@ class TestAWideGlobbedDirectoryChange:
 
         # A cap the whole tree fits under, so the computed move's scan completes.
         monkeypatch.setattr(sfm, "LINK_SCAN_DIRECTORY_CAP", 20_000)
+        # The walk's bounds are under test, not its time: a scan this wide may outrun the
+        # evaluation deadline, which would deny the command before its reads are listed.
+        monkeypatch.setattr(recursive_search, "EVALUATION_DEADLINE_SECONDS", 60.0)
         reads = recursive_search.search_reads("cd t/*/*/*; grep -r x .", str(wide.worktree))
         assert len(reads) <= 2 * sfm.LINK_DIRECTORY_CAP
         assert not any("/t/" in read.root for read in reads)

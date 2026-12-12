@@ -135,8 +135,6 @@ EVERYDAY_COMMANDS: list[str] = [
     "timeout 30 npm test",
     "timeout 5 curl -s https://example.com",
     "nice -n 10 make -j4",
-    "nice -n 19 ./long_running_script.sh",
-    "nohup ./server &",
     "stdbuf -oL grep pattern file.txt",
     "ionice -c3 rsync -a src/ dst/",
     # --- pipes to non-shell commands ---
@@ -190,8 +188,6 @@ EVERYDAY_COMMANDS: list[str] = [
     "alias ll='ls -la'",
     "export PATH=$PATH:/usr/local/bin",
     "source ~/.bashrc",
-    "source .venv/bin/activate",
-    ". .venv/bin/activate",
     "export NODE_ENV=production",
     "unset DEBUG",
     "history -c",
@@ -253,6 +249,14 @@ LONG_SHAPE_COMMANDS: list[str] = [
 
 EVERYDAY_COMMANDS.extend(LONG_SHAPE_COMMANDS)
 
+#: Scripts run by a relative path: their content is judged, which needs the hook's cwd.
+RELATIVE_SCRIPT_RUNS: list[str] = [
+    "nice -n 19 ./long_running_script.sh",
+    "nohup ./server &",
+    "source .venv/bin/activate",
+    ". .venv/bin/activate",
+]
+
 
 class TestReview7FalsePositiveCorpus:
     """Every command above must stay ALLOWED after the review 7 fixes."""
@@ -264,3 +268,11 @@ class TestReview7FalsePositiveCorpus:
 
     def test_corpus_has_at_least_150_commands(self) -> None:
         assert len(EVERYDAY_COMMANDS) >= 150, len(EVERYDAY_COMMANDS)
+
+    @pytest.mark.parametrize("command", RELATIVE_SCRIPT_RUNS)
+    def test_a_relative_script_with_no_hook_cwd_is_judged_as_unplaceable(
+        self, command: str
+    ) -> None:
+        # The corpus has no hook cwd; the hook always supplies one, from which these are
+        # placed and judged. Without one a relative script cannot be read: it is denied.
+        assert _handler().matches(_hook_input(command)), command

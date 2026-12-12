@@ -231,10 +231,13 @@ class TestBash:
         cmd = "python3 -c \"print(open('.claude/block-words.secret').read())\""
         assert handler.matches(_hook_input("Bash", {"command": cmd}))
 
-    def test_secret_meta_helper_is_allowed(self) -> None:
+    def test_secret_meta_helper_with_no_hook_cwd_cannot_be_placed(self) -> None:
+        # The helper is a script run by a relative path; with no cwd it cannot be read
+        # and judged. The hook supplies a cwd, from which the shipped helper is allowed
+        # (test_secret_file_guard_script_judgement).
         handler = _handler()
         cmd = "bin/hooks-daemon secret-meta .vault-pass"
-        assert not handler.matches(_hook_input("Bash", {"command": cmd}))
+        assert handler.matches(_hook_input("Bash", {"command": cmd}))
 
     def test_ansible_playbook_consumer_is_allowed(self) -> None:
         handler = _handler()
