@@ -11091,3 +11091,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW.
 
 **Status**: ⬜ Open. Wanted: port the test from `3ec52c37c` to main's function names.
+
+### N970 — `R-SECRET-BASH-MENTION` matches a whole multi-line prose argument as one path token
+
+**Source**: a teamchat send from the main thread, 12 December 2026.
+
+**Evidence**: `printf '%s' "<a 1,500-character status report>" | teamchat reply '<id>'` was denied as mentioning "a vault password file (entry 2 of 6 in the effective list)". The matched token is the entire quoted report, starting at line 1, column 14. The report names no protected path: it is prose about branches, commits, niggles and timings. The same text sent through `teamchat reply '<id>' < file` was not judged, as expected. The guard seems to treat any quoted argument as a candidate path, and to match a protected-path glob somewhere inside a long free-text string.
+
+**Severity**: LOW. The fix for the sender is easy (send from a file), but the deny claims a secret was mentioned when none was, and this teaches agents to route text around the guard.
+
+**Status**: ⬜ Open. Wanted, test first: only judge a token as a path when it is shaped like one (no whitespace runs or newlines, or a path-like prefix). Or match protected globs against the token's path-shaped words rather than against the whole string, keeping every real mention, quoted or not, still denied. Reproduce with invented prose; do not put a real protected name in the test.
