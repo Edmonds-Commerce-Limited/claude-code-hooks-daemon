@@ -36,6 +36,7 @@ import re
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Final
 
 from claude_code_hooks_daemon.utils import linear_shlex, path_exclusion
@@ -588,7 +589,12 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
     reset = _rg_config_named.set(RG_CONFIG_ENV in command)
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)
     follow_reset = _follow_steering_named.set(_FOLLOW_STEERING.search(command) is not None)
-    tracker = _SearchCwds(cwd, cdpath=CDPATH_VARIABLE in command, command=command)
+    tracker = _SearchCwds(
+        cwd,
+        cdpath=CDPATH_VARIABLE in command,
+        command=command,
+        physical_possible=_PHYSICAL_STEERING.search(command) is not None,
+    )
     try:
         # One link scan for the command's many computed moves, even outside a guard's scope.
         with link_scan_scope():
@@ -597,12 +603,34 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
         _follow_steering_named.reset(follow_reset)
         _git_environment_named.reset(git_reset)
         _rg_config_named.reset(reset)
+    if tracker.physical_places:
+        reads = _marked_physical(reads, tracker.physical_places)
     if not any(read.glob for read in reads):
         return reads
     default_expansion = default_glob_semantics(command)
     return [
         replace(read, default_expansion=default_expansion) if read.glob else read for read in reads
     ]
+
+
+def _marked_physical(reads: list[Read], places: Sequence[str]) -> list[Read]:
+    """``reads`` with each one at or below a physical landing place marked ``physical``.
+
+    A move that followed a link may land outside the project, where the index lists
+    nothing: such a read is judged as a ``link/..`` root is (:func:`protected_reached`).
+    """
+    return [
+        (
+            read
+            if read.physical or not any(_at_or_below(read.root, place) for place in places)
+            else replace(read, physical=True)
+        )
+        for read in reads
+    ]
+
+
+def _at_or_below(path: str, place: str) -> bool:
+    return path == place or path.startswith(place.rstrip("/") + "/")
 
 
 def protected_reached(
@@ -735,10 +763,105 @@ def _substitution_bodies(segment: str) -> list[str]:
     return bodies
 
 
+class _Resolution(Enum):
+    """How a directory change resolves a ``..`` that follows a link.
+
+    LOGICAL steps out of the link's spelling (bash's default ``cd``), PHYSICAL out of
+    its target (``cd -P``, ``set -P``, ``chdir``), BOTH when either may be true.
+    """
+
+    LOGICAL = "logical"
+    PHYSICAL = "physical"
+    BOTH = "both"
+
+
+_CD: Final[str] = "cd"
+_PUSHD: Final[str] = "pushd"
+#: The ``pushd`` option bash accepts; any other (``-P``) fails, and the shell stays.
+_PUSHD_NO_CHANGE: Final[str] = "-n"
+_SET: Final[str] = "set"
+_SHOPT: Final[str] = "shopt"
+_PHYSICAL_OPTION: Final[str] = "physical"
+_PHYSICAL_FLAG: Final[str] = "P"
+_LOGICAL_FLAG: Final[str] = "L"
+_SET_OPTION_NAME_FLAG: Final[str] = "o"
+#: Words that may turn physical resolution on where no ``set`` word is read (a shell's own
+#: ``-o physical``, an inherited SHELLOPTS): every move is then judged both ways.
+_PHYSICAL_STEERING: Final[re.Pattern[str]] = re.compile(r"\bphysical\b|SHELLOPTS")
+
+
+def _change_resolution(words: list[str], start: int, physical_possible: bool) -> _Resolution:
+    """How the ``cd``/``pushd`` at ``words[start - 1]`` resolves its operand.
+
+    ``cd``'s last ``-L``/``-P`` decides; with neither, the shell's mode does.
+    """
+    explicit = ""
+    if posixpath.basename(words[start - 1]) == _CD:
+        for word in words[start:]:
+            if word == _END_OF_OPTIONS or word == "-" or not word.startswith("-"):
+                break
+            for letter in word[1:]:
+                if letter in (_PHYSICAL_FLAG, _LOGICAL_FLAG):
+                    explicit = letter
+    if explicit == _PHYSICAL_FLAG:
+        return _Resolution.PHYSICAL
+    if explicit == _LOGICAL_FLAG or not physical_possible:
+        return _Resolution.LOGICAL
+    return _Resolution.BOTH
+
+
+def _pushd_refused(words: list[str], start: int) -> bool:
+    """Does the ``pushd`` at ``words[start - 1]`` carry an option bash rejects, so stays put?"""
+    if posixpath.basename(words[start - 1]) != _PUSHD:
+        return False
+    for word in words[start:]:
+        if word == _END_OF_OPTIONS or not word.startswith("-") or word[1:].isdigit():
+            return False
+        if word != _PUSHD_NO_CHANGE:
+            return True
+    return False
+
+
+def _physical_after_set(arguments: list[str], physical_possible: bool) -> bool:
+    """Whether a ``cd`` may resolve physically after ``set`` with ``arguments``.
+
+    ``-P``/``-o physical`` turn it on and ``+P``/``+o physical`` off; the first word
+    that is not an option ends them. A word carrying an expansion may be either.
+    """
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if _EXPANSION_ROOT.search(word):
+            return True
+        if word in (_END_OF_OPTIONS, "-") or not word.startswith(("-", "+")):
+            break
+        on = word.startswith("-")
+        if _PHYSICAL_FLAG in word[1:]:
+            physical_possible = on
+        if _SET_OPTION_NAME_FLAG in word[1:]:
+            index += 1
+            name = arguments[index] if index < len(arguments) else ""
+            if _EXPANSION_ROOT.search(name):
+                return True
+            if name == _PHYSICAL_OPTION:
+                physical_possible = on
+        index += 1
+    return physical_possible
+
+
+def _physical_after_shopt(arguments: list[str], physical_possible: bool) -> bool:
+    """``shopt -o`` reaches ``set``'s options: naming ``physical`` (or an expansion) may set it."""
+    if any(_EXPANSION_ROOT.search(word) or word == _PHYSICAL_OPTION for word in arguments):
+        return True
+    return physical_possible
+
+
 def _directory_change(
     words: list[str], start: int, current: tuple[str, ...], cwds: "_SearchCwds"
 ) -> tuple[str, ...]:
     """Where a ``cd``/``pushd`` at ``words[start - 1]`` leaves the search, from each of ``current``."""
+    if _pushd_refused(words, start):
+        return current
     operands = _operands(words[start:])
     if not operands or operands[0] == "-":
         return cwds.indeterminate()
@@ -752,7 +875,8 @@ def _directory_change(
         root = path_exclusion.resolve_project_root()
         above = (ancestor for base in current for ancestor in directory_ancestors(base, root))
         return tuple(dict.fromkeys((*above, *cwds.indeterminate())))
-    return cwds.moved(operands[0], current)
+    resolution = _change_resolution(words, start, cwds.physical_possible)
+    return cwds.moved(operands[0], current, resolution)
 
 
 _POPD: Final[str] = "popd"
@@ -820,6 +944,10 @@ class _SearchCwds:
     computed_links: list[str] = field(default_factory=list)
     # Links earlier statements of the command create: the filesystem the hook sees lacks them.
     made_links: list[_MadeLink] = field(default_factory=list)
+    # A `cd` may resolve physically (`set -P`, or a mode the hook cannot rule out).
+    physical_possible: bool = False
+    # Where a physical move landed apart from the lexical place: a read below one is physical.
+    physical_places: list[str] = field(default_factory=list)
 
     def indeterminate(self) -> tuple[str, ...]:
         """A move that cannot be placed: the project root, every named target and the hook cwd.
@@ -844,7 +972,13 @@ class _SearchCwds:
         found = [root, *self.targets, self.hook_cwd, *linked]
         return tuple(dict.fromkeys(path for path in found if path and posixpath.isabs(path)))
 
-    def moved(self, target: str, current: tuple[str, ...]) -> tuple[str, ...]:
+    def moved(
+        self,
+        target: str,
+        current: tuple[str, ...],
+        resolution: _Resolution = _Resolution.LOGICAL,
+    ) -> tuple[str, ...]:
+        """Where a move to ``target`` leaves the search, from each of ``current``."""
         outside = place_outside_project(target, self.command)
         if outside:
             # Plan 00623: ~, $HOME or $TMPDIR outside the project is placed there, and
@@ -856,14 +990,20 @@ class _SearchCwds:
             return tuple(dict.fromkeys((*self.indeterminate(), *current)))
         if self.cdpath and not posixpath.isabs(target):
             # Review 614c N3: bash may find a relative operand under a CDPATH entry instead.
-            return tuple(dict.fromkeys((*self._moved(target, current), *self.indeterminate())))
-        return self._moved(target, current)
+            return tuple(
+                dict.fromkeys((*self._moved(target, current, resolution), *self.indeterminate()))
+            )
+        return self._moved(target, current, resolution)
 
-    def _moved(self, target: str, current: tuple[str, ...]) -> tuple[str, ...]:
+    def _moved(
+        self, target: str, current: tuple[str, ...], resolution: _Resolution
+    ) -> tuple[str, ...]:
         bases: tuple[str | None, ...] = current or (None,)
         if any(char in _GLOB_CHARACTERS for char in target):
             return self._globbed(target, bases)
-        placed = [(base, _place(target, base)) for base in bases]
+        placed = [
+            (base, path) for base in bases for path in self._placements(target, base, resolution)
+        ]
         result = tuple(dict.fromkeys(path for _base, path in placed if path is not None))
         if not result:
             return self.indeterminate()
@@ -877,8 +1017,63 @@ class _SearchCwds:
         ]
         return tuple(dict.fromkeys((*result, *stayed)))
 
+    def _placements(
+        self, target: str, base: str | None, resolution: _Resolution
+    ) -> tuple[str | None, ...]:
+        """Where a move to ``target`` from ``base`` lands under ``resolution``.
+
+        A logical move whose place is no directory falls back to the physical path, as
+        bash's ``cd`` does, so ``link/../name`` may land beside the link's target. Only a
+        ``..`` makes the two differ, and only then is the filesystem asked.
+        """
+        logical = _place(target, base)
+        if resolution is _Resolution.LOGICAL and (
+            _PARENT not in target.split("/")
+            or (logical is not None and path_is_dir(logical, unreadable_means=False))
+        ):
+            return (logical,)
+        physical = _physical_place(target, base)
+        if physical is not None and physical != logical:
+            self.physical_places.append(physical)
+        if resolution is _Resolution.PHYSICAL:
+            return (physical,)
+        return (logical, physical)
+
     def _globbed(self, target: str, bases: tuple[str | None, ...]) -> tuple[str, ...]:
-        """The directories a globbed ``cd`` target matches from each base, as bash expands it."""
+        """The directories a globbed ``cd`` target matches from each base, as bash expands it.
+
+        Bash expands the glob physically, so a ``..`` after a link also lists the
+        directories beside the link's target: those are added to the lexical answer.
+        """
+        stayed = tuple(base for base in bases if base is not None)
+        beside_targets = self._physical_glob_matches(target, bases)
+        if beside_targets is None:
+            return tuple(dict.fromkeys((*self.indeterminate(), *stayed)))
+        return tuple(dict.fromkeys((*self._lexical_globbed(target, bases), *beside_targets)))
+
+    def _physical_glob_matches(
+        self, target: str, bases: tuple[str | None, ...]
+    ) -> tuple[str, ...] | None:
+        """The directories a glob after ``link/..`` matches beside each target; None: unplaceable."""
+        matched: dict[str, None] = {}
+        for base in bases:
+            anchored = _anchored(target, base, _EXPANSION_ROOT)
+            if anchored is None or _PARENT not in anchored.split("/"):
+                continue
+            if _parent_follows_wildcard(anchored):
+                return None
+            physical = _physical_glob(anchored)
+            if physical is None:
+                continue
+            found = expand_directory_glob("/", physical)
+            if not found.complete:
+                return None
+            matched.update(dict.fromkeys(found.value))
+        self.physical_places.extend(matched)
+        self.targets.extend(matched)
+        return tuple(matched)
+
+    def _lexical_globbed(self, target: str, bases: tuple[str | None, ...]) -> tuple[str, ...]:
         stayed = tuple(base for base in bases if base is not None)
         matched: dict[str, None] = {}
         for base in bases:
@@ -917,11 +1112,14 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
     feeder: tuple[str, ...] | None = None
     current = cwds
     saved: list[tuple[str, ...]] = []
+    # The resolution mode each open subshell started with: a `set +P` inside one ends there.
+    saved_modes: list[bool] = []
     for raw, piped_in in command_segments(command):
         for body in _substitution_bodies(raw):
             yield from _reads(body, current, depth + 1, tracker)
         segment, opens, closes = _unwrapped(raw)
         saved.extend([current] * opens)
+        saved_modes.extend([tracker.physical_possible] * opens)
         fed_by = feeder if piped_in else None
         # The segment as written is judged too: unwrapping is a guess that can
         # misread one (`FOO=$(true) grep -r x .`, `grep -r x a\(1\)`), and it
@@ -937,6 +1135,9 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             current = current[:SEARCH_DIRECTORY_CAP]
         for _ in range(min(closes, len(saved))):
             current = tuple(dict.fromkeys((*saved.pop(), *current)))
+            # As for the directories, which closer ends which group is a guess: a mode
+            # either side of it may hold, so a physical one is kept.
+            tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
 
 
 def _segment_state(
@@ -958,6 +1159,10 @@ def _segment_state(
             # Every later read is judged over every indexed file: the move is not followed.
             return fed_by, current
         return fed_by, _directory_change(words, 1, current, tracker)
+    if head == _SET:
+        tracker.physical_possible = _physical_after_set(words[1:], tracker.physical_possible)
+    elif head == _SHOPT:
+        tracker.physical_possible = _physical_after_shopt(words[1:], tracker.physical_possible)
     if head in _FIND_COMMANDS:
         return _find_roots(words), current
     return fed_by, current
@@ -985,7 +1190,8 @@ def _segment_reads(
     wrapper = posixpath.basename(raw_words[0]) if raw_words else ""
     if wrapper in _CHDIR_WRAPPERS:
         for target in chdir_wrapper_targets(wrapper, raw_words, 1):
-            here = tracker.moved(target, here)
+            # The wrapper calls chdir(2), which follows a link before a `..`.
+            here = tracker.moved(target, here, _Resolution.BOTH)
         # The scan reads a `-C` of the wrapped command as the wrapper's too
         # (`env git -C d grep`), and git places its own `-C`: where the command
         # started stays a base, so a move read twice never loses the real one.
@@ -2009,8 +2215,47 @@ def _physical_root(root: str, cwd: str | None) -> str | None:
     """
     if _PARENT not in root.split("/"):
         return None
+    return _physical_place(root, cwd)
+
+
+def _physical_place(root: str, cwd: str | None) -> str | None:
+    """Where ``root`` lands when every link on the way is followed, as ``chdir`` follows them."""
     anchored = _anchored(root, cwd, _UNPLACEABLE_ROOT)
     return None if anchored is None else os.path.realpath(anchored)
+
+
+def _parent_follows_wildcard(pattern: str) -> bool:
+    """Does a ``..`` follow a wildcard component of ``pattern`` (``a/d*/..``)?
+
+    Each match steps out of its own target, which no single resolved prefix
+    describes: such a root cannot be placed.
+    """
+    seen_wildcard = False
+    for part in pattern.split("/"):
+        if part == _PARENT and seen_wildcard:
+            return True
+        seen_wildcard = seen_wildcard or any(char in part for char in _GLOB_CHARACTERS)
+    return False
+
+
+def _physical_glob(pattern: str) -> str | None:
+    """``pattern`` with the literal directories before its first wildcard resolved physically.
+
+    Bash expands a glob through the filesystem, so ``a/link/../*`` lists the
+    directory beside the link's TARGET. None when the literal prefix carries no
+    ``..``, or resolves to the place its lexical form names.
+    """
+    parts = pattern.split("/")
+    first = next(
+        index for index, part in enumerate(parts) if any(c in part for c in _GLOB_CHARACTERS)
+    )
+    if _PARENT not in parts[:first]:
+        return None
+    prefix = "/".join(parts[:first]) or "/"
+    physical = os.path.realpath(prefix)
+    if physical == posixpath.normpath(prefix):
+        return None
+    return posixpath.normpath(posixpath.join(physical, *parts[first:]))
 
 
 def _placed(roots: tuple[str, ...], cwd: str | None) -> list[str]:
@@ -2089,6 +2334,7 @@ def _reads_of_roots(
             # expands it to command-line operands, which every reader follows, so it is
             # judged as following every link below its literal directory.
             yield Read(glob_root, view=_view_for(rules), glob=True, rules=rules)
+            yield from _physical_glob_reads(root, cwd, rules, follows)
     placed = _placed(roots, cwd)
     for root in placed:
         yield Read(root, view=_view_for(rules), skip=rules.predicate(root), follows=follows)
@@ -2102,6 +2348,31 @@ def _reads_of_roots(
                 follows=follows,
                 physical=True,
             )
+
+
+def _physical_glob_reads(
+    root: str, cwd: str | None, rules: _Rules, follows: LinkFollow
+) -> Iterator[Read]:
+    """The read of a glob root as bash expands it, when a ``..`` makes that differ.
+
+    The lexical form (``normpath``) steps out of a link's spelling; bash steps out of
+    its target. A ``..`` after a wildcard has no one place: every indexed file is read.
+    """
+    anchored = _anchored(root, cwd, _EXPANSION_ROOT)
+    if anchored is None or _PARENT not in anchored.split("/"):
+        return
+    if _parent_follows_wildcard(anchored):
+        yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
+        return
+    physical = _physical_glob(anchored)
+    if physical is not None:
+        yield Read(
+            physical.rstrip("/") + "/",
+            view=_view_for(rules),
+            glob=True,
+            rules=rules,
+            physical=True,
+        )
 
 
 # --- Which links below its roots a reader follows (Plan 00613) -----------------------------------
