@@ -79,6 +79,13 @@ file never authorises a second release. A consume that refuses (file
 missing, unreadable or for another event) makes the check exit `1`, which
 ABORTS.
 
+`invoke.sh` also records the route it decided in `untracked/release-route` at
+the main checkout, on every fresh start (not on a resume, and not when it
+refuses a token), so the record is the script's, never the agent's (#657). A
+run without a token does not replace a recorded `teamchat:<event-id>` route
+whose `release-authorisation.json` still names that event: it prints and keeps
+that route, so re-running without the token cannot drop the Stage 0 consume.
+
 `authorised_by: terminal` means only that no teamchat authorisation was used. It
 is not a verified check that a human typed the command in a terminal.
 
@@ -171,7 +178,9 @@ release branch starts a new run. Two things read it:
   reason unless the conclusion is `success`, `head_sha` equals the commit at
   HEAD, and `gh run view <run_id>` still reports the same conclusion and head
   commit. It also reads `authorised_by` (required: `terminal` or
-  `teamchat:<event-id>`) and, on the teamchat route, refuses unless
+  `teamchat:<event-id>`), refuses unless it equals the route `invoke.sh`
+  recorded in `untracked/release-route` (`no-route-record`,
+  `route-mismatch`; #657), and, on the teamchat route, refuses unless
   `untracked/release-authorisation.used.json` names that event, so a release
   whose Stage 0 skipped `--consume` never reaches merge or tag (#646).
   Last, it refuses unless `config_surfaces/v<version>.json` matches

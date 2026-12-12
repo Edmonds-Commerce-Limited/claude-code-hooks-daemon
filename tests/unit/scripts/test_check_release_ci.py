@@ -271,11 +271,21 @@ class TestReleaseSurface:
 
 
 class TestMain:
-    def _write(self, tmp_path: Path, state: dict[str, Any]) -> Path:
-        path = tmp_path / "release-state.json"
+    def _write(self, tmp_path: Path, state: dict[str, Any], route: str = "terminal") -> Path:
+        path = tmp_path / "untracked" / "release-state.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(state))
+        (tmp_path / check.ROUTE_FILE).write_text(route + "\n", encoding="utf-8")
         _surfaces(tmp_path)
         return path
+
+    def test_a_route_mismatch_exits_nonzero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = self._write(tmp_path, _state(_record()), route="teamchat:$evt1")
+        code = check.main(["--state-file", str(path)], head_resolver=lambda: SHA, fetch_run=_live())
+        assert code == 1
+        assert "route-mismatch" in capsys.readouterr().err
 
     def test_green_exits_zero(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         path = self._write(tmp_path, _state(_record()))
@@ -455,8 +465,35 @@ class TestAuthorisationConsumed:
         state_file.write_text(
             json.dumps(_state(_record(), authorised_by=f"teamchat:{self.EVENT}")), encoding="utf-8"
         )
+        (tmp_path / check.ROUTE_FILE).write_text(f"teamchat:{self.EVENT}\n", encoding="utf-8")
         code = check.main(
             ["--state-file", str(state_file)], head_resolver=lambda: SHA, fetch_run=_live()
         )
         assert code == 1
         assert "authorisation-not-consumed" in capsys.readouterr().err
+
+
+class TestRouteRecorded:
+    """#657: the state file's route must match the one invoke.sh recorded itself."""
+
+    def _route(self, root: Path, text: str) -> None:
+        path = root / check.ROUTE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_a_matching_terminal_route_passes(self, tmp_path: Path) -> None:
+        self._route(tmp_path, "terminal\n")
+        check.check_route_recorded(_state(), tmp_path)
+
+    def test_a_matching_teamchat_route_passes(self, tmp_path: Path) -> None:
+        self._route(tmp_path, "teamchat:$evt1\n")
+        check.check_route_recorded(_state(authorised_by="teamchat:$evt1"), tmp_path)
+
+    def test_a_missing_record_refuses(self, tmp_path: Path) -> None:
+        with pytest.raises(check.ReleaseCiError, match="no-route-record"):
+            check.check_route_recorded(_state(), tmp_path)
+
+    def test_a_teamchat_start_reported_as_terminal_refuses(self, tmp_path: Path) -> None:
+        self._route(tmp_path, "teamchat:$evt1\n")
+        with pytest.raises(check.ReleaseCiError, match="route-mismatch"):
+            check.check_route_recorded(_state(), tmp_path)
