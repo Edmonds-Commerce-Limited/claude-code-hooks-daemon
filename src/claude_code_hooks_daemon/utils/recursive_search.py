@@ -597,6 +597,7 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
     reset = _rg_config_named.set(RG_CONFIG_ENV in command)
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)
     follow_reset = _follow_steering_named.set(_FOLLOW_STEERING.search(command) is not None)
+    pwd_reset = _unmoved_pwd.set(_hook_pwd(command, cwd))
     tracker = _SearchCwds(
         cwd,
         cdpath=CDPATH_VARIABLE in command,
@@ -609,6 +610,7 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
         with link_scan_scope():
             reads = list(dict.fromkeys(_reads(command, bases, 0, tracker)))
     finally:
+        _unmoved_pwd.reset(pwd_reset)
         _follow_steering_named.reset(follow_reset)
         _git_environment_named.reset(git_reset)
         _rg_config_named.reset(reset)
@@ -1254,6 +1256,8 @@ def _segment_state(
         return fed_by, current
     head = posixpath.basename(words[0])
     if head in _DIRECTORY_CHANGERS:
+        # The shell may have moved: a later `$PWD` may differ from the hook cwd.
+        _unmoved_pwd.set(None)
         # A `cd ~-` (a tilde the hook cannot place) loses the directory: every later read fails closed.
         tracker.lost = tracker.lost or any(unknown_tilde(word) for word in words[1:])
         if tracker.overflowed:
@@ -1290,6 +1294,7 @@ def _segment_reads(
     raw_words = _past_command_prefix(linear_shlex.split(segment))
     wrapper = posixpath.basename(raw_words[0]) if raw_words else ""
     if wrapper in _CHDIR_WRAPPERS:
+        _unmoved_pwd.set(None)
         for target in chdir_wrapper_targets(wrapper, raw_words, 1):
             # The wrapper calls chdir(2), which follows a link before a `..`.
             here = tracker.moved(target, here, _Resolution.BOTH)
@@ -1852,7 +1857,7 @@ def _command_words(segment: str) -> list[str]:
     unclosed quote, and nothing here can place its roots.
     """
     try:
-        words = linear_shlex.split(segment)
+        words = _joined_substitutions(linear_shlex.split(segment))
     except ValueError:
         return []
     while True:
@@ -1862,6 +1867,41 @@ def _command_words(segment: str) -> list[str]:
             return words
         # ``env VAR=x rg ...``: assignments can follow a wrapper too.
         words = words[start:]
+
+
+_BACKTICK: Final[str] = "`"
+_SUBSTITUTION_OPEN: Final[str] = "$("
+
+
+def _joined_substitutions(words: list[str]) -> list[str]:
+    """``words`` with each ``$( )`` or backtick group the splitter broke at a space rejoined.
+
+    The shell reads ``\\`pwd -P\\`/..`` as ONE word; split, ``-P\\`/..`` passes for an
+    option and the ``..`` never reaches the root checks. A group that does not close
+    within the words is left split, as the segment splitter may have cut it.
+    """
+    joined: list[str] = []
+    index = 0
+    while index < len(words):
+        end = _substitution_group_end(words, index)
+        joined.append(" ".join(words[index : end + 1]))
+        index = end + 1
+    return joined
+
+
+def _substitution_group_end(words: list[str], start: int) -> int:
+    """The index of the word that closes a group opened in ``words[start]``, else ``start``."""
+    word = words[start]
+    if _BACKTICK not in word and _SUBSTITUTION_OPEN not in word:
+        return start
+    backticks = 0
+    depth = 0
+    for index in range(start, len(words)):
+        backticks += words[index].count(_BACKTICK)
+        depth += words[index].count("(") - words[index].count(")")
+        if backticks % 2 == 0 and depth <= 0:
+            return index
+    return start
 
 
 def _past_command_prefix(words: list[str]) -> list[str]:
@@ -2436,6 +2476,7 @@ def _reads_of_roots(
     follows: LinkFollow = LinkFollow.ALL,
 ) -> Iterator[Read]:
     unlistable = False
+    roots = tuple(_pwd_placed(root) for root in roots)
     try:
         roots = _brace_spellings(roots)
     except TooManyToEnumerateError as exc:
@@ -2491,6 +2532,55 @@ def _require_placeable_root(root: str) -> None:
         raise UncertainReadRootError(root, "an extended glob root")
     if _EXPANSION_MARK.search(root) and _PATH_SIGNIFICANT.search(root):
         raise UncertainReadRootError(root, "a quoted or expanded root beside a glob or `..`")
+    if any(_matches_parent(part) for part in root.split("/")):
+        raise UncertainReadRootError(root, "a dot glob that can match `..`")
+
+
+#: A component naming its leading dot literally, then a wildcard: only these can match `..`.
+_DOT_GLOB: Final[re.Pattern[str]] = re.compile(r"\.[*?\[]")
+
+
+def _matches_parent(part: str) -> bool:
+    """Can the glob component ``part`` match ``..`` (``.*``, ``.?``, ``.[.]``, ``.[!a]``)?
+
+    dash, and bash without ``globskipdots``, list ``..`` for such a component, which
+    steps out of a link's target. A leading dot must be literal, so ``[.][.]`` and
+    ``?.`` never match it. The shell negates a set with ``^`` as with ``!``; fnmatch
+    reads only ``!``.
+    """
+    if _DOT_GLOB.match(part) is None:
+        return False
+    return fnmatch.fnmatchcase(_PARENT, part.replace("[^", "[!"))
+
+
+#: The hook cwd while no statement of the command may have moved the shell: ``$PWD``.
+_unmoved_pwd: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_unmoved_pwd", default=None
+)
+#: Any word that may move the shell or rebind ``PWD``: ``$PWD`` is then not placed.
+_PWD_MOVERS: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:cd|pushd|popd|chdir|env|sudo)\b|--chdir|(?<![${])\bPWD\b"
+)
+#: ``$PWD``/``${PWD}`` as a whole leading component.
+_PWD_PREFIX: Final[re.Pattern[str]] = re.compile(r"\$(?:PWD|\{PWD\})(?=/|$)")
+#: A cwd the shell would split or glob when ``$PWD`` is unquoted: not substituted.
+_SHELL_SAFE_PATH: Final[re.Pattern[str]] = re.compile(r"[^\s*?\[\]{}$`\\'\"]+")
+
+
+def _hook_pwd(command: str, cwd: str | None) -> str | None:
+    """What ``$PWD`` holds for ``command``: ``cwd`` unless a move or rebinding may change it."""
+    if cwd is None or not posixpath.isabs(cwd) or _PWD_MOVERS.search(command):
+        return None
+    return cwd if _SHELL_SAFE_PATH.fullmatch(cwd) else None
+
+
+def _pwd_placed(root: str) -> str:
+    """``root`` with a leading ``$PWD`` replaced by the hook cwd, while no move preceded it."""
+    pwd = _unmoved_pwd.get()
+    match = _PWD_PREFIX.match(root)
+    if pwd is None or match is None:
+        return root
+    return pwd + root[match.end() :]
 
 
 def _physical_glob_reads(

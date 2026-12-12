@@ -137,9 +137,53 @@ QUOTED_OR_EXPANDED_ROOTS = [
     "grep -R foo a/dl/$'s'*/../",
     'grep -R foo a/dl/$"..""/"*/',
     "grep -R foo a/dl/$'\\x2e\\x2e'/sub/",
-    "grep -R foo $PWD/x/*/",
-    "grep -R foo $PWD/a/dl/../*/",
-    "grep -R foo ${PWD}/a/dl/../sub",
+    "grep -R foo $OLDPWD/x/*/",
+    "grep -R foo $OLDPWD/a/dl/../*/",
+    "grep -R foo ${OLDPWD}/a/dl/../sub",
+]
+
+#: A substitution group holding a space, beside a ``..``: one word to the shell.
+SPACED_SUBSTITUTION_ROOTS = [
+    f"{_CD} a/dl && grep -R foo `pwd -P`/..",
+    "grep -R foo `readlink -f a/dl`/..",
+    "zip -r o.zip `pwd -P`/..",
+    f"{_CD} a/dl && grep -R foo $(pwd -P)/..",
+    "grep -R foo $(readlink -f a/dl)/..",
+]
+
+#: A dot glob that matches ``..`` where the shell does not skip dot entries.
+DOT_GLOB_ROOTS = [
+    "sh -c 'grep -R foo a/dl/.*/'",
+    "dash -c 'grep -R foo a/dl/.?/'",
+    "shopt -u globskipdots; grep -R foo a/dl/.?/",
+    "sh -c 'zip -r o.zip a/dl/.*'",
+    "grep -R foo a/dl/.*/",
+    "grep -R foo a/dl/.[.]/",
+    "grep -R foo a/dl/.[!a]/",
+]
+
+#: ``$PWD`` after a possible move: still not placed.
+PWD_AFTER_A_MOVE = [
+    f"{_CD} a/dl && grep -R foo $PWD/..",
+    f"{_CD} a && grep -R foo $PWD/../x/*/",
+    "env -C a grep -R foo $PWD/../x/*/",
+]
+
+#: ``$PWD`` with no move before it is the hook cwd, judged as a plain path.
+PWD_PLACED_ALLOWED = [
+    'grep -R foo "$PWD"/c/*.txt',
+    "grep -R foo $PWD/c",
+    "grep -R foo ${PWD}/c",
+    'grep -R foo "${PWD}/c"',
+    'grep -R foo "$PWD/c"',
+    "grep -R foo a/dl/[.][.]/",
+    "grep -R foo c/.[!.]*",
+]
+
+PWD_PLACED_DENIED = [
+    "grep -R foo $PWD/x",
+    'grep -R foo "$PWD"/x/*/',
+    "grep -R foo ${PWD}/a/dl/..",
 ]
 
 #: Extended globs, with and without ``shopt -s extglob`` before them.
@@ -207,3 +251,24 @@ def test_an_extended_glob_root_is_denied(project: Path, command: str) -> None:
 @pytest.mark.parametrize("command", STILL_ALLOWED)
 def test_reads_placed_with_certainty_stay_allowed(project: Path, command: str) -> None:
     assert _judge(command, project)[0] == Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command", [*SPACED_SUBSTITUTION_ROOTS, *DOT_GLOB_ROOTS, *PWD_AFTER_A_MOVE]
+)
+def test_a_root_hidden_by_a_group_dot_glob_or_moved_pwd_is_denied(
+    project: Path, command: str
+) -> None:
+    decision, reason = _judge(command, project)
+    assert decision == Decision.DENY
+    assert _REPHRASE in reason
+
+
+@pytest.mark.parametrize("command", PWD_PLACED_ALLOWED)
+def test_pwd_with_no_move_is_judged_at_the_hook_cwd(project: Path, command: str) -> None:
+    assert _judge(command, project)[0] == Decision.ALLOW
+
+
+@pytest.mark.parametrize("command", PWD_PLACED_DENIED)
+def test_pwd_with_no_move_reaching_the_entry_is_denied(project: Path, command: str) -> None:
+    assert _judge(command, project)[0] == Decision.DENY

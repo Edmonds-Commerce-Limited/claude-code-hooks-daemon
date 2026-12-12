@@ -113,8 +113,8 @@ class TestUncertainRoots:
             "x/$'s'*/",
             'a/dl/$"..""/"*/',
             "a/dl/$'\\x2e\\x2e'/sub/",
-            "$PWD/x/*/",
-            "$PWD/a/dl/../sub",
+            "$OLDPWD/x/*/",
+            "$OLDPWD/a/dl/../sub",
             "`pwd`/x/*/",
             "x/+(sub)/",
             "x/@(sub|q)/",
@@ -131,7 +131,7 @@ class TestUncertainRoots:
         with pytest.raises(UncertainReadRootError):
             rs.search_reads("zip -r /dev/null x/+(sub)", str(tree))
 
-    @pytest.mark.parametrize("root", ["$'x'", "$PWD/x/", "$HOME"])
+    @pytest.mark.parametrize("root", ["$'x'", "$OLDPWD/x/", "$HOME"])
     def test_an_expansion_with_no_glob_or_parent_is_still_left_out(
         self, tree: Path, root: str
     ) -> None:
@@ -142,3 +142,111 @@ class TestUncertainRoots:
 
     def test_plain_quoting_is_placed_as_written(self, tree: Path) -> None:
         assert f"{tree}/x/sub" in _roots("grep -R foo 'x'/\"sub\"", tree)
+
+
+class TestSubstitutionGroups:
+    """A substitution group holding a space is one word, as the shell reads it."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"{_CD} a/dl && grep -R foo `pwd -P`/..",
+            "grep -R foo `readlink -f a/dl`/..",
+            "zip -r o.zip `pwd -P`/..",
+            f"{_CD} a/dl && zip -r o.zip `pwd -P`/..",
+            f"{_CD} a/dl && grep -R foo $(pwd -P)/..",
+            "grep -R foo $(readlink -f a/dl)/..",
+        ],
+    )
+    def test_a_spaced_group_beside_a_parent_cannot_be_placed(
+        self, tree: Path, command: str
+    ) -> None:
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads(command, str(tree))
+
+    @pytest.mark.parametrize(
+        "command", ["grep -R foo `git ls-files -m` x", "grep -R foo $(git ls-files -m) x"]
+    )
+    def test_a_spaced_group_with_no_glob_or_parent_is_left_out_whole(
+        self, tree: Path, command: str
+    ) -> None:
+        assert _roots(command, tree) == [f"{tree}/x"]
+
+
+class TestDotGlobRoots:
+    """``.*`` and ``.?`` match ``..`` where dot entries are not skipped (dash, bash)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "grep -R foo a/dl/.*/",
+            "grep -R foo a/dl/.?/",
+            "grep -R foo a/dl/.[.]/",
+            "grep -R foo a/dl/.[!a]/",
+            "grep -R foo a/dl/.[^a]/",
+            "grep -R foo a/dl/.*",
+            "grep -R foo a/dl/.*/sub",
+            "sh -c 'grep -R foo a/dl/.*/'",
+            "dash -c 'grep -R foo a/dl/.?/'",
+            "shopt -u globskipdots; grep -R foo a/dl/.?/",
+            "sh -c 'zip -r o.zip a/dl/.*'",
+        ],
+    )
+    def test_a_dot_glob_that_can_match_the_parent_cannot_be_placed(
+        self, tree: Path, command: str
+    ) -> None:
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads(command, str(tree))
+
+    @pytest.mark.parametrize("root", ["a/dl/[.][.]/", "a/dl/?./", "x/.[!.]*/", "x/.[^.]*/"])
+    def test_a_glob_that_cannot_match_the_parent_is_placed(self, tree: Path, root: str) -> None:
+        assert rs.search_reads(f"grep -R foo {root}", str(tree))
+
+
+class TestHookWorkingDirectory:
+    """``$PWD`` is the hook cwd until the command may move."""
+
+    @pytest.mark.parametrize(
+        ("root", "expected"),
+        [
+            ('"$PWD"/x/*/', "/x/*"),
+            ("$PWD/x", "/x"),
+            ("${PWD}/x", "/x"),
+            ('"${PWD}/x"', "/x"),
+            ('"$PWD/x"', "/x"),
+            ("$PWD", ""),
+        ],
+    )
+    def test_pwd_with_no_move_is_the_hook_cwd(self, tree: Path, root: str, expected: str) -> None:
+        roots = [found.rstrip("/") for found in _roots(f"grep -R foo {root}", tree)]
+        assert f"{tree}{expected}" in roots
+
+    def test_pwd_beside_a_parent_is_judged_beside_the_target(self, tree: Path) -> None:
+        assert f"{tree}/x" in _roots("grep -R foo $PWD/a/dl/..", tree)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"{_CD} . && grep -R foo $PWD/x/*/",
+            f"{_CD} a/dl && grep -R foo $PWD/..",
+            "pushd a && grep -R foo $PWD/x/*/",
+            "env -C a grep -R foo $PWD/x/*/",
+            "eval c\\d a; grep -R foo $PWD/x/*/",
+            "PWD=/ grep -R foo $PWD/x/*/",
+            f"bash -c '{_CD} a; grep -R foo $PWD/x/*/'",
+        ],
+    )
+    def test_pwd_after_a_possible_move_cannot_be_placed(self, tree: Path, command: str) -> None:
+        with pytest.raises(UncertainReadRootError):
+            rs.search_reads(command, str(tree))
+
+    def test_pwd_after_a_move_with_no_glob_or_parent_is_left_out(self, tree: Path) -> None:
+        assert _roots(f"{_CD} a && grep -R foo $PWD/x", tree) == []
+
+    def test_a_longer_name_is_not_pwd(self, tree: Path) -> None:
+        assert _roots("grep -R foo $PWDX/x", tree) == []
+
+    def test_a_hook_cwd_the_shell_would_split_is_not_used(self, tmp_path: Path) -> None:
+        spaced = tmp_path.resolve() / "s p"
+        (spaced / "x").mkdir(parents=True)
+        assert _roots("grep -R foo $PWD/x", spaced) == []
