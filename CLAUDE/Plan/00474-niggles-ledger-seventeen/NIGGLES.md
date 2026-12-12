@@ -11021,13 +11021,3 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A clash forces a renumbering commit before a push and leaves cross-references wrong until it is fixed.
 
 **Status**: ⬜ Open. Wanted: a niggle number is reserved when it is written, against every remote branch's ledger (and a local reservation record for unpushed work), not only main's.
-
-### N963 — the release-route record is as agent-writable as the state file it checks
-
-**Source**: review of #668 (Addresses #657), 12 December 2026 (Plan 00474).
-
-**Evidence**: Step 13 now compares the state file's `authorised_by` with `untracked/release-route`, which `.claude/skills/release/invoke.sh` writes on a fresh start. Nothing stops an agent writing that record with `Write`, `Edit` or a shell redirect, so the check holds by convention, not by enforcement.
-
-**Severity**: LOW. Forging the record is a deliberate deviation on top of the one the check already catches.
-
-**Status**: ⬜ Open. Wanted: a `write_protected_paths` entry for `untracked/release-route`, so only invoke.sh's own write reaches it.
