@@ -67,7 +67,6 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
     UncertainReadRootError,
     fails_closed,
-    refuse_process_view,
 )
 from claude_code_hooks_daemon.utils.secret_file_matching import (
     CDPATH_VARIABLE,
@@ -594,21 +593,15 @@ class Read:
 #: How long the whole recursive-read evaluation of one command may run, well under the
 #: hook's own timeout: past it the command is denied, never left to run unjudged.
 EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
-#: The most script text one command may hand its shells to judge, counting a file each time
-#: it is handed (`cat f f f ... | bash` costs the file's size each time): past it, denied.
-SCRIPT_BYTE_BUDGET: Final[int] = 1024 * 1024
 #: The longest a token naming the statement that ran out of time is shown.
 _TOKEN_PREVIEW: Final[int] = 60
 
 
 @dataclass
 class _Evaluation:
-    """What one :func:`search_reads` call has spent, and what it already read and split."""
+    """One :func:`search_reads` call's deadline, and the text it already split."""
 
     deadline: float
-    script_bytes: int = 0
-    #: Each script's text, by the real path it was read from.
-    texts: dict[str, str] = field(default_factory=dict)
     #: Each text's statements, as :func:`command_segments` splits them.
     segments: dict[str, list[tuple[str, bool]]] = field(default_factory=dict)
     #: Each segment's command words (:func:`_command_words`), split once.
@@ -623,14 +616,6 @@ class _Evaluation:
         if time.monotonic() > self.deadline:
             raise UncertainReadRootError(
                 token.strip()[:_TOKEN_PREVIEW], "the command takes too long to judge"
-            )
-
-    def charge(self, name: str, size: int) -> None:
-        """Count ``size`` bytes of script ``name`` against the command's budget."""
-        self.script_bytes += size
-        if self.script_bytes > SCRIPT_BYTE_BUDGET:
-            raise UncertainReadRootError(
-                name, "the scripts the command runs are too large to judge"
             )
 
     def statements(self, text: str) -> list[tuple[str, bool]]:
@@ -1026,25 +1011,19 @@ def _shell_options(words: list[str]) -> _ShellOptions:
 _SHELL_STDIN_LETTER: Final[str] = "s"
 _HERE_STRING: Final[str] = "<<<"
 _HEREDOC: Final[str] = "<<"
-#: The largest script file a shell reads on stdin that is judged; a bigger one is denied.
-_STDIN_SCRIPT_CAP: Final[int] = 64 * 1024
 #: Producers whose operands ARE the text they write: a pipe from one hands it to the shell.
 _ECHOING_PRODUCERS: Final[frozenset[str]] = frozenset({"echo", "printf"})
 _ECHO_OPTIONS: Final[frozenset[str]] = frozenset({"-n", "-e", "-E", "-ne", "-en"})
-_CAT: Final[str] = "cat"
 
 
-def _stdin_shell_body(
-    words: list[str], producer: str | None, here: tuple[str, ...]
-) -> _ShellBody | None:
-    """The script a shell with no ``-c`` body reads on its stdin, judged like a ``-c`` body.
+def _stdin_shell_body(words: list[str], producer: str | None) -> _ShellBody | None:
+    """The script text the command itself writes into a shell's stdin, judged like ``-c``.
 
-    A here-string (``bash <<< '...'``), a redirected file (``bash < f``) and a
-    pipe from ``echo``/``printf``/``cat f`` hand it text the guard can read. A
-    pipe from anything else, or a file that cannot be placed or read, hands it a
-    script nobody can judge: :class:`UncertainReadRootError`. None when the shell
-    runs a script FILE operand (stdin is then its data) or reads no stdin script
-    the command supplies; a heredoc's body is judged as part of the command.
+    A here-string (``bash <<< '...'``) and a pipe from ``echo``/``printf`` of
+    literal words carry their script in the command. A file redirected in
+    (``bash < f``), a pipe from ``cat f`` or from any other command, and a
+    script FILE operand are programs the command does not show: None, and no
+    file is read. A heredoc's body is judged as part of the command.
     """
     if posixpath.basename(words[0]) not in SHELL_NAMES:
         return None
@@ -1079,77 +1058,33 @@ def _stdin_shell_body(
     if operands and not options.reads_stdin:
         return None
     if here_strings:
-        texts = here_strings
-    elif redirected:
-        texts = [_script_text(name, here) for name in redirected]
-    elif producer is not None:
-        texts = [_producer_script(producer, here)]
-    else:
+        text = "\n".join(here_strings)
+    elif redirected or producer is None:
         return None
+    else:
+        literal = _literal_producer_text(producer)
+        if literal is None:
+            return None
+        text = literal
     return _ShellBody(
-        text="\n".join(texts),
+        text=text,
         invocation=" ".join(words[: options.index]),
         physical=options.physical,
         startup_files=options.startup_files,
     )
 
 
-def _producer_script(producer: str, here: tuple[str, ...]) -> str:
-    """The text a pipe's producer hands a shell; uncertain when it cannot be read."""
+def _literal_producer_text(producer: str) -> str | None:
+    """The text an ``echo``/``printf`` of literal words hands a shell; None for any other."""
     words = _command_words(producer)
     head = posixpath.basename(words[0]) if words else ""
     arguments = words[1:]
-    if head in _ECHOING_PRODUCERS and not any(_EXPANSION_MARK.search(w) for w in arguments):
-        if head == "echo":
-            while arguments and arguments[0] in _ECHO_OPTIONS:
-                arguments = arguments[1:]
-        return " ".join(arguments).replace("\\n", "\n")
-    if head == _CAT:
-        files = _operands(arguments)
-        if files:
-            return "\n".join(_script_text(name, here) for name in files)
-    raise UncertainReadRootError(producer, "a shell reads a script from a pipe it cannot see")
-
-
-def _script_text(name: str, here: tuple[str, ...]) -> str:
-    """The text of the script file ``name`` from each of ``here``; uncertain when unreadable.
-
-    Each file is read from disk once per evaluation, by its real path, and every
-    text handed back is counted against the command's byte budget, so a script
-    run many times costs its size each time it is judged.
-    """
-    evaluation = _current_evaluation()
-    texts: list[str] = []
-    for base in here or (None,):
-        evaluation.check_deadline(name)
-        placed = _place(name, base)
-        if placed is None:
-            raise UncertainReadRootError(name, "a script file a shell reads cannot be placed")
-        # Through the calling process's own view the daemon would read its own descriptors.
-        refuse_process_view(placed)
-        real = os.path.realpath(placed)
-        text = evaluation.texts.get(real)
-        if text is None:
-            text = evaluation.texts[real] = _read_script_file(placed, name)
-        evaluation.charge(name, len(text))
-        texts.append(text)
-    return "\n".join(texts)
-
-
-def _read_script_file(placed: str, name: str) -> str:
-    """The text of the regular file at ``placed`` (written ``name``), at most the size cap."""
-    try:
-        # Non-blocking, so a FIFO named here never stalls the hook.
-        descriptor = os.open(placed, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                raise UncertainReadRootError(name, "a script a shell reads is no regular file")
-            data = handle.read(_STDIN_SCRIPT_CAP + 1)
-    except OSError as exc:
-        raise UncertainReadRootError(name, "a script file a shell reads is unreadable") from exc
-    if len(data) > _STDIN_SCRIPT_CAP:
-        raise UncertainReadRootError(name, "a script file a shell reads is too large to judge")
-    return data.decode("utf-8", errors="replace")
+    if head not in _ECHOING_PRODUCERS or any(_EXPANSION_MARK.search(w) for w in arguments):
+        return None
+    if head == "echo":
+        while arguments and arguments[0] in _ECHO_OPTIONS:
+            arguments = arguments[1:]
+    return " ".join(arguments).replace("\\n", "\n")
 
 
 def _change_resolution(words: list[str], start: int, physical_possible: bool) -> _Resolution:
@@ -1670,9 +1605,7 @@ def _command_reads(
     made = _made_link(words, here, segment)
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
-    shell_body = _shell_body(words) or _stdin_shell_body(
-        words, producer if piped_in else None, here
-    )
+    shell_body = _shell_body(words) or _stdin_shell_body(words, producer if piped_in else None)
     if shell_body is not None:
         yield from _shell_body_reads(shell_body, here, depth, tracker)
     elif head == _EVAL:

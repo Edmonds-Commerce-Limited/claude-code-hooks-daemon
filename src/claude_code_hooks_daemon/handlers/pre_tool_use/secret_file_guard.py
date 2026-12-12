@@ -251,7 +251,7 @@ _UNCERTAIN_READ_ROOT_CAUSE: Final[str] = (
     "before its body (`-i`, `-l`, `--login`, `--rcfile`, BASH_ENV, ENV, any zsh), or the "
     "read follows a move no walk can place (`popd`, `pushd +N`, a `cd` under CDPATH, a "
     "`~` after HOME is reassigned, a git `..` from a directory reached through a link), or "
-    "the script text it hands a shell is too large or too slow to judge. No "
+    "the command takes too long to judge. No "
     "protected pattern matched it. Rephrase with a plain path: plain or simply quoted "
     "words, an ordinary `*`/`?`/`[...]` glob, and a plain `bash -c` for a nested shell."
 )

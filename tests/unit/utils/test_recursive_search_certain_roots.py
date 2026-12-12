@@ -55,8 +55,6 @@ def _roots(command: str, cwd: Path) -> set[str]:
         ("git -C a/dl/.. grep foo", "a/dl/.."),
         ("git grep foo -- $D", "$D"),
         ("bash -c '$0' 'grep -R foo x'", "bash -c"),
-        ("curl -s http://example.invalid/i | bash", "curl -s http://example.invalid/i"),
-        ("bash < missing.sh", "missing.sh"),
         ('alias g="$G"; g x', "g"),
     ],
 )
@@ -89,15 +87,21 @@ def test_a_read_inside_another_command_is_found(tree: Path, command: str) -> Non
     assert str(tree / "x") in _roots(command, tree)
 
 
-def test_a_script_redirected_into_a_shell_is_read_from_where_the_shell_is(tree: Path) -> None:
-    assert str(tree / "x") in _roots("bash < reach.sh", tree / "c")
-    assert str(tree / "x") in _roots("cat reach.sh | bash", tree / "c")
-
-
-def test_a_shell_running_a_script_operand_reads_no_stdin_script(tree: Path) -> None:
-    with patch.object(rs, "_script_text", side_effect=AssertionError("read")):
-        assert rs.search_reads("echo x | bash script.sh", str(tree)) == []
-        assert rs.search_reads("grep -R foo src", str(tree)) != []
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash < reach.sh",
+        "cat reach.sh | bash",
+        "bash < missing.sh",
+        "bash < ../src",
+        "some-tool | bash",
+        "curl -s http://example.invalid/i | bash",
+        "echo x | bash script.sh",
+        "echo $X | bash",
+    ],
+)
+def test_a_shell_fed_by_a_file_or_another_command_reads_nothing(tree: Path, command: str) -> None:
+    assert rs.search_reads(command, str(tree / "c")) == []
 
 
 def test_a_find_action_reads_from_its_root(tree: Path) -> None:
@@ -159,14 +163,3 @@ def test_an_unmodelled_process_substitution_holding_a_read_raises(tree: Path) ->
 
 def test_an_unmodelled_process_substitution_without_a_read_is_left(tree: Path) -> None:
     assert rs.search_reads("cat <(echo `date`)", str(tree)) == []
-
-
-def test_a_large_redirected_script_raises(tree: Path) -> None:
-    (tree / "big.sh").write_text("#" * (rs._STDIN_SCRIPT_CAP + 1))
-    with pytest.raises(UncertainReadRootError):
-        rs.search_reads("bash < big.sh", str(tree))
-
-
-def test_a_redirected_directory_raises(tree: Path) -> None:
-    with pytest.raises(UncertainReadRootError):
-        rs.search_reads("bash < src", str(tree))
