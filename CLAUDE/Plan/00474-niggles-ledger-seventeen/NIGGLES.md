@@ -10987,3 +10987,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A link or STATUS-INDEX row naming N944 is ambiguous, and a merge of that branch would put two headings with one anchor in the file.
 
 **Status**: ⬜ Open. Wanted: a ledger number taken from one shared counter (as plan numbers are), or a commit-time check that refuses a duplicate N heading. The branch's own N944 is not to be merged: its work moves to #658.
+
+### N967 — the scratch sweep's apply pass stalls on a single entry
+
+**Source**: an authorised `housekeeping --run scratch-sweep-apply` run, 12 December 2026 (Plan 00474).
+
+**Evidence**: The run judged 12 entries of the main checkout's scratch root and deleted none. Its progress output showed 2 of 12 judged almost at once, then a long stall before the next line, which reported 5 of 12. The session-start inventory also reports walk deadlines reached on the same tree. The command outlived the shell tool's timeout and had to be followed as a background task.
+
+**Severity**: LOW. A routine cleanup outlives the usual command timeout, and its output gives no sign of which entry is slow.
+
+**Status**: ⬜ Open. Wanted: progress output that names any entry whose judgement runs long; then a fix for the slow judgement, likely a walk over a large tree with no deadline of its own.
