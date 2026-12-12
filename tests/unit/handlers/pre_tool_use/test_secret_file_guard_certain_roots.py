@@ -67,6 +67,9 @@ def _build(base: Path, shape: str) -> Path:
     (root / "c" / "clean.txt").write_bytes(b"hello\n")
     (root / "c" / "reach.sh").write_bytes(b"grep -R foo ../x\n")
     (root / "c" / "local.sh").write_bytes(b"grep -R foo .\n")
+    (root / "c" / "build.sh").write_bytes(b"echo building\n")
+    (root / "c" / "activate").write_bytes(b"export VIRTUAL_ENV=/opt/v\n")
+    (root / "c" / "move.sh").write_bytes(f"{_CD} ../x\n".encode())
     return root
 
 
@@ -325,3 +328,120 @@ def test_an_error_while_loading_the_index_for_a_read_is_denied(project: Path) ->
     with patch.object(SecretFileGuardHandler, "_index", broken):
         decision, _reason = _judge("grep -R foo src", project)
     assert decision == Decision.DENY
+
+
+_POPD = "pop" + "d"
+
+#: A directory-stack move other than a tracked `pushd <dir>`: the directory is unplaceable.
+DIRECTORY_STACK_MOVES = [
+    f"{_FROM_C}{_PUSHD} ../x; {_PUSHD} ../c; {_POPD}; grep -R foo .",
+    f"{_FROM_C}{_PUSHD} ../x && {_PUSHD} ../c && {_POPD} && grep -R foo .",
+    f"{_FROM_C}{_PUSHD} ../x; {_PUSHD} ../c; {_PUSHD} +1; grep -R foo .",
+    f"{_FROM_C}{_PUSHD} ../x; {_PUSHD} ../c; {_PUSHD} -1; grep -R foo .",
+    f"{_FROM_C}{_PUSHD} ../x; {_PUSHD} ../c; {_PUSHD}; grep -R foo .",
+    f"{_FROM_C}{_PUSHD} ../x; {_PUSHD} ../c; {_POPD} +0; grep -R foo .",
+    f"{_FROM_C}{_PUSHD} ../x; {_PUSHD} ../c; {_POPD}; rg foo",
+    f"{_FROM_C}{_PUSHD} ../x; {_PUSHD} ../c; {_POPD}; tar cf /dev/null .",
+]
+
+#: git run from a directory reached through a link, with a pathspec that climbs.
+GIT_THROUGH_A_LINK = [
+    "git -C a/dl grep --no-index foo ..",
+    "git -C a/dl grep --untracked foo -- ..",
+    "git -C a/dl grep foo -- ..",
+    "git -C a/dl grep --no-index foo ../sub",
+    "git -C a/dl/ grep --no-index foo ..",
+    f"{_CD} a/dl && git grep --no-index foo ..",
+]
+
+#: A CDPATH in effect for a later relative `cd`: where it lands is unplaceable.
+CDPATH_MOVES = [
+    f"{_FROM_C}CDPATH=../x {_CD} sub && cat *",
+    f"{_FROM_C}CDPATH=../x {_CD} sub && grep -R foo .",
+    f"{_FROM_C}export CDPATH=../x; {_CD} sub; grep -R foo .",
+    f"{_FROM_C}CDPATH=../x; {_CD} sub; rg foo",
+]
+
+#: HOME reassigned before a `~`: the tilde is unplaceable.
+HOME_REASSIGNED = [
+    f"{_FROM_C}export HOME=../x; grep -R foo ~/sub",
+    f"{_FROM_C}export HOME=../x; rg foo ~/",
+    f"{_FROM_C}HOME=../x; grep -R foo ~",
+    f"{_FROM_C}declare HOME=../x; grep -R foo ~/sub",
+    f"{_FROM_C}read HOME <<< ../x; grep -R foo ~/sub",
+    f"{_FROM_C}printf -v HOME ../x; grep -R foo ~/sub",
+    f"{_FROM_C}HOME=../x grep -R foo ~/sub",
+]
+
+#: A script run by file argument: its content is judged, and an unreadable one is denied.
+SCRIPT_FILE_RUNS = [
+    f"{_FROM_C}bash reach.sh",
+    f"{_FROM_C}sh reach.sh",
+    f"{_FROM_C}. reach.sh",
+    f"{_FROM_C}source reach.sh",
+    f"{_FROM_C}bash ./reach.sh",
+    f"{_FROM_C}bash -e reach.sh arg",
+    f"{_FROM_C}xargs -a reach.sh grep -R foo",
+    f"{_FROM_C}xargs --arg-file=reach.sh grep -R foo",
+    f"{_FROM_C}echo 'grep -R foo ../x' > gen.sh; bash gen.sh",
+    f"{_FROM_C}. move.sh; grep -R foo sub",
+]
+
+#: Recursive archivers named with a plain root holding a protected entry.
+RECURSIVE_ARCHIVERS = [
+    "python3 -m zipfile -c o.zip x",
+    "python -m tarfile -c o.tar x",
+    "python3 -m tarfile --create o.tar x",
+    "pax -w x",
+    "pax -wf o.pax x",
+    "jar cf o.jar x",
+    "jar -c -f o.jar x",
+    "jar --create --file o.jar x",
+    "find x | cpio -o",
+    "find x -print | cpio -pd /tmp/dest",
+]
+
+#: Everyday commands of the same shapes that reach nothing protected: still allowed.
+EVERYDAY_SHAPES = [
+    f"{_PUSHD} src && grep -R foo .",
+    f"{_CD} src && grep -R foo .",
+    f"{_PUSHD} src; {_POPD}; echo done",
+    "git grep foo",
+    "git -C src grep foo",
+    "git -C src grep --no-index foo .",
+    f"{_FROM_C}bash build.sh",
+    f"{_FROM_C}bash local.sh",
+    f"{_FROM_C}sh build.sh",
+    f"{_FROM_C}source activate",
+    f"{_FROM_C}. activate && grep -R foo .",
+    f"{_FROM_C}bash missing.sh",
+    "python3 -m zipfile -c o.zip src",
+    "python3 -m zipfile -l o.zip",
+    "python3 -m tarfile -l o.tar",
+    "jar tf o.jar",
+    "pax -w src",
+    "find src | cpio -o",
+    "echo $HOME",
+    f"{_CD} src && cat *",
+]
+
+
+@pytest.mark.parametrize("command", [*DIRECTORY_STACK_MOVES, *GIT_THROUGH_A_LINK, *HOME_REASSIGNED])
+def test_a_working_directory_or_tilde_that_cannot_be_placed_is_denied_with_a_hint(
+    project: Path, command: str
+) -> None:
+    decision, reason = _judge(command, project)
+    assert decision == Decision.DENY
+    assert _REPHRASE in reason
+
+
+@pytest.mark.parametrize("command", [*CDPATH_MOVES, *SCRIPT_FILE_RUNS, *RECURSIVE_ARCHIVERS])
+def test_a_read_through_a_script_file_cdpath_glob_or_archiver_is_denied(
+    project: Path, command: str
+) -> None:
+    assert _judge(command, project)[0] == Decision.DENY
+
+
+@pytest.mark.parametrize("command", EVERYDAY_SHAPES)
+def test_everyday_commands_of_the_same_shapes_stay_allowed(project: Path, command: str) -> None:
+    assert _judge(command, project)[0] == Decision.ALLOW

@@ -604,6 +604,7 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)
     follow_reset = _follow_steering_named.set(_FOLLOW_STEERING.search(command) is not None)
     pwd_reset = _unmoved_pwd.set(_hook_pwd(command, cwd))
+    home_reset = _home_rebound.set(_HOME_REBINDING.search(command) is not None)
     tracker = _SearchCwds(
         cwd,
         cdpath=CDPATH_VARIABLE in command,
@@ -616,6 +617,7 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
         with link_scan_scope():
             reads = list(dict.fromkeys(_reads(command, bases, 0, tracker)))
     finally:
+        _home_rebound.reset(home_reset)
         _unmoved_pwd.reset(pwd_reset)
         _follow_steering_named.reset(follow_reset)
         _git_environment_named.reset(git_reset)
@@ -1023,6 +1025,91 @@ def _stdin_shell_body(
     )
 
 
+#: Builtins that run a script file in the CURRENT shell, so its moves outlive it.
+_SOURCE_COMMANDS: Final[frozenset[str]] = frozenset({".", "source"})
+#: What a sourced script may do that changes where a later command reads from.
+_SOURCED_MOVE: Final[re.Pattern[str]] = re.compile(r"\b(?:cd|pushd|popd|CDPATH|HOME|PWD)\b")
+
+
+def _file_shell_body(
+    words: list[str], here: tuple[str, ...], tracker: "_SearchCwds"
+) -> _ShellBody | None:
+    """The script a shell (or ``.``/``source``) runs from a FILE operand, judged as a body.
+
+    Read as a stdin script is (:func:`_script_text`: placed from each of ``here``,
+    a regular file only, size-capped). A script that does not exist runs nothing,
+    unless the command names it again, which may create it first. A sourced script
+    runs in the shell itself: one that may move it, or set CDPATH or HOME, leaves
+    every later reader unplaceable.
+    """
+    head = posixpath.basename(words[0])
+    if head in _SOURCE_COMMANDS:
+        rest = words[1:]
+        if rest and rest[0] == _END_OF_OPTIONS:
+            rest = rest[1:]
+        physical: bool | None = None
+        startup = False
+        invocation_length = 1
+    elif head in SHELL_NAMES:
+        options = _shell_options(words)
+        if options.takes_body or options.reads_stdin:
+            return None
+        rest = [
+            word
+            for word in words[options.index :]
+            if not _REDIRECTION_WORD.fullmatch(word) and not _BARE_REDIRECTION.fullmatch(word)
+        ]
+        physical, startup = options.physical, options.startup_files
+        invocation_length = options.index
+    else:
+        return None
+    if not rest or rest[0].startswith(_INPUT_REDIRECT) or _LIFTED_GROUP in rest[0]:
+        # A `<( )` operand's command is judged where it is lifted out.
+        return None
+    script = rest[0]
+    text = _project_script_text(script, here, tracker.command)
+    if text is None:
+        return None
+    if head in _SOURCE_COMMANDS and _SOURCED_MOVE.search(text):
+        tracker.unplaceable = script
+    return _ShellBody(
+        text=text,
+        invocation=" ".join(words[: invocation_length + 1]),
+        physical=physical,
+        startup_files=startup,
+        arguments=tuple(rest[1:]),
+    )
+
+
+def _project_script_text(name: str, here: tuple[str, ...], command: str) -> str | None:
+    """The text of the project script ``name`` from each of ``here`` where it exists.
+
+    None when nothing is to be judged: no directory to place a relative name from
+    (the hook always supplies one), a script outside the project (whose own setup
+    is not the project's to judge), or no such file anywhere when the command names
+    it only once (the shell then runs nothing). A name only the shell can place, or
+    a missing script the command names again (it may create it), is uncertain.
+    """
+    if not here and not posixpath.isabs(name) and not name.startswith(_TILDE):
+        return None
+    root = path_exclusion.resolve_project_root()
+    texts: list[str] = []
+    missing = False
+    for base in here or (None,):
+        placed = _place(name, base)
+        if placed is None:
+            raise UncertainReadRootError(name, "a script file a shell runs cannot be placed")
+        if root is None or not _at_or_below(placed, root):
+            continue
+        if not os.path.lexists(placed):
+            missing = True
+            continue
+        texts.append(_script_text(placed, ()))
+    if missing and command.count(posixpath.basename(name)) > 1:
+        raise UncertainReadRootError(name, "a script file the command may create before it runs")
+    return "\n".join(texts) if texts else None
+
+
 def _producer_script(producer: str, here: tuple[str, ...]) -> str:
     """The text a pipe's producer hands a shell; uncertain when it cannot be read."""
     words = _command_words(producer)
@@ -1094,6 +1181,16 @@ def _pushd_refused(words: list[str], start: int) -> bool:
         if word != _PUSHD_NO_CHANGE:
             return True
     return False
+
+
+#: A ``pushd``/``popd`` operand that names a place on the directory stack (``+1``, ``-0``).
+_STACK_ENTRY: Final[re.Pattern[str]] = re.compile(r"[+-]\d+")
+
+
+def _pushd_rotates(words: list[str]) -> bool:
+    """Does the ``pushd`` ``words`` move to a directory-stack entry (no operand, ``+N``, ``-N``)?"""
+    rest = [word for word in words[1:] if word not in (_PUSHD_NO_CHANGE, _END_OF_OPTIONS)]
+    return not rest or _STACK_ENTRY.fullmatch(rest[0]) is not None
 
 
 def _physical_after_set(arguments: list[str], physical_possible: bool) -> bool:
@@ -1231,6 +1328,9 @@ class _SearchCwds:
     aliases: dict[str, str] = field(default_factory=dict)
     # The segment piping into the one being judged: a shell reading stdin runs its output.
     producer: str | None = None
+    # The word of a move no walk can place (`popd`, `pushd +1`, a `cd` under CDPATH, a
+    # `~` after HOME is reassigned): a later reader is denied naming it.
+    unplaceable: str | None = None
 
     def indeterminate(self) -> tuple[str, ...]:
         """A move that cannot be placed: the project root, every named target and the hook cwd.
@@ -1272,7 +1372,9 @@ class _SearchCwds:
             # Review 614c N3: an extended glob names no directory this walk can list.
             return tuple(dict.fromkeys((*self.indeterminate(), *current)))
         if self.cdpath and not posixpath.isabs(target):
-            # Review 614c N3: bash may find a relative operand under a CDPATH entry instead.
+            # Review 614c N3: bash may find a relative operand under a CDPATH entry instead,
+            # anywhere CDPATH names: no walk lists those places, so a later reader is denied.
+            self.unplaceable = target
             return tuple(
                 dict.fromkeys((*self._moved(target, current, resolution), *self.indeterminate()))
             )
@@ -1442,11 +1544,24 @@ def _segment_state(
     if not words:
         return fed_by, current
     head = posixpath.basename(words[0])
+    if head == _POPD or (head == _PUSHD and _pushd_rotates(words)):
+        # The directory stack is not tracked: where `popd`/`pushd +N` lands is unplaceable.
+        _unmoved_pwd.set(None)
+        tracker.unplaceable = " ".join(words)
+        return fed_by, current
     if head in _DIRECTORY_CHANGERS:
         # The shell may have moved: a later `$PWD` may differ from the hook cwd.
         _unmoved_pwd.set(None)
         # A `cd ~-` (a tilde the hook cannot place) loses the directory: every later read fails closed.
         tracker.lost = tracker.lost or any(unknown_tilde(word) for word in words[1:])
+        operands = _operands(words[1:])
+        if operands and _home_tilde(operands[0]) and _home_rebound.get():
+            tracker.unplaceable = operands[0]
+        elif (
+            operands and posixpath.isabs(operands[0]) and not _UNPLACEABLE_ROOT.search(operands[0])
+        ):
+            # A literal absolute move places the shell again, whatever came before it.
+            tracker.unplaceable = None
         if tracker.overflowed:
             # Every later read is judged over every indexed file: the move is not followed.
             return fed_by, current
@@ -1530,6 +1645,11 @@ def _command_reads(
         # link, and a deeper root (`sub/a/dl`) reaches it; each such link is read as a root.
         for link in dict.fromkeys(tracker.computed_links):
             yield Read(link, view=TreeView.ALL)
+    if tracker.unplaceable is not None and head not in _DIRECTORY_CHANGERS:
+        if _reads_files(words, head):
+            raise UncertainReadRootError(
+                tracker.unplaceable, "a reader runs after a move the guard cannot place"
+            )
     if tracker.lost and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
         yield Read(_EVERYTHING, view=TreeView.ALL)
         # A directory link out of the project is under no indexed file: each place a
@@ -1540,8 +1660,10 @@ def _command_reads(
     made = _made_link(words, here, segment)
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
-    shell_body = _shell_body(words) or _stdin_shell_body(
-        words, producer if piped_in else None, here
+    shell_body = (
+        _shell_body(words)
+        or _stdin_shell_body(words, producer if piped_in else None, here)
+        or _file_shell_body(words, here, tracker)
     )
     if shell_body is not None:
         yield from _shell_body_reads(shell_body, here, depth, tracker)
@@ -1556,8 +1678,22 @@ def _command_reads(
     elif (fd_roots := _fd_exec_roots(words)) is not None:
         # fd hands each file it lists to its `-x`/`-X` command, as find does.
         yield from _reads_from_each(fd_roots, here)
+    elif head == _CPIO and _cpio_reads_listed(words):
+        # `cpio -o`/`-p` reads every path its stdin lists: what `find` lists, else the tree.
+        yield from _reads_from_each(fed_by or (".",), here)
     elif head == _XARGS:
         inner_words = _xargs_command(words)
+        argument_file = _xargs_argument_file(words)
+        if argument_file is not None and inner_words:
+            # `xargs -a f cmd` appends the words of `f` to `cmd`: judged as that command.
+            handed = _script_text(argument_file, here)
+            try:
+                appended = linear_shlex.split(handed)
+            except ValueError as exc:
+                raise UncertainReadRootError(
+                    argument_file, "an xargs argument file that cannot be split into words"
+                ) from exc
+            yield from _reads(shlex.join([*inner_words, *appended]), here, depth + 1, tracker)
         if inner_words and _is_search(inner_words):
             for base in here or (None,):
                 yield from _search_reads(inner_words, base, piped_in=True)
@@ -1899,6 +2035,7 @@ def _reads_files(words: list[str], head: str) -> bool:
         head in _FIND_COMMANDS
         or head in (_XARGS, _EVAL)
         or _fd_exec_roots(words) is not None
+        or (head == _CPIO and _cpio_reads_listed(words))
         or _shell_body(words) is not None
         or _directory_reader_roots(words) is not None
         or (_is_search(words) and not _git_reads_no_tree(words))
@@ -2283,6 +2420,16 @@ def _git_grep_reads(
         if _EXPANSION_MARK.search(word):
             # A pathspec (or a path that may be one) only the running shell can place.
             raise UncertainReadRootError(word, "a git grep path only the running shell can place")
+    climbing = next((word for word in named if _PARENT in word.split("/")), None)
+    if (
+        climbing is not None
+        and cwd is not None
+        and os.path.realpath(cwd) != posixpath.normpath(cwd)
+    ):
+        # git runs from where the directory's links really lead, and resolves `..` from there.
+        raise UncertainReadRootError(
+            climbing, "a git pathspec that climbs from a directory reached through a link"
+        )
     if _END_OF_OPTIONS in arguments:
         candidates = named
     else:
@@ -2506,6 +2653,91 @@ _PARENT: Final[str] = ".."
 _LONG_OPTION_PREFIX: Final[str] = "--"
 
 
+_XARGS_ARGUMENT_FILE_SHORT: Final[str] = "-a"
+_XARGS_ARGUMENT_FILE_LONG: Final[str] = "--arg-file"
+_CPIO: Final[str] = "cpio"
+#: ``cpio`` modes that read the paths listed on stdin: copy-out and pass-through.
+_CPIO_READING_LETTERS: Final[frozenset[str]] = frozenset("op")
+_CPIO_READING_LONG: Final[frozenset[str]] = frozenset({"--create", "--pass-through"})
+#: ``python -m <module> -c|--create`` archives every path it is handed, recursively.
+_PYTHON: Final[re.Pattern[str]] = re.compile(r"python[0-9.]*")
+_PYTHON_ARCHIVE_MODULES: Final[frozenset[str]] = frozenset({"zipfile", "tarfile"})
+_PYTHON_ARCHIVE_CREATE: Final[frozenset[str]] = frozenset({"-c", "--create"})
+_PYTHON_MODULE_OPTION: Final[str] = "-m"
+_PAX: Final[str] = "pax"
+_PAX_WRITE_LETTER: Final[str] = "w"
+_JAR: Final[str] = "jar"
+#: ``jar`` modes that add files: create and update, as a bundle (``cf``) or option.
+_JAR_WRITING_LETTERS: Final[frozenset[str]] = frozenset("cu")
+_JAR_WRITING_LONG: Final[frozenset[str]] = frozenset({"--create", "--update"})
+
+
+def _xargs_argument_file(words: list[str]) -> str | None:
+    """The file ``xargs -a``/``--arg-file`` reads its arguments from, else None."""
+    index = 1
+    while index < len(words) and words[index].startswith("-"):
+        word = words[index]
+        if word in (_XARGS_ARGUMENT_FILE_SHORT, _XARGS_ARGUMENT_FILE_LONG):
+            return words[index + 1] if index + 1 < len(words) else None
+        if word.startswith(_XARGS_ARGUMENT_FILE_LONG + "="):
+            return word.partition("=")[2]
+        if word.startswith(_XARGS_ARGUMENT_FILE_SHORT) and not word.startswith("--"):
+            return word[len(_XARGS_ARGUMENT_FILE_SHORT) :]
+        index += 2 if word in _XARGS_VALUE_FLAGS | _XARGS_LONG_VALUE_FLAGS else 1
+    return None
+
+
+def _short_letters(arguments: list[str]) -> set[str]:
+    """Every letter of the short option clusters in ``arguments`` (``-ov`` gives o, v)."""
+    return {
+        letter
+        for word in arguments
+        if word.startswith("-") and not word.startswith(_LONG_OPTION_PREFIX)
+        for letter in word[1:]
+    }
+
+
+def _cpio_reads_listed(words: list[str]) -> bool:
+    """Is ``words`` a ``cpio`` in copy-out or pass-through mode (it reads what stdin lists)?"""
+    arguments = words[1:]
+    return bool(_short_letters(arguments) & _CPIO_READING_LETTERS) or any(
+        word in _CPIO_READING_LONG for word in arguments
+    )
+
+
+def _python_archive_roots(arguments: list[str]) -> tuple[str, ...] | None:
+    """The paths ``python -m zipfile|tarfile -c ARCHIVE PATH...`` reads, else None."""
+    for index, word in enumerate(arguments):
+        if word == _PYTHON_MODULE_OPTION and index + 1 < len(arguments):
+            module, after = arguments[index + 1], arguments[index + 2 :]
+        elif word.startswith(_PYTHON_MODULE_OPTION) and len(word) > len(_PYTHON_MODULE_OPTION):
+            module, after = word[len(_PYTHON_MODULE_OPTION) :], arguments[index + 1 :]
+        else:
+            continue
+        if module in _PYTHON_ARCHIVE_MODULES and any(w in _PYTHON_ARCHIVE_CREATE for w in after):
+            return tuple(_path_operands(after))
+        return None
+    return None
+
+
+def _pax_roots(arguments: list[str]) -> tuple[str, ...] | None:
+    """The paths ``pax -w`` (write mode) archives, else None."""
+    if _PAX_WRITE_LETTER not in _short_letters(arguments):
+        return None
+    return tuple(_path_operands(arguments))
+
+
+def _jar_roots(arguments: list[str]) -> tuple[str, ...] | None:
+    """The paths ``jar`` adds in create or update mode (``cf``, ``-c``, ``--create``), else None."""
+    if not arguments:
+        return None
+    bundled = not arguments[0].startswith("-")
+    letters = set(arguments[0]) if bundled else _short_letters(arguments)
+    if not letters & _JAR_WRITING_LETTERS and not any(w in _JAR_WRITING_LONG for w in arguments):
+        return None
+    return tuple(_path_operands(arguments[1:] if bundled else arguments))
+
+
 def _runs_a_reader(command: list[str]) -> bool:
     """Does the command a ``find -exec`` or ``xargs`` runs possibly open what it is handed?
 
@@ -2539,6 +2771,12 @@ def _directory_reader_roots(words: list[str]) -> tuple[str, ...] | None:
         return _copy_sources(head, arguments)
     if head == TOOL_GIT:
         return _git_no_index_roots(arguments)
+    if _PYTHON.fullmatch(head):
+        return _python_archive_roots(arguments)
+    if head == _PAX:
+        return _pax_roots(arguments)
+    if head == _JAR:
+        return _jar_roots(arguments)
     return None
 
 
@@ -2711,6 +2949,19 @@ def _place(
 
 _TILDE: Final[str] = "~"
 _TILDE_SHELL_STATE: Final[tuple[str, ...]] = ("+", "-")
+#: A ``HOME`` that is not read as ``$HOME``/``${HOME}``: an assignment, ``export``,
+#: ``declare``, ``read``, ``printf -v``, ``for``, ``unset``. A bare ``~`` then expands to
+#: whatever the command set, which the hook cannot know.
+_HOME_REBINDING: Final[re.Pattern[str]] = re.compile(r"(?<![\w$])(?<!\$\{)HOME\b")
+#: Whether the command being read may reassign HOME: set by :func:`search_reads`.
+_home_rebound: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
+    "home_rebound", default=False
+)
+
+
+def _home_tilde(word: str) -> bool:
+    """Is ``word`` a bare ``~`` or ``~/...``, which expands from ``$HOME``?"""
+    return word.partition("/")[0] == _TILDE
 
 
 def expand_tilde(word: str) -> str | None:
@@ -2723,6 +2974,9 @@ def expand_tilde(word: str) -> str | None:
     """
     if not word.startswith(_TILDE):
         return word
+    if _home_rebound.get() and _home_tilde(word):
+        # The command may set HOME before the tilde expands: where it leads is unknown.
+        return None
     name = word.partition("/")[0][1:]
     if name.startswith(_TILDE_SHELL_STATE) or name.isdigit():
         return None
@@ -2924,6 +3178,8 @@ def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str
     """
     if root in _process_substitution_pieces.get():
         return
+    if _home_tilde(root) and _home_rebound.get():
+        raise UncertainReadRootError(root, "a tilde root after the command may reassign HOME")
     if any(opener in root for opener in EXTGLOB_OPENERS):
         raise UncertainReadRootError(root, "an extended glob root")
     if _EXPANSION_MARK.search(root) and _PATH_SIGNIFICANT.search(root):

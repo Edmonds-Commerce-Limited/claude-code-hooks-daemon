@@ -5061,6 +5061,30 @@ _COMMAND_START_WORDS: Final[frozenset[str]] = frozenset(
 EXTGLOB_OPENERS: Final[tuple[str, ...]] = ("@(", "+(", "!(", "*(", "?(")
 #: The variable that makes bash look a relative ``cd`` operand up in other directories.
 CDPATH_VARIABLE: Final[str] = "CDPATH"
+#: A CDPATH assignment (a prefix, a plain assignment, an ``export``/``declare``) and its value.
+_CDPATH_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(r"(?<![\w$])CDPATH=(\S*)")
+
+
+def cdpath_entries(command: str) -> list[str | None]:
+    """Every directory a CDPATH assignment in ``command`` lists; None for one only bash expands.
+
+    A CDPATH named any other way (``read CDPATH``, inherited) lists places this
+    cannot see: that is reported as one unplaceable entry.
+    """
+    entries: list[str | None] = []
+    assigned = _CDPATH_ASSIGNMENT.findall(command)
+    if command.count(CDPATH_VARIABLE) > len(assigned):
+        entries.append(None)
+    for value in assigned:
+        text = value.strip("'\"")
+        for entry in text.split(":"):
+            if any(char in entry for char in "$`\\'\"*?[{~"):
+                entries.append(None)
+            elif entry:
+                entries.append(entry)
+    return entries
+
+
 #: A command substitution's opener, glued to the word that starts its body.
 _SUBSTITUTION_OPENERS: Final[tuple[str, ...]] = ("$(", "`")
 #: The operator that opens a heredoc; a command without it has no body to blank.
@@ -6798,7 +6822,15 @@ class _DirectoryWalk:
             return
         if self.cdpath and not Path(target).is_absolute():
             # Review 614c N3: bash may find the operand under a CDPATH entry instead.
+            # Each literal entry is placed too; one only the shell can expand leaves a
+            # relative word read after the move unplaceable.
+            here = self.directories[-1] if self.directories else None
             self.indeterminate()
+            for entry in cdpath_entries(self.command):
+                if entry is None:
+                    self.unscanned = True
+                elif Path(entry).is_absolute() or here is not None:
+                    self._add(os.path.normpath(str(Path(here or "/") / entry / target)))
         if any(char in _GLOB_CHARACTERS for char in target):
             self._expand(target)
             return
