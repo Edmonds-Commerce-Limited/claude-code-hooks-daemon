@@ -641,7 +641,11 @@ class HookResult(BaseModel, Generic[DecisionT]):
             if self.decision == Decision.DENY:
                 return {"systemMessage": self.reason or _WORKTREE_CREATE_DENY_NO_REASON}
             if self.worktree_path:
-                return {_WORKTREE_PATH_KEY: self.worktree_path}
+                created = {_WORKTREE_PATH_KEY: self.worktree_path}
+                if self.guidance:
+                    # The forwarder prints this on stderr next to the raw path.
+                    created["systemMessage"] = self.guidance
+                return created
 
         # Silent allow with no context - valid for all events. An allow that
         # carries updatedInput is NOT silent: the rewrite is the payload.
