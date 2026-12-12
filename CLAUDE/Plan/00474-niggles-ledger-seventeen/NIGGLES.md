@@ -11040,7 +11040,7 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Severity**: LOW. Every case refuses safely; the cost is one extra message from the human.
 
-**Status**: ⬜ Open. Wanted: the refusal names the closest valid argument (and says arguments are lower-case, bump before mode, when that is the cause), and "auto" is accepted as no bump; recreate the retired branch's unit tests for both (#658 lists its commits).
+**Status**: 🔄 In Progress. Done: the refusal names the closest valid line (2edb0f8ad). Remaining, after the v3.80.0 release because it widens the gate: accept "auto" as no bump, recreating the retired branch's unit test for it (#658 lists its commits).
 
 ### N965 — a release line ending in a thinking emoji is accepted, while one ending in "?" is refused
 
