@@ -10997,13 +10997,3 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A routine cleanup outlives the usual command timeout, and its output gives no sign of which entry is slow.
 
 **Status**: ⬜ Open. Wanted: progress output that names any entry whose judgement runs long; then a fix for the slow judgement, likely a walk over a large tree with no deadline of its own.
-
-### N968 — the secret-file guard refuses a long multi-line teamchat message that names no protected path
-
-**Source**: sending the v3.80.0 changelog section to a reviewer seat, 12 December 2026.
-
-**Evidence**: A teamchat send whose message was the CHANGELOG `[3.80.0]` section was refused by R-SECRET-BASH-MENTION, classed as a vault password file (entry 3 of 6). The text names no protected file. Replacing glob stars and square brackets did not help. Every line passed on its own as a no-op, one line per command, and the same text sent as one message per changelog section went through. The rule's own text says a path inside a quoted teamchat message is not a mention.
-
-**Severity**: LOW. A long message has to be split, and the deny message cuts off the token it matched, so the cause cannot be seen.
-
-**Status**: ⬜ Open. Wanted: the deny names the matched token in full, and quoted message text in a teamchat command is not judged as a path.
