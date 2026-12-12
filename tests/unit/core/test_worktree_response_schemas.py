@@ -148,6 +148,18 @@ class TestWorktreeEventsHaveARealContract:
         assert response == {"worktreePath": _WORKTREE_PATH}
         assert not validate_response("WorktreeCreate", response)
 
+    def test_guidance_on_a_created_worktree_travels_as_a_system_message(self) -> None:
+        """A seed-base warning must reach the forwarder, which prints it on stderr."""
+        response = HookResult(
+            worktree_path=_WORKTREE_PATH, guidance="seeded from local HEAD"
+        ).to_json("WorktreeCreate")
+
+        assert response == {
+            "worktreePath": _WORKTREE_PATH,
+            "systemMessage": "seeded from local HEAD",
+        }
+        assert not validate_response("WorktreeCreate", response)
+
     def test_worktree_remove_does_not_accept_a_path(self) -> None:
         """Only WorktreeCreate returns a path; the schemas must differ.
 

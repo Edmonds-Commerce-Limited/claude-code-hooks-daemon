@@ -225,10 +225,10 @@ class WorktreeRelease:
         if not outcome.pruned:
             reasons = "; ".join(outcome.problems) or "no reason given"
             return (
-                f"an archived worktree's registration was not pruned ({reasons}): "
+                f"a deleted worktree's registration was not pruned ({reasons}): "
                 "run `hooks-daemon worktree-prune`"
             )
-        return "the registrations of the archived worktrees were pruned"
+        return "the registrations of the deleted worktrees were pruned"
 
 
 __all__ = [

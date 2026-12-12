@@ -237,7 +237,7 @@ class _Releaser:
 
     def prune(self) -> str:
         self.prunes += 1
-        return "the registrations of the archived worktrees were pruned"
+        return "the registrations of the deleted worktrees were pruned"
 
 
 def _release_run(

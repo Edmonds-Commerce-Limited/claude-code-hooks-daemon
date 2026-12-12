@@ -24,13 +24,32 @@ _SCRIPT = "scripts/ci/keep_daemon_alive.bash"
 #: (workflow file, job id, the step that starts the daemon, the step that runs the tests)
 _DAEMON_JOBS = (
     ("qa.yml", "targeted", "Start daemon (for the acceptance gates)", "Targeted QA (docs tier)"),
+    (
+        "qa.yml",
+        "full-tools",
+        "Start daemon (for the acceptance gates)",
+        "Targeted QA tools (the code tier's set)",
+    ),
     ("test-shards.yml", "tests", "Start daemon", "Run the shards"),
 )
 
 
+def _expanded(steps: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The job's steps, with each local composite action replaced by its own steps."""
+    flat: list[dict[str, object]] = []
+    for step in steps:
+        uses = str(step.get("uses", ""))
+        if uses.startswith("./"):
+            action = yaml.safe_load((_REPO_ROOT / uses / "action.yml").read_text(encoding="utf-8"))
+            flat.extend(action["runs"]["steps"])
+        else:
+            flat.append(step)
+    return flat
+
+
 def _names(workflow: str, job: str) -> tuple[list[str], list[dict[str, object]]]:
     loaded = yaml.safe_load((_WORKFLOWS / workflow).read_text(encoding="utf-8"))
-    steps = list(loaded["jobs"][job]["steps"])
+    steps = _expanded(list(loaded["jobs"][job]["steps"]))
     return [str(step.get("name", "")) for step in steps], steps
 
 

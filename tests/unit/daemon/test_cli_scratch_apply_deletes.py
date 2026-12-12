@@ -141,4 +141,4 @@ def test_a_deleted_detached_worktree_has_its_record_pruned(
     assert not (tree.root / "holder").exists()
     listing = run_git(_project(tree), "worktree", "list", "--porcelain").stdout
     assert str(target) not in listing
-    assert "registrations of the archived worktrees were pruned" in out
+    assert "registrations of the deleted worktrees were pruned" in out
