@@ -310,19 +310,18 @@ class TestSweepVerdictIsHostIndependent:
         result = handler.handle(_bash_input(_hostile_bash_command_at("wildcards", 12_500)))
         assert "deadline" in str(result.reason)
 
-    def test_an_expired_deadline_without_a_glob_allows_with_an_advisory(
+    def test_an_expired_deadline_without_a_glob_denies(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """No glob and no recursive search: the literal fallback judged every word
-        (Plan 00483 A1), so the call is allowed and the advisory names the deadline."""
+        """No glob and no recursive search: a scan that never finished is still not
+        judged with certainty (Plan 00664), so the call is denied as too slow to judge."""
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         handler = SecretFileGuardHandler()
         hook_input = _bash_input("git commit -m 'x' && echo " + "word " * 2_500)
         assert handler.matches(hook_input)
         result = handler.handle(hook_input)
-        assert result.decision == "allow"
-        assert result.context
-        assert "deadline" in result.context[0]
+        assert result.decision == "deny"
+        assert "takes too long to judge" in str(result.reason)
 
 
 class TestBashCommandShapesStayLinear:
