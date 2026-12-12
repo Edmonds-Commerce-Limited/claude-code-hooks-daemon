@@ -10606,7 +10606,9 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 
 **Severity**: MEDIUM. Breaks the coordinator's sync of main.
 
-**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted.
+**Status**: ⬜ Open. Wanted: the regeneration should not commit on a protected branch; commit on a branch and open a PR, or leave the change uncommitted. Tracked as GitHub #648; Plan 00660 removes the auto-commit entirely.
+
+**Further evidence** (Plan 00650 Task 5.2, 11 December 2026): `bin/hooks-daemon restart` on a clean local `main`, fast-forwarded to `origin/main` while `batch/v3.79.1` held main frozen, created `a767edf3e` on local `main`, leaving it ahead 1 and unable to fast-forward.
 
 ### N916 — Playbook drift: tests 73 and 57 expect text the deny reasons no longer carry
 
@@ -10627,6 +10629,8 @@ An extra daemon would exit after the 600 s idle timeout (`server.py:2208`). It i
 **Severity**: LOW. They fail in every session run.
 
 **Status**: ⬜ Open. Wanted: mark all three `harness_cannot_produce`.
+
+**Further evidence** (Plan 00650 Task 5.2, outside Code Mode, 11 December 2026): test 77's setup is still denied (R-SECRET-BASH-MENTION). Test 256 (LspEnforcement, Bash `rg`) has the same fixture-plugin cause as 250/251, so it should be `harness_cannot_produce` too.
 
 ### N918 — Test 66 (ProjectContainment) is pre-empted by Claude Code's own /tmp permission rule
 
@@ -10900,32 +10904,122 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ⬜ Open. Wanted: cache the index on the `ProcessCwdReading` that `SharedReading` holds, so one reading is indexed once.
 
-### N953 — `write_protected_paths` denies a read-only `ps` loop as a write to a path it never names
+### N945 — #639 merged green although it broke the creation-verdict git-call budget
 
-**Source**: Plan 00649 worker, 11 December 2026, checking on a long full-QA run.
+**Source**: #642 review, 11 December 2026 (Plan 00474).
 
-**Evidence**: The Bash command `ps -o pid,ppid,etime,stat,cmd --ppid 119997 | cut -c1-200; for c in $(ps -o pid= --ppid 119997); do ps -o pid,etime,stat,cmd --ppid $c | cut -c1-200; done` was denied with R-WRITE-PROTECTED-PATH naming `src/claude_code_hooks_daemon/config/release_call.py`. The command writes nothing and names no file. The equivalent `ps -eo ... | awk '$2==119997'` was allowed. The cause has not been traced. The `for` loop over a command substitution, or the unquoted `$c` argument, is the likely trigger: a path resolver may be expanding or globbing a word it cannot resolve.
+**Evidence**: after #639 landed, main's CI was red. `test_event_budgets` and the load-scaling test saw 4 git calls for the creation verdict against a budget of 3 (and [10, 10] where [10] was expected). The cause was #639's separate holder-copy ref read in `core/branch_creation.py`. It reproduced on a clean checkout of main; #642 fixed it by folding the holder refs into the single for-each-ref read. #639's own CI did not report the failure.
 
-**Severity**: MEDIUM. A false deny on a read-only command costs a turn and wrongly suggests the agent touched a file the owner maintains.
+**Severity**: MEDIUM. A budget gate that a merge can pass while main goes red is not a gate.
 
-**Status**: ⬜ Open. Wanted: a TDD reproduction with this exact command, then make the resolver treat an unexpandable word as no path rather than as a match.
+**Status**: ⬜ Open. Wanted: find why #639's CI run did not fail. Candidates: the base moved between its CI and its merge; the budget tests sit in a leg #639's run skipped; or the run was green on a stale merge ref. Then close that gap, for example by requiring an up-to-date branch or re-running the budget leg on the merge commit.
 
-### N954 — two different niggles share the number N621, and the new check cannot see it
+### N946 — 28 unit tests fail locally on a clean main checkout and pass in CI
 
-**Source**: Plan 00649 independent review r1, 11 December 2026.
+**Source**: #642 pre-push runs, 11 December 2026 (Plan 00474).
 
-**Evidence**: `NIGGLES.md` has `### N621 — a park writes four git config keys with no retry…` and `### N621 — WorktreeRemove removes a worktree on a fixed 30 s budget…`, which are different defects. `niggle-number-unique` (Plan 00649) counts only rows in the `PLAN.md` and `STATUS-INDEX.md` tables, so a duplicate that exists only in write-up headings passes. A heading-level check needs a rule for a legitimate reopen, which keeps its number (N744's reopen heading).
+**Evidence**: on a clean worktree of main, 27 tests under `tests/unit/qa` fail (llm_qa venv resolution, the main-moved check, the run_test_matrix child pytest), plus the project_containment polluter pair. The same tests pass in CI. Each local full run has to be diffed against clean main by hand to separate these from real failures.
 
-**Severity**: LOW. Each N621 write-up is still readable, but a reference to "N621" is ambiguous.
+**Severity**: MEDIUM. Known-red local tests hide new failures and cost every pre-push run a manual comparison.
 
-**Status**: ✅ Fixed. The second N621 write-up (WorktreeRemove) is renumbered N956, and its code citations (`constants/timeout.py`, the WorktreeRemove load-scaling test) follow; the first N621 (the park) keeps the number. `niggle-number-unique` now also counts `### N<n> —` write-up headings in `NIGGLES.md` and `PLAN.md`, and a reopen keeps its number under its own shape, `### N<n> reopened —` (N744). A scan of all 16 ledgers (820 headings) found no other duplicate. Defence: `tests/unit/plan_qa/checks/test_niggle_number_unique.py`. Release note 006.
+**Status**: ⬜ Open. Wanted: find which environmental assumption each one makes (venv path, a main ref, a child interpreter) and make it hold locally or skip with a stated reason.
 
-### N955 — the settings-deploy integration test gives a whole shell deploy five seconds, and times out under load
+### N947 — issue-report refuses a reproduction that mentions a slash-command as if it were an absolute path
 
-**Source**: the local full QA gate for Plan 00654, 11 December 2026 (the py3.11 shard), and a rerun of the file on its own.
+**Source**: filing #646, 11 December 2026 (Plan 00474).
 
-**Evidence**: `tests/integration/test_settings_deploy_on_failure.py` runs the shell deploy against a stub `claude` with `timeout=Timeout.VALIDATION_CHECK` (5 seconds). In the gate, `test_a_supporting_version_gains_on_failure[first-install]` raised `subprocess.TimeoutExpired`. Run alone on the same loaded machine, the file failed 2 of 6, on two different cases (`test_an_unknown_version_gains_nothing[first-install]` and `[identical-file]`). Plan 00654 touches neither the test nor the scripts it runs. The same shard's 24 acceptance setup errors were all `STALE DAEMON`: the checkout's tree moved under its running daemon during the six-hour run. That is environmental, not a defect.
+**Evidence**: a reproduction naming the release slash-command (a slash followed by "release") was refused with "an absolute path carries the project root ... (offending: '/release')". The token is a command word, not a path, and naming the command is the whole subject of that report. The workaround was to describe it in prose.
 
-**Severity**: LOW. A false red in a local or CI run on a busy host; the deploy itself is not shown to be slow.
+**Severity**: LOW. The refusal fails safe, but it pushes an accurate report towards a less exact one.
 
-**Status**: ⬜ Open. Wanted: give the deploy its own timeout constant sized for a whole install step, rather than reusing the 5-second validation-probe budget.
+**Status**: ⬜ Open. Wanted: treat a single-segment token that matches a known slash-command, or has no further path separator and does not exist on disk, as not a path. Or name the exception in the refusal.
+
+### N950 — a full branch pool can block cutting a release the owner has authorised
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: with 12 open work branches against a cap of 10 plus grace, R-BRANCH-WIP-CAP refused starting new work. `release/*` is not exempt: `branches.protected_names` defaults to main, master, develop and trunk, and `integration_lines` and `exempt` default empty. So `release/<version>`, which RELEASING.md Step 1b requires, would have been refused after the human had authorised the release. It was avoided only by parking an unrelated branch.
+
+**Severity**: HIGH. A human-authorised release can be stopped by unrelated open work.
+
+**Status**: ⬜ Open. Wanted: exempt the release branch pattern from the creation cap (a default `exempt` or `integration_lines` entry, or a release-state-aware allowance while `untracked/release-state.json` names that branch). Add a regression test that a release branch can be created with a full pool.
+
+### N951 — branches already merged into main still count as open work under the "unstarted" rule
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: `core/branch_creation.py` `_unstarted_refnames` holds a local branch open when it has no commit of its own, sits at a default-branch commit and is younger than `unstarted_grace_hours` (24). Four local branches of finished agents' worktrees sat at main commits that were already merged. They counted as open and helped fill the pool to its refusal point. One was a finished sub-agent's branch whose worktree outlived it.
+
+**Severity**: MEDIUM. The rule exists to protect just-created work, but a branch whose worktree's agent has finished is not new work, and it crowds out real work.
+
+**Status**: ⬜ Open. Wanted: age the grace from the worktree's last activity or its agent's end rather than branch creation; or count an unstarted branch in a separate pool that does not block creation; or let the merged-worktree disposal reap a finished agent's worktree with only regenerable leftovers.
+
+### N952 — a commit on a parked branch silently un-parks it
+
+**Source**: v3.80.0 release, 11 December 2026 (Plan 00474).
+
+**Evidence**: `post-3800-followups` was parked to free a branch-pool slot for the release branch. The next commit on it (adding ledger entries) ended the park without any message, and the open pool went straight back to its refusal point. Only a re-run of `branch-preflight` showed it. A park records the tip it was taken at, so any new commit voids it.
+
+**Severity**: MEDIUM. A pause meant to free capacity disappears on ordinary bookkeeping, and the next branch creation is refused unexpectedly.
+
+**Status**: ⬜ Open. Wanted: either keep the park across commits until its expiry or an explicit unpark, or say so at commit time ("this commit ends the park on X; the open pool is now N/M").
+
+### N957 — main's CI skips the targeted QA tier that pull requests run
+
+**Source**: #647, 11 December 2026 (Plan 00474).
+
+**Evidence**: #642 merged green and introduced two static findings: `authored-path-stat` in `docs_qa/checks/scratch_reference.py` and semgrep `pathlib-quadratic-containment` in `core/merged_worktree_disposal.py`. Main's own CI on the merge didn't run the targeted code-tier QA, so nothing caught them until the next pull request (#647) ran that tier over the whole tree and failed on code it never touched.
+
+**Severity**: MEDIUM. A finding on main surfaces as an unrelated PR's failure, and the release PR inherits it.
+
+**Status**: ⬜ Open. Wanted: main's CI runs every check a pull request runs, so a landing that introduces a finding is red on main itself.
+
+### N958 — acceptance setup for tests 149/151 is denied by R-GIT-CHECKOUT-DISCARD outside Code Mode
+
+**Source**: Plan 00650 Task 5.2 (non-Code-Mode acceptance), 2026-12-11.
+
+**Evidence**: The AncestryPreservingMerge setup chains `git -C untracked/acceptance-ancestry-ff checkout -q -b topic ... checkout -q main`. As an ordinary Bash call it is denied by R-GIT-CHECKOUT-DISCARD ("the command runs more than the one `git checkout`"). In Code Mode it ran through the hook-free REPL `$` shell, so the drift was never seen. The same setup with `git switch` runs.
+
+**Severity**: LOW. Playbook drift: a non-Code-Mode run cannot set up two tests as written.
+
+**Status**: ⬜ Open. Wanted: the setup uses `git switch` / `git switch -c`.
+
+### N959 — the GitHub workflow lint prints nothing when actionlint is missing
+
+**Source**: Plan 00650 Task 5.2, 2026-12-11.
+
+**Evidence**: Acceptance test 202 wrote a faulty workflow with no actionlint on PATH. Kotlin, Swift and Ansible each print "lint tool not found"; the workflow lint printed nothing at all. Task 4.1 blamed Code Mode's message suppression, but this non-Code-Mode run shows the advisory is not emitted.
+
+**Severity**: LOW. A missing linter goes unnoticed, so the workflow is not checked.
+
+**Status**: ⬜ Open. Wanted: the same "tool not found" advisory as the other languages.
+
+### N960 — `CLAUDE/Plan/mkplan.bash` is tracked non-executable, while docs and deny messages say to run it directly
+
+**Source**: Plan 00650 Task 5.2, 2026-12-11.
+
+**Evidence**: `git ls-files -s CLAUDE/Plan/mkplan.bash` shows mode 100644. `CLAUDE/Plan/mkplan.bash --journal ...` fails with "Permission denied" (exit 126), but the hooks-daemon CLAUDE.md guidance and the R-JOURNAL-HAND-WRITTEN-ENTRY fix both tell agents to run it that way. `bash CLAUDE/Plan/mkplan.bash ...` works.
+
+**Severity**: LOW. Every agent following the instruction hits an error first.
+
+**Status**: ⬜ Open. Wanted: track it as 100755, or have the guidance say `bash CLAUDE/Plan/mkplan.bash`.
+
+### N961 — `issue-report` refuses a git ref name in the reproduction as a client-tree path
+
+**Source**: filing issue #666, 2026-12-11.
+
+**Evidence**: `bin/hooks-daemon issue-report --fields ...` refused a reproduction step naming the ref of the main branch in full (`refs/` + `heads/main`). It said "this path is the client's own code, not the daemon's, so it cannot be published", and gave the ref as the offending path. It is a git ref name, not a file in the user's tree, and it carries nothing private. Rewording the step to "the main branch's full ref name" let the report generate.
+
+**Severity**: LOW. A reporter has to reword an accurate reproduction, and the refusal names a "path" that is not one.
+
+**Status**: ⬜ Open. Wanted: the reproduction's path check skips git ref names (`refs/heads/`, `refs/remotes/`, `refs/tags/`).
+
+### N962 — niggle numbers are taken from main alone, so unpushed and unmerged branches keep colliding
+
+**Source**: hooks-daemon team, 11 December 2026 (Plan 00474).
+
+**Evidence**: N944 was written on two branches at once, and N961 again: one seat pushed N961 on a pull request while another held a local N961 on an unpushed stack. Each author picked the next number after the highest one it could see, which was main's ledger plus its own branch.
+
+**Severity**: LOW. A clash forces a renumbering commit before a push and leaves cross-references wrong until it is fixed.
+
+**Status**: ⬜ Open. Wanted: a niggle number is reserved when it is written, against every remote branch's ledger (and a local reservation record for unpushed work), not only main's.

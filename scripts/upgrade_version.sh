@@ -149,9 +149,10 @@ TRACK_REF="${HOOKS_DAEMON_UNSAFE_TRACK_REF:-}"
 TRACK_REASON="${HOOKS_DAEMON_UNSAFE_TRACK_REF_BECAUSE:-}"
 INSTALL_STAMP="$TARGET_VERSION"
 
-# Plan 00594: a restart refreshes the CLAUDE.md <hooksdaemon> block only on a
-# home branch (and not under branches.home_commit: false). Off home it leaves
-# the block as it was, so say so instead of letting the upgrade look complete.
+# Plan 00594, 00660: a restart writes the CLAUDE.md <hooksdaemon> block (never
+# committing it) on a work branch, or on a home branch in single-branch mode. On
+# a home branch in feature-branch mode, a detached HEAD or a linked worktree it
+# leaves the block as it was, so say so instead of letting the upgrade look complete.
 warn_if_claude_md_block_not_refreshed() {
     local python="$1" project_root="$2" reason
     if ! reason="$("$python" -c '
@@ -173,7 +174,7 @@ print(
         return 0
     fi
     if [ -n "$reason" ]; then
-        print_warning "CLAUDE.md hooks-daemon block was NOT refreshed by the restart: $reason. Run 'hooks-daemon regenerate-docs' in a pull-request worktree or branch (it refuses on a home branch under branches.home_commit: false) and commit the result there."
+        print_warning "CLAUDE.md hooks-daemon block was NOT refreshed by the restart: $reason. Run 'hooks-daemon regenerate-docs' on a work branch (it refuses on a home branch in feature-branch mode and on a detached HEAD); the daemon never commits CLAUDE.md, so commit the result there yourself."
     fi
 }
 

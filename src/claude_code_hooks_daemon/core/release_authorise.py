@@ -11,22 +11,52 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
 import subprocess  # nosec B404 - argv only, never a shell
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, TextIO
 
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+
+_LOG = logging.getLogger(__name__)
 
 #: Untracked ledger of every accepted event id (one JSON object per line).
 LEDGER_FILE: Final = "untracked/release-authorisations.jsonl"
 #: Untracked record of the latest accepted authorisation.
 AUTHORISATION_FILE: Final = "untracked/release-authorisation.json"
+#: Where a consumed authorisation is moved, so it can never authorise again.
+USED_AUTHORISATION_FILE: Final = "untracked/release-authorisation.used.json"
+_TOKEN_PREFIX: Final = "teamchat:"
+#: Every use of a standing grant that passed Stage 0 (one JSON object per line).
+GRANT_USES_FILE: Final = "untracked/release-grant-uses.jsonl"
+#: The longest a standing grant may run, counted from its message.
+MAX_GRANT_WINDOW_MS: Final = 7 * 24 * 3600 * 1000
+MAX_GRANT_USES: Final = 10
+_GRANT_WORD: Final = "grant"
+_GRANT_BUMPS: Final = ("minor", "patch")
+_GRANT_KEYWORDS: Final = ("accept-wip", "until", "uses")
+_GRANT_STAMP: Final = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z$")
+_GRANT_STAMP_FORMAT: Final = "%Y-%m-%dT%H:%MZ"
+#: Words that, anywhere else in a message, stop a /release line off line 1 from
+#: counting (#646 review ruling 3; any n't contraction counts, a bare "no" does not): a false refusal costs one message, a false
+#: accept costs a release.
+_HOLD_WORDS: Final = re.compile(
+    r"(?<![\w'\u2019])"
+    r"(?:not|do\s+not|never|hold|wait|stop|cancel|abort|later|\w+n['\u2019]t)"
+    r"(?![\w'\u2019])",
+    re.IGNORECASE,
+)
+_GRANT_LINE: Final = (
+    "/release grant <minor|patch>[,...] [accept-wip] until YYYY-MM-DDTHH:MMZ [uses N]"
+)
 
 VERIFY_TIMEOUT_SECONDS: Final = 30
 MAX_AGE_MS: Final = 24 * 3600 * 1000
@@ -44,6 +74,10 @@ _INVOKE_PREFIX: Final = "bash .claude/skills/release/invoke.sh"
 
 class ReleaseAuthoriseError(Exception):
     """The message does not authorise a release; the text says why."""
+
+
+class InvalidReleaseLine(ReleaseAuthoriseError):
+    """A ``/release`` line whose own arguments are invalid, not merely prose after them."""
 
 
 @dataclass(frozen=True)
@@ -72,6 +106,17 @@ class Authorisation:
             "sent_ms": self.sent_ms,
             "valid_until_ms": self.valid_until_ms,
         }
+
+
+@dataclass(frozen=True)
+class Grant:
+    """A standing release approval (#646 part C): what it allows, until when, how often."""
+
+    bumps: frozenset[str]
+    accept_wip: bool
+    #: Exclusive end, in milliseconds since the epoch (UTC).
+    until_ms: int
+    uses: int
 
 
 Verifier = Callable[[str, str], str]
@@ -105,35 +150,187 @@ def run_teamchat_verify(event_id: str, team: str) -> str:
     return done.stdout
 
 
-def parse_release_args(text: str) -> list[str]:
-    """Parse the ``/release`` arguments from the first line of a message.
+_FENCES: Final = ("```", "~~~")
+_QUOTE: Final = ">"
+#: What a refusal tells the human to send when no line authorises.
+_LINE_TO_SEND: Final = (
+    "send /release [major|minor|patch|X.Y.Z] [accept-wip|hotfix] on a line of its own"
+)
+
+
+def _parse_release_line(line: str) -> list[str]:
+    """The arguments of one line that starts with the ``/release`` word.
 
     An optional bump (major, minor, patch or X.Y.Z) then an optional mode
-    (accept-wip or hotfix); the first other token ends the arguments and the
-    rest of the message is commentary.
+    (accept-wip or hotfix); punctuation may follow, a word may not.
 
     Raises:
-        ReleaseAuthoriseError: When the first line does not start with ``/release``.
+        ReleaseAuthoriseError: On a word after the arguments, or a hotfix that is
+            not a patch.
     """
-    first_line = text.split("\n", 1)[0]
-    tokens = first_line.split()
-    if not tokens or tokens[0] != _RELEASE_WORD or not first_line.startswith(_RELEASE_WORD):
-        raise ReleaseAuthoriseError("refused: the first line must start with /release")
-    rest = tokens[1:]
+    rest = line.split()[1:]
     args: list[str] = []
     if rest and (rest[0] in _BUMPS or _VERSION.match(rest[0])):
         args.append(rest.pop(0))
     if rest and rest[0] in _MODES:
         args.append(rest.pop(0))
     if "hotfix" in args and _NOT_HOTFIX_BUMPS.intersection(args):
-        raise ReleaseAuthoriseError("refused: a hotfix is a patch release, not major or minor")
+        raise InvalidReleaseLine("refused: a hotfix is a patch release, not major or minor")
     for token in rest:
-        if any(char.isalnum() for char in token):
+        if any(char.isalnum() for char in token) or "?" in token:
             raise ReleaseAuthoriseError(
-                f"refused: unrecognised word {token!r} after /release on the first line "
-                "(commentary belongs from line 2)"
+                f"refused: unrecognised word {token!r} after /release "
+                f"(commentary belongs on its own line; {_LINE_TO_SEND})"
             )
     return args
+
+
+def _release_lines(text: str) -> list[str]:
+    """Every line starting with the ``/release`` word, outside quotes and code fences."""
+    found: list[str] = []
+    fenced = False
+    for raw in text.split("\n"):
+        line = raw.rstrip("\r")
+        stripped = line.lstrip()
+        if stripped.startswith(_FENCES):
+            fenced = not fenced
+            continue
+        if fenced or stripped.startswith(_QUOTE):
+            continue
+        tokens = line.split()
+        if tokens and tokens[0] == _RELEASE_WORD and line.startswith(_RELEASE_WORD):
+            found.append(line)
+    return found
+
+
+def _first_line(text: str) -> str:
+    """The message's first non-blank line, stripped."""
+    for raw in text.split("\n"):
+        if raw.strip():
+            return raw.strip()
+    return ""
+
+
+def _refuse_held_paste(text: str, line: str) -> None:
+    """Refuse a release line off line 1 when another line holds or negates (ruling 3)."""
+    if line.strip() == _first_line(text):
+        return
+    others = [raw for raw in text.split("\n") if raw.strip() != line.strip()]
+    if any(_HOLD_WORDS.search(other) for other in others):
+        raise ReleaseAuthoriseError(
+            f"refused: {line.strip()!r} is not line 1 and the message also says hold, wait or "
+            f"not; send {line.strip()!r} as line 1 of a new message"
+        )
+
+
+def parse_release_args(text: str) -> list[str]:
+    """The ``/release`` arguments a human's message carries (#646 part A).
+
+    The first line that starts with ``/release`` and parses fully authorises;
+    every other line is commentary. A line inside a ``>`` quote or a code fence
+    never counts, so a quoted command cannot authorise. A ``/release`` line with
+    words after its arguments is prose and is passed over, but a line whose
+    arguments are themselves invalid (a hotfix that is not a patch) refuses the
+    message. Two parseable lines asking for different releases refuse it too.
+
+    Raises:
+        ReleaseAuthoriseError: When no line authorises, a line is invalid, or two
+            lines disagree; the text says which, and what to send.
+    """
+    parsed: list[tuple[str, list[str]]] = []
+    errors: list[ReleaseAuthoriseError] = []
+    for line in _release_lines(text):
+        try:
+            parsed.append((line.strip(), _parse_release_line(line)))
+        except InvalidReleaseLine:
+            raise
+        except ReleaseAuthoriseError as exc:
+            errors.append(exc)
+    if not parsed:
+        if errors:
+            raise errors[0]
+        raise ReleaseAuthoriseError(f"refused: no line starts with /release ({_LINE_TO_SEND})")
+    first_line, args = parsed[0]
+    for line, other in parsed[1:]:
+        if other != args:
+            raise ReleaseAuthoriseError(
+                f"refused: two /release lines disagree: {first_line!r} and {line!r}; " "send one"
+            )
+    _refuse_held_paste(text, first_line)
+    return args
+
+
+def _grant_refusal(detail: str) -> ReleaseAuthoriseError:
+    return ReleaseAuthoriseError(f"refused: {detail} (a grant line is {_GRANT_LINE})")
+
+
+def _parse_grant_line(line: str) -> Grant:
+    """Parse one ``/release grant`` line; refuse anything it does not spell exactly."""
+    rest = line.split()[2:]
+    bump_token = rest.pop(0) if rest else ""
+    bumps = bump_token.split(",")
+    if not bump_token or any(bump not in _GRANT_BUMPS for bump in bumps):
+        raise _grant_refusal(
+            f"unrecognised bump {bump_token!r} in the grant "
+            f"(accepted bumps: {', '.join(_GRANT_BUMPS)})"
+        )
+    accept_wip = False
+    until_ms: int | None = None
+    uses = 1
+    seen: set[str] = set()
+    while rest:
+        word = rest.pop(0)
+        if word in _GRANT_KEYWORDS:
+            if word in seen:
+                raise _grant_refusal(f"{word!r} appears more than once in the grant")
+            seen.add(word)
+        if word == "accept-wip":
+            accept_wip = True
+        elif word == "until":
+            stamp = rest.pop(0) if rest else ""
+            if not _GRANT_STAMP.match(stamp):
+                raise _grant_refusal(f"the grant's until {stamp!r} is not YYYY-MM-DDTHH:MMZ")
+            moment = datetime.strptime(stamp, _GRANT_STAMP_FORMAT).replace(tzinfo=UTC)
+            until_ms = int(moment.timestamp() * 1000)
+        elif word == "uses":
+            count = rest.pop(0) if rest else ""
+            if not (count.isascii() and count.isdigit() and 1 <= int(count) <= MAX_GRANT_USES):
+                raise _grant_refusal(
+                    f"the grant's uses {count!r} is not a whole number from 1 to {MAX_GRANT_USES}"
+                )
+            uses = int(count)
+        elif any(char.isalnum() for char in word):
+            raise _grant_refusal(
+                f"unrecognised word {word!r} in the grant "
+                f"(accepted after the bumps: {', '.join(_GRANT_KEYWORDS)})"
+            )
+    if until_ms is None:
+        raise _grant_refusal("the grant names no until time")
+    return Grant(frozenset(bumps), accept_wip, until_ms, uses)
+
+
+def parse_grant(text: str) -> Grant | None:
+    """The standing grant a human's message carries, or None when it carries none.
+
+    The first ``/release grant`` line outside quotes and code fences counts, as
+    for a release line. A misspelt bump, mode or keyword refuses the message,
+    naming the accepted spellings: a grant is never read loosely.
+
+    Raises:
+        ReleaseAuthoriseError: When the grant line does not parse.
+    """
+    lines = [
+        line
+        for line in _release_lines(text)
+        if len(line.split()) > 1 and line.split()[1] == _GRANT_WORD
+    ]
+    if not lines:
+        return None
+    if len(lines) > 1:
+        raise _grant_refusal(f"the message has two grant lines, {lines[0]!r} and {lines[1]!r}")
+    grant = _parse_grant_line(lines[0])
+    _refuse_held_paste(text, lines[0])
+    return grant
 
 
 def main_checkout_root(start: Path) -> Path:
@@ -178,7 +375,7 @@ def _parse_record(raw: str) -> dict[str, Any]:
 
 
 def _judge(
-    record: dict[str, Any], event_id: str, team: str, now_ms: int
+    record: dict[str, Any], event_id: str, team: str, now_ms: int, *, check_age: bool = True
 ) -> tuple[str, str, str, int]:
     """Check the verified record; return ``(sender, body_sha256, text, sent_ms)``."""
     if record.get("kind") != "verified":
@@ -201,7 +398,7 @@ def _judge(
         raise ReleaseAuthoriseError("refused: the verified record has no send time")
     if sent - now_ms > FUTURE_SKEW_MS:
         raise ReleaseAuthoriseError("refused: the message is stamped in the future")
-    if now_ms - sent > MAX_AGE_MS:
+    if check_age and now_ms - sent > MAX_AGE_MS:
         raise ReleaseAuthoriseError("refused: the message is older than 24 hours")
     return sender, digest, text, sent
 
@@ -229,8 +426,16 @@ def authorise(
     root: Path,
     now_ms: int,
     verify: Verifier = run_teamchat_verify,
+    requested_args: list[str] | None = None,
 ) -> Authorisation:
-    """Accept a human's teamchat ``/release`` message, once.
+    """Accept a human's teamchat ``/release`` message, once, or one use of a standing grant.
+
+    A plain release message is accepted once, within 24 hours of sending; when
+    ``requested_args`` is given it must equal the message's own. A standing grant
+    (``/release grant ...``, #646 part C) is accepted once per release: the
+    caller names the release with ``requested_args``, which must fit the grant's
+    scope, before its expiry, while uses remain. A use is counted only when
+    Stage 0 consumes the authorisation (:func:`consume_authorisation`).
 
     Raises:
         ReleaseAuthoriseError: With the reason, when the message is refused.
@@ -240,9 +445,33 @@ def authorise(
             f"refused: team {team!r} is not allowed to start a release " "(release_authorise.teams)"
         )
     sender, digest, text, sent = _judge(
-        _parse_record(verify(event_id, team)), event_id, team, now_ms
+        _parse_record(verify(event_id, team)), event_id, team, now_ms, check_age=False
     )
+    grant = parse_grant(text)
+    if grant is not None:
+        return _authorise_grant_use(
+            grant,
+            requested_args,
+            Authorisation(
+                event_id=event_id,
+                team=team,
+                sender=sender,
+                body_sha256=digest,
+                args=list(requested_args or []),
+                accepted_at=datetime.fromtimestamp(now_ms / 1000, tz=UTC).isoformat(),
+                sent_ms=now_ms,
+                valid_until_ms=min(grant.until_ms, now_ms + MAX_AGE_MS),
+            ),
+            message_sent_ms=sent,
+            root=root,
+        )
+    if now_ms - sent > MAX_AGE_MS:
+        raise ReleaseAuthoriseError("refused: the message is older than 24 hours")
     args = parse_release_args(text)
+    if requested_args is not None and requested_args != args:
+        raise ReleaseAuthoriseError(
+            f"refused: the message asks for args {args}, not {list(requested_args)}"
+        )
     accepted = Authorisation(
         event_id=event_id,
         team=team,
@@ -259,6 +488,7 @@ def authorise(
         fcntl.flock(handle, fcntl.LOCK_EX)
         if _ledger_has(ledger, event_id):
             raise ReleaseAuthoriseError(f"refused: event {event_id} was already accepted")
+        _refuse_pending_other(root, event_id, now_ms)
         # The authorisation file lands first: a failed write must not burn the event.
         state = {**accepted.as_record(), "authorised_by": f"teamchat:{event_id}"}
         authorisation_file = root / AUTHORISATION_FILE
@@ -269,6 +499,109 @@ def authorise(
             # A file with no ledger line could be accepted again: take it back.
             authorisation_file.unlink(missing_ok=True)
             raise
+    return accepted
+
+
+def _refuse_pending_other(root: Path, event_id: str, now_ms: int) -> None:
+    """Never overwrite another event's approval while it is still usable (#646 review 5).
+
+    An expired or unreadable file is replaced: it can authorise nothing.
+    """
+    path = root / AUTHORISATION_FILE
+    if not path.exists():
+        return
+    pending: object = None
+    try:
+        pending = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            _LOG,
+            exc,
+            reason="an unreadable pending authorisation can authorise nothing, so it is replaced",
+            level=logging.INFO,
+        )
+    if not isinstance(pending, dict) or pending.get("event_id") == event_id:
+        return
+    until = pending.get("valid_until_ms")
+    if isinstance(until, int) and not isinstance(until, bool) and now_ms < until:
+        raise ReleaseAuthoriseError(
+            f"refused: an approval for event {pending.get('event_id')} is pending until it is "
+            "used at Stage 0 or expires; finish that release first"
+        )
+
+
+def _check_grant_scope(grant: Grant, args: list[str]) -> None:
+    """Refuse a release the grant does not cover: a bump it names, accept-wip if it allows."""
+    allowed = ", ".join(sorted(grant.bumps)) + (" [accept-wip]" if grant.accept_wip else "")
+    if not args or args[0] not in grant.bumps:
+        raise ReleaseAuthoriseError(f"refused: the grant allows {allowed}, not {args}")
+    extra = args[1:]
+    if extra == ["accept-wip"] and not grant.accept_wip:
+        raise ReleaseAuthoriseError("refused: the grant does not allow accept-wip")
+    if extra and extra != ["accept-wip"]:
+        raise ReleaseAuthoriseError(f"refused: the grant allows {allowed}, not {args}")
+
+
+def _grant_uses(root: Path, event_id: str) -> int:
+    """How many releases have passed Stage 0 under grant ``event_id``."""
+    path = root / GRANT_USES_FILE
+    if not path.exists():
+        return 0
+    count = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ReleaseAuthoriseError(f"refused: the grant ledger {path} is corrupt") from exc
+        if isinstance(entry, dict) and entry.get("grant") == event_id:
+            count += 1
+    return count
+
+
+def _authorise_grant_use(
+    grant: Grant,
+    requested_args: list[str] | None,
+    accepted: Authorisation,
+    *,
+    message_sent_ms: int,
+    root: Path,
+) -> Authorisation:
+    """Write the authorisation file for one release under a standing grant."""
+    if requested_args is None:
+        raise ReleaseAuthoriseError(
+            f"refused: event {accepted.event_id} is a standing grant; name the release "
+            "with --args (for example --args minor accept-wip)"
+        )
+    _check_grant_scope(grant, list(requested_args))
+    now_ms = accepted.sent_ms
+    if now_ms >= grant.until_ms:
+        expired = datetime.fromtimestamp(grant.until_ms / 1000, tz=UTC).strftime(
+            _GRANT_STAMP_FORMAT
+        )
+        raise ReleaseAuthoriseError(f"refused: the grant expired at {expired}")
+    if grant.until_ms - message_sent_ms > MAX_GRANT_WINDOW_MS:
+        raise ReleaseAuthoriseError("refused: a grant may last at most 7 days from its message")
+    ledger = root / LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        used = _grant_uses(root, accepted.event_id)
+        if used >= grant.uses:
+            raise ReleaseAuthoriseError(
+                f"refused: the grant's {grant.uses} use(s) are used up ({used} passed Stage 0)"
+            )
+        _refuse_pending_other(root, accepted.event_id, now_ms)
+        state = {
+            **accepted.as_record(),
+            "grant": True,
+            "grant_uses": grant.uses,
+            "message_sent_ms": message_sent_ms,
+            "authorised_by": f"teamchat:{accepted.event_id}",
+        }
+        _write_atomically(root / AUTHORISATION_FILE, json.dumps(state, indent=2) + "\n")
+        _append_ledger(handle, {**accepted.as_record(), "grant": True})
     return accepted
 
 
@@ -300,3 +633,80 @@ def _write_atomically(target: Path, content: str) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+def _window_open(state: dict[str, Any], now_ms: int) -> bool:
+    sent, until = state.get("sent_ms"), state.get("valid_until_ms")
+    return (
+        isinstance(sent, int)
+        and isinstance(until, int)
+        and not isinstance(sent, bool)
+        and not isinstance(until, bool)
+        and sent <= now_ms < until
+    )
+
+
+def consume_authorisation(root: Path, event: str, *, now_ms: int | None = None) -> None:
+    """Use the teamchat authorisation up, once Stage 0 has passed (#646 part B).
+
+    ``invoke.sh`` only checks the file; the release's slate gate calls this when
+    it is about to return 0, so an attempt that stops at Stage 0 (or never
+    reaches it) leaves the human's authorisation usable within its window. The
+    file is renamed, not deleted, so the record of what was used survives.
+
+    Check and record are one step under the authorisation ledger's lock, the
+    lock ``authorise`` writes under: the window is re-checked, and a grant's
+    uses are re-counted against its limit, so two racing consumes of a
+    one-use grant let exactly one through.
+
+    Args:
+        root: The main checkout's root.
+        event: The event id, bare or as the ``teamchat:<event-id>`` token.
+        now_ms: The time to judge the window at; the clock when omitted.
+
+    Raises:
+        ReleaseAuthoriseError: When the file is missing, unreadable, names
+            another event, is outside its window, or its grant is used up; the
+            file is left as it was.
+    """
+    event_id = event.removeprefix(_TOKEN_PREFIX)
+    now = int(time.time() * 1000) if now_ms is None else now_ms
+    path = root / AUTHORISATION_FILE
+    ledger = root / LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise ReleaseAuthoriseError(
+                f"refused: {AUTHORISATION_FILE} is missing (already used, or never written)"
+            ) from exc
+        except (OSError, ValueError) as exc:
+            raise ReleaseAuthoriseError(
+                f"refused: {AUTHORISATION_FILE} is unreadable: {exc}"
+            ) from exc
+        if not isinstance(state, dict) or state.get("event_id") != event_id:
+            raise ReleaseAuthoriseError(
+                f"refused: {AUTHORISATION_FILE} is for another event, not {event_id}"
+            )
+        if not _window_open(state, now):
+            raise ReleaseAuthoriseError(
+                f"refused: {AUTHORISATION_FILE} is outside its sent_ms to valid_until_ms window"
+            )
+        if state.get("grant") is True:
+            limit = state.get("grant_uses")
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+                raise ReleaseAuthoriseError(
+                    f"refused: {AUTHORISATION_FILE} is a grant use with no valid grant_uses"
+                )
+            used = _grant_uses(root, event_id)
+            if used >= limit:
+                raise ReleaseAuthoriseError(
+                    f"refused: the grant's {limit} use(s) are used up ({used} passed Stage 0)"
+                )
+            # Counted BEFORE the rename: a failure between the two over-counts
+            # (fails closed) rather than letting a grant authorise one more.
+            with (root / GRANT_USES_FILE).open("a", encoding="utf-8") as handle:
+                _append_ledger(handle, {"grant": event_id, "used_at_ms": now})
+        path.replace(root / USED_AUTHORISATION_FILE)

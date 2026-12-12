@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.docs_qa.types import (
     Finding,
     Severity,
 )
+from claude_code_hooks_daemon.utils.authored_paths import contained_authored_path
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
@@ -131,8 +132,12 @@ def _run_sweep(context: CheckContext) -> list[Finding]:
     for rel_path in sorted(context.markdown_paths or ()):
         if not _judged(rel_path):
             continue
+        path = contained_authored_path(context.project_root, rel_path)
+        if path is None:
+            _LOG.debug("%s: resolves outside the project, not scanned", rel_path)
+            continue
         try:
-            text = (context.project_root / rel_path).read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
         except OSError as exc:
             log_and_continue(
                 _LOG, exc, reason=f"{rel_path}: unreadable, not scanned", level=logging.DEBUG

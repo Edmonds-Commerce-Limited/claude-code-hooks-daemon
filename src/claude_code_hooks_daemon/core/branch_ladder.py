@@ -242,8 +242,8 @@ def _exit_advice(pool: Pool) -> str:
         keep = daemon_cli_command_for_docs("branch-keep")
         return (
             "A merged branch leaves the pool by being deleted (the sweep above deletes only "
-            "what its proof shows loses nothing, and first archives a merged worktree's "
-            "untracked/scratch/ restorably when nothing in it is kept, protected or in use) "
+            "what its proof shows loses nothing, and permanently deletes a merged worktree's "
+            "untracked/scratch/ with it when nothing in it is kept, protected or in use) "
             f"or kept on purpose with `{keep} <name> --reason ...`."
         )
     if pool == Pool.PARKED:
@@ -338,6 +338,9 @@ def ladder_notice(
     the pools or the labels yields no lines (silence), never an exception that a
     caller, or the handler chain in strict mode, could turn into a deny.
     """
+    if config.single_branch:
+        # Plan 00654: a single-branch repository has no branch pools to fill.
+        return []
     try:
         labels = read_labels(repo / LABELS_RELATIVE_PATH)
         pressures = (

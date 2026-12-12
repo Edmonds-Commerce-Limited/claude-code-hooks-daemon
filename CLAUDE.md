@@ -418,7 +418,6 @@ github_auto_close_keywords: a GitHub closing keyword + issue reference in a git/
 github_issue_assignment_guard: work tied to a GitHub issue that is assigned to nobody [R-GH-ISSUE-UNASSIGNED R-GH-ISSUE-ASSIGNED-ELSEWHERE R-GH-ISSUE-AUTHOR-NOT-APPROVED]
 host_command_guard: `docker run -v /:/host …` (the host root mounted into a container) [R-DOCKER-ROOT-MOUNT R-GH-AUTH-TOKEN R-PIP-NON-PYPI-INDEX R-CRONTAB-REMOVE]
 host_seat_lane_guard: a test, build, lint or QA command in a session holding a teamchat seat with duty host (or with a probe that stops answering in a session that resolved a seat) [R-HOST-SEAT-LANE]
-human_approval_check: a coordinator team seat's push, delete, world-writable chmod or merge into main with no cited questions-room line a declared human sent [R-HUMAN-APPROVAL-MISSING]
 idle_workable_issue_stop_gate: a main-thread stop with workable issues listed, nothing in flight, and the next one left for a cron tick [R-STOP-IDLE-WITH-WORKABLE-ISSUE]
 issue_filing_gate: `gh issue create` against the hooks-daemon tracker with a body no generator produced [R-UPSTREAM-ISSUE-UNVERIFIED-BODY]
 lint_on_edit: a written/authored file that fails its language's lint check [R-LINT-FAILURE]

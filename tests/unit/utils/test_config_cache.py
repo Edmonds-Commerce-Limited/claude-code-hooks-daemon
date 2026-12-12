@@ -349,3 +349,24 @@ class TestConcurrentCallersShareOneEntry:
 
         assert not errors, f"concurrent callers raised: {errors[:3]}"
         assert len(seen) == 1
+
+
+class TestARemovedKeyWarnsOncePerParse:
+    """Review of #642: hot-path handlers load through the cache, so the deprecation
+    warning for ``branches.evacuation_quiet_minutes`` must come once per parse of the
+    file, never once per hook event."""
+
+    def test_many_cached_loads_of_an_unchanged_file_warn_once(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config_file = tmp_path / "hooks-daemon.yaml"
+        _write(config_file, "branches:\n  evacuation_quiet_minutes: 60\n")
+
+        with caplog.at_level("WARNING"):
+            for _ in range(200):
+                load_config_cached(config_file)
+
+        warnings = [
+            record for record in caplog.records if "evacuation_quiet_minutes" in record.getMessage()
+        ]
+        assert len(warnings) == 1

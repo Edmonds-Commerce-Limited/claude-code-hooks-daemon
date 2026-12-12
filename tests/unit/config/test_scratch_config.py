@@ -28,6 +28,11 @@ class TestDefaults:
         sweep = ScratchConfig().sweep
         assert sweep.max_listed == 50
         assert sweep.unowned_entry == "advise"
+        assert sweep.auto_apply is True
+
+    def test_auto_apply_can_be_turned_off(self) -> None:
+        config = ScratchConfig.model_validate({"sweep": {"auto_apply": False}})
+        assert config.sweep.auto_apply is False
 
     def test_archive_keep_and_filing_defaults(self) -> None:
         config = ScratchConfig()

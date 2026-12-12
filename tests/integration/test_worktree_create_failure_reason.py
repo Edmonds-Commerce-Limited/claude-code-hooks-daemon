@@ -99,6 +99,21 @@ class TestTheHappyPathIsUnchanged:
         assert result.stderr == ""
 
 
+class TestASeedWarningOnASuccessfulCreationIsSurfaced:
+    """The seed-base warning rides on systemMessage next to the path (#655)."""
+
+    def test_the_warning_goes_to_stderr_and_stdout_stays_the_bare_path(self, driver: Path) -> None:
+        warning = "worktree_create: seeded the new branch from the main checkout's local HEAD"
+        result = _run(
+            driver,
+            json.dumps({"worktreePath": "/repo/.claude/worktrees/alpha", "systemMessage": warning}),
+        )
+
+        assert result.returncode == 0
+        assert result.stdout.strip() == "/repo/.claude/worktrees/alpha"
+        assert warning in result.stderr
+
+
 class TestTheDaemonsOwnReasonIsSurfaced:
     """The defect: the reason was on the wire and was thrown away."""
 

@@ -128,7 +128,7 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
     # Imported here: the CLI module is large and imports this one's registration.
     from claude_code_hooks_daemon.config.models import HandlerConfig, handler_options
     from claude_code_hooks_daemon.core.project_layout import ProjectLayout
-    from claude_code_hooks_daemon.daemon.cli import _project_config
+    from claude_code_hooks_daemon.core.scratch_apply import project_config as _project_config
     from claude_code_hooks_daemon.handlers.pre_tool_use.ancestry_preserving_merge import (
         AncestryPreservingMergeHandler,
     )

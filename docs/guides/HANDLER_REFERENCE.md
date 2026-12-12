@@ -4053,7 +4053,7 @@ handlers:
 | **Type**       | Advisory              |
 | **Event**      | PostToolUse           |
 
-**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch when it is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` (`--only` may be repeated to name several worktrees) to archive the scratch and remove the worktree (no typed phrase for a started, merged branch). This handler packs and removes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
+**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch when it is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` (`--only` may be repeated to name several worktrees) to delete the scratch permanently and remove the worktree (no typed phrase for a started, merged branch). This handler deletes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
 
 **Config example:**
 
@@ -5014,7 +5014,7 @@ These handlers run when Claude stops generating a response.
 | **Type**       | Blocking            |
 | **Event**      | Stop                |
 
-**Description:** Refuses a stop (rule `R-BRANCH-STOP-GUARD`) while a branch this session touched is dirty, holds commits no remote contains, or is merged but not deleted. The message lists the commands that finish, park or hand over each branch. It yields to the usage-pause and release gates and gives way after 3 blocks; stops refused only on a branch the main thread touched in an unlocked `.claude/worktrees/` worktree with no work-queue record have a separate budget of 3, so they never spend the blocks owed to the session's other branches. `branches.stop_guard.mode: warn` only warns. A touched open branch past the dormancy block stage, or in an open pool over `branches.wip.cap` (branches on one tip counted once), refuses the stop only when `dormancy.mode` / `wip.mode` is `block`; `warn` reports it and allows the stop.
+**Description:** Refuses a stop (rule `R-BRANCH-STOP-GUARD`) while a branch this session touched is dirty, holds commits no remote contains, or is merged but not deleted. The message lists the commands that finish, park or hand over each branch. It yields to the usage-pause and release gates and gives way after 3 blocks; stops refused only on a branch the main thread touched in an unlocked `.claude/worktrees/` worktree with no work-queue record have a separate budget of 3, so they never spend the blocks owed to the session's other branches. `branches.stop_guard.mode: warn` only warns. A touched open branch past the dormancy block stage, or in an open pool over `branches.wip.cap` (branches on one tip counted once), refuses the stop only when `dormancy.mode` / `wip.mode` is `block`; `warn` reports it and allows the stop. An over-cap stop is also allowed when every remaining over-cap branch is named (as a whole token) in the headline of an open, waiting human question in the team's teamchat questions room, read with `teamchat questions --waiting` on each stop; this works for the coordinator seat only (any other seat, or no teamchat, gets no exit and the block-count fallback applies), and it never loosens any other finding.
 
 **Config example:**
 
@@ -5757,11 +5757,12 @@ A file the `secret_file_guard` protects (a vault password file, say) may be seed
 
 **Options:**
 
-| Option                | Default | Meaning                                                                                                                          |
-| --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `seed`                | none    | Files seeded into the worktree on creation                                                                                       |
-| `add_base_seconds`    | `30`    | Idle-host budget of one `git worktree add`; a positive number, at most `add_ceiling_seconds`                                     |
-| `add_ceiling_seconds` | `120`   | Most a loaded host can stretch one add to; a positive number, at most `120` (the WorktreeCreate event deadline is sized for it). |
+| Option                | Default  | Meaning                                                                                                                                                                                  |
+| --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `seed`                | none     | Files seeded into the worktree on creation                                                                                                                                               |
+| `add_base_seconds`    | `30`     | Idle-host budget of one `git worktree add`; a positive number, at most `add_ceiling_seconds`                                                                                             |
+| `add_ceiling_seconds` | `120`    | Most a loaded host can stretch one add to; a positive number, at most `120` (the WorktreeCreate event deadline is sized for it).                                                         |
+| `seed_from`           | `remote` | `remote` starts the new branch at the fetched remote default (the last-fetched copy if the fetch fails, local HEAD if there is none); `head` starts it at the main checkout's local HEAD |
 
 A value that fails validation is reported at session start and that option runs on its default.
 
