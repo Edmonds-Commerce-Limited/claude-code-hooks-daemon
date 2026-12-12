@@ -26,11 +26,11 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 
 ### Changed
 
-- **BREAKING (workflow)**: `ancestry_preserving_merge` blocks every squash route, fast-forward landings, cherry-pick and rebase on the default branch, `gh pr merge -s/-r` and squash/rebase/linear-history forge settings; the `MUST_SQUASH_BECAUSE` escape hatch is removed (Plan 00655, #629).
+- **BREAKING (workflow)**: `ancestry_preserving_merge` blocks every squash route, fast-forward landings, cherry-pick and rebase on the default branch, `gh pr merge -s/-r` and squash/rebase/linear-history forge settings; the `MUST_SQUASH_BECAUSE` escape hatch is removed; a no-op rebase stays allowed (Plan 00655, #629).
 - Process docs land work with `git merge --no-ff`; `llm_qa.py main-moved` prints that command (Plan 00655).
 - `housekeeping --run scratch-sweep-apply` deletes every due entry outright, with one progress and one event line each (Plan 00657, #632).
 - `worktree-reap --reap` and `branch-sweep --clean --apply` delete a proven-merged worktree's untracked leftovers with it (Plan 00657).
-- Over `branches.wip.cap`, Agent/Task dispatches and new plans are refused as well as branch creation; under it, dormant and merged pools only warn; each pool warning is said once per change (Plan 00656).
+- Over `branches.wip.cap`, Agent/Task dispatches, new plans and the stop are refused as well as branch creation, except that a coordinator seat's stop is let through when every over-cap branch is named in a waiting teamchat question (#663); under it, dormant and merged pools only warn; each pool warning is said once per change (Plan 00656).
 - The remote-delete proof accepts patch-equivalence on a surviving non-default integration line (Plan 00656).
 - `human_approval_check` ships disabled; coordinator SessionStart notes are one-line pointers to the `teamchat:coordinator` skill (Plan 00634).
 - `scratch-sweep` skips other users' unreadable processes (never the checkout owner's), indexes held paths once per process-table read, prints progress on stderr and resumes a cut-short walk (#617).
@@ -39,22 +39,20 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - A teamchat `/release` line counts on any line of its own; the authorisation is consumed only when Stage 0 passes (#646).
 - The destructive-git deny path caches the meta-worktree spec: a deny costs about 1 ms instead of about 140 ms (Plan 00652).
 - The scratch sweep asks git each question once per run; a dry sweep here fell from 64 s to 24 s (Plan 00656).
-- Release process: `invoke.sh` records the release route and Step 13 checks it (#657); Step 13 refuses a stale config surface snapshot.
+- Release process: `invoke.sh` records the release route and Step 13 checks it (#657); Step 13 refuses a stale config surface snapshot (#672).
 
 ### Fixed
 
 - A handler disabled in this project is exempt from the CLAUDE.md coverage check.
 - The scratch-cleanup standing-authorisation text matches the no-archive sweep.
 - A leftover that a `.scratch-keep` marker holds is never disposed of.
-- The removed-key warning is said once per config parse.
 - A branch-reject verdict ignores Claude Code's synthetic transcript records when judging the reviewer's model (#661).
-- A no-op rebase on the default branch is allowed (#629).
 - The scratch keep-marker walk stops at the swept root, a keep wins over every other verdict, and the empty-session pass never removes the calling session's directory (#654).
 
 ### Removed
 
-- Scratch archiving: `scratch-sweep --apply`, `scratch-sweep request`, `scratch-sweep apply --reviewed` and the `hooks-daemon-scratch-sweep-reviewer` agent (Plan 00657).
-- The merged-worktree evacuation route and config key `branches.evacuation_quiet_minutes` (still accepted with a deprecation warning) (Plan 00657).
+- **BREAKING (CLI)**: scratch archiving: `scratch-sweep --apply`, `scratch-sweep request`, `scratch-sweep apply --reviewed` and the `hooks-daemon-scratch-sweep-reviewer` agent (Plan 00657).
+- The merged-worktree evacuation route and config key `branches.evacuation_quiet_minutes` (accepted and ignored, with one warning per config parse) (Plan 00657).
 - The stop gate's hand-over of a branch to a running agent (Plan 00656).
 
 ## [3.79.0] - 2026-12-09
