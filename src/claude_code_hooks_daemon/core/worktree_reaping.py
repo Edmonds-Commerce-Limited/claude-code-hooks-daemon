@@ -745,6 +745,9 @@ def collect_worktree_states(
                 live_process_pids=live_pids_under(path, process_cwds),
                 age_seconds=age_fn(path),
                 tip=head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None,
+                # Two checks cover each other: --all counts this worktree's own HEAD as a
+                # holder, so a reflog-only commit below it reads as held, but <base>..HEAD
+                # (ahead) still sees it; the reflog check catches what HEAD has left.
                 reflog_unheld=(
                     unheld_reflog_commit(lambda *argv, at=path: run_fn(at, *argv))
                     if entry.branch is None
