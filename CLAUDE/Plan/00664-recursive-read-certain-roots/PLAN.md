@@ -25,6 +25,7 @@ Held until after the v3.80.0 release. The working list of cases is kept privatel
 
 - No full shell interpreter. The guard models what it can model exactly and denies the rest.
 - No change to non-recursive reads, which keep their current judgement.
+- Cases that need a different technique are deferred to a later plan and tracked privately by the coordinator. One needs file identity across a whole tree, and one depends on filesystem behaviour this host cannot exercise. Neither fits a check that judges a command without walking the tree.
 
 ## Tasks
 
@@ -44,10 +45,11 @@ Held until after the v3.80.0 release. The working list of cases is kept privatel
 ## Success Criteria
 
 - [ ] Every case on the coordinator's private list is denied, shown by tests that use invented paths only.
-- [ ] Every test on main passes unchanged, and the whole unit suite passes.
+- [ ] Every test on main passes, and the whole unit suite passes. The one exception is the resolver assertions added by #676 that expected an unplaceable root to be left out: they change to expect a deny, which is strictly stricter.
 - [ ] No plain everyday read changes verdict.
 - [ ] The change ships through the pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/release-notes/`.
 
 ## Delivery & Milestones
 
 - Plan filed after #676 merged; held for after v3.80.0.
+- Ships as a point release right after v3.80.0, not in it.
