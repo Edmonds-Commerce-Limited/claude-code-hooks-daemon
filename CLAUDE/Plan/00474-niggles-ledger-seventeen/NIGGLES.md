@@ -11114,12 +11114,12 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Status**: ✅ Done locally, to push after the v3.80.0 release. Decision, fail-closed: after the arguments only separator punctuation (. , ; : ! - and the en and em dashes) is accepted; an emoji, an emoticon such as ":)" or any other symbol refuses, naming the line to send. Tests: TestASymbolAfterTheArgumentsRefuses.
 
-### N977 — commits on a detached worktree HEAD are held by no ref, and no guard says so
+### N977 — commits only a detached worktree holds go unflagged at stop, and worktree-reap removes them with the worktree once HEAD has moved off them
 
 **Source**: seat .2's w651 stack, 12 December 2026 (Plan 00474).
 
 **Evidence**: the w651 worktree was created detached, and seven commits (the #651 prune, N963 to N965 records, the surface-gate draft and the N964 hint) were made on that detached HEAD over several hours. Only the worktree's own HEAD reflog held them. The branch stop guard reported unpushed work on named branches only, so nothing flagged them, and they surfaced when the seat looked for the stack's branch. Branch hygiene did not cause it: the branch it removed that morning was a different, merged one. The commits are now held by a backup ref.
 
-**Severity**: MEDIUM. A worktree removal or a gc after the reflog expires would lose the work silently.
+**Severity**: HIGH (raised by the coordinator's reap check). Silent loss: `worktree-reap` judges a detached worktree by `rev-list <base>..HEAD` and `git cherry` alone and never reads its HEAD reflog. A worktree whose HEAD carries an unheld commit is kept (UNMERGED), but once HEAD moves back onto the base (a `checkout --detach main`), the same commit is held only by the reflog, and the verdict is reapable: `--reap` removes the worktree, its reflog goes with the record, and the commit is gone. Reproduced on a throwaway repo through `collect_worktree_states` and `reap_refusal_reason`: same commit, no ref holding it; "HEAD carries it" refused, "only the HEAD reflog holds it" REAPABLE. The reap runs only on an explicit `--reap`, not automatically. Not affected: the scratch sweep, which holds a detached worktree whose HEAD or any HEAD-reflog commit no shared ref holds (`scratch_worktree_release.py`, UNHELD_HEAD_HOLD and REFLOG_HOLD), and merged-worktree disposal, which needs a proven-merged branch.
 
-**Status**: ⬜ Open. Wanted: the stop guard (main thread and sub-agent) counts a worktree whose detached HEAD carries commits reachable from no branch or remote ref, and asks for a branch or a backup ref before the stop.
+**Status**: ⬜ Open. Wanted, both: (1) `worktree-reap` refuses a detached worktree while any commit its HEAD reflog names is held by no shared ref, reusing the scratch sweep's reflog check rather than a second copy; (2) the stop guard (main thread and sub-agent) reports a worktree whose detached HEAD or HEAD reflog carries commits no branch or remote ref holds, and asks for a branch or backup ref before the stop.
