@@ -50,6 +50,11 @@ branch's tip is always an ancestor of the branch it landed in.
   assertion. The exit lapses when the question is answered or closed. Where
   teamchat is not available there is no exit (block-count fallback as today).
 
+## Known, Accepted Nits
+
+- `branch_stop_gate.py` (about line 489): in warn mode the added context is advisory
+  only. Reviewed in `subagent-reports/261211-review-fix-round-opus.md` and left as is.
+
 ## Non-Goals
 
 - Any other new coordinator gating.
@@ -81,22 +86,58 @@ branch's tip is always an ancestor of the branch it landed in.
 - [x] ✅ **Task 2.4**: R4 drop the running-agent hand-over state from the stop
   gate. Out of scope: `branch_block` keeps its own state.
 - [x] ✅ **Task 2.5**: R5 pool warning once per pool or ledger change.
-- [ ] ⬜ **Task 2.8**: R2 expired-scratch sweep in the same automatic run. Taken out
+- [x] ✅ **Task 2.8**: R2 expired-scratch sweep in the same automatic run. Taken out
   of the v3.80.0 PR: run as a child process, it needs a bandit suppression only the
   owner may add, and run in-process it prints into the daemon's output. Route: move
   the `scratch-sweep-apply` apply core out of `daemon/cli.py` into a core function
   that returns its result instead of printing, then call it from
   `core/branch_hygiene_runner.py` and add its count to the one line.
-- [ ] ⬜ **Task 2.9**: `scratch_liveness.finished_quiet_seconds` is read by nothing.
+  Done: `core/scratch_apply.py` (`apply_expired_scratch`, typed `ScratchApplyResult`,
+  prints nothing); the CLI step prints from it unchanged; the runner calls it
+  in-process, no new config key (`scratch.untracked_ttl` `"*"` is the off switch).
+  Review r1 (`subagent-reports/261211-review-r1-2.8-2.9-opus.md`) fixed: the prompting
+  session id is passed in from the hook event (core no longer reads the environment;
+  unknown session skips session directories); the automatic run has its own small
+  budget and classifies once; `scratch.sweep.auto_apply` (default true) turns the
+  automatic delete off; a test for the `"*"` root skipping empty-session removal.
+- [x] ✅ **Task 2.9**: `scratch_liveness.finished_quiet_seconds` is read by nothing.
   Either wire it into the liveness classification it was added for (a finished
   background command's directory stays live until this long after it ends) or
   remove the key with a config-changes entry. Raised in the #642 review.
-- [ ] ⬜ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Blocked
-  on the teamchat history contract (Plan 00636 Task 1.2):
-  the teamchat history adapter (`utils/owner_wait_bus.py`) has no verified
-  contract and reports the questions room unreadable, so today there is no exit
-  and the block-count fallback applies, which R6 requires where teamchat is
-  unavailable.
+  Done: no config key existed, only the `LivenessInputs` field, and no reader asked
+  for `release_finished`. Wired as the opt-in `scratch.finished_quiet_seconds`
+  (unset by default, so behaviour is unchanged until a project sets it).
+- [x] ✅ **Task 2.6**: R6 teamchat open-question exit for an over-cap stop. Built on
+  `teamchat questions --waiting --team <team>` (`TeamchatOwnerWaitBus.waiting_questions`):
+  `decide_stop` drops the OVER_CAP findings only when every one is named, as a
+  whole token, in a waiting question's headline (`branch_cited`); any failure reads
+  as unknown and changes nothing. A loosening exit, so no flag. It works only for the
+  coordinator seat (`teamchat questions` refuses any other with exit 11); workers
+  keep the block-count fallback.
+  Review: `subagent-reports/261211-review-2.6-opus.md` (approve with fixes). Fixed:
+  answered/closed questions are not waiting (the real Q18 record keeps a non-null
+  `waiting_since_ms`); the base passes the project `team_seat` config to the shared
+  resolver; an unreadable team is skipped (unknown only when none can be read); the
+  reader runs only when a block would be issued (not in warn mode, not after the
+  guard gave way); a redacted or null-headline record is skipped.
+- [x] ✅ **Task 2.10**: GitHub #654: `scratch-sweep-apply` never deleted a due plain
+  file at the scratch root (the keep-marker `lstat` gave ENOTDIR, read as kept, with a
+  traceback). `keep_marker_present` now treats ENOTDIR for a non-directory entry as
+  no marker inside and checks only its own name and its ancestors; other errors still
+  keep. `pre_push_guard` imports `project_config` from `core/scratch_apply`.
+- [x] ✅ **Task 2.11**: Scratch sweep classification: one revision grep per run, not per
+  root. `ScanCache` (`core/scratch_repos`) holds hits per (git common dir, revision, root)
+  and the live `ls-remote` tips; a session sub-root is derived from its parent root's hits
+  by re-matching its own pattern, and any revision or root the cache cannot answer for
+  gets the full grep. `scratch-sweep` shares one cache across the main root and the other
+  worktrees. Dry `scratch-sweep` on this checkout (5 roots, 188 entries): 64.3 s before
+  → 24.4 s after; the report matches except for ages. Review follow-up: only revision
+  hits are shared (the working-tree grep always runs, so a reference written mid-walk
+  still counts) and the cache is a `classify`/`project_git` parameter passed by the dry
+  report only; dry sweep now 15.7 s (64.3 s → 24.4 s → 15.7 s, measured on a later
+  checkout state). Tests:
+  `tests/unit/core/test_scratch_references_cache.py` (call count, equivalence over
+  several roots, a session sub-root, two worktrees and an unmerged branch, fallback).
 
 ### Phase 3: Ship
 

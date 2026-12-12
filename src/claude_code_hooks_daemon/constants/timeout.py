@@ -213,6 +213,9 @@ class Timeout:
     # Plan 00634: one `teamchat verify` call before a destructive act. A verify
     # that cannot answer in time is a deny, so a longer wait buys nothing.
     TEAMCHAT_VERIFY = 3
+    # Plan 00656 R6: one `teamchat questions --waiting` call at an over-cap stop. A
+    # reading that cannot answer in time is "unknown", which gives no exit.
+    TEAMCHAT_QUESTIONS = 3
     GIT_STATUS_SHORT = 0.5  # 0.5 seconds (quick git status check)
     GIT_CONTEXT = 5  # 5 seconds (git context gathering)
     GIT_FETCH_BACKGROUND = 30  # 30 seconds (background git fetch in status line)

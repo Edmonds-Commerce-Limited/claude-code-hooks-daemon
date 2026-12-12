@@ -2844,6 +2844,11 @@
       "model": "ScratchFilingConfig",
       "open": false
      },
+     "finished_quiet_seconds": {
+      "kind": "scalar",
+      "nullable": true,
+      "type": "int"
+     },
      "keep": {
       "fields": {
        "max_hours": {
@@ -2873,6 +2878,10 @@
      },
      "sweep": {
       "fields": {
+       "auto_apply": {
+        "kind": "scalar",
+        "type": "bool"
+       },
        "max_listed": {
         "kind": "scalar",
         "type": "int"
