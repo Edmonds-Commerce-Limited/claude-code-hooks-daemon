@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+import yaml
+
 from claude_code_hooks_daemon.core import AcceptanceTest, GatingResult, TestType
 from claude_code_hooks_daemon.core.branch_block import cached_gh
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
@@ -130,6 +132,37 @@ _PUSH_SKIP_FLAGS: Final[frozenset[str]] = frozenset(
 
 _PR_LIST_FIELDS: Final[str] = "number,headRefName,baseRefName,statusCheckRollup"
 _PR_LIST_LIMIT: Final[str] = "100"
+
+
+_CONDITIONAL: Final[str] = "conditional"
+_UNCONDITIONAL: Final[str] = "unconditional"
+_SETTINGS_PATH: Final[Path] = Path(__file__).with_name("ci_batching_guard.settings.yaml")
+
+
+def _load_mode(path: Path) -> str:
+    """The configured mode; a missing file or key is ``conditional``.
+
+    Raises:
+        ValueError: When the file is unreadable, not a mapping, carries a key other
+            than ``mode``, or names an unknown mode. The daemon reports a project
+            handler that fails to construct, so a bad value is loud, never silent.
+    """
+    if not path.exists():
+        return _CONDITIONAL
+    try:
+        data = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError(f"{_GUARD}: cannot read settings {path}: {exc}") from exc
+    if data is None:
+        return _CONDITIONAL
+    if not isinstance(data, dict) or set(data) - {"mode"}:
+        raise ValueError(f"{_GUARD}: {path} must be a mapping with only the key `mode`")
+    mode = data.get("mode", _CONDITIONAL)
+    if mode not in (_CONDITIONAL, _UNCONDITIONAL):
+        raise ValueError(
+            f"{_GUARD}: {path}: mode must be `{_CONDITIONAL}` or `{_UNCONDITIONAL}`, got {mode!r}"
+        )
+    return str(mode)
 
 
 @dataclass(frozen=True)
@@ -281,7 +314,8 @@ def _parse_prs(text: str) -> list[_OpenPr]:
 class CiBatchingGuardHandler(PreToolUseHandlerBase):
     """Deny per-ticket PRs while CI is busy; advise on pushes that re-run CI."""
 
-    def __init__(self, runner: GhRunner | None = None) -> None:
+    def __init__(self, runner: GhRunner | None = None, settings_path: Path | None = None) -> None:
+        self._mode = _load_mode(settings_path or _SETTINGS_PATH)
         super().__init__(
             handler_id="ci-batching-guard",
             # 61 - a free slot in the workflow band, checked by
@@ -295,6 +329,11 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         self._failure: str = ""
         # The intents `matches` just computed, so `handle` need not re-read the branch.
         self._memo: tuple[dict[str, Any], list[_Intent]] | None = None
+
+    @property
+    def mode(self) -> str:
+        """``conditional`` or ``unconditional`` (see the settings file)."""
+        return self._mode
 
     @staticmethod
     def _cwd(hook_input: dict[str, Any]) -> Path:
@@ -384,6 +423,10 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         context: list[str] = []
         try:
             for intent in intents:
+                if intent.kind == "create" and self._mode == _UNCONDITIONAL:
+                    return GatingResult(
+                        decision=Decision.DENY, reason=self._unconditional_reason(intent.branch)
+                    )
                 runner = self._gh(intent.directory)
                 if intent.kind == "create":
                     deny = self._judge_create(runner, intent.branch)
@@ -422,6 +465,21 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
             "is a full CI run (and cancels the one in flight). Batch fixes: commit them all, "
             f"push once, or merge the branch into the open batch/* branch ({_QA_DOC})."
         ]
+
+    @staticmethod
+    def _unconditional_reason(branch: str | None) -> str:
+        name = branch or "<this branch>"
+        return (
+            f"{RuleFormatter().headline(_RULE)}\n\n"
+            "CI BATCHING - this project opens pull requests to main only from `batch/*` or "
+            f"`release/*`, whatever CI is doing; `{name}` is a ticket branch.\n\n"
+            f"Instead: push `{name}` (`git push origin {name}`), with no pull request. The "
+            "batch is assembled on a `batch/<version>` branch "
+            f"(`git merge --no-ff {name}`), and that branch gets the ONE pull request "
+            f"({_QA_DOC}).\n\n"
+            "A genuine hotfix that cannot wait: append `# ci-urgent: <specific reason>` "
+            "to the command. It is allowed and logged."
+        )
 
     @staticmethod
     def _reason(busy: list[_OpenPr], batch: _OpenPr | None, branch: str) -> str:

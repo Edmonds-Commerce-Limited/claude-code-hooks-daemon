@@ -299,6 +299,105 @@ class TestEscapeHatch:
         assert result.decision == Decision.DENY
 
 
+def _settings(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "settings.yaml"
+    path.write_text(text)
+    return path
+
+
+def _unconditional(gh: FakeGh, tmp_path: Path) -> CiBatchingGuardHandler:
+    path = _settings(tmp_path, "mode: unconditional\n")
+    return CiBatchingGuardHandler(runner=gh, settings_path=path)
+
+
+class TestMode:
+    def test_default_is_conditional_when_no_settings_file(self, tmp_path: Path) -> None:
+        handler = CiBatchingGuardHandler(settings_path=tmp_path / "absent.yaml")
+        assert handler.mode == "conditional"
+
+    def test_shipped_settings_file_is_conditional(self) -> None:
+        assert CiBatchingGuardHandler().mode == "conditional"
+
+    def test_empty_file_and_missing_key_mean_conditional(self, tmp_path: Path) -> None:
+        for text in ("", "{}\n"):
+            path = _settings(tmp_path, text)
+            assert CiBatchingGuardHandler(settings_path=path).mode == "conditional"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "mode: sometimes\n",
+            "mode: 3\n",
+            "mode: [unconditional]\n",
+            "mode: unconditional\nextra: 1\n",
+            "- unconditional\n",
+            "mode: [unclosed\n",
+        ],
+    )
+    def test_invalid_settings_fail_the_handler_load(self, text: str, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="ci_batching_guard"):
+            CiBatchingGuardHandler(settings_path=_settings(tmp_path, text))
+
+    def test_unreadable_settings_fail_the_handler_load(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="ci_batching_guard"):
+            CiBatchingGuardHandler(settings_path=tmp_path)  # a directory
+
+
+class TestUnconditional:
+    def test_denies_ticket_branch_with_ci_idle_and_calls_no_gh(self, tmp_path: Path) -> None:
+        gh = FakeGh([DONE_TICKET])
+        result = _unconditional(gh, tmp_path).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+        assert RULE_ID in (result.reason or "")
+        assert "batch/" in (result.reason or "")
+        assert "push" in (result.reason or "")
+        assert gh.calls == []
+
+    def test_denies_even_when_gh_is_unreachable(self, tmp_path: Path) -> None:
+        gh = FakeGh([], fail=True)
+        result = _unconditional(gh, tmp_path).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+        assert gh.calls == []
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh pr create --fill --head batch/v3.79.0",
+            "gh pr create --fill --head release/v3.80.0",
+            "gh pr create --fill --base develop",
+        ],
+    )
+    def test_allowed_shapes_are_not_matched(self, command: str, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        handler = _unconditional(gh, tmp_path)
+        assert handler.matches(_input(command, tmp_path)) is False
+        assert gh.calls == []
+
+    def test_batch_branch_checkout_is_allowed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ci_batching_guard.current_branch", lambda _d: "batch/v3.79.0")
+        handler = _unconditional(FakeGh([BUSY_TICKET]), tmp_path)
+        assert handler.matches(_input("gh pr create --fill", tmp_path)) is False
+
+    def test_ci_urgent_still_allows_and_logs(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        gh = FakeGh([])
+        command = "gh pr create --fill  # ci-urgent: production install broken, hotfix #999"
+        with caplog.at_level(logging.INFO):
+            result = _unconditional(gh, tmp_path).handle(_input(command, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert gh.calls == []
+        assert any("CI-URGENT" in record.getMessage() for record in caplog.records)
+
+    def test_push_advisory_is_unchanged(self, tmp_path: Path) -> None:
+        gh = FakeGh([_pr(700, _CURRENT)])
+        result = _unconditional(gh, tmp_path).handle(_input("git push origin HEAD", tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("full CI run" in line for line in result.context)
+
+
 class TestFailOpen:
     def test_gh_failure_allows_with_advisory(self, tmp_path: Path) -> None:
         result = _handler(FakeGh([], fail=True)).handle(_input("gh pr create --fill", tmp_path))

@@ -1,0 +1,5 @@
+# Read by ci_batching_guard.py when the daemon loads it (project handlers get no
+# `options:` block). conditional: deny `gh pr create` from a ticket branch only while
+# another PR's CI is busy. unconditional: deny it always (no gh call). Any other value
+# fails the handler load, which the daemon reports. Flip only on the owner's word.
+mode: conditional
