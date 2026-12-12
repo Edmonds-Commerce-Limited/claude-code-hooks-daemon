@@ -439,7 +439,10 @@ BASH_INVOCATION_PREFIX = "bash "
 # not exec the forwarder itself; 126 and 127: the binary never ran). Stdin is
 # still unread in all four cases, so the forwarder is a complete substitute, and
 # it runs once: the relay never execs it in `--event` mode, so a forwarder's own
-# 126 or 127 cannot reach the case. Design:
+# 126 or 127 cannot reach the case. Only 13, 126 and 127 set
+# HOOKS_DAEMON_RELAY_UNUSED (the marker means "the relay binary cannot run", and
+# the daemon warns on it); on 14 the binary ran and only the connect failed,
+# typically because the daemon is down, so the marker would be false. Design:
 # DESIGN-relay-direct.md on branch plan/plugin-system-design, under
 # CLAUDE/Plan/00658-plugin-system-design/.
 #
@@ -456,9 +459,9 @@ RELAY_DIRECT_COMMAND_TEMPLATE = (
     'R="${HOOKS_DAEMON_RELAY_BINARY:-$CLAUDE_PROJECT_DIR/@untracked@/bin/hooks-relay}"; '
     '"$R" --event @bash_key@ --untracked @untracked@ '
     '--fallback "$CLAUDE_PROJECT_DIR/.claude/hooks/@bash_key@" --timeout-ms @timeout_ms@; '
-    "rc=$?; case $rc in 13|14|126|127) "
-    'HOOKS_DAEMON_RELAY_UNUSED="$R" exec bash "$CLAUDE_PROJECT_DIR/.claude/hooks/@bash_key@" '
-    "--no-relay;; esac; exit $rc"
+    'rc=$?; case $rc in 14) exec bash "$CLAUDE_PROJECT_DIR/.claude/hooks/@bash_key@" --no-relay;; '
+    '13|126|127) HOOKS_DAEMON_RELAY_UNUSED="$R" '
+    'exec bash "$CLAUDE_PROJECT_DIR/.claude/hooks/@bash_key@" --no-relay;; esac; exit $rc'
 )
 
 _RELAY_DIRECT_FIELD_PATTERNS: dict[str, str] = {

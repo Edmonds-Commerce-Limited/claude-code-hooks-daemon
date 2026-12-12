@@ -160,7 +160,7 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   exit a reserved code such as 14, "connect failed, stdin unread", and widen the case to `13|14|126|127`), against
   keeping the exec, and record the decision in the journal.
   Done: the reviewer's proposal taken. `--event` mode with `--fallback` exits 14 on connect failure and never execs;
-  the case is `13|14|126|127`; socket-path calls still exec. Test `test_relay_direct_fallback_runs_once.py`; decision
+  the case is `13|14|126|127` (14 runs the forwarder without `HOOKS_DAEMON_RELAY_UNUSED`, which only 13|126|127 set); socket-path calls still exec. Test `test_relay_direct_fallback_runs_once.py`; decision
   in the journal (2026-12-12 `decision` entry).
 - [x] ✅ **Task 2.3b (review F2-F4)**: F2: `validate_hook_commands` accepts the relay form only for relay-eligible
   event keys (not Stop, WorktreeCreate or StatusLine). F3: a legacy-socket call with no peer is counted as UNKNOWN,

@@ -28,6 +28,7 @@ from tests.relay_gate_guard import host_relay_build_path
 _RELAY_BINARY = host_relay_build_path()
 _KEY = "pre-tool-use"
 _SPEC = RelayDirectSpec(untracked_dir="untracked", timeout_ms=5000)
+_UNUSED_LOG = "forwarder-relay-unused.txt"
 
 pytestmark = [
     pytest.mark.usefixtures("fresh_relay_build"),
@@ -43,7 +44,11 @@ def _install_forwarder(root: Path, exit_code: int) -> tuple[Path, Path]:
     stdin_log = root / "forwarder-stdin.txt"
     script = hooks / _KEY
     script.write_text(
-        "#!/bin/bash\n" f'echo "$*" >> "{runs}"\n' f'cat >> "{stdin_log}"\n' f"exit {exit_code}\n",
+        "#!/bin/bash\n"
+        f'echo "$*" >> "{runs}"\n'
+        f'echo "${{HOOKS_DAEMON_RELAY_UNUSED-unset}}" >> "{root / _UNUSED_LOG}"\n'
+        f'cat >> "{stdin_log}"\n'
+        f"exit {exit_code}\n",
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -75,6 +80,38 @@ def test_forwarder_runs_once_when_the_daemon_is_absent(tmp_path: Path, forwarder
     assert stdin_log.read_bytes() == b'{"k":1}'
     assert proc.returncode == forwarder_exit
     assert "--no-relay" in runs.read_text(encoding="utf-8")
+
+
+def _fake_relay(root: Path, exit_code: int) -> Path:
+    """A stand-in relay that exits `exit_code` without reading stdin."""
+    script = root / "fake-relay"
+    script.write_text(f"#!/bin/bash\nexit {exit_code}\n", encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+def test_a_connect_failure_fallback_carries_no_relay_unused_marker(tmp_path: Path) -> None:
+    """Exit 14: the relay ran and only the connect failed, so "relay unusable" would be false."""
+    _install_forwarder(tmp_path, 0)
+    proc = _run_command(tmp_path, str(_fake_relay(tmp_path, 14)), b"{}")
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / _UNUSED_LOG).read_text(encoding="utf-8").splitlines() == ["unset"]
+
+
+def test_the_real_relay_connect_failure_carries_no_relay_unused_marker(tmp_path: Path) -> None:
+    _install_forwarder(tmp_path, 0)
+    _run_command(tmp_path, str(_RELAY_BINARY), b"{}")
+    assert (tmp_path / _UNUSED_LOG).read_text(encoding="utf-8").splitlines() == ["unset"]
+
+
+@pytest.mark.parametrize("relay_exit", [13, 126, 127])
+def test_a_relay_that_cannot_run_still_carries_the_relay_unused_marker(
+    tmp_path: Path, relay_exit: int
+) -> None:
+    _install_forwarder(tmp_path, 0)
+    relay = _fake_relay(tmp_path, relay_exit)
+    _run_command(tmp_path, str(relay), b"{}")
+    assert (tmp_path / _UNUSED_LOG).read_text(encoding="utf-8").splitlines() == [str(relay)]
 
 
 def test_forwarder_runs_once_when_the_relay_binary_is_missing(tmp_path: Path) -> None:

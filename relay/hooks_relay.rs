@@ -352,7 +352,8 @@ fn exec_fallback(script: &str) -> ! {
 /// Connect failure: stdin untouched, so the bash rung is a full substitute.
 ///
 /// A socket-path call execs the forwarder itself. An `--event` call does not:
-/// its settings command runs the forwarder after any exit in `13|14|126|127`,
+/// its settings command runs the forwarder after any exit in `13|14|126|127`
+/// (marking the relay unusable only for 13, 126 and 127, not for 14),
 /// and an exec'd forwarder's own status (126 or 127 after it read stdin) would
 /// be read there as "the relay never ran", running it twice. So `--event` mode
 /// exits `EXIT_CONNECT_STDIN_UNREAD` and leaves the one forwarder run to the
