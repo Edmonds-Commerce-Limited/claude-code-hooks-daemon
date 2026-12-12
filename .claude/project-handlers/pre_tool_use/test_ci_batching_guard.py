@@ -246,9 +246,15 @@ class TestPrCreate:
         result = handler.handle(_input("cd sub && gh pr create --fill", tmp_path))
         assert result.decision == Decision.DENY
 
-    def test_unplaceable_directory_fails_open(self, tmp_path: Path) -> None:
-        handler = _handler(FakeGh([BUSY_TICKET]))
-        assert handler.matches(_input("cd $ELSEWHERE && gh pr create --fill", tmp_path)) is False
+    def test_unplaceable_directory_fails_open_visibly(self, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        handler = _handler(gh)
+        hook_input = _input("cd $ELSEWHERE && gh pr create --fill", tmp_path)
+        assert handler.matches(hook_input) is True
+        result = handler.handle(hook_input)
+        assert result.decision == Decision.ALLOW
+        assert any("could not place" in line and "not judged" in line for line in result.context)
+        assert gh.calls == []
 
     def test_wrapped_and_chained_command_is_judged(self, tmp_path: Path) -> None:
         command = "git push -u origin HEAD && GH_PAGER= gh pr create --fill"
@@ -710,3 +716,167 @@ class TestSeveralCreates:
         result = handler.handle(_input(self.COMMAND, tmp_path))
         assert result.decision == Decision.ALLOW
         assert any("could not fully decide" in line for line in result.context)
+
+
+_COMPOUND_CREATES = [
+    "if true; then gh pr create -H feat; fi",
+    "if ! gh pr create -H feat; then :; fi",
+    "if false; then :; else gh pr create -H feat; fi",
+    "for b in x; do gh pr create -H feat; done",
+    "while true; do gh pr create -H feat; done",
+    "until false; do gh pr create -H feat; done",
+    "while gh pr create -H feat; do :; done",
+    "case x in x) gh pr create -H feat;; esac",
+    "{ gh pr create -H feat; }",
+    "! gh pr create -H feat",
+    "time gh pr create -H feat",
+    "time -p gh pr create -H feat",
+    "time ! gh pr create -H feat",
+]
+
+
+class TestCompoundCommands:
+    """A create inside a compound command is still a create (reserved words skipped)."""
+
+    @pytest.mark.parametrize("command", _COMPOUND_CREATES)
+    def test_conditional_denies(self, command: str, tmp_path: Path) -> None:
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    @pytest.mark.parametrize("command", _COMPOUND_CREATES)
+    def test_unconditional_denies(self, command: str, tmp_path: Path) -> None:
+        result = _unconditional(FakeGh([]), tmp_path).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_compound_batch_head_is_not_judged(self, tmp_path: Path) -> None:
+        command = "if true; then gh pr create -H batch/v1; fi"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+
+class TestPrNewAlias:
+    @pytest.mark.parametrize(
+        "command", ["gh pr new -H feat", "gh pr new --fill", "gh pr -R x/y new -H feat"]
+    )
+    def test_new_is_judged_like_create(
+        self, command: str, fake_git: FakeGit, tmp_path: Path
+    ) -> None:
+        fake_git.url = None
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_new_is_unconditionally_denied(self, tmp_path: Path) -> None:
+        result = _unconditional(FakeGh([]), tmp_path).handle(_input("gh pr new -H f", tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_new_batch_head_is_not_judged(self, tmp_path: Path) -> None:
+        command = "gh pr new -H batch/v1"
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+
+_DOLLAR = "$"
+_HEREDOC_BODY = (
+    f"gh pr create -H feat --title t --body \"{_DOLLAR}(cat <<'EOF'\n"
+    '## Summary\n- thing\n\n# Test plan\nEOF\n)"'
+)
+
+
+class TestUrgentAfterHeredocBody:
+    def test_trailing_hatch_after_heredoc_body_counts(self, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        command = f"{_HEREDOC_BODY} # ci-urgent: production outage blocks all deploys"
+        result = _handler(gh).handle(_input(command, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert gh.calls == []
+
+    def test_unconditional_hatch_after_heredoc_body_counts(self, tmp_path: Path) -> None:
+        command = f"{_HEREDOC_BODY} # ci-urgent: production outage blocks all deploys"
+        result = _unconditional(FakeGh([]), tmp_path).handle(_input(command, tmp_path))
+        assert result.decision == Decision.ALLOW
+
+    def test_heredoc_body_heading_is_not_a_hatch(self, tmp_path: Path) -> None:
+        body = _HEREDOC_BODY.replace("## Summary", "# ci-urgent: production outage blocks")
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(body, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_comment_ending_an_earlier_line_does_not_count(self, tmp_path: Path) -> None:
+        command = "true # ci-urgent: production outage blocks deploys\ngh pr create -H feat"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_hash_word_inside_the_comment_keeps_the_whole_reason(self, tmp_path: Path) -> None:
+        command = "gh pr create -H feat # ci-urgent: production install broken, hotfix #999"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("hotfix #999" in line for line in result.context)
+
+    def test_mid_word_hash_is_not_a_comment(self, tmp_path: Path) -> None:
+        command = "gh pr create -H feat --title a#ci-urgent:production-outage-now"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+
+class TestUnplaceableDirectory:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd a; gh pr create -H feat",
+            'cd "$X" && gh pr create -H feat',
+            "cd $X && gh pr create --fill",
+        ],
+    )
+    def test_unconditional_judges_against_the_hook_cwd(self, command: str, tmp_path: Path) -> None:
+        result = _unconditional(FakeGh([]), tmp_path).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_unconditional_reads_the_branch_from_the_cwd(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[Path] = []
+
+        def branch_in(directory: Path) -> str:
+            seen.append(directory)
+            return _CURRENT
+
+        monkeypatch.setattr("ci_batching_guard.current_branch", branch_in)
+        result = _unconditional(FakeGh([]), tmp_path).handle(
+            _input("cd a; gh pr create --fill", tmp_path)
+        )
+        assert result.decision == Decision.DENY
+        assert seen == [tmp_path]
+        assert _CURRENT in (result.reason or "")
+
+    def test_unconditional_compares_repo_with_the_cwd_origin(
+        self, fake_git: FakeGit, tmp_path: Path
+    ) -> None:
+        handler = _unconditional(FakeGh([]), tmp_path)
+        other = _input("cd a; gh pr create -H feat -R o/other", tmp_path)
+        assert handler.matches(other) is False
+        assert [cwd for cwd, _args in fake_git.calls] == [tmp_path]
+        ours = _input(f"cd a; gh pr create -H feat -R {_OURS}", tmp_path)
+        assert handler.handle(ours).decision == Decision.DENY
+
+    def test_unconditional_exempt_head_still_allowed(self, tmp_path: Path) -> None:
+        handler = _unconditional(FakeGh([]), tmp_path)
+        assert handler.matches(_input("cd a; gh pr create -H batch/v1", tmp_path)) is False
+
+    @pytest.mark.parametrize(
+        "command", ["cd a; gh pr create -H feat", 'cd "$X" && gh pr create -H feat']
+    )
+    def test_conditional_allows_with_visible_advisory(self, command: str, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        result = _handler(gh).handle(_input(command, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("could not place" in line and "not judged" in line for line in result.context)
+        assert gh.calls == []
+
+    def test_conditional_advisory_rides_a_placed_deny_free_command(self, tmp_path: Path) -> None:
+        command = "gh pr create -H one; cd $X && gh pr create -H two"
+        result = _handler(FakeGh([], fail=True)).handle(_input(command, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("could not fully decide" in line for line in result.context)
+        assert any("could not place" in line for line in result.context)
+
+    def test_conditional_placed_deny_still_wins(self, tmp_path: Path) -> None:
+        command = "gh pr create -H one; cd $X && gh pr create -H two"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY

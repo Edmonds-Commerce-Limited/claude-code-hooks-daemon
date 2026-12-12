@@ -45,6 +45,7 @@ from claude_code_hooks_daemon.core.branch_block import cached_gh
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.utils.command_evasion import SHELL_RESERVED_COMMAND_PREFIXES
 from claude_code_hooks_daemon.utils.escape_hatch import is_acceptable_reason
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     GitInvocation,
@@ -63,9 +64,10 @@ from claude_code_hooks_daemon.utils.github_issue_validity import (
     GhRunner,
     make_gh_runner,
 )
+from claude_code_hooks_daemon.utils.heredoc_operators import COMMENT_PRECEDERS
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     peel_command_wrappers,
-    shell_word_spans,
+    split_unquoted_spans,
 )
 from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
 
@@ -120,6 +122,15 @@ _BUSY_STATES: Final[frozenset[str]] = frozenset(
 _URGENT: Final[re.Pattern[str]] = re.compile(r"\A#\s*ci-urgent:(.*)\Z", re.DOTALL)
 
 _REPO_ENV: Final[str] = "GH_REPO="
+#: `gh pr new` is gh's alias of `gh pr create`.
+_CREATE_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"create", "new"})
+#: Reserved words that stand before a command inside a compound command
+#: (`then gh ...`, `{ gh ...`, `! gh ...`, `time gh ...`); never the command.
+_RESERVED_PREFIXES: Final[frozenset[str]] = frozenset(SHELL_RESERVED_COMMAND_PREFIXES)
+_TIME: Final[str] = "time"
+_TIME_POSIX_FLAG: Final[str] = "-p"
+_COMMENT: Final[str] = "#"
+_NEWLINE: Final[str] = "\n"
 
 #: `gh pr create --help`: the short flags that take a value, by long name.
 _PR_CREATE_VALUED_SHORT: Final[dict[str, str]] = {
@@ -146,6 +157,9 @@ _PUSH_SKIP_FLAGS: Final[frozenset[str]] = frozenset(
 _PR_LIST_FIELDS: Final[str] = "number,headRefName,baseRefName,statusCheckRollup"
 _PR_LIST_LIMIT: Final[str] = "100"
 
+
+#: Intent kind of a conditional-mode create whose directory cannot be placed.
+_UNPLACED: Final[str] = "unplaced"
 
 _CONDITIONAL: Final[str] = "conditional"
 _UNCONDITIONAL: Final[str] = "unconditional"
@@ -290,14 +304,20 @@ def _names_other_repository(repo: str, directory: Path) -> bool:
 def _trailing_comment(command: str) -> str | None:
     """The shell comment that ends ``command``, from its ``#``, or None.
 
-    A comment is a ``#`` that opens a word outside quotes, so one inside a quoted
-    argument is not. The shell tokenizer's word spans decide where words are.
+    Only the last line counts, as the quote-aware splitter reads lines: a newline
+    inside a quoted argument (a ``--body "$(cat <<'EOF' ...)"``, whose ``## Summary``
+    is body text) does not end one, so a comment ending an earlier line never
+    counts. On that line the comment opens at the first ``#`` outside quotes that
+    starts a word; a later ``#999`` is part of the same comment, and ``a#b`` is no
+    comment at all.
     """
     text = command.rstrip()
-    for start, _end in shell_word_spans(text):
-        if text[start] == "#":
-            comment = text[start:]
-            return None if "\n" in comment else comment
+    line_start = split_unquoted_spans(text, (_NEWLINE,), comments_end_at_newline=True)[-1][0]
+    line = text[line_start:]
+    # Each split point is a `#` outside quotes; one after a word break opens a comment.
+    for _start, end in split_unquoted_spans(line, (_COMMENT,))[:-1]:
+        if end == 0 or line[end - 1] in COMMENT_PRECEDERS:
+            return line[end:]
     return None
 
 
@@ -325,16 +345,22 @@ def _gh_pr_create_argv(step: SimpleCommand) -> tuple[tuple[str, ...], str | None
     None when ``step`` is not a ``gh pr create``.
     """
     words = step.words
-    # Assignments and wrappers interleave (`env GH_REPO=x gh ...`, `X=1 env gh ...`),
-    # so both are peeled until neither moves.
+    # Reserved words, assignments and wrappers interleave (`then GH_REPO=x env gh`,
+    # `time -p gh`), so all are peeled until none moves.
     start = 0
     while True:
+        moved = start
+        while start < len(words) and words[start] in _RESERVED_PREFIXES:
+            start += 1
+            time_flag = start < len(words) and words[start] == _TIME_POSIX_FLAG
+            if words[start - 1] == _TIME and time_flag:
+                start += 1
         while start < len(words) and is_assignment_word(words[start]):
             start += 1
         _, offset = peel_command_wrappers(words[start:])
-        if offset == 0:
-            break
         start += offset
+        if start == moved:
+            break
     argv = words[start:]
     if len(argv) < 3 or argv[0].rsplit("/", 1)[-1] != "gh" or argv[1] != "pr":
         return None
@@ -344,7 +370,7 @@ def _gh_pr_create_argv(step: SimpleCommand) -> tuple[tuple[str, ...], str | None
     index = 0
     while index < len(rest) and rest[index].startswith("-") and rest[index] != "-":
         index += 2 if rest[index] in ("-R", "--repo") else 1
-    if index >= len(rest) or rest[index] != "create":
+    if index >= len(rest) or rest[index] not in _CREATE_SUBCOMMANDS:
         return None
     flags, after = rest[:index], rest[index + 1 :]
     env_repo = None
@@ -487,7 +513,7 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
     def _intents(self, hook_input: dict[str, Any]) -> list[_Intent]:
         """What the command does that runs CI; text checks first, no ``gh`` call."""
         command = self._command(hook_input)
-        wants_create = "gh" in command and "create" in command
+        wants_create = "gh" in command and any(word in command for word in _CREATE_SUBCOMMANDS)
         if not wants_create and "push" not in command:
             return []
         cwd = self._cwd(hook_input)
@@ -498,15 +524,28 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
             if not is_push and create is None:
                 continue
             directory = _step_directory(step, cwd)
-            if directory is None:
-                continue  # cannot say which repository it runs in: fail open
             if step.git is not None and is_push:
-                intents.extend(_push_intents(step.git, directory))
+                if directory is not None:  # an unplaceable push is not advised on
+                    intents.extend(_push_intents(step.git, directory))
             elif create is not None:
-                intent = _create_intent(*create, directory)
+                intent = self._placed_create(create, directory, cwd)
                 if intent is not None:
                     intents.append(intent)
         return intents
+
+    def _placed_create(
+        self, create: tuple[tuple[str, ...], str | None], directory: Path | None, cwd: Path
+    ) -> _Intent | None:
+        """The create's intent; an unplaceable one is read against the hook's ``cwd``.
+
+        Unconditional mode judges it there like any other create. Conditional mode
+        cannot ask gh about a repository it cannot place, so it fails open, but as
+        an ``unplaced`` intent that ``_judge`` turns into a visible advisory.
+        """
+        intent = _create_intent(*create, directory or cwd)
+        if directory is not None or intent is None or self._mode == _UNCONDITIONAL:
+            return intent
+        return _Intent(_UNPLACED, intent.branch, cwd)
 
     def _gh(self, directory: Path) -> GhRunner:
         if self._runner is not None:
@@ -586,14 +625,21 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
                 continue
             if deny is not None:
                 return GatingResult(decision=Decision.DENY, reason=deny)
+        unplaced = [
+            f"{_GUARD}: could not place this create's directory (`{i.branch}`); not judged. "
+            f"Batch per {_QA_DOC}."
+            for i in intents
+            if i.kind == _UNPLACED
+        ]
         if unknown is not None:
-            return unknown_verdict_allow(
+            verdict = unknown_verdict_allow(
                 _GUARD,
                 f"whether pull requests to main have CI running, because {unknown}",
                 f"Batch per {_QA_DOC} anyway; the guard retries gh after "
                 f"{FAILURE_MEMORY_SECONDS:g}s",
             )
-        context: list[str] = []
+            return GatingResult(decision=verdict.decision, context=[*verdict.context, *unplaced])
+        context: list[str] = list(unplaced)
         for intent in pushes:
             try:
                 context.extend(self._judge_push(intent.directory, str(intent.branch)))
