@@ -22,7 +22,7 @@ This plan is the checklist the release seat works through on Sunday, after the b
 
 - Changing release behaviour, the grant grammar or any gate (N965 lands after Sunday).
 - Publishing anything before Stage 0 passes.
-- Merging the held pull requests #670, #671, #674, #681 and #682 (Dependabot; #682 bumps black, which can reformat code and fail the release branch's QA). They wait until v3.80.0 is out.
+- Merging the held pull requests #670, #671, #674, #681 and #682 (Dependabot; #682 bumps black, which can reformat code and fail the release branch's QA). The Plan 00664 guard branch (`plan/recursive-read-certain-roots`, seat .4) is held as well. They wait until v3.80.0 is out.
 
 ## Tasks
 
