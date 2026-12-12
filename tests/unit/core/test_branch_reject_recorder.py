@@ -40,8 +40,10 @@ from claude_code_hooks_daemon.core.branch_reject import (
     RejectRefusedError,
     RejectRequest,
     RejectStore,
+    Reviewer,
     ReviewStop,
     TranscriptFacts,
+    _reviewer_problems,
     admit_dispatch,
     bind_agent,
     compose_prompt,
@@ -56,6 +58,7 @@ from claude_code_hooks_daemon.core.branch_reject import (
 
 NOW = 1_800_000_000.0
 OPUS = "claude-opus-5-5"
+SONNET = "claude-sonnet-5-5"
 SESSION = "s1"
 TOOL_USE = "toolu_1"
 AGENT = "a0123456789abcdef"
@@ -360,8 +363,23 @@ class TestReadReviewTranscript:
 
     def test_every_distinct_model_is_kept(self, tmp_path: Path, store: RejectStore) -> None:
         request, prompt = _request(store)
+        facts = _facts(tmp_path, prompt, _reply(request), models=(OPUS, SONNET, OPUS))
+        assert facts.models == (OPUS, SONNET)
+
+    def test_a_synthetic_record_is_not_a_model_that_ran(
+        self, tmp_path: Path, store: RejectStore
+    ) -> None:
+        """#661: Claude Code writes model '<synthetic>' on records that are no API response."""
+        request, prompt = _request(store)
         facts = _facts(tmp_path, prompt, _reply(request), models=(OPUS, "<synthetic>", OPUS))
-        assert facts.models == (OPUS, "<synthetic>")
+        assert facts.models == (OPUS,)
+
+    def test_a_transcript_of_only_synthetic_records_names_no_model(
+        self, tmp_path: Path, store: RejectStore
+    ) -> None:
+        request, prompt = _request(store)
+        facts = _facts(tmp_path, prompt, _reply(request), models=("<synthetic>",))
+        assert facts.models == ()
 
     def test_a_missing_model_is_kept_as_an_empty_string(
         self, tmp_path: Path, store: RejectStore
@@ -773,3 +791,31 @@ class TestWithdrawVerdict:
         with pytest.raises(RejectError, match="could not withdraw"):
             store.withdraw_verdict(verdict_id)
         assert blocker.exists()
+
+
+class TestReviewerProblemsSyntheticRecords:
+    """#661: a verdict recorded before the reader skipped '<synthetic>' stays judgeable."""
+
+    @staticmethod
+    def _reviewer(*models: str) -> Reviewer:
+        return Reviewer(
+            session_id=SESSION,
+            agent_id=AGENT,
+            models=models,
+            downgraded=False,
+            fork=False,
+            user_turns=1,
+            reply_sha256="0" * 64,
+        )
+
+    def test_a_stored_synthetic_model_beside_opus_is_no_problem(self) -> None:
+        assert _reviewer_problems(self._reviewer(OPUS, "<synthetic>")) == []
+
+    def test_only_synthetic_models_name_no_model(self) -> None:
+        assert _reviewer_problems(self._reviewer("<synthetic>")) == [
+            "the reviewer record names no model"
+        ]
+
+    def test_a_model_below_opus_is_still_refused(self) -> None:
+        problems = _reviewer_problems(self._reviewer(OPUS, SONNET))
+        assert problems == [f"reviewer model {SONNET!r} is below Opus or unknown"]
