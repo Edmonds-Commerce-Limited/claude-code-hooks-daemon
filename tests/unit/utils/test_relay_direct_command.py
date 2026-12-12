@@ -52,9 +52,9 @@ class TestBuilder:
             '.claude/hooks-daemon/untracked/bin/hooks-relay}"'
         ) in command
 
-    def test_falls_back_to_bash_on_13_126_127_with_the_unused_marker(self) -> None:
+    def test_falls_back_to_bash_on_13_14_126_127_with_the_unused_marker(self) -> None:
         command = relay_direct_hook_command(_KEY, _SPEC)
-        assert "case $rc in 13|126|127)" in command
+        assert "case $rc in 13|14|126|127)" in command
         assert 'HOOKS_DAEMON_RELAY_UNUSED="$R" exec bash' in command
         assert '"$CLAUDE_PROJECT_DIR/.claude/hooks/pre-tool-use" --no-relay' in command
         assert command.endswith("exit $rc")

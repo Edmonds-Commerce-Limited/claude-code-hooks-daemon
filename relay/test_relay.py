@@ -37,6 +37,7 @@ EXIT_CONNECT_FAIL = 10
 EXIT_TIMEOUT = 11
 EXIT_IO = 12
 EXIT_USAGE = 13
+EXIT_CONNECT_STDIN_UNREAD = 14
 
 RESPONSE_CAP_BYTES = 16 * 1024 * 1024  # SocketLimit.REQUEST_BUFFER_BYTES twin
 
@@ -351,13 +352,12 @@ def test_event_mode_hostname_mismatch_falls_back(binary: str, tmp: str) -> None:
     finds no socket, so the call reaches the bash forwarder, never a wrong answer."""
     other = _events_dir_for(tmp, "pinned-elsewhere")
     StubServer(str(Path(other) / f"{EVENT_KEY}.sock"), "echo", b'{"wrong":1}')
-    script, stdin_file, args_file = make_fallback_script(tmp)
+    script, stdin_file, _ = make_fallback_script(tmp)
     env = _direct_env(tmp, HOSTNAME="pinned-elsewhere")
     proc = run_relay(binary, _direct_argv(script), b'{"k":3}', env=env)
-    assert proc.returncode == 0, f"exit={proc.returncode} stderr={proc.stderr!r}"
-    assert proc.stdout == b'{"via":"fallback"}', f"stdout={proc.stdout!r}"
-    assert Path(stdin_file).read_bytes() == b'{"k":3}'
-    assert "--no-relay" in Path(args_file).read_text(encoding="utf-8")
+    assert proc.returncode == EXIT_CONNECT_STDIN_UNREAD, f"exit={proc.returncode}"
+    assert proc.stdout == b"", f"stdout={proc.stdout!r}"
+    assert not Path(stdin_file).exists(), "--event mode must not exec the forwarder"
 
 
 def test_event_mode_events_dir_env_wins(binary: str, tmp: str) -> None:
@@ -393,16 +393,20 @@ def test_event_mode_location_file_for_another_checkout_is_ignored(binary: str, t
     _write_location(tmp, "/somewhere/else/untracked", str(short))
     script, _, _ = make_fallback_script(tmp)
     proc = run_relay(binary, _direct_argv(script), b"{}", env=_direct_env(tmp))
-    assert proc.stdout == b'{"via":"fallback"}', f"stdout={proc.stdout!r}"
+    assert proc.returncode == EXIT_CONNECT_STDIN_UNREAD, f"exit={proc.returncode}"
+    assert proc.stdout == b"", f"stdout={proc.stdout!r}"
 
 
-def test_event_mode_daemon_absent_exec_fallback(binary: str, tmp: str) -> None:
+def test_event_mode_daemon_absent_exits_14_without_running_the_forwarder(
+    binary: str, tmp: str
+) -> None:
+    """The settings command runs the forwarder once; the relay must not (Plan 00652 F1)."""
     script, stdin_file, args_file = make_fallback_script(tmp)
     proc = run_relay(binary, _direct_argv(script), b'{"k":5}', env=_direct_env(tmp))
-    assert proc.returncode == 0, f"exit={proc.returncode} stderr={proc.stderr!r}"
-    assert proc.stdout == b'{"via":"fallback"}'
-    assert Path(stdin_file).read_bytes() == b'{"k":5}'
-    assert "--no-relay" in Path(args_file).read_text(encoding="utf-8")
+    assert proc.returncode == EXIT_CONNECT_STDIN_UNREAD, f"exit={proc.returncode}"
+    assert proc.stdout == b"", f"stdout={proc.stdout!r}"
+    assert not Path(stdin_file).exists() and not Path(args_file).exists()
+    assert b"hooks-relay: connect:" in proc.stderr, f"stderr={proc.stderr!r}"
 
 
 def test_event_mode_pre_tool_use_still_fails_closed(binary: str, tmp: str) -> None:
@@ -493,7 +497,7 @@ TESTS: list[Callable[[str, str], None]] = [
     test_event_mode_events_dir_env_wins,
     test_event_mode_location_file_for_this_checkout,
     test_event_mode_location_file_for_another_checkout_is_ignored,
-    test_event_mode_daemon_absent_exec_fallback,
+    test_event_mode_daemon_absent_exits_14_without_running_the_forwarder,
     test_event_mode_pre_tool_use_still_fails_closed,
     test_event_mode_deny_names_launcher_for_client_install,
     test_event_mode_deny_names_launcher_for_self_install,

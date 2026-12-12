@@ -68,8 +68,12 @@
 //!   13 — argv usage error (unreachable via the generated forwarder guard).
 //!        In `--event` mode stdin is still unread, and a settings command
 //!        treats 13 (an old binary that does not know `--event` also exits
-//!        13), 126 and 127 (never ran) as "run the bash forwarder instead".
-//!        This relay itself never exits 126 or 127.
+//!        13), 14, 126 and 127 (never ran) as "run the bash forwarder instead".
+//!        This relay itself never exits 126 or 127, and in `--event` mode it
+//!        never execs the forwarder, so no forwarder status can reach that case.
+//!   14 — `--event` mode, connect failed, `--fallback` given: stdin is unread
+//!        and the settings command runs the forwarder (a socket-path call execs
+//!        it here instead).
 //! Every failure path writes one `hooks-relay: <class>: <detail>` line to
 //! stderr so daemon logs / debug capture can attribute transport failures.
 
@@ -107,6 +111,8 @@ const EXIT_CONNECT_FAIL: i32 = 10;
 const EXIT_TIMEOUT: i32 = 11;
 const EXIT_IO: i32 = 12;
 const EXIT_USAGE: i32 = 13;
+/// `--event` mode with a `--fallback`: the connect failed and stdin is unread.
+const EXIT_CONNECT_STDIN_UNREAD: i32 = 14;
 
 /// The kernel's own hostname; the daemon's `socket.gethostname()` reads the
 /// same value, and std has no `gethostname`.
@@ -344,11 +350,19 @@ fn exec_fallback(script: &str) -> ! {
 }
 
 /// Connect failure: stdin untouched, so the bash rung is a full substitute.
+///
+/// A socket-path call execs the forwarder itself. An `--event` call does not:
+/// its settings command runs the forwarder after any exit in `13|14|126|127`,
+/// and an exec'd forwarder's own status (126 or 127 after it read stdin) would
+/// be read there as "the relay never ran", running it twice. So `--event` mode
+/// exits `EXIT_CONNECT_STDIN_UNREAD` and leaves the one forwarder run to the
+/// command. Without `--fallback` both modes exit `EXIT_CONNECT_FAIL`.
 fn connect_fail(args: &Args, detail: &str) -> ! {
     eprintln!("hooks-relay: connect: {detail}");
-    match &args.fallback {
-        Some(script) => exec_fallback(script),
-        None => exit(EXIT_CONNECT_FAIL),
+    match (&args.fallback, &args.event_daemon_root) {
+        (Some(_), Some(_)) => exit(EXIT_CONNECT_STDIN_UNREAD),
+        (Some(script), None) => exec_fallback(script),
+        (None, _) => exit(EXIT_CONNECT_FAIL),
     }
 }
 

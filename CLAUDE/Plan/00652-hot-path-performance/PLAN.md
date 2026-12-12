@@ -152,13 +152,16 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
   "differs", the old verdict.
   Left open for N+1: flip `EMIT_RELAY_DIRECT_COMMANDS` to True (one line), only after Task 2.3a; Task 2.3b
   before the flip too. Independent review of 345da8704: `subagent-reports/261212-relay-direct-review-peer.md`.
-- [ ] ⬜ **Task 2.3a (review F1, blocks the N+1 flip)**: the settings command can run the forwarder twice. In
+- [x] ✅ **Task 2.3a (review F1, blocks the N+1 flip)**: the settings command can run the forwarder twice. In
   `--event` mode a connect failure makes the relay exec the `--fallback` forwarder, so the forwarder's exit code
   becomes the relay's; if that run ends in 126 or 127 after reading stdin, the command's `case $rc in 13|126|127`
   runs the forwarder again with `--no-relay` on an empty request. A test that fails first: a fallback script that
   reads stdin and exits 127 runs exactly once. Decide here on the reviewer's proposal (do not exec on connect failure;
   exit a reserved code such as 14, "connect failed, stdin unread", and widen the case to `13|14|126|127`), against
   keeping the exec, and record the decision in the journal.
+  Done: the reviewer's proposal taken. `--event` mode with `--fallback` exits 14 on connect failure and never execs;
+  the case is `13|14|126|127`; socket-path calls still exec. Test `test_relay_direct_fallback_runs_once.py`; decision
+  in the journal (2026-12-12 `decision` entry).
 - [ ] ⬜ **Task 2.3b (review F2-F4)**: F2: `validate_hook_commands` accepts the relay form only for relay-eligible
   event keys (not Stop, WorktreeCreate or StatusLine). F3: a legacy-socket call with no peer is counted as UNKNOWN,
   not dropped, and the docstring says a `HOOKS_DAEMON_RELAY_DAEMON_ROOT` leaked into Claude Code's own environment
