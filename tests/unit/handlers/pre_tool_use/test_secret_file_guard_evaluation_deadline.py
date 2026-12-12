@@ -125,6 +125,28 @@ def test_adversarial_length_input_is_judged_within_the_hook_budget(
     assert took < _HOOK_BUDGET_SECONDS
 
 
+#: Shapes that made one parse step retry from every position: a whitespace run before
+#: the segment's end, one root per ANSI-C word, a group per word read back to its head.
+_SUPERLINEAR_SHAPES = [
+    "grep -R x a" + " " * 50_000 + "a",
+    "grep -R foo " + " ".join(f"$'a{n}'" for n in range(12_500)),
+    "source " + "<(a) " * 20_000,
+    "{ " * 50_000 + "grep -R foo src",
+    "f(){ " * 20_000 + "grep -R foo src",
+]
+
+
+@pytest.mark.parametrize("command", _SUPERLINEAR_SHAPES)
+def test_no_parse_step_retries_from_every_position(command: str) -> None:
+    started = time.monotonic()
+    try:
+        recursive_search.search_reads(command, "/")
+    except recursive_search.UncertainReadRootError:
+        # Running out of time is a deny: the bound under test is how long that takes.
+        pass
+    assert time.monotonic() - started < _HOOK_BUDGET_SECONDS
+
+
 #: Each step that can spend the evaluation's time, and an everyday command that reaches it.
 _SLOW_STEPS: list[tuple[Any, str, str]] = [
     (recursive_search, "search_reads", "grep -R foo src"),

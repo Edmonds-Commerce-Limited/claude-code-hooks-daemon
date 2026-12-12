@@ -32,6 +32,7 @@ that hand a whole directory to a reader (``find -exec``, ``xargs``, ``tar``, ``c
 
 import contextvars
 import fnmatch
+import functools
 import itertools
 import logging
 import os
@@ -633,6 +634,13 @@ _evaluation: Final[contextvars.ContextVar[_Evaluation | None]] = contextvars.Con
 )
 
 
+def _check_any_deadline(token: str) -> None:
+    """Check the deadline of the evaluation in progress, when there is one."""
+    evaluation = _evaluation.get()
+    if evaluation is not None:
+        evaluation.check_deadline(token)
+
+
 def _current_evaluation() -> _Evaluation:
     """The evaluation :func:`search_reads` started; a read judged outside one is a defect."""
     evaluation = _evaluation.get()
@@ -798,7 +806,22 @@ _SUBSHELL_HEAD: Final[re.Pattern[str]] = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_
 _RESERVED_HEAD: Final[re.Pattern[str]] = re.compile(
     r"\s*(?:[{!]|if|then|else|elif|do|while|until|time)(?:\s+|$)"
 )
-_TRAILING_CLOSERS: Final[re.Pattern[str]] = re.compile(r"[\s)}`]+$")
+#: The characters a segment's trailing run of closers is made of, besides whitespace.
+_CLOSER_CHARACTERS: Final[frozenset[str]] = frozenset(")}`")
+
+
+def _trailing_closers_start(segment: str) -> int:
+    """Where the run of whitespace, ``)``, ``}`` and backticks ending ``segment`` starts.
+
+    A backward scan, linear in the run: a regex anchored at the end would retry
+    from every position of every whitespace run in the text.
+    """
+    start = len(segment)
+    while start and (segment[start - 1].isspace() or segment[start - 1] in _CLOSER_CHARACTERS):
+        start -= 1
+    return start
+
+
 #: A function definition's head (``f()``, ``function f``, ``function f()``) before its body.
 _FUNCTION_HEAD: Final[re.Pattern[str]] = re.compile(
     r"\s*(?:function\s+[^\s(){}]+(?:\s*\(\s*\))?|[^\s(){}=$`'\"]+\s*\(\s*\))\s*(?=[{(])"
@@ -815,26 +838,29 @@ def _unwrapped(segment: str) -> tuple[str, int, int]:
     command over.
     """
     opens = 0
+    # Each head is matched where the last one ended, so the text is copied once.
+    position = 0
     while True:
-        opened = _SUBSHELL_HEAD.match(segment)
-        if opened:
-            segment, opens = segment[opened.end() :], opens + 1
+        opened = _SUBSHELL_HEAD.match(segment, position)
+        if opened and opened.end() > position:
+            position, opens = opened.end(), opens + 1
             continue
-        defined = _FUNCTION_HEAD.match(segment)
-        if defined:
+        defined = _FUNCTION_HEAD.match(segment, position)
+        if defined and defined.end() > position:
             # `f() { grep -r x "$1"`: the body's command is judged where it is defined. The
             # body may never run, or run later: like a subshell, the directories it moves
             # to are ADDED to the ones before it when its `}` closes.
-            segment, opens = segment[defined.end() :], opens + 1
+            position, opens = defined.end(), opens + 1
             continue
-        reserved = _RESERVED_HEAD.match(segment)
-        if not reserved:
+        reserved = _RESERVED_HEAD.match(segment, position)
+        if not reserved or reserved.end() == position:
             break
-        segment = segment[reserved.end() :]
-    closers = _TRAILING_CLOSERS.search(segment)
-    if closers is None:
+        position = reserved.end()
+    segment = segment[position:]
+    start = _trailing_closers_start(segment)
+    if start == len(segment):
         return segment, opens, 0
-    kept, tail = segment[: closers.start()], closers.group(0)
+    kept, tail = segment[:start], segment[start:]
     unclosed = kept.count("{") - kept.count("}")
     if unclosed > 0 and "}" in tail:
         # The `}` of a `${NAME}` or `{a,b}` ending the segment is part of its last word:
@@ -1674,6 +1700,9 @@ def _shell_body_reads(
 _POSITIONAL_SHIFT: Final[re.Pattern[str]] = re.compile(
     r"\$[2-9]|\$\{\s*(?:!|[2-9]|[1-9]\d|[@*]\s*:)|\(\s*\"?\$[@*]|\b(?:shift|set|getopts)\b"
 )
+#: A handed word that is a statement on its own line and nothing more: no quoting, escape,
+#: expansion, redirection, operator, group or comment that could reach the next line.
+_PLAIN_HANDED_WORD: Final[re.Pattern[str]] = re.compile(r"[\w ./:=,+%@^~*?\[\]-]*")
 #: Past this many handed words, a body that may shift them is denied rather than judged
 #: from every position (each position costs a judgement of the words after it).
 _HANDED_WORDS_CAP: Final[int] = 256
@@ -1702,7 +1731,14 @@ def _refuse_a_handed_reader(body: _ShellBody) -> None:
         starts = range(min(len(arguments), 2))
     evaluation = _current_evaluation()
     runs = (" ".join(arguments[start:]) for start in starts)
-    for text in itertools.chain(runs, dict.fromkeys(arguments)):
+    distinct = list(dict.fromkeys(arguments))
+    # Plain words are judged together, one per line: each line is a statement of its
+    # own. A word that could join the next line (a quote, an escape, an operator, a
+    # redirection, an expansion) is judged alone.
+    plain = [word for word in distinct if _PLAIN_HANDED_WORD.fullmatch(word)]
+    alone = [word for word in distinct if not _PLAIN_HANDED_WORD.fullmatch(word)]
+    together = ["\n".join(plain)] if plain else []
+    for text in itertools.chain(runs, together, alone):
         evaluation.check_deadline(body.invocation)
         if _could_read(text):
             raise UncertainReadRootError(
@@ -2511,6 +2547,7 @@ def _find_exec_reads(
             ):
                 raise UncertainReadRootError(word, "a find action path that climbs out of a match")
         for root in roots:
+            _check_any_deadline(root)
             command = shlex.join(word.replace(_FIND_MATCH, root) for word in inner)
             if in_match_directory:
                 bases = tuple(
@@ -3119,7 +3156,11 @@ def _reads_of_roots(
 ) -> Iterator[Read]:
     unlistable = False
     written = roots
-    roots = tuple(_quoted_literal(_pwd_placed(root)) for root in written)
+    placed_literals: list[str] = []
+    for root in written:
+        _check_any_deadline(root)
+        placed_literals.append(_quoted_literal(_pwd_placed(root)))
+    roots = tuple(placed_literals)
     spelled_as = dict(zip(roots, written, strict=True))
     try:
         roots = _brace_spellings(roots)
@@ -3136,11 +3177,13 @@ def _reads_of_roots(
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
         return
     for root in roots:
+        _check_any_deadline(root)
         _require_placeable_root(root, spelled_as.get(root, root), single_files)
     if any(unknown_tilde(root) for root in roots):
         # `~-`/`~N` is a real directory this hook cannot see: judge every indexed file.
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
     for root in roots:
+        _check_any_deadline(root)
         glob_root = _place_directory_glob(root, cwd)
         if glob_root is not None:
             # Answered from the index when judged: no directory is listed here. The shell
@@ -3152,6 +3195,7 @@ def _reads_of_roots(
     for root in placed:
         yield Read(root, view=_view_for(rules), skip=rules.predicate(root), follows=follows)
     for root in roots:
+        _check_any_deadline(root)
         physical = _physical_root(root, cwd)
         if physical is not None and physical not in placed:
             yield Read(
@@ -3204,6 +3248,8 @@ def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str
 _raw_segment: contextvars.ContextVar[str] = contextvars.ContextVar("_raw_segment", default="")
 #: A quoted body that is its own literal: no expansion, escape, glob, brace or separator.
 _PLAIN_QUOTED_BODY: Final[re.Pattern[str]] = re.compile(r"[^\s$`\\'\"*?\[\]{}()|&;<>]+")
+#: How many segments' blank-split words are kept: the roots of one segment are placed together.
+_SPLIT_CACHE_SIZE: Final[int] = 8
 
 
 def _quoted_literal(root: str) -> str:
@@ -3221,13 +3267,20 @@ def _quoted_literal(root: str) -> str:
         return root
     segment = _raw_segment.get()
     quoted = (f"$'{body}'", f'$"{body}"')
-    if not any(form in segment.split() for form in quoted):
+    if not any(form in _blank_split(segment) for form in quoted):
         return root
-    rest = segment
-    for form in quoted:
-        rest = rest.replace(form, "")
+    if any(f"${form}" in segment for form in quoted):
+        # `$$'c'c`: the PID beside the quoting; read as the variable, never as the literal.
+        return root
     # The same name as a variable anywhere else in the segment: the split word may be it.
-    return root if f"${body}" in rest or f"${{{body}" in rest else body
+    # A quoted form holds neither `$NAME` nor `${NAME`, so the whole segment is searched.
+    return root if f"${body}" in segment or f"${{{body}" in segment else body
+
+
+@functools.lru_cache(maxsize=_SPLIT_CACHE_SIZE)
+def _blank_split(segment: str) -> frozenset[str]:
+    """The blank-separated words of ``segment``, split once however many roots ask."""
+    return frozenset(segment.split())
 
 
 #: The words of the segment being judged that occur only inside a ``<( )``/``>( )`` group.
