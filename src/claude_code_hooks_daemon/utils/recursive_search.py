@@ -2140,13 +2140,17 @@ def _substituted_script(
         if (words := _command_words(_unwrapped(raw)[0]))
         and posixpath.basename(words[0]) in _TEXT_WRITERS
     ]
+    # A heredoc or here-string is literal script input: whatever command reads it
+    # (`sort`, `tr`, `tee`) may pass it on to the shell unchanged, so it is never
+    # another command's unknown output.
+    literal_input = _HEREDOC in inner
     if len(statements) != 1:
-        if writers:
+        if writers or literal_input:
             raise UncertainReadRootError(invocation, "a shell runs what several commands write")
         return _SubstitutedScript(inner, None)
     text = _literal_producer_text(inner)
-    if text is None and writers and _HEREDOC in inner:
-        raise UncertainReadRootError(invocation, "a shell runs text a heredoc writes")
+    if text is None and literal_input:
+        raise UncertainReadRootError(invocation, "a shell runs literal input a command passes on")
     return _SubstitutedScript(inner, text)
 
 

@@ -5,7 +5,9 @@ output of X: when X is another command, its output is not known and the
 command keeps main's verdict (X itself is still judged as a command), as
 ``source <(X)`` does. When X writes literal text (``echo``/``printf`` of
 literal words, ``cat <<<``), that text is judged as a -c body; text that
-cannot be rebuilt exactly is denied. A plain variable stays denied.
+cannot be rebuilt exactly is denied. A heredoc or here-string inside the
+substitution is literal input any reader may pass on, so it is denied whatever
+command reads it. A plain variable stays denied.
 Synthetic fixtures only (see ``test_secret_file_guard_certain_roots``).
 """
 
@@ -88,6 +90,41 @@ VARIABLE_SCRIPT_DENIED = [
     f"eval {_TICK}ssh-agent -s{_TICK}",
     f"sh -c {_SUB}echo ls)",
 ]
+
+
+#: Commands that pass on literal input they are given, but are not known text writers.
+_PASSING_READERS = ["tr a a", "sort", "head -n 5", "tail -n 5", "tee", "grep -v zz", "uniq"]
+
+
+def _heredoc_sub(reader: str, operator: str = "<<") -> str:
+    return f"{_DQ}{_SUB}{reader} {operator}'Y'\n{_READ}\nY\n){_DQ}"
+
+
+#: Literal script input inside the substitution is passed on by its reader: denied.
+LITERAL_INPUT_PASSED_ON_DENIED = [
+    *(f"eval {_heredoc_sub(reader)}" for reader in _PASSING_READERS),
+    *(f"bash -c {_heredoc_sub(reader)}" for reader in _PASSING_READERS),
+    *(f"eval {_heredoc_sub(reader, '<<-')}" for reader in _PASSING_READERS),
+    *(f"sh -c {_heredoc_sub(reader, '<<-')}" for reader in _PASSING_READERS),
+    *(
+        f"eval {_quoted_sub(reader + ' <<<' + chr(39) + _READ + chr(39))}"
+        for reader in _PASSING_READERS
+    ),
+    *(
+        f"bash -c {_quoted_sub(reader + ' <<< ' + chr(39) + _READ + chr(39))}"
+        for reader in _PASSING_READERS
+    ),
+    f"eval {_DQ}{_TICK}sort <<<'{_READ}'{_TICK}{_DQ}",
+    f"eval {_DQ}{_SUB}true; sort <<'Y'\n{_READ}\nY\n){_DQ}",
+    f"bash -c {_DQ}{_SUB}sort <<<'{_READ}' | uniq){_DQ}",
+]
+
+
+@pytest.mark.parametrize("command", LITERAL_INPUT_PASSED_ON_DENIED)
+def test_literal_input_a_substituted_command_passes_on_is_denied(
+    project: Path, command: str
+) -> None:
+    assert _judge(command, project)[0] == Decision.DENY
 
 
 @pytest.mark.parametrize("command", OTHER_COMMAND_OUTPUT)
