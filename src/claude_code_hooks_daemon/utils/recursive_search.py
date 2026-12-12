@@ -650,6 +650,7 @@ def _at_or_below(path: str, place: str) -> bool:
     return path == place or path.startswith(place.rstrip("/") + "/")
 
 
+@fails_closed
 def protected_reached(
     reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
 ) -> tuple[str, str] | None:
@@ -657,7 +658,9 @@ def protected_reached(
 
     ``is_exempt`` skips a protected file the caller confirmed safe to read. A read
     that follows links is also judged on what lies behind each link below its root
-    (Plan 00613: a worktree's seeded links into the main checkout).
+    (Plan 00613: a worktree's seeded links into the main checkout). A raise while
+    judging (a root holding a NUL byte) is a :class:`ResolutionFailedError`, which
+    every caller denies: a read that could not be judged is never allowed.
     """
     for read in reads:
         if read.physical and _outside_project(read.root, index):

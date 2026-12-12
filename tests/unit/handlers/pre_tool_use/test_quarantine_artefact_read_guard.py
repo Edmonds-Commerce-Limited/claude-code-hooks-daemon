@@ -29,7 +29,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import quarantine_artefact_r
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
-from claude_code_hooks_daemon.utils import protected_file_index, shell_expansion
+from claude_code_hooks_daemon.utils import protected_file_index, recursive_search, shell_expansion
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
     ResolutionFailedError,
@@ -267,6 +267,20 @@ class TestBashRecursiveSearch:
     ) -> None:
         payload = _hook_input("Bash", {"command": command}, cwd=holding_dir)
         assert handler.matches(payload) is False
+
+    def test_an_error_while_judging_a_search_is_denied(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        holding_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def broken(*_args: object, **_kwargs: object) -> str | None:
+            raise RuntimeError("injected")
+
+        monkeypatch.setattr(recursive_search, "reached_through_links", broken)
+        payload = _hook_input("Bash", {"command": "grep -R x other"}, cwd=holding_dir)
+        assert handler.matches(payload) is True
+        assert handler.handle(payload).decision == Decision.DENY
 
 
 class TestBashDirectoryReaders:

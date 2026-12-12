@@ -31,7 +31,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as 
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
-from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import (
+    link_index,
+    path_exclusion,
+    protected_file_index,
+    recursive_search,
+)
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 _PROTECTED = "id_" + "rsa"
@@ -281,3 +286,42 @@ def test_a_read_inside_another_command_is_judged_and_denied(project: Path, comma
 @pytest.mark.parametrize("command", PLAIN_READS)
 def test_everyday_reads_placed_with_certainty_stay_allowed(project: Path, command: str) -> None:
     assert _judge(command, project)[0] == Decision.ALLOW
+
+
+#: The hint a recursive read whose evaluation raised is denied with.
+_REWRITE = "Rewrite the command with plain paths"
+
+
+def test_a_root_holding_a_nul_byte_is_denied_with_a_rephrase_hint(project: Path) -> None:
+    decision, reason = _judge("grep -R foo 'x\0y'", project)
+    assert decision == Decision.DENY
+    assert _REWRITE in reason
+
+
+def test_an_error_while_judging_what_a_read_reaches_is_denied(project: Path) -> None:
+    def broken(*_args: object, **_kwargs: object) -> str | None:
+        raise RuntimeError("injected")
+
+    with patch.object(recursive_search, "reached_through_links", broken):
+        decision, reason = _judge("grep -R foo src", project)
+    assert decision == Decision.DENY
+    assert _REWRITE in reason
+
+
+def test_an_error_while_placing_a_read_is_denied(project: Path) -> None:
+    def broken(*_args: object, **_kwargs: object) -> Iterator[object]:
+        raise KeyError("injected")
+
+    with patch.object(recursive_search, "_reads", broken):
+        decision, reason = _judge("grep -R foo src", project)
+    assert decision == Decision.DENY
+    assert _REWRITE in reason
+
+
+def test_an_error_while_loading_the_index_for_a_read_is_denied(project: Path) -> None:
+    def broken(_self: SecretFileGuardHandler, _patterns: tuple[str, ...]) -> object:
+        raise OSError("injected")
+
+    with patch.object(SecretFileGuardHandler, "_index", broken):
+        decision, _reason = _judge("grep -R foo src", project)
+    assert decision == Decision.DENY

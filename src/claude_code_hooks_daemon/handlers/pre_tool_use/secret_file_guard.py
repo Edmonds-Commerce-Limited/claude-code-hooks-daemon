@@ -80,6 +80,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     UncertainReadRootError,
     UnscannedWordError,
     fail_closed_finding,
+    fails_closed,
     refuse_process_view,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
@@ -2089,6 +2090,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
         return (mention[0], mention[1], "bash")
 
+    @fails_closed
     def _search_reach(
         self,
         command: str,
@@ -2098,6 +2100,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         glob_unjudged: bool = False,
     ) -> tuple[str, str, str] | None:
         """A protected file a recursive search in ``command`` reads, or None (D1).
+
+        Any unexpected raise while the reads are found, the index loaded or the
+        reads judged is a :class:`ResolutionFailedError`, denied with a hint to
+        rewrite the command, never the advisory allow of the catch-all.
 
         Judged after the text scan has cleared the command, and also where an
         exemption cleared it: a search PATTERN that spells a protected name is
