@@ -351,6 +351,7 @@ def _delete_due_scratch(
     )
     from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name, is_session_dir_of
     from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
+    from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
     sources = sources.with_shared_reading()
     resolved, relative = scratch_relative_root(sources, sweep_root)
@@ -377,11 +378,18 @@ def _delete_due_scratch(
             if row.due and row.verdict in deletable and not is_session_dir_name(row.name)
         ]
 
+    def holders(part: Any) -> dict[str, tuple[str, ...]]:
+        return {row.name: row.releasable_worktrees for row in part.rows if row.releasable_worktrees}
+
+    # A detached worktree deleted with its entry has its git record pruned after (N880, #651).
+    release = WorktreeRelease(sources.repo)
     removed: list[str] = []
     skipped: list[tuple[str, str]] = []
     errors: list[str] = []
     freed = 0
-    passes: list[tuple[Path, str, str, list[str]]] = [(resolved, relative, "", due(report))]
+    passes: list[tuple[Path, str, str, list[str], dict[str, tuple[str, ...]]]] = [
+        (resolved, relative, "", due(report), holders(report))
+    ]
     for sub in report.sessions:
         name = Path(sub.root).name
         if (
@@ -391,8 +399,8 @@ def _delete_due_scratch(
             or sources.container_live(resolved, relative, name)
         ):
             continue
-        passes.append((resolved / name, f"{relative}/{name}", f"{name}/", due(sub)))
-    for root, relative_root, prefix, names in passes:
+        passes.append((resolved / name, f"{relative}/{name}", f"{name}/", due(sub), holders(sub)))
+    for root, relative_root, prefix, names, worktrees in passes:
         summary = run_scratch_deletion(
             root,
             names,
@@ -400,6 +408,8 @@ def _delete_due_scratch(
             now=sources.wall_clock(),
             events_path=events,
             emit=emit,
+            worktrees=worktrees,
+            release=release,
         )
         removed.extend(f"{prefix}{name}" for name in summary.names)
         skipped.extend((f"{prefix}{name}", why) for name, why in summary.skipped)

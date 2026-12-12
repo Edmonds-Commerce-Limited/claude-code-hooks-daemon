@@ -13,10 +13,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from tests.support.scratch_tree import ScratchTree, build_git_project, commit_file
+from tests.support.scratch_tree import ScratchTree, build_git_project, commit_file, git
 
 from claude_code_hooks_daemon.core.scratch_session import ensure_session_dir
 from claude_code_hooks_daemon.daemon.cli import run_scratch_sweep_apply_step
+from claude_code_hooks_daemon.utils.git_repo import run_git
 
 _DAY = 86400.0
 _SESSION = "s-20261101T000000Z-abcdefgh"
@@ -125,3 +126,19 @@ def test_a_session_directory_child_is_deleted(tree: ScratchTree) -> None:
     _step(tree, now)
     assert not (tree.root / _SESSION / "entry").exists()
     assert tree.root.is_dir()
+
+
+def test_a_deleted_detached_worktree_has_its_record_pruned(
+    tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A releasable detached worktree goes with its entry, and so does its record (#651)."""
+    now = time.time() + 3 * _DAY
+    target = tree.root / "holder" / "wt"
+    git(_project(tree), "worktree", "add", "-q", "--detach", str(target))
+    tree.set_tree_mtime("holder", now - 5 * _DAY)
+    assert _step(tree, now) == 0
+    out = capsys.readouterr().out
+    assert not (tree.root / "holder").exists()
+    listing = run_git(_project(tree), "worktree", "list", "--porcelain").stdout
+    assert str(target) not in listing
+    assert "registrations of the deleted worktrees were pruned" in out
