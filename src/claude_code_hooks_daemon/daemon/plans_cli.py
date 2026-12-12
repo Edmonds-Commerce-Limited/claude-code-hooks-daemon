@@ -58,6 +58,16 @@ def _mount(meta: PlansMeta, args: argparse.Namespace) -> int:
                 "  hooks directory is inside the work tree; add "
                 "'hooks-daemon plans mount --if-enabled --quiet' to your own post-checkout hook"
             )
+    # Said even under --quiet, which mkplan.bash and the post-checkout hook use: a commit-msg
+    # hook left to the project means every code commit goes unstamped, and nothing else says so.
+    if report.stamp_hook == "manual":
+        print(
+            "plans mount: the commit-msg hook was not installed (the hooks directory is inside "
+            "the work tree, or a commit-msg.local already exists), so code commits are "
+            "unstamped: no Plan-Commit trailer, and 'plans state' cannot read them. Add "
+            "'hooks-daemon plans stamp \"$1\" --if-enabled' to your own commit-msg hook.",
+            file=sys.stderr,
+        )
     # A seed that needs a person is said even under --quiet: the hook mounts quietly.
     if report.seed.startswith("manual"):
         print(

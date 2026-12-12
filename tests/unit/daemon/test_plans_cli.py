@@ -94,6 +94,25 @@ class TestPlansVerbs:
         assert (hybrid / "untracked" / "plan-meta" / INDEX_NAME).is_file()
         assert "plans" in capsys.readouterr().out
 
+    @pytest.mark.parametrize("quiet", [False, True])
+    def test_mount_reports_unstamped_commits_when_hooks_dir_is_in_the_work_tree(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str], quiet: bool
+    ) -> None:
+        (hybrid / ".githooks").mkdir()
+        _git(hybrid, "config", "core.hooksPath", ".githooks")
+        assert _plans(hybrid, "mount", quiet=quiet) == 0
+        err = capsys.readouterr().err
+        assert "commit-msg" in err
+        assert "plans stamp" in err
+        assert "unstamped" in err
+        assert not (hybrid / ".githooks" / "commit-msg").exists()
+
+    def test_mount_says_nothing_about_stamping_when_the_hook_is_installed(
+        self, hybrid: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _plans(hybrid, "mount", quiet=True) == 0
+        assert capsys.readouterr().err == ""
+
     def test_mount_in_tree_mode_fails_fast(
         self, tree: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
