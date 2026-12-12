@@ -17,6 +17,7 @@ links inside the worktree. The process cwd is ``/`` throughout, as in the daemon
 import os
 import subprocess
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as 
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
-from claude_code_hooks_daemon.utils import path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import (
+    link_reach,
+    path_exclusion,
+    protected_file_index,
+    recursive_search,
+)
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 # Assembled so this file never spells a protected name itself.
@@ -452,6 +458,17 @@ class TestLinkOutDenyExplainsTheLink:
         assert "link to a directory outside the project" not in reason
 
 
+@contextmanager
+def _generous_deadlines() -> Iterator[None]:
+    """Every deadline the Bash evaluation keeps, set far beyond what a slow host needs."""
+    with (
+        patch.object(sfm, "SCAN_DEADLINE_SECONDS", 600.0),
+        patch.object(recursive_search, "EVALUATION_DEADLINE_SECONDS", 600.0),
+        patch.object(link_reach, "DEADLINE_SECONDS", 600.0),
+    ):
+        yield
+
+
 class TestBoundedCostOfManyDirectoryChanges:
     """Review F5: many ``cd`` targets must not multiply the per-word filesystem calls."""
 
@@ -474,12 +491,22 @@ class TestBoundedCostOfManyDirectoryChanges:
         relative = [f"r{n}" for n in range(self._CDS)]
         for chosen in (targets, relative):
             command = self._command(chosen)
-            with patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy:
-                # A command this long may outlive the scan deadline, which denies it.
-                _bash(checkouts, command)
-            # A scan that outlives its deadline is followed by one strict re-scan, so
-            # the bound is a few scans' worth -- not one call per word per cd (main: 201).
+            with (
+                _generous_deadlines(),
+                patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy,
+            ):
+                # Under a budget it cannot outlive, the command is judged in full: allowed.
+                assert _bash(checkouts, command) is Decision.ALLOW
+            # The bound is a few scans' worth -- not one call per word per cd (main: 201).
             assert spy.call_count <= 3 * baseline
+
+    def test_many_absent_directories_past_the_deadline_are_denied(
+        self, checkouts: Checkouts, project: Path
+    ) -> None:
+        """The same command, with its scan deadline already passed, is denied, never allowed."""
+        targets = [f"/nonexistent-614/d{n}" for n in range(self._CDS)]
+        with patch.object(sfm, "SCAN_DEADLINE_SECONDS", 0.0):
+            assert _bash(checkouts, self._command(targets)) is Decision.DENY
 
     def test_many_real_directories_fail_closed_on_a_link_word(
         self, checkouts: Checkouts, project: Path, tmp_path: Path
