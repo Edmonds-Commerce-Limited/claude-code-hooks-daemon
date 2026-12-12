@@ -334,13 +334,37 @@ class TestMode:
             "mode: [unclosed\n",
         ],
     )
-    def test_invalid_settings_fail_the_handler_load(self, text: str, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="ci_batching_guard"):
-            CiBatchingGuardHandler(settings_path=_settings(tmp_path, text))
+    def test_invalid_settings_load_unconditional_and_say_so(
+        self, text: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        path = _settings(tmp_path, text)
+        with caplog.at_level(logging.ERROR):
+            handler = CiBatchingGuardHandler(runner=FakeGh([]), settings_path=path)
+        assert handler.mode == "unconditional"
+        assert any(str(path) in r.getMessage() for r in caplog.records if r.levelname == "ERROR")
+        result = handler.handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+        assert str(path) in (result.reason or "")
+        assert "invalid" in (result.reason or "")
 
-    def test_unreadable_settings_fail_the_handler_load(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="ci_batching_guard"):
-            CiBatchingGuardHandler(settings_path=tmp_path)  # a directory
+    def test_invalid_settings_value_is_named(self, tmp_path: Path) -> None:
+        handler = CiBatchingGuardHandler(
+            runner=FakeGh([]), settings_path=_settings(tmp_path, "mode: sometimes\n")
+        )
+        result = handler.handle(_input("gh pr create --fill", tmp_path))
+        assert "sometimes" in (result.reason or "")
+
+    def test_invalid_settings_notice_rides_an_allowed_push(self, tmp_path: Path) -> None:
+        handler = CiBatchingGuardHandler(
+            runner=FakeGh([]), settings_path=_settings(tmp_path, "mode: nope\n")
+        )
+        result = handler.handle(_input("git push origin HEAD", tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("invalid" in line and "unconditional" in line for line in result.context)
+
+    def test_unreadable_settings_load_unconditional(self, tmp_path: Path) -> None:
+        handler = CiBatchingGuardHandler(settings_path=tmp_path)  # a directory
+        assert handler.mode == "unconditional"
 
 
 class TestUnconditional:
@@ -420,3 +444,108 @@ class TestFailOpen:
         handler.handle(_input("gh pr create --fill", tmp_path))
         handler.handle(_input("gh pr create --fill", tmp_path))
         assert len(gh.calls) == 1
+
+    def test_failure_memory_is_per_directory(self, tmp_path: Path) -> None:
+        one, two = tmp_path / "one", tmp_path / "two"
+        one.mkdir()
+        two.mkdir()
+        gh = FakeGh([], fail=True)
+        handler = _handler(gh)
+        handler.handle(_input("gh pr create --fill", one))
+        handler.handle(_input("gh pr create --fill", two))
+        handler.handle(_input("gh pr create --fill", one))
+        assert len(gh.calls) == 2
+
+
+class PushOffline(FakeGh):
+    """A gh runner that answers pull-request lists but fails every per-branch lookup."""
+
+    def __call__(self, args: Sequence[str]) -> str:
+        if "--head" in args:
+            self.calls.append(tuple(args))
+            raise GhError("offline")
+        return super().__call__(args)
+
+
+class TestCreateDenyBeatsPushLookup:
+    COMMAND = "git push -u origin feat && gh pr create --fill"
+
+    def test_unconditional_denies_with_zero_gh_calls(self, tmp_path: Path) -> None:
+        gh = FakeGh([], fail=True)
+        result = _unconditional(gh, tmp_path).handle(_input(self.COMMAND, tmp_path))
+        assert result.decision == Decision.DENY
+        assert gh.calls == []
+
+    def test_conditional_push_failure_does_not_override_create_deny(self, tmp_path: Path) -> None:
+        result = _handler(PushOffline([BUSY_TICKET])).handle(_input(self.COMMAND, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_conditional_create_failure_governs_the_create(self, tmp_path: Path) -> None:
+        result = _handler(FakeGh([], fail=True)).handle(_input(self.COMMAND, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("could not fully decide" in line for line in result.context)
+
+    def test_conditional_push_failure_alone_is_an_advisory(self, tmp_path: Path) -> None:
+        result = _handler(PushOffline([])).handle(_input("git push origin HEAD", tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("could not fully decide" in line for line in result.context)
+
+
+class TestAttachedFlagValues:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh pr create -Bdev --fill",
+            "gh pr create --base=dev --fill",
+            "gh pr create -Hbatch/v1 --fill",
+            "gh pr create --head=release/v1 --fill",
+            "gh pr create -Rorg/x --fill",
+            "gh pr create --repo=org/x --fill",
+        ],
+    )
+    def test_not_judged(self, command: str, tmp_path: Path) -> None:
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+    def test_attached_head_names_the_branch(self, tmp_path: Path) -> None:
+        result = _handler(FakeGh([BUSY_TICKET])).handle(
+            _input("gh pr create -Hfoo --fill", tmp_path)
+        )
+        assert result.decision == Decision.DENY
+        assert "foo" in (result.reason or "")
+
+
+class TestUrgentComment:
+    def test_apostrophe_in_reason(self, tmp_path: Path) -> None:
+        gh = FakeGh([BUSY_TICKET])
+        command = "gh pr create --fill # ci-urgent: prod is down and can't wait"
+        result = _handler(gh).handle(_input(command, tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert gh.calls == []
+
+    def test_marker_inside_quotes_still_does_not_count(self, tmp_path: Path) -> None:
+        command = "echo '# ci-urgent: real outage' && gh pr create --fill"
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_marker_in_double_quotes_does_not_count(self, tmp_path: Path) -> None:
+        command = 'gh pr create --fill --title "x # ci-urgent: real outage here"'
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input(command, tmp_path))
+        assert result.decision == Decision.DENY
+
+
+class TestOtherRepository:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "GH_REPO=o/other gh pr create --fill",
+            "env GH_REPO=o/other gh pr create --fill",
+            "gh pr -R o/other create --fill",
+            "gh pr --repo o/other create --fill",
+        ],
+    )
+    def test_out_of_scope(self, command: str, tmp_path: Path) -> None:
+        assert _handler(FakeGh([BUSY_TICKET])).matches(_input(command, tmp_path)) is False
+
+    def test_global_flag_before_subcommand_is_still_recognised(self, tmp_path: Path) -> None:
+        handler = _handler(FakeGh([BUSY_TICKET]))
+        assert handler.matches(_input("gh pr --help create --fill", tmp_path)) is True

@@ -61,7 +61,10 @@ from claude_code_hooks_daemon.utils.github_issue_validity import (
     GhRunner,
     make_gh_runner,
 )
-from claude_code_hooks_daemon.utils.shell_segmentation import peel_command_wrappers
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    peel_command_wrappers,
+    shell_word_spans,
+)
 from claude_code_hooks_daemon.utils.unknown_verdict import unknown_verdict_allow
 
 logger = logging.getLogger(__name__)
@@ -111,11 +114,12 @@ _BUSY_STATES: Final[frozenset[str]] = frozenset(
     {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED", "EXPECTED"}
 )
 
-#: A trailing shell comment; the reason may not carry a quote, so a marker
-#: inside a quoted argument (`echo '# ci-urgent: x' && ...`) never matches.
-_URGENT: Final[re.Pattern[str]] = re.compile(r"(?:^|\s)#\s*ci-urgent:([^'\"\n]*)\Z")
+#: The marker at the start of a trailing shell comment (see `_trailing_comment`).
+_URGENT: Final[re.Pattern[str]] = re.compile(r"\A#\s*ci-urgent:(.*)\Z", re.DOTALL)
 
-_PR_CREATE_VALUED: Final[frozenset[str]] = frozenset(
+_REPO_ENV: Final[str] = "GH_REPO="
+
+_PR_CREATE_VALUED:Final[frozenset[str]] = frozenset(
     {
         "-H", "--head", "-B", "--base", "-t", "--title", "-b", "--body", "-F",
         "--body-file", "-a", "--assignee", "-l", "--label", "-m", "--milestone",
@@ -139,30 +143,45 @@ _UNCONDITIONAL: Final[str] = "unconditional"
 _SETTINGS_PATH: Final[Path] = Path(__file__).with_name("ci_batching_guard.settings.yaml")
 
 
-def _load_mode(path: Path) -> str:
+def _read_mode(path: Path) -> str:
     """The configured mode; a missing file or key is ``conditional``.
 
     Raises:
         ValueError: When the file is unreadable, not a mapping, carries a key other
-            than ``mode``, or names an unknown mode. The daemon reports a project
-            handler that fails to construct, so a bad value is loud, never silent.
+            than ``mode``, or names an unknown mode.
     """
     if not path.exists():
         return _CONDITIONAL
     try:
         data = yaml.safe_load(path.read_text())
     except (OSError, yaml.YAMLError) as exc:
-        raise ValueError(f"{_GUARD}: cannot read settings {path}: {exc}") from exc
+        raise ValueError(f"cannot be read: {exc}") from exc
     if data is None:
         return _CONDITIONAL
     if not isinstance(data, dict) or set(data) - {"mode"}:
-        raise ValueError(f"{_GUARD}: {path} must be a mapping with only the key `mode`")
+        raise ValueError("must be a mapping with only the key `mode`")
     mode = data.get("mode", _CONDITIONAL)
     if mode not in (_CONDITIONAL, _UNCONDITIONAL):
-        raise ValueError(
-            f"{_GUARD}: {path}: mode must be `{_CONDITIONAL}` or `{_UNCONDITIONAL}`, got {mode!r}"
-        )
+        raise ValueError(f"mode must be `{_CONDITIONAL}` or `{_UNCONDITIONAL}`, got {mode!r}")
     return str(mode)
+
+
+def _load_mode(path: Path) -> tuple[str, str | None]:
+    """The mode to run, and the notice to show when the settings are invalid.
+
+    An invalid settings file fails CLOSED: the guard runs in its strictest mode,
+    ``unconditional``, a deliberate and visible choice. The problem is logged as an
+    error and returned as a notice that rides every command the guard judges.
+    """
+    try:
+        return _read_mode(path), None
+    except ValueError as exc:
+        notice = (
+            f"{_GUARD}: settings file {path} is invalid ({exc}); the guard is running "
+            f"in `{_UNCONDITIONAL}` mode until it is fixed."
+        )
+        logger.error(notice)
+        return _UNCONDITIONAL, notice
 
 
 @dataclass(frozen=True)
@@ -189,6 +208,22 @@ def _flag_value(argv: Sequence[str], short: str, long: str) -> str | None:
             return word.split("=", 1)[1]
         if word in (short, long) and index + 1 < len(argv):
             return argv[index + 1]
+        if word.startswith(short) and len(word) > len(short):
+            return word[len(short) :]  # attached: `-Bdev`
+    return None
+
+
+def _trailing_comment(command: str) -> str | None:
+    """The shell comment that ends ``command``, from its ``#``, or None.
+
+    A comment is a ``#`` that opens a word outside quotes, so one inside a quoted
+    argument is not. The shell tokenizer's word spans decide where words are.
+    """
+    text = command.rstrip()
+    for start, _end in shell_word_spans(text):
+        if text[start] == "#":
+            comment = text[start:]
+            return None if "\n" in comment else comment
     return None
 
 
@@ -218,11 +253,20 @@ def _gh_pr_create_argv(step: SimpleCommand) -> tuple[str, ...] | None:
         start += 1
     _, offset = peel_command_wrappers(words[start:])
     argv = words[start + offset :]
-    if len(argv) < 3 or argv[0].rsplit("/", 1)[-1] != "gh":
+    if len(argv) < 3 or argv[0].rsplit("/", 1)[-1] != "gh" or argv[1] != "pr":
         return None
-    if argv[1] != "pr" or argv[2] != "create":
+    # Flags may sit between `pr` and the subcommand (`gh pr -R x create`); they stay
+    # in the returned argv so `--repo` is still seen.
+    rest = argv[2:]
+    index = 0
+    while index < len(rest) and rest[index].startswith("-") and rest[index] != "-":
+        index += 2 if rest[index] in ("-R", "--repo") else 1
+    if index >= len(rest) or rest[index] != "create":
         return None
-    return tuple(argv[3:])
+    flags, after = rest[:index], rest[index + 1 :]
+    if any(word.startswith(_REPO_ENV) for word in words[: start + offset]):
+        return None  # GH_REPO names another repository, like `--repo`
+    return (*flags, *after)
 
 
 def _step_directory(step: SimpleCommand, cwd: Path) -> Path | None:
@@ -315,7 +359,7 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
     """Deny per-ticket PRs while CI is busy; advise on pushes that re-run CI."""
 
     def __init__(self, runner: GhRunner | None = None, settings_path: Path | None = None) -> None:
-        self._mode = _load_mode(settings_path or _SETTINGS_PATH)
+        self._mode, self._settings_notice = _load_mode(settings_path or _SETTINGS_PATH)
         super().__init__(
             handler_id="ci-batching-guard",
             # 61 - a free slot in the workflow band, checked by
@@ -325,8 +369,9 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
             tags=["project", "blocking", "workflow", "ci"],
         )
         self._runner = runner
-        self._failed_at: float | None = None
-        self._failure: str = ""
+        # When and why `gh` last failed, per directory: another repository is not
+        # excused by this one being offline.
+        self._failures: dict[Path, tuple[float, str]] = {}
         # The intents `matches` just computed, so `handle` need not re-read the branch.
         self._memo: tuple[dict[str, Any], list[_Intent]] | None = None
 
@@ -383,20 +428,21 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
             make_gh_runner(timeout=GH_TIMEOUT_SECONDS, cwd=directory), f"{_GUARD}:{directory}"
         )
 
-    def _lookup(self, runner: GhRunner, args: Sequence[str]) -> list[_OpenPr]:
-        """``gh`` once, through the failure memory.
+    def _lookup(self, directory: Path, args: Sequence[str]) -> list[_OpenPr]:
+        """``gh`` once for ``directory``, through the failure memory.
 
         Raises:
-            GhError: When gh failed now, or failed within the last
-                :data:`FAILURE_MEMORY_SECONDS`.
+            GhError: When gh failed now, or failed for this directory within the
+                last :data:`FAILURE_MEMORY_SECONDS`.
         """
         now = time.monotonic()
-        if self._failed_at is not None and now - self._failed_at < FAILURE_MEMORY_SECONDS:
-            raise GhError(self._failure)
+        failed = self._failures.get(directory)
+        if failed is not None and now - failed[0] < FAILURE_MEMORY_SECONDS:
+            raise GhError(failed[1])
         try:
-            return _parse_prs(runner(args))
+            return _parse_prs(self._gh(directory)(args))
         except GhError as exc:
-            self._failed_at, self._failure = now, str(exc)
+            self._failures[directory] = (now, str(exc))
             raise
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
@@ -406,13 +452,27 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         return bool(intents)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
-        """Deny a per-ticket PR while CI is busy; advise on a CI-rerunning push."""
+        """Deny a per-ticket PR while CI is busy; advise on a CI-rerunning push.
+
+        When the settings file is invalid the guard runs ``unconditional`` and the
+        result carries a notice naming the file, so the problem is seen.
+        """
         memo = self._memo
         intents = (
             memo[1] if memo is not None and memo[0] is hook_input else self._intents(hook_input)
         )
+        result = self._judge(hook_input, intents)
+        notice = self._settings_notice
+        if notice is None:
+            return result
+        if result.decision == Decision.DENY:
+            return GatingResult(decision=Decision.DENY, reason=f"{notice}\n\n{result.reason}")
+        return GatingResult(decision=result.decision, context=[notice, *result.context])
+
+    def _judge(self, hook_input: dict[str, Any], intents: list[_Intent]) -> GatingResult:
         command = self._command(hook_input)
-        urgent = _URGENT.search(command.rstrip())
+        comment = _trailing_comment(command)
+        urgent = _URGENT.match(comment) if comment is not None else None
         if intents and urgent is not None and is_acceptable_reason(urgent.group(1)):
             reason = urgent.group(1).strip()
             logger.info("CI-URGENT %s: %s", ",".join(i.kind for i in intents), reason)
@@ -420,20 +480,19 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
                 decision=Decision.ALLOW,
                 context=[f"{_GUARD}: allowed by `# ci-urgent: {reason}` (logged)."],
             )
-        context: list[str] = []
+        # Every create is judged before any push, so an unknown push advisory can
+        # never turn a create deny into an allow.
+        creates = [i for i in intents if i.kind == "create"]
+        pushes = [i for i in intents if i.kind == "push" and i.branch is not None]
+        if self._mode == _UNCONDITIONAL and creates:
+            return GatingResult(
+                decision=Decision.DENY, reason=self._unconditional_reason(creates[0].branch)
+            )
         try:
-            for intent in intents:
-                if intent.kind == "create" and self._mode == _UNCONDITIONAL:
-                    return GatingResult(
-                        decision=Decision.DENY, reason=self._unconditional_reason(intent.branch)
-                    )
-                runner = self._gh(intent.directory)
-                if intent.kind == "create":
-                    deny = self._judge_create(runner, intent.branch)
-                    if deny is not None:
-                        return GatingResult(decision=Decision.DENY, reason=deny)
-                elif intent.branch is not None:
-                    context.extend(self._judge_push(runner, intent.branch))
+            for intent in creates:
+                deny = self._judge_create(intent.directory, intent.branch)
+                if deny is not None:
+                    return GatingResult(decision=Decision.DENY, reason=deny)
         except GhError as exc:
             return unknown_verdict_allow(
                 _GUARD,
@@ -441,11 +500,24 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
                 f"Batch per {_QA_DOC} anyway; the guard retries gh after "
                 f"{FAILURE_MEMORY_SECONDS:g}s",
             )
+        context: list[str] = []
+        for intent in pushes:
+            try:
+                context.extend(self._judge_push(intent.directory, str(intent.branch)))
+            except GhError as exc:
+                context.extend(
+                    unknown_verdict_allow(
+                        _GUARD,
+                        f"whether `{intent.branch}` has an open pull request, because {exc}",
+                        f"The push is allowed; the guard retries gh after "
+                        f"{FAILURE_MEMORY_SECONDS:g}s",
+                    ).context
+                )
         return GatingResult(decision=Decision.ALLOW, context=context)
 
-    def _judge_create(self, runner: GhRunner, branch: str | None) -> str | None:
+    def _judge_create(self, directory: Path, branch: str | None) -> str | None:
         args = ["pr", "list", "--base", _MAIN, "--state", "open"]
-        prs = self._lookup(runner, [*args, "--json", _PR_LIST_FIELDS, "--limit", _PR_LIST_LIMIT])
+        prs = self._lookup(directory, [*args, "--json", _PR_LIST_FIELDS, "--limit", _PR_LIST_LIMIT])
         others = [pr for pr in prs if pr.head != branch and not pr.head.startswith(_RELEASE_PREFIX)]
         busy = [pr for pr in others if pr.busy]
         if not busy:
@@ -453,9 +525,9 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         batch = next((pr for pr in others if pr.head.startswith(_BATCH_PREFIX)), None)
         return self._reason(busy, batch, branch or "<this branch>")
 
-    def _judge_push(self, runner: GhRunner, branch: str) -> list[str]:
+    def _judge_push(self, directory: Path, branch: str) -> list[str]:
         args = ["pr", "list", "--head", branch, "--state", "open"]
-        prs = self._lookup(runner, [*args, "--json", _PR_LIST_FIELDS, "--limit", "5"])
+        prs = self._lookup(directory, [*args, "--json", _PR_LIST_FIELDS, "--limit", "5"])
         open_to_main = [pr for pr in prs if pr.head == branch and pr.base == _MAIN]
         if not open_to_main:
             return []
