@@ -205,8 +205,10 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
     and both reviews' leak reproductions are kept on `origin/perf-secret-link-index` at `6956217b3`, under
     `CLAUDE/Plan/00652-hot-path-performance/evidence/task-2-8-watch-index/` (scratch drivers, not held to the code
     tier, so they are not carried onto main).
-  - [ ] Design for a correct-by-construction narrowing: [DESIGN-hotspot3-narrowing.md](DESIGN-hotspot3-narrowing.md);
-    security review of the design before any code.
+  - [ ] Design for a correct-by-construction narrowing: [DESIGN-hotspot3-narrowing.md](DESIGN-hotspot3-narrowing.md).
+    Design security review: SAFE WITH CONDITIONS
+    ([report](subagent-reports/261212-security-review-3-narrowing-design.md)); its conditions are folded into the
+    design as requirements R1 to R4 with their required tests. Implementation awaits the coordinator's go.
 
 ### Phase 3: Re-baseline
 

@@ -3,7 +3,8 @@
 Plan 00652 Task 2.8. This is a design only, with no code. The inotify watch index that cached the scan's answer is
 frozen (see the Task 2.8 "Frozen" note in [PLAN.md](PLAN.md) and the two reports in `subagent-reports/`). This
 document looks for a cheaper approach whose correctness follows from what it computes, not from case-by-case reasoning
-about stale state. It must pass a security review before any code is written.
+about stale state. Its security review returned SAFE WITH CONDITIONS; the conditions are requirements R1 to R4 in
+section 3.
 
 ## 1. What the scan answers, and the invariant
 
@@ -114,10 +115,10 @@ rather than by argument about state.
   scandir is marked unlistable and stops the result, so a scoped verify of a file would DENY where today's code allows.
   `verify_under` must return an empty finished result for a scope whose lstat shows a non-directory, or ENOENT/ENOTDIR,
   and must stop (deny) on every other lstat error. That matches today's filter result exactly; it is not a new allow.
-- **Write-back merges, never replaces.** `_verify_locked` ends with `self._listings = seen`. A scoped verify must
-  instead store each visited listing under its key and leave every other key alone. A stored listing is only ever
-  trusted after its own identity check in a later call, so an extra or orphaned key cannot produce a wrong answer.
-  At worst it costs a re-list. The review must check that argument.
+  A scope whose lstat shows a symlink is the exception: it stops (requirement R4 in section 3).
+- **Write-back replaces the scope's subtree.** `_verify_locked` ends with `self._listings = seen`. A scoped verify
+  must instead replace only the keys at or under its scope (requirement R3 in section 3) and leave every other key
+  alone.
 - **Fail-closed paths unchanged.** Unlistable, unclassified, cap, deadline and unreadable results stop the scoped
   result exactly as they stop the whole one. A scoped STALE (relist cap) or CORRUPT result releases and rebuilds the
   index, as today.
@@ -145,8 +146,8 @@ new `_Links` and calls `link_scan_for` again (`zip -r out.zip src`: two scans).
 **Why it cannot change the answer.** Both reads are judged against one snapshot taken during the judgement. The
 command runs after the whole judgement either way. A link made between the first and second verify is no less visible
 to the command than one made after the last. The existing `link_scan_scope` already does this for
-`scan_project_links`. With C1 the share is keyed by scope, and a scope nested in one already verified in the same call
-can reuse its result filtered by prefix.
+`scan_project_links`. With C1 the share must be keyed by real-path scope and kept apart from that consumer's cache
+(requirement R1 in section 3).
 
 **Saving.** (N - 1) verifies for N link-following reads in one command. Most commands have one.
 
@@ -236,6 +237,62 @@ The share of real recursive reads rooted below the project root has not been mea
 lands, the implementation should count it from the daemon's verdict log, so the saving is stated from data rather
 than assumed.
 
+### Requirements from security review 3
+
+[Security review 3](subagent-reports/261212-security-review-3-narrowing-design.md) returned **SAFE WITH
+CONDITIONS**. A prototype of C1 and C2 matched today's verdict in all 14 constructed scenarios and in 1,244 randomised
+differential checks. Four details were underspecified, and two of them, built the obvious way, leak or break the
+deadline. The recommendation holds only with these four requirements. The tests named for each are in section 4.
+
+- **R1 (review F1): key the C2 share by the real-path scope, separate from the computed-`cd` cache.** Today `_Links`
+  caches one whole-project result per judgement. Keeping one cached result and filtering it for the next scope leaks,
+  because the first scope's result lacks the links under a followed directory link's target, or under a second read
+  root. Built that way, the share leaked in 5 of the review's 14 scenarios. Required:
+  - The preferred shape shares proven directory listings per judgement (`{dir: listing verified in this judgement}`),
+    so every scoped BFS reuses a directory already proved and no containment logic is needed. If per-scope results
+    are shared instead, a result for scope `H` is reused for scope `N` only when `N == H` or
+    `N.startswith(H.rstrip('/') + '/')`, never a bare string-prefix test, which would treat a sibling whose name
+    merely starts with `H`'s name as contained.
+  - Only a complete result is reused. A stopped result is never filtered as if complete.
+  - The share is a context variable set per `protected_reached` (or `reached_through_links`) call. It is separate
+    from `_link_scan_scope`, whose dict is keyed by project root and feeds `scan_project_links`, which needs the whole
+    project. A scoped result stored there would hand a partial scan to the computed-`cd` judgement.
+  - Tests: section 4 items 2, 3 and 4.
+- **R2 (review F2): check the deadline before every walk step and prove each directory at most once per
+  judgement.** C1 removes today's bound of one whole verify per judgement, and `_judge` checks its deadline only in the
+  per-link loop. Overlapping scoped verifies make the work grow quadratically, and a crafted tree took 3.6 s against
+  the 2 s `DEADLINE_SECONDS`. It fails closed at the chain deadline, so there is no leak, but stragglers holding the index lock can
+  saturate dispatch and deny every call: an availability cost today's code does not have. Required:
+  - Check the judgement deadline before every `beneath`, and pass `min(remaining judgement deadline, VERIFY_DEADLINE_SECONDS)` into `verify_under`.
+  - Share proven directories across the judgement (R1's preferred shape), so total work per judgement is at most one
+    whole verify. Alternatively, switch to a single whole verify once the scoped directories visited exceed the
+    index's size.
+  - Tests: section 4 item 5.
+- **R3 (review F3): write-back replaces the scope's subtree, it does not merge.** The trust argument for merge holds
+  (a stored listing is trusted only after its identity check in the current call), but with merge, keys of deleted
+  trees persist until a whole verify runs, and the index can grow past `BUILD_DIRECTORY_CAP` unchecked, since the
+  overflow check counts only the current call's `seen`. Required:
+  - On a complete scoped verify, delete every key strictly under the scope that is not in `seen`, then insert `seen`.
+  - Count the index's total size against `BUILD_DIRECTORY_CAP`.
+  - A stopped scoped verify writes nothing, as `_verify_locked` writes nothing on any early return today.
+  - Tests: section 4 items 1 and 6.
+- **R4 (review F4): derive the scope from the real path only, and stop on a scope that is a link.** Verifying the
+  lexical spelling (today's `placed[0]`) gives no regression but hides the walk the design otherwise does. A scope
+  swapped for a link after the `realpath` is within the accepted race, yet answering a link as "no links" is the wrong
+  default to code in. Required:
+  - The scope comes only from `_in_project(os.path.realpath(R))`. A real path outside the project keeps `_walk`.
+  - In `verify_under`, an lstat of the scope showing `S_ISLNK` stops the result (deny) or re-resolves. It never
+    returns the non-directory empty result.
+  - Keep the assertion that the scope equals its own realpath in the index's spelling.
+  - Tests: section 4 item 7.
+
+### Out of scope: pre-existing gaps
+
+Security review 3 also found pre-existing gaps in the current guard. This design neither causes nor fixes them, and
+they are tracked separately. They are recorded in
+[the review report](subagent-reports/261212-security-review-3-narrowing-design.md) only. Tests for them belong to
+their own fix; this change must not add tests that pin their current behaviour.
+
 ## 4. Security review and test obligations
 
 ### What the review should attack
@@ -271,26 +328,44 @@ than assumed.
 
 ### What the implementation's tests must prove
 
-- **Differential property test.** On generated trees with links (file, directory, dangling, looping, chained), and
-  after random mutations (create, remove, rename, retarget, rmdir and mkdir at the same path), for every directory
-  `S` in the tree: `verify_under(S).links == {l in verify().links : l strictly under S}`. Run it with and without a
-  warm index and inside the racy window. Include the scope spellings from review target 1.
+This list is security review 3's required test list, in its numbering, which section 3's requirements cite. The
+review's scenarios are recorded in the report only; the implementation builds its own fixtures from these
+descriptions.
+
+1. **Differential property test** (R3). On generated trees with links of every kind, after random mutations, for
+   every directory `S`: `verify_under(S).links == {l in verify().links : l strictly under S}`, with and without a
+   warm index and inside the racy window. Run a scoped verify of a random scope before each whole verify, to exercise
+   the write-back, and assert the resulting index's whole verify equals a fresh build.
+2. **C2 keying** (R1). Every way a shared result could be reused for a scope it does not cover denies as today: a
+   followed directory link's target, a chain and a loop of directory links, two read roots in one command, and two
+   sibling directories whose names share a prefix.
+3. **C2 isolation** (R1). No scoped result appears in `_link_scan_scope`. `scan_project_links` returns a
+   whole-project scan after a scoped read in the same call. The share is gone after the call and is not visible from
+   another thread or context.
+4. **Stopped results** (R1). A stopped scoped result is never reused for a nested scope. An unlistable directory
+   inside the scope denies. An unlistable directory outside the scope does not affect the scoped answer.
+5. **Deadline** (R2). A tree built to maximise overlapping scoped verifies answers within `DEADLINE_SECONDS` plus a
+   small margin, or fails closed. The total directories proved per judgement is at most the whole index's size.
+6. **Write-back hygiene** (R3). After a scoped verify of a subtree whose children were deleted, no key under it
+   remains that the filesystem lacks. A stopped scoped verify writes nothing. The index's total size is counted
+   against `BUILD_DIRECTORY_CAP`.
+7. **Scope shapes** (R4). Each gives today's verdict: a symlinked ancestor, a root that is a link, a file root, a
+   missing root, a root swapped for a link between the `realpath` and the lstat (must stop, not return empty), a glob
+   whose literal directory is a link out of the project, a root above the project, a root outside it, and a physical
+   `..` read.
+8. **The frozen branch's reproductions as a regression corpus.** Every case in `review1_drive.py`,
+   `review1_e2e.py` and `review2_drive.py`, read with
+   `git show 6956217b3:CLAUDE/Plan/00652-hot-path-performance/evidence/task-2-8-watch-index/<file>` from
+   `origin/perf-secret-link-index`, adapted so scoped equals whole-index equals a fresh walk. Cases that need
+   `unshare -Urm` run where it is permitted and skip with a stated reason elsewhere.
+9. **Pre-existing gaps** are out of scope (section 3): their tests belong to their own fix, and this change adds no
+   test asserting their current behaviour.
+
+Also required, from the design itself:
+
 - **Every existing `test_link_reach.py` and `test_link_index.py` case passes on both sources** (walk, link index),
   and the guard's whole test suite is unchanged and green.
-- **The frozen branch's leak reproductions, rerun against the scoped verify.** Read them with
-  `git show 6956217b3:CLAUDE/Plan/00652-hot-path-performance/evidence/task-2-8-watch-index/<file>` from
-  `origin/perf-secret-link-index`:
-  - `review1_drive.py` and `review1_e2e.py` (L1: a directory recreated while held open by an fd or a child's cwd,
-    then a link added): the scoped answer must contain the link at every step.
-  - `review2_drive.py`: cases `ancestor` (S1), `toctou` (S2), `r1` (bind and tmpfs mounts after the build),
-    `exc` (S3 injected exception), `reuse` (S4), `movein`, `cycle`, `hard`, `between`, `relist` and `threads`, each
-    adapted to compare scoped against whole-index against a fresh walk. The cases that need `unshare -Urm` run where
-    it is permitted and skip with a stated reason elsewhere.
-- **Root shapes.** A file root, a missing root, a root that is a link, a root through a symlinked ancestor, a root
-  above the project, a root outside the project and a glob root: each gives today's verdict.
-- **Merge safety.** A scoped verify then a whole verify, and a whole verify then a scoped one, each equal a fresh
-  build. An injected exception mid-scope leaves no later answer wrong.
-- **C2.** Two reads in one call verify once. Two calls verify twice. The share is gone after the call.
+- **C2 count.** Two reads in one call verify once. Two calls verify twice.
 - **Performance.** On the frozen branch's synthetic tree (`mk_tree.py`, about 40,000 directories), a scoped read of
   a 100-directory subtree is under 5 ms, and the root-rooted `bench_link.py` numbers are no worse than today. Use a
   generous bound, so the test does not flake under load.
