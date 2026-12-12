@@ -1976,11 +1976,40 @@ def _command_reads(
     fed = producer if piped_in else None
     body_flag = _shell_body(words)
     if body_flag is not None and _body_word_expands(segment, body_flag):
-        raise UncertainReadRootError(
-            body_flag.invocation, "a -c body the outer shell expands before a shell runs it"
-        )
+        substituted = _substituted_script(segment, body_flag.text, body_flag.invocation)
+        if substituted is None or _DECODED_QUOTING.search(segment):
+            # A decoded segment is split again below, which would lose the text found here.
+            raise UncertainReadRootError(
+                body_flag.invocation, "a -c body the outer shell expands before a shell runs it"
+            )
+        yield from _reads(substituted.producer, here, depth + 1, tracker)
+        if substituted.text is None:
+            # Another command's output is the body: main's verdict, unless words are
+            # handed to that unknown body, which may run them.
+            if body_flag.arguments:
+                raise UncertainReadRootError(
+                    body_flag.invocation, "words handed to a -c body that is not known"
+                )
+            if fed is not None:
+                yield from _written_script_reads(fed, body_flag.invocation, here, depth, tracker)
+            return
+        body_flag = replace(body_flag, text=substituted.text.rstrip("\n"))
     if head == _EVAL and _outer_shell_expands(segment):
-        raise UncertainReadRootError(_EVAL, "eval text the outer shell expands before eval runs it")
+        argument = words[1] if len(words) == 2 else None
+        substituted = _substituted_script(segment, argument, _EVAL)
+        if substituted is None:
+            raise UncertainReadRootError(
+                _EVAL, "eval text the outer shell expands before eval runs it"
+            )
+        yield from _reads(substituted.producer, here, depth + 1, tracker)
+        if substituted.text is None and fed is not None:
+            # `echo '...' | eval "$(cat)"`: the command may pass on the text it is fed.
+            yield from _written_script_reads(fed, _EVAL, here, depth, tracker)
+        if substituted.text is not None:
+            yield from _reads(substituted.text, here, depth + 1, tracker)
+            # eval runs in this shell: a move inside it leaves later readers unplaceable.
+            _note_sourced_state(_EVAL, substituted.text, tracker)
+        return
     shell_body = body_flag or _stdin_shell_body(words, fed, segment)
     if (shell_body is not None or head == _EVAL) and _DECODED_QUOTING.search(segment):
         # `bash -c $'grep -r x\nd'`, `eval $'...'`: the splitter decodes no ANSI-C escape,
@@ -2059,6 +2088,93 @@ def _body_word_expands(segment: str, body: _ShellBody) -> bool:
     except ValueError:
         return True
     return unquoted != [body.text] or _outer_shell_expands(raw)
+
+
+@dataclass(frozen=True)
+class _SubstitutedScript:
+    """Script text one command substitution hands to ``eval`` or a ``-c`` shell.
+
+    ``producer`` is the command inside the substitution. ``text`` is what it
+    writes when that is literal text the command carries, None when it is
+    another command's output (main's verdict).
+    """
+
+    producer: str
+    text: str | None
+
+
+#: A whole word that is one command substitution, ``$( )`` or backticks.
+_WHOLE_SUBSTITUTION: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"\$\((?P<inner>.*)\)", re.DOTALL),
+    re.compile(r"`(?P<inner>[^`\\]*)`"),
+)
+#: Commands whose output may be literal text: their text is judged, never trusted.
+_TEXT_WRITERS: Final[frozenset[str]] = frozenset({*_ECHOING_PRODUCERS, _CAT})
+
+
+def _substituted_script(
+    segment: str, word: str | None, invocation: str
+) -> _SubstitutedScript | None:
+    """The script text ``word`` hands on, when it is exactly one quoted command substitution.
+
+    ``word`` is the eval argument or ``-c`` body as split. None (denied) for a
+    word that is anything else: a variable, text mixed with a substitution, an
+    unquoted substitution (split and globbed, and its extent is guessed when a
+    segment is unwrapped), one whose extent is not certain. A literal writer
+    whose text cannot be rebuilt exactly (a heredoc, several statements) raises.
+    """
+    if word is None:
+        return None
+    inner = next(
+        (found.group("inner") for p in _WHOLE_SUBSTITUTION if (found := p.fullmatch(word))), None
+    )
+    if inner is None or not inner.strip() or not _plain_substituted_command(inner):
+        return None
+    if f'"{word}"' not in segment:
+        # Unquoted, or unquoting changed the word (an escape, a nested quote).
+        return None
+    statements = command_segments(inner)
+    writers = [
+        words[0]
+        for raw, _piped in statements
+        if (words := _command_words(_unwrapped(raw)[0]))
+        and posixpath.basename(words[0]) in _TEXT_WRITERS
+    ]
+    if len(statements) != 1:
+        if writers:
+            raise UncertainReadRootError(invocation, "a shell runs what several commands write")
+        return _SubstitutedScript(inner, None)
+    text = _literal_producer_text(inner)
+    if text is None and writers and _HEREDOC in inner:
+        raise UncertainReadRootError(invocation, "a shell runs text a heredoc writes")
+    return _SubstitutedScript(inner, text)
+
+
+def _plain_substituted_command(inner: str) -> bool:
+    """Is ``inner`` one substitution's command, with no nested group or substitution?
+
+    A quote-aware scan: an unquoted ``(`` or ``)``, any backtick or ``$(``, or an
+    unclosed quote means the substitution's extent is not certain.
+    """
+    if "`" in inner or "$(" in inner:
+        return False
+    quote = ""
+    index = 0
+    while index < len(inner):
+        char = inner[index]
+        if quote:
+            if char == quote:
+                quote = ""
+            elif char == "\\" and quote == '"':
+                index += 1
+        elif char in "'\"":
+            quote = char
+        elif char == "\\":
+            index += 1
+        elif char in "()":
+            return False
+        index += 1
+    return not quote
 
 
 def _shell_body_reads(

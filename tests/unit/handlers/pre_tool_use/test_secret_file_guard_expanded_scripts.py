@@ -1,8 +1,9 @@
 """Script text the outer shell expands before a shell or eval runs it is denied.
 
-A -c body, or eval text, that holds a variable or a substitution the outer shell
-expands hands the inner shell text the guard cannot see, so the command is
-denied, as a pipe of the same text into a shell already is. An eval that moves
+A -c body, or eval text, that holds a variable the outer shell expands hands
+the inner shell text the guard cannot see, so the command is denied, as a pipe
+of the same text into a shell already is. A substitution of literal text is
+judged (see ``test_secret_file_guard_substituted_scripts``). An eval that moves
 the shell leaves later readers unplaceable.
 Synthetic fixtures only (see ``test_secret_file_guard_certain_roots``).
 """
