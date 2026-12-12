@@ -47,6 +47,12 @@ AUTHORISATION_FILE: Final[str] = "untracked/release-authorisation.json"
 AUTHORISED_BY_KEY: Final[str] = "authorised_by"
 TERMINAL_ROUTE: Final[str] = "terminal"
 TEAMCHAT_PREFIX: Final[str] = "teamchat:"
+#: The config surfaces of the tree this script belongs to: the tree being tagged.
+SURFACES_DIR: Final[Path] = (
+    Path(__file__).resolve().parents[2] / "src" / "claude_code_hooks_daemon" / "config_surfaces"
+)
+CURRENT_SURFACE: Final[str] = "current.json"
+SURFACE_REGENERATE: Final[str] = "scripts/release/write_config_surface.py --release"
 
 FetchRun = Callable[[int], Mapping[str, Any]]
 HeadResolver = Callable[[], str]
@@ -232,11 +238,35 @@ def _not_consumed(route: str) -> ReleaseCiError:
     )
 
 
+def check_release_surface(state: Mapping[str, Any], surfaces_dir: Path) -> None:
+    """Raise ReleaseCiError unless the release's config surface is the tree's current one.
+
+    After a release, main keeps the version while ``current.json`` follows new config,
+    so the two can only be required to agree here, before tagging, while merges are
+    frozen. A stale copy would judge every config pinned to this release by the
+    previous release's keys.
+    """
+    version = state.get("version")
+    if not isinstance(version, str) or not version:
+        raise ReleaseCiError("surface-unchecked: the state file names no release version")
+    name = f"v{version}.json"
+    released = surfaces_dir / name
+    if not released.is_file():
+        raise ReleaseCiError(f"surface-missing: {name}; run {SURFACE_REGENERATE} {version}")
+    current = (surfaces_dir / CURRENT_SURFACE).read_text(encoding="utf-8")
+    if released.read_text(encoding="utf-8") != current:
+        raise ReleaseCiError(
+            f"surface-stale: {name} differs from {CURRENT_SURFACE}; "
+            f"run {SURFACE_REGENERATE} {version}"
+        )
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     head_resolver: HeadResolver = resolve_head,
     fetch_run: FetchRun = fetch_live_run,
+    surfaces_dir: Path = SURFACES_DIR,
 ) -> int:
     """Exit 0 when CI authorises tagging HEAD; otherwise print one reason line, exit 1."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else "")
@@ -246,6 +276,7 @@ def main(
         state = load_state(args.state_file)
         # The state file is <main checkout>/untracked/release-state.json.
         check_authorisation_consumed(state, args.state_file.resolve().parent.parent)
+        check_release_surface(state, surfaces_dir)
         record = verify(state, head_sha=head_resolver(), fetch_run=fetch_run)
     except ReleaseCiError as exc:
         print(f"release-ci: {exc}", file=sys.stderr)

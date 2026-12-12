@@ -174,6 +174,9 @@ release branch starts a new run. Two things read it:
   `teamchat:<event-id>`) and, on the teamchat route, refuses unless
   `untracked/release-authorisation.used.json` names that event, so a release
   whose Stage 0 skipped `--consume` never reaches merge or tag (#646).
+  Last, it refuses unless `config_surfaces/v<version>.json` matches
+  `current.json` byte for byte: main keeps the version after a release while
+  `current.json` moves on, so only this pre-tag gate can catch a stale snapshot.
 
 Rules for reading it:
 
