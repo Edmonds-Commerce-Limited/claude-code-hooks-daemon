@@ -205,8 +205,8 @@ Each acceptance is the Phase 0 method re-run on one host, baseline and fix inter
     and both reviews' leak reproductions are kept on `origin/perf-secret-link-index` at `6956217b3`, under
     `CLAUDE/Plan/00652-hot-path-performance/evidence/task-2-8-watch-index/` (scratch drivers, not held to the code
     tier, so they are not carried onto main).
-  - [ ] Open: a cheaper approach that is correct by construction, such as narrowing what the scan covers, rather
-    than caching its answer.
+  - [ ] Design for a correct-by-construction narrowing: [DESIGN-hotspot3-narrowing.md](DESIGN-hotspot3-narrowing.md);
+    security review of the design before any code.
 
 ### Phase 3: Re-baseline
 
