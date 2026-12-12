@@ -32,6 +32,7 @@ that hand a whole directory to a reader (``find -exec``, ``xargs``, ``tar``, ``c
 
 import contextvars
 import fnmatch
+import itertools
 import logging
 import os
 import posixpath
@@ -883,8 +884,12 @@ _PUSHD_NO_CHANGE: Final[str] = "-n"
 _SET: Final[str] = "set"
 _SHOPT: Final[str] = "shopt"
 _ALIAS: Final[str] = "alias"
-#: A positional parameter in a ``-c`` body: ``$0``..``$9``, ``$@``, ``$*``, ``${1}``.
-_POSITIONAL: Final[re.Pattern[str]] = re.compile(r"\$(?:[0-9@*]|\{[0-9@*#])")
+#: A ``-c`` body that may use its positional parameters: ``$0``..``$9``, ``$@``, ``$*``,
+#: ``$#``, ``${1}``, an indirect ``${!i}``, a ``for NAME`` loop with no list (it walks
+#: ``"$@"``), ``shift`` or ``getopts``.
+_POSITIONAL: Final[re.Pattern[str]] = re.compile(
+    r"\$(?:[0-9@*#]|\{\s*[0-9@*#!])|\bfor\s+\w+\s*(?:;|\n|do\b)|\b(?:shift|getopts)\b"
+)
 _PHYSICAL_OPTION: Final[str] = "physical"
 _PHYSICAL_FLAG: Final[str] = "P"
 _LOGICAL_FLAG: Final[str] = "L"
@@ -1649,13 +1654,7 @@ def _shell_body_reads(
     plain ``-c`` body is. The mode the options set lasts for the body only: the
     shell is a child process.
     """
-    if body.arguments and _POSITIONAL.search(body.text):
-        # `bash -c '$0' 'grep -r x d'`: the body runs words it is handed as a command.
-        for start in range(len(body.arguments)):
-            if _could_read(" ".join(body.arguments[start:])):
-                raise UncertainReadRootError(
-                    body.invocation, "a shell runs the words it is handed as a command"
-                )
+    _refuse_a_handed_reader(body)
     outer = tracker.physical_possible
     if body.physical is not None:
         tracker.physical_possible = body.physical
@@ -1668,6 +1667,47 @@ def _shell_body_reads(
             body.invocation, "a shell that may run a startup file reads a tree"
         )
     yield from reads
+
+
+#: A body that may run its handed words from past ``$1``: ``$2``.., ``${N}``, an indirect
+#: ``${!n}``, a slice ``${@:n}``, a copy into an array, ``shift``, ``set``, ``getopts``.
+_POSITIONAL_SHIFT: Final[re.Pattern[str]] = re.compile(
+    r"\$[2-9]|\$\{\s*(?:!|[2-9]|[1-9]\d|[@*]\s*:)|\(\s*\"?\$[@*]|\b(?:shift|set|getopts)\b"
+)
+#: Past this many handed words, a body that may shift them is denied rather than judged
+#: from every position (each position costs a judgement of the words after it).
+_HANDED_WORDS_CAP: Final[int] = 256
+
+
+def _refuse_a_handed_reader(body: _ShellBody) -> None:
+    """Raise when a body that runs its handed words as a command could be handed a reader.
+
+    ``bash -c '"$@"' _ grep -r x d`` runs the words after ``$0``. A body that only
+    names ``$0``, ``$1``, ``$@`` or ``$*`` runs them from the first or second
+    position, so those two runs and each word on its own (``for w; do eval "$w"``)
+    are judged: linear in the words. A body that may shift them is judged from
+    every position, up to :data:`_HANDED_WORDS_CAP` words, past which it is denied.
+    The evaluation deadline is checked before each judgement.
+    """
+    arguments = body.arguments
+    if not arguments or not _POSITIONAL.search(body.text):
+        return
+    if _POSITIONAL_SHIFT.search(body.text):
+        if len(arguments) > _HANDED_WORDS_CAP:
+            raise UncertainReadRootError(
+                body.invocation, "a shell handed too many words to judge from every position"
+            )
+        starts = range(len(arguments))
+    else:
+        starts = range(min(len(arguments), 2))
+    evaluation = _current_evaluation()
+    runs = (" ".join(arguments[start:]) for start in starts)
+    for text in itertools.chain(runs, dict.fromkeys(arguments)):
+        evaluation.check_deadline(body.invocation)
+        if _could_read(text):
+            raise UncertainReadRootError(
+                body.invocation, "a shell runs the words it is handed as a command"
+            )
 
 
 # --- A link made earlier in the same command (Plan 00613 F-BYPS F5) ------------------------------
@@ -1933,9 +1973,12 @@ def _could_read(command: str) -> bool:
 
     A ``bash -c`` or ``eval`` body is looked into rather than counted as a reader,
     so a harmless body stays harmless however deep; each level is shorter text,
-    so this ends.
+    so this ends. Inside an evaluation, its deadline is checked at every statement.
     """
+    evaluation = _evaluation.get()
     for raw, _piped_in in command_segments(command):
+        if evaluation is not None:
+            evaluation.check_deadline(raw)
         if any(_could_read(body) for body in _substitution_bodies(raw)):
             return True
         for text in dict.fromkeys((raw, _unwrapped(raw)[0])):
@@ -3293,6 +3336,7 @@ def _refuse_unmodelled_groups(text: str) -> None:
     for opener in _PROCESS_SUBSTITUTION_OPENERS:
         start = text.find(opener)
         while start != -1:
+            _current_evaluation().check_deadline(opener)
             if _could_read(text[start + len(opener) :]):
                 raise UncertainReadRootError(
                     opener, "a process substitution whose command cannot be found"

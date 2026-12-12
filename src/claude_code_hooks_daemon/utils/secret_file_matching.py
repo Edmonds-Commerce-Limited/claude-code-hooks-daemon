@@ -5066,7 +5066,7 @@ _CDPATH_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(r"(?<![\w$])CDPATH=(\S*)
 
 
 def cdpath_entries(command: str) -> list[str | None]:
-    """Every directory a CDPATH assignment in ``command`` lists; None for one only bash expands.
+    """Each distinct directory a CDPATH assignment in ``command`` lists; None: only bash expands it.
 
     A CDPATH named any other way (``read CDPATH``, inherited) lists places this
     cannot see: that is reported as one unplaceable entry.
@@ -5082,7 +5082,8 @@ def cdpath_entries(command: str) -> list[str | None]:
                 entries.append(None)
             elif entry:
                 entries.append(entry)
-    return entries
+    # A CDPATH assigned on every one of many `cd`s lists each directory once.
+    return list(dict.fromkeys(entries))
 
 
 #: A command substitution's opener, glued to the word that starts its body.
@@ -6675,8 +6676,21 @@ _HEREDOC_OPENER: Final[re.Pattern[str]] = re.compile(r"(?<!<)<<(?!<)")
 class _DirectoryWalk:
     """The directories a command moves through, gathered word by word (review F1)."""
 
-    def __init__(self, cwd: str | None, *, cdpath: bool = False, command: str = "") -> None:
+    def __init__(
+        self,
+        cwd: str | None,
+        *,
+        cdpath: bool = False,
+        command: str = "",
+        deadline: float | None = None,
+    ) -> None:
         self.command = command
+        # Past this monotonic time the walk raises TimeoutError (None: no deadline).
+        self.deadline = deadline
+        # The CDPATH entries the command assigns, read from it once per walk.
+        self._cdpath_entries: list[str | None] | None = None
+        # How many relative moves CDPATH may have redirected so far.
+        self.cdpath_moves = 0
         self.directories: list[str] = []
         self.existing: dict[str, None] = {}
         self.assigned: dict[str, str] = {}
@@ -6695,6 +6709,17 @@ class _DirectoryWalk:
         self.read: set[str] = set()
         if cwd is not None and Path(cwd).is_absolute():
             self._add(cwd)
+
+    def check_deadline(self) -> None:
+        """Raise :class:`TimeoutError` once the walk has run past its deadline."""
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise TimeoutError("the directory walk ran past the scan deadline")
+
+    def cdpath_entries(self) -> list[str | None]:
+        """:func:`cdpath_entries` of the command, computed on first use only."""
+        if self._cdpath_entries is None:
+            self._cdpath_entries = cdpath_entries(self.command)
+        return self._cdpath_entries
 
     def _add(self, directory: str, *, exists: bool | None = None) -> None:
         self.directories.append(directory)
@@ -6795,6 +6820,7 @@ class _DirectoryWalk:
 
     def change(self, target: str | None) -> None:
         """Record a ``cd``-like move to ``target`` (None: no literal operand)."""
+        self.check_deadline()
         if target is not None:
             target = target.rstrip("`)")
             outside = place_outside_project(target, self.command)
@@ -6823,14 +6849,20 @@ class _DirectoryWalk:
         if self.cdpath and not Path(target).is_absolute():
             # Review 614c N3: bash may find the operand under a CDPATH entry instead.
             # Each literal entry is placed too; one only the shell can expand leaves a
-            # relative word read after the move unplaceable.
+            # relative word read after the move unplaceable. Each placement can nest one
+            # level below the last, so past LINK_DIRECTORY_CAP such moves none is placed
+            # and a relative word read after them is denied.
             here = self.directories[-1] if self.directories else None
             self.indeterminate()
-            for entry in cdpath_entries(self.command):
-                if entry is None:
-                    self.unscanned = True
-                elif Path(entry).is_absolute() or here is not None:
-                    self._add(os.path.normpath(str(Path(here or "/") / entry / target)))
+            self.cdpath_moves += 1
+            if self.cdpath_moves > LINK_DIRECTORY_CAP:
+                self.unscanned = True
+            else:
+                for entry in self.cdpath_entries():
+                    if entry is None:
+                        self.unscanned = True
+                    elif Path(entry).is_absolute() or here is not None:
+                        self._add(os.path.normpath(str(Path(here or "/") / entry / target)))
         if any(char in _GLOB_CHARACTERS for char in target):
             self._expand(target)
             return
@@ -7149,6 +7181,7 @@ def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None
     segments = _COMMAND_SEGMENT_SEPARATORS.split(text)
     separators = _COMMAND_SEGMENT_SEPARATORS.findall(text)
     for position, segment in enumerate(segments):
+        walk.check_deadline()
         assignment = _ASSIGNMENT_SEGMENT.fullmatch(segment)
         if assignment is not None:
             # `D=inner; cd "$D"` moves to inner (review 614b R4).
@@ -7679,6 +7712,7 @@ def _walk_words(
     after_operator = False
     operands: list[str] = []
     for index, word in enumerate(words):
+        walk.check_deadline()
         if " " in word and _may_change_directory(word):
             if depth >= _MAX_DIRECTORY_CHANGE_DEPTH:
                 # N664 (Plan 00623): a move nested past the limit is not walked,
@@ -7917,7 +7951,12 @@ def effective_cwds(command: str, cwd: str | None) -> CwdSet:
     a file that could be run later, or written to a ``.md`` file the command
     names again (``bash n.md``) is still walked.
     """
-    walk = _DirectoryWalk(cwd, cdpath=CDPATH_VARIABLE in command, command=command)
+    walk = _DirectoryWalk(
+        cwd,
+        cdpath=CDPATH_VARIABLE in command,
+        command=command,
+        deadline=time.monotonic() + SCAN_DEADLINE_SECONDS,
+    )
     run_text = strip_never_run_heredoc_bodies(command) if _HEREDOC_OPERATOR in command else command
     run_text = _blank_grep_quoted_operands(run_text)
     # One scan for the command's many computed moves, even outside a guard's scope.

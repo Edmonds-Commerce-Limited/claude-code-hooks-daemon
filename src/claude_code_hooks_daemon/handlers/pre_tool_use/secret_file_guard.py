@@ -243,6 +243,8 @@ _UNSCANNED_WORD_CAUSE: Final[str] = (
 #: The pattern of a finding for a recursive read whose root, or starting directory, the
 #: guard could not place with certainty: the word is named, no protected pattern matched it.
 _UNCERTAIN_READ_ROOT_PATTERN: Final[str] = "<uncertain-read-root>"
+#: The word named when an evaluation returned only after the scan deadline had passed.
+_TOO_SLOW_TOKEN: Final[str] = "the command takes too long to judge"
 _UNCERTAIN_READ_ROOT_CAUSE: Final[str] = (
     "Denied because the guard could not resolve this recursive read's root, or the "
     "directory it starts in, with certainty: the word named below uses ANSI-C or locale "
@@ -1674,11 +1676,18 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         (review 614c P2): only the full scan can judge what those read. A
         Write or Edit has no literal re-check and its script is not judged
         when run, so a give-up there is always denied (GitHub #516).
+
+        A Bash evaluation (the mention scan, its directory walk, the recursive-read
+        resolver and link reach) that returns a verdict after running past the
+        scan deadline is denied whatever it found: some step ran on without
+        checking the clock, so what it did not reach in time is not known to be
+        harmless. A Write or Edit whose scan gives up is already denied.
         """
+        started = time.monotonic()
         try:
             # The project's link scan is reused within this call only (review D5).
             with sfm.link_scan_scope():
-                return self._evaluate(hook_input)
+                found = self._evaluate(hook_input)
         except UnscannedWordError as exc:
             logger.info("secret_file_guard: a word follows a move that could not be placed")
             return self._unresolved_link_finding(
@@ -1715,6 +1724,17 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return self._gave_up_finding_or_advisory(
                 hook_input, f"an internal error ({type(exc).__name__})"
             )
+        if found is not None and found[2] != _ADVISORY_ROUTE:
+            return found
+        if (
+            hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH
+            and time.monotonic() - started > sfm.SCAN_DEADLINE_SECONDS
+        ):
+            logger.info("secret_file_guard: the evaluation ran past the scan deadline; denying")
+            return self._unresolved_link_finding(
+                hook_input, _TOO_SLOW_TOKEN, pattern=_UNCERTAIN_READ_ROOT_PATTERN
+            )
+        return found
 
     def _literal_finding_or_advisory(
         self, hook_input: dict[str, Any], reason: str
@@ -2118,16 +2138,24 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         whose glob the missing index would have judged: it is the last thing
         said, so a command with no search in it still gets the advisory.
         """
+        started = time.monotonic()
         reads = recursive_search.search_reads(command, cwd)
         if not reads:
             return (
                 (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE) if glob_unjudged else None
             )
+        searched = time.monotonic() - started
         index = self._index(patterns)
         if index is None:
             return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE)
+        judging = time.monotonic()
         reached = recursive_search.protected_reached(reads, index, is_exempt=self._is_encrypted)
         if reached is None:
+            # Finding the reads and judging them (not loading the index) share one deadline:
+            # a clean verdict reached only after it passed is not trusted.
+            elapsed = searched + time.monotonic() - judging
+            if elapsed > recursive_search.EVALUATION_DEADLINE_SECONDS:
+                raise UncertainReadRootError(command, "the command takes too long to judge")
             return None
         return (reached[0], reached[1], _SEARCH_ROUTE)
 
