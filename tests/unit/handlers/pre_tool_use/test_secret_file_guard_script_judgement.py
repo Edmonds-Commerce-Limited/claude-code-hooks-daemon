@@ -12,6 +12,8 @@ earlier statement may have written are denied. Synthetic fixtures only.
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 )
 from claude_code_hooks_daemon.install import bin_wrapper
 from claude_code_hooks_daemon.plan_qa.model import MKPLAN_SCRIPT_NAME
+from claude_code_hooks_daemon.utils import recursive_search
 
 _ = project
 
@@ -378,6 +381,82 @@ def test_the_daemons_own_unchanged_helpers_stay_allowed(scripts: Path, command: 
 def test_a_changed_copy_of_a_daemon_helper_is_judged(scripts: Path, command: str) -> None:
     _deploy_helpers(scripts, extra="\ngrep -R foo x\n")
     _denied(command, scripts)
+
+
+def test_an_edited_helper_template_and_a_copy_of_it_are_judged(
+    scripts: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The trusted digests are fixed in the source: editing the checkout's template
+    # and running an identical copy of it gains nothing.
+    edited = tmp_path / "templates" / "hooks-daemon"
+    edited.parent.mkdir()
+    edited.write_text(bin_wrapper.wrapper_template_path().read_text() + "\ngrep -R foo x\n")
+    monkeypatch.setattr(bin_wrapper, "wrapper_template_path", lambda: edited)
+    for relative in ("bin/hooks-daemon", "c/copy.sh"):
+        target = scripts / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(edited.read_text())
+        target.chmod(0o755)
+    _denied("bin/hooks-daemon explain-rule X", scripts)
+    _denied("c/copy.sh", scripts)
+
+
+@pytest.mark.parametrize("template", sorted(set(_SHIPPED_HELPERS.values())))
+def test_each_shipped_helper_matches_its_fixed_digest(template: Path) -> None:
+    digest = hashlib.sha256(template.read_bytes()).hexdigest()
+    assert digest in recursive_search.SHIPPED_HELPER_DIGESTS, template
+
+
+#: The script-directory idiom, sourcing a library beside the script.
+_IDIOM = (
+    'D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+    'R="$(cd "${D}/.." && pwd)"\n'
+    'source "${D}/lib/inc.sh"\n'
+)
+
+
+def _idiom_scripts(project: Path, library: str) -> None:
+    (project / "c" / "lib").mkdir(exist_ok=True)
+    (project / "c" / "idiom.sh").write_text(_IDIOM)
+    (project / "c" / "lib" / "inc.sh").write_text(library)
+
+
+@pytest.mark.parametrize("command", ["bash c/idiom.sh", "c/idiom.sh", f"{_FROM_C}bash idiom.sh"])
+def test_a_library_found_by_the_script_directory_idiom_is_judged(
+    scripts: Path, command: str
+) -> None:
+    _idiom_scripts(scripts, "echo hi\n")
+    (scripts / "c" / "idiom.sh").chmod(0o755)
+    assert _judge(command, scripts)[0] == Decision.ALLOW
+    _idiom_scripts(scripts, f"grep -R foo {scripts / 'x'}\n")
+    _denied(command, scripts)
+
+
+def test_the_idiom_through_a_link_cannot_be_placed(scripts: Path) -> None:
+    _idiom_scripts(scripts, "echo hi\n")
+    (scripts / "via").symlink_to(scripts / "c")
+    _denied("bash via/idiom.sh", scripts)
+
+
+def test_a_library_that_changes_the_idiom_variable_is_uncertain(scripts: Path) -> None:
+    _idiom_scripts(scripts, "D=/elsewhere\n")
+    (scripts / "c" / "idiom.sh").write_text(_IDIOM + 'source "${D}/lib/inc.sh"\n')
+    _denied("bash c/idiom.sh", scripts)
+
+
+def test_an_unknown_command_before_a_missing_script_denies_it(scripts: Path) -> None:
+    _denied(f"{_FROM_C}some-tool --flag; bash missing.sh", scripts)
+    _denied(f"{_FROM_C}x=$(some-tool); bash missing.sh", scripts)
+
+
+def test_the_production_deadline_is_half_a_second_and_passing_it_denies(
+    scripts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert recursive_search.EVALUATION_DEADLINE_SECONDS == 0.5
+    ticks = itertools.count()
+    # A clock that moves on 0.3 s at every reading: the third reading is past 0.5 s.
+    monkeypatch.setattr(recursive_search.time, "monotonic", lambda: next(ticks) * 0.3)
+    _denied("grep -R foo src/", scripts)
 
 
 def test_a_comment_in_a_script_is_not_judged_as_a_statement(scripts: Path) -> None:

@@ -32,7 +32,7 @@ that hand a whole directory to a reader (``find -exec``, ``xargs``, ``tar``, ``c
 
 import contextvars
 import fnmatch
-import functools
+import hashlib
 import logging
 import os
 import posixpath
@@ -45,8 +45,6 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final
 
-from claude_code_hooks_daemon.install import bin_wrapper
-from claude_code_hooks_daemon.plan_qa.model import MKPLAN_SCRIPT_NAME
 from claude_code_hooks_daemon.utils import linear_shlex, path_exclusion
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
 from claude_code_hooks_daemon.utils.command_evasion import GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE
@@ -59,6 +57,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     grammar_for,
     parse_arguments,
 )
+from claude_code_hooks_daemon.utils.heredoc_operators import find_heredoc_operators
 from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_through_links
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import (
@@ -71,6 +70,14 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     UncertainReadRootError,
     fails_closed,
     refuse_process_view,
+)
+from claude_code_hooks_daemon.utils.script_paths import (
+    SCAN_CHECK,
+    disturbed_name,
+    executed_text,
+    model_script_paths,
+    without_case_patterns,
+    without_comments,
 )
 from claude_code_hooks_daemon.utils.secret_file_matching import (
     CDPATH_VARIABLE,
@@ -92,6 +99,7 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     peel_command_wrappers,
+    split_unquoted,
     split_unquoted_spans,
     strip_quoted_heredoc_bodies,
 )
@@ -603,6 +611,8 @@ EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
 SCRIPT_BYTE_BUDGET: Final[int] = 1024 * 1024
 #: The longest a token naming the statement that ran out of time is shown.
 _TOKEN_PREVIEW: Final[int] = 60
+#: The token named when time runs out while a script's text is scanned.
+_SCRIPT_SCAN_TOKEN: Final[str] = "a script the command runs"
 
 
 @dataclass
@@ -627,6 +637,13 @@ class _Evaluation:
     split: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The segments that cannot be split, and why.
     unsplittable: dict[str, ValueError] = field(default_factory=dict)
+    #: Variables a judged script's location idiom set, written out in its text: a script
+    #: sourced later in the same shell may not change them.
+    pinned: dict[str, str] = field(default_factory=dict)
+    #: Functions a judged script defines whose bodies may write: a call of one may write.
+    writing_functions: set[str] = field(default_factory=set)
+    #: Whether sourcing each script (by real path) may write, once judged.
+    sourced_writes: dict[str, bool] = field(default_factory=dict)
 
     def check_deadline(self, token: str) -> None:
         """Raise :class:`UncertainReadRootError` once the evaluation has run out of time."""
@@ -675,9 +692,9 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
     place raises :class:`UncertainReadRootError`.
     """
     bases = (cwd,) if cwd is not None and posixpath.isabs(cwd) else ()
-    evaluation_reset = _evaluation.set(
-        _Evaluation(deadline=time.monotonic() + EVALUATION_DEADLINE_SECONDS)
-    )
+    evaluation = _Evaluation(deadline=time.monotonic() + EVALUATION_DEADLINE_SECONDS)
+    evaluation_reset = _evaluation.set(evaluation)
+    check_reset = SCAN_CHECK.set(lambda: evaluation.check_deadline(_SCRIPT_SCAN_TOKEN))
     reset = _rg_config_named.set(RG_CONFIG_ENV in command)
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)
     follow_reset = _follow_steering_named.set(_FOLLOW_STEERING.search(command) is not None)
@@ -700,6 +717,7 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
         _follow_steering_named.reset(follow_reset)
         _git_environment_named.reset(git_reset)
         _rg_config_named.reset(reset)
+        SCAN_CHECK.reset(check_reset)
         _evaluation.reset(evaluation_reset)
     if tracker.physical_places:
         reads = _marked_physical(reads, tracker.physical_places)
@@ -1359,7 +1377,12 @@ def _statement_may_write(raw: str, functions: set[str]) -> bool:
     head = words[0]
     if posixpath.basename(head) == TOOL_GIT:
         return not _git_writes_nothing(words)
-    return posixpath.basename(head) not in _NON_WRITING_COMMANDS and head not in functions
+    sourced = _sourced_file_writes(words)
+    if sourced is not None:
+        return sourced
+    if head in functions:
+        return head in _current_evaluation().writing_functions
+    return posixpath.basename(head) not in _NON_WRITING_COMMANDS
 
 
 #: git subcommands that only report (``git rev-parse --show-toplevel`` in a ``cd``).
@@ -1403,13 +1426,81 @@ def _without_case_patterns(text: str) -> str:
     return "\n".join(lines)
 
 
-def _text_may_write(text: str) -> bool:
-    """May the script ``text`` write a file, in any statement or substitution it holds?"""
+def _write_segments(text: str) -> list[str]:
+    """The commands of ``text`` for the write check: a heredoc with its body is one command.
+
+    A body is input to its receiver, so its lines (and its closing delimiter) are
+    not commands of their own; a receiver that runs it (an interpreter) is a
+    possible writer by its own name, and a substitution in it is still checked.
+    """
+    return [
+        segment.strip()
+        for statement in split_statements(text)
+        for segment in split_unquoted(statement, SPAN_SEPARATORS)
+        if segment.strip()
+    ]
+
+
+def _script_writes(text: str, *, sourced: bool) -> bool:
+    """May running the script ``text`` write a file before the statement after it runs?
+
+    A function body runs only when called: its writes count at each call of a
+    function the script defines. A branch of a sourced script that always ends in
+    ``exit`` ends the sourcing shell, so nothing after it runs. A text the scan
+    cannot read is judged whole.
+    """
+    split = executed_text(text, sourced=sourced)
+    if split is None:
+        return _text_may_write(text)
+    executed, bodies = split
+    defined = _defined_functions(text)
+    if bodies.strip() and _text_may_write(bodies):
+        _current_evaluation().writing_functions.update(defined)
+        return _text_may_write(executed, set())
+    return _text_may_write(executed, defined)
+
+
+#: ``source``/``.``: a script run in the current shell.
+_SOURCING: Final[frozenset[str]] = frozenset({"source", "."})
+
+
+def _sourced_file_writes(words: list[str]) -> bool | None:
+    """Whether ``source <file>`` may write, judged by the file; None when not that shape.
+
+    Only a single absolute literal operand is judged: a missing file runs nothing,
+    and an existing one is read and judged as a sourced script (once per real path;
+    one met again while it is judged is a possible writer).
+    """
+    if len(words) != 2 or posixpath.basename(words[0]) not in _SOURCING:
+        return None
+    path = words[1]
+    if not posixpath.isabs(path) or _UNPLACEABLE_ROOT.search(path):
+        return None
+    if not os.path.lexists(path):
+        return False
     evaluation = _current_evaluation()
-    functions = _defined_functions(text)
+    real = os.path.realpath(path)
+    if real in evaluation.sourced_writes:
+        return evaluation.sourced_writes[real]
+    evaluation.sourced_writes[real] = True
+    raw = strip_quoted_heredoc_bodies(_script_text(path, ()), text_readers_only=True)
+    text = model_script_paths(without_comments(raw), path, None, sourced=True).text
+    evaluation.sourced_writes[real] = _script_writes(text, sourced=True)
+    return evaluation.sourced_writes[real]
+
+
+def _text_may_write(text: str, functions: set[str] | None = None) -> bool:
+    """May the script ``text`` write a file, in any statement or substitution it holds?
+
+    A call of a function in ``functions`` (default: every function ``text``
+    defines) is not a writer by itself.
+    """
+    evaluation = _current_evaluation()
+    if functions is None:
+        functions = _defined_functions(text)
     pending = [_without_case_patterns(text)]
     while pending:
-        for raw, _piped in evaluation.statements(pending.pop()):
+        for raw in _write_segments(pending.pop()):
             evaluation.check_deadline(raw)
             if not _COMMENT_LINE.fullmatch(raw) and _statement_may_write(raw, functions):
                 return True
@@ -1498,13 +1589,16 @@ def _judged_script(
             continue
         # As for a command (the guard strips the same way): a quoted heredoc a data sink
         # reads (`cat <<'EOF'` usage text) is data, not statements; nor is a comment.
-        text = _without_comments(
+        text = without_comments(
             strip_quoted_heredoc_bodies(_script_text(placed, ()), text_readers_only=True)
         )
         if not sourced and _is_shipped_helper(placed):
-            # The daemon's own helper, byte for byte: what it runs is the daemon itself.
+            # The daemon's own helper, by its fixed digest: what it runs is the daemon itself,
+            # which may write anything.
+            writes = True
             continue
-        writes = writes or _text_may_write(text)
+        text = without_case_patterns(_located(text, script, placed, base, tracker, sourced=sourced))
+        writes = writes or _script_writes(text, sourced=sourced)
         if sourced:
             _carry_sourced_state(text, script, tracker)
         in_project = root is not None and _at_or_below(os.path.realpath(placed), root)
@@ -1520,83 +1614,52 @@ def _judged_script(
     return ("\n".join(texts) if texts else None), kind
 
 
-@functools.cache
-def _shipped_helper_texts() -> frozenset[bytes]:
-    """The bytes of the helper scripts this daemon ships, read once per process.
+def _located(
+    text: str, script: str, placed: str, base: str | None, tracker: "_SearchCwds", *, sourced: bool
+) -> str:
+    """``text`` with each use of its own-location variables written out (:mod:`script_paths`).
 
-    Read once so a change made to a template after the daemon started does not
-    change what it trusts.
+    The shell names the script by the word it was given, expanded: ``placed`` for a
+    word the shell expands (``~``, ``$HOME``). A sourced script runs in the shell of
+    the scripts before it, so it may not change a variable one of them had written
+    out; one that may is uncertain.
     """
-    wrapper = bin_wrapper.wrapper_template_path()
-    templates = (
-        wrapper,
-        bin_wrapper.echd_capture_template_path(),
-        wrapper.with_name(MKPLAN_SCRIPT_NAME),
+    evaluation = _current_evaluation()
+    invoked = placed if script.startswith(("~", "$")) else script
+    located = model_script_paths(
+        text,
+        invoked,
+        base,
+        sourced=sourced,
+        cd_search=tracker.cdpath,
+        settings_needed=sourced and bool(evaluation.pinned),
     )
-    return frozenset(template.read_bytes() for template in templates)
+    if sourced and disturbed_name(located, evaluation.pinned) is not None:
+        raise UncertainReadRootError(script, "a sourced script may change a variable set before")
+    evaluation.pinned.update(located.values)
+    return located.text
+
+
+#: SHA-256 of each helper script the daemon ships (``bin/hooks-daemon``,
+#: ``bin/echd-capture``, ``mkplan.bash``), fixed in the source: a test holds the
+#: shipped templates to them, so a checkout's edited copy is never one of them.
+SHIPPED_HELPER_DIGESTS: Final[frozenset[str]] = frozenset(
+    {
+        "7e4587fba6a2ee35ba1acc3cc31eb5539706f088390ca3205fcf58c6afe46654",
+        "38de09e7e1bc4d83a7181b4d2d29954ac4d1beac7469d1bf6f2d74c1a312083f",
+        "2a2e2cd58d92503d34339ff6d8038c16e97287ec6154f8634603f6a45e425618",
+    }
+)
 
 
 def _is_shipped_helper(placed: str) -> bool:
-    """Is the file at ``placed`` byte-identical to a helper script this daemon ships?
+    """Does the file at ``placed`` hash to a helper script this daemon ships?
 
     Its text was already read in full (within the cap), so this read is too.
     """
     with open(placed, "rb") as handle:
-        return handle.read(_STDIN_SCRIPT_CAP + 1) in _shipped_helper_texts()
-
-
-#: A heredoc whose delimiter is not quoted: its body is neither shell code nor plain data
-#: to a quote scanner (an apostrophe in it opens nothing), so comments are left in place.
-_UNQUOTED_HEREDOC: Final[re.Pattern[str]] = re.compile(r"<<-?[ \t]*[^'\"<\s]")
-#: The characters after which a ``#`` starts a word, and so a comment.
-_WORD_STARTS: Final[str] = " \t\n;&|()<>"
-
-
-def _without_comments(text: str) -> str:
-    """``text`` with each shell comment removed, or ``text`` unchanged when unsure.
-
-    The statement splitter does not know comments: a comment holding ``|`` or
-    ``;`` (``# cmd | tail``) would be judged as statements. A ``#`` starts a
-    comment where it starts a word outside quotes. Any doubt about the quoting
-    (an unquoted heredoc, a quote still open at the end) leaves every comment in
-    place: judged as statements, which can only add reads.
-    """
-    if "#" not in text or _UNQUOTED_HEREDOC.search(text):
-        return text
-    kept: list[str] = []
-    quote = ""
-    # Inside `${ ... }` a `#` is an operator or text (`${x:- #}`), never a comment.
-    braces = 0
-    index = 0
-    start = 0
-    length = len(text)
-    while index < length:
-        char = text[index]
-        if char == "\\" and quote != "'":
-            index += 2
-            continue
-        if quote:
-            if char == quote[-1]:
-                quote = ""
-        elif char in "'\"":
-            # `$'...'` takes backslash escapes, as a double-quoted text does.
-            quote = '"' + "'" if char == "'" and index and text[index - 1] == "$" else char
-        elif text.startswith("${", index):
-            braces += 1
-            index += 2
-            continue
-        elif char == "}" and braces:
-            braces -= 1
-        elif not braces and char == "#" and (index == 0 or text[index - 1] in _WORD_STARTS):
-            end = text.find("\n", index)
-            kept.append(text[start:index])
-            index = start = length if end == -1 else end
-            continue
-        index += 1
-    if quote or braces:
-        return text
-    kept.append(text[start:])
-    return "".join(kept)
+        content = handle.read(_STDIN_SCRIPT_CAP + 1)
+    return hashlib.sha256(content).hexdigest() in SHIPPED_HELPER_DIGESTS
 
 
 #: What a sourced script may do that moves the shell or changes where a later move lands.
@@ -2077,12 +2140,18 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         yield from _reads(body, current, depth + 1, tracker)
     previous: str | None = None
     evaluation = _current_evaluation()
+    inert: list[str] = []
     for raw, piped_in in evaluation.statements(command):
         evaluation.check_deadline(raw)
         if _COMMENT_LINE.fullmatch(raw):
             # A whole-line comment (a script's are most of its lines) runs nothing.
             continue
         before = evaluation.earlier
+        if inert and raw == inert[0]:
+            # A data body's placeholder or its closing delimiter: input, not a statement.
+            inert.pop(0)
+            continue
+        inert = _inert_lines(raw)
         evaluation.functions.update(_defined_functions(raw))
         for body in _substitution_bodies(raw):
             yield from _reads(body, current, depth + 1, tracker)
@@ -2118,6 +2187,28 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             # As for the directories, which closer ends which group is a guess: a mode
             # either side of it may hold, so a physical one is kept.
             tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
+
+
+#: The line :func:`strip_quoted_heredoc_bodies` leaves in place of a blanked body.
+_BLANKED_BODY: Final[str] = "HEREDOC_BODY"
+_HEREDOC_OPERATOR: Final[str] = "<<"
+
+
+def _inert_lines(raw: str) -> list[str]:
+    """The lines expected next as data: a blanked body's placeholder, then its closing
+    delimiter, for each quoted heredoc ``raw`` opens.
+
+    Only a body :func:`strip_quoted_heredoc_bodies` blanked (fed to a data sink) leaves a
+    placeholder line, and only the lines that follow in that order are skipped; any other
+    body's lines stay commands.
+    """
+    if _HEREDOC_OPERATOR not in raw:
+        return []
+    expected: list[str] = []
+    for operator in find_heredoc_operators(raw):
+        if operator.quoted:
+            expected.extend((_BLANKED_BODY, operator.delimiter))
+    return expected
 
 
 def _segment_state(
