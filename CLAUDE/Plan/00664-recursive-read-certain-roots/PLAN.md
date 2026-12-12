@@ -26,6 +26,7 @@ Held until after the v3.80.0 release. The working list of cases is kept privatel
 - No full shell interpreter. The guard models what it can model exactly and denies the rest.
 - No change to non-recursive reads, which keep their current judgement.
 - Cases that need a different technique are deferred to a later plan and tracked privately by the coordinator. One needs file identity across a whole tree, and one depends on filesystem behaviour this host cannot exercise. Neither fits a check that judges a command without walking the tree.
+- Programs the agent writes to disk and then runs are out of scope here; they need a write-time defence. The guard judges command text, so it judges script text only when that text is part of the command (an inline body, a heredoc or here-string, or text piped to a shell). A script run from a file keeps today's verdict, like any other program on disk. This item is tracked with the two above.
 
 ## Tasks
 
