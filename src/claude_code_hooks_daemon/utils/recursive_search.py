@@ -32,7 +32,6 @@ that hand a whole directory to a reader (``find -exec``, ``xargs``, ``tar``, ``c
 
 import contextvars
 import fnmatch
-import hashlib
 import logging
 import os
 import posixpath
@@ -57,7 +56,6 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
     grammar_for,
     parse_arguments,
 )
-from claude_code_hooks_daemon.utils.heredoc_operators import find_heredoc_operators
 from claude_code_hooks_daemon.utils.link_reach import LinkFollow, reached_through_links
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import (
@@ -70,14 +68,6 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     UncertainReadRootError,
     fails_closed,
     refuse_process_view,
-)
-from claude_code_hooks_daemon.utils.script_paths import (
-    SCAN_CHECK,
-    disturbed_name,
-    executed_text,
-    model_script_paths,
-    without_case_patterns,
-    without_comments,
 )
 from claude_code_hooks_daemon.utils.secret_file_matching import (
     CDPATH_VARIABLE,
@@ -99,9 +89,7 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     peel_command_wrappers,
-    split_unquoted,
     split_unquoted_spans,
-    strip_quoted_heredoc_bodies,
 )
 from claude_code_hooks_daemon.utils.shell_snapshot import default_glob_semantics
 
@@ -606,13 +594,11 @@ class Read:
 #: How long the whole recursive-read evaluation of one command may run, well under the
 #: hook's own timeout: past it the command is denied, never left to run unjudged.
 EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
-#: The most script text one command may have judged, counting a script each time it runs
-#: (a script sourced a thousand times costs a thousand judgements): past it, denied.
+#: The most script text one command may hand its shells to judge, counting a file each time
+#: it is handed (`cat f f f ... | bash` costs the file's size each time): past it, denied.
 SCRIPT_BYTE_BUDGET: Final[int] = 1024 * 1024
 #: The longest a token naming the statement that ran out of time is shown.
 _TOKEN_PREVIEW: Final[int] = 60
-#: The token named when time runs out while a script's text is scanned.
-_SCRIPT_SCAN_TOKEN: Final[str] = "a script the command runs"
 
 
 @dataclass
@@ -625,25 +611,12 @@ class _Evaluation:
     texts: dict[str, str] = field(default_factory=dict)
     #: Each text's statements, as :func:`command_segments` splits them.
     segments: dict[str, list[tuple[str, bool]]] = field(default_factory=dict)
-    #: What the statements before the one being judged may have done.
-    earlier: "_Earlier" = field(default_factory=lambda: _Earlier())
-    #: The kind of script file the statement being judged ran, once it is judged.
-    kind: "_ScriptKind | None" = None
-    #: The functions the command and the scripts it ran define: a call runs a judged body.
-    functions: set[str] = field(default_factory=set)
     #: Each segment's command words (:func:`_command_words`), split once.
     words: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: Each segment's shell words (:func:`_split_words`).
     split: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The segments that cannot be split, and why.
     unsplittable: dict[str, ValueError] = field(default_factory=dict)
-    #: Variables a judged script's location idiom set, written out in its text: a script
-    #: sourced later in the same shell may not change them.
-    pinned: dict[str, str] = field(default_factory=dict)
-    #: Functions a judged script defines whose bodies may write: a call of one may write.
-    writing_functions: set[str] = field(default_factory=set)
-    #: Whether sourcing each script (by real path) may write, once judged.
-    sourced_writes: dict[str, bool] = field(default_factory=dict)
 
     def check_deadline(self, token: str) -> None:
         """Raise :class:`UncertainReadRootError` once the evaluation has run out of time."""
@@ -692,9 +665,9 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
     place raises :class:`UncertainReadRootError`.
     """
     bases = (cwd,) if cwd is not None and posixpath.isabs(cwd) else ()
-    evaluation = _Evaluation(deadline=time.monotonic() + EVALUATION_DEADLINE_SECONDS)
-    evaluation_reset = _evaluation.set(evaluation)
-    check_reset = SCAN_CHECK.set(lambda: evaluation.check_deadline(_SCRIPT_SCAN_TOKEN))
+    evaluation_reset = _evaluation.set(
+        _Evaluation(deadline=time.monotonic() + EVALUATION_DEADLINE_SECONDS)
+    )
     reset = _rg_config_named.set(RG_CONFIG_ENV in command)
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)
     follow_reset = _follow_steering_named.set(_FOLLOW_STEERING.search(command) is not None)
@@ -717,7 +690,6 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
         _follow_steering_named.reset(follow_reset)
         _git_environment_named.reset(git_reset)
         _rg_config_named.reset(reset)
-        SCAN_CHECK.reset(check_reset)
         _evaluation.reset(evaluation_reset)
     if tracker.physical_places:
         reads = _marked_physical(reads, tracker.physical_places)
@@ -966,10 +938,6 @@ class _ShellBody:
     startup_files: bool
     #: The words after a ``-c`` body: ``$0``, ``$1``... inside it.
     arguments: tuple[str, ...] = ()
-    #: The text came from a file, not from the command: what it sets is not in the command.
-    from_file: bool = False
-    #: Run with ``.``/``source``: in the shell itself, so what it sets outlives it.
-    sourced: bool = False
 
 
 @dataclass(frozen=True)
@@ -1058,8 +1026,8 @@ def _shell_options(words: list[str]) -> _ShellOptions:
 _SHELL_STDIN_LETTER: Final[str] = "s"
 _HERE_STRING: Final[str] = "<<<"
 _HEREDOC: Final[str] = "<<"
-#: The largest script file that is judged (a common tool's init script fits); bigger is denied.
-_STDIN_SCRIPT_CAP: Final[int] = 256 * 1024
+#: The largest script file a shell reads on stdin that is judged; a bigger one is denied.
+_STDIN_SCRIPT_CAP: Final[int] = 64 * 1024
 #: Producers whose operands ARE the text they write: a pipe from one hands it to the shell.
 _ECHOING_PRODUCERS: Final[frozenset[str]] = frozenset({"echo", "printf"})
 _ECHO_OPTIONS: Final[frozenset[str]] = frozenset({"-n", "-e", "-E", "-ne", "-en"})
@@ -1123,602 +1091,7 @@ def _stdin_shell_body(
         invocation=" ".join(words[: options.index]),
         physical=options.physical,
         startup_files=options.startup_files,
-        from_file=not here_strings,
     )
-
-
-#: Builtins that run a script file in the CURRENT shell, so its moves outlive it.
-_SOURCE_COMMANDS: Final[frozenset[str]] = frozenset({".", "source"})
-#: A command word that is a program's path: no grouping, glob or operator the splitter may
-#: have cut through (`zz)/x` from `@(lib|zz)/x`). An expansion stays: it is denied as unplaced.
-_PROGRAM_PATH: Final[re.Pattern[str]] = re.compile(r"[^\s()<>|&;*?\[\]{}]+")
-
-
-def _file_shell_body(
-    words: list[str], here: tuple[str, ...], tracker: "_SearchCwds"
-) -> "_ScriptRun | None":
-    """The script a shell, ``.``/``source``, or a path run as a program runs from a FILE.
-
-    Read as a stdin script is (:func:`_script_text`: placed from each of ``here``,
-    a regular file only, size-capped, once per evaluation) and judged as a body
-    (:func:`_judged_script`). A sourced script runs in the shell itself, so what it
-    sets carries over to the statements after it (:func:`_carry_sourced_state`).
-    """
-    head = posixpath.basename(words[0])
-    direct = False
-    if head in _SOURCE_COMMANDS:
-        rest = words[1:]
-        if rest and rest[0] == _END_OF_OPTIONS:
-            rest = rest[1:]
-        physical: bool | None = None
-        startup = False
-        invocation_length = 1
-    elif head not in SHELL_NAMES and "/" in words[0] and _PROGRAM_PATH.fullmatch(words[0]):
-        # `./x.sh`, `sub/x.sh`, `/abs/x`: the program itself, judged when it is a shell script.
-        rest = words
-        physical, startup, invocation_length, direct = None, False, 0, True
-    elif head in SHELL_NAMES:
-        options = _shell_options(words)
-        if options.takes_body or options.reads_stdin:
-            return None
-        rest = [
-            word
-            for word in words[options.index :]
-            if not _REDIRECTION_WORD.fullmatch(word) and not _BARE_REDIRECTION.fullmatch(word)
-        ]
-        physical, startup = options.physical, options.startup_files
-        invocation_length = options.index
-    else:
-        return None
-    if not rest or rest[0].startswith(_INPUT_REDIRECT) or _LIFTED_GROUP in rest[0]:
-        # A `<( )` operand's command is judged where it is lifted out.
-        return None
-    script = rest[0]
-    sourced = head in _SOURCE_COMMANDS
-    judged = _judged_script(script, here, tracker, sourced=sourced, direct=direct)
-    if judged is None:
-        # A program run by its path that is no shell script: judged as the command it is.
-        return None
-    text, kind = judged
-    if text is None:
-        return _ScriptRun(None, kind)
-    body = _ShellBody(
-        text=text,
-        invocation=" ".join(words[: invocation_length + 1]),
-        physical=physical,
-        startup_files=startup,
-        arguments=tuple(rest[1:]),
-        from_file=True,
-        sourced=sourced,
-    )
-    return _ScriptRun(body, kind)
-
-
-class _ScriptKind(Enum):
-    """What a statement that runs a script file did, for the statements after it."""
-
-    #: A script that was read and holds no write, or one that is missing (it runs nothing).
-    CLEAN = "clean"
-    #: A script that holds a write, or a statement that redirects into a file.
-    WRITES = "writes"
-
-
-@dataclass(frozen=True)
-class _Earlier:
-    """What the statements before the one being judged may have done."""
-
-    #: An earlier statement may have written a file (a script judged now may not be what runs).
-    may_have_written: bool = False
-    #: The directory the statement just before created a virtualenv in.
-    venv: str | None = None
-
-    def after(
-        self, segment: str, kind: _ScriptKind | None, wrote: bool, functions: set[str]
-    ) -> "_Earlier":
-        """The state once ``segment`` ran: ``kind`` it was, ``wrote`` its inner commands may.
-
-        A statement that ran a script file is classified by the script's text as a
-        whole (``kind``), not by the statements its body was judged as.
-        """
-        if kind is not None:
-            writes = kind is _ScriptKind.WRITES
-        else:
-            writes = wrote or _statement_may_write(segment, functions)
-        return _Earlier(
-            may_have_written=self.may_have_written or writes,
-            venv=_venv_created(segment),
-        )
-
-
-@dataclass(frozen=True)
-class _ScriptRun:
-    """A statement running a script file: the body to judge (None: nothing to judge)."""
-
-    body: _ShellBody | None
-    kind: _ScriptKind
-
-
-#: The user's own shell start-up files under HOME: sourcing one is not judged for reads.
-_HOME_STARTUP_FILES: Final[frozenset[str]] = frozenset(
-    {
-        ".bashrc",
-        ".bash_profile",
-        ".bash_login",
-        ".profile",
-        ".bash_aliases",
-        ".zshrc",
-        ".zshenv",
-        ".zprofile",
-    }
-)
-#: The system's shell start-up files, judged as the user's own are.
-_SYSTEM_STARTUP_FILES: Final[frozenset[str]] = frozenset(
-    {"/etc/profile", "/etc/bash.bashrc", "/etc/bashrc"}
-)
-#: The spellings of a path under HOME that name the daemon's own HOME (never ``~user``).
-_HOME_PREFIXES: Final[tuple[str, ...]] = ("~/", "$HOME/", "${HOME}/")
-_HOME_VARIABLE: Final[str] = "HOME"
-
-
-def _startup_file(name: str) -> str | None:
-    """Where the start-up file spelled ``name`` lies, or None when ``name`` is not one.
-
-    ``~``, ``$HOME`` and ``${HOME}`` are expanded from the daemon's own HOME, and
-    only while nothing the command (or a script it sourced) ran may reassign HOME.
-    """
-    if name in _SYSTEM_STARTUP_FILES:
-        return name
-    if _home_rebound.get():
-        return None
-    home = os.environ.get(_HOME_VARIABLE, "")
-    if not posixpath.isabs(home):
-        return None
-    for prefix in _HOME_PREFIXES:
-        if name.startswith(prefix) and name[len(prefix) :] in _HOME_STARTUP_FILES:
-            return posixpath.join(home, name[len(prefix) :])
-    return None
-
-
-#: The interpreters a program run by its path may name and still be a shell script.
-_SHEBANG: Final[bytes] = b"#!"
-_ELF_MAGIC: Final[bytes] = b"\x7fELF"
-#: How much of a program run by its path is read to tell a shell script from anything else.
-_PROGRAM_PROBE: Final[int] = 512
-_ENV_PROGRAM: Final[str] = "env"
-
-
-def _runs_as_shell_script(placed: str, name: str) -> bool:
-    """Does the program at ``placed`` run as a shell script (a shell shebang, or none)?
-
-    A binary, or a script for another interpreter (``#!/usr/bin/env python3``), is
-    not a shell script: its own reads are not this module's to judge. A path that is
-    no regular file runs nothing. One that cannot be read is uncertain.
-    """
-    try:
-        descriptor = os.open(placed, os.O_RDONLY | os.O_NONBLOCK)
-        try:
-            # A directory (a word the splitter cut from a group) runs nothing.
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                return False
-            head = os.read(descriptor, _PROGRAM_PROBE)
-        finally:
-            os.close(descriptor)
-    except OSError as exc:
-        raise UncertainReadRootError(name, "a program run by its path is unreadable") from exc
-    if head.startswith(_ELF_MAGIC) or b"\x00" in head:
-        return False
-    if not head.startswith(_SHEBANG):
-        return True
-    words = head[len(_SHEBANG) :].split(b"\n", 1)[0].decode("utf-8", errors="replace").split()
-    if words and posixpath.basename(words[0]) == _ENV_PROGRAM:
-        words = [word for word in words[1:] if not word.startswith("-") and "=" not in word]
-    return bool(words) and posixpath.basename(words[0]) in SHELL_NAMES
-
-
-#: A function a script defines (``f()``, ``function f``): a call to it runs its own body.
-_FUNCTION_NAME: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[\s;&|({])(?:function\s+([A-Za-z_][\w.:-]*)|([A-Za-z_][\w.:-]*)\s*\(\s*\))"
-)
-
-
-def _defined_functions(text: str) -> set[str]:
-    """The names of the functions ``text`` defines."""
-    return {first or second for first, second in _FUNCTION_NAME.findall(text)}
-
-
-#: Commands that write no file (an output redirect is judged on its own).
-_NON_WRITING_COMMANDS: Final[frozenset[str]] = frozenset(
-    {
-        ":", "true", "false", "test", "[", "[[", "]]", "!", "{", "}", "(", ")",
-        "if", "then", "else", "elif", "fi", "case", "esac", "in", "for", "while", "until",
-        "do", "done", "select", "function", "return", "exit", "shift", "break", "continue",
-        "echo", "printf", "export", "unset", "set", "shopt", "setopt", "unsetopt", "alias",
-        "unalias", "hash", "rehash", "local", "declare", "typeset", "readonly", "read", "let",
-        "getopts", "umask", "ulimit", "complete", "compdef", "compinit", "autoload", "zstyle",
-        "bind", "cd", "pushd", "popd", "dirs", "pwd", "type", "which", "whence", "command",
-        "basename", "dirname", "realpath", "readlink", "cygpath", "uname", "id", "whoami",
-        "hostname", "date", "sleep", "wait", "ls", "cat", "grep", "egrep", "fgrep", "rg",
-        "head", "tail", "wc", "sort", "uniq", "cut", "tr",
-    }
-)  # fmt: skip
-#: An output redirection, its operator and any target written onto it (``>f``, ``2>&1``).
-_OUTPUT_REDIRECT: Final[re.Pattern[str]] = re.compile(r"\d*(?:&>>?|>&|>\||>>?|<>)(?P<target>.*)")
-#: Redirect targets that are no file the command creates.
-_STREAM_TARGETS: Final[frozenset[str]] = frozenset(
-    {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "-"}
-)
-
-
-def _redirects_to_file(words: list[str]) -> bool:
-    """Does any word of ``words`` redirect output into a file (not /dev/null or a stream)?"""
-    for index, word in enumerate(words):
-        match = _OUTPUT_REDIRECT.fullmatch(word)
-        if match is None:
-            continue
-        target = match.group("target") or (words[index + 1] if index + 1 < len(words) else "")
-        if target.isdigit() or target.startswith("&") or target in _STREAM_TARGETS:
-            continue
-        return True
-    return False
-
-
-def _statement_may_write(raw: str, functions: set[str]) -> bool:
-    """May the statement ``raw`` write a file? True for any command not known to write none."""
-    segment = _unwrapped(raw)[0]
-    try:
-        every_word = _split_words(segment)
-    except ValueError:
-        return True
-    if _redirects_to_file(every_word):
-        return True
-    words = _command_words(segment)
-    if not words:
-        return False
-    head = words[0]
-    if posixpath.basename(head) == TOOL_GIT:
-        return not _git_writes_nothing(words)
-    sourced = _sourced_file_writes(words)
-    if sourced is not None:
-        return sourced
-    if head in functions:
-        return head in _current_evaluation().writing_functions
-    return posixpath.basename(head) not in _NON_WRITING_COMMANDS
-
-
-#: git subcommands that only report (``git rev-parse --show-toplevel`` in a ``cd``).
-_GIT_REPORTING_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
-    {"rev-parse", "status", "ls-files", "describe", "log", "show"}
-)
-#: An option that makes a reporting git subcommand write its output to a file.
-_GIT_OUTPUT_OPTION: Final[str] = "--output"
-
-
-def _git_writes_nothing(words: list[str]) -> bool:
-    """Is ``words`` a plain ``git <reporting subcommand>`` with no global option or output file?"""
-    return (
-        len(words) > 1
-        and words[1] in _GIT_REPORTING_SUBCOMMANDS
-        and not any(word.startswith(_GIT_OUTPUT_OPTION) for word in words[2:])
-    )
-
-
-#: A line that opens a ``case`` (``case "$x" in``), and one that closes it.
-_CASE_OPEN: Final[re.Pattern[str]] = re.compile(r"\s*case\s.*\sin\s*$")
-_CASE_CLOSE: Final[re.Pattern[str]] = re.compile(r"\s*esac\b")
-#: A ``case`` arm's pattern list (``CYGWIN*|MSYS*)``, ``*)``) leading a line.
-_CASE_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"\s*\(?[^\s()|;&<>]+(?:\s*\|\s*[^\s()|;&<>]+)*\s*\)"
-)
-
-
-def _without_case_patterns(text: str) -> str:
-    """``text`` with each ``case`` arm's pattern list removed: the splitter cuts it at ``|``."""
-    lines: list[str] = []
-    depth = 0
-    for line in text.split("\n"):
-        if depth and _CASE_CLOSE.match(line):
-            depth -= 1
-        elif depth:
-            line = _CASE_PATTERN.sub("", line, count=1)
-        if _CASE_OPEN.match(line):
-            depth += 1
-        lines.append(line)
-    return "\n".join(lines)
-
-
-def _write_segments(text: str) -> list[str]:
-    """The commands of ``text`` for the write check: a heredoc with its body is one command.
-
-    A body is input to its receiver, so its lines (and its closing delimiter) are
-    not commands of their own; a receiver that runs it (an interpreter) is a
-    possible writer by its own name, and a substitution in it is still checked.
-    """
-    return [
-        segment.strip()
-        for statement in split_statements(text)
-        for segment in split_unquoted(statement, SPAN_SEPARATORS)
-        if segment.strip()
-    ]
-
-
-def _script_writes(text: str, *, sourced: bool) -> bool:
-    """May running the script ``text`` write a file before the statement after it runs?
-
-    A function body runs only when called: its writes count at each call of a
-    function the script defines. A branch of a sourced script that always ends in
-    ``exit`` ends the sourcing shell, so nothing after it runs. A text the scan
-    cannot read is judged whole.
-    """
-    split = executed_text(text, sourced=sourced)
-    if split is None:
-        return _text_may_write(text)
-    executed, bodies = split
-    defined = _defined_functions(text)
-    if bodies.strip() and _text_may_write(bodies):
-        _current_evaluation().writing_functions.update(defined)
-        return _text_may_write(executed, set())
-    return _text_may_write(executed, defined)
-
-
-#: ``source``/``.``: a script run in the current shell.
-_SOURCING: Final[frozenset[str]] = frozenset({"source", "."})
-
-
-def _sourced_file_writes(words: list[str]) -> bool | None:
-    """Whether ``source <file>`` may write, judged by the file; None when not that shape.
-
-    Only a single absolute literal operand is judged: a missing file runs nothing,
-    and an existing one is read and judged as a sourced script (once per real path;
-    one met again while it is judged is a possible writer).
-    """
-    if len(words) != 2 or posixpath.basename(words[0]) not in _SOURCING:
-        return None
-    path = words[1]
-    if not posixpath.isabs(path) or _UNPLACEABLE_ROOT.search(path):
-        return None
-    if not os.path.lexists(path):
-        return False
-    evaluation = _current_evaluation()
-    real = os.path.realpath(path)
-    if real in evaluation.sourced_writes:
-        return evaluation.sourced_writes[real]
-    evaluation.sourced_writes[real] = True
-    raw = strip_quoted_heredoc_bodies(_script_text(path, ()), text_readers_only=True)
-    text = model_script_paths(without_comments(raw), path, None, sourced=True).text
-    evaluation.sourced_writes[real] = _script_writes(text, sourced=True)
-    return evaluation.sourced_writes[real]
-
-
-def _text_may_write(text: str, functions: set[str] | None = None) -> bool:
-    """May the script ``text`` write a file, in any statement or substitution it holds?
-
-    A call of a function in ``functions`` (default: every function ``text``
-    defines) is not a writer by itself.
-    """
-    evaluation = _current_evaluation()
-    if functions is None:
-        functions = _defined_functions(text)
-    pending = [_without_case_patterns(text)]
-    while pending:
-        for raw in _write_segments(pending.pop()):
-            evaluation.check_deadline(raw)
-            if not _COMMENT_LINE.fullmatch(raw) and _statement_may_write(raw, functions):
-                return True
-            pending.extend(_substitution_bodies(raw))
-    return False
-
-
-#: ``python -m venv``, ``virtualenv`` and ``uv venv`` create a virtualenv in their operand.
-_VIRTUALENV: Final[str] = "virtualenv"
-_UV: Final[str] = "uv"
-_VENV: Final[str] = "venv"
-#: The activation scripts a fresh virtualenv holds under ``bin/``.
-_ACTIVATE_SCRIPTS: Final[tuple[str, ...]] = ("activate", "activate.fish", "activate.csh")
-
-
-def _venv_created(segment: str) -> str | None:
-    """The directory ``segment`` creates a virtualenv in, else None."""
-    if _VENV not in segment and _VIRTUALENV not in segment:
-        return None
-    words = _command_words(segment)
-    if not words:
-        return None
-    head = posixpath.basename(words[0])
-    if _PYTHON.fullmatch(head) and words[1:3] == [_PYTHON_MODULE_OPTION, _VENV]:
-        options = words[3:]
-    elif head == _VIRTUALENV:
-        options = words[1:]
-    elif head == _UV and words[1:2] == [_VENV]:
-        options = words[2:]
-    else:
-        return None
-    operands = [word for word in options if not word.startswith("-")]
-    if len(operands) != 1 or _UNPLACEABLE_ROOT.search(operands[0]):
-        return None
-    return posixpath.normpath(operands[0])
-
-
-def _activates(script: str, venv: str) -> bool:
-    """Is ``script`` an activation script of the virtualenv just created in ``venv``?"""
-    return posixpath.normpath(script) in {
-        posixpath.join(venv, "bin", name) for name in _ACTIVATE_SCRIPTS
-    }
-
-
-def _judged_script(
-    script: str, here: tuple[str, ...], tracker: "_SearchCwds", *, sourced: bool, direct: bool
-) -> tuple[str | None, _ScriptKind] | None:
-    """The text of the script ``script`` to judge (None: nothing to judge), and its kind.
-
-    Every readable script is judged, wherever it lives. A relative one with no
-    directory to place it from and one only the shell can place are uncertain. So
-    is any script, present or missing, after a statement that may have written a
-    file: what runs may not be what is on disk now. A missing one runs nothing and
-    is otherwise allowed: as the command's first statement, after statements that
-    write nothing (``.``/``source`` of scripts that hold no write, a ``cd``), or as
-    the activation script directly after the statement that created its
-    virtualenv. The user's own start-up files are not judged for reads, but their
-    shell state still carries over. A program run by its path is judged only when
-    it is a shell script: None when no placement of it is one.
-    """
-    evaluation = _current_evaluation()
-    earlier = evaluation.earlier
-    if earlier.venv is not None and _activates(script, earlier.venv):
-        # A fresh virtualenv's own activation script: written by the statement just before.
-        return None, _ScriptKind.CLEAN
-    startup = _startup_file(script)
-    if startup is None and not here and not posixpath.isabs(script) and not _home_tilde(script):
-        raise UncertainReadRootError(script, "a relative script with no directory to place it")
-    root = path_exclusion.resolve_project_root()
-    texts: list[str] = []
-    writes = False
-    is_script = not direct
-    for base in here or (None,):
-        placed = startup or _place(script, base)
-        if placed is None:
-            raise UncertainReadRootError(script, "a script file a shell runs cannot be placed")
-        exists = os.path.lexists(placed)
-        if direct and exists and not _runs_as_shell_script(placed, script):
-            continue
-        is_script = True
-        if earlier.may_have_written:
-            raise UncertainReadRootError(
-                script, "a script an earlier statement may write or create"
-            )
-        if not exists:
-            continue
-        # As for a command (the guard strips the same way): a quoted heredoc a data sink
-        # reads (`cat <<'EOF'` usage text) is data, not statements; nor is a comment.
-        text = without_comments(
-            strip_quoted_heredoc_bodies(_script_text(placed, ()), text_readers_only=True)
-        )
-        if not sourced and _is_shipped_helper(placed):
-            # The daemon's own helper, by its fixed digest: what it runs is the daemon itself,
-            # which may write anything.
-            writes = True
-            continue
-        text = without_case_patterns(_located(text, script, placed, base, tracker, sourced=sourced))
-        writes = writes or _script_writes(text, sourced=sourced)
-        if sourced:
-            _carry_sourced_state(text, script, tracker)
-        in_project = root is not None and _at_or_below(os.path.realpath(placed), root)
-        if startup is not None and not in_project:
-            # The user's own start-up file: its reads are not judged, its state still is.
-            if sourced and _PHYSICAL_SET.search(text):
-                tracker.physical_possible = True
-            continue
-        texts.append(text)
-    if not is_script:
-        return None
-    kind = _ScriptKind.WRITES if writes else _ScriptKind.CLEAN
-    return ("\n".join(texts) if texts else None), kind
-
-
-def _located(
-    text: str, script: str, placed: str, base: str | None, tracker: "_SearchCwds", *, sourced: bool
-) -> str:
-    """``text`` with each use of its own-location variables written out (:mod:`script_paths`).
-
-    The shell names the script by the word it was given, expanded: ``placed`` for a
-    word the shell expands (``~``, ``$HOME``). A sourced script runs in the shell of
-    the scripts before it, so it may not change a variable one of them had written
-    out; one that may is uncertain.
-    """
-    evaluation = _current_evaluation()
-    invoked = placed if script.startswith(("~", "$")) else script
-    located = model_script_paths(
-        text,
-        invoked,
-        base,
-        sourced=sourced,
-        cd_search=tracker.cdpath,
-        settings_needed=sourced and bool(evaluation.pinned),
-    )
-    if sourced and disturbed_name(located, evaluation.pinned) is not None:
-        raise UncertainReadRootError(script, "a sourced script may change a variable set before")
-    evaluation.pinned.update(located.values)
-    return located.text
-
-
-#: SHA-256 of each helper script the daemon ships (``bin/hooks-daemon``,
-#: ``bin/echd-capture``, ``mkplan.bash``), fixed in the source: a test holds the
-#: shipped templates to them, so a checkout's edited copy is never one of them.
-SHIPPED_HELPER_DIGESTS: Final[frozenset[str]] = frozenset(
-    {
-        "7e4587fba6a2ee35ba1acc3cc31eb5539706f088390ca3205fcf58c6afe46654",
-        "38de09e7e1bc4d83a7181b4d2d29954ac4d1beac7469d1bf6f2d74c1a312083f",
-        "2a2e2cd58d92503d34339ff6d8038c16e97287ec6154f8634603f6a45e425618",
-    }
-)
-
-
-def _is_shipped_helper(placed: str) -> bool:
-    """Does the file at ``placed`` hash to a helper script this daemon ships?
-
-    Its text was already read in full (within the cap), so this read is too.
-    """
-    with open(placed, "rb") as handle:
-        content = handle.read(_STDIN_SCRIPT_CAP + 1)
-    return hashlib.sha256(content).hexdigest() in SHIPPED_HELPER_DIGESTS
-
-
-#: What a sourced script may do that moves the shell or changes where a later move lands.
-_SOURCED_MOVE: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:cd|pushd|popd)\b|CDPATH|(?<![\w$])(?<!\$\{)(?:HOME|PWD|OLDPWD)\b"
-)
-#: A ``set`` that may turn on physical moves (``set -P``, ``set -o physical``).
-_PHYSICAL_SET: Final[re.Pattern[str]] = re.compile(r"\bset\b[^\n;&|]*(?:\s[-+]\w*P|physical)")
-
-
-def _carry_sourced_state(text: str, script: str, tracker: "_SearchCwds") -> None:
-    """Carry what a sourced ``text`` may set over to every later statement.
-
-    The variables the readers steer by (CDPATH, HOME, BASH_ENV, the ripgrep config,
-    git's and grep's own) are named in the text as they would be in the command. A
-    move, or a rebinding of CDPATH, HOME or PWD, cannot be followed out of the
-    sourced file: every later reader is denied naming it.
-    """
-    _steer_for_script(text, tracker)
-    if _SOURCED_MOVE.search(text):
-        tracker.unplaceable = script
-
-
-def _steer_for_script(text: str, tracker: "_SearchCwds") -> Callable[[], None]:
-    """Judge what follows as if ``text`` were part of the command; returns the undo.
-
-    The command-wide flags (:func:`search_reads`) are read from the command's text,
-    which does not hold a script file's. A sourced script's are kept; a child's are
-    undone when its body is judged.
-    """
-    tokens = (
-        _rg_config_named.set(_rg_config_named.get() or RG_CONFIG_ENV in text),
-        _git_environment_named.set(
-            _git_environment_named.get() or _GIT_STEERING_VARIABLE.search(text) is not None
-        ),
-        _follow_steering_named.set(
-            _follow_steering_named.get() or _FOLLOW_STEERING.search(text) is not None
-        ),
-        _home_rebound.set(_home_rebound.get() or _HOME_REBINDING.search(text) is not None),
-    )
-    pwd_token = _unmoved_pwd.set(None if _PWD_MOVERS.search(text) else _unmoved_pwd.get())
-    saved = (tracker.cdpath, tracker.startup_environment, tracker.physical_possible)
-    tracker.cdpath = tracker.cdpath or CDPATH_VARIABLE in text
-    tracker.startup_environment = (
-        tracker.startup_environment or _STARTUP_ENVIRONMENT.search(text) is not None
-    )
-    tracker.physical_possible = (
-        tracker.physical_possible or _PHYSICAL_STEERING.search(text) is not None
-    )
-
-    def undo() -> None:
-        _unmoved_pwd.reset(pwd_token)
-        _home_rebound.reset(tokens[3])
-        _follow_steering_named.reset(tokens[2])
-        _git_environment_named.reset(tokens[1])
-        _rg_config_named.reset(tokens[0])
-        tracker.cdpath, tracker.startup_environment, tracker.physical_possible = saved
-
-    return undo
 
 
 def _producer_script(producer: str, here: tuple[str, ...]) -> str:
@@ -1746,9 +1119,6 @@ def _script_text(name: str, here: tuple[str, ...]) -> str:
     run many times costs its size each time it is judged.
     """
     evaluation = _current_evaluation()
-    if evaluation.earlier.may_have_written:
-        # What runs is what an earlier statement may have written, not the text on disk.
-        raise UncertainReadRootError(name, "a script file an earlier statement may write")
     texts: list[str] = []
     for base in here or (None,):
         evaluation.check_deadline(name)
@@ -2140,40 +1510,23 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
         yield from _reads(body, current, depth + 1, tracker)
     previous: str | None = None
     evaluation = _current_evaluation()
-    inert: list[str] = []
     for raw, piped_in in evaluation.statements(command):
         evaluation.check_deadline(raw)
         if _COMMENT_LINE.fullmatch(raw):
             # A whole-line comment (a script's are most of its lines) runs nothing.
             continue
-        before = evaluation.earlier
-        if inert and raw == inert[0]:
-            # A data body's placeholder or its closing delimiter: input, not a statement.
-            inert.pop(0)
-            continue
-        inert = _inert_lines(raw)
-        evaluation.functions.update(_defined_functions(raw))
         for body in _substitution_bodies(raw):
             yield from _reads(body, current, depth + 1, tracker)
         segment, opens, closes = _unwrapped(raw)
         saved.extend([current] * opens)
         saved_modes.extend([tracker.physical_possible] * opens)
         fed_by = feeder if piped_in else None
-        settled = evaluation.earlier
-        wrote = settled.may_have_written
-        kind: _ScriptKind | None = None
         # The segment as written is judged too: unwrapping is a guess that can
         # misread one (`FOO=$(true) grep -r x .`, `grep -r x a\(1\)`), and it
         # may only ever add reads.
         for judged in dict.fromkeys((raw, segment)):
             tracker.producer = previous if piped_in else None
-            # Each reading starts from what came before the statement, not from the other's.
-            evaluation.earlier, evaluation.kind = settled, None
             yield from _segment_reads(judged, piped_in, fed_by, current, depth, tracker)
-            wrote = wrote or evaluation.earlier.may_have_written
-            kind = kind or evaluation.kind
-        evaluation.earlier = before.after(segment, kind, wrote, evaluation.functions)
-        evaluation.kind = None
         previous = segment
         feeder, current = _segment_state(segment, fed_by, current, tracker)
         if len(current) > SEARCH_DIRECTORY_CAP:
@@ -2187,28 +1540,6 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             # As for the directories, which closer ends which group is a guess: a mode
             # either side of it may hold, so a physical one is kept.
             tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
-
-
-#: The line :func:`strip_quoted_heredoc_bodies` leaves in place of a blanked body.
-_BLANKED_BODY: Final[str] = "HEREDOC_BODY"
-_HEREDOC_OPERATOR: Final[str] = "<<"
-
-
-def _inert_lines(raw: str) -> list[str]:
-    """The lines expected next as data: a blanked body's placeholder, then its closing
-    delimiter, for each quoted heredoc ``raw`` opens.
-
-    Only a body :func:`strip_quoted_heredoc_bodies` blanked (fed to a data sink) leaves a
-    placeholder line, and only the lines that follow in that order are skipped; any other
-    body's lines stay commands.
-    """
-    if _HEREDOC_OPERATOR not in raw:
-        return []
-    expected: list[str] = []
-    for operator in find_heredoc_operators(raw):
-        if operator.quoted:
-            expected.extend((_BLANKED_BODY, operator.delimiter))
-    return expected
 
 
 def _segment_state(
@@ -2342,18 +1673,8 @@ def _command_reads(
     shell_body = _shell_body(words) or _stdin_shell_body(
         words, producer if piped_in else None, here
     )
-    script_kind: _ScriptKind | None = None
-    if shell_body is None and (run := _file_shell_body(words, here, tracker)) is not None:
-        shell_body, script_kind = run.body, run.kind
-        if run.body is None:
-            # Nothing to judge (a missing script, a start-up file, a fresh activation script).
-            _current_evaluation().kind = _redirected_kind(segment, script_kind)
-            return
     if shell_body is not None:
         yield from _shell_body_reads(shell_body, here, depth, tracker)
-        if script_kind is not None:
-            # Set once the body is judged: its own statements reset the kind as they go.
-            _current_evaluation().kind = _redirected_kind(segment, script_kind)
     elif head == _EVAL:
         yield from _reads(" ".join(words[1:]), here, depth + 1, tracker)
     elif head in _FIND_COMMANDS:
@@ -2370,17 +1691,6 @@ def _command_reads(
         yield from _reads_from_each(fed_by or (".",), here)
     elif head == _XARGS:
         inner_words = _xargs_command(words)
-        argument_file = _xargs_argument_file(words)
-        if argument_file is not None and inner_words:
-            # `xargs -a f cmd` appends the words of `f` to `cmd`: judged as that command.
-            handed = _script_text(argument_file, here)
-            try:
-                appended = linear_shlex.split(handed)
-            except ValueError as exc:
-                raise UncertainReadRootError(
-                    argument_file, "an xargs argument file that cannot be split into words"
-                ) from exc
-            yield from _reads(shlex.join([*inner_words, *appended]), here, depth + 1, tracker)
         if inner_words and _is_search(inner_words):
             for base in here or (None,):
                 yield from _search_reads(inner_words, base, piped_in=True)
@@ -2393,15 +1703,6 @@ def _command_reads(
     elif _is_search(words):
         for base in here or (None,):
             yield from _search_reads(words, base, piped_in=piped_in, relocating_env=relocating_env)
-
-
-def _redirected_kind(segment: str, kind: _ScriptKind) -> _ScriptKind:
-    """``kind``, or WRITES when the statement running the script redirects into a file."""
-    try:
-        words = _split_words(segment)
-    except ValueError:
-        return _ScriptKind.WRITES
-    return _ScriptKind.WRITES if _redirects_to_file(words) else kind
 
 
 def _shell_body_reads(
@@ -2423,18 +1724,12 @@ def _shell_body_reads(
                     body.invocation, "a shell runs the words it is handed as a command"
                 )
     outer = tracker.physical_possible
-    # A child's script file sets its own flags for its body only; a sourced one's already
-    # carried over (:func:`_carry_sourced_state`) and outlive it, as its `set -P` does.
-    undo = _steer_for_script(body.text, tracker) if body.from_file and not body.sourced else None
     if body.physical is not None:
         tracker.physical_possible = body.physical
     try:
         reads = list(_reads(body.text, here, depth + 1, tracker))
     finally:
-        if undo is not None:
-            undo()
-        if not body.sourced:
-            tracker.physical_possible = outer
+        tracker.physical_possible = outer
     if reads and (body.startup_files or tracker.startup_environment):
         raise UncertainReadRootError(
             body.invocation, "a shell that may run a startup file reads a tree"
@@ -3386,8 +2681,6 @@ _PARENT: Final[str] = ".."
 _LONG_OPTION_PREFIX: Final[str] = "--"
 
 
-_XARGS_ARGUMENT_FILE_SHORT: Final[str] = "-a"
-_XARGS_ARGUMENT_FILE_LONG: Final[str] = "--arg-file"
 _CPIO: Final[str] = "cpio"
 #: ``cpio`` modes that read the paths listed on stdin: copy-out and pass-through.
 _CPIO_READING_LETTERS: Final[frozenset[str]] = frozenset("op")
@@ -3403,21 +2696,6 @@ _JAR: Final[str] = "jar"
 #: ``jar`` modes that add files: create and update, as a bundle (``cf``) or option.
 _JAR_WRITING_LETTERS: Final[frozenset[str]] = frozenset("cu")
 _JAR_WRITING_LONG: Final[frozenset[str]] = frozenset({"--create", "--update"})
-
-
-def _xargs_argument_file(words: list[str]) -> str | None:
-    """The file ``xargs -a``/``--arg-file`` reads its arguments from, else None."""
-    index = 1
-    while index < len(words) and words[index].startswith("-"):
-        word = words[index]
-        if word in (_XARGS_ARGUMENT_FILE_SHORT, _XARGS_ARGUMENT_FILE_LONG):
-            return words[index + 1] if index + 1 < len(words) else None
-        if word.startswith(_XARGS_ARGUMENT_FILE_LONG + "="):
-            return word.partition("=")[2]
-        if word.startswith(_XARGS_ARGUMENT_FILE_SHORT) and not word.startswith("--"):
-            return word[len(_XARGS_ARGUMENT_FILE_SHORT) :]
-        index += 2 if word in _XARGS_VALUE_FLAGS | _XARGS_LONG_VALUE_FLAGS else 1
-    return None
 
 
 def _short_letters(arguments: list[str]) -> set[str]:

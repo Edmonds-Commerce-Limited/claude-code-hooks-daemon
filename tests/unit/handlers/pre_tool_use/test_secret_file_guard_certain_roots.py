@@ -373,20 +373,6 @@ HOME_REASSIGNED = [
     f"{_FROM_C}HOME=../x grep -R foo ~/sub",
 ]
 
-#: A script run by file argument: its content is judged, and an unreadable one is denied.
-SCRIPT_FILE_RUNS = [
-    f"{_FROM_C}bash reach.sh",
-    f"{_FROM_C}sh reach.sh",
-    f"{_FROM_C}. reach.sh",
-    f"{_FROM_C}source reach.sh",
-    f"{_FROM_C}bash ./reach.sh",
-    f"{_FROM_C}bash -e reach.sh arg",
-    f"{_FROM_C}xargs -a reach.sh grep -R foo",
-    f"{_FROM_C}xargs --arg-file=reach.sh grep -R foo",
-    f"{_FROM_C}echo 'grep -R foo ../x' > gen.sh; bash gen.sh",
-    f"{_FROM_C}. move.sh; grep -R foo sub",
-]
-
 #: Recursive archivers named with a plain root holding a protected entry.
 RECURSIVE_ARCHIVERS = [
     "python3 -m zipfile -c o.zip x",
@@ -435,8 +421,8 @@ def test_a_working_directory_or_tilde_that_cannot_be_placed_is_denied_with_a_hin
     assert _REPHRASE in reason
 
 
-@pytest.mark.parametrize("command", [*CDPATH_MOVES, *SCRIPT_FILE_RUNS, *RECURSIVE_ARCHIVERS])
-def test_a_read_through_a_script_file_cdpath_glob_or_archiver_is_denied(
+@pytest.mark.parametrize("command", [*CDPATH_MOVES, *RECURSIVE_ARCHIVERS])
+def test_a_read_through_a_cdpath_move_glob_or_archiver_is_denied(
     project: Path, command: str
 ) -> None:
     assert _judge(command, project)[0] == Decision.DENY
