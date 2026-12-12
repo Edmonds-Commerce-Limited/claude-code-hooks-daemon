@@ -104,6 +104,9 @@ class _FakeGit:
             return self._answers.get("rev_list", _ok("0\n"))
         if args[0] == "cherry":
             return self._answers.get("cherry", _ok(""))
+        if args[0] == "log":
+            # A detached worktree's HEAD reflog (#677): empty, so no commit only it holds.
+            return self._answers.get("reflog", _ok(""))
         if args[0] == "check-ignore":
             # Real `git check-ignore` exits 1 and prints nothing when no path
             # is ignored, so the default answer models that, not an error.

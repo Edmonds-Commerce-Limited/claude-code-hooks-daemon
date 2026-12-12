@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -35,6 +35,20 @@ from claude_code_hooks_daemon.utils.git_repo import GitResult
 
 #: Runs git in the worktree: ``run("status", ...)``.
 WorktreeGit = Callable[..., GitResult]
+
+
+class ReflogGitResult(Protocol):
+    """The two fields the reflog question reads off a finished git command."""
+
+    @property
+    def returncode(self) -> int: ...
+
+    @property
+    def stdout(self) -> str: ...
+
+
+#: Runs git in the worktree for the reflog question; ``worktree-reap``'s runner fits too.
+ReflogGit = Callable[..., ReflogGitResult]
 #: Whether git has locked the worktree record in a directory; raises ``OSError`` if unreadable.
 LockReader = Callable[[Path], bool]
 
@@ -88,11 +102,20 @@ POINTER_HOLD: Final[str] = (
 )
 
 
-def _reflog_hold(run: WorktreeGit) -> str:
-    """A hold when a commit only the worktree's HEAD reflog keeps would go with its record."""
+def unheld_reflog_commit(run: ReflogGit) -> str | None:
+    """The newest commit only the worktree's HEAD reflog holds, "" when none, None if unreadable.
+
+    The reflog is deleted with the worktree's record, so such a commit goes with it. The
+    scratch sweep's release and ``worktree-reap`` (#677) both ask this one question.
+    """
+    return _reflog_scan(run)[0]
+
+
+def _reflog_scan(run: ReflogGit) -> tuple[str | None, str]:
+    """:func:`unheld_reflog_commit`'s answer, and which read failed when it is None."""
     reflog = run("log", "-g", "--format=%H", "HEAD")
     if reflog.returncode != 0:
-        return UNREADABLE_HOLD.format(what="log -g HEAD")
+        return None, "log -g HEAD"
     shas = list(dict.fromkeys(line for line in reflog.stdout.split() if line))
     # The runner takes arguments only, so the commits go in bounded batches: one command
     # line holding every entry of a long reflog could overflow the OS argument limit.
@@ -101,13 +124,23 @@ def _reflog_hold(run: WorktreeGit) -> str:
         batch = shas[start : start + _REFLOG_BATCH]
         lost = _unreachable(run, batch)
         if lost is None:
-            return UNREADABLE_HOLD.format(what="rev-list of the HEAD reflog")
+            return None, "rev-list of the HEAD reflog"
         if lost:
-            return REFLOG_HOLD.format(sha=lost[0][:_SHORT_SHA])
+            return lost[0], ""
+    return "", ""
+
+
+def _reflog_hold(run: WorktreeGit) -> str:
+    """A hold when a commit only the worktree's HEAD reflog keeps would go with its record."""
+    lost, failed = _reflog_scan(run)
+    if lost is None:
+        return UNREADABLE_HOLD.format(what=failed)
+    if lost:
+        return REFLOG_HOLD.format(sha=lost[:_SHORT_SHA])
     return ""
 
 
-def _unreachable(run: WorktreeGit, shas: list[str]) -> list[str] | None:
+def _unreachable(run: ReflogGit, shas: list[str]) -> list[str] | None:
     """The commits among ``shas`` no shared ref reaches, newest first; None when unreadable.
 
     A reflog entry whose object is gone holds nothing that could be lost, so it is
