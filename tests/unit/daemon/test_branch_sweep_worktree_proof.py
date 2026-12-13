@@ -7,6 +7,7 @@ landed in the worktree during the archive step changes the tip, which the blocke
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,10 @@ def main(tmp_path: Path) -> Path:
     scratch = worktree / "untracked" / "scratch"
     scratch.mkdir(parents=True)
     (scratch / "note.txt").write_text("note\n", encoding="utf-8")
+    # Plan 00665 O10: only scratch past its TTL is disposed of.
+    old = scratch.stat().st_mtime - 48 * 3600
+    os.utime(scratch / "note.txt", (old, old))
+    os.utime(scratch, (old, old))
     return project
 
 
