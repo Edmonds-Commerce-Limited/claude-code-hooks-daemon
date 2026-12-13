@@ -1,0 +1,283 @@
+"""A verified human approval deletes one unmerged published remote branch (Plan 00665 A6, O4).
+
+Today ``delete-branch --remote-only`` accepts a merged proof or a no-value verdict. This is
+the third route, for a branch published by accident whose content survives on another
+remote branch. The owner's ruling, every clause enforced here:
+
+- The approver is a human the team configuration declares, verified on the bus by the
+  same ``verify`` check ``human_approval_check`` uses (the line comes from its
+  verifier; trust is never re-implemented). A peer's or an agent's line never counts.
+- One approval covers one remote, one branch and one FULL 40-hex tip. Two shapes name them:
+  a reply ``delete <branch>`` in a questions-room thread whose headline names the remote,
+  the branch and the tip (:func:`parse_headline`), or a top-level post
+  ``approve-delete <remote> <branch> <tip>`` (:func:`approval_statement`). Neither text
+  is kept: the bus reports a hash of the line, and that is what is compared.
+- It is used once: the event id is recorded in a ledger shared by every worktree of the
+  repository before the delete runs, and a second use is refused.
+- It lapses if the tip moves: the delete is leased on that tip (:func:`push_leased_deletes`).
+- It creates no ref: no backup branch, tag, archive or restore line.
+- It is refused unless another remote branch, confirmed on the live remote, holds the tip.
+  A tag never counts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_cleanup import push_leased_deletes
+from claude_code_hooks_daemon.core.remote_branch_proof import (
+    REMOTES_PREFIX,
+    live_remote_listing,
+    named_ref_problem,
+    surviving_holder_of,
+)
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.human_approval import (
+    DEFAULT_VERIFIER,
+    QUESTIONS_ROOM,
+    ActClass,
+    ApprovalCite,
+    CiteLedger,
+    LedgerOutcome,
+    VerifiedLine,
+    Verifier,
+    VerifyFailure,
+    reply_digest_of,
+)
+from claude_code_hooks_daemon.utils.teamchat_seat import SessionSignals, normalise_name
+
+#: The one-use record, under the daemon's untracked state directory.
+LEDGER_FILE_NAME: Final[str] = "approved-remote-deletes.json"
+
+FULL_SHA: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}")
+_HEX_TOKEN: Final[re.Pattern[str]] = re.compile(r"[0-9a-fA-F]{40}")
+_REF_TOKEN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._+@-]+/[A-Za-z0-9._/+@-]+")
+_TOKEN_EDGE: Final[str] = ".,;:!?()[]'\"`"
+
+#: ``cite -> the bus's answer about that line``. Must never raise.
+ReadLine = Callable[[ApprovalCite], "VerifiedLine | VerifyFailure"]
+
+
+class ApprovalRefusedError(Exception):
+    """The approval does not authorise this delete; nothing was deleted."""
+
+
+@dataclass(frozen=True)
+class ApprovedRemoval:
+    """A remote branch the approval deleted: where, which, at what tip, held by whom."""
+
+    remote: str
+    name: str
+    tip: str
+    holder: str
+
+
+def approval_statement(remote: str, name: str, tip: str) -> str:
+    """The text of a top-level approval post: one remote, one branch, one full tip."""
+    return f"approve-delete {remote} {name} {tip}"
+
+
+def statement_digest(statement: str) -> str:
+    """The ``body_sha256`` the bus reports for a line whose body is ``statement``."""
+    return hashlib.sha256(statement.encode("utf-8")).hexdigest()
+
+
+def parse_headline(headline: str) -> tuple[str, str, str] | None:
+    """``(remote, branch, tip)`` a thread headline names, or None unless it names exactly one.
+
+    Whitespace-separated words, with surrounding punctuation trimmed: exactly one
+    ``<remote>/<branch>`` word and exactly one 40-hex word. Zero or several of either
+    is None, so a headline never leaves a choice between candidates.
+    """
+    words = [word.strip(_TOKEN_EDGE) for word in headline.split()]
+    tips = {word.lower() for word in words if _HEX_TOKEN.fullmatch(word)}
+    refs = {word for word in words if _REF_TOKEN.fullmatch(word) and not _HEX_TOKEN.fullmatch(word)}
+    if len(tips) != 1 or len(refs) != 1:
+        return None
+    remote, _, name = next(iter(refs)).partition("/")
+    return remote, name, next(iter(tips))
+
+
+def approval_ledger(directory: Path) -> CiteLedger:
+    """The use-once ledger kept in ``directory``."""
+    return CiteLedger(lambda: directory / LEDGER_FILE_NAME)
+
+
+def shared_ledger_directory(repo: Path) -> Path:
+    """The one directory every worktree of ``repo`` keeps the ledger in: the main checkout's.
+
+    Resolved from git's common directory, so a linked worktree and the main checkout
+    agree, and an approval consumed from one is refused from the other.
+    """
+    from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+
+    result = run_git(
+        repo, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=Timeout.GIT_CONTEXT
+    )
+    common = result.stdout.strip()
+    if result.returncode != 0 or not common:
+        raise ApprovalRefusedError("the repository's shared git directory cannot be read")
+    common_dir = Path(common)
+    return get_untracked_dir(common_dir.parent if common_dir.name == ".git" else common_dir)
+
+
+def bus_reader(signals: SessionSignals, verifier: Verifier = DEFAULT_VERIFIER) -> ReadLine:
+    """The :data:`ReadLine` that asks the bus through ``human_approval_check``'s own verifier."""
+
+    def read(cite: ApprovalCite) -> VerifiedLine | VerifyFailure:
+        return verifier(signals, cite)
+
+    return read
+
+
+def approved_tip(
+    answer: object, cite: ApprovalCite, remote: str, name: str, claimed_tip: str | None
+) -> tuple[str, ApprovalCite]:
+    """The full tip a verified line approves for ``remote``/``name``, and its use-once key.
+
+    The key is the line's own cite for a top-level post, and the question thread
+    (:func:`thread_cite`) for a reply, so two replies in one thread are one approval.
+
+    Raises:
+        ApprovalRefusedError: unless a declared human's line, in the cited team's
+            questions room, names exactly this remote, branch and tip in one of the
+            two accepted shapes. ``claimed_tip`` (``--tip``), when given, must match.
+    """
+    if isinstance(answer, VerifyFailure):
+        raise ApprovalRefusedError(f"the approval is not verified: {answer.reason}")
+    if not isinstance(answer, VerifiedLine):
+        raise ApprovalRefusedError("the approval is not verified: the bus answer cannot be read")
+    if normalise_name(answer.team) != normalise_name(cite.team) or answer.event_id != cite.event_id:
+        raise ApprovalRefusedError("the bus answer names another team or line")
+    if answer.room != QUESTIONS_ROOM:
+        raise ApprovalRefusedError("the cited line is not in the team's questions room")
+    if answer.declared_human is not True:
+        raise ApprovalRefusedError("the cited line was not sent by a declared human of the team")
+    tip = _thread_tip(answer, remote, name) if answer.question else _post_tip(answer, remote, name)
+    if claimed_tip is not None and claimed_tip != tip:
+        raise ApprovalRefusedError("--tip is not the tip the approval names")
+    return tip, thread_cite(cite, answer.question) if answer.question else cite
+
+
+def thread_cite(cite: ApprovalCite, question: str) -> ApprovalCite:
+    """The use-once key of question ``question`` in ``cite``'s team."""
+    return ApprovalCite(cite.team, f"thread:{question}")
+
+
+def _post_tip(answer: VerifiedLine, remote: str, name: str) -> str:
+    """The tip a top-level ``approve-delete <remote> <branch> <tip>`` post names.
+
+    The text must hash to the bus's ``body_sha256``, say exactly this remote and branch,
+    and carry a full 40-hex tip.
+    """
+    if statement_digest(answer.text) != answer.body_sha256:
+        raise ApprovalRefusedError("the cited line's text does not match its recorded hash")
+    words = answer.text.split(" ")
+    if len(words) != 4 or words[:3] != ["approve-delete", remote, name]:
+        raise ApprovalRefusedError(
+            f"the cited line does not say `approve-delete {remote} {name} <40-hex tip>`"
+        )
+    if not FULL_SHA.fullmatch(words[3]):
+        raise ApprovalRefusedError("the approval names a tip that is not a full 40-hex SHA")
+    return words[3]
+
+
+def _thread_tip(answer: VerifiedLine, remote: str, name: str) -> str:
+    """The tip named by the headline of the thread a ``delete <branch>`` reply answers."""
+    if statement_digest(answer.text) != answer.body_sha256:
+        raise ApprovalRefusedError("the cited line's text does not match its recorded hash")
+    named = parse_headline(answer.headline)
+    if named is None:
+        raise ApprovalRefusedError(
+            "the thread headline must name exactly one remote/branch and one full 40-hex tip"
+        )
+    headline_remote, headline_name, tip = named
+    if (headline_remote, headline_name) != (remote, name):
+        raise ApprovalRefusedError(
+            f"the thread headline names `{headline_remote}/{headline_name}`, "
+            f"not `{remote}/{name}`"
+        )
+    if answer.reply_digest != reply_digest_of(f"delete {name}"):
+        raise ApprovalRefusedError(f"the reply must be exactly `delete {name}`")
+    return tip
+
+
+def _tracking_tip(repo: Path, remote: str, name: str) -> str | None:
+    result = run_git(
+        repo,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        f"{REMOTES_PREFIX}{remote}/{name}^{{commit}}",
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def delete_approved_unmerged(
+    repo: Path,
+    config: BranchesConfig,
+    default: str,
+    name: str,
+    *,
+    tip: str | None,
+    cite: ApprovalCite,
+    read_line: ReadLine,
+    ledger: CiteLedger,
+) -> ApprovedRemoval:
+    """Delete remote branch ``name`` on a verified human approval, or refuse.
+
+    ``tip`` is the ``--tip`` the caller claims; it is required for a top-level
+    ``approve-delete`` post and optional for a thread reply (the headline names it).
+
+    Raises:
+        ApprovalRefusedError: with the reason; nothing was deleted.
+    """
+    remote = config.remote
+    problem = named_ref_problem(remote, name, default, config)
+    if problem is not None:
+        raise ApprovalRefusedError(problem)
+    tip, key = approved_tip(read_line(cite), cite, remote, name, tip)
+    if ledger.used(key, frozenset({ActClass.DELETE})) is not LedgerOutcome.UNUSED:
+        raise ApprovalRefusedError(
+            "this approval was already used (or the use record cannot be read)"
+        )
+    if not FULL_SHA.fullmatch(tip):
+        raise ApprovalRefusedError("the approval names a tip that is not a full 40-hex SHA")
+    if _tracking_tip(repo, remote, name) != tip:
+        raise ApprovalRefusedError(
+            f"`{remote}/{name}` is not at the approved tip here; run `git fetch {remote}` "
+            "and ask again for the tip it holds"
+        )
+    held = surviving_holder_of(repo, remote, name, tip)
+    if held is None:
+        raise ApprovalRefusedError(
+            f"no other remote branch holds its tip, so deleting `{name}` would lose it"
+        )
+    holder, holder_sha = held
+    live, failures = live_remote_listing(repo, remote, [name, holder])
+    if live.get(name) != tip:
+        raise ApprovalRefusedError(
+            f"`{name}` is not at the approved tip on {remote} now"
+            f"{(' (' + '; '.join(failures) + ')') if failures else ''}"
+        )
+    if live.get(holder) != holder_sha:
+        raise ApprovalRefusedError(
+            f"`{holder}` no longer holds the tip on {remote}; run `git fetch {remote}` and retry"
+        )
+    consumed = ledger.consume(key, frozenset({ActClass.DELETE}))
+    if consumed is not LedgerOutcome.CONSUMED:
+        raise ApprovalRefusedError(
+            "this approval was already used (or the use record cannot be written)"
+        )
+    gone, refusals = push_leased_deletes(repo, remote, {name: tip})
+    if name not in gone:
+        raise ApprovalRefusedError("; ".join(refusals) or f"git refused the delete of `{name}`")
+    return ApprovedRemoval(remote, name, tip, holder)

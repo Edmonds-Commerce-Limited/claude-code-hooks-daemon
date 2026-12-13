@@ -28,6 +28,8 @@ all OFF by default.
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import logging
 import re
@@ -35,7 +37,7 @@ import subprocess  # nosec B404 - imported for the TimeoutExpired type only; not
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
@@ -211,6 +213,23 @@ class VerifiedLine:
     declared_human: bool
     question: str
     sent_ms: int
+    #: The line's ``body_sha256`` as ``verify`` reported it ("" when not read). A caller
+    #: that needs a line to say a specific thing compares it to the hash of that text,
+    #: so the text itself is never kept.
+    body_sha256: str = ""
+    #: The thread's headline ("" when the line is top-level or the headline is null).
+    headline: str = field(default="", repr=False)
+    #: The line's text, held in memory for a caller that must read a value out of it
+    #: (never in the repr, never logged); its sha256 is :attr:`body_sha256`.
+    text: str = field(default="", repr=False)
+    #: sha256 of the line's text, stripped and case-folded: lets a caller check a short
+    #: reply (``delete <branch>``) without the text itself being kept.
+    reply_digest: str = ""
+
+
+def reply_digest_of(text: str) -> str:
+    """The :attr:`VerifiedLine.reply_digest` of ``text``: stripped, case-folded, sha256."""
+    return hashlib.sha256(text.strip().casefold().encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -333,6 +352,10 @@ def parse_verify_answer(text: str, cite: ApprovalCite) -> VerifiedLine | VerifyF
         declared_human=True,
         question=question,
         sent_ms=document["sent_ms"],
+        body_sha256=document["body_sha256"],
+        headline=document["headline"] or "",
+        text=document["text"],
+        reply_digest=reply_digest_of(document["text"]),
     )
 
 
@@ -479,18 +502,47 @@ class CiteLedger:
         )
 
     def consume(self, cite: ApprovalCite, acts: frozenset[ActClass]) -> LedgerOutcome:
-        """Check and record in one locked step."""
+        """Check and record in one locked step.
+
+        Locked against other threads (a process lock) and other processes (an
+        ``flock`` on a sidecar file), so two daemons or CLI runs sharing one ledger
+        cannot both consume the same cite.
+        """
         with _LEDGER_LOCK:
-            entries = self._load()
-            if entries is None:
+            path = self._resolve()
+            if path is None:
                 return LedgerOutcome.UNAVAILABLE
-            wanted = _keys(cite, acts)
-            if wanted.intersection(entries):
-                return LedgerOutcome.ALREADY_USED
-            body = _bounded_body([*entries, *sorted(wanted)], must_keep=len(wanted))
-            if body is None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                lock = path.with_name(path.name + ".lock").open("a+")
+            except OSError as exc:
+                log_and_continue(
+                    logger, exc, reason="the ledger lock cannot be opened, so the cite is refused"
+                )
                 return LedgerOutcome.UNAVAILABLE
-            return LedgerOutcome.CONSUMED if self._save(body) else LedgerOutcome.UNAVAILABLE
+            with lock:
+                try:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                except OSError as exc:
+                    log_and_continue(
+                        logger,
+                        exc,
+                        reason="the ledger lock cannot be taken, so the cite is refused",
+                    )
+                    return LedgerOutcome.UNAVAILABLE
+                return self._consume_locked(cite, acts)
+
+    def _consume_locked(self, cite: ApprovalCite, acts: frozenset[ActClass]) -> LedgerOutcome:
+        entries = self._load()
+        if entries is None:
+            return LedgerOutcome.UNAVAILABLE
+        wanted = _keys(cite, acts)
+        if wanted.intersection(entries):
+            return LedgerOutcome.ALREADY_USED
+        body = _bounded_body([*entries, *sorted(wanted)], must_keep=len(wanted))
+        if body is None:
+            return LedgerOutcome.UNAVAILABLE
+        return LedgerOutcome.CONSUMED if self._save(body) else LedgerOutcome.UNAVAILABLE
 
     def _resolve(self) -> Path | None:
         try:

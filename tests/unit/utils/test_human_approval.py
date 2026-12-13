@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.utils.human_approval import (
     is_armed,
     parse_cite,
     parse_verify_answer,
+    reply_digest_of,
 )
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     RUNTIME_ENV_VAR,
@@ -99,6 +100,10 @@ def human_line(**overrides: Any) -> VerifiedLine:
         "declared_human": True,
         "question": "Q7",
         "sent_ms": fx.SENT_MS,
+        "body_sha256": "0" * 64,
+        "headline": "",
+        "text": "yes, go ahead",
+        "reply_digest": reply_digest_of("yes, go ahead"),
     }
     fields.update(overrides)
     return VerifiedLine(**fields)
@@ -857,7 +862,8 @@ class TestSingleUse:
 
         monkeypatch.setattr(Path, "replace", refuse)
         assert CiteLedger(lambda: path).consume(CITE, PUSH) is LedgerOutcome.UNAVAILABLE
-        assert list(state.iterdir()) == []
+        # Only the lock's sidecar file stays; no temporary copy of the ledger does.
+        assert [entry.name for entry in state.iterdir()] == ["ledger.json.lock"]
 
     def test_a_ledger_under_a_file_is_unreadable_and_refuses(self, tmp_path: Path) -> None:
         blocker = tmp_path / "file"

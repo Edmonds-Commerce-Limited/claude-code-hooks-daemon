@@ -281,6 +281,24 @@ def _surviving_holder(
     return None
 
 
+def surviving_holder_of(
+    directory: Path, remote: str, name: str, tip: str
+) -> tuple[str, str] | None:
+    """Another remote branch that holds ``tip``, as ``(branch name, tracking sha)``, else None.
+
+    The tracking refs are read (a tag never counts), the branch itself and the ``HEAD``
+    alias are skipped, and the caller confirms the returned sha against the live remote.
+    """
+    refs = _listed_refs(directory, [f"{REMOTES_PREFIX}{remote}"])
+    if refs is None:
+        return None
+    prefix = f"{REMOTES_PREFIX}{remote}/"
+    holder = _surviving_holder(directory, tip, f"{prefix}{name}", refs, remote, ())
+    if holder is None:
+        return None
+    return holder.removeprefix(prefix), refs[holder][0]
+
+
 class ProofUnavailableError(RuntimeError):
     """Git failed while judging a branch, so its answer is unknown and must not be cached."""
 
