@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -124,14 +125,15 @@ class TestClean:
             cmd_branch_sweep(_args(project, clean=True, apply=True))
             assert clean.call_args.kwargs["dry_run"] is False
 
-    def test_clean_deletes_and_prints_a_restore_line(
+    def test_clean_of_a_merged_branch_prints_one_held_by_line_and_no_restore_line(
         self, project: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         assert cmd_branch_sweep(_args(project, clean=True, apply=True)) == 0
         out = capsys.readouterr().out
         assert "done" not in _heads(project)
         assert "work" in _heads(project)
-        assert "git branch done " in out
+        assert re.search(r"done at [0-9a-f]{12}, held by \S+", out)
+        assert "git branch done " not in out
         assert "bundle" not in out
 
     def test_nothing_to_clean_says_so(
