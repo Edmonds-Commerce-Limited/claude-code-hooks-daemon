@@ -98,7 +98,8 @@ Each line is checked by a test or a measurement.
 ### Phase 3: The remaining gaps
 
 - [ ] 🔄 **Task 3.1**: One unit per "needs building" row in the gap table, each with its failing test first. Set 1:
-  A1, A13, A2, A6 and B10 merged. Set 2: groups A and D merged; G9 and group C in build.
+  A1, A13, A2, A6 and B10 merged. Set 2: groups A, C and D and C8 merged; G9, N979 with the multi-name delete,
+  and the GraphQL route reviewed and with the release seat.
 
 ### Phase 4: Prove it
 
