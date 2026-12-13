@@ -283,7 +283,8 @@ class TestUnparkedTip:
     def test_clean_remote_deletes_it(self, unparked: Path) -> None:
         report = branch_cleanup.clean_sweep(unparked, _config(), dry_run=False, remote=True)
         assert report.deleted_remote == ("origin/feat",), report.skipped
-        assert any(":refs/heads/feat" in line for line in report.commands)
+        assert any(line.startswith("origin/feat at ") for line in report.commands)
+        assert not any("git push" in line for line in report.commands)
 
 
 class TestLocalCopy:
@@ -297,7 +298,7 @@ class TestLocalCopy:
         assert verdict.tier == branch_safety.TIER_PARK_CARRIED
         assert verdict.is_safe
 
-    def test_delete_branch_deletes_it_with_a_restore_line(self, repo: Path) -> None:
+    def test_delete_branch_deletes_it_with_a_report_line_and_no_restore(self, repo: Path) -> None:
         _work(repo, "feat")
         _merge(repo, "feat")
         _park(repo, "feat")
@@ -305,9 +306,11 @@ class TestLocalCopy:
         report = branch_safety.delete_branches(repo, ["feat"], content_tier=False)
         assert report.deleted == ("feat",), report.blockers
         assert report.classifications[0].tier == branch_safety.TIER_PARK_CARRIED
-        assert report.restore_commands == (f"git branch feat {tip}",)
+        assert report.restore_commands == ()
+        (line,) = report.report_lines
+        assert line.startswith(f"feat at {tip[:12]}, held by ")
 
-    def test_clean_deletes_the_local_and_remote_copy_with_restore_lines(self, repo: Path) -> None:
+    def test_clean_deletes_the_local_and_remote_copy_with_report_lines(self, repo: Path) -> None:
         _work(repo, "feat")
         _merge(repo, "feat")
         _park(repo, "feat")
@@ -316,8 +319,9 @@ class TestLocalCopy:
         report = branch_cleanup.clean_sweep(repo, _config(), dry_run=False, remote=True)
         assert report.deleted == ("feat",), report.skipped
         assert report.deleted_remote == ("origin/feat",), report.skipped
-        assert f"git branch feat {tip}" in report.commands
-        assert f"git push origin {tip}:refs/heads/feat" in report.commands
+        assert any(line.startswith(f"feat at {tip[:12]}, held by ") for line in report.commands)
+        assert f"origin/feat at {tip[:12]}, held by origin/main" in report.commands
+        assert not any("git branch" in line or "git push" in line for line in report.commands)
 
     def test_a_squash_merged_branch_parked_after_is_patch_equivalent_locally(
         self, repo: Path

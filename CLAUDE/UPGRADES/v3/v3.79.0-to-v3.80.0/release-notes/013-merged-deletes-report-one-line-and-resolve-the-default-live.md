@@ -1,0 +1,8 @@
+# Callout: A merged delete reports one line, and the remote default is read live
+
+**Plan**: 00665
+**Audience**: everyone
+
+**No restore line.** A delete of a merged branch used to print a restore command: `git branch <name> <sha>` for a local branch and `git push <remote> <sha>:refs/heads/<name>` for a remote one. Those lines are gone from every merged-delete path (`delete-branch`, `delete-branch --remote-only`, `branch-sweep --clean` and `--clean --remote`, the cleanup after a merge, the worktree reap and prune). Each deleted branch now gets one report line, `<branch> at <short tip>, held by <ref>`, naming the ref that holds its commits (for example `origin/main`). The line is a record of what went, not a way back. The remote delete still holds its lease on the proven tip, so a commit pushed after the proof is never lost. The `delete-branch --format json` output gains `deleted_held_by`; its `restore` list is empty for a merged delete. A branch removed by a reviewer's no-value verdict still prints its restore line, because no ref holds its content.
+
+**The remote default is read live.** A remote delete used to confirm the default branch from the clone's cached `refs/remotes/<remote>/HEAD`, which stays at the old default when the remote's HEAD moves. With `branches.default: auto` the proof now asks the remote (`git ls-remote --symref <remote> HEAD`) for every delete, and refuses when that answer differs from the default it was handed or when the remote cannot be reached. A branch merged only into the old default is therefore refused; run `git remote set-head <remote> --auto` and retry, or name the branch in `branches.default`. A named `branches.default` is used as written.

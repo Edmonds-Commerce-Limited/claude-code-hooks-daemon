@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.config.models import BRANCH_DEFAULT_AUTO, BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_inventory import (
     merge_proof_key,
@@ -80,7 +80,7 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, SEE_SUBMODULES, run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
-from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs
+from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs, remote_git_env
 
 logger = logging.getLogger(__name__)
 
@@ -939,6 +939,32 @@ def proof_listing_timeout() -> float:
     return scaled_timeout(Timeout.GIT_CONTEXT, Timeout.GIT_REMOTE_PROOF_LISTING_MAX)
 
 
+def live_remote_default(directory: Path, remote: str) -> tuple[str | None, str]:
+    """``(branch, why)``: the branch ``remote``'s HEAD names right now, read live.
+
+    One ``git ls-remote --symref <remote> HEAD``; nothing is read from the clone's
+    cached ``refs/remotes/<remote>/HEAD``, which goes stale when the remote's default
+    moves. ``branch`` is None, with the reason in ``why``, when the remote cannot be
+    reached or names no branch.
+    """
+    result = run_git(
+        directory,
+        "ls-remote",
+        "--symref",
+        remote,
+        "HEAD",
+        timeout=proof_listing_timeout(),
+        env=remote_git_env(),
+    )
+    if result.returncode != 0:
+        return None, result.stderr.strip() or f"git ls-remote exited {result.returncode}"
+    for line in result.stdout.splitlines():
+        target, _, subject = line.removeprefix("ref: ").partition("\t")
+        if line.startswith("ref: ") and subject == "HEAD" and target.startswith(HEADS_PREFIX):
+            return target.removeprefix(HEADS_PREFIX), ""
+    return None, f"{remote} reports no default branch"
+
+
 def live_remote_listing(
     directory: Path, remote: str, names: list[str], *, timeout: float = Timeout.GIT_CONTEXT
 ) -> tuple[dict[str, str], list[str]]:
@@ -1222,18 +1248,29 @@ def prove_remote_merged(
             evidence={},
         )
     directory = Path(top.stdout.strip())
-    remote_default = resolve_remote_default_branch(branches, directory, remote=remote)
+    # A named ``branches.default`` is the owner's word; ``auto`` is read from the remote
+    # itself, every time, never from the clone's cached ``refs/remotes/<remote>/HEAD``.
+    why = ""
+    if branches.default == BRANCH_DEFAULT_AUTO:
+        remote_default, why = live_remote_default(directory, remote)
+    else:
+        remote_default = resolve_remote_default_branch(branches, directory, remote=remote)
     if remote_default != default:
-        known = f"`{remote_default}`" if remote_default else "unknown here"
+        if remote_default:
+            reason = (
+                f"`{default}` is not confirmed as {remote}'s default branch (its live default "
+                f"is `{remote_default}`; the default is read from {remote} for every delete, "
+                f"so use that branch or set `branches.default`)"
+            )
+        else:
+            reason = (
+                f"{remote}'s default branch could not be read live ({why or 'unknown'}), so "
+                f"`{default}` is not confirmed as it"
+            )
         return RemoteProof(
             tips={},
             problems={
-                name: (
-                    f"`{default}` is not confirmed as {remote}'s default branch ({known}: "
-                    f"`branches.default: auto` reads only `refs/remotes/{remote}/HEAD`; run "
-                    f"`git remote set-head {remote} --auto` or set `branches.default`), so "
-                    f"`{name}` is unchecked"
-                )
+                name: f"the remote tip of `{name}` could not be confirmed as merged: {reason}"
                 for name in names
             },
             evidence={},

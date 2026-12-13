@@ -393,12 +393,15 @@ class TestWorktreeBlockers:
 
 
 class TestCleanupAfterMerge:
-    def test_act_deletes_a_merged_branch_and_prints_the_restore_line(self, repo: Path) -> None:
+    def test_act_deletes_a_merged_branch_and_reports_one_line_with_no_restore(
+        self, repo: Path
+    ) -> None:
         tip = _merged(repo, "feat")
         report = cleanup_after_merge(repo, ["feat"], config=_CONFIG, target="main", mode="act")
         assert report.deleted == ("feat",)
         assert "feat" not in _branches(repo)
-        assert f"git branch feat {tip}" in report.commands
+        assert f"feat at {tip[:12]}, held by main" in report.commands
+        assert not any("git branch" in line or "git push" in line for line in report.commands)
 
     def test_advise_deletes_nothing_and_names_the_command(self, repo: Path) -> None:
         _merged(repo, "feat")
@@ -455,13 +458,13 @@ class TestCleanupAfterMerge:
         assert "release/1" in _branches(repo)
         assert any("integration line" in line for line in report.skipped)
 
-    def test_a_line_merged_into_the_default_is_deleted_with_its_restore_line(
+    def test_a_line_merged_into_the_default_is_deleted_with_its_report_line(
         self, repo: Path
     ) -> None:
         tip = _merged(repo, "release/1")
         report = cleanup_after_merge(repo, ["release/1"], config=_CONFIG, target="main", mode="act")
         assert report.deleted == ("release/1",)
-        assert f"git branch release/1 {tip}" in report.commands
+        assert f"release/1 at {tip[:12]}, held by main" in report.commands
         assert "release/1" not in _branches(repo)
 
     def test_the_resolved_default_is_never_deleted_when_the_target_is_a_line(
@@ -487,7 +490,7 @@ class TestCleanSweep:
         assert "feat" in _branches(repo)
         assert any("feat" in line for line in report.commands)
 
-    def test_deletes_merged_and_patch_equivalent_and_prints_a_restore_line_each(
+    def test_deletes_merged_and_patch_equivalent_and_reports_a_line_each_with_no_restore(
         self, repo: Path, tmp_path: Path
     ) -> None:
         feat_tip = _merged(repo, "feat")
@@ -497,8 +500,9 @@ class TestCleanSweep:
         report = clean_sweep(repo, _CONFIG, dry_run=False)
         assert set(report.deleted) == {"feat", "picked"}
         assert "novel" in _branches(repo)
-        assert f"git branch feat {feat_tip}" in report.commands
-        assert f"git branch picked {picked_tip}" in report.commands
+        assert f"feat at {feat_tip[:12]}, held by main" in report.commands
+        assert f"picked at {picked_tip[:12]}, held by main" in report.commands
+        assert not any("git branch" in line or "git push" in line for line in report.commands)
 
     def test_the_sweep_never_offers_an_integration_line(self, repo: Path, tmp_path: Path) -> None:
         _merged(repo, "release/1")
@@ -688,11 +692,13 @@ class TestFailuresAndEdges:
 class TestDeleteIfMerged:
     """The WorktreeRemove branch step (Plan 00558 Task 3.2)."""
 
-    def test_a_merged_branch_is_deleted_with_its_restore_line(self, repo: Path) -> None:
+    def test_a_merged_branch_is_deleted_with_one_report_line_and_no_restore(
+        self, repo: Path
+    ) -> None:
         tip = _merged(repo, "feat")
         report = branch_cleanup.delete_if_merged(repo, "feat", config=_CONFIG, default="main")
         assert report.deleted == ("feat",)
-        assert report.commands == (f"git branch feat {tip}",)
+        assert report.commands == (f"feat at {tip[:12]}, held by main",)
         assert "feat" not in _branches(repo)
 
     def test_a_branch_merged_into_an_integration_line_is_deleted(self, repo: Path) -> None:
@@ -709,7 +715,7 @@ class TestDeleteIfMerged:
         tip = _merged(repo, "release/1")
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
         assert report.deleted == ("release/1",)
-        assert report.commands == (f"git branch release/1 {tip}",)
+        assert report.commands == (f"release/1 at {tip[:12]}, held by main",)
         assert "release/1" not in _branches(repo)
 
     def test_an_unmerged_line_is_refused_as_not_yet_merged_into_the_default(

@@ -4,12 +4,12 @@ Plan 00558 Task 3.1 (DESIGN.md section 7). Two callers share this module so they
 cannot disagree about what is safe:
 
 - the ``cleanup_after_merge`` PostToolUse handler deletes ONLY the merged tier
-  (every commit reachable from the merge target) and prints the
-  ``git branch <name> <sha>`` restore line. It never
+  (every commit reachable from the merge target) and reports one line per delete
+  (branch, short tip, the ref that holds it); no restore command. It never
   removes a worktree: ``git worktree remove`` deletes ignored files, and that loss
   is issue #155. It advises instead.
 - ``branch-sweep --clean`` deletes the merged AND patch-equivalent tiers, printing
-  the same restore lines, and removes a linked worktree only when it is clean and every
+  the same report lines, and removes a linked worktree only when it is clean and every
   ignored file in it lies under a regenerable store
   (``branches.cleanup_after_merge.regenerable``).
 
@@ -727,7 +727,7 @@ def remote_delete_advice(
     """What to tell a person about the remote copy of ``name``, when the remote holds one.
 
     The runnable line is the leased route (``delete-branch --remote-only``, which holds
-    a lease on the proven tip and prints the restore line), and only when the
+    a lease on the proven tip and reports one line), and only when the
     remote-delete guard's own proof (:func:`prove_remote_merged`) accepts the branch.
     Otherwise owner-only wording, which is advice and not a command.
 
@@ -892,7 +892,7 @@ def cleanup_after_merge(
 ) -> CleanupReport:
     """Delete (``act``) or advise deleting the branches just merged into ``target``.
 
-    Only the merged tiers are deleted: the restore line is printed. A worktree holding the branch, and a patch-equivalent branch, are
+    Only the merged tiers are deleted: one report line is printed. A worktree holding the branch, and a patch-equivalent branch, are
     only ever advised.
 
     ``default`` is the resolved default branch. It is never deleted, even when
@@ -976,7 +976,7 @@ def cleanup_after_merge(
                 continue
             park_cleared += _clear_parks(repo, [name], before)
             deleted.append(name)
-            commands.append(f"git branch {shlex.quote(name)} {verdict.tip}")
+            commands.append(verdict.delete_report_line)
         remote = remote_delete_advice(repo, config, protected_default, name, prove=False)
         if remote is not None:
             commands.append(remote)
@@ -1013,7 +1013,7 @@ def delete_if_merged(
     another line is left alone.
 
     The WorktreeRemove cleanup (DESIGN.md section 8). Only the merged tiers are
-    deleted (the restore line is printed); anything else
+    deleted (one report line is printed); anything else
     is left for ``branch-sweep --clean``.
 
     Raises:
@@ -1050,7 +1050,7 @@ def delete_if_merged(
     if name not in report.deleted:
         return CleanupReport(skipped=tuple(f"{name}: {b}" for b in report.blockers))
     park_cleared = _clear_parks(repo, [name], before)
-    commands = [f"git branch {shlex.quote(name)} {verdict.tip}"]
+    commands = [verdict.delete_report_line]
     remote = remote_delete_advice(repo, config, default, name, prove=False)
     if remote is not None:
         commands.append(remote)
@@ -1503,7 +1503,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
         deleted = report.deleted
         outcome.park_cleared += _clear_parks(repo, deleted, before)
         outcome.skipped += report.blockers
-        outcome.commands += report.restore_commands
+        outcome.commands += report.report_lines
     outcome.deleted += deleted
     outcome.remaining += [name for name in local if name not in deleted]
     if tips:
@@ -1512,8 +1512,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
         outcome.deleted_remote += [f"{config.remote}/{name}" for name in gone]
         outcome.remaining += [name for name in tips if name not in gone]
         outcome.commands += [
-            f"git push {shlex.quote(config.remote)} {shlex.quote(f'{tips[name]}:{branch_ref(name)}')}"
-            for name in gone
+            _remote_report_line(config.remote, name, tips[name], plan.default) for name in gone
         ]
     for name in deleted:
         advice = remote_delete_advice(repo, config, plan.default, name)
@@ -1669,7 +1668,7 @@ def delete_remote_branches(
     (:func:`prove_remote_merged`, including the surviving-content tier), with the whole
     batch as ``also_deleting`` so no branch vouches for another. An accepted branch is
     deleted under a lease on its proven tip (:func:`push_leased_deletes`) and reported with
-    the ``git push <remote> <sha>:refs/heads/<name>`` line that restores it. A refused
+    one report line (remote branch, short tip, holder). A refused
     name is reported in ``skipped`` with the reason and nothing is pushed for it.
     """
     unique = list(dict.fromkeys(branch_name(name) for name in names))
@@ -1699,10 +1698,19 @@ def delete_remote_branches(
     return CleanupReport(
         skipped=tuple(refused),
         commands=tuple(
-            f"git push {config.remote} {tips[name]}:{branch_ref(name)}" for name in gone
+            _remote_report_line(config.remote, name, tips[name], default) for name in gone
         ),
         deleted_remote=tuple(f"{config.remote}/{name}" for name in gone),
     )
+
+
+def _remote_report_line(remote: str, name: str, tip: str, default: str) -> str:
+    """The one report line for a merged remote delete: branch, short tip and holder.
+
+    The proof accepted the branch against the default (or an integration line), so the
+    default is named; there is no restore command, the content is held there.
+    """
+    return f"{remote}/{name} at {tip[:12]}, held by {remote}/{default}"
 
 
 def push_leased_deletes(

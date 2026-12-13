@@ -988,8 +988,8 @@ def _delete_landed_branch(
         return ReapOutcome(
             state.name, removed=True, branch_removed=False, detail=f"{kept}: {reasons}"
         )
-    restore = "; ".join(report.restore_commands)
-    suffix = f" (restore: {restore})" if restore else ""
+    held = "; ".join(report.report_lines)
+    suffix = f" ({held})" if held else ""
     return ReapOutcome(
         state.name,
         removed=True,
@@ -1212,6 +1212,6 @@ def prune_branch(
             kept=True,
             detail=f"kept the branch {branch.name}: {'; '.join(report.blockers) or 'not deleted'}",
         )
-    restore = "; ".join(report.restore_commands)
-    suffix = f" (restore: {restore})" if restore else ""
+    held = "; ".join(report.report_lines)
+    suffix = f" ({held})" if held else ""
     return PruneOutcome(branch.name, deleted=True, detail=f"deleted branch {branch.name}{suffix}")

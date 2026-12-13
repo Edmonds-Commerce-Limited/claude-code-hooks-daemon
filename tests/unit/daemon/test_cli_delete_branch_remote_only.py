@@ -74,13 +74,21 @@ def test_the_flag_is_parsed() -> None:
     assert args.remote_only is True
 
 
-def test_a_proven_branch_is_deleted_and_its_restore_line_printed(
+def test_a_proven_branch_is_deleted_and_one_report_line_printed(
     clone: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    tip = subprocess.run(
+        ["git", "-C", str(clone), "rev-parse", "refs/remotes/origin/dup"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=git_setup_timeout(),
+    ).stdout.strip()
     assert cmd_delete_branch(_args(clone, ["dup"])) == 0
     out = capsys.readouterr().out
     assert "Deleted remote branch(es): origin/dup" in out
-    assert ":refs/heads/dup" in out
+    assert f"origin/dup at {tip[:12]}, held by origin/main" in out
+    assert "git push" not in out
     assert "refs/heads/dup" not in _heads(clone)
 
 

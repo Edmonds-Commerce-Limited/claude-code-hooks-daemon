@@ -335,6 +335,21 @@ class BranchClassification:
     held_by: str = ""
 
     @property
+    def delete_report_line(self) -> str:
+        """``<branch> at <short tip>, held by <ref>``: what a merged delete reports.
+
+        It is a record of what went and where its content is, never a command that
+        brings the branch back.
+        """
+        if self.proven_against:
+            holder = self.proven_against.removeprefix("refs/heads/").removeprefix("refs/remotes/")
+        elif self.held_by:
+            holder = self.held_by.replace(": ", "/", 1)
+        else:
+            holder = "the default branch"
+        return f"{self.name} at {self.tip[:12]}, held by {holder}"
+
+    @property
     def is_safe(self) -> bool:
         """True only when a proof tier was reached and nothing refused it."""
         return self.refusal is None and self.tier in (
@@ -358,23 +373,36 @@ class DeletionReport:
     refused: bool = False
     blockers: tuple[str, ...] = field(default_factory=tuple)
 
+    def _deleted_with_tip(self, *, voted: bool) -> list[BranchClassification]:
+        """Deleted classifications that carry a tip, split by the no-value (voted) tier."""
+        # Imported here: ``branch_reject`` is a large module that imports this one.
+        from claude_code_hooks_daemon.core.branch_reject import TIER_REJECTED_VOTED
+
+        by_name = {c.name: c for c in self.classifications}
+        found = (by_name.get(name) for name in self.deleted)
+        return [
+            c for c in found if c is not None and c.tip and (c.tier == TIER_REJECTED_VOTED) is voted
+        ]
+
     @property
     def restore_commands(self) -> tuple[str, ...]:
-        """One ``git branch <name> <sha>`` per deleted branch, from the tip the proof named.
+        """One ``git branch <name> <sha>`` per branch deleted by a no-value verdict.
 
-        The machine-written record of what each delete removed. A proven delete
-        keeps the branch's content on the protected ref (its commits, its patches or
-        its net change) or on a remote, so this is a pointer back to the exact tip, valid while git still
-        holds the commit, and not a recovery copy a delete may lean on.
+        Only a branch whose content is held nowhere (a reviewer's no-value verdict)
+        gets a pointer back to its tip. A merged delete gets none: see :attr:`report_lines`.
         """
-        by_name = {c.name: c for c in self.classifications}
-        lines: list[str] = []
-        for name in self.deleted:
-            c = by_name.get(name)
-            if c is None or not c.tip:
-                continue
-            lines.append(f"git branch {shlex.quote(name)} {c.tip}")
-        return tuple(lines)
+        return tuple(
+            f"git branch {shlex.quote(c.name)} {c.tip}" for c in self._deleted_with_tip(voted=True)
+        )
+
+    @property
+    def report_lines(self) -> tuple[str, ...]:
+        """One line per merged delete: the branch, its short tip, and the ref that holds it.
+
+        There is no restore command: a merged branch's content is held by the ref
+        named, so the line is a record of what went, not a way back.
+        """
+        return tuple(c.delete_report_line for c in self._deleted_with_tip(voted=False))
 
 
 def _git(

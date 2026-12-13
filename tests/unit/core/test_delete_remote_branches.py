@@ -61,11 +61,12 @@ def _remote_heads(work: Path) -> str:
     return _out(work, "ls-remote", "--heads", "origin")
 
 
-def test_a_proven_branch_is_deleted_with_a_restore_line_at_its_tip(clone: Path) -> None:
+def test_a_proven_branch_is_deleted_with_one_report_line_and_no_restore(clone: Path) -> None:
     tip = _out(clone, "rev-parse", "origin/dup").strip()
     report = delete_remote_branches(clone, BranchesConfig(), "main", ["dup"])
     assert report.deleted_remote == ("origin/dup",)
-    assert report.commands == (f"git push origin {tip}:refs/heads/dup",)
+    assert report.commands == (f"origin/dup at {tip[:12]}, held by origin/main",)
+    assert not any("git push" in line for line in report.commands)
     assert "refs/heads/dup" not in _remote_heads(clone)
 
 
