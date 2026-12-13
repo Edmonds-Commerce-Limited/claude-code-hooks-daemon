@@ -60,6 +60,32 @@ class TestSupersededReason:
             repo, "old", reason="Superseded by newer", remote="origin", superseded_by="newer"
         )
         assert result.sha == _git(repo, "rev-parse", "old")
+        assert "Parked-Reason: Superseded by newer" in _git(repo, "log", "-1", "--format=%B", "old")
+
+    def test_the_branch_itself_is_not_its_own_superseding_ref(self, repo: Path) -> None:
+        before = _git(repo, "rev-parse", "old")
+        for ref in ("old", "refs/heads/old", "origin/old", "refs/remotes/origin/old"):
+            with pytest.raises(BranchParkError, match="is the branch itself"):
+                park_branch(repo, "old", reason="superseded", remote="origin", superseded_by=ref)
+        assert _git(repo, "rev-parse", "old") == before
+
+    def test_a_ref_at_the_branch_tip_is_refused(self, repo: Path) -> None:
+        _git(repo, "branch", "same", "old")
+        _git(repo, "tag", "at-tip", "old")
+        for ref in ("same", "at-tip"):
+            with pytest.raises(BranchParkError, match="own history"):
+                park_branch(repo, "old", reason="superseded", remote="origin", superseded_by=ref)
+
+    def test_head_on_the_branch_is_refused(self, repo: Path) -> None:
+        _git(repo, "checkout", "-q", "old")
+        with pytest.raises(BranchParkError, match="own history"):
+            park_branch(repo, "old", reason="superseded", remote="origin", superseded_by="HEAD")
+
+    def test_a_ref_at_the_content_tip_of_a_parked_branch_is_refused(self, repo: Path) -> None:
+        _git(repo, "tag", "content", "old")
+        park_branch(repo, "old", reason="waiting", remote="origin")
+        with pytest.raises(BranchParkError, match="own history"):
+            park_branch(repo, "old", reason="superseded", remote="origin", superseded_by="content")
 
     def test_a_ref_that_does_not_contain_the_branch_is_refused_with_the_reason(
         self, repo: Path
@@ -78,13 +104,16 @@ class TestSupersededReason:
     def test_park_commits_on_the_branch_do_not_defeat_the_proof(self, repo: Path) -> None:
         park_branch(repo, "old", reason="waiting", remote="origin")
         park_branch(repo, "old", reason="superseded", remote="origin", superseded_by="newer")
+        assert "Parked-Reason: superseded" in _git(repo, "log", "-1", "--format=%B", "old")
 
     def test_a_reason_that_does_not_claim_supersession_needs_no_ref(self, repo: Path) -> None:
         park_branch(repo, "old", reason="waiting for review", remote="origin")
+        assert "Parked-Reason: waiting for review" in _git(repo, "log", "-1", "--format=%B", "old")
 
     def test_clear_needs_no_ref(self, repo: Path) -> None:
         park_branch(repo, "old", reason="waiting", remote="origin")
         park_branch(repo, "old", reason=None, remote="origin", clear=True)
+        assert "Unparked:" in _git(repo, "log", "-1", "--format=%B", "old")
 
 
 class TestCli:

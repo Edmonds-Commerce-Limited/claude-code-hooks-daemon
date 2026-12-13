@@ -1019,7 +1019,7 @@ def _push_failure(pushed: subprocess.CompletedProcess[str]) -> str:
         return (
             f"git push timed out (limit {Timeout.GIT_PUSH_HOOK:g}s before load scaling; a "
             "slow pre-push hook counts against it): the park commit is kept locally and "
-            "was not pushed"
+            "may not have been pushed (a push killed after its hook can still land)"
         )
     return pushed.stderr.strip() or "git push failed"
 
@@ -1163,13 +1163,14 @@ _SUPERSEDED_CLAIM = re.compile(r"\bsuperseded\b", re.IGNORECASE)
 
 
 def _require_superseding_proof(
-    repo: Path, tip: str, reason: str, superseded_by: str | None
+    repo: Path, name: str, remote: str, tip: str, reason: str, superseded_by: str | None
 ) -> None:
     """Refuse a park whose reason claims supersession without a ref that contains it.
 
-    The branch is superseded only when ``superseded_by`` names an existing ref holding
-    all of its work: every commit of ``superseded_by..tip`` is a park commit, which
-    changes nothing (:func:`walk_park_range`).
+    The branch is superseded only when ``superseded_by`` names an existing ref, other
+    than the branch itself or a ref in its own history, holding all of its work: every
+    commit of ``superseded_by..tip`` is a park commit, which changes nothing
+    (:func:`walk_park_range`).
     """
     if _SUPERSEDED_CLAIM.search(reason) is None:
         return
@@ -1178,10 +1179,26 @@ def _require_superseding_proof(
             "the reason claims the branch is superseded; name the superseding ref with "
             "--superseded-by <ref> so the claim can be proved, or give a different reason"
         )
+    itself = {
+        name,
+        f"{remote}/{name}",
+        f"{_HEADS}{name}",
+        f"{_REMOTES}{remote}/{name}",
+    }
+    if superseded_by in itself:
+        raise BranchParkError(
+            f"--superseded-by {superseded_by} is the branch itself, which cannot supersede it"
+        )
     found = run_git(repo, "rev-parse", "--verify", "--quiet", f"{superseded_by}^{{commit}}")
     if found.returncode != 0:
         raise BranchParkError(f"--superseded-by {superseded_by}: no such ref")
-    walked = walk_park_range(repo, found.stdout.strip(), tip, timeout=Timeout.GIT_CONTEXT)
+    superseding = found.stdout.strip()
+    if run_git(repo, "merge-base", "--is-ancestor", superseding, tip).returncode == 0:
+        raise BranchParkError(
+            f"--superseded-by {superseded_by} is at or behind the branch tip, so it is the "
+            "branch's own history and cannot supersede it"
+        )
+    walked = walk_park_range(repo, superseding, tip, timeout=Timeout.GIT_CONTEXT)
     if walked is None:
         raise BranchParkError(
             f"--superseded-by {superseded_by}: git could not prove containment; nothing changed"
@@ -1241,7 +1258,9 @@ def park_branch(
         if remote_tip.returncode != 0:
             raise BranchParkError(f"no local branch {name} and no {remote}/{name}")
         if not clear:
-            _require_superseding_proof(repo, remote_tip.stdout.strip(), stripped, superseded_by)
+            _require_superseding_proof(
+                repo, name, remote, remote_tip.stdout.strip(), stripped, superseded_by
+            )
         return _park_remote_only(
             repo,
             name,
@@ -1254,7 +1273,7 @@ def park_branch(
         )
     old = verified.stdout.strip()
     if not clear:
-        _require_superseding_proof(repo, old, stripped, superseded_by)
+        _require_superseding_proof(repo, name, remote, old, stripped, superseded_by)
     if clear and _is_record_only_park(repo, name, old):
         clear_park_record(repo, name)
         return ParkResult(old, False, None, None, local_only=True)

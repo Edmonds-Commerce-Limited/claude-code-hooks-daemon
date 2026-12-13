@@ -62,8 +62,6 @@ from claude_code_hooks_daemon.utils.git_repo import (
 
 logger = logging.getLogger(__name__)
 
-_SECONDS_PER_DAY: Final[float] = 86400.0
-
 #: Printed with a merged finding made while the main worktree is unknown.
 _MAIN_UNREADABLE_NOTE: Final[str] = (
     "the main worktree could not be read, so this may be the main checkout's own branch; "

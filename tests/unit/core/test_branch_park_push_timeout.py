@@ -90,3 +90,25 @@ class TestPushTimeout:
         assert f"{Timeout.GIT_PUSH_HOOK:g}" in result.push_error
         assert "pre-push" in result.push_error
         assert result.retry_command == "git push origin work"
+        assert "may not have been pushed" in result.push_error
+        assert _git(repo, "rev-parse", "work") == result.sha
+        assert "Parked-Reason: r" in _git(repo, "log", "-1", "--format=%B", "work")
+
+    def test_a_remote_only_push_timeout_names_the_timeout_and_keeps_the_park(
+        self, repo: Path
+    ) -> None:
+        _git(repo, "branch", "-D", "work")
+        seen: dict[str, float] = {}
+        with (
+            patch.object(branch_park, "run_git", _timing_out(seen)),
+            patch(_LOAD_PATH, return_value=_IDLE),
+        ):
+            result = park_branch(repo, "work", reason="r", remote="origin")
+        assert seen["push"] == Timeout.GIT_PUSH_HOOK
+        assert result.pushed is False
+        assert result.push_error is not None
+        assert f"{Timeout.GIT_PUSH_HOOK:g}" in result.push_error
+        assert "pre-push" in result.push_error
+        assert "may not have been pushed" in result.push_error
+        assert _git(repo, "rev-parse", "refs/heads/work") == result.sha
+        assert "Parked-Reason: r" in _git(repo, "log", "-1", "--format=%B", "work")
