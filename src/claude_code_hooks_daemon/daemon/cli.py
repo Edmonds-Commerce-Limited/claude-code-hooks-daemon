@@ -8725,7 +8725,10 @@ def _delete_remote_branches(
         proof, refused_lines = branch_cleanup.judge_remote_branches(
             repo, branches, default, args.branches
         )
-        for line in branch_cleanup.would_delete_lines(branches, proof):
+        voted, refused_lines = _dry_run_remote_verdicts(
+            repo, branches, default, args.branches, proof.tips, refused_lines
+        )
+        for line in branch_cleanup.would_delete_lines(branches, proof) + voted:
             print(line)
         for line in refused_lines:
             print(f"Refused {line}", file=sys.stderr)
@@ -8785,6 +8788,49 @@ def _delete_remote_branches(
         )
         return 1
     return 0
+
+
+def _dry_run_remote_verdicts(
+    repo: Path,
+    branches: BranchesConfig,
+    default: str,
+    requested: Sequence[str],
+    proven: Mapping[str, str],
+    refused_lines: list[str],
+) -> tuple[list[str], list[str]]:
+    """The dry run's view of the no-value route: ``(would-delete lines, refusal lines)``.
+
+    A name the proof refused but a remote verdict names is judged by every precondition of
+    the real delete (:func:`branch_reject_remote.check_rejected_remote`), with nothing
+    deleted or recorded. Its proof refusal line is replaced by the route's verdict.
+    """
+    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+    from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
+
+    reject_route = _delete_reject_route(repo, branches, default)
+    route, unavailable = reject_route
+    names = [
+        name
+        for name in dict.fromkeys(branch_name(n) for n in requested)
+        if name not in proven and _has_remote_verdict(route, branches, name)
+    ]
+    voted: list[str] = []
+    kept = list(refused_lines)
+    for name in names:
+        label = f"{branches.remote}/{name}"
+        kept = [line for line in kept if not line.startswith(f"{label}: ")]
+        if route is None:
+            kept.append(f"{label}: the no-value route is unavailable here: {unavailable}")
+            continue
+        try:
+            subject, _scoped, _approval = branch_reject_remote.check_rejected_remote(
+                repo, branches, default, name, route, branch_reject_remote.pr_runner(repo)
+            )
+        except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
+            kept.append(f"{label}: the no-value route refused: {exc}")
+            continue
+        voted.append(f"Would delete {label} at {subject.tip[:12]} (no-value verdict)")
+    return voted, kept
 
 
 def _has_remote_verdict(route: "RejectRoute | None", branches: BranchesConfig, name: str) -> bool:

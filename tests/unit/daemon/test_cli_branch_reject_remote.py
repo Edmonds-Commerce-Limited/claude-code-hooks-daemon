@@ -74,12 +74,14 @@ def _request(
     return code, out, err
 
 
-def _delete(project: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
+def _delete(
+    project: Path, capsys: pytest.CaptureFixture[str], *, dry_run: bool = False
+) -> tuple[int, str, str]:
     args = argparse.Namespace(
         project_root=project,
         branches=["novel"],
         protected_ref=None,
-        dry_run=False,
+        dry_run=dry_run,
         format="text",
         remote_only=True,
     )
@@ -216,6 +218,36 @@ def test_a_no_value_verdict_unlocks_the_leased_remote_delete(
     shown = capsys.readouterr().out
     assert f"REMOVED {REMOTE}/novel (remote)" in shown
     assert "STILL PRESENT" not in shown
+
+
+def test_a_dry_run_reports_a_no_value_verdict_delete_and_deletes_nothing(
+    project: Path,
+    store: RejectStore,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    tip = _tip(project)
+    _gh(monkeypatch, FakeGh([_pr(oid=tip)]))
+    code, out, err = _request(project, capsys)
+    assert code == 0, err
+    (entry,) = json.loads(out)["requests"]
+    _verdict_for(store, entry["nonce"])
+    code, out, err = _delete(project, capsys, dry_run=True)
+    assert code == 0, err
+    assert f"Would delete {REMOTE}/novel at {tip[:12]} (no-value verdict)" in out
+    assert "refs/heads/novel" in _heads(project)
+    assert not read_ledger(project / BranchesConfig().reject.ledger_path)
+
+
+def test_a_dry_run_without_a_verdict_refuses_the_branch(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _gh(monkeypatch, FakeGh([_pr(oid=_tip(project))]))
+    code, out, err = _delete(project, capsys, dry_run=True)
+    assert code == 1
+    assert "Would delete" not in out
+    assert f"Refused {REMOTE}/novel" in err
+    assert "refs/heads/novel" in _heads(project)
 
 
 def test_a_tip_moved_after_the_verdict_is_refused_by_the_cli(

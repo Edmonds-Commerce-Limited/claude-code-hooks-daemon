@@ -40,6 +40,10 @@ _HOSTNAME_KEY: Final[str] = "hostname"
 GITHUB_SSH_OVER_HTTPS_HOST: Final[str] = "ssh.github.com"
 GITHUB_SSH_OVER_HTTPS_PORT: Final[str] = "443"
 
+#: The two ``HostName`` values that reach GitHub, compared exactly (a ``HostName`` that is
+#: itself a ``github.com-<suffix>`` idiom is not an address and does not name GitHub).
+_GITHUB_HOSTNAMES: Final[frozenset[str]] = frozenset({GITHUB_HOST, GITHUB_SSH_OVER_HTTPS_HOST})
+
 #: ``github.com-`` followed by a non-empty suffix of letters, digits, ``.``, ``-``, ``_``.
 _ALIAS: Final[re.Pattern[str]] = re.compile(r"github\.com-[A-Za-z0-9._-]+")
 
@@ -101,6 +105,6 @@ def resolve_ssh_config_host(
     if resolved == GITHUB_HOST:
         return resolved
     configured = hostname_of(resolved)
-    if configured is not None and resolve_ssh_host_alias(configured) == GITHUB_HOST:
+    if configured is not None and configured.lower() in _GITHUB_HOSTNAMES:
         return GITHUB_HOST
     return resolved

@@ -578,6 +578,33 @@ def _close_prs_after_delete(
     return close_open_prs(runner, subject.repository, numbers, _votes_comment(approval))
 
 
+def check_rejected_remote(
+    repo: Path,
+    branches: BranchesConfig,
+    default: str,
+    name: str,
+    route: RejectRoute,
+    runner: GhRunner,
+) -> tuple[RemoteSubject, RejectRoute, RemovalApproval]:
+    """Every precondition of :func:`delete_rejected_remote`, with nothing deleted or recorded.
+
+    :func:`check_subject` then :func:`approve_removal`: raises what the delete would raise
+    before it writes the ledger. A dry run calls this alone.
+    """
+    subject = check_subject(repo, branches, default, name, runner)
+    scoped = replace(route, default_ref=subject.default_ref)
+    approval = approve_removal(
+        subject.top,
+        name,
+        subject.tip,
+        scoped,
+        default_ref=subject.default_ref,
+        remote=subject.remote,
+        decider_required=subject.review_evidence,
+    )
+    return subject, scoped, approval
+
+
 def delete_rejected_remote(
     repo: Path,
     branches: BranchesConfig,
@@ -597,17 +624,7 @@ def delete_rejected_remote(
     pull request touched. Only after the delete are the open pull requests re-listed
     and closed, best effort; RemoteRemoval reports the closed and the failed ones.
     """
-    subject = check_subject(repo, branches, default, name, runner)
-    scoped = replace(route, default_ref=subject.default_ref)
-    approval = approve_removal(
-        subject.top,
-        name,
-        subject.tip,
-        scoped,
-        default_ref=subject.default_ref,
-        remote=subject.remote,
-        decider_required=subject.review_evidence,
-    )
+    subject, scoped, approval = check_rejected_remote(repo, branches, default, name, route, runner)
     line = record_removal(approval, scoped)
     gone, refusals = branch_cleanup.push_leased_deletes(
         subject.top, subject.remote, {name: approval.tip}
@@ -675,6 +692,7 @@ __all__ = [
     "RemoteRemoval",
     "RemoteSubject",
     "branch_prs",
+    "check_rejected_remote",
     "check_subject",
     "close_open_prs",
     "configured_repository",

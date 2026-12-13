@@ -79,6 +79,10 @@ class TestResolveSshConfigHost:
     def test_an_unreadable_config_keeps_the_host(self) -> None:
         assert resolve_ssh_config_host("work", hostname_of=lambda _h: None) == "work"
 
+    def test_a_hostname_that_is_itself_an_alias_idiom_is_not_github(self) -> None:
+        resolved = resolve_ssh_config_host("work", hostname_of=lambda _h: "github.com-other")
+        assert resolved == "work"
+
     def test_the_idiom_needs_no_lookup(self) -> None:
         def unexpected(_host: str) -> str | None:
             raise AssertionError("ssh -G must not run for the known idiom")
@@ -112,6 +116,22 @@ class TestSshConfigHostname:
 
         monkeypatch.setattr(subprocess, "run", fake)
         assert ssh_config_hostname("work") == "github.com"
+
+    def test_a_timeout_reads_as_unknown(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def slow(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise subprocess.TimeoutExpired(args, 5)
+
+        monkeypatch.setattr(subprocess, "run", slow)
+        assert ssh_config_hostname("work") is None
+
+    def test_output_with_no_hostname_line_reads_as_unknown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(args, 0, stdout="user git\nport 22\n", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake)
+        assert ssh_config_hostname("work") is None
 
     def test_a_failed_ssh_g_reads_as_unknown(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def fake(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
