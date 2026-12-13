@@ -98,12 +98,13 @@ Each line is checked by a test or a measurement.
 ### Phase 3: The remaining gaps
 
 - [ ] 🔄 **Task 3.1**: One unit per "needs building" row in the gap table, each with its failing test first. Set 1:
-  A1, A13, A2, A6 and B10 merged. Set 2: groups A, C and D and C8 merged; G9, N979 with the multi-name delete,
-  and the GraphQL route reviewed and with the release seat.
+  A1, A13, A2, A6 and B10 merged. Set 2: groups A, C and D, C8, G9, N979 with the multi-name delete, the
+  GraphQL route, and the acceptance builds for A1, A3 and A7 merged (release tip a06ba1eab).
 
 ### Phase 4: Prove it
 
-- [ ] ⬜ **Task 4.1**: The end-to-end fixtures for A1 to A7.
+- [ ] 🔄 **Task 4.1**: The end-to-end fixtures for A1 to A7. The A1 end-to-end, A3 three-states, A6c pools and A7
+  table fixtures are merged; the re-walk on a06ba1eab is in progress.
 - [ ] ⬜ **Task 4.2**: The measured week for A5, on this repository and one client project.
 
 ## Success Criteria
