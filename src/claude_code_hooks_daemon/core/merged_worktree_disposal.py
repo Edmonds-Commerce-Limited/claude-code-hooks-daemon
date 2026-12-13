@@ -183,9 +183,10 @@ def merged_leftovers_disposable(
     return _nested_repository(worktree, leftovers) is None
 
 
-def _live_refusal(
+def live_refusal(
     worktree: Path, process_cwds: Callable[[], Mapping[int, Path]] | None
 ) -> str | None:
+    """Why a live process may be in ``worktree``, or None; an unreadable table is live."""
     from claude_code_hooks_daemon.core.worktree_reaping import (
         default_process_cwds,
         live_pids_under,
@@ -220,7 +221,7 @@ def _refusal(
 ) -> str | None:
     if _locked(worktree, run_fn):
         return "the worktree is locked (or the worktree list could not be read)"
-    live = _live_refusal(worktree, process_cwds)
+    live = live_refusal(worktree, process_cwds)
     if live is not None:
         return live
     if not _tracked_clean(worktree, run_fn):

@@ -19,6 +19,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
@@ -31,6 +32,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
     remove_handed_over,
 )
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
+from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
 from claude_code_hooks_daemon.core.scratch_apply import (
     SCRATCH_AUTO_APPLY_MAX_INODES,
     SCRATCH_AUTO_APPLY_SECONDS,
@@ -147,8 +149,14 @@ def sweep_handed_over(
     # Refresh the copies of the remote's configured non-branch holders, if any; a failed
     # fetch only leaves them as they were, since every delete checks the live remote.
     fetch_holder_refs(repo, config)
+    idle = reap_idle_agent_worktrees(repo, config, default, keep=open_prs)
     found = handed_over(repo, config, default, keep=open_prs)
-    return remove_handed_over(repo, config, default, found)
+    removal = remove_handed_over(repo, config, default, found)
+    return replace(
+        removal,
+        worktrees=(*idle.worktrees, *removal.worktrees),
+        kept=(*idle.kept, *removal.kept),
+    )
 
 
 def _background(job: Callable[[], None]) -> None:
