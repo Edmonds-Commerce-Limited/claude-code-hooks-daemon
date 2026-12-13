@@ -54,17 +54,23 @@ Each line is checked by a test or a measurement.
   merges a branch and runs the daemon's own cleanup, then asserts zero merged refs and zero leftover worktrees.
 - **A2. Merged remote branches go automatically, unmerged ones never do.** Test: a merged tip on the remote is deleted
   with no backup ref created anywhere. An unmerged tip, a stale tracking ref and a name-only match are each refused.
-- **A3. Agents clean up after themselves.** A branch or worktree created for an agent is removed or handed over when
-  that agent stops. Test: an agent-stop fixture leaves no agent branch behind.
+- **A3. Agents clean up after themselves.** When an agent stops, each branch or worktree created for it ends in exactly
+  one of three states: merged and removed; recorded as handed to a named lane's open pull request; or filed for the
+  removal vote. Test: an agent-stop fixture for each state, plus one asserting that no fourth outcome (an unrecorded
+  agent branch, local or remote) is possible.
 - **A4. Parking is local and bounded.** Test: parking and unparking an unpublished branch push nothing, and
   `pushremote` is honoured. A park past its maximum age is surfaced once, with a fix that pushes nothing.
 - **A5. Pools stay under their caps without manual work.** Measured: on this repository and one client project, a week
   of normal work shows no pool warning, and no branch creation is refused.
-- **A6. Detached, prunable and nested worktrees are handled.** Test: a detached worktree holding the only copy of a
-  commit is named at stop. A prunable worktree's commits are named before git prunes it. A nested foreign clone is
-  never counted in, or acted on by, this project's pools.
-- **A7. Every refusal names a fix that loses nothing and publishes nothing.** Test: each pool and delete refusal's fix
-  line, when run on a fixture, neither deletes unmerged work nor pushes an unpublished branch.
+- **A6. Detached, prunable and nested worktrees are handled.** Three tests:
+  - A6a: a detached worktree holding the only copy of a commit is named at stop.
+  - A6b: a prunable worktree's commits are named before git prunes it.
+  - A6c: a nested foreign clone is never counted in, or acted on by, this project's pools.
+- **A7. Every refusal names a fix that loses nothing and publishes nothing.** The refusals are the rule IDs
+  R-BRANCH-WIP-CAP, R-BRANCH-DORMANT, R-BRANCH-PARKED-POOL, R-BRANCH-MERGED-POOL, R-BRANCH-STOP-GUARD,
+  R-BRANCH-SUBAGENT-STOP-GUARD and R-GIT-PUSH-DELETE-REMOTE, plus the session-start pool report. Test: a table-driven
+  fixture runs each one's fix line and asserts that it neither deletes unmerged work nor pushes an unpublished branch.
+  A new branch-hygiene rule ID fails the test until it is added to the table.
 - **A8. Dogfood: the daemon removes its own published leftover.** Owner, 2026-12-13: "this is yours to fix, get the
   code merged and then this is dog fooding". Check: once v3.80.0 merges into main, the remote branch
   `guard-certain-roots` (published in error by an unpark) is deleted by the daemon's own merged-remote-branch removal,
@@ -82,10 +88,12 @@ Each line is checked by a test or a measurement.
 
 ### Phase 2: Build the must-haves (TDD, one gap per unit)
 
-- [ ] ⬜ **Task 2.1**: M2 first, since it can publish unreleased work. Tests: park and unpark of an unpublished branch
-  push nothing; `pushremote` honoured; pool-warning fix lines push nothing.
-- [ ] ⬜ **Task 2.2**: M1. Tests as in A2.
-- [ ] ⬜ **Task 2.3**: M3. Tests: a verified line for exactly one branch and one tip allows the delete. A line naming
+- [ ] 🔄 **Task 2.1**: M2 first, since it can publish unreleased work. Tests: park and unpark of an unpublished branch
+  push nothing; `pushremote` honoured; pool-warning fix lines push nothing. Branch `fix/m2-park-never-publishes` off
+  `release/3.80.0`.
+- [ ] 🔄 **Task 2.2**: M1. Tests as in A2: no ref created by a merged delete; a runner-level delete with its report line;
+  the lease refusing a moved tip on the runner path. Branch `fix/m1-merged-remote-delete-tests` off `release/3.80.0`.
+- [ ] ⬜ **Task 2.3**: M3, after the owner ruling on O4. Tests: a verified line for exactly one branch and one tip allows the delete. A line naming
   another branch or tip, an unverified line, or a branch whose content exists nowhere else is refused.
 
 ### Phase 3: The remaining gaps
@@ -100,6 +108,7 @@ Each line is checked by a test or a measurement.
 ## Success Criteria
 
 - [ ] A1 to A7 each pass: their tests in the suite, and the measured week for A5.
+- [ ] A8 holds: the live check after v3.80.0 merges.
 - [ ] M1, M2 and M3 ship in v3.80.0.
 - [ ] Every gap in the table is fixed, or carries an owner decision recorded in this plan.
 - [ ] The change sits in the pending-release holding area until the release ships it.
