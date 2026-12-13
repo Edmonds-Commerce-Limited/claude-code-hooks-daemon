@@ -29,7 +29,12 @@ from claude_code_hooks_daemon.core.branch_creation import creation_report
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_removal_request import FiledRemoval, RemovalNotFiled
 from claude_code_hooks_daemon.core.branch_stop_gate import decide_stop
-from claude_code_hooks_daemon.core.branch_sweep import render_report, report_json, session_summary
+from claude_code_hooks_daemon.core.branch_sweep import (
+    remote_agent_orphans,
+    render_report,
+    report_json,
+    session_summary,
+)
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
 )
@@ -182,9 +187,19 @@ def _session_start_text(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     _unpublished_work(repo, tmp_path)
     config = BranchesConfig()
     inventory = build_inventory(repo, config, now=time.time() + _AGE_SECONDS, cache_path=None)
-    lines = session_summary(inventory, config, cap=1, new_session=True)
-    lines.extend(render_report(inventory, config, cap=1))
+    # A remote-only agent branch with no creator record: the orphan's fix line runs here too.
+    # It holds a commit of its own, so `work` stays contained nowhere.
+    tree = _git(repo, "rev-parse", "main^{tree}").strip()
+    main = _git(repo, "rev-parse", "main").strip()
+    tip = _git(repo, "commit-tree", tree, "-p", main, "-m", "orphan work").strip()
+    _git(repo, "push", "-q", "origin", f"{tip}:refs/heads/agent-orphan")
+    inventory = build_inventory(repo, config, now=time.time() + _AGE_SECONDS, cache_path=None)
+    orphans = remote_agent_orphans(repo, inventory)
+    assert [r.name for r in orphans] == ["agent-orphan"]
+    lines = session_summary(inventory, config, cap=1, new_session=True, orphans=orphans)
+    lines.extend(render_report(inventory, config, cap=1, orphans=orphans))
     assert any("CONTAINED NOWHERE: work " in line for line in lines)
+    assert any("branch-reject request agent-orphan --remote-only --reasons" in x for x in lines)
     return ["\n".join(lines)]
 
 

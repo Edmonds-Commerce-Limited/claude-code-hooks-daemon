@@ -7067,6 +7067,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
             print(line)
     # A runnable remote delete is printed only for what the remote-delete guard's proof accepts.
     proven = branch_cleanup.proven_remote_only(repo, branches, inventory)
+    orphans = branch_sweep.remote_agent_orphans(repo, inventory)
     if args.json:
         document = branch_sweep.report_json(
             inventory,
@@ -7074,6 +7075,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
             config=branches,
             remote_proven=proven,
             other_remotes=collect_other_remotes(repo, branches, inventory.default_ref),
+            orphans=orphans,
         )
         print(json.dumps(document, indent=2))
         return 0
@@ -7097,6 +7099,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         other_remotes=collect_other_remotes(repo, branches, inventory.default_ref),
         held_by=held,
         open_prs=branch_handover.read_open_pr_state(repo) if held else None,
+        orphans=orphans,
     ):
         print(line)
     notice = branch_sweep.deprecation_line(branches, legacy)
