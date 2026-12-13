@@ -85,3 +85,33 @@ class TestName:
     def test_no_name_is_never_exempt(self, tmp_path: Path) -> None:
         _write(tmp_path, AUTHORISATION_FILE, _window())
         assert authorised_release_reason(tmp_path, None, NOW_MS) is None
+
+
+class TestRequestedVersion:
+    @pytest.mark.parametrize("filename", [AUTHORISATION_FILE, USED_AUTHORISATION_FILE])
+    def test_explicit_version_must_match_the_branch(self, tmp_path: Path, filename: str) -> None:
+        _write(tmp_path, filename, {**_window(), "args": ["3.80.0"]})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+        assert authorised_release_reason(tmp_path, "release/3.81.0", NOW_MS) is None
+
+    @pytest.mark.parametrize("bump", ["major", "minor", "patch"])
+    def test_bump_keyword_means_any_version_while_open(self, tmp_path: Path, bump: str) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, {**_window(), "args": [bump]})
+        assert authorised_release_reason(tmp_path, "release/9.9.9", NOW_MS) is not None
+        assert authorised_release_reason(tmp_path, "release/9.9.9", NOW_MS + 5000) is None
+
+
+class TestUsedWindowAgainstState:
+    def test_used_window_is_ignored_while_state_names_another_version(self, tmp_path: Path) -> None:
+        _write(tmp_path, USED_AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.79.0"})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_used_window_counts_while_state_is_absent(self, tmp_path: Path) -> None:
+        _write(tmp_path, USED_AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+    def test_pending_window_counts_beside_state_for_another_version(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.79.0"})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None

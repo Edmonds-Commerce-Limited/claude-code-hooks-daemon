@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
 from claude_code_hooks_daemon.core.branch_keep import CompletionKeep
 from claude_code_hooks_daemon.core.branch_reject import RejectStore, main_checkout, new_id
 from claude_code_hooks_daemon.core.hook_result import Decision
+from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
 )
@@ -597,3 +598,23 @@ class TestUpgradeAndGrandfathering:
         self, handler: BranchCreationGuardHandler, repo: Path
     ) -> None:
         assert handler.handle(_bash("git switch -c one", repo)).decision == Decision.ALLOW
+
+
+class TestMainCheckoutResolution:
+    def test_state_only_in_the_main_checkout_exempts_a_linked_worktree_run(
+        self,
+        handler: BranchCreationGuardHandler,
+        repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        linked = tmp_path / "linked"
+        _git(repo, "worktree", "add", "--detach", str(linked), "main")
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-state.json").write_text('{"version": "3.80.0"}')
+        assert not (linked / "untracked").exists()
+        handler._project_root_override = None
+        monkeypatch.setattr(ProjectContext, "project_root", classmethod(lambda cls: repo))
+        allowed = handler.handle(_bash("git switch -c release/3.80.0", linked))
+        assert allowed.decision == Decision.ALLOW
+        assert handler.handle(_bash("git switch -c ordinary", linked)).decision == Decision.DENY

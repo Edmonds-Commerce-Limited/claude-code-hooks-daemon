@@ -24,6 +24,7 @@ from claude_code_hooks_daemon.core.release_authorise import (
 logger = logging.getLogger(__name__)
 
 RELEASE_STATE_FILE: Final = "untracked/release-state.json"
+_EXPLICIT_VERSION: Final = re.compile(r"\d+\.\d+\.\d+")
 _RELEASE_NAME: Final = re.compile(r"release/(\d+\.\d+\.\d+)")
 
 
@@ -37,6 +38,15 @@ def _read_object(path: Path) -> dict[str, Any] | None:
         logger.warning("release exemption: %s is unreadable (%s); no exemption", path, exc)
         return None
     return document if isinstance(document, dict) else None
+
+
+def _requested_version(window: dict[str, Any]) -> str | None:
+    """The explicit X.Y.Z the authorisation asked for; None for a bump keyword (any version)."""
+    args = window.get("args")
+    first = args[0] if isinstance(args, list) and args else None
+    if isinstance(first, str) and _EXPLICIT_VERSION.fullmatch(first):
+        return first
+    return None
 
 
 def authorised_release_reason(root: Path, name: str | None, now_ms: int) -> str | None:
@@ -54,8 +64,14 @@ def authorised_release_reason(root: Path, name: str | None, now_ms: int) -> str 
     state = _read_object(root / RELEASE_STATE_FILE)
     if state is not None and state.get("version") == version:
         return f"{RELEASE_STATE_FILE} records the authorised release of {version}"
-    for relative in (AUTHORISATION_FILE, USED_AUTHORISATION_FILE):
+    # A finished release's used window must not exempt a different version later the
+    # same day: it counts only while no release state exists (state naming it matched above).
+    candidates = [AUTHORISATION_FILE] + ([USED_AUTHORISATION_FILE] if state is None else [])
+    for relative in candidates:
         window = _read_object(root / relative)
-        if window is not None and _window_open(window, now_ms):
-            return f"{relative} holds an open release authorisation"
+        if window is None or not _window_open(window, now_ms):
+            continue
+        if _requested_version(window) not in (None, version):
+            continue
+        return f"{relative} holds an open release authorisation"
     return None
