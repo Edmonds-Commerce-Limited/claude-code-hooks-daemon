@@ -63,6 +63,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     SEE_SUBMODULES,
     load_meta_worktree_spec,
     parse_worktree_porcelain,
+    read_blobs,
     run_git,
 )
 
@@ -401,15 +402,25 @@ def _only_generated_block_changed(worktree: Path, lines: list[str], budget: _Bud
     """
     if any(line[:2] not in _TRACKED_EDITS or line[3:] != _GENERATED_FILE for line in lines):
         return False
-    committed = budget.git(worktree, "show", f"HEAD:{_GENERATED_FILE}")
-    if committed is None or committed.returncode != 0:
+    # Committed, staged and working copies are compared as raw bytes: git's text mode and
+    # `read_text` fold CRLF and bare CR into LF, which would hide a line-ending change.
+    names = (f"HEAD:{_GENERATED_FILE}", f":{_GENERATED_FILE}")
+    listing = budget.git(worktree, "rev-parse", *names)
+    if listing is None or listing.returncode != 0:
+        return False
+    shas = listing.stdout.split()
+    if len(shas) != len(names) or budget.spent():
+        return False
+    blobs = read_blobs(worktree, shas)
+    if blobs is None or any(sha not in blobs for sha in shas):
         return False
     try:
-        current = (worktree / _GENERATED_FILE).read_text(encoding="utf-8")
+        copies = [blobs[sha].decode("utf-8") for sha in shas]
+        copies.append((worktree / _GENERATED_FILE).read_bytes().decode("utf-8"))
     except (OSError, UnicodeDecodeError):
         return False
-    before = outside_generated_block(committed.stdout)
-    return before is not None and before == outside_generated_block(current)
+    outside = {outside_generated_block(copy) for copy in copies}
+    return None not in outside and len(outside) == 1
 
 
 def _held_by_remote(repo: Path, tip: str, budget: _Budget) -> bool | None:

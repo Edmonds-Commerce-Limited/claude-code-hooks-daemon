@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_keep import keep_branch
-from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck
+from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding
 from tests.unit.core.test_branch_stop_guard import (
     AGENT,
     _branch,
@@ -38,23 +39,62 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-class TestPushedLevelKeptBranch:
-    """#340: a pushed branch level with its remote and carrying a live keep is not abandoned."""
+class TestMainCheckoutKeptBranch:
+    """#340: the main checkout's own kept branch, level with origin/main, is never charged."""
 
-    def test_is_not_reported_on_any_stop(self, repo: Path) -> None:
+    READER = "reader-1"
+
+    def _setup(self, repo: Path, *, keep: bool) -> None:
         _branch(repo, "work", push=True)
+        _git(repo, "merge", "-q", "--ff-only", "work")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "switch", "-q", "work")
         _touch(repo, "work", AGENT)
+        _touch(repo, "work", self.READER)
+        if keep:
+            self._setup_keep(repo)
+
+    def _setup_keep(self, repo: Path) -> None:
         keep_branch(
             repo,
             [_git(repo, "rev-parse", "work").strip()],
             branch="work",
-            reason="kept for the test",
+            reason="the host checkout stays on it",
             remote="origin",
             user="t",
             now=time.time(),
         )
+
+    def _charged(self, repo: Path, **kwargs: Any) -> list[StopFinding]:
+        found = _judge(repo, agent=self.READER, **kwargs).findings
+        return [f for f in found if f.branch == "work"]
+
+    def test_a_read_only_subagent_stop_is_not_told_to_remove_the_main_worktree(
+        self, repo: Path
+    ) -> None:
+        self._setup(repo, keep=True)
+        assert not self._charged(repo, agent_cwd=repo)
+        assert not self._charged(repo)
+
+    def test_every_repeated_stop_stays_clean(self, repo: Path) -> None:
+        self._setup(repo, keep=True)
         for _ in range(2):
-            assert not {c for b, c in _checks(_judge(repo, agent=AGENT)) if b == "work"}
+            assert not self._charged(repo)
+            assert not [f for f in _judge(repo).findings if f.branch == "work"]
+
+    def test_the_main_worktree_rule_alone_spares_it_without_a_keep(self, repo: Path) -> None:
+        self._setup(repo, keep=False)
+        charged = self._charged(repo, agent_cwd=repo)
+        assert not charged
+        assert not any("worktree remove" in c for f in charged for c in f.commands)
+
+    def test_the_keep_holds_it_even_when_the_main_worktree_cannot_be_read(self, repo: Path) -> None:
+        self._setup(repo, keep=False)
+        unkept = self._charged(repo, budget=0.0)
+        assert [f.check for f in unkept] == [StopCheck.MERGED]
+        assert not any("worktree remove" in c for f in unkept for c in f.commands)
+        self._setup_keep(repo)
+        assert not self._charged(repo, budget=0.0)
 
 
 def _worktree(repo: Path, tmp_path: Path, text: str) -> Path:
@@ -124,3 +164,23 @@ class TestGeneratedBlockIsNotWork:
         assert ("main", StopCheck.DIRTY) not in _checks(_judge(repo, config=config))
         path.write_text(path.read_text() + "more\n")
         assert ("main", StopCheck.DIRTY) in _checks(_judge(repo, config=config))
+
+    def test_a_staged_change_outside_the_block_is_dirty(self, repo: Path, tmp_path: Path) -> None:
+        wt = _worktree(repo, tmp_path, "# Title\n" + _BLOCK + "tail\n")
+        path = wt / "CLAUDE.md"
+        path.write_text(path.read_text().replace("tail", "tail!"))
+        _git(wt, "add", "CLAUDE.md")
+        path.write_text(path.read_text().replace("rules v1", "rules v2"))
+        assert self._dirty(repo)
+
+    def test_a_whole_file_line_ending_change_is_dirty(self, repo: Path, tmp_path: Path) -> None:
+        wt = _worktree(repo, tmp_path, "# Title\n" + _BLOCK + "tail\n")
+        path = wt / "CLAUDE.md"
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        assert self._dirty(repo)
+
+    def test_a_bare_cr_outside_the_block_is_dirty(self, repo: Path, tmp_path: Path) -> None:
+        wt = _worktree(repo, tmp_path, "# Title\n" + _BLOCK + "tail\n")
+        path = wt / "CLAUDE.md"
+        path.write_bytes(path.read_bytes().replace(b"tail\n", b"tail\r"))
+        assert self._dirty(repo)
