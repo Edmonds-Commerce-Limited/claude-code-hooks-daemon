@@ -2,11 +2,12 @@
 
 A worktree whose branch is machine-proven merged and holds no tracked change loses
 nothing a commit holds when its untracked and ignored leftovers go: reports, out files,
-commit-message files and scratch, in its TTL or not. They are deleted outright (never
-archived) and one event line records the worktree, its size and file count and why.
+commit-message files, and scratch only once it is past its TTL on the sweep's clock
+(Plan 00665 O10). They are deleted outright (never archived) and one event line records
+the worktree, its size and file count and why.
 
 Still refused: a nested git repository among the leftovers (a clone's unpushed commits
-exist nowhere else, issue #679), a ``.scratch-keep`` marker inside the worktree, a live process with its
+exist nowhere else, issue #679), a ``.scratch-keep`` marker inside the worktree, scratch inside its TTL (or with none given), a live process with its
 working directory inside it (an unreadable process table counts as live), a locked
 worktree, and a tracked change. The caller has already refused a worktree a running
 work-queue agent owns.
@@ -20,20 +21,32 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
+from claude_code_hooks_daemon.core.scratch_clock import entry_age
 from claude_code_hooks_daemon.core.scratch_deletion import append_event, tally
 from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER
+from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, list_entries, walk_entry
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.config.models import ScratchConfig
 
 _LOG = logging.getLogger(__name__)
 
 EVENT_NAME: Final[str] = "worktree-leftovers-delete"
 EVENT_REASON: Final[str] = "merged-worktree"
+#: The scratch root, relative to a worktree, and the key of its TTL in the scratch config.
+#: This is the self-install layout (``<worktree>/untracked/scratch``); in a normal install
+#: scratch lives elsewhere, so it is an untracked file outside this root, which only keeps.
+_SCRATCH_RELATIVE: Final[str] = "untracked/scratch"
+_SCRATCH_TTL_KEY: Final[str] = "scratch"
+#: Seconds one scratch-age walk may take before the worktree is kept.
+_SCRATCH_WALK_SECONDS: Final[float] = 60.0
 #: How deep below a leftover a keep marker is looked for (scratch/<session>/<entry>/marker).
 _MARKER_DEPTH: Final[int] = 5
 #: Directory entries one leftover walk reads before it stops and keeps the worktree.
@@ -153,29 +166,125 @@ def _leftovers(worktree: Path, run_fn: Callable[..., Any]) -> tuple[str, ...] | 
 
 
 def _tracked_clean(worktree: Path, run_fn: Callable[..., Any]) -> bool:
-    """True when git reads the tree and it has no tracked change and no untracked file.
+    """True when git reads the tree, nothing tracked changed and no untracked file is source.
 
-    An untracked, non-ignored file may be source work never added, so it keeps the tree.
+    An untracked, non-ignored file outside the scratch root may be source work never
+    added, so it keeps the tree. One under the scratch root is judged by
+    :func:`_scratch_expired` instead.
     """
-    status = run_fn(worktree, "status", "--porcelain")
-    return status.returncode == 0 and not status.stdout.strip()
+    status = run_fn(worktree, "status", "--porcelain", "-z", "--untracked-files=all")
+    if status.returncode != 0:
+        return False
+    prefix = f"{_SCRATCH_RELATIVE}/"
+    return all(
+        entry.startswith("?? ") and entry[3:].startswith(prefix)
+        for entry in status.stdout.split("\0")
+        if entry
+    )
+
+
+def project_scratch_config(repo: Path) -> ScratchConfig | None:
+    """The running project's ``scratch`` config, or None when it cannot be read (scratch is kept).
+
+    Read from the project checkout ``repo``, never from a worktree under judgement.
+    """
+    from pydantic import ValidationError
+
+    from claude_code_hooks_daemon.config.models import Config
+
+    try:
+        return Config.load_or_default(Config.project_config_path(repo)).scratch
+    except (OSError, ValueError, ValidationError) as exc:
+        _LOG.warning("%s: project config unreadable, scratch kept: %s", repo, exc)
+        return None
+
+
+def _now() -> float:
+    """The wall clock, in seconds; the one place tests move time forward."""
+    return time.time()
+
+
+def _scratch_expired(worktree: Path, scratch: ScratchConfig | None, now: float | None) -> bool:
+    """True when the scratch root is absent, or every entry in it is past the sweep's TTL.
+
+    Age is the sweep's own clock (:func:`entry_age`): the newer of an entry's newest
+    mtime and its root's ctime, so a copy that restored old mtimes is not expired. The
+    TTL is the sweep's (``ttl_hours_for("scratch")``) from the running project's
+    ``scratch`` config; without one the scratch is kept. A TTL of "never", a malformed
+    TTL, an entry newer than the TTL, a keep marker anywhere inside, a symlinked root or
+    an entry the walk could not finish means keep. This never raises.
+    """
+    root = worktree / _SCRATCH_RELATIVE
+    if not os.path.lexists(root):
+        return True
+    if scratch is None:
+        _LOG.warning("%s: no scratch config given, scratch kept", worktree)
+        return False
+    try:
+        ttl_hours = scratch.ttl_hours_for(_SCRATCH_TTL_KEY)
+    except ValueError as exc:
+        _LOG.warning("%s: scratch TTL unusable, scratch kept: %s", worktree, exc)
+        return False
+    if ttl_hours is None or root.is_symlink():
+        return False
+    moment = now if now is not None else _now()
+    budget = WalkBudget(seconds=_SCRATCH_WALK_SECONDS, max_inodes=_REPO_WALK_BUDGET)
+    names = list_entries(root)
+    if not names.complete:
+        return False
+    for name in names.value:
+        walk = walk_entry(root, name, now=moment, budget=budget)
+        if not walk.complete or any(
+            Path(node.path).name == KEEP_MARKER for node in walk.value.nodes
+        ):
+            return False
+        age = entry_age(
+            walk.value,
+            now=moment,
+            ttl_hours=ttl_hours,
+            max_lifetime_hours=scratch.max_lifetime_hours,
+        )
+        if not age.due:
+            return False
+    return True
+
+
+def _with_scratch(worktree: Path, leftovers: tuple[str, ...]) -> tuple[str, ...]:
+    """``leftovers`` plus the scratch root when git lists it as untracked, not ignored."""
+    root = f"{_SCRATCH_RELATIVE}/"
+    if not os.path.lexists(worktree / _SCRATCH_RELATIVE):
+        return leftovers
+    covered = any(
+        root.startswith(each) if each.endswith("/") else each == _SCRATCH_RELATIVE
+        for each in leftovers
+    )
+    return leftovers if covered else (*leftovers, root)
 
 
 def merged_leftovers_disposable(
-    worktree: Path, blockers: Sequence[str], *, run_fn: Callable[..., Any] = run_git
+    worktree: Path,
+    blockers: Sequence[str],
+    *,
+    run_fn: Callable[..., Any] = run_git,
+    scratch: ScratchConfig | None = None,
+    now: float | None = None,
 ) -> bool:
-    """True when every blocker is an ignored leftover that may be deleted.
+    """True when every blocker is a leftover that may be deleted.
 
-    No git check failure among the blockers, no tracked change, and no keep marker in
-    the worktree. Liveness and the lock are read at the deletion itself.
+    No git check failure among the blockers, no tracked change, no untracked file
+    outside the scratch root, scratch past its TTL (Plan 00665 O10), and no keep marker
+    in the worktree. Liveness and the lock are read at the deletion itself.
     """
     if any(blocker.startswith("<") for blocker in blockers):
         return False
     if not _tracked_clean(worktree, run_fn):
         return False
-    leftovers = _leftovers(worktree, run_fn)
-    if leftovers is None:
+    if not _scratch_expired(worktree, scratch, now):
         return False
+    found = _leftovers(worktree, run_fn)
+    if found is None:
+        return False
+    leftovers = _with_scratch(worktree, found)
     if _marker_at(worktree):
         return False
     if any(_kept_leftover(worktree, each) for each in leftovers):
@@ -226,7 +335,8 @@ def _refusal(
         return live
     if not _tracked_clean(worktree, run_fn):
         return (
-            "a tracked path has a change, an untracked file exists (or git could not read the tree)"
+            "a tracked path has a change, an untracked file exists outside scratch "
+            "(or git could not read the tree)"
         )
     return None
 
@@ -238,17 +348,21 @@ def dispose_leftovers(
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
     run_fn: Callable[..., Any] = run_git,
     now: float | None = None,
+    scratch: ScratchConfig | None = None,
 ) -> Disposal:
-    """Delete ``worktree``'s ignored leftovers; one event line when it does."""
+    """Delete ``worktree``'s leftovers and its expired scratch; one event line when it does."""
     name = worktree.name
     refusal = _refusal(worktree, process_cwds, run_fn)
-    leftovers = _leftovers(worktree, run_fn)
+    listed = _leftovers(worktree, run_fn)
+    leftovers = None if listed is None else _with_scratch(worktree, listed)
     if refusal is None and leftovers is None:
         refusal = "git could not list the leftovers"
     if refusal is None and (
         _marker_at(worktree) or any(_kept_leftover(worktree, each) for each in leftovers or ())
     ):
         refusal = f"a {KEEP_MARKER} marker is inside it"
+    if refusal is None and not _scratch_expired(worktree, scratch, now):
+        refusal = "scratch is inside its time-to-live, or its TTL never expires"
     if refusal is None and leftovers is not None:
         nested = _nested_repository(worktree, leftovers)
         if nested is not None:

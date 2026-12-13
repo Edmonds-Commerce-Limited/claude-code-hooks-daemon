@@ -37,6 +37,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - The daemon never commits CLAUDE.md: on a home branch in feature-branch mode a stale block is reported, elsewhere it is written uncommitted; `branches.home_commit` is deprecated and has no effect (Plan 00660, #648).
 - A new agent worktree branch starts at the freshly fetched remote default branch with `--no-track`, falling back to the last-fetched ref, and to local HEAD only when there is none (Plan 00661, #655).
 - A teamchat `/release` line counts on any line of its own; the authorisation is consumed only when Stage 0 passes (#646).
+- A merged worktree holding only untracked scratch past its TTL (no `.scratch-keep` marker, nothing untracked outside the scratch root, no tracked change) is removed with it, nothing evacuated or archived (Plan 00665 B12).
 - The destructive-git deny path caches the meta-worktree spec: a deny costs about 1 ms instead of about 140 ms (Plan 00652).
 - A merged delete prints no restore line on any path; it reports one line naming the branch, its short tip and the ref that holds it, and a remote delete reads the remote's default branch live every time, refusing when it moved or cannot be reached (Plan 00665 A1, A13).
 - `gh api -X DELETE …/git/refs/heads/<name>` and `gh pr close|merge --delete-branch` meet the same merged proof as `git push --delete` (R-GIT-PUSH-DELETE-REMOTE); an unmerged branch is refused and pointed at the no-value vote or a human approval (Plan 00665 A2).

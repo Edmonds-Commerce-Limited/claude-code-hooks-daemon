@@ -7,6 +7,7 @@ landed in the worktree during the archive step changes the tip, which the blocke
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,7 @@ def _git_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture
-def main(tmp_path: Path) -> Path:
+def main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A main checkout and a linked worktree whose branch is merged and pushed."""
     project = build_git_project(tmp_path).project
     (project / ".claude" / "hooks-daemon").mkdir(parents=True, exist_ok=True)
@@ -51,6 +52,10 @@ def main(tmp_path: Path) -> Path:
     scratch = worktree / "untracked" / "scratch"
     scratch.mkdir(parents=True)
     (scratch / "note.txt").write_text("note\n", encoding="utf-8")
+    # Plan 00665 O10: only scratch past its TTL is disposed of.
+    from claude_code_hooks_daemon.core import merged_worktree_disposal
+
+    monkeypatch.setattr(merged_worktree_disposal, "_now", lambda: time.time() + 48 * 3600)
     return project
 
 

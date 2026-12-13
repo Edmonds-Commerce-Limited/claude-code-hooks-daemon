@@ -8,14 +8,31 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-    dispose_leftovers,
-    merged_leftovers_disposable,
-)
+from claude_code_hooks_daemon.config.models import ScratchConfig
+from claude_code_hooks_daemon.core import merged_worktree_disposal as disposal
+
+#: Two days on: the scratch these fixtures build is past the 24h scratch TTL at this time.
+_TWO_DAYS = 48 * 3600
+
+
+def merged_leftovers_disposable(worktree: Path, blockers: tuple[str, ...], **kwargs: Any) -> bool:
+    """The real check, judged two days from now with the default scratch config."""
+    kwargs.setdefault("scratch", ScratchConfig())
+    kwargs.setdefault("now", time.time() + _TWO_DAYS)
+    return disposal.merged_leftovers_disposable(worktree, blockers, **kwargs)
+
+
+def dispose_leftovers(worktree: Path, **kwargs: Any) -> disposal.Disposal:
+    """The real disposal, two days from now with the default scratch config."""
+    kwargs.setdefault("scratch", ScratchConfig())
+    kwargs.setdefault("now", time.time() + _TWO_DAYS)
+    return disposal.dispose_leftovers(worktree, **kwargs)
 
 
 def _git(cwd: Path, *args: str) -> None:

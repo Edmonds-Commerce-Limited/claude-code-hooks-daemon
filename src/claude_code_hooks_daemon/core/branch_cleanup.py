@@ -41,6 +41,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
+from claude_code_hooks_daemon.core.merged_worktree_disposal import project_scratch_config
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     RemoteProof,
     branch_name,
@@ -90,6 +91,7 @@ from claude_code_hooks_daemon.utils.regenerable_paths import (
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
 if TYPE_CHECKING:
+    from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree, MetaBranch
     from claude_code_hooks_daemon.core.worktree_verdict import WorktreeProof, WorktreeVerdict
 
@@ -469,7 +471,9 @@ def _subdirectories(directory: Path) -> list[str]:
 WorktreeBlockersFn = Callable[[Path, Sequence[str]], tuple[str, ...]]
 
 
-def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdict:
+def worktree_verdict_of(
+    path: Path, regenerable: Sequence[str], scratch: ScratchConfig | None = None
+) -> WorktreeVerdict:
     """The verdict on a worktree whose branch the sweep has already proven merged.
 
     The merge proof, ownership and keeps are the sweep's own; what is left to read is
@@ -489,7 +493,7 @@ def worktree_verdict_of(path: Path, regenerable: Sequence[str]) -> WorktreeVerdi
             describe_blockers=lambda found: blockers_line(path, found),
             unstarted=lambda: None,
             unpushed=lambda: False,
-            disposable=lambda found: merged_leftovers_disposable(path, found),
+            disposable=lambda found: merged_leftovers_disposable(path, found, scratch=scratch),
         )
     )
 
@@ -1193,6 +1197,7 @@ def clean_sweep(
 
     meta_branch = resolve_meta_branch(repo)
     proofs: dict[str, WorktreeProof] = {}
+    scratch = project_scratch_config(repo)
     for name in candidates:
         if name in spared:
             skipped.append(f"{name}: {spared[name]}")
@@ -1207,7 +1212,7 @@ def clean_sweep(
             continue
         held_by = worktrees.get(name)
         if held_by is not None:
-            worktree = worktree_verdict_of(held_by, config.cleanup_after_merge.regenerable)
+            worktree = worktree_verdict_of(held_by, config.cleanup_after_merge.regenerable, scratch)
             if worktree.blockers and not worktree.dispose_first:
                 skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
                 continue
@@ -1237,7 +1242,7 @@ def clean_sweep(
             if (
                 held_by is not None
                 and worktree_verdict_of(
-                    held_by, config.cleanup_after_merge.regenerable
+                    held_by, config.cleanup_after_merge.regenerable, scratch
                 ).dispose_first
             ):
                 commands.append(
@@ -1404,7 +1409,11 @@ def _dispose_merged_leftovers(
     if claimed is not None:
         return None, claimed
     untracked = plan.untracked if plan.untracked is not None else get_untracked_dir(plan.repo)
-    disposal = dispose_leftovers(held_by, events_path=untracked / EVENTS_FILE_NAME)
+    disposal = dispose_leftovers(
+        held_by,
+        events_path=untracked / EVENTS_FILE_NAME,
+        scratch=project_scratch_config(plan.repo),
+    )
     if not disposal.deleted:
         return None, "; ".join(line.strip() for line in disposal.lines)
     fresh = read_proof(held_by)
@@ -1459,13 +1468,14 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             # The proof ran long ago; work may have landed in the worktree since.
             regenerable = config.cleanup_after_merge.regenerable
             refreshed: WorktreeProof | None = None
-            if worktree_verdict_of(held_by, regenerable).dispose_first:
+            scratch = project_scratch_config(repo)
+            if worktree_verdict_of(held_by, regenerable, scratch).dispose_first:
                 refreshed, why = _dispose_merged_leftovers(plan, name, held_by)
                 if why is not None:
                     outcome.skipped.append(f"{name}: {why}")
                     continue
                 outcome.commands.append(f"deleted the untracked leftovers of {held_by} (permanent)")
-            remaining = worktree_verdict_of(held_by, regenerable).blockers
+            remaining = worktree_verdict_of(held_by, regenerable, scratch).blockers
             if remaining:
                 outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
                 continue
