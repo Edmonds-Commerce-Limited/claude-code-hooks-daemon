@@ -267,7 +267,11 @@ def _working_directory(step: SimpleCommand, cwd: Path | None) -> Path:
     """
     if not step.moves_certain or None in step.directory:
         raise _unreadable_query("a `cd` before a relative query file may not have taken effect")
-    base = Path.cwd() if cwd is None else cwd
+    if cwd is None:
+        raise _unreadable_query(
+            "the working directory is unknown, so a relative query file is not read"
+        )
+    base = cwd
     for target in step.directory:
         if target is not None:
             base = base / Path(target).expanduser()

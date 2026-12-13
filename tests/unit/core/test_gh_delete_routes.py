@@ -447,6 +447,15 @@ def test_a_relative_query_file_is_read_from_the_working_directory(tmp_path: Path
     assert gh_delete_routes("gh api graphql -F query=@q.graphql", cwd=tmp_path) == []
 
 
+def test_a_relative_query_file_is_refused_when_the_working_directory_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "q.graphql").write_text("query { viewer { login } }")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(GhDeleteUnreadable, match="working directory"):
+        gh_delete_routes("gh api graphql -F query=@q.graphql")
+
+
 def test_a_relative_query_file_follows_a_directory_change(tmp_path: Path) -> None:
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "q.graphql").write_text("query { viewer { login } }")
