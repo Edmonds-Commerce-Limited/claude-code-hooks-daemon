@@ -21,7 +21,7 @@ import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 from urllib.parse import unquote
 
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
+from claude_code_hooks_daemon.utils.github_ssh_alias import resolve_ssh_config_host
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 
 API: Final[str] = "api"
@@ -130,13 +131,28 @@ _OWNER_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_.-]+")
 _OWNER_PLACEHOLDERS: Final[frozenset[str]] = frozenset({"{owner}", ":owner"})
 _REPO_PLACEHOLDERS: Final[frozenset[str]] = frozenset({"{repo}", ":repo"})
 _ENDPOINT: Final[re.Pattern[str]] = re.compile(
-    r"(?:https?://[^/]+(?:/api/v3)?)?/?repos/([^/]+)/([^/]+)/git/refs/(.*)"
+    r"(?:https?://([^/]+)(?:/api/v3)?)?/?repos/([^/]+)/([^/]+)/git/refs/(.*)"
 )
 _REPOSITORY_FLAG: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 #: A remote URL that names a hosted repository: `https://host/owner/name` or `git@host:owner/name`.
+#: Groups: the URL form's host, the scp form's host, the owner and the name.
 _REMOTE_URL: Final[re.Pattern[str]] = re.compile(
-    r"(?:[a-z+]+://(?:[^@/]+@)?[^/]+/|[^@/\s]+@[^:/\s]+:)([^/\s]+)/([^/\s]+?)(?:\.git)?/?",
+    r"(?:[a-z+]+://(?:[^@/]+@)?([^/]+)/|[^@/\s]+@([^:/\s]+):)([^/\s]+)/([^/\s]+?)(?:\.git)?/?",
     re.IGNORECASE,
+)
+_URL_SCHEME: Final[re.Pattern[str]] = re.compile(r"https?://", re.IGNORECASE)
+#: A pull request web URL: host, owner, name (the number and anything after it is not read).
+_PR_URL: Final[re.Pattern[str]] = re.compile(
+    r"https?://(?:[^@/]+@)?([^/@]+)/([^/]+)/([^/]+)/pull/\d+(?:[/?#].*)?", re.IGNORECASE
+)
+#: GitHub's API host is the web host of `github.com`.
+_GITHUB_API_HOST: Final[str] = "api.github.com"
+_GITHUB_HOST: Final[str] = "github.com"
+_HOSTNAME_NAME: Final[str] = "--hostname"
+#: An assignment to a variable that moves the repository `gh` acts on, anywhere in a command.
+_REPOSITORY_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(r"\bGH_(?:REPO|HOST)\+?=")
+_EXPLICIT_FORM: Final[str] = (
+    "Name the repository explicitly with `-R owner/name` of the judged remote"
 )
 _HEADS: Final[str] = "heads/"
 _TAGS: Final[str] = "tags/"
@@ -169,6 +185,10 @@ class GhDeleteRoute:
     repository: str | None
     ref: str | None = None
     selector: str | None = None
+    #: Hosts the command names (``--hostname``, the host of an API or pull request URL).
+    hosts: tuple[str, ...] = ()
+    #: ``owner/name`` a pull request URL selector names, or None.
+    selector_repository: str | None = None
 
 
 @dataclass(frozen=True)
@@ -190,6 +210,21 @@ class RemoteTarget:
 
     remote: str
     owner: str
+    #: The repository name its URL names.
+    name: str = ""
+    #: The host its URL names, lowercased and as written (an ssh alias is not resolved).
+    host: str = ""
+    #: Whether the URL is ssh-style, so its host may be an alias from the ssh config.
+    ssh_style: bool = False
+
+
+class _Hosted(NamedTuple):
+    """What a configured remote's URL names."""
+
+    owner: str
+    name: str
+    host: str
+    ssh_style: bool
 
 
 def _prefix_and_arguments(words: Sequence[str]) -> tuple[list[str], list[str]] | None:
@@ -415,9 +450,12 @@ def _api_routes(
     method: list[str] = []
     fields: list[str] = []
     inputs: list[str] = []
+    hostnames: list[str] = []
 
     def on_value(option: str, value: str) -> None:
-        if option in (_METHOD_LETTER, _METHOD_NAME):
+        if option == _HOSTNAME_NAME:
+            hostnames.append(_claimed_host(value))
+        elif option in (_METHOD_LETTER, _METHOD_NAME):
             method.append(value.removeprefix("="))
         elif option in _FIELD_OPTIONS:
             fields.append(value)
@@ -443,18 +481,26 @@ def _api_routes(
             raise GhDeleteUnreadable("a `gh api` DELETE names a git ref in no endpoint it reads")
         return []
     _refuse_repository_variables(before)
-    return [_api_route(step, endpoint) for endpoint in endpoints]
+    return [_api_route(step, endpoint, tuple(hostnames)) for endpoint in endpoints]
 
 
-def _api_route(step: SimpleCommand, endpoint: str) -> GhDeleteRoute:
+def _claimed_host(netloc: str) -> str:
+    """The host a ``--hostname`` or URL names: no user, lowercased, GitHub's API host as its web host."""
+    host = netloc.rpartition("@")[2].lower()
+    return _GITHUB_HOST if host == _GITHUB_API_HOST else host
+
+
+def _api_route(step: SimpleCommand, endpoint: str, hostnames: tuple[str, ...]) -> GhDeleteRoute:
     """The route a ``gh api -X DELETE <endpoint>`` ref endpoint is."""
     found = _ENDPOINT.fullmatch(endpoint)
     if found is None:
         raise GhDeleteUnreadable(
-            f"the endpoint `{endpoint}` is not a `repos/<owner>/<repo>/git/refs/` path"
+            f"the endpoint `{endpoint}` is not a `repos/<owner>/<repo>/git/refs/` path. "
+            f"{_EXPLICIT_FORM}"
         )
-    owner, name, rest = found.groups()
+    url_host, owner, name, rest = found.groups()
     repository = _repository(owner, name, endpoint)
+    hosts = (*hostnames, *((_claimed_host(url_host),) if url_host else ()))
     ref_path = unquote(rest.split("?", 1)[0])
     if ref_path.startswith(_HEADS):
         ref = ref_path.removeprefix(_HEADS)
@@ -462,7 +508,7 @@ def _api_route(step: SimpleCommand, endpoint: str) -> GhDeleteRoute:
         ref = f"refs/{ref_path}"
     else:
         raise GhDeleteUnreadable(f"the endpoint `{endpoint}` names no branch or tag")
-    return GhDeleteRoute(API, step, repository, ref=ref)
+    return GhDeleteRoute(API, step, repository, ref=ref, hosts=hosts)
 
 
 def _repository(owner: str, name: str, where: str) -> str | None:
@@ -485,7 +531,43 @@ def _refuse_repository_variables(before: Sequence[str]) -> None:
         for word in before
         if is_assignment_word(word)
     ):
-        raise GhDeleteUnreadable("`GH_REPO`/`GH_HOST` moves the repository `gh` acts on")
+        raise GhDeleteUnreadable(
+            f"`GH_REPO`/`GH_HOST` moves the repository `gh` acts on. {_EXPLICIT_FORM}"
+        )
+
+
+def _refuse_assignments_in(command: str) -> None:
+    """Refuse a command that assigns or exports ``GH_REPO``/``GH_HOST`` anywhere.
+
+    An earlier statement (``export``, ``declare -x``, a bare assignment after ``set -a``)
+    moves the repository ``gh`` acts on just as one in front of ``gh`` does, so any
+    assignment to either name refuses a command that carries a delete route.
+
+    Raises:
+        GhDeleteUnreadable: When the command text assigns either variable.
+    """
+    if _REPOSITORY_ASSIGNMENT.search(command):
+        raise GhDeleteUnreadable(
+            "`GH_REPO`/`GH_HOST` is assigned in this command, which moves the repository "
+            f"`gh` acts on. {_EXPLICIT_FORM}"
+        )
+
+
+def _selector_origin(selector: str | None) -> tuple[tuple[str, ...], str | None]:
+    """The ``(hosts, owner/name)`` a pull request URL selector names; empty for a number or branch.
+
+    Raises:
+        GhDeleteUnreadable: When the selector is a URL that is not a pull request URL.
+    """
+    if selector is None or not _URL_SCHEME.match(selector):
+        return (), None
+    found = _PR_URL.fullmatch(selector)
+    if found is None or not (_OWNER_NAME.fullmatch(found[2]) and _OWNER_NAME.fullmatch(found[3])):
+        raise GhDeleteUnreadable(
+            f"the pull request URL `{selector}` could not be read as host, owner and name. "
+            f"{_EXPLICIT_FORM}"
+        )
+    return (_claimed_host(found[1]),), f"{found[2]}/{found[3]}"
 
 
 def _pr_route(
@@ -499,7 +581,9 @@ def _pr_route(
             state["repository"] = value
 
     def on_flag(option: str, value: str) -> None:
-        if option == _DELETE_BRANCH_NAME:
+        if option == _HOSTNAME_NAME:
+            state["hostname"] = True
+        elif option == _DELETE_BRANCH_NAME:
             state["delete"] = value.lower() not in _FALSE_VALUES
         elif option == _DELETE_BRANCH_LETTER:
             state["delete"] = True
@@ -512,10 +596,21 @@ def _pr_route(
     if broken:
         raise GhDeleteUnreadable("a `gh pr` option is missing its value")
     _refuse_repository_variables(before)
+    if state.get("hostname"):
+        raise GhDeleteUnreadable(f"a `--hostname` on a `gh pr` route is not read. {_EXPLICIT_FORM}")
     repository = str(state["repository"]) or None
     if repository is not None and not _REPOSITORY_FLAG.fullmatch(repository):
         raise GhDeleteUnreadable(f"`{repository}` is not a literal `owner/name`")
-    return GhDeleteRoute(kind, step, repository, selector=positional[0] if positional else None)
+    selector = positional[0] if positional else None
+    hosts, selector_repository = _selector_origin(selector)
+    return GhDeleteRoute(
+        kind,
+        step,
+        repository,
+        selector=selector,
+        hosts=hosts,
+        selector_repository=selector_repository,
+    )
 
 
 @request_memoised()
@@ -569,6 +664,8 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
         if found and (not step.moves_certain or None in step.directory):
             raise GhDeleteUnreadable("a `cd` before it may not have taken effect")
         routes.extend(found)
+    if routes:
+        _refuse_assignments_in(command)
     return routes
 
 
@@ -627,17 +724,56 @@ def pull_request_head(
     )
 
 
-def _configured_remotes(directory: Path) -> dict[str, tuple[str, str]]:
-    """Remote name to the ``(owner, name)`` its configured URL names, for the hosted ones."""
+def _configured_remotes(directory: Path) -> dict[str, _Hosted]:
+    """Remote name to what its configured URL names, for the hosted ones."""
     listing = run_git(directory, "config", "--get-regexp", r"^remote\..*\.url$")
-    remotes: dict[str, tuple[str, str]] = {}
+    remotes: dict[str, _Hosted] = {}
     for line in listing.stdout.splitlines():
         key, _, url = line.partition(" ")
         key_found = _REMOTE_URL_KEY.fullmatch(key)
         url_found = _REMOTE_URL.fullmatch(url.strip())
         if key_found is not None and url_found is not None:
-            remotes[key_found.group(1)] = (url_found.group(1), url_found.group(2))
+            url_host, scp_host, owner, name = url_found.groups()
+            ssh_style = scp_host is not None or url.strip().lower().startswith("ssh")
+            remotes[key_found.group(1)] = _Hosted(
+                owner, name, _claimed_host(url_host or scp_host or ""), ssh_style
+            )
     return remotes
+
+
+def check_route_origin(route: GhDeleteRoute, target: RemoteTarget) -> None:
+    """Refuse a route whose host or pull request URL is not the judged remote's.
+
+    A ``--hostname``, an API URL host or a pull request URL names the repository ``gh``
+    acts on; each must be the host (and, for a pull request URL, the owner and name) of
+    ``target``, the remote the route is judged against.
+
+    Raises:
+        GhDeleteUnreadable: When one differs from ``target``, or ``target``'s cannot be read.
+    """
+    if not route.hosts and route.selector_repository is None:
+        return
+    judged_host = target.host
+    if judged_host and target.ssh_style:
+        judged_host = resolve_ssh_config_host(judged_host)
+    if not judged_host:
+        raise GhDeleteUnreadable(
+            f"the host of remote `{target.remote}` cannot be read, so the host this command "
+            f"names cannot be shown to be it. {_EXPLICIT_FORM} (remote `{target.remote}`)"
+        )
+    for host in route.hosts:
+        if host != judged_host:
+            raise GhDeleteUnreadable(
+                f"this command acts on host `{host}`, not on `{judged_host}` (remote "
+                f"`{target.remote}`). {_EXPLICIT_FORM} (remote `{target.remote}`)"
+            )
+    if route.selector_repository is not None:
+        judged = f"{target.owner}/{target.name}"
+        if route.selector_repository.lower() != judged.lower():
+            raise GhDeleteUnreadable(
+                f"the pull request URL names `{route.selector_repository}`, not `{judged}` "
+                f"(remote `{target.remote}`). {_EXPLICIT_FORM} (remote `{target.remote}`)"
+            )
 
 
 def remote_for_repository(
@@ -656,11 +792,11 @@ def remote_for_repository(
             raise GhDeleteUnreadable(
                 f"remote `{default_remote}` is not configured with a hosted repository URL"
             )
-        return RemoteTarget(default_remote, named[0])
+        return RemoteTarget(default_remote, named.owner, named.name, named.host, named.ssh_style)
     wanted = repository.lower()
     ordered = sorted(remotes, key=lambda name: name != default_remote)
     for name in ordered:
-        owner, repo = remotes[name]
-        if f"{owner}/{repo}".lower() == wanted:
-            return RemoteTarget(name, owner)
+        hosted = remotes[name]
+        if f"{hosted.owner}/{hosted.name}".lower() == wanted:
+            return RemoteTarget(name, hosted.owner, hosted.name, hosted.host, hosted.ssh_style)
     raise GhDeleteUnreadable(f"no configured remote is the repository `{repository}`")
