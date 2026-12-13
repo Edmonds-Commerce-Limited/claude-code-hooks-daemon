@@ -136,7 +136,11 @@ a language change still pays.
   ([261213-phase1-measurements-r2.md](subagent-reports/261213-phase1-measurements-r2.md)). A per-call run on the live
   daemon's socket waits until after the v3.80.0 release.
 
-- [ ] ⬜ **Task 1.3**: The live daemon's growth across a working day: hourly RSS samples and `tracemalloc` snapshots.
+- [ ] 🔄 **Task 1.3**: The live daemon's growth across a working day: hourly RSS samples and `tracemalloc` snapshots.
+  RSS done: flat at 275–296 MiB over 11.75 h, with no new high-water mark, and an idle floor of about 4.5 CPU-s and
+  0.5 GB of reads an hour, in a burst every 30 minutes
+  ([261213-task-1.3-live-day-curve.md](subagent-reports/261213-task-1.3-live-day-curve.md)). Still open: `tracemalloc`
+  on an isolated instance, and the source of the 30-minute burst.
 
 - [ ] 🔄 **Task 1.4**: The subprocess-spawning handlers: child CPU when they fire, and how often in a real session.
   Measured for every handler the payloads trigger
