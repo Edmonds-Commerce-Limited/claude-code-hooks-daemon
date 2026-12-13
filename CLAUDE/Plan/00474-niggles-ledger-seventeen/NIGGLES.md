@@ -11117,3 +11117,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665 (worktree-based work).
 
 **Status**: ⬜ Open. Wanted: the pre-push hook runs the main checkout's daemon when the worktree has none, or the wrapper resolves to it.
+
+### N982 — the review-round counter credits a plan that a prompt only cites
+
+**Source**: Plan 00665 Set 2 review dispatches, 13 December 2026.
+
+**Evidence**: Two Plan 00665 dispatches, a builder and a reviewer, quoted a binding ruling that names "Plan 00656 R1". Both were answered with "REVIEW ROUNDS: this is review round 9 (then 10) on plan-656 (advise at 4)", although neither reviews Plan 00656. Each dispatch declared Plan 00665 as its plan folder.
+
+**Severity**: LOW. The advisory is wrong and inflated, which teaches agents to ignore it when a real round count matters.
+
+**Related**: Plan 00665.
+
+**Status**: ⬜ Open. Wanted: the counter keys on the dispatch's declared plan folder, not on any plan number the prompt mentions, and counts only reviewer agent types.
