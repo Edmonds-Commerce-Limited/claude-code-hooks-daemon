@@ -8,13 +8,16 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core.branch_records import (
+    AGENT_WORKTREE_ROUTE,
     CREATED_KEY,
     CREATOR_KEY,
     ROUTE_KEY,
     TOUCHED_KEY,
     WORKTREE_CREATE_ROUTE,
     branch_identities,
+    creator_names_session,
     creator_route,
+    has_creator_record,
     identity,
     record_creation,
     record_touch,
@@ -220,3 +223,53 @@ class TestBranchIdentities:
         (bad / ".git").write_text("gitdir: /nonexistent\n")
         with pytest.raises(RuntimeError):
             branch_identities(bad, "feat")
+
+
+class TestAgentWorktreeCreator:
+    """F2: a branch Claude Code's isolation made gets a creator record on the agent's first touch."""
+
+    def test_agent_touch_of_unrecorded_agent_branch_records_the_creator(
+        self, repo: Path, untracked: Path
+    ) -> None:
+        _git(repo, "branch", "agent-ab12cd34-9f8e7d6c")
+        assert record_touch(
+            repo, "agent-ab12cd34-9f8e7d6c", session_id="s1", agent_id="a1", untracked=untracked
+        )
+        assert _values(repo, "agent-ab12cd34-9f8e7d6c", CREATOR_KEY) == ["s1:a1"]
+        assert _values(repo, "agent-ab12cd34-9f8e7d6c", ROUTE_KEY) == [AGENT_WORKTREE_ROUTE]
+
+    def test_main_thread_touch_claims_nothing(self, repo: Path, untracked: Path) -> None:
+        _git(repo, "branch", "agent-ab12cd34")
+        record_touch(repo, "agent-ab12cd34", session_id="s1", agent_id=None, untracked=untracked)
+        assert _values(repo, "agent-ab12cd34", CREATOR_KEY) == []
+
+    def test_other_branch_names_are_not_claimed(self, repo: Path, untracked: Path) -> None:
+        _git(repo, "branch", "feature/x")
+        record_touch(repo, "feature/x", session_id="s1", agent_id="a1", untracked=untracked)
+        assert _values(repo, "feature/x", CREATOR_KEY) == []
+
+    def test_an_existing_creator_is_kept(self, repo: Path, untracked: Path) -> None:
+        _git(repo, "branch", "agent-ab12cd34")
+        _git(repo, "config", f"branch.agent-ab12cd34.{CREATOR_KEY}", "s0:a0")
+        record_touch(repo, "agent-ab12cd34", session_id="s1", agent_id="a1", untracked=untracked)
+        assert _values(repo, "agent-ab12cd34", CREATOR_KEY) == ["s0:a0"]
+
+
+class TestCreatorLookups:
+    def test_has_creator_record(self, repo: Path) -> None:
+        _git(repo, "branch", "b")
+        assert has_creator_record(repo, "b") is False
+        _git(repo, "config", f"branch.b.{CREATOR_KEY}", "s1:a1")
+        assert has_creator_record(repo, "b") is True
+
+    def test_names_the_seat_and_its_sub_agents(self, repo: Path) -> None:
+        _git(repo, "branch", "b")
+        _git(repo, "config", f"branch.b.{CREATOR_KEY}", "s1:a1")
+        assert creator_names_session(repo, "b", "s1") is True
+        assert creator_names_session(repo, "b", "s2") is False
+        assert creator_names_session(repo, "b", "s") is False
+        assert creator_names_session(repo, "b", "") is False
+
+    def test_unrecorded_branch_names_nobody(self, repo: Path) -> None:
+        _git(repo, "branch", "b")
+        assert creator_names_session(repo, "b", "s1") is False

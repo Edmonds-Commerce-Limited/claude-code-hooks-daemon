@@ -44,6 +44,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 
 ### Fixed
 
+- A sub-agent's stop no longer demands a push of an abandoned unmerged branch: a branch its own seat created is filed for the no-value removal vote, a branch with no creator record is named, and Claude Code's `agent-*` isolation branches now get a creator record. `branch-reject request` lets a worker seat ask only for its own branches (the coordinator for any), and a seat probe that gives no answer says "could not determine the seat, retry". Addresses #628.
 - A handler disabled in this project is exempt from the CLAUDE.md coverage check.
 - The scratch-cleanup standing-authorisation text matches the no-archive sweep.
 - A leftover that a `.scratch-keep` marker holds is never disposed of.

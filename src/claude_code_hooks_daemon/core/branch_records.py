@@ -20,6 +20,7 @@ every worktree and needs no file of ours to be in sync with ``refs/heads``.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,13 @@ TOUCHED_KEY = "hooksDaemonTouchedBy"
 
 #: The route WorktreeCreate records; WorktreeRemove deletes only these branches.
 WORKTREE_CREATE_ROUTE = "worktree_create"
+
+#: The route of a branch an agent made through Claude Code's own isolation worktree: no
+#: WorktreeCreate or git command of ours saw it made, so its first agent touch records it.
+AGENT_WORKTREE_ROUTE = "agent_worktree"
+
+#: The names Claude Code gives its isolation worktree branches (``agent-<id>[-<suffix>]``).
+_AGENT_BRANCH_NAME = re.compile(r"agent-[0-9a-f]+(?:-[0-9a-z]+)?")
 
 #: Spend-ledger state kind holding the branches already recorded this session.
 _STATE_KIND = "branch-touch"
@@ -216,6 +224,32 @@ def branch_identities(
     return frozenset((*creators, *touched))
 
 
+def has_creator_record(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT) -> bool:
+    """Whether ``name`` has a creator record.
+
+    Raises:
+        RuntimeError: git could not read the config; never read as "no record".
+    """
+    return bool(_get_all(repo, name, CREATOR_KEY, timeout))
+
+
+def creator_names_session(
+    repo: Path, name: str, session_id: str, *, timeout: float = Timeout.GIT_CONTEXT
+) -> bool:
+    """Whether a creator record of ``name`` names this seat or one of its sub-agents.
+
+    The seat is the session; its sub-agents carry the same session in their identity
+    (``<session>:<agent>``). An empty ``session_id`` names nobody.
+
+    Raises:
+        RuntimeError: git could not read the config.
+    """
+    if not session_id:
+        return False
+    prefix = f"{session_id}:"
+    return any(value.startswith(prefix) for value in _get_all(repo, name, CREATOR_KEY, timeout))
+
+
 def worktree_branch_deletable(
     repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT
 ) -> bool:
@@ -252,7 +286,9 @@ def record_touch(
 
     A call with an agent touching a branch whose creator is this session's main
     thread (``<session>:``, as WorktreeCreate writes it) rebinds the creator to
-    the agent. Returns whether the identity is on the record; every git failure
+    the agent. An agent touching an ``agent-<id>`` branch that has no creator record
+    at all (Claude Code made its isolation worktree itself) becomes its creator, route
+    ``agent_worktree``. Returns whether the identity is on the record; every git failure
     is logged and reported as False.
     """
     who = identity(session_id, agent_id)
@@ -280,6 +316,8 @@ def record_touch(
         return False
     if creators == [identity(session_id, None)]:
         _set(repo, branch, CREATOR_KEY, who, Timeout.GIT_CONTEXT, lock=_TOUCH_LOCK)
+    elif agent_id and not creators and _AGENT_BRANCH_NAME.fullmatch(branch):
+        write_creator(repo, branch, who, AGENT_WORKTREE_ROUTE)
     write_state(path, {**state, _SEEN: [*seen_list, marker]})
     return True
 

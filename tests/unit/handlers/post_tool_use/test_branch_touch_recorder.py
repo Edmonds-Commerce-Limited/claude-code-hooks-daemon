@@ -62,6 +62,25 @@ def _bash(repo: Path, command: str, agent: str | None = "a1") -> dict[str, Any]:
     return payload
 
 
+class TestAgentWorktreeBranch:
+    """F2: Claude Code's own isolation branch gets a creator record on the agent's first write."""
+
+    def test_an_agent_write_records_it_as_creator(
+        self, handler: BranchTouchRecorderHandler, repo: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "agent-ab12cd34ef56")
+        payload = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(repo / "x.py")},
+            "cwd": str(repo),
+            "session_id": "s1",
+            "agent_id": "a1",
+        }
+        handler.handle(payload)
+        assert _config(repo, "branch.agent-ab12cd34ef56.hooksDaemonCreator") == ["s1:a1"]
+        assert _config(repo, "branch.agent-ab12cd34ef56.hooksDaemonRoute") == ["agent_worktree"]
+
+
 class TestRegistration:
     def test_identity(self, handler: BranchTouchRecorderHandler) -> None:
         assert handler.handler_id == HandlerID.BRANCH_TOUCH_RECORDER

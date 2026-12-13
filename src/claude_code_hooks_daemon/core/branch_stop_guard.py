@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import shlex
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -45,7 +46,11 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_expired,
     read_park_record,
 )
-from claude_code_hooks_daemon.core.branch_records import touched_by_session
+from claude_code_hooks_daemon.core.branch_records import (
+    creator_names_session,
+    has_creator_record,
+    touched_by_session,
+)
 from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
@@ -107,6 +112,28 @@ class StopCheck(StrEnum):
     EPHEMERAL_UNLANDED = "sub-agent branch past its TTL and not landed"
     DETACHED_REFLOG_ONLY = "commits only a detached worktree's HEAD reflog holds"
     DETACHED_UNCHECKED = "detached worktrees that could not be checked"
+    NO_CREATOR_RECORD = "no creator record"
+    FILED_FOR_REMOVAL = "filed for the no-value removal vote"
+
+
+@dataclass(frozen=True)
+class FilingOutcome:
+    """What filing a branch for the removal vote came to: ``detail`` is the request or why not."""
+
+    filed: bool
+    detail: str
+
+
+#: Files one branch for the no-value removal vote (Plan 00665 F1); never raises.
+RemovalFiler = Callable[[str], FilingOutcome]
+
+
+@dataclass(frozen=True)
+class _Filing:
+    """The stopping sub-agent's session and the filer its unmerged branches go through."""
+
+    session_id: str
+    file_removal: RemovalFiler
 
 
 @dataclass(frozen=True)
@@ -571,8 +598,14 @@ def judge_stop(
     handoff: bool = False,
     budget: float = Timeout.GIT_STOP_GUARD_BUDGET,
     agent_cwd: Path | None = None,
+    file_removal: RemovalFiler | None = None,
 ) -> StopJudgement:
     """Judge the branches this session (main thread) or this sub-agent touched.
+
+    ``file_removal`` is given for a stopping sub-agent (F1): a branch of its own, made by
+    it (its creator record names this session), with commits no remote holds and nothing
+    merged, parked or handed off, is filed for the no-value removal vote instead of being
+    told to push. A branch of its own with no creator record at all is named (F2).
 
     ``handoff`` is the hard-context-band path: the merged-but-not-deleted check
     is waived, because the work continues in a fresh agent. ``agent_cwd`` is a
@@ -597,12 +630,17 @@ def judge_stop(
     findings: list[StopFinding] = []
     tips: dict[str, str] = {}
     incomplete = False
+    filing = _Filing(session_id, file_removal) if agent_id and file_removal is not None else None
     for name in sorted(own | owned):
         record = inventory.records.get(name)
         if record is None or not _judgeable(record, config):
             continue
         tip = record.local_tip or ""
         tips[name] = tip
+        if agent_id and name in own:
+            unrecorded = _no_creator_finding(repo, record)
+            if unrecorded is not None:
+                findings.append(unrecorded)
         found, finished = _judge_branch(
             repo,
             record,
@@ -615,6 +653,7 @@ def judge_stop(
             overdue=overdue.get(name),
             agent=agent,
             agent_gone=agent_gone,
+            filing=filing,
         )
         findings.extend(found)
         incomplete = incomplete or not finished
@@ -637,6 +676,34 @@ def judge_stop(
         incomplete,
         own=frozenset(own),
         touched_by={name: frozenset(touches[name]) for name in tips},
+    )
+
+
+def _no_creator_finding(repo: Path, record: BranchRecord) -> StopFinding | None:
+    """Name a branch a sub-agent touched that has no creator record (F2); never holds the stop.
+
+    Without the record nothing can say whose branch it is, so no vote is filed for it and
+    the removal request is refused to a worker seat. An unreadable record is not "none".
+    """
+    try:
+        if has_creator_record(repo, record.name):
+            return None
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_stop_guard: the creator record of {record.name} is unreadable, so "
+            "it is not named as missing",
+        )
+        return None
+    return StopFinding(
+        record.name,
+        StopCheck.NO_CREATOR_RECORD,
+        record.local_tip or "",
+        (),
+        advisory=True,
+        note="no creator record names this seat or its agent: say who made it, or hand it to the "
+        "coordinator",
     )
 
 
@@ -816,6 +883,7 @@ def _judge_branch(
     overdue: CompletionKeep | None = None,
     agent: AgentWorktree | None = None,
     agent_gone: bool = False,
+    filing: _Filing | None = None,
 ) -> tuple[list[StopFinding], bool]:
     """The findings on one branch, and whether every check could run.
 
@@ -842,6 +910,7 @@ def _judge_branch(
         handoff=handoff,
         overdue=overdue,
         agent=agent,
+        filing=filing,
     )
     if agent_gone and subagent and _in_main_worktree(record, budget, agent) is True:
         found = [f for f in found if f.check != StopCheck.DIRTY]
@@ -900,6 +969,7 @@ def _branch_findings(
     handoff: bool,
     overdue: CompletionKeep | None,
     agent: AgentWorktree | None,
+    filing: _Filing | None = None,
 ) -> tuple[list[StopFinding], bool]:
     """Every check on one branch, before a sub-agent's shared-checkout findings are eased."""
     tip = record.local_tip or ""
@@ -966,6 +1036,12 @@ def _branch_findings(
         return findings, finished
     unpushed = _unpushed(repo, record, inventory, budget)
     finished = finished and unpushed is not None
+    if unpushed and filing is not None and mode == "block" and full:
+        filed = _filed_finding(
+            repo, record, filing, held=any(f.check == StopCheck.DIRTY for f in findings)
+        )
+        if filed is not None:
+            return [*findings, *filed], finished
     if unpushed:
         findings.append(
             StopFinding(
@@ -977,6 +1053,48 @@ def _branch_findings(
             )
         )
     return findings, finished
+
+
+def _filed_finding(
+    repo: Path, record: BranchRecord, filing: _Filing, *, held: bool
+) -> list[StopFinding] | None:
+    """File the sub-agent's own unmerged branch for the removal vote (F1); None to push instead.
+
+    Only a branch whose creator record names this session is filed: the stopping agent made
+    it, and no one else is waiting on it. A dirty tree is committed first, so nothing is
+    filed while a finding already holds this stop (``held``): the commit changes the tip.
+    A branch that cannot be filed (refused, or no creator record) keeps the push finding.
+    """
+    if held:
+        return []
+    try:
+        mine = creator_names_session(repo, record.name, filing.session_id)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_stop_guard: the creator record of {record.name} is unreadable, so "
+            "the branch is not filed for removal",
+        )
+        return None
+    if not mine:
+        return None
+    outcome = filing.file_removal(record.name)
+    if not outcome.filed:
+        logger.warning(
+            "branch_stop_guard: %s was not filed for removal: %s", record.name, outcome.detail
+        )
+        return None
+    return [
+        StopFinding(
+            record.name,
+            StopCheck.FILED_FOR_REMOVAL,
+            record.local_tip or "",
+            (),
+            advisory=True,
+            note=outcome.detail,
+        )
+    ]
 
 
 def _unpushed_commands(

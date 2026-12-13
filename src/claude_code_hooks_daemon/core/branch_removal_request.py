@@ -1,0 +1,161 @@
+"""Filing a branch for the no-value removal vote, and who may ask for it (Plan 00665 F1, A7).
+
+:func:`file_removal` is what a stopping sub-agent's guard does with an unmerged branch
+nothing else disposes of: it files the request of Plan 00620's route (``branch-reject
+request``) instead of demanding a push. Filing deletes nothing: the vote does, later.
+
+:func:`requester_refusal` is the seat rule of the same request (owner ruling O5): the
+coordinator may request any branch; a worker seat only a branch whose creator record names
+that seat or its sub-agents (:func:`core.branch_records.creator_names_session`). A seat
+that cannot be determined is told to retry, never that it is "not a coordinator".
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
+from claude_code_hooks_daemon.core.branch_records import creator_names_session
+from claude_code_hooks_daemon.utils import git_sync
+from claude_code_hooks_daemon.utils.teamchat_seat import (
+    ROLE_COORDINATOR,
+    ProbeReason,
+    RoleKind,
+    SeatContext,
+    SeatState,
+)
+
+#: What a seat that cannot be read is told; the probe may answer next time.
+SEAT_UNDETERMINED: Final[str] = "could not determine the seat, retry"
+
+#: Why an unattended agent branch is filed (vote 1, quoted to the reviewers on one line).
+AGENT_BRANCH_REASONS: Final[str] = (
+    "Sub-agent branch left behind: its agent stopped with commits no remote holds and no "
+    "merge, park or hand-off; nothing else disposes of it."
+)
+
+
+class RemovalNotFiled(RuntimeError):
+    """The branch could not be filed for the vote; the message says why."""
+
+
+@dataclass(frozen=True)
+class FiledRemoval:
+    """A branch filed for the vote: which vote, and the nonce of each stored request."""
+
+    vote: int
+    nonces: tuple[str, ...]
+    #: True when a request for this tip was already on file, so none was added.
+    already_filed: bool = False
+
+
+def reject_route(
+    repo: Path, branches: BranchesConfig, default_ref: str
+) -> tuple[branch_reject.RejectRoute | None, str]:
+    """The no-value route, or None and why it cannot be built (no main checkout).
+
+    The state store lives under the MAIN checkout, so building the route fails on a bare
+    repository or one with no main checkout.
+    """
+    config = branches.reject
+    try:
+        store_root = branch_reject.main_checkout(repo) / config.state_dir
+    except branch_reject.RejectError as exc:
+        return None, str(exc)
+    route = branch_reject.RejectRoute(
+        store=branch_reject.RejectStore(store_root),
+        ledger_path=repo / config.ledger_path,
+        config=config,
+        now=time.time(),
+        default_ref=default_ref,
+        completion_days=branch_reject.completion_days(branches),
+    )
+    return route, ""
+
+
+def file_removal(
+    repo: Path, branches: BranchesConfig, name: str, *, reasons: str = AGENT_BRANCH_REASONS
+) -> FiledRemoval:
+    """Store the vote request for the local branch ``name``; delete nothing.
+
+    The branch is classified as ``delete-branch`` would, except that the worktree holding
+    it is ignored (the agent's own isolation worktree is removed before any delete, which
+    classifies again). Only an ``unproven`` branch is filed. A request already on file for
+    the same tip is not repeated.
+
+    Raises:
+        RemovalNotFiled: the default is unknown, the branch is not unproven, or the route
+            refuses or cannot read a fact.
+    """
+    from claude_code_hooks_daemon.daemon import branch_safety
+
+    default = git_sync.resolve_default_branch(branches, repo)
+    if default is None:
+        raise RemovalNotFiled("the default branch cannot be determined; set branches.default")
+    verdict = branch_safety.classify_branch(
+        repo,
+        name,
+        protected_ref=default,
+        protected_names=(*branches.protected_names, *branches.exempt, default),
+        targets=branch_cleanup.default_targets(repo, branches, default),
+        ignore_worktree=True,
+        line_names=branches.integration_lines,
+        line_targets=branch_cleanup.default_targets(repo, branches, default),
+        remote_listing=None,
+    )
+    if verdict.refusal is not None:
+        raise RemovalNotFiled(f"{name}: {verdict.detail}")
+    if verdict.tier != branch_safety.TIER_UNPROVEN:
+        raise RemovalNotFiled(f"{name} is proven ({verdict.tier}); it needs no vote")
+    route, unavailable = reject_route(repo, branches, default)
+    if route is None:
+        raise RemovalNotFiled(f"the no-value route is unavailable here: {unavailable}")
+    try:
+        tip = branch_reject.branch_tip(repo, name)
+        waiting = [
+            request.nonce
+            for request in route.store.requests()
+            if request.branch == name and request.tip == tip and not request.remote
+        ]
+        if waiting:
+            return FiledRemoval(vote=0, nonces=tuple(waiting), already_filed=True)
+        issued = branch_reject.issue_requests(repo, name, route, reasons=reasons)
+    except branch_reject.RejectError as exc:
+        raise RemovalNotFiled(f"{name}: {exc}") from exc
+    return FiledRemoval(
+        vote=issued[0].request.vote, nonces=tuple(item.request.nonce for item in issued)
+    )
+
+
+def requester_refusal(repo: Path, name: str, *, session_id: str, seat: SeatContext) -> str | None:
+    """Why this seat may not request the removal of ``name``; None when it may (ruling O5).
+
+    No team means no seat rule (any session may ask, as before). A coordinator in any
+    held team may ask for any branch. A worker, or any other declared role, only for a
+    branch whose creator record names its session. A probe that gave no answer, or a
+    role that cannot be read, refuses with :data:`SEAT_UNDETERMINED`: it says nothing
+    about the seat being a worker.
+    """
+    if seat.state is SeatState.ABSENT and seat.reason is not ProbeReason.TEAM_UNCONFIRMED:
+        return None
+    if seat.state is not SeatState.RESOLVED:
+        return SEAT_UNDETERMINED
+    answers = [seat.role_for_team(team) for team in seat.teams_held()]
+    if any(answer.holds_role(ROLE_COORDINATOR) for answer in answers):
+        return None
+    if any(answer.kind is RoleKind.UNKNOWN for answer in answers):
+        return SEAT_UNDETERMINED
+    try:
+        owned = creator_names_session(repo, name, session_id)
+    except RuntimeError as exc:
+        return f"could not read the creator record of {name} ({exc}), retry"
+    if owned:
+        return None
+    return (
+        f"this seat is not a coordinator and no creator record of {name} names this seat or "
+        "its sub-agents; a worker seat may request the removal only of its own branches"
+    )
