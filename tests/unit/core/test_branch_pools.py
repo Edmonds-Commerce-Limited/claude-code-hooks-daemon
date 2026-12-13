@@ -526,11 +526,24 @@ class TestMergedPool:
     def test_a_kept_branch_stays_a_member_of_the_pool_but_leaves_its_count(
         self, repo: Path
     ) -> None:
-        """The guard's membership equals the sweep's; only the count drops the standing keep."""
-        _keep(repo, _merged_distinct(repo, "kept"), "kept", days_ago=2)
+        """The guard's membership equals the sweep's; only the count drops the standing keep.
+
+        ``read_pools`` reads the real clock, so the keep is stamped against it too: a stamp
+        made against the fixed NOW would sit far enough ahead to lapse as a wrong clock.
+        """
+        real_now = time.time()
+        keep_branch(
+            repo,
+            [_merged_distinct(repo, "kept")],
+            branch="kept",
+            reason="audit",
+            remote="origin",
+            user="t",
+            now=real_now - 2 * DAY,
+        )
         _merged_distinct(repo, "plain")
         config = _config()
-        inventory = build_inventory(repo, config, now=NOW)
+        inventory = build_inventory(repo, config, now=real_now)
         sweep_members = {
             name for name, r in inventory.records.items() if pool_of(r.state) == Pool.MERGED
         }
@@ -545,8 +558,10 @@ class TestMergedPool:
         record = build_inventory(repo, _config(), now=NOW).records["done"]
         assert record.stale is True and record.kept_reason == "audit"
 
-    def test_a_keep_stamped_in_the_future_has_age_zero_and_is_not_stale(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=-400)
+    def test_a_keep_stamped_slightly_in_the_future_has_age_zero_and_is_not_stale(
+        self, repo: Path
+    ) -> None:
+        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=-0.5)
         record = build_inventory(repo, _config(), now=NOW).records["done"]
         assert record.stale is False and record.kept_reason == "audit"
 
