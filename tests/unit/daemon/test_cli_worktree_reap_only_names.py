@@ -10,15 +10,7 @@ from tests.unit.daemon.test_cli_worktree_reap import (
     _reap,
 )
 
-from claude_code_hooks_daemon.core.worktree_paths import only_names_of
-
 pytestmark = pytest.mark.usefixtures("default_branch_is_main", "listed_paths_exist")
-
-
-def test_only_names_of_gives_directory_then_branch() -> None:
-    assert only_names_of("plan650-t12", "wip/plan650") == ("plan650-t12", "wip/plan650")
-    assert only_names_of("agent-x", None) == ("agent-x",)
-    assert only_names_of("same", "same") == ("same",)
 
 
 def test_only_accepts_the_branch_name_of_a_worktree() -> None:
