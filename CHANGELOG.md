@@ -52,7 +52,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 
 ### Fixed
 
-- A `git branch -m/-M/-c/-C` (or `--move`/`--copy`, or the one-argument rename) onto a name a remote holds clears the branch's creator record instead of carrying it onto a teammate's branch name, unless the remote ref began with the branch's own push (Plan 00665 A7).
+- A `git branch -m/-M/-c/-C` (or `--move`/`--copy`, or the one-argument rename) onto a name a remote holds clears the branch's creator record instead of carrying it onto a teammate's branch name, whoever pushed that remote name (Plan 00665 A7).
 - Branch hygiene's automatic run prunes stale worktree registrations whose directory is gone on this side and whose origin marker names this side, naming each in its report line, and spares every foreign-side or unverifiable registration (#651, Plan 00665 B4).
 - Branch hygiene removes the worktree of a stopped sub-agent (under `.claude/worktrees/` or named `agent-*`) when it is clean, unlocked, not live, its HEAD reflog holds no commit found nowhere else, and its HEAD is held by the default branch or an integration line on the live remote; unmerged, unpushed, dirty or live worktrees are never removed (Plan 00665 B5).
 - A full branch pool no longer refuses an authorised release: `release/<version>` is exempt only while `untracked/release-state.json` records that version, or a `release-authorise` window for that version (or for a bump) is open (Plan 00665 C3).

@@ -187,7 +187,7 @@ class BranchTouchRecorderHandler(PostToolUseHandlerBase):
             "branch per session. WorktreeRemove deletes a merged branch only when its route "
             "is `worktree_create` (or, with no record at all, by its `<slug>-<8 hex>` name). "
             "A `git branch -m/-M/-c/-C` onto a name a remote holds clears the target's creator keys "
-            "(git moves them with the branch) unless the remote ref began with this branch's own push. "
+            "(git moves them with the branch), whoever pushed that remote name. "
             "Do not edit these keys by hand. The recorder never blocks.\n"
         )
 

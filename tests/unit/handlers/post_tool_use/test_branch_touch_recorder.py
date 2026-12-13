@@ -254,7 +254,22 @@ class TestRenameOntoRemoteName:
         handler.handle(_bash(repo, "git branch -m mine fresh"))
         assert _created(repo, "fresh") == ["s1:a1"]
 
-    def test_own_push_before_the_rename_keeps_the_record(
+    def test_teammate_push_from_a_worktree_of_the_same_clone_clears_the_record(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path, tmp_path: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        mate = tmp_path / "mate-worktree"
+        _git(repo, "worktree", "add", "-q", "-b", "bar", str(mate), "main")
+        _git(mate, "commit", "-q", "--allow-empty", "-m", "mate work")
+        _git(mate, "push", "-q", "origin", "bar")
+        _git(repo, "worktree", "remove", "--force", str(mate))
+        _git(repo, "branch", "-D", "bar")
+        _git(repo, "branch", "-m", "mine", "bar")
+        handler.handle(_bash(repo, "git branch -m mine bar"))
+        assert _created(repo, "bar") == []
+
+    def test_own_push_before_the_rename_also_clears_the_record(
         self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
     ) -> None:
         _git(repo, "switch", "-q", "-c", "mine")
@@ -262,7 +277,7 @@ class TestRenameOntoRemoteName:
         _git(repo, "push", "-q", "origin", "mine:own")
         _git(repo, "branch", "-m", "mine", "own")
         handler.handle(_bash(repo, "git branch -m mine own"))
-        assert _created(repo, "own") == ["s1:a1"]
+        assert _created(repo, "own") == []
 
     def test_failed_rename_clears_nothing(
         self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path

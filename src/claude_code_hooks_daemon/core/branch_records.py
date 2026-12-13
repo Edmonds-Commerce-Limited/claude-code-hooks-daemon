@@ -222,17 +222,27 @@ def clear_creator_on_remote_name(repo: Path, name: str) -> bool:
     """Drop the creator keys of ``name`` when a rename or copy put it on a remote's name.
 
     ``git branch -m/-c`` moves ``branch.<old>.*`` onto the new name, so a record
-    would otherwise reach a teammate's remote branch of that name. The rule is
-    ``record_creation``'s: a remote ref that began with a push at or after the
-    branch's oldest reflog entry (which a rename carries over from the source) is its
-    own; any other, or an unreadable fact, clears. Returns True when keys were removed.
+    would otherwise reach a teammate's remote branch of that name. Unlike
+    ``record_creation``, no push-time exemption applies: worktrees share one clone's
+    remote-tracking reflog, so a teammate's push cannot be told from this branch's own,
+    and a worker cannot have made a branch under another name and pushed it as ``name``
+    by the normal route. Any remote ref of that name, or an unreadable fact, clears.
+    Returns True when keys were removed.
     """
     if run_git(repo, "show-ref", "--verify", "--quiet", branch_ref(name)).returncode != 0:
         return False
-    if not _copies_remote_branch(repo, name, None):
+    if not _remote_holds(repo, name):
         return False
     cleared = [_unset(repo, name, key) for key in (CREATOR_KEY, CREATED_KEY, ROUTE_KEY)]
     return all(cleared)
+
+
+def _remote_holds(repo: Path, name: str) -> bool:
+    """Whether any remote-tracking ref is named ``name``; an unreadable listing says yes."""
+    remotes = run_git(repo, "for-each-ref", "--format=%(refname)", _REMOTE_REFS)
+    if remotes.returncode != 0:
+        return True
+    return any(ref.split("/", 3)[3:] == [name] for ref in remotes.stdout.splitlines())
 
 
 def _unset(repo: Path, name: str, key: str) -> bool:
