@@ -113,3 +113,41 @@ Status:
 - **O8** (N964): in single-branch mode, does a regenerated CLAUDE.md block count as a dirty tree?
 - **O9** (N735): the recorded evacuation question.
 - **O10**: may a merged worktree that holds only untracked scratch past its time-to-live be removed without evacuation?
+
+## Rulings (2026-12-13, by the owner-appointed advisor; binding)
+
+Scope: one release, v3.80.0. Set 1 gates the release; Set 2 units are cut one at a time if they are not green by the
+soft freeze.
+
+- **Set 1:** A1 (plus a stale `origin/HEAD` test from A13), A2, A6, D1 with D4, C10, F1, F2, A7, B5, B10, B12, B2, C5,
+  C3, G1.
+- **Set 2:** A3 (branch half), A5 (docs), A8-A14, B4, B6 (naming only), B8, B9, B11, C1, C2, C4, C6-C9, D2, D3, D5-D7,
+  E2, E3, G2, G4.
+- **Deferred to a later release:** A4, B7 (no-value vote meanwhile), A15, G3.
+- **Already fixed:** B1, B3, B13, E1, F3. The issues are closed after the release ships.
+
+Rulings:
+
+- **O1:** Plan 00663 Phase 3 is dropped. Build only the A5 docs fix.
+- **O2:** no tag ever counts as a holder; only a remote branch holds commits. If any archive or tag namespace is a
+  holder by default, that default is removed.
+- **O3:** nothing more goes to owner review; A15 is deferred.
+- **O4:** the approver is a human that the team configuration declares, verified on the bus as `human_approval_check`
+  already trusts. One approval covers one remote, one branch and one full tip SHA. It is used once, and it lapses if
+  the tip moves. A message from an agent or peer never counts. The delete is leased on that tip and creates no ref, and
+  it is refused unless an existing ref other than that branch already holds the tip.
+- **O5:** a worker seat may request the no-value removal for branches whose creator record names that seat or its
+  sub-agents; the coordinator may request it for any branch. A seat-probe timeout says "could not determine the seat,
+  retry".
+- **O6:** refused. A raw `git push --delete` passes only on the merged proof. The refusal names the two routes for an
+  unmerged branch: the no-value vote and the O4 approval.
+- **O7:** the removal vote retires the parked orphan. A park may not name an owner ruling as its end condition; a park
+  past its maximum age is surfaced once, then filed for the vote or landed.
+- **O8:** a diff wholly inside the daemon's generated block is not dirty; anything outside it is.
+- **O9:** the time-to-live decides. While a worktree is live and unmerged, only its own run expires its archives.
+- **O10:** yes. Remove a merged worktree with no evacuation when every untracked file is under a scratch root or
+  ignored, is past its time-to-live, and no `.scratch-keep` marker is present.
+- **M1:** a merged delete prints no restore line. It reports one line: branch, tip, and the branch that holds it.
+- **C8:** Plan 00656 R1 is the one rule. A stack bottom held by its child's remote branch is handed over and
+  removable, except while an open pull request names it as head or base.
+- **A13:** a delete never trusts a cached `origin/HEAD`; the default branch is resolved live for every delete.
