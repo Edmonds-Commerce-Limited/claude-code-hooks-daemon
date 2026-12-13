@@ -32,9 +32,9 @@ POOL_PARK_CLAUSE: Final[str] = (
     "(parking publishes nothing: a branch never pushed stays local)"
 )
 
-#: Branch-name globs that read as a recovery copy. Pools count only branches, so a
-#: recovery copy kept as a branch is counted as open work; it belongs under
-#: ``refs/archive/<name>``. Not configurable: a named constant.
+#: Branch-name globs that read as a recovery copy. No recovery copy is kept (merged
+#: means done and safe), so such a branch is pointed at merging or the no-value
+#: vote. Not configurable: a named constant.
 RECOVERY_COPY_PATTERNS: Final[tuple[str, ...]] = (
     "rescue/*",
     "recovery/*",

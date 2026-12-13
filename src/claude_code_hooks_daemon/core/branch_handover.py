@@ -122,7 +122,8 @@ def _listed(
     """``(local name -> tip, remote name -> tip, holder copy ref -> tip)``, one listing.
 
     The third map holds the local copies of the remote's non-branch holder refs
-    (``refs/archive/*`` by default, :mod:`holder_refs`), keyed by their full name.
+    (none by default; any configured non-branch namespace, :mod:`holder_refs`),
+    keyed by their full name.
     """
     prefix = f"{_REMOTES_PREFIX}{config.remote}/"
     listing = run_git(

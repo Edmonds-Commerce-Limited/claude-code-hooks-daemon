@@ -2655,9 +2655,10 @@ class BranchesConfig(BaseModel):
             is no proof, and an unmerged line is refused
         holder_namespaces: Remote ref namespaces (``refs/<path>/*``) whose refs hold a
             branch's work: a branch whose tip one of them contains is handed over.
-            ``refs/heads/*`` is read through the remote-tracking refs; any other
-            (default ``refs/archive/*``) is mirrored by the hygiene run, and every
-            delete re-reads the holder live from the remote
+            Default ``refs/heads/*`` only, read through the remote-tracking refs:
+            only a remote branch holds commits, never a tag or an archive ref.
+            Any other namespace still loads, with a deprecation warning, and is
+            mirrored by the hygiene run; every delete re-reads the holder live
         exempt: Globs naming branches never counted, judged or deleted
         bot_owned: Globs naming branches a bot owns (``dependabot/*``): in no
             pool, never cleaned, listed in their own sweep group. Separate from
@@ -2707,7 +2708,7 @@ class BranchesConfig(BaseModel):
     remote: str = Field(default="origin", min_length=1)
     integration_lines: list[str] = Field(default_factory=list)
     #: Remote ref namespaces whose refs HOLD a branch's work (Plan 00656 R1).
-    holder_namespaces: list[str] = Field(default_factory=lambda: ["refs/heads/*", "refs/archive/*"])
+    holder_namespaces: list[str] = Field(default_factory=lambda: ["refs/heads/*"])
     exempt: list[str] = Field(default_factory=list)
     bot_owned: list[str] = Field(default_factory=lambda: ["dependabot/*"])
     protected_names: list[str] = Field(
@@ -2756,6 +2757,14 @@ class BranchesConfig(BaseModel):
                 raise ValueError(
                     f"holder_namespaces entry {entry!r} must be refs/<path>/* "
                     "(letters, digits, '.', '_', '-' and '/' in the path, no '..')"
+                )
+        for entry in value:
+            if entry != "refs/heads/*":
+                logger.warning(
+                    "branches.holder_namespaces entry %r is deprecated: only a remote "
+                    "branch (refs/heads/*) holds a branch's work; an archive or other "
+                    "ref is a backup route. Remove it from your hooks-daemon.yaml",
+                    entry,
                 )
         return value
 

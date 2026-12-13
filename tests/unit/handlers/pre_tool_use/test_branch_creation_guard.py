@@ -259,12 +259,13 @@ class TestBranchPracticeAdvisories:
         )
         return handler
 
-    def test_recovery_shaped_branch_draws_the_archive_advice(
+    def test_recovery_shaped_branch_is_pointed_at_merge_or_the_vote(
         self, roomy: BranchCreationGuardHandler, repo: Path
     ) -> None:
         result = roomy.handle(_bash("git switch -c rescue/plan-9", repo))
         assert result.decision == Decision.ALLOW
-        assert any("refs/archive/rescue/plan-9" in line for line in result.context)
+        assert any("branch-reject request rescue/plan-9" in line for line in result.context)
+        assert not any("refs/archive" in line for line in result.context)
 
     def test_ordinary_branch_draws_no_archive_advice(
         self, roomy: BranchCreationGuardHandler, repo: Path
@@ -298,7 +299,8 @@ class TestBranchPracticeAdvisories:
     def test_guidance_states_the_practice(self, handler: BranchCreationGuardHandler) -> None:
         guidance = handler.get_claude_md()
         assert guidance is not None
-        assert "refs/archive" in guidance and "never nested" in guidance
+        assert "refs/archive" not in guidance and "never nested" in guidance
+        assert "no backup is kept" in guidance
 
 
 def test_rule_fixes_and_guidance_never_offer_an_unproven_delete(

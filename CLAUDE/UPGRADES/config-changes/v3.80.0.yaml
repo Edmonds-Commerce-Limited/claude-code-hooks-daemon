@@ -50,17 +50,18 @@ config_changes:
         NEW (Plan 00656 R1). Remote ref namespaces whose refs hold a branch's
         work. A branch whose tip a ref in one of them contains is handed over:
         the automatic hygiene run removes it and the open pool stops counting
-        it. Default ["refs/heads/*", "refs/archive/*"]. Branches are read
-        through the remote-tracking refs; any other namespace is mirrored by
-        the hygiene run into refs/hooks-daemon/holders/<remote>/, and every
-        delete first re-reads the holder's live tip from the remote. Each entry
-        must be refs/<path>/*.
+        it. Default ["refs/heads/*"]: only a remote branch holds a branch's
+        work, never a tag or an archive ref. Branches are read through the
+        remote-tracking refs. Any other namespace still loads, with a
+        deprecation warning, is mirrored by the hygiene run into
+        refs/hooks-daemon/holders/<remote>/, and every delete first re-reads the
+        holder's live tip from the remote. Each entry must be refs/<path>/*.
       migration_note: >-
-        Nothing to do. Add a namespace if your remote keeps finished work under
-        another ref prefix, or set ["refs/heads/*"] to count only branches.
+        Nothing to do. A config that names another namespace (refs/archive/*,
+        say) keeps loading but logs a deprecation warning: remove the entry.
       example_yaml: |
         branches:
-          holder_namespaces: ["refs/heads/*", "refs/archive/*"]
+          holder_namespaces: ["refs/heads/*"]
     - key: branches.mode
       recommended: false
       dormant: true

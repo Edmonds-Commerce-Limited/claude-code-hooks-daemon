@@ -144,7 +144,7 @@ def sweep_handed_over(
             level=logging.WARNING,
         )
         return HandoverRemoval()
-    # Refresh the copies of the remote's non-branch holders (refs/archive/*); a failed
+    # Refresh the copies of the remote's configured non-branch holders, if any; a failed
     # fetch only leaves them as they were, since every delete checks the live remote.
     fetch_holder_refs(repo, config)
     found = handed_over(repo, config, default, keep=open_prs)

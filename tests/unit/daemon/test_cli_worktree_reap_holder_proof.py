@@ -22,6 +22,12 @@ pytestmark = pytest.mark.usefixtures("default_branch_is_main")
 _NAME = "agent-held-1"
 
 
+#: The archive namespace is not a default holder; this proof configures it explicitly.
+_ARCHIVE_CONFIG = BranchesConfig.model_validate(
+    {"holder_namespaces": ["refs/heads/*", "refs/archive/*"]}
+)
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
@@ -76,7 +82,7 @@ def test_the_proof_names_the_live_holder(repo: Path) -> None:
         ("main",),
         remote=None,
         holder_fn=live_holder_proof(
-            repo, BranchesConfig(), "main", pr_lookup=lambda _repo: frozenset()
+            repo, _ARCHIVE_CONFIG, "main", pr_lookup=lambda _repo: frozenset()
         ),
     )(_NAME)
     assert proof is not None
@@ -98,7 +104,7 @@ def test_a_stale_holder_proves_nothing(repo: Path) -> None:
         ("main",),
         remote=None,
         holder_fn=live_holder_proof(
-            repo, BranchesConfig(), "main", pr_lookup=lambda _repo: frozenset()
+            repo, _ARCHIVE_CONFIG, "main", pr_lookup=lambda _repo: frozenset()
         ),
     )(_NAME)
     assert proof is None
