@@ -122,8 +122,7 @@ _NON_CANONICAL_API = [
     "gh api -X DELETE repos/{{owner}}/{{repo}}/git/refs/heads/{b}",
     "gh api -X DELETE repos/acme/widgets/git/refs/heads/{b} --silent",
     "GH_TOKEN=x gh api -X DELETE repos/acme/widgets/git/refs/heads/{b}",
-    "gh api -X GET repos/acme/widgets/git/refs/heads/{b}",
-    "gh api -X DELETE repos/acme/widgets/issues/1/labels/{b}",
+    "gh api -X PATCH repos/acme/widgets/git/refs/heads/{b} -F force=true",
 ]
 
 
@@ -193,6 +192,9 @@ def test_api_delete_that_cannot_be_proven_is_refused(clone: Path, command: str) 
     "command",
     [
         "gh api repos/acme/widgets/pulls",
+        "gh api repos/acme/widgets/git/refs/heads/unmerged",
+        "gh api -X GET repos/acme/widgets/git/refs/heads/unmerged",
+        "gh api -X DELETE repos/acme/widgets/issues/1/labels/bug",
         "gh pr create -d",
         "echo gh api -X DELETE repos/acme/widgets/git/refs/heads/unmerged",
         "gh pr close 12",

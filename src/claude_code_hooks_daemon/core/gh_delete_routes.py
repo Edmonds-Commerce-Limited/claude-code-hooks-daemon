@@ -482,9 +482,14 @@ _CANONICAL_BRANCH: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9.
 _CANONICAL_ENDPOINT: Final[re.Pattern[str]] = re.compile(
     r"repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/git/refs/heads/(.+)"
 )
-#: A ``gh api`` method option, in any spelling, ending in DELETE (``-X DELETE`` gives the bare word).
-_DELETE_METHOD_WORD: Final[re.Pattern[str]] = re.compile(
-    r"(?:-[A-Za-z]*X=?|--method=?)?DELETE", re.IGNORECASE
+_KNOWN_METHODS: Final[frozenset[str]] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
+#: A word that names a GraphQL mutation on a git ref (``deleteRef``, ``updateRefs``, ``createRef``).
+_GQL_REF_MUTATION: Final[re.Pattern[str]] = re.compile(
+    r"(?:create|update|delete)\w*ref", re.IGNORECASE
+)
+_MOVE_REASON: Final[str] = (
+    "a `gh api` PATCH of a git ref, or a POST carrying `force`, moves a branch, and the "
+    "guarded route for that is `git push`"
 )
 #: Words that, anywhere as a word of a step, change where or how the command runs.
 _CONTEXT_COMMANDS: Final[frozenset[str]] = frozenset(
@@ -536,22 +541,62 @@ def _could_delete_a_ref(arguments: Sequence[str]) -> str | None:
     ):
         return _PR_KIND
     if API in arguments:
+        if _api_ref_action(arguments) is not None:
+            return _API_KIND
         # A GraphQL document right after `api` is read by its own check; any other
         # place for it is judged by the words alone.
-        by_words = arguments[0] != API
-        if any(_names_a_ref_delete(word, by_words) for word in arguments):
+        if arguments[0] != API and any(_GQL_REF_MUTATION.search(word) for word in arguments):
             return _API_KIND
     return None
 
 
-def _names_a_ref_delete(word: str, graphql_words: bool) -> bool:
-    """Whether one word of a ``gh api`` call is a DELETE method or a ref path (or ref mutation)."""
-    lowered = word.lower()
-    return bool(
-        _DELETE_METHOD_WORD.fullmatch(word)
-        or _REFS_PATH in lowered
-        or (graphql_words and ("deleteref" in lowered or "updaterefs" in lowered))
+def _unknown(value: str) -> bool:
+    """Whether a word is, or holds, a shell expansion, so its value cannot be known."""
+    return any(mark in value for mark in ("$", "`"))
+
+
+def _api_ref_action(arguments: Sequence[str]) -> str | None:
+    """What a ``gh api`` call could do to a git ref, or None when it cannot touch one.
+
+    Returns ``delete`` for a DELETE of an endpoint that is, or could be, under
+    ``git/refs``; ``move`` for a PATCH, or a POST that carries a ``force`` field, of
+    one; ``unknown`` when the method or the request body cannot be read for such an
+    endpoint. A GET, and any call on an endpoint that is plainly not ``git/refs`` or
+    GraphQL (a label, a comment, a release), is None.
+    """
+    methods: list[str] = []
+    keys: list[str] = []
+    inputs: list[str] = []
+
+    def on_value(option: str, value: str) -> None:
+        if option in ("X", "--method"):
+            methods.append(value.lstrip("=").upper())
+        elif option in _FIELD_OPTIONS:
+            keys.append(value.partition("=")[0])
+        elif option == _INPUT_NAME:
+            inputs.append(value)
+
+    def on_flag(_option: str, _value: str) -> None:
+        return None
+
+    after = list(arguments[arguments.index(API) + 1 :])
+    positional, broken = _walk_options(
+        after, _API_VALUE_LETTERS, _API_VALUE_NAMES, on_value, on_flag
     )
+    if any(_GRAPHQL_ENDPOINT.fullmatch(endpoint) for endpoint in positional):
+        return None
+    if not any(_REFS_PATH in endpoint.lower() or _unknown(endpoint) for endpoint in positional):
+        return None
+    if broken or any(_unknown(value) for value in [*methods, *keys]):
+        return "unknown"
+    method = methods[-1] if methods else ("POST" if keys or inputs else "GET")
+    if len(set(methods)) > 1 or method not in _KNOWN_METHODS:
+        return "unknown"
+    if method == _DELETE_METHOD:
+        return "delete"
+    if method == "PATCH" or (method == "POST" and ("force" in keys or inputs)):
+        return "move"
+    return None
 
 
 def _command_words(command: str) -> list[str] | None:
@@ -769,6 +814,8 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
         if kind == _PR_KIND:
             routes.append(_canonical_pr(step, arguments))
         else:
+            if _api_ref_action(arguments) == "move":
+                raise _non_canonical(_MOVE_REASON, _API_KIND, "")
             routes.append(_canonical_api(step, arguments))
     return routes
 

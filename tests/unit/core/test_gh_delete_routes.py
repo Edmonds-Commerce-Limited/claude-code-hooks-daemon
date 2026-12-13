@@ -48,13 +48,8 @@ def test_canonical_api_deletes_are_read(command: str, repository: str, ref: str)
         "gh api -X DELETE repos/a/b/git/refs/notes/x",
         "gh api -X DELETE repos/{owner}/b/git/refs/heads/t",
         "gh api -X DELETE $E/git/refs/heads/t",
-        "gh api -X DELETE -f x=git/refs/heads/t",
         "gh api -X DELETE a/git/refs/heads/t",
         "gh api git/refs/heads/t -X",
-        "gh api repos/a/b/git/refs/heads/t",
-        "gh api -X GET repos/a/b/git/refs/heads/t",
-        "gh api -X DELETE repos/a/b/issues/1",
-        "gh api -X DELETE",
     ],
 )
 def test_api_commands_that_could_delete_a_ref_and_are_not_canonical_are_refused(
