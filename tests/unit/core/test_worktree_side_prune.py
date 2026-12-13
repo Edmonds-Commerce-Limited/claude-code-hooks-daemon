@@ -176,10 +176,12 @@ class TestPruneSparingOtherSide:
         real = worktree_side.run_git
         latest_ends: list[float] = []
 
-        def recording(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        def recording(
+            cwd: Path, *args: str, timeout: float, **kwargs: Any
+        ) -> subprocess.CompletedProcess[str]:
             # The latest this call could end: when it starts plus its timeout.
             latest_ends.append(time.monotonic() + timeout)
-            return real(cwd, *args, timeout=TIMEOUT)
+            return real(cwd, *args, timeout=TIMEOUT, **kwargs)
 
         monkeypatch.setattr(worktree_side, "run_git", recording)
         window = 5.0
@@ -187,8 +189,8 @@ class TestPruneSparingOtherSide:
         outcome = prune_sparing_other_side(main_repo, timeout=window, deadline=deadline)
         assert outcome.pruned is True
         assert len(outcome.spared) == 6
-        # listing (2) + re-listing (2) + prune.
-        assert len(latest_ends) == 5
+        # listing (2) + one reachability check + re-listing (2) + prune.
+        assert len(latest_ends) == 6
         assert max(latest_ends) <= deadline
         assert all(_records(main_repo)[path] == (False, None) for path in foreign)
         assert gone not in _records(main_repo)
@@ -426,16 +428,63 @@ class TestPruneSparesUnheldDetachedHeads:
         assert wt not in _records(main_repo)
         assert outcome.unheld == ()
 
+    def test_a_commit_only_the_registration_reflog_holds_is_spared(self, main_repo: Path) -> None:
+        # HEAD moved back onto main, so HEAD is held; the commit made before is
+        # only in the registration's logs/HEAD, which the prune deletes.
+        wt, lost = _gone_detached(main_repo, "det-moved", commit=True)
+        admin = main_repo / ".git" / "worktrees" / "det-moved"
+        (admin / "HEAD").write_text(_git(main_repo, "rev-parse", "main").strip() + "\n")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+        assert any(lost in p for p in outcome.problems)
+
+    def test_a_symbolic_head_naming_a_deleted_branch_keeps_its_reflog_commit(
+        self, main_repo: Path
+    ) -> None:
+        wt, lost = _gone_detached(main_repo, "det-sym", commit=True)
+        admin = main_repo / ".git" / "worktrees" / "det-sym"
+        (admin / "HEAD").write_text("ref: refs/heads/deleted-branch\n")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in outcome.unheld
+        assert any(lost in p for p in outcome.problems)
+
+    def test_the_warning_names_the_recovery_and_it_works(self, main_repo: Path) -> None:
+        wt, lost = _gone_detached(main_repo, "det-recover", commit=True)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert any(f"git branch <name> {lost}" in p for p in outcome.problems)
+        _git(main_repo, "branch", "rescued", lost)
+        prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+
+    def test_every_registration_is_judged_by_one_rev_list(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for n in range(3):
+            _gone_detached(main_repo, f"det-many{n}", commit=True)
+        real = worktree_side.run_git
+        rev_lists: list[tuple[str, ...]] = []
+
+        def recording(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if "rev-list" in args:
+                rev_lists.append(args)
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(worktree_side, "run_git", recording)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert len(outcome.unheld) == 3
+        assert len(rev_lists) == 1
+
     def test_a_failed_reachability_check_spares(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wt, _ = _gone_detached(main_repo, "det-slow", commit=False)
         real = worktree_side.run_git
 
-        def failing(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
-            if "for-each-ref" in args:
+        def failing(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if "rev-list" in args:
                 return subprocess.CompletedProcess(args, 124, "", "timed out")
-            return real(cwd, *args, timeout=timeout)
+            return real(cwd, *args, **kwargs)
 
         monkeypatch.setattr(worktree_side, "run_git", failing)
         outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)

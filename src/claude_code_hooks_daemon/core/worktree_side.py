@@ -356,8 +356,9 @@ SPARE_LOCK_STALE_SECONDS: Final[float] = 600.0
 #: Below this per-call share of the deadline a prune is not started.
 _MIN_STEP_SECONDS: Final[float] = 0.5
 #: Git calls a sparing prune makes, whatever the record count: two listings of
-#: two calls each, then the prune. Locks are files, so they cost none.
-_GIT_CALLS: Final[int] = 5
+#: two calls each, one reachability check, then the prune. Locks are files, so they
+#: cost none.
+_GIT_CALLS: Final[int] = 6
 #: Sides a prune from here must spare: either may be live on the other side.
 _SPARED_SIDES: Final[frozenset[WorktreeSide]] = frozenset(
     {WorktreeSide.FOREIGN_SIDE, WorktreeSide.UNVERIFIABLE}
@@ -500,7 +501,8 @@ def prune_sparing_other_side(
     """
     budget = _Budget(timeout, deadline)
     try:
-        # Five git calls in all: this listing (2), the second listing (2), the prune.
+        # Six git calls in all: this listing (2), the one reachability check, the second
+        # listing (2), the prune.
         listing = _list_and_classify(repo, budget.share(_GIT_CALLS, "the classification"))
     except _OutOfTime as exc:
         return PruneOutcome(
@@ -565,65 +567,111 @@ def prune_sparing_other_side(
         _release_held(common, listing.classified, held, own)
 
 
+#: Ref namespaces git keeps in a worktree's own record, so they go when it is pruned.
+_PER_WORKTREE_REFS: Final[tuple[str, ...]] = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")
+_HEX: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _SHA_LENGTHS: Final[frozenset[int]] = frozenset({40, 64})
+#: The admin-dir files a prune deletes that can hold the only record of a commit.
+_HEAD_FILE: Final[str] = "HEAD"
+_HEAD_LOG: Final[str] = "logs/HEAD"
 
 
-def _detached_head(admin_dir: Path) -> str | None:
-    """The commit a detached registration's HEAD names; None when HEAD is on a branch.
+def _is_sha(text: str) -> bool:
+    return len(text) in _SHA_LENGTHS and _HEX.issuperset(text)
+
+
+def _admin_commits(admin_dir: Path) -> tuple[str, ...]:
+    """Every commit a registration's own files name: its HEAD and each HEAD-reflog entry.
+
+    The prune deletes both files. A symbolic HEAD names no commit itself (a branch
+    keeps its own), but its reflog entries are still read. All-zero ids (an entry
+    that created or deleted a ref) name nothing.
 
     Raises:
-        OSError: If HEAD cannot be read.
-        ValueError: If HEAD is neither a ``ref:`` line nor a full hexadecimal commit id.
+        OSError: If a file that exists cannot be read.
+        ValueError: If HEAD is neither a ``ref:`` line nor a commit id, or a reflog
+            line has no commit ids.
     """
-    text = (admin_dir / "HEAD").read_text(encoding="utf-8").strip()
-    if text.startswith("ref:"):
-        return None
-    if len(text) not in _SHA_LENGTHS or any(c not in "0123456789abcdef" for c in text):
-        raise ValueError(f"HEAD is not a commit id: {text[:80]!r}")
-    return text
+    commits: dict[str, None] = {}
+    head = (admin_dir / _HEAD_FILE).read_text(encoding="utf-8").strip()
+    if not head.startswith("ref:"):
+        if not _is_sha(head):
+            raise ValueError(f"HEAD is not a commit id: {head[:80]!r}")
+        commits[head] = None
+    try:
+        log = (admin_dir / _HEAD_LOG).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        log = ""
+    for line in log.splitlines():
+        fields = line.split("\t", 1)[0].split()
+        if len(fields) < 2 or not (_is_sha(fields[0]) and _is_sha(fields[1])):
+            raise ValueError(f"unreadable HEAD reflog line: {line[:80]!r}")
+        if fields[1].strip("0"):
+            commits[fields[1]] = None
+    return tuple(commits)
 
 
 def _unheld_detached_heads(
     repo: Path, listing: _Listing, budget: _Budget, problems: list[str]
 ) -> dict[Path, str]:
-    """The ``truly-gone`` records whose detached HEAD no ref holds, or cannot be judged.
+    """The ``truly-gone`` records holding a commit no ref reaches, or that cannot be judged.
 
-    Pruning deletes a registration's HEAD and reflog, so a detached HEAD no ref
-    contains would become unreachable. Each such record, and any whose HEAD cannot
-    be read or checked in time, is returned (path -> why) and named in ``problems``;
-    the caller locks it so the prune skips it. A registration on a branch is not
-    judged: the branch keeps its commits.
+    Pruning deletes a registration's HEAD and HEAD reflog, so a commit only they
+    name would become unreachable. Every gone record's commits go to ONE
+    ``git rev-list --stdin --not --all``; a record with a commit in its output is
+    returned (path -> why), as is any whose files cannot be read, and all of them
+    when git fails or times out. Each is named in ``problems`` with the
+    ``git branch <name> <sha>`` that lets the next run prune it. The caller locks
+    them so the prune skips them.
 
     Raises:
-        _OutOfTime: When the deadline leaves too little for the checks and the prune.
+        _OutOfTime: When the deadline leaves too little for the check and the prune.
     """
-    gone = [item for item in listing.classified if item.side is WorktreeSide.TRULY_GONE]
     unheld: dict[Path, str] = {}
-    heads: dict[Path, str] = {}
-    for item in gone:
+    commits: dict[Path, tuple[str, ...]] = {}
+    for item in listing.classified:
+        if item.side is not WorktreeSide.TRULY_GONE:
+            continue
         path = item.record.path
         try:
-            sha = _detached_head(_admin_dir(listing.common_git_dir, item.record))
+            found = _admin_commits(_admin_dir(listing.common_git_dir, item.record))
         except (OSError, ValueError) as exc:
-            unheld[path] = f"HEAD could not be read ({exc})"
+            unheld[path] = f"its HEAD files could not be read ({exc})"
         else:
-            if sha is not None:
-                heads[path] = sha
-    if heads:
-        step = budget.share(_GIT_CALLS - 2 + len(heads), "the reachability checks")
-        for path, sha in heads.items():
-            found = run_git(
-                repo,
-                "for-each-ref",
-                "--count=1",
-                "--format=%(refname)",
-                f"--contains={sha}",
-                timeout=step,
-            )
-            if found.returncode != 0:
-                unheld[path] = f"HEAD {sha} could not be checked ({found.stderr.strip()})"
-            elif not found.stdout.strip():
-                unheld[path] = f"HEAD {sha} is held by no ref"
+            if found:
+                commits[path] = found
+    if commits:
+        step = budget.share(_GIT_CALLS - 2, "the reachability check")
+        every = tuple(dict.fromkeys(sha for shas in commits.values() for sha in shas))
+        result = run_git(
+            repo,
+            "rev-list",
+            # `--all` would count every worktree's HEAD, the gone one's included, as
+            # holding its own commit, so only refs/* count, less the per-worktree
+            # namespaces the prune deletes. git reads --stdin after the whole command
+            # line, so the second --not turns the ids positive again.
+            "--not",
+            *(f"--exclude={prefix}*" for prefix in _PER_WORKTREE_REFS),
+            "--glob=refs/*",
+            "--not",
+            "--stdin",
+            timeout=step,
+            stdin_text="\n".join(every) + "\n",
+        )
+        if result.returncode != 0:
+            why = f"its commits could not be checked ({result.stderr.strip()})"
+            unheld.update(dict.fromkeys(commits, why))
+        else:
+            lost = set(result.stdout.split())
+            for path, shas in commits.items():
+                held_by_nothing = [sha for sha in shas if sha in lost]
+                if held_by_nothing:
+                    unheld[path] = (
+                        f"commit(s) {', '.join(held_by_nothing)} are held by no ref and go "
+                        "with it; run "
+                        + "; ".join(f"`git branch <name> {sha}`" for sha in held_by_nothing)
+                        + " and the next run prunes it"
+                    )
     problems.extend(f"{path} spared, not pruned: {why}" for path, why in unheld.items())
     return unheld
 
