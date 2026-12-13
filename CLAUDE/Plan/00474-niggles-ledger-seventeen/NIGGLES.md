@@ -11105,3 +11105,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665 gaps G5 and G6.
 
 **Status**: ⬜ Open. Wanted: a missing seed entry is skipped with a note, or regenerated, instead of refusing the worktree; and the health check names the missing env file.
+
+### N981 — a push from a linked worktree skips the merge-commit landing check
+
+**Source**: Plan 00665 plan-branch pushes, 13 December 2026.
+
+**Evidence**: Every push of `plan/branch-hygiene-full-solution` from its linked worktree printed "hooks-daemon pre-push: WARNING: <worktree>/bin/hooks-daemon exited 5; the merge-commit landing check was skipped; the push goes ahead unchecked". The daemon is installed only in the main checkout, so the worktree's wrapper finds no daemon.
+
+**Severity**: LOW. The check is advisory there, but every push from a worktree loses it without anyone noticing.
+
+**Related**: Plan 00665 (worktree-based work).
+
+**Status**: ⬜ Open. Wanted: the pre-push hook runs the main checkout's daemon when the worktree has none, or the wrapper resolves to it.
