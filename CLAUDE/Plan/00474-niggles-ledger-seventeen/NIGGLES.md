@@ -11165,3 +11165,13 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665 D2; gap B4.
 
 **Status**: ⬜ Open. Wanted: on a failed batch, retry each record alone, and name the record whose reflog is broken.
+
+### N986 — the PR-comments guard reads a quoted-heredoc message body as a command
+
+**Source**: Plan 00665 work, 13 December 2026. A `teamchat reply '<id>' <<'EOF' ... EOF` whose prose mentioned the PR view subcommand by name was denied with R-GH-PR-VIEW-NO-COMMENTS. The guard's suggested fix pasted the `--json` flags into the message prose.
+
+**Evidence**: the body of a quoted-delimiter heredoc is literal text, and the receiver here is a messaging client, not a shell. Pipe blocker already exempts this shape for data-consuming receivers; `gh_pr_comments` (and probably `gh_issue_comments`) does not.
+
+**Severity**: LOW. The workaround is to reword the message.
+
+**Status**: ⬜ Open. Wanted: share the pipe blocker's quoted-heredoc exemption for data-consuming receivers with the gh view guards, tested with the teamchat reply shape and a `bash <<'EOF'` negative case.
