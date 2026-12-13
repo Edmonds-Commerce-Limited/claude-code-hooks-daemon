@@ -618,7 +618,8 @@ def _unheld_detached_heads(
 
     Pruning deletes a registration's HEAD and HEAD reflog, so a commit only they
     name would become unreachable. Every gone record's commits go to ONE
-    ``git rev-list --stdin --not --all``; a record with a commit in its output is
+    ``git rev-list`` excluding every ref under ``refs/`` except the per-worktree
+    namespaces (``--all`` would count the gone worktree's own HEAD); a record with a commit in its output is
     returned (path -> why), as is any whose files cannot be read, and all of them
     when git fails or times out. Each is named in ``problems`` with the
     ``git branch <name> <sha>`` that lets the next run prune it. The caller locks
