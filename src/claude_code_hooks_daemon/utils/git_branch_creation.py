@@ -307,6 +307,55 @@ def _setup_script_creation(step: SimpleCommand) -> Creation | None:
     return Creation(name=name, route=ROUTE_SETUP_WORKTREE, dwim=False, invocation=run)
 
 
+#: ``git branch`` options that move or copy a branch (config and reflog go with it).
+_BRANCH_MOVE_COPY_LONG: Final[frozenset[str]] = frozenset({"--move", "--copy"})
+_BRANCH_MOVE_COPY_LETTERS: Final[frozenset[str]] = frozenset({"m", "M", "c", "C"})
+_BRANCH_MOVE_COPY_CLUSTER_LETTERS: Final[frozenset[str]] = _BRANCH_MOVE_COPY_LETTERS | {"f", "q"}
+
+
+@dataclass(frozen=True)
+class Relocation:
+    """A ``git branch -m/-c`` run: the name the branch's records land on."""
+
+    target: str
+    #: The source name; ``None`` for the one-argument form (the current branch).
+    source: str | None
+    invocation: GitInvocation
+
+
+def _is_move_copy_option(word: str) -> bool:
+    if word in _BRANCH_MOVE_COPY_LONG:
+        return True
+    letters = word[1:]
+    return (
+        word.startswith("-")
+        and not word.startswith("--")
+        and bool(letters)
+        and set(letters) <= _BRANCH_MOVE_COPY_CLUSTER_LETTERS
+        and bool(set(letters) & _BRANCH_MOVE_COPY_LETTERS)
+    )
+
+
+def _relocation(run: GitInvocation) -> Relocation | None:
+    """The rename or copy ``run`` performs, or ``None``."""
+    if run.subcommand != ROUTE_BRANCH or not any(_is_move_copy_option(w) for w in run.arguments):
+        return None
+    positionals = [word for word in run.arguments if not word.startswith("-")]
+    if len(positionals) not in (1, _BRANCH_MAX_POSITIONALS):
+        return None
+    target = positionals[-1]
+    if not target or is_shell_resolved(target):
+        return None
+    source = positionals[0] if len(positionals) == _BRANCH_MAX_POSITIONALS else None
+    return Relocation(target=target, source=source, invocation=run)
+
+
+def relocated_branches(command: str) -> list[Relocation]:
+    """Every ``git branch -m/-M/-c/-C/--move/--copy`` run in ``command``, in order."""
+    found = (_relocation(step.git) for step in simple_commands(command) if step.git is not None)
+    return [item for item in found if item is not None]
+
+
 def created_branches(command: str) -> list[Creation]:
     """Every branch ``command`` would create, in the order its runs appear.
 

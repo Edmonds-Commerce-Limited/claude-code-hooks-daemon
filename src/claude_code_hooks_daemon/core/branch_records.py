@@ -218,6 +218,48 @@ def _copies_remote_branch(repo: Path, name: str, start_point: str | None) -> boo
     return created is None or any(not _pushed_since(repo, ref, created[0]) for ref in matching)
 
 
+def clear_creator_on_remote_name(repo: Path, name: str) -> bool:
+    """Drop the creator keys of ``name`` when a rename or copy put it on a remote's name.
+
+    ``git branch -m/-c`` moves ``branch.<old>.*`` onto the new name, so a record
+    would otherwise reach a teammate's remote branch of that name. The rule is
+    ``record_creation``'s: a remote ref that began with a push at or after the
+    branch's oldest reflog entry (which a rename carries over from the source) is its
+    own; any other, or an unreadable fact, clears. Returns True when keys were removed.
+    """
+    if run_git(repo, "show-ref", "--verify", "--quiet", branch_ref(name)).returncode != 0:
+        return False
+    if not _copies_remote_branch(repo, name, None):
+        return False
+    cleared = [_unset(repo, name, key) for key in (CREATOR_KEY, CREATED_KEY, ROUTE_KEY)]
+    return all(cleared)
+
+
+def _unset(repo: Path, name: str, key: str) -> bool:
+    """Remove one key; an absent key counts as removed, a failure is logged as False."""
+    try:
+        result = run_git_config_write(
+            repo,
+            "--unset-all",
+            _key(name, key),
+            base_wait=_CREATOR_LOCK.base,
+            ceiling=_CREATOR_LOCK.ceiling,
+            timeout=branch_metadata_timeout(),
+        )
+    except GitConfigLockError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_records: {_key(name, key)} is left in place; a recorder "
+            "never blocks the call it observes",
+        )
+        return False
+    if result.returncode not in (0, _CONFIG_KEY_ABSENT):
+        logger.warning("branch_records: could not unset %s: %s", _key(name, key), result.stderr)
+        return False
+    return True
+
+
 def _oldest_entry(repo: Path, ref: str) -> tuple[int, str] | None:
     """The oldest reflog entry of ``ref`` as (unix time, subject); None when unreadable."""
     log = run_git(repo, "reflog", "show", "--date=unix", "--format=%gd%x09%gs", ref, "--")

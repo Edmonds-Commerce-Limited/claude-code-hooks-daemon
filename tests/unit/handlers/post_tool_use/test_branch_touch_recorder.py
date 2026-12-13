@@ -198,6 +198,84 @@ class TestRecords:
         assert _config(repo, "branch.main.hooksDaemonTouchedBy") == []
 
 
+@pytest.fixture
+def remote(repo: Path, tmp_path: Path) -> Path:
+    """A bare remote with a teammate's branch foo, fetched into the repo."""
+    bare = tmp_path / "remote.git"
+    _git(repo, "init", "-q", "--bare", str(bare))
+    _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "push", "-q", "origin", "main")
+    mate = tmp_path / "mate"
+    _git(repo, "clone", "-q", str(bare), str(mate))
+    _git(mate, "config", "user.email", "m@example.com")
+    _git(mate, "config", "user.name", "m")
+    _git(mate, "switch", "-q", "-c", "foo")
+    _git(mate, "commit", "-q", "--allow-empty", "-m", "mate work")
+    _git(mate, "push", "-q", "origin", "foo")
+    _git(repo, "fetch", "-q", "origin")
+    return bare
+
+
+def _created(repo: Path, name: str) -> list[str]:
+    return _config(repo, f"branch.{name}.hooksDaemonCreator")
+
+
+class TestRenameOntoRemoteName:
+    """A rename or copy carries the creator record onto the target (Plan 00665 A7)."""
+
+    @pytest.mark.parametrize("flags", ["-m", "-M", "-c", "-C", "--move", "--copy", "-mf"])
+    def test_target_a_teammate_holds_loses_the_record(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path, flags: str
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        assert _created(repo, "mine") == ["s1:a1"]
+        _git(repo, "branch", flags.replace("-mf", "-M"), "mine", "foo")
+        handler.handle(_bash(repo, f"git branch {flags} mine foo"))
+        assert _created(repo, "foo") == []
+        assert _config(repo, "branch.foo.hooksDaemonRoute") == []
+        assert _config(repo, "branch.foo.hooksDaemonCreated") == []
+
+    def test_one_argument_form_renames_the_current_branch(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        _git(repo, "branch", "-m", "foo")
+        handler.handle(_bash(repo, "git branch -m foo"))
+        assert _created(repo, "foo") == []
+
+    def test_fresh_name_keeps_the_record(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        _git(repo, "branch", "-m", "mine", "fresh")
+        handler.handle(_bash(repo, "git branch -m mine fresh"))
+        assert _created(repo, "fresh") == ["s1:a1"]
+
+    def test_own_push_before_the_rename_keeps_the_record(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        _git(repo, "push", "-q", "origin", "mine:own")
+        _git(repo, "branch", "-m", "mine", "own")
+        handler.handle(_bash(repo, "git branch -m mine own"))
+        assert _created(repo, "own") == ["s1:a1"]
+
+    def test_failed_rename_clears_nothing(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        handler.handle(_bash(repo, "git branch -m mine foo"))
+        assert _created(repo, "mine") == ["s1:a1"]
+
+    def test_rename_command_matches(self, handler: BranchTouchRecorderHandler, repo: Path) -> None:
+        assert handler.matches(_bash(repo, "git branch -m mine foo"))
+
+
 class TestDocs:
     def test_guidance_and_acceptance(self, handler: BranchTouchRecorderHandler) -> None:
         assert "hooksDaemonTouchedBy" in (handler.get_claude_md() or "")
