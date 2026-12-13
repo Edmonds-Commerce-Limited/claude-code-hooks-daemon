@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
     GhDeleteRoute,
     GhDeleteUnreadable,
     PullRequestHead,
+    check_route_origin,
     gh_delete_routes,
     names_a_gh_delete,
     pull_request_head,
@@ -2956,6 +2957,7 @@ def _gh_deletion(
     )
     directory = _placed_directory(run, cwd)
     target = remote_for_repository(directory, route.repository, branches.remote)
+    check_route_origin(route, target)
     if route.kind == API and route.ref is not None:
         return _RemoteDeletion(directory, target.remote, [route.ref])
     head = pull_request_head(gh_runner_factory(directory), route.selector, route.repository)

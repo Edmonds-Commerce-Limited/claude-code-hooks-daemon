@@ -851,16 +851,10 @@
       "reason": "None means 'ssh config unreadable', documented in the docstring, so the host stays as written, which gh refuses (fail closed). A missing ssh binary, a timeout and a non-zero exit (with its trimmed stderr) are each logged via log_and_continue before returning None. Covered by tests/unit/utils/test_github_ssh_alias.py::test_a_missing_ssh_binary_reads_as_unknown, test_a_timeout_reads_as_unknown, test_a_failed_ssh_g_reads_as_unknown and test_a_failed_ssh_g_is_logged_with_its_stderr."
     },
     {
-      "file": "core/worktree_side.py",
-      "function": "_admin_commits",
-      "rule": "silent-fallback",
-      "reason": "A missing HEAD reflog (FileNotFoundError only) really is the empty answer: the registration then names only its HEAD commit. Every other failure, including ENOTDIR and ELOOP on logs/HEAD, still raises OSError, which _unheld_detached_heads catches to mark the record unheld and lock it against the prune (fail closed). An exists() check would read ENOTDIR and ELOOP as 'no reflog' and let commits only the reflog names be pruned. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableHeadReflog."
-    },
-    {
       "file": "daemon/branch_safety.py",
       "function": "delete_branches",
       "rule": "log-and-continue",
-      "reason": "False positive: the handler's only call is refuse(), the local closure that appends the blocker line to blocker_list and adds the name to refused_names, so the no-value route's refusal reaches the caller's blockers and the branch is not deleted. Nothing is swallowed. Covered by the branch-reject refusal tests in tests/unit/daemon/test_branch_safety*.py."
+      "reason": "False positive: the handler's only call is refuse(), the local closure that appends the blocker line to blocker_list and adds the name to refused_names, so the no-value route's refusal reaches the caller's blockers and the branch is not deleted. Nothing is swallowed. Covered by tests/unit/daemon/test_cli_delete_branch_reject_route.py::test_no_verdict_refuses_and_names_the_route."
     }
   ]
 }

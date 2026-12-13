@@ -72,40 +72,47 @@ class TestUnreadableReleaseState:
         assert "unreadable release state counts as present" in caplog.text
 
 
-class TestUnreadableHeadReflog:
-    def test_a_logs_path_that_is_a_file_cannot_be_read(self, tmp_path: Path) -> None:
-        admin = tmp_path / "admin"
-        admin.mkdir()
-        (admin / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
-        (admin / "logs").write_text("not a directory", encoding="utf-8")
-        with pytest.raises(OSError):
-            worktree_side._admin_commits(admin)
+class _Budget:
+    """Stands in for worktree_side._Budget: every share is one second."""
 
-    def test_a_missing_reflog_names_no_commits(self, tmp_path: Path) -> None:
-        admin = tmp_path / "admin"
-        admin.mkdir()
-        (admin / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
-        assert worktree_side._admin_commits(admin) == ()
+    def share(self, _calls: int, _step: str) -> float:
+        return 1.0
 
-    def test_a_non_directory_logs_path_reports_the_record_unheld(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        admin = tmp_path / "admin"
-        admin.mkdir()
-        (admin / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
-        (admin / "logs").write_text("not a directory", encoding="utf-8")
-        monkeypatch.setattr(worktree_side, "_admin_dir", lambda _common, _record: admin)
+
+class TestUnreadableAdminRecord:
+    @staticmethod
+    def _unheld(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: Exception
+    ) -> tuple[Path, dict[Path, str], list[str]]:
+        def failing(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
+            raise failure
+
+        monkeypatch.setattr(worktree_side, "_admin_dir", lambda _common, _record: tmp_path)
+        monkeypatch.setattr(worktree_side, "_admin_commits", failing)
         gone = Path("/gone/worktree")
         item: Any = SimpleNamespace(
             side=worktree_side.WorktreeSide.TRULY_GONE, record=SimpleNamespace(path=gone)
         )
         listing: Any = SimpleNamespace(classified=(item,), common_git_dir=tmp_path)
-        budget: Any = None
+        budget: Any = _Budget()
         problems: list[str] = []
         unheld = worktree_side._unheld_detached_heads(tmp_path, listing, budget, problems)
+        return gone, unheld, problems
+
+    @pytest.mark.parametrize("failure", [ValueError("git failed"), OSError("unreadable")])
+    def test_a_record_git_cannot_answer_for_is_unheld_and_named(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+        failure: Exception,
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            gone, unheld, problems = self._unheld(monkeypatch, tmp_path, failure)
         assert gone in unheld
         assert "could not be read" in unheld[gone]
-        assert problems
+        assert any(str(gone) in line for line in problems)
+        assert "reported unheld and locked against the prune" in caplog.text
 
 
 class TestPayloadCwd:
