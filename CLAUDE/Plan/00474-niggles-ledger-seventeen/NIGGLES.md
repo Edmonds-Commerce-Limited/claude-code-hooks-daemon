@@ -11153,3 +11153,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665 criterion A3; gaps F1 and F2.
 
 **Status**: ⬜ Open. Wanted: keep the agent-branch record in a session-scoped file outside the branch's config, and have the stop guard check each recorded branch against the remote.
+
+### N985 — one broken reflog spares every gone worktree registration
+
+**Source**: independent re-review of the Plan 00665 D2 fix (automatic prune spares unheld detached commits), 13 December 2026.
+
+**Evidence**: the prune judges every gone registration's HEAD and reflog commits in a single `git rev-list` call (`core/worktree_side.py`, `_unheld_detached_heads`). If any reflog names a missing object, rev-list exits 128, and every gone registration is spared on every run.
+
+**Severity**: LOW. This fails safe: nothing is lost, but stale registrations are never pruned and warn on every run.
+
+**Related**: Plan 00665 D2; gap B4.
+
+**Status**: ⬜ Open. Wanted: on a failed batch, retry each record alone, and name the record whose reflog is broken.
