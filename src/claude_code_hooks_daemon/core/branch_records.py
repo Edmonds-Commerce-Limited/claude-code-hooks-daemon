@@ -48,7 +48,7 @@ WORKTREE_CREATE_ROUTE = "worktree_create"
 AGENT_WORKTREE_ROUTE = "agent_worktree"
 
 #: The names Claude Code gives its isolation worktree branches (``agent-<id>[-<suffix>]``).
-_AGENT_BRANCH_NAME = re.compile(r"agent-[0-9a-f]+(?:-[0-9a-z]+)?")
+_AGENT_BRANCH_NAME = re.compile(r"agent-(?P<agent>[0-9a-f]+)(?:-[0-9a-z]+)?")
 
 #: Spend-ledger state kind holding the branches already recorded this session.
 _STATE_KIND = "branch-touch"
@@ -224,6 +224,17 @@ def branch_identities(
     return frozenset((*creators, *touched))
 
 
+def _isolation_branch_of(branch: str, agent_id: str) -> bool:
+    """Whether ``branch`` is the isolation branch Claude Code made for this agent.
+
+    Touching is not making: an agent that touches another agent's unrecorded branch must
+    not become its creator, or a worker seat could then request the removal of work its
+    session never made (Plan 00665 A7).
+    """
+    match = _AGENT_BRANCH_NAME.fullmatch(branch)
+    return match is not None and match.group("agent") == agent_id
+
+
 def has_creator_record(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT) -> bool:
     """Whether ``name`` has a creator record.
 
@@ -316,7 +327,7 @@ def record_touch(
         return False
     if creators == [identity(session_id, None)]:
         _set(repo, branch, CREATOR_KEY, who, Timeout.GIT_CONTEXT, lock=_TOUCH_LOCK)
-    elif agent_id and not creators and _AGENT_BRANCH_NAME.fullmatch(branch):
+    elif agent_id and not creators and _isolation_branch_of(branch, agent_id):
         write_creator(repo, branch, who, AGENT_WORKTREE_ROUTE)
     write_state(path, {**state, _SEEN: [*seen_list, marker]})
     return True

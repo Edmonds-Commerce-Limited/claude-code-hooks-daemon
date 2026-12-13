@@ -233,10 +233,38 @@ class TestAgentWorktreeCreator:
     ) -> None:
         _git(repo, "branch", "agent-ab12cd34-9f8e7d6c")
         assert record_touch(
-            repo, "agent-ab12cd34-9f8e7d6c", session_id="s1", agent_id="a1", untracked=untracked
+            repo,
+            "agent-ab12cd34-9f8e7d6c",
+            session_id="s1",
+            agent_id="ab12cd34",
+            untracked=untracked,
         )
-        assert _values(repo, "agent-ab12cd34-9f8e7d6c", CREATOR_KEY) == ["s1:a1"]
+        assert _values(repo, "agent-ab12cd34-9f8e7d6c", CREATOR_KEY) == ["s1:ab12cd34"]
         assert _values(repo, "agent-ab12cd34-9f8e7d6c", ROUTE_KEY) == [AGENT_WORKTREE_ROUTE]
+
+    def test_the_bare_agent_branch_name_is_claimed(self, repo: Path, untracked: Path) -> None:
+        _git(repo, "branch", "agent-ab12cd34")
+        record_touch(
+            repo, "agent-ab12cd34", session_id="s1", agent_id="ab12cd34", untracked=untracked
+        )
+        assert _values(repo, "agent-ab12cd34", CREATOR_KEY) == ["s1:ab12cd34"]
+
+    @pytest.mark.parametrize(
+        ("branch", "agent_id"),
+        [
+            ("agent-ab12cd34-9f8e7d6c", "ff99ee88"),
+            ("agent-ab12cd34-9f8e7d6c", "ab12"),
+            ("agent-ab12cd345-9f8e7d6c", "ab12cd34"),
+            ("agent-ab12cd34", "ab12cd34x"),
+        ],
+    )
+    def test_another_agents_unrecorded_branch_is_not_claimed(
+        self, repo: Path, untracked: Path, branch: str, agent_id: str
+    ) -> None:
+        # Touching is not making: only the agent whose id the isolation branch carries made it.
+        _git(repo, "branch", branch)
+        record_touch(repo, branch, session_id="s2", agent_id=agent_id, untracked=untracked)
+        assert _values(repo, branch, CREATOR_KEY) == []
 
     def test_main_thread_touch_claims_nothing(self, repo: Path, untracked: Path) -> None:
         _git(repo, "branch", "agent-ab12cd34")

@@ -74,10 +74,10 @@ class TestAgentWorktreeBranch:
             "tool_input": {"file_path": str(repo / "x.py")},
             "cwd": str(repo),
             "session_id": "s1",
-            "agent_id": "a1",
+            "agent_id": "ab12cd34ef56",
         }
         handler.handle(payload)
-        assert _config(repo, "branch.agent-ab12cd34ef56.hooksDaemonCreator") == ["s1:a1"]
+        assert _config(repo, "branch.agent-ab12cd34ef56.hooksDaemonCreator") == ["s1:ab12cd34ef56"]
         assert _config(repo, "branch.agent-ab12cd34ef56.hooksDaemonRoute") == ["agent_worktree"]
 
 
