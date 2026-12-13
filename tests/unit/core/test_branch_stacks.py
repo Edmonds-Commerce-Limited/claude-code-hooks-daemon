@@ -200,7 +200,9 @@ class TestOneCount:
         """N687: a branch cut from a work branch joins its stack, so the discount is small."""
         assert BranchWipConfig().stack_max_depth == 2
 
-    def test_a_branch_chain_cannot_stretch_the_default_cap(self, repo: Path) -> None:
+    def test_a_five_branch_chain_counts_four_against_cap_three_at_the_default_depth(
+        self, repo: Path
+    ) -> None:
         _stack(repo, "chain", 5)
         config = BranchesConfig(
             default="main", wip=BranchWipConfig(cap=3, count_remote=True, creation_grace=0)
