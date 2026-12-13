@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.utils.worktree_seeding import (
     LinkAudit,
     SeedPlacementError,
     WorktreeSeedError,
+    absent_seed_entries,
     protecting_pattern_for_source,
     seed_link_audit_path,
     seed_worktree,
@@ -381,6 +382,7 @@ def _seed_existing_worktree(worktree: Path, project_root: Path) -> list[Path]:
         ) from exc
     target = worktree.resolve()
     _refuse_redirected_parents(target, entries)
+    absent = absent_seed_entries(main, entries)
     try:
         validate_seed_sources(main, entries, protected_patterns=protected_patterns)
         refuse_uncommitted_protected_links(main, entries)
@@ -388,6 +390,7 @@ def _seed_existing_worktree(worktree: Path, project_root: Path) -> list[Path]:
             main,
             target,
             entries,
+            absent=absent,
             audit=LinkAudit(
                 log_path=seed_link_audit_path(main),
                 protected_patterns=protected_patterns,

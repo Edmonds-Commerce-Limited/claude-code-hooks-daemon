@@ -319,6 +319,10 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             # The same committed-config check as `seed-worktree`, with the same
             # config source (review F6, re-review R6): the loaded list may carry
             # an uncommitted edit after a restart.
+            # Computed ONCE, before validation, and handed to the seeder: an
+            # entry judged absent skipped the safety checks, so it must stay
+            # skipped, and any other entry that changed is refused.
+            absent = absent_seed_entries(Path(root), entries)
             try:
                 validate_seed_sources(
                     Path(root), entries, protected_patterns=sfm.load_protected_patterns_strict
@@ -329,7 +333,6 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 raise SeedRefusal(str(exc)) from exc
 
             notes: list[str] = []
-            absent = absent_seed_entries(Path(root), entries)
             if absent:
                 skipped = ", ".join(entry.path for entry in absent)
                 logger.warning("worktree_create: skipped absent seed entry: %s", skipped)
@@ -357,6 +360,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                     Path(root),
                     path,
                     entries,
+                    absent=absent,
                     audit=LinkAudit(
                         log_path=seed_link_audit_path(Path(root)),
                         protected_patterns=sfm.load_protected_patterns_strict,

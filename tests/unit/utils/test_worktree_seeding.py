@@ -46,7 +46,12 @@ def _nothing_protected() -> tuple[str, ...]:
     return ()
 
 
-def seed_worktree(root: Path, worktree: Path, entries: list[SeedEntry]) -> list[Path]:
+def seed_worktree(
+    root: Path,
+    worktree: Path,
+    entries: list[SeedEntry],
+    absent: list[SeedEntry] | None = None,
+) -> list[Path]:
     """Placement alone, with an empty protected set, so no link is audited.
 
     The audit line has its own module (``test_worktree_seed_link_audit.py``).
@@ -54,7 +59,7 @@ def seed_worktree(root: Path, worktree: Path, entries: list[SeedEntry]) -> list[
     audit = LinkAudit(
         log_path=seed_link_audit_path(root), protected_patterns=_nothing_protected, session_id=None
     )
-    return _seed_worktree(root, worktree, entries, audit=audit)
+    return _seed_worktree(root, worktree, entries, audit=audit, absent=absent)
 
 
 def validate_seed_sources(root: Path, entries: list[SeedEntry]) -> None:
@@ -113,20 +118,60 @@ class TestValidateSeedSources:
         with pytest.raises(WorktreeSeedError, match=r"\.env\.dangling"):
             validate_seed_sources(root, [SeedEntry(path=".env.dangling", mode=SEED_MODE_SYMLINK)])
 
-    def test_unreadable_source_is_refused_not_skipped(self, root: Path) -> None:
+    def test_unreadable_source_is_refused_not_skipped(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """An unreadable fact keeps: only a definite not-found counts as absent."""
-        (root / "denied").mkdir()
-        (root / "denied" / "f.env").write_text("x\n", encoding="utf-8")
-        (root / "denied").chmod(0)
-        try:
-            if os.access(root / "denied", os.X_OK):
-                pytest.skip("running with privileges that ignore directory modes")
-            with pytest.raises(WorktreeSeedError, match=r"denied"):
-                validate_seed_sources(
-                    root, [SeedEntry(path="denied/f.env", mode=SEED_MODE_SYMLINK)]
-                )
-        finally:
-            (root / "denied").chmod(0o755)
+        real_lstat = Path.lstat
+
+        def deny(self: Path) -> os.stat_result:
+            if self.name == "f.env":
+                raise PermissionError(13, "Permission denied")
+            return real_lstat(self)
+
+        monkeypatch.setattr(Path, "lstat", deny)
+        entry = SeedEntry(path="f.env", mode=SEED_MODE_SYMLINK)
+        with pytest.raises(WorktreeSeedError, match=r"f\.env"):
+            validate_seed_sources(root, [entry])
+        assert absent_seed_entries(root, [entry]) == []
+
+    def test_a_regular_file_as_parent_is_refused_not_skipped(self, root: Path) -> None:
+        """ENOTDIR: `.env.local` is a file, so `.env.local/x.env` is not merely absent."""
+        entry = SeedEntry(path=".env.local/x.env", mode=SEED_MODE_SYMLINK)
+        with pytest.raises(WorktreeSeedError, match=r"x\.env"):
+            validate_seed_sources(root, [entry])
+        assert absent_seed_entries(root, [entry]) == []
+
+    def test_a_symlinked_parent_pointing_outside_is_refused_not_skipped(
+        self, root: Path, tmp_path: Path
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (root / "outlink").symlink_to(outside)
+        entry = SeedEntry(path="outlink/x.env", mode=SEED_MODE_SYMLINK)
+        with pytest.raises(WorktreeSeedError, match=r"outlink"):
+            validate_seed_sources(root, [entry])
+        assert absent_seed_entries(root, [entry]) == []
+
+    def test_a_dangling_parent_link_is_refused_not_skipped(self, root: Path) -> None:
+        (root / "danglingdir").symlink_to("nowhere-at-all")
+        entry = SeedEntry(path="danglingdir/x.env", mode=SEED_MODE_SYMLINK)
+        with pytest.raises(WorktreeSeedError, match=r"danglingdir"):
+            validate_seed_sources(root, [entry])
+        assert absent_seed_entries(root, [entry]) == []
+
+    def test_an_absent_file_under_a_real_or_inside_linked_parent_is_skipped(
+        self, root: Path
+    ) -> None:
+        (root / "real").mkdir()
+        (root / "inlink").symlink_to("real")
+        entries = [
+            SeedEntry(path="real/x.env", mode=SEED_MODE_SYMLINK),
+            SeedEntry(path="inlink/x.env", mode=SEED_MODE_SYMLINK),
+            SeedEntry(path="nodir/deeper/x.env", mode=SEED_MODE_SYMLINK),
+        ]
+        validate_seed_sources(root, entries)
+        assert absent_seed_entries(root, entries) == entries
 
     def test_absent_seed_entries_names_each_absent_entry(self, root: Path) -> None:
         entries = [
@@ -205,7 +250,7 @@ class TestAnOptionalEntryMayBeAbsent:
         )
 
     def test_entries_default_to_required(self, root: Path) -> None:
-        """An unmarked entry keeps today's fail-fast behaviour."""
+        """An unmarked entry is not optional; the flag only quiets the health check."""
         assert SeedEntry(path=".env.local", mode=SEED_MODE_SYMLINK).optional is False
 
     def test_an_optional_entry_that_is_absolute_still_raises(self, root: Path) -> None:
@@ -275,6 +320,43 @@ class TestAnOptionalEntryMayBeAbsent:
         )
 
         assert placed == [worktree / ".env.local"]
+
+
+class TestAbsentSetIsFixedAtValidation:
+    """An entry judged absent skipped the safety checks, so placement must not place it."""
+
+    def test_an_entry_that_appears_after_validation_is_not_placed(
+        self, root: Path, worktree: Path
+    ) -> None:
+        entry = SeedEntry(path=".env.late", mode=SEED_MODE_SYMLINK)
+        absent = absent_seed_entries(root, [entry])
+        (root / ".env.late").write_text("x\n", encoding="utf-8")
+
+        placed = seed_worktree(root, worktree, [entry], absent=absent)
+
+        assert placed == []
+        assert not (worktree / ".env.late").is_symlink()
+
+    def test_an_entry_that_vanishes_after_validation_is_refused(
+        self, root: Path, worktree: Path
+    ) -> None:
+        entry = SeedEntry(path=".env.local", mode=SEED_MODE_SYMLINK)
+        (root / ".env.local").unlink()
+
+        with pytest.raises(WorktreeSeedError, match=r"\.env\.local"):
+            seed_worktree(root, worktree, [entry], absent=[])
+
+    def test_an_entry_that_changed_to_escape_the_root_is_refused(
+        self, root: Path, worktree: Path, tmp_path: Path
+    ) -> None:
+        entry = SeedEntry(path=".env.local", mode=SEED_MODE_COPY)
+        outside = tmp_path / "elsewhere.env"
+        outside.write_text("x\n", encoding="utf-8")
+        (root / ".env.local").unlink()
+        (root / ".env.local").symlink_to(outside)
+
+        with pytest.raises(WorktreeSeedError, match="outside the repository"):
+            seed_worktree(root, worktree, [entry], absent=[])
 
 
 class TestSeedSymlinkMode:
