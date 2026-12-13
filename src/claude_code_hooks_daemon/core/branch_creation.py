@@ -584,11 +584,17 @@ class _Reflogs:
         self._failed: set[str] = set()
         self.stderr = ""
 
-    def read(self, names: Sequence[str]) -> dict[str, tuple[ReflogEntry, ...]] | None:
-        """The entries of ``names`` (a branch with none is absent); None when a read failed."""
+    def read(
+        self, names: Sequence[str], timeout: float | None = None
+    ) -> dict[str, tuple[ReflogEntry, ...]] | None:
+        """The entries of ``names`` (a branch with none is absent); None when a read failed.
+
+        ``timeout`` bounds the one git call this may make; None is the metadata budget.
+        """
         missing = sorted(set(names) - self._asked)
         if missing:
-            result = run_git(self._repo, *reflogs_args(missing), timeout=branch_metadata_timeout())
+            each = branch_metadata_timeout() if timeout is None else timeout
+            result = run_git(self._repo, *reflogs_args(missing), timeout=each)
             parsed = parse_reflogs(result)
             self._asked.update(missing)
             if parsed is None:
@@ -1150,6 +1156,40 @@ def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
 _CREATED_SUBJECT = "branch: Created from "
 
 
+def _monotonic() -> float:
+    """The clock the stub budget runs on (a seam for tests)."""
+    return time.monotonic()
+
+
+def _verdict_start() -> float:
+    """The moment a creation verdict began reading git."""
+    return _monotonic()
+
+
+class _StubDeadline:
+    """The time the stub rule may spend on git: its own budget, never past the verdict's.
+
+    The creation verdict is budgeted ``GIT_BRANCH_METADATA_MAX`` for each of its
+    ``GIT_BRANCH_CREATION_CALLS`` calls (the WorktreeCreate event budget is sized
+    for exactly that). The stub rule gets ``GIT_BRANCH_STUB_BUDGET`` of it, and
+    whatever the verdict has already spent comes off, so it cannot extend the
+    verdict. A stub not judged before the deadline stays counted.
+    """
+
+    def __init__(self, verdict_started: float) -> None:
+        verdict_end = (
+            verdict_started + Timeout.GIT_BRANCH_METADATA_MAX * Timeout.GIT_BRANCH_CREATION_CALLS
+        )
+        self._end = min(verdict_end, _monotonic() + Timeout.GIT_BRANCH_STUB_BUDGET)
+
+    def timeout(self) -> float | None:
+        """The timeout for the next git call; None when the deadline has passed."""
+        left = self._end - _monotonic()
+        if left <= 0:
+            return None
+        return min(branch_metadata_timeout(), left)
+
+
 def _stub_refnames(
     repo: Path,
     config: BranchesConfig,
@@ -1158,6 +1198,7 @@ def _stub_refnames(
     merged: set[str],
     kept: frozenset[str],
     reflog_cache: _Reflogs,
+    verdict_started: float,
 ) -> set[str]:
     """The local work refs that are a stub left at a dispatch base: no work, so not open work.
 
@@ -1168,7 +1209,8 @@ def _stub_refnames(
     the one it was created at (:func:`_made_nothing`), and its tip is contained in
     an integration line or in another counted branch. A branch whose worktree has uncommitted changes, or
     whose worktree cannot be read, is kept; so is any branch whose reflog cannot be
-    read. Every doubt leaves the branch counted (over-counting is the safe direction).
+    read, and any branch not judged before the :class:`_StubDeadline`. Every doubt
+    leaves the branch counted (over-counting is the safe direction).
     """
     candidates = [
         ref
@@ -1181,8 +1223,12 @@ def _stub_refnames(
     # A stub needs something to be contained in: an integration line, or a second branch.
     if not candidates or not (integration or len(work_refs) > 1):
         return set()
+    deadline = _StubDeadline(verdict_started)
+    first = deadline.timeout()
+    if first is None:
+        return set()
     names = sorted(ref.name for ref in candidates)
-    reflogs = reflog_cache.read(names)
+    reflogs = reflog_cache.read(names, first)
     if reflogs is None:
         return set()
     now = time.time()
@@ -1198,7 +1244,11 @@ def _stub_refnames(
     )
     if not stubs:
         return set()
-    worktrees = worktrees_by_branch(repo)
+    listing = deadline.timeout()
+    if listing is None:
+        return set()
+    # Two git calls: each gets half of what is left.
+    worktrees = worktrees_by_branch(repo, listing / 2)
     if worktrees is None:
         return set()
     # No stub vouches for another, checked or not.
@@ -1207,11 +1257,20 @@ def _stub_refnames(
     name_of = {ref.refname: ref.name for ref in refs}
     contained: dict[str, bool] = {}
     dropped: set[str] = set()
-    # Past the check cap a stub stays counted: the calls below are bounded.
-    for ref in stubs[: Timeout.GIT_BRANCH_STUB_CHECK_MAX]:
+    for ref in stubs:
+        # Past the deadline a stub stays counted.
         if ref.tip not in contained:
-            contained[ref.tip] = _contained_in(repo, config, ref, anchors, name_of)
-        if contained[ref.tip] and _worktree_clean(worktrees.get(ref.name)):
+            allowed = deadline.timeout()
+            if allowed is None:
+                break
+            contained[ref.tip] = _contained_in(repo, config, ref, anchors, name_of, allowed)
+        if not contained[ref.tip]:
+            continue
+        worktree = worktrees.get(ref.name)
+        allowed = deadline.timeout() if worktree is not None else 0.0
+        if allowed is None:
+            break
+        if _worktree_clean(worktree, allowed):
             dropped.add(ref.refname)
     return dropped
 
@@ -1239,7 +1298,12 @@ def _aged(entries: tuple[ReflogEntry, ...], now: float, grace: float) -> bool:
 
 
 def _contained_in(
-    repo: Path, config: BranchesConfig, ref: _Ref, anchors: set[str], name_of: Mapping[str, str]
+    repo: Path,
+    config: BranchesConfig,
+    ref: _Ref,
+    anchors: set[str],
+    name_of: Mapping[str, str],
+    timeout: float,
 ) -> bool:
     """Whether ``ref``'s tip is in some anchor ref other than a copy of ``ref`` itself."""
     result = run_git(
@@ -1249,7 +1313,7 @@ def _contained_in(
         "--format=%(refname)",
         _HEADS.rstrip("/"),
         f"{_REMOTES}{config.remote}",
-        timeout=branch_metadata_timeout(),
+        timeout=timeout,
     )
     if result.returncode != 0:
         return False
@@ -1258,14 +1322,14 @@ def _contained_in(
     )
 
 
-def _worktree_clean(worktree: Path | None) -> bool:
+def _worktree_clean(worktree: Path | None, timeout: float) -> bool:
     """Whether the branch's worktree has no uncommitted change; no worktree is clean.
 
     A status git cannot read counts as not clean.
     """
     if worktree is None:
         return True
-    result = run_git(worktree, "status", "--porcelain", timeout=branch_metadata_timeout())
+    result = run_git(worktree, "status", "--porcelain", timeout=timeout)
     return result.returncode == 0 and not result.stdout.strip()
 
 
@@ -1278,6 +1342,7 @@ def _pool_groups(
     parks: Mapping[str, ParkRecord],
     kept: frozenset[str] = frozenset(),
     holders: Sequence[str] = (),
+    verdict_started: float | None = None,
 ) -> list[_Work]:
     """Every connected piece of work with its pool: the one builder verdict and report use.
 
@@ -1302,7 +1367,8 @@ def _pool_groups(
     work_refs = [replace(ref, parked=False) if ref.name in kept else ref for ref in work_refs]
     reflog_cache = _Reflogs(repo)
     merged = _merged_refnames(repo, config, refs, default, holders, reflog_cache)
-    stubs = _stub_refnames(repo, config, refs, work_refs, merged, kept, reflog_cache)
+    started = _verdict_start() if verdict_started is None else verdict_started
+    stubs = _stub_refnames(repo, config, refs, work_refs, merged, kept, reflog_cache, started)
     work_refs = [ref for ref in work_refs if ref.refname not in stubs]
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
     return _work_groups(work_refs, merged, labels, carried)
@@ -1343,6 +1409,7 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     Raises:
         RuntimeError: git could not list the refs.
     """
+    started = _verdict_start()
     read = _read_refs(repo, config)
     if isinstance(read, str):
         raise RuntimeError(f"git for-each-ref failed: {read}")
@@ -1350,7 +1417,9 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
     kept = kept_branch_names(repo, config, default, time.time())
     parks = read_park_records(repo)
-    for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept, holders):
+    for work in _pool_groups(
+        repo, config, refs, default, labels or {}, parks, kept, holders, started
+    ):
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
@@ -1411,6 +1480,7 @@ def creation_report(
     Returns:
         The report; empty when creation is unremarkable.
     """
+    started = _verdict_start()
     read = _read_refs(repo, config)
     if isinstance(read, str):
         line = f"Branch limit: could not judge this creation (git: {read})."
@@ -1438,6 +1508,7 @@ def creation_report(
         parks,
         frozenset(work.keep.branch for work in kept_work),
         holders,
+        started,
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)

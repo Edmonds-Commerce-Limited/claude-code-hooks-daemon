@@ -540,23 +540,25 @@ def _default_ref(repo: Path, remote: str, default: str | None) -> str | None:
 # --- step 2: worktrees ----------------------------------------------------------
 
 
-def _worktree_listing(repo: Path) -> tuple[dict[str, Path], dict[str, str]] | None:
+def _worktree_listing(
+    repo: Path, timeout: float | None = None
+) -> tuple[dict[str, Path], dict[str, str]] | None:
     """Branch to worktree path, and branch to the side that made the worktree.
 
     None (unknown, never "none") when git cannot list worktrees or name the
     common git dir. The listing is classified ONCE here (Plan 00646): a path
     recorded by the other side of a shared checkout looks missing from this one.
+    ``timeout`` bounds each of the two git calls; None is the load-scaled metadata budget.
     """
     # Loaded when an inventory is read, not when a handler is registered (startup budget).
     from claude_code_hooks_daemon.core.worktree_side import classify_listing, read_common_git_dir
 
-    result = run_git(repo, "worktree", "list", "--porcelain", timeout=branch_metadata_timeout())
+    each = branch_metadata_timeout() if timeout is None else timeout
+    result = run_git(repo, "worktree", "list", "--porcelain", timeout=each)
     if result.returncode != 0:
         logger.info("branch_inventory: worktree list failed: %s", result.stderr.strip())
         return None
-    common = read_common_git_dir(
-        repo, lambda cwd, *args: run_git(cwd, *args, timeout=branch_metadata_timeout())
-    )
+    common = read_common_git_dir(repo, lambda cwd, *args: run_git(cwd, *args, timeout=each))
     if common is None:
         logger.info("branch_inventory: git common dir unreadable; worktrees unknown")
         return None
@@ -722,9 +724,13 @@ def is_work_branch(name: str, config: BranchesConfig, default: str | None) -> bo
     return _never_work(name, config, default) is None
 
 
-def worktrees_by_branch(repo: Path) -> dict[str, Path] | None:
-    """Branch name to worktree path; None when git cannot list worktrees."""
-    return _worktrees(repo)
+def worktrees_by_branch(repo: Path, timeout: float | None = None) -> dict[str, Path] | None:
+    """Branch name to worktree path; None when git cannot list worktrees.
+
+    ``timeout`` bounds each git call of the listing (two); None is the usual budget.
+    """
+    listing = _worktree_listing(repo, timeout)
+    return None if listing is None else listing[0]
 
 
 def _short(ref: str) -> str:

@@ -12,4 +12,4 @@ The open pool now leaves out a local branch that meets all of these:
 - its tip is contained in an integration line (`branches.integration_lines`) or in another counted branch;
 - its worktree, if it has one, has no uncommitted changes.
 
-At most three such branches are examined per read; any further one counts. Anything the daemon cannot read (the reflog, the worktree list, a worktree's status) leaves the branch counted. A branch with a commit of its own, a young branch and a branch outside every counted line count as before.
+The check has its own small time budget inside the creation verdict's; a branch not judged in time counts. Anything the daemon cannot read (the reflog, the worktree list, a worktree's status) leaves the branch counted. A branch with a commit of its own, a young branch and a branch outside every counted line count as before.

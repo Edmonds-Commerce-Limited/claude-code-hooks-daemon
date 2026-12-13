@@ -19,7 +19,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import branch_creation, branch_inventory
+from claude_code_hooks_daemon.core import branch_creation
 from claude_code_hooks_daemon.core.branch_creation import read_pools
 from claude_code_hooks_daemon.core.branch_inventory import Pool
 from tests.conftest import HERMETIC_GIT_EMAIL
@@ -165,50 +165,73 @@ class TestStubsStayCountedOnDoubt:
             assert _STUB in _open(repo)
 
 
-class TestStubCallBudget:
-    def _calls(self, repo: Path) -> int:
-        real = branch_creation.run_git
-        count = 0
+class _Clock:
+    """A fake monotonic clock that slow git calls advance."""
 
-        def counting(cwd: Path, *args: str, **kwargs: Any) -> Any:
-            nonlocal count
-            count += 1
-            return real(cwd, *args, **kwargs)
+    def __init__(self) -> None:
+        self.now = 1000.0
 
-        inventory_real = branch_inventory.run_git
+    def __call__(self) -> float:
+        return self.now
 
-        def counting_inventory(cwd: Path, *args: str, **kwargs: Any) -> Any:
-            nonlocal count
-            count += 1
-            return inventory_real(cwd, *args, **kwargs)
 
-        with (
-            patch.object(branch_creation, "run_git", counting),
-            patch.object(branch_inventory, "run_git", counting_inventory),
-        ):
-            _open(repo)
-        return count
-
-    def test_many_stubs_add_a_bounded_number_of_git_calls(self, repo: Path, tmp_path: Path) -> None:
+class TestStubTimeBudget:
+    def _many_stubs(self, repo: Path, tmp_path: Path) -> list[str]:
         _git(repo, "switch", "-q", "release/1")
         for index in range(8):
             _commit(repo, f"more{index}")
         _git(repo, "switch", "-q", "main")
-        baseline = self._calls(repo)
         stubs = [f"agent-{index:06x}-s" for index in range(6)]
         for index, name in enumerate(stubs):
             _git(repo, "branch", name, f"release/1~{index}")
             age_branch_reflog(repo, name, hours=25)
             _git(repo, "worktree", "add", "-q", str(tmp_path / f"wt{index}"), name)
-        assert self._calls(repo) <= baseline + Timeout.GIT_BRANCH_STUB_CALLS
+        return stubs
 
-    def test_stubs_past_the_check_cap_stay_counted(self, repo: Path) -> None:
-        _git(repo, "switch", "-q", "release/1")
-        for index in range(8):
-            _commit(repo, f"more{index}")
-        _git(repo, "switch", "-q", "main")
-        stubs = [f"agent-{index:06x}-s" for index in range(6)]
-        for index, name in enumerate(stubs):
-            _git(repo, "branch", name, f"release/1~{index}")
-            age_branch_reflog(repo, name, hours=25)
-        assert len(set(stubs) & _open(repo)) == 6 - Timeout.GIT_BRANCH_STUB_CHECK_MAX
+    def test_a_slow_git_exhausts_the_stub_budget_and_the_rest_stay_counted(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        stubs = self._many_stubs(repo, tmp_path)
+        clock = _Clock()
+        real = branch_creation.run_git
+        timeouts: list[float] = []
+
+        def slow(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args[0] == "status" or args[1].startswith("--contains"):
+                timeouts.append(kwargs["timeout"])
+                clock.now += 2.0
+            return real(cwd, *args, **kwargs)
+
+        started = clock.now
+        with (
+            patch.object(branch_creation, "_monotonic", clock),
+            patch.object(branch_creation, "run_git", slow),
+        ):
+            open_names = _open(repo)
+        assert set(stubs) & open_names, "the slow git must leave some stub counted"
+        assert set(stubs) - open_names, "the first stub is judged inside the budget"
+        assert clock.now - started <= Timeout.GIT_BRANCH_STUB_BUDGET
+        assert all(value <= Timeout.GIT_BRANCH_STUB_BUDGET for value in timeouts)
+
+    def test_an_exhausted_verdict_budget_judges_no_stub(self, repo: Path, tmp_path: Path) -> None:
+        stubs = self._many_stubs(repo, tmp_path)
+        clock = _Clock()
+        spent = clock.now - Timeout.GIT_BRANCH_METADATA_MAX * Timeout.GIT_BRANCH_CREATION_CALLS
+        with (
+            patch.object(branch_creation, "_monotonic", clock),
+            patch.object(branch_creation, "_verdict_start", return_value=spent),
+        ):
+            assert set(stubs) <= _open(repo)
+
+    def test_the_stub_deadline_never_passes_the_verdict_budget(self) -> None:
+        clock = _Clock()
+        ceiling = Timeout.GIT_BRANCH_METADATA_MAX * Timeout.GIT_BRANCH_CREATION_CALLS
+        with patch.object(branch_creation, "_monotonic", clock):
+            early = branch_creation._StubDeadline(clock.now)
+            late = branch_creation._StubDeadline(clock.now - ceiling + 1)
+            assert early.timeout() == min(
+                Timeout.GIT_BRANCH_STUB_BUDGET, branch_creation.branch_metadata_timeout()
+            )
+            assert late.timeout() == 1.0
+            clock.now += 1.0
+            assert late.timeout() is None
