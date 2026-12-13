@@ -139,8 +139,17 @@ a language change still pays.
 - [ ] 🔄 **Task 1.3**: The live daemon's growth across a working day: hourly RSS samples and `tracemalloc` snapshots.
   RSS done: flat at 275–296 MiB over 11.75 h, with no new high-water mark, and an idle floor of about 4.5 CPU-s and
   0.5 GB of reads an hour, in a burst every 30 minutes
-  ([261213-task-1.3-live-day-curve.md](subagent-reports/261213-task-1.3-live-day-curve.md)). Still open: `tracemalloc`
-  on an isolated instance, and the source of the 30-minute burst.
+  ([261213-task-1.3-live-day-curve.md](subagent-reports/261213-task-1.3-live-day-curve.md)). The burst is the
+  background scratch cleanup each prompt starts (the cron ticks were the only prompts). The daemon itself reads every
+  undecided scratch file whole to compute its blob id, with no cache, up to the 256 MiB per-run hashing cap. Most idle
+  bursts were exactly 219.3 MiB ([261213-task-1.3-idle-burst.md](subagent-reports/261213-task-1.3-idle-burst.md)).
+  Still open: `tracemalloc` on an isolated instance.
+
+- [ ] ⬜ **Task 1.8**: Stop the scratch cleanup re-reading the same files on every run: cache each file's blob id
+  keyed by (device, inode, size, mtime_ns), and give the prompt-started run a small hashing cap, or skip hashing
+  when no undecided entry is due. The failing test first: a second run over unchanged files reads no file content.
+  Re-measure the idle burst with `scripts/perf/rss_sampler.py` afterwards. Related to #684, which covers the same
+  run's `git grep`.
 
 - [ ] 🔄 **Task 1.4**: The subprocess-spawning handlers: child CPU when they fire, and how often in a real session.
   Measured for every handler the payloads trigger
