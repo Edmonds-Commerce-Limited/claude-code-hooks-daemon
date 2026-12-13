@@ -353,6 +353,9 @@ class BranchInventory:
     tip_ancestry: Mapping[str, frozenset[str]] | None = None
     #: ``branches.wip.stack_max_depth`` the pass was built with.
     stack_max_depth: int = DEFAULT_STACK_MAX_DEPTH
+    #: Remote-only branch names the remote's live listing lacks: their tracking refs are
+    #: stale (a fetch prune removes them) and they are left out of ``records``.
+    stale_tracking: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1300,6 +1303,7 @@ def build_inventory(
     run = _Pass(repo, config, cache, remote_refs, prove_content)
 
     records = {name: _record(run, context, name, *by_name[name]) for name in sorted(by_name)}
+    records, stale_tracking = _without_stale_tracking(records, remote_refs)
     records = _with_pools(run, _with_same_tips(records), moment)
     if resolved_cache is not None:
         _save_cache(resolved_cache, run.cache, set(sha_of.values()))
@@ -1318,7 +1322,34 @@ def build_inventory(
         remote_refs=made_listing(remote_refs),
         tip_ancestry=read_tip_ancestry(repo, open_tips, [ref for ref, _ in merged_default]),
         stack_max_depth=config.wip.stack_max_depth,
+        stale_tracking=stale_tracking,
     )
+
+
+def _without_stale_tracking(
+    records: dict[str, BranchRecord], source: RemoteSource | None
+) -> tuple[dict[str, BranchRecord], tuple[str, ...]]:
+    """Drop the remote-only records whose branch the remote no longer has.
+
+    Only a caller that passed a listing source asked the remote (``branch-sweep``); a hook
+    path stays offline and keeps every record. A remote-only record is a tracking ref with
+    no local branch: when a successful listing lacks ``refs/heads/<name>`` the ref is a
+    leftover a fetch would prune, not a branch awaiting deletion. A failed listing proves
+    nothing and drops nothing. Returns ``(records kept, stale names)``.
+    """
+    remote_only = [
+        name
+        for name, record in records.items()
+        if record.local_tip is None and record.remote_tip is not None
+    ]
+    if source is None or not remote_only:
+        return records, ()
+    listing = resolve_source(source)
+    if listing.failure is not None:
+        return records, ()
+    live = {ref for ref, _ in listing.refs}
+    stale = tuple(name for name in remote_only if f"{_HEADS}{name}" not in live)
+    return {name: record for name, record in records.items() if name not in stale}, stale
 
 
 def _row_facts(row: _RefRow | None, moment: float) -> dict[str, Any]:
