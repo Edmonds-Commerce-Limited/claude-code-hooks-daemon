@@ -13,11 +13,11 @@ from unittest.mock import patch
 
 import pytest
 
-from claude_code_hooks_daemon.core import branch_records
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_REMOTE_HELD,
     delete_branches,
 )
+from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GitResult
 
 _ENV = {
@@ -119,14 +119,14 @@ def test_an_agent_branch_no_remote_holds_is_not_refused_by_this_rule(repo: Path)
 
 def test_an_unreadable_remote_listing_refuses(repo: Path) -> None:
     _pushed_branch(repo, AGENT)
-    real = branch_records.run_git
+    real = git_repo.run_git
 
     def failing(repository: Path, *args: str, timeout: float = 5.0) -> GitResult:
         if args and args[0] == "for-each-ref" and "refs/remotes/" in args:
             return subprocess.CompletedProcess(args, 128, "", "boom")
         return real(repository, *args, timeout=timeout)
 
-    with patch.object(branch_records, "run_git", failing):
+    with patch("claude_code_hooks_daemon.core.branch_records.run_git", failing):
         deleted, blockers = _delete(repo, AGENT)
     assert not deleted
     assert f"branch-reject request {AGENT}" in blockers

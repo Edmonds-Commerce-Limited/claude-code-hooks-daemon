@@ -61,8 +61,8 @@ _CROSS_LINE_CASES: list[tuple[str, type[Handler], str, str, str]] = [
         "destructive_git update-ref",
         DestructiveGitHandler,
         "git update-ref refs/heads/backup HEAD",
-        # The SAFE delete this project's own rules table prescribes over `-D`.
-        "git branch -d refs/heads/old",
+        # Prose carrying the `-d refs/heads/...` tail; a branch delete is judged on its own.
+        "echo -d refs/heads/old",
         "git update-ref -d refs/heads/old",
     ),
     (
