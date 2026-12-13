@@ -42,7 +42,8 @@ It references them, and adds the gaps 00656 does not cover.
 
 ## Gaps
 
-<!-- The gap table is filled from the two audit reports in subagent-reports/. -->
+The gap table, one row per gap with its source and status (fixed, held, build or owner), and the owner decisions it
+needs: [GAPS.md](GAPS.md). Must-haves: M1 is gap A1, M2 is D1, M3 is A6.
 
 ## Acceptance: what "full solution" means
 
@@ -64,6 +65,10 @@ Each line is checked by a test or a measurement.
   never counted in, or acted on by, this project's pools.
 - **A7. Every refusal names a fix that loses nothing and publishes nothing.** Test: each pool and delete refusal's fix
   line, when run on a fixture, neither deletes unmerged work nor pushes an unpublished branch.
+- **A8. Dogfood: the daemon removes its own published leftover.** Owner, 2026-12-13: "this is yours to fix, get the
+  code merged and then this is dog fooding". Check: once v3.80.0 merges into main, the remote branch
+  `guard-certain-roots` (published in error by an unpark) is deleted by the daemon's own merged-remote-branch removal,
+  with no human click and no backup ref. Confirmed when the GitHub API returns 404 for that branch.
 
 ## Tasks
 
@@ -71,9 +76,9 @@ Each line is checked by a test or a measurement.
 
 - [x] ✅ **Task 1.1**: Inventory every gap from issues, plans and ledgers
   (`subagent-reports/261213-inventory-sources.md`).
-- [ ] 🔄 **Task 1.2**: Check each gap against main and the held branches, and capture the live estate's numbers
-  (`subagent-reports/261213-code-and-estate.md`).
-- [ ] ⬜ **Task 1.3**: Fill the gap table, each with its status and source.
+- [x] ✅ **Task 1.2**: Check each gap against main and the held branches, and capture the live estate's numbers (folded
+  into [GAPS.md](GAPS.md); the raw survey cites private coordination material and stays out of the repository).
+- [x] ✅ **Task 1.3**: Fill the gap table, each with its status and source ([GAPS.md](GAPS.md)).
 
 ### Phase 2: Build the must-haves (TDD, one gap per unit)
 
