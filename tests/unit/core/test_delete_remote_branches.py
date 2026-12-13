@@ -61,7 +61,10 @@ def _remote_heads(work: Path) -> str:
     return _out(work, "ls-remote", "--heads", "origin")
 
 
-def test_a_proven_branch_is_deleted_with_a_restore_line_at_its_tip(clone: Path) -> None:
+def test_a_surviving_content_branch_is_deleted_with_a_restore_line_at_its_tip(
+    clone: Path,
+) -> None:
+    """Not a merged proof (the content survives in another commit), so the restore line stays."""
     tip = _out(clone, "rev-parse", "origin/dup").strip()
     report = delete_remote_branches(clone, BranchesConfig(), "main", ["dup"])
     assert report.deleted_remote == ("origin/dup",)

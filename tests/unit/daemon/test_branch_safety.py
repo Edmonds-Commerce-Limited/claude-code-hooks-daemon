@@ -355,18 +355,14 @@ class TestDeletion:
         assert report.refused is False
         assert report.deleted == ("done",)
         assert "done" not in _local_branches(repo)
-        assert report.restore_commands == (f"git branch done {tip}",)
-
-    def test_the_restore_line_really_restores_the_branch(self, repo: Path) -> None:
-        _merged_branch(repo, "done")
-        tip = _git(repo, "rev-parse", "refs/heads/done").strip()
-        delete_branches(repo, ["done"])
-        _git(repo, "branch", "done", tip)
-        assert _git(repo, "rev-parse", "refs/heads/done").strip() == tip
+        assert report.restore_commands == ()
+        assert report.report_lines == (f"done at {tip[:12]}, held by main",)
 
     def test_a_dry_run_reports_no_restore_command(self, repo: Path) -> None:
         _merged_branch(repo, "done")
-        assert delete_branches(repo, ["done"], dry_run=True).restore_commands == ()
+        report = delete_branches(repo, ["done"], dry_run=True)
+        assert report.restore_commands == ()
+        assert report.report_lines == ()
 
     def test_one_unproven_branch_blocks_the_whole_batch(self, repo: Path) -> None:
         _merged_branch(repo, "safe-one")
@@ -1207,15 +1203,15 @@ class TestASameNamedTagCannotHijackTheProof:
         assert "doomed" in _local_branches(repo)
         assert _git(repo, "cat-file", "-t", "refs/heads/doomed:only-here.txt").strip() == "blob"
 
-    def test_the_restore_line_names_the_branch_tip_not_the_tag(self, repo: Path) -> None:
-        """A restore line for the tag's sha would recreate the wrong commit."""
+    def test_the_report_line_names_the_branch_tip_not_the_tag(self, repo: Path) -> None:
+        """A report line for the tag's sha would name the wrong commit."""
         _merged_branch(repo, "kept")
         branch_tip = _git(repo, "rev-parse", "refs/heads/kept").strip()
         _git(repo, "tag", "kept", "main")
 
         report = delete_branches(repo, ["kept"])
 
-        assert report.restore_commands == (f"git branch kept {branch_tip}",)
+        assert report.report_lines == (f"kept at {branch_tip[:12]}, held by main",)
 
     def test_a_peer_that_deletes_the_branch_is_handled_too(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

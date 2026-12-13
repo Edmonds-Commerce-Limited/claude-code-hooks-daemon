@@ -77,6 +77,7 @@ def test_the_flag_is_parsed() -> None:
 def test_a_proven_branch_is_deleted_and_its_restore_line_printed(
     clone: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """``dup`` is proven by surviving content, not as merged, so its restore line stays."""
     assert cmd_delete_branch(_args(clone, ["dup"])) == 0
     out = capsys.readouterr().out
     assert "Deleted remote branch(es): origin/dup" in out

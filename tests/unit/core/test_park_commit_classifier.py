@@ -306,6 +306,7 @@ class TestLocalCopy:
         assert report.deleted == ("feat",), report.blockers
         assert report.classifications[0].tier == branch_safety.TIER_PARK_CARRIED
         assert report.restore_commands == (f"git branch feat {tip}",)
+        assert report.report_lines == ()
 
     def test_clean_deletes_the_local_and_remote_copy_with_restore_lines(self, repo: Path) -> None:
         _work(repo, "feat")

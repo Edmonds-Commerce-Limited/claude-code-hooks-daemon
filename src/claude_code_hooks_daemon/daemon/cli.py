@@ -265,6 +265,7 @@ if TYPE_CHECKING:
         SlateReport,
     )
     from claude_code_hooks_daemon.core.worktree_reaping import ProcessCwdsFn, RunGit, WorktreeAgeFn
+    from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport
     from claude_code_hooks_daemon.daemon.controller import DaemonController
     from claude_code_hooks_daemon.daemon.docs_generator import CollectedHandler, DocsGenerator
     from claude_code_hooks_daemon.daemon.project_handler_health import (
@@ -8619,6 +8620,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
                 {
                     "refused": report.refused,
                     "deleted": list(report.deleted),
+                    "deleted_held_by": list(report.report_lines),
                     "restore": list(report.restore_commands),
                     "blockers": list(report.blockers),
                     "classifications": [
@@ -8670,7 +8672,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         print("Blockers:", file=sys.stderr)
         for blocker in report.blockers:
             print(f"  - {blocker}", file=sys.stderr)
-        _print_restore_lines(report.restore_commands, file=sys.stderr)
+        _print_deleted_lines(report, file=sys.stderr)
         if any(c.tier == TIER_UNPROVEN for c in report.classifications):
             print(
                 "\nA branch whose content cannot be proven recoverable is deleted by "
@@ -8691,7 +8693,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         print("\nDry run — nothing was deleted.")
         return 0
 
-    _print_restore_lines(report.restore_commands, file=sys.stdout)
+    _print_deleted_lines(report, file=sys.stdout)
     print(f"Deleted {len(report.deleted)} branch(es).")
     return 0
 
@@ -8819,6 +8821,15 @@ def _delete_rejected_remotes(
         except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
             refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
     return removed, refused
+
+
+def _print_deleted_lines(report: "DeletionReport", *, file: TextIO) -> None:
+    """One report line per merged delete (branch, tip, holder), then a restore line per other delete."""
+    if report.report_lines:
+        print("\nDeleted (the content is held by the ref named):", file=file)
+        for line in report.report_lines:
+            print(f"  {line}", file=file)
+    _print_restore_lines(report.restore_commands, file=file)
 
 
 def _print_restore_lines(commands: Sequence[str], *, file: TextIO) -> None:

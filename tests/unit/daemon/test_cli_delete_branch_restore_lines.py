@@ -28,6 +28,7 @@ _ENV = {
 }
 
 _RESTORE = re.compile(r"git branch (\S+) ([0-9a-f]{40})")
+_REPORTED = re.compile(r"^  (\S+) at ([0-9a-f]{12}), held by \S+$", re.MULTILINE)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -75,24 +76,25 @@ def _args(repo: Path, branches: list[str], **overrides: Any) -> argparse.Namespa
 
 
 class TestRestoreLines:
-    def test_each_deleted_branch_gets_a_restore_line_that_restores_the_tip(
+    def test_each_deleted_branch_gets_one_report_line_and_no_restore_command(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         tips = {name: _merged(repo, name) for name in ("a", "b")}
         assert cmd_delete_branch(_args(repo, ["a", "b"])) == 0
-        found = dict(_RESTORE.findall(capsys.readouterr().out))
-        assert found == tips
-        for name, tip in found.items():
-            _git(repo, "branch", name, tip)
-            assert _git(repo, "rev-parse", f"refs/heads/{name}").strip() == tips[name]
+        out = capsys.readouterr().out
+        assert not _RESTORE.search(out)
+        assert "git branch" not in out
+        found = dict(_REPORTED.findall(out))
+        assert found == {name: tip[:12] for name, tip in tips.items()}
 
-    def test_the_json_output_carries_the_restore_commands(
+    def test_the_json_output_carries_the_report_lines_and_no_restore_command(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         tip = _merged(repo, "feat")
         assert cmd_delete_branch(_args(repo, ["feat"], format="json")) == 0
         payload = json.loads(capsys.readouterr().out)
-        assert payload["restore"] == [f"git branch feat {tip}"]
+        assert payload["deleted_held_by"] == [f"feat at {tip[:12]}, held by main"]
+        assert payload["restore"] == []
         assert "bundle" not in payload
 
     def test_a_dry_run_deletes_nothing_and_prints_no_restore_line(

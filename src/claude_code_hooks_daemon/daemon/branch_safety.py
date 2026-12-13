@@ -117,6 +117,10 @@ TIER_MERGED_UNPUSHED = "merged-unpushed"
 #: inaccurate label this tier exists to remove (Plan 00253).
 TIER_MERGED_NOT_IN_HEAD = "merged-not-in-head"
 
+#: Tiers whose every commit is reachable from the protected ref: a delete at one of
+#: these reports its holder and prints no restore command.
+MERGED_TIERS = frozenset({TIER_MERGED, TIER_MERGED_UNPUSHED, TIER_MERGED_NOT_IN_HEAD})
+
 # Blocking preconditions. A refusal is absolute — no tier is computed.
 REFUSAL_CURRENT_BRANCH = "current-branch"
 REFUSAL_WORKTREE = "checked-out-in-worktree"
@@ -335,6 +339,21 @@ class BranchClassification:
     held_by: str = ""
 
     @property
+    def delete_report_line(self) -> str:
+        """``<branch> at <short tip>, held by <ref>``: what a merged delete reports.
+
+        It is a record of what went and where its content is, never a command that
+        brings the branch back.
+        """
+        if self.proven_against:
+            holder = self.proven_against.removeprefix("refs/heads/").removeprefix("refs/remotes/")
+        elif self.held_by:
+            holder = self.held_by  # ``<remote>: <ref>``, kept as proven
+        else:
+            holder = "the protected ref"
+        return f"{self.name} at {self.tip[:12]}, held by {holder}"
+
+    @property
     def is_safe(self) -> bool:
         """True only when a proof tier was reached and nothing refused it."""
         return self.refusal is None and self.tier in (
@@ -358,23 +377,34 @@ class DeletionReport:
     refused: bool = False
     blockers: tuple[str, ...] = field(default_factory=tuple)
 
+    def _deleted_with_tip(self, *, merged: bool) -> list[BranchClassification]:
+        """Deleted classifications that carry a tip, split by merged tier or any other."""
+        by_name = {c.name: c for c in self.classifications}
+        found = (by_name.get(name) for name in self.deleted)
+        return [c for c in found if c is not None and c.tip and (c.tier in MERGED_TIERS) is merged]
+
     @property
     def restore_commands(self) -> tuple[str, ...]:
-        """One ``git branch <name> <sha>`` per deleted branch, from the tip the proof named.
+        """One ``git branch <name> <sha>`` per deleted branch whose tier is not a merged one.
 
-        The machine-written record of what each delete removed. A proven delete
-        keeps the branch's content on the protected ref (its commits, its patches or
-        its net change) or on a remote, so this is a pointer back to the exact tip, valid while git still
-        holds the commit, and not a recovery copy a delete may lean on.
+        The machine-written record of what each such delete removed: its content is held
+        by a copy, a patch or a net change (or by no ref, for a no-value verdict), so
+        this is a pointer back to the exact tip, valid while git still holds the commit.
+        A merged delete gets none: see :attr:`report_lines`.
         """
-        by_name = {c.name: c for c in self.classifications}
-        lines: list[str] = []
-        for name in self.deleted:
-            c = by_name.get(name)
-            if c is None or not c.tip:
-                continue
-            lines.append(f"git branch {shlex.quote(name)} {c.tip}")
-        return tuple(lines)
+        return tuple(
+            f"git branch {shlex.quote(c.name)} {c.tip}"
+            for c in self._deleted_with_tip(merged=False)
+        )
+
+    @property
+    def report_lines(self) -> tuple[str, ...]:
+        """One line per merged delete: the branch, its short tip, and the ref that holds it.
+
+        There is no restore command: every commit of a merged branch is reachable from
+        the ref named, so the line is a record of what went, not a way back.
+        """
+        return tuple(c.delete_report_line for c in self._deleted_with_tip(merged=True))
 
 
 def _git(

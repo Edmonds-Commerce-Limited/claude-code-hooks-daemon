@@ -78,6 +78,7 @@ from claude_code_hooks_daemon.core.worktree_verdict import (
 )
 from claude_code_hooks_daemon.daemon.branch_safety import (
     BranchClassification,
+    DeletionReport,
     checked_out_refusal,
     classify_branch,
     delete_branches,
@@ -959,6 +960,14 @@ def reap_worktree(
     )
 
 
+def _delete_suffix(report: DeletionReport) -> str:
+    """`` (<what went>)``: a merged delete names its holder; any other tier its restore line."""
+    parts = [*report.report_lines]
+    if report.restore_commands:
+        parts.append(f"restore: {'; '.join(report.restore_commands)}")
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
 def _delete_landed_branch(
     repo_root: Path, state: WorktreeState, landed: LandedProof, audit: str
 ) -> ReapOutcome:
@@ -966,7 +975,8 @@ def _delete_landed_branch(
 
     ``git branch -d`` refuses a patch-equivalent or remote-held branch: it is not
     merged into HEAD. The engine proves the branch again against the same targets
-    and remote, then deletes it with the flag its tier needs, printing a restore line.
+    and remote, then deletes it with the flag its tier needs. A merged delete reports
+    the ref that holds the branch; any other tier prints its restore line.
     """
     branch = state.branch or ""
     kept = f"removed {state.path}{audit}, but kept the branch {branch}"
@@ -988,8 +998,7 @@ def _delete_landed_branch(
         return ReapOutcome(
             state.name, removed=True, branch_removed=False, detail=f"{kept}: {reasons}"
         )
-    restore = "; ".join(report.restore_commands)
-    suffix = f" (restore: {restore})" if restore else ""
+    suffix = _delete_suffix(report)
     return ReapOutcome(
         state.name,
         removed=True,
@@ -1212,6 +1221,5 @@ def prune_branch(
             kept=True,
             detail=f"kept the branch {branch.name}: {'; '.join(report.blockers) or 'not deleted'}",
         )
-    restore = "; ".join(report.restore_commands)
-    suffix = f" (restore: {restore})" if restore else ""
+    suffix = _delete_suffix(report)
     return PruneOutcome(branch.name, deleted=True, detail=f"deleted branch {branch.name}{suffix}")

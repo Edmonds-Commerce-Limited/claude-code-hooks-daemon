@@ -354,18 +354,18 @@ class TestAPartialBatchIsReportedHonestly:
         assert "shipped" in err
         assert "PARTIALLY REFUSED" in err
 
-    def test_it_prints_the_restore_line_for_the_branch_that_went(
+    def test_it_prints_one_report_line_for_the_branch_that_went_and_no_restore(
         self,
         repo_with_abandoned_branch: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """The exact line that puts back the branch that WAS deleted."""
+        """The branch that WAS deleted, its tip and its holder; never a command."""
         self._run(monkeypatch, repo_with_abandoned_branch, self._partial())
 
         err = capsys.readouterr().err
-        assert f"git branch shipped {_TIP}" in err
-        assert "git branch stuck" not in err
+        assert f"shipped at {_TIP[:12]}, held by " in err
+        assert "git branch" not in err
 
     def test_it_names_no_unproven_route_for_a_git_refusal(
         self,
@@ -464,8 +464,9 @@ class TestAPartialBatchIsReportedHonestly:
 
         assert report.refused is True, "the forced argv must make git decline `stuck`"
         assert report.deleted == ("shipped",), "and the other branch must be gone"
-        assert len(report.restore_commands) == 1, "a restore line is owed for what went"
-        assert report.restore_commands[0].startswith("git branch shipped ")
+        assert report.restore_commands == (), "a merged delete is owed no restore line"
+        assert len(report.report_lines) == 1, "a report line is owed for what went"
+        assert report.report_lines[0].startswith("shipped at ")
 
 
 class TestADeletionMainNeverHeldIsRefused:

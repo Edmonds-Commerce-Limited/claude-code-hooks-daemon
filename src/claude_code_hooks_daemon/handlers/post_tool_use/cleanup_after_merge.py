@@ -4,8 +4,8 @@ After a ``git merge`` into the default branch or an integration line, each
 merged LOCAL branch named on the command line is handed to
 ``core.branch_cleanup.cleanup_after_merge`` under
 ``branches.cleanup_after_merge.mode``: ``act`` deletes a branch whose every
-commit the target now holds and prints its ``git branch <name> <sha>`` restore
-line; ``advise`` prints the delete command; ``off`` is silent. A worktree is
+commit the target now holds and reports one line (branch, short tip, the branch
+that holds it; no restore command); ``advise`` prints the delete command; ``off`` is silent. A worktree is
 never removed here (a holding worktree with scratch gets the human
 ``worktree-reap --reap --only <name>`` line instead of ``git worktree remove``),
 and a patch-equivalent branch is left to ``branch-sweep --clean``.
@@ -194,7 +194,8 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             "After a `git merge` into the default branch or an integration line, each "
             "merged local branch on the command line is handled per "
             "`branches.cleanup_after_merge.mode`: `act` deletes it when the target holds "
-            "every commit and prints `git branch <name> <sha>` to restore it; `advise` "
+            "every commit and reports one line naming the branch, its short tip and the "
+            "branch that holds it; `advise` "
             f"prints the `{daemon_cli_command_for_docs('delete-branch')}` command; `off` is silent. A "
             "branch checked out in a worktree is never removed here: the worktree "
             "removal is printed for you to run, unless the worktree holds scratch "
@@ -219,19 +220,19 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
 
         return [
             AcceptanceTest(
-                title="cleanup-after-merge - a merged branch is deleted with a restore line",
+                title="cleanup-after-merge - a merged branch is deleted and its holder reported",
                 command="On the default branch, run `git merge --no-ff <merged-branch>`",
                 harness_cannot_produce=(
                     "The handler reads real refs after a real merge, and the harness's "
                     "fixture allowlist has no `git merge`. Covered by "
                     "tests/unit/handlers/post_tool_use/test_cleanup_after_merge.py, which "
-                    "merges in a real repository and asserts the delete, the restore line, "
+                    "merges in a real repository and asserts the delete, the holder line, "
                     "the advise mode, the silent cases, and the worktree-reap line for a "
                     "holding worktree with scratch (with nothing in it changed)."
                 ),
                 description=(
-                    "The PostToolUse context names the deleted branch and the "
-                    "`git branch <name> <sha>` restore line (act), or the delete command "
+                    "The PostToolUse context names the deleted branch, its short tip and "
+                    "the branch that holds it (act), or the delete command "
                     "(advise). A branch held by a worktree that holds scratch gets the "
                     "`worktree-reap --reap --only <name>` line, never `git worktree remove`. "
                     "A merge into a work branch produces no context."
