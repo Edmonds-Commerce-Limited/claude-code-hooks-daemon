@@ -267,9 +267,10 @@ class Timeout:
     # 00571), and a worktree list when a deny or a warning names worktrees.
     GIT_BRANCH_CREATION_CALLS = 3
     # Plan 00665 G9b: the stub rule (a leftover agent stub is not open work) runs
-    # inside that same allowance. It spends at most GIT_BRANCH_STUB_BUDGET seconds
-    # of git, never past the verdict's own GIT_BRANCH_METADATA_MAX *
-    # GIT_BRANCH_CREATION_CALLS; a stub not judged by then stays counted.
+    # inside that same verdict. It spends at most GIT_BRANCH_STUB_BUDGET seconds
+    # of git, so the verdict can exceed GIT_BRANCH_METADATA_MAX *
+    # GIT_BRANCH_CREATION_CALLS by at most this much, which the event margin
+    # absorbs; a stub not judged in time stays counted.
     GIT_BRANCH_STUB_BUDGET = 4.0
     # Plan 00558 Task 4.2: the creator record after the add -- three git config
     # writes (creator, created, route).
