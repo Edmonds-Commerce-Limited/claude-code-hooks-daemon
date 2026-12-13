@@ -71,6 +71,11 @@ SELF_INSTALL_RUNTIME_STORES: tuple[str, ...] = (
     "untracked/.protected-paths.snapshot",
     "untracked/bin/",
     "untracked/cleanup_status.json",
+    # screen/build.sh rebuilds it from the committed screen/ source. A client's build lives
+    # under .claude/hooks-daemon/untracked/, so there this name is the project's own.
+    "untracked/screen-build/",
+    # The contract-staleness SessionStart check recomputes a missing or unreadable cache.
+    "untracked/contract_staleness_cache.json",
     "untracked/daemon.launch.lock",
     "untracked/relay-build/",
     "untracked/relay-repair/",
