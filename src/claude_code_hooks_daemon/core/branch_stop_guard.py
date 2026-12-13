@@ -718,7 +718,9 @@ def judge_stop(
             continue
         tip = record.local_tip or ""
         tips[name] = tip
-        if agent_id and name in own:
+        # A parked branch is already handed over (the park names its reason); F2 names only
+        # a branch still owed a hand-over.
+        if agent_id and name in own and record.state != BranchState.PARKED:
             unrecorded = _no_creator_finding(repo, record)
             if unrecorded is not None:
                 findings.append(unrecorded)

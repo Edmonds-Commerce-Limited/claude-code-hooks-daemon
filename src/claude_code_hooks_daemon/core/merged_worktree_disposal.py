@@ -195,7 +195,12 @@ def project_scratch_config(repo: Path) -> ScratchConfig | None:
     try:
         return Config.load_or_default(Config.project_config_path(repo)).scratch
     except (OSError, ValueError, ValidationError) as exc:
-        _LOG.warning("%s: project config unreadable, scratch kept: %s", repo, exc)
+        log_and_continue(
+            _LOG,
+            exc,
+            reason=f"merged_worktree_disposal: the project config of {repo} is unreadable, so "
+            "scratch is kept",
+        )
         return None
 
 
@@ -223,7 +228,12 @@ def _scratch_expired(worktree: Path, scratch: ScratchConfig | None, now: float |
     try:
         ttl_hours = scratch.ttl_hours_for(_SCRATCH_TTL_KEY)
     except ValueError as exc:
-        _LOG.warning("%s: scratch TTL unusable, scratch kept: %s", worktree, exc)
+        log_and_continue(
+            _LOG,
+            exc,
+            reason=f"merged_worktree_disposal: the scratch TTL of {worktree} is unusable, so "
+            "scratch is kept",
+        )
         return False
     if ttl_hours is None or root.is_symlink():
         return False

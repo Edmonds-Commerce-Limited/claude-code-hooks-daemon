@@ -71,6 +71,14 @@ def _own_commit(wt: Path) -> str:
     ).strip()
 
 
+def _is_reftable(repo: Path) -> bool:
+    return (repo / ".git" / "reftable").is_dir()
+
+
+#: What a registration with a multi-entry reflog is spared for where git prints no old id.
+_UNREADABLE_HISTORY = "its reflog history cannot be fully read on this ref backend"
+
+
 class TestDetachedHead:
     def test_an_unreachable_commit_spares_the_registration_and_names_the_recovery(
         self, repo: Path
@@ -82,7 +90,12 @@ class TestDetachedHead:
         outcome = prune_sparing_other_side(repo, timeout=TIMEOUT)
         assert wt in _registered(repo)
         assert wt in outcome.unheld
-        assert any(f"git branch <name> {sha}" in p and str(wt) in p for p in outcome.problems)
+        if _is_reftable(repo):
+            assert any(
+                _UNREADABLE_HISTORY in p and "git worktree prune" in p for p in outcome.problems
+            )
+        else:
+            assert any(f"git branch <name> {sha}" in p and str(wt) in p for p in outcome.problems)
 
     def test_a_commit_only_the_head_reflog_holds_spares_it(self, repo: Path) -> None:
         wt, _ = _gone(repo, "moved")
@@ -92,7 +105,8 @@ class TestDetachedHead:
         _remove(wt)
         outcome = prune_sparing_other_side(repo, timeout=TIMEOUT)
         assert wt in outcome.unheld
-        assert any(sha in p for p in outcome.problems)
+        named = _UNREADABLE_HISTORY if _is_reftable(repo) else sha
+        assert any(named in p for p in outcome.problems)
 
     def test_nothing_unique_is_pruned(self, repo: Path) -> None:
         wt, _ = _gone(repo, "clean")
@@ -107,7 +121,9 @@ class TestDetachedHead:
         _git(repo, "branch", "saved", _git(wt, "rev-parse", "HEAD").strip())
         _remove(wt)
         prune_sparing_other_side(repo, timeout=TIMEOUT)
-        assert wt not in _registered(repo)
+        # Where git prints no id an interior entry moved from, a two-entry HEAD reflog
+        # is spared whatever holds its commits.
+        assert (wt not in _registered(repo)) is (not _is_reftable(repo))
 
 
 class TestPerWorktreeRefs:
