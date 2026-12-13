@@ -164,10 +164,15 @@ class TestRunningAgentsAreLeftAlone:
         assert report.removed_worktrees == (path,)
         assert report.deleted == ("feat",)
 
-    def test_an_unreadable_queue_does_not_block_the_sweep(self, repo: Path, tmp_path: Path) -> None:
-        _fresh_worktree(repo, "feat", under="elsewhere")
+    def test_an_unreadable_queue_keeps_the_branch(self, repo: Path, tmp_path: Path) -> None:
+        """An unreadable queue cannot say no agent is running, so nothing is removed."""
+        path = _fresh_worktree(repo, "feat", under="elsewhere")
         untracked = tmp_path / "untracked"
         untracked.mkdir()
         (untracked / WORK_QUEUE_FILENAME).write_text("not json", encoding="utf-8")
         report = _sweep(repo, tmp_path)
-        assert report.deleted == ("feat",)
+        assert report.deleted == ()
+        assert path.is_dir()
+        assert any(
+            line.startswith("feat:") and "cannot be determined" in line for line in report.skipped
+        )

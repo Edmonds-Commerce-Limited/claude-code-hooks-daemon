@@ -1187,11 +1187,15 @@ def clean_sweep(
     worktrees = {name: record.path for name, record in worktree_records.items()}
     other_side = other_side_skips(classified_worktrees)
     untracked_dir = untracked if untracked is not None else get_untracked_dir(repo)
-    holds = running_holds(untracked_dir, repo)
+    # The inventory already holds a just-created branch open, so only the other
+    # readings are asked here; the harness directory stays an owner signal for a sweep.
+    check = live_check or default_live_check(
+        repo, config, untracked=untracked_dir, judge_unstarted=False, harness_directory=True
+    )
     owned = {
         name: why
         for name in {*inventory.records, *worktree_records}
-        if (why := _agent_owned(name, worktree_records, holds)) is not None
+        if (why := check(name, worktrees.get(name))) is not None
     }
     spared = _spared(config, inventory.records, repo)
     candidates = sorted(
@@ -1201,10 +1205,6 @@ def clean_sweep(
         and record.local_tip is not None
         and policy_refusal(name, config, default) is None
     )
-    check = live_check or default_live_check(repo, config, untracked=untracked_dir)
-    for name in candidates:
-        if name not in owned and (why := check(name, worktrees.get(name))) is not None:
-            owned[name] = why
     proven: list[str] = []
     skipped: list[str] = []
     commands: list[str] = []

@@ -17,6 +17,7 @@ import logging
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from claude_code_hooks_daemon.constants.paths import ProjectPath
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -31,6 +32,9 @@ from claude_code_hooks_daemon.utils.work_queue import (
 logger = logging.getLogger(__name__)
 
 _HARNESS_PARTS = Path(ProjectPath.CLAUDE_WORKTREES_DIR).parts
+
+#: What every keep for a live agent's work begins with, so a report reads alike everywhere.
+LIVE_REASON: Final[str] = "an agent is working in it"
 
 
 @dataclass(frozen=True)
@@ -50,12 +54,13 @@ def canonical_path(path: Path | str, project_root: Path) -> str:
     return str((project_root / path).resolve())
 
 
-def running_holds(untracked: Path, project_root: Path | None = None) -> RunningHolds:
-    """The holds of every ``running`` record; empty when the queue is unreadable.
+def read_running_holds(untracked: Path, project_root: Path | None = None) -> RunningHolds | None:
+    """The holds of every ``running`` record; None when the queue is unreadable.
 
-    Worktree holds are stored canonical (see :func:`canonical_path`), so the
-    spelling a record was written in does not decide whether it matches.
-    ``project_root`` defaults to the parent of ``untracked``.
+    A caller that removes something keeps it on None: an unreadable queue cannot
+    say that no agent is running. Worktree holds are stored canonical (see
+    :func:`canonical_path`), so the spelling a record was written in does not
+    decide whether it matches. ``project_root`` defaults to the parent of ``untracked``.
     """
     root = project_root if project_root is not None else untracked.parent
     try:
@@ -64,14 +69,19 @@ def running_holds(untracked: Path, project_root: Path | None = None) -> RunningH
         log_and_continue(
             logger,
             exc,
-            reason="agent_ownership: the work queue is unreadable, so no running agent is "
-            "known and only the harness-directory and lock signals apply",
+            reason="agent_ownership: the work queue is unreadable, so whether an agent is "
+            "running is unknown",
         )
-        return RunningHolds(frozenset(), frozenset())
+        return None
     return RunningHolds(
         branches=frozenset(r.branch for r in records if r.branch),
         worktrees=frozenset(canonical_path(r.worktree, root) for r in records if r.worktree),
     )
+
+
+def running_holds(untracked: Path, project_root: Path | None = None) -> RunningHolds:
+    """:func:`read_running_holds`, empty when the queue is unreadable (advisory readers only)."""
+    return read_running_holds(untracked, project_root) or RunningHolds(frozenset(), frozenset())
 
 
 def in_harness_directory(path: Path) -> bool:
@@ -96,11 +106,11 @@ def ownership_refusal(
     if branch in holds.branches or (
         worktree is not None and canonical_path(worktree, Path("/")) in holds.worktrees
     ):
-        return "a running work-queue agent owns it; left alone"
+        return f"{LIVE_REASON}: a running work-queue record names it; left alone"
     if worktree is None:
         return None
     if locked:
-        return f"the worktree {worktree} is locked by git; left alone"
+        return f"{LIVE_REASON}: the worktree {worktree} is locked by git; left alone"
     if harness_directory and in_harness_directory(worktree):
         # Pasted into a shell, and the builder quotes nothing: quote the outside name.
         reap = daemon_cli_command_for_docs(

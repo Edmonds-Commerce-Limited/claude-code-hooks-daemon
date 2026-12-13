@@ -31,6 +31,8 @@ from claude_code_hooks_daemon.core.live_agent_work import (
     agent_liveness,
     default_sources,
 )
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+from claude_code_hooks_daemon.utils.work_queue import WORK_QUEUE_FILENAME, add_record
 from tests.support.git_fixtures import age_branch_reflog
 
 #: A clock past every worktree's grace period.
@@ -48,12 +50,13 @@ def _sources(
     *,
     cwds: Mapping[int, Path] | None = None,
     holds: RunningHolds | None = None,
+    queue_readable: bool = True,
     locked: frozenset[Path] | None = frozenset(),
     unstarted: bool = False,
 ) -> LivenessSources:
     return LivenessSources(
         process_cwds=lambda: {99: Path("/elsewhere")} if cwds is None else cwds,
-        holds=lambda: holds or RunningHolds(frozenset(), frozenset()),
+        holds=lambda: (holds or RunningHolds(frozenset(), frozenset())) if queue_readable else None,
         locked=lambda: locked,
         unstarted=lambda _name: unstarted,
     )
@@ -106,12 +109,28 @@ class TestVerdict:
         assert why is not None
         assert "cannot be determined" in why
 
-    def test_a_harness_directory_worktree_is_live(self, tmp_path: Path) -> None:
+    def test_an_unreadable_work_queue_keeps_a_branch_and_a_worktree(self, tmp_path: Path) -> None:
+        check = agent_liveness(_sources(queue_readable=False))
+        for worktree in (None, tmp_path / "wt"):
+            why = check("feat", worktree)
+            assert why is not None
+            assert "cannot be determined" in why
+            assert "work queue" in why
+
+    def test_a_harness_directory_worktree_is_not_live_for_being_there(self, tmp_path: Path) -> None:
+        """A finished agent's merged worktree there is the hand-over's to remove."""
         tree = tmp_path / ".claude" / "worktrees" / "agent-ab12"
         tree.mkdir(parents=True)
-        why = agent_liveness(_sources())("agent-ab12", tree)
+        assert agent_liveness(_sources())("agent-ab12", tree) is None
+
+    def test_a_sweep_may_still_treat_the_harness_directory_as_an_owner(
+        self, tmp_path: Path
+    ) -> None:
+        tree = tmp_path / ".claude" / "worktrees" / "agent-ab12"
+        tree.mkdir(parents=True)
+        why = agent_liveness(_sources(), harness_directory=True)("agent-ab12", tree)
         assert why is not None
-        assert LIVE_REASON in why
+        assert "Claude Code owns" in why
 
     def test_a_branch_just_created_is_live(self) -> None:
         why = agent_liveness(_sources(unstarted=True))("feat", None)
@@ -159,6 +178,12 @@ class TestDefaultSources:
     def test_no_queue_means_no_holds(self, repo: Path) -> None:
         sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
         assert sources.holds() == RunningHolds(frozenset(), frozenset())
+
+    def test_an_unreadable_queue_is_unknown_not_empty(self, repo: Path) -> None:
+        untracked = repo / "untracked"
+        untracked.mkdir()
+        (untracked / WORK_QUEUE_FILENAME).write_text("not json", encoding="utf-8")
+        assert default_sources(repo, _CONFIG, untracked=untracked).holds() is None
 
 
 @pytest.fixture
@@ -208,29 +233,22 @@ class Outcome:
     kept: tuple[str, ...]
 
 
-Run = Callable[[Path, Path, LiveCheck, bool], Outcome]
+#: Drives one removal path; ``live_check`` None runs the path's DEFAULT check.
+Run = Callable[[Path, LiveCheck | None], Outcome]
 
 
-def _run_remove_handed_over(
-    repo: Path, tmp_path: Path, live_check: LiveCheck, with_worktree: bool
-) -> Outcome:
-    where = _worktree(repo, tmp_path) if with_worktree else None
+def _run_remove_handed_over(repo: Path, live_check: LiveCheck | None) -> Outcome:
     found = handed_over(repo, _CONFIG, "main")
     removal = remove_handed_over(repo, _CONFIG, "main", found, now=LATER, live_check=live_check)
-    gone = "feat" not in _branches(repo) and (where is None or not where.exists())
-    return Outcome(gone, removal.kept)
+    return Outcome("feat" not in _branches(repo), removal.kept)
 
 
-def _run_sweep_handed_over(
-    repo: Path, tmp_path: Path, live_check: LiveCheck, with_worktree: bool
-) -> Outcome:
+def _run_sweep_handed_over(repo: Path, live_check: LiveCheck | None) -> Outcome:
     removal = sweep_handed_over(repo, _CONFIG, lambda _repo: frozenset(), live_check=live_check)
     return Outcome("feat" not in _branches(repo), removal.kept)
 
 
-def _run_cleanup_after_merge(
-    repo: Path, tmp_path: Path, live_check: LiveCheck, with_worktree: bool
-) -> Outcome:
+def _run_cleanup_after_merge(repo: Path, live_check: LiveCheck | None) -> Outcome:
     report = cleanup_after_merge(
         repo,
         ["feat"],
@@ -243,24 +261,21 @@ def _run_cleanup_after_merge(
     return Outcome("feat" not in _branches(repo), report.skipped)
 
 
-def _run_clean_sweep(
-    repo: Path, tmp_path: Path, live_check: LiveCheck, with_worktree: bool
-) -> Outcome:
-    where = _worktree(repo, tmp_path) if with_worktree else None
+def _run_clean_sweep(repo: Path, live_check: LiveCheck | None) -> Outcome:
     report = clean_sweep(
-        repo, _CONFIG, dry_run=False, untracked=repo / "untracked", live_check=live_check
+        repo, _CONFIG, dry_run=False, untracked=get_untracked_dir(repo), live_check=live_check
     )
-    gone = "feat" not in _branches(repo) and (where is None or not where.exists())
-    return Outcome(gone, report.skipped)
+    return Outcome("feat" not in _branches(repo), report.skipped)
 
 
-#: (id, path, can it be given a worktree)
-_PATHS = [
-    pytest.param(_run_remove_handed_over, True, id="remove_handed_over"),
-    pytest.param(_run_sweep_handed_over, False, id="sweep_handed_over"),
-    pytest.param(_run_cleanup_after_merge, False, id="cleanup_after_merge"),
-    pytest.param(_run_clean_sweep, True, id="clean_sweep"),
+#: Every removal path, and the two that remove a worktree with its branch.
+_ALL_PATHS = [
+    pytest.param(_run_remove_handed_over, id="remove_handed_over"),
+    pytest.param(_run_sweep_handed_over, id="sweep_handed_over"),
+    pytest.param(_run_cleanup_after_merge, id="cleanup_after_merge"),
+    pytest.param(_run_clean_sweep, id="clean_sweep"),
 ]
+_WORKTREE_PATHS = [_ALL_PATHS[0], _ALL_PATHS[3]]
 
 
 def _live(_name: str, _tree: Path | None) -> str | None:
@@ -271,47 +286,114 @@ def _not_live(_name: str, _tree: Path | None) -> str | None:
     return None
 
 
-class TestEveryRemovalPath:
-    @pytest.mark.parametrize(("run", "can_have_worktree"), _PATHS)
-    def test_a_live_agents_branch_is_kept_with_the_reason(
-        self, repo: Path, tmp_path: Path, run: Run, can_have_worktree: bool
-    ) -> None:
-        _merged_branch(repo)
-        outcome = run(repo, tmp_path, _live, False)
-        assert "feat" in _branches(repo)
-        assert not outcome.removed
-        assert any("feat" in line and LIVE_REASON in line for line in outcome.kept)
+def _queue(repo: Path, *, branch: str) -> None:
+    """A real ``running`` work-queue record naming ``branch``, where the DEFAULT check reads."""
+    untracked = get_untracked_dir(repo)
+    untracked.mkdir(parents=True, exist_ok=True)
+    add_record(
+        untracked / WORK_QUEUE_FILENAME,
+        "agent-1",
+        worktree="unrelated",
+        branch=branch,
+        brief="work",
+        brief_file=None,
+        last_sha="abc",
+        now=1.0,
+    )
 
-    @pytest.mark.parametrize(("run", "can_have_worktree"), _PATHS)
+
+def _broken_queue(repo: Path) -> None:
+    untracked = get_untracked_dir(repo)
+    untracked.mkdir(parents=True, exist_ok=True)
+    (untracked / WORK_QUEUE_FILENAME).write_text("not json", encoding="utf-8")
+
+
+def _kept_with_reason(outcome: Outcome) -> bool:
+    return any("feat" in line and LIVE_REASON in line for line in outcome.kept)
+
+
+class TestInjectedVerdict:
+    """Each path honours the check it is given."""
+
+    @pytest.mark.parametrize("run", _ALL_PATHS)
+    def test_a_live_agents_branch_is_kept_with_the_reason(self, repo: Path, run: Run) -> None:
+        _merged_branch(repo)
+        outcome = run(repo, _live)
+        assert "feat" in _branches(repo)
+        assert _kept_with_reason(outcome)
+
+    @pytest.mark.parametrize("run", _WORKTREE_PATHS)
     def test_a_live_agents_worktree_is_kept_with_the_reason(
-        self, repo: Path, tmp_path: Path, run: Run, can_have_worktree: bool
+        self, repo: Path, tmp_path: Path, run: Run
     ) -> None:
-        if not can_have_worktree:
-            pytest.skip("this path only advises on a branch a worktree holds")
         _merged_branch(repo)
         where = _worktree(repo, tmp_path)
-        outcome = run(repo, tmp_path, _live, False)
+        outcome = run(repo, _live)
         assert where.is_dir()
         assert "feat" in _branches(repo)
-        assert any("feat" in line and LIVE_REASON in line for line in outcome.kept)
+        assert _kept_with_reason(outcome)
 
-    @pytest.mark.parametrize(("run", "can_have_worktree"), _PATHS)
-    def test_a_merged_branch_nobody_works_in_is_still_removed(
-        self, repo: Path, tmp_path: Path, run: Run, can_have_worktree: bool
-    ) -> None:
+    @pytest.mark.parametrize("run", _ALL_PATHS)
+    def test_a_merged_branch_nobody_works_in_is_still_removed(self, repo: Path, run: Run) -> None:
         _merged_branch(repo)
-        outcome = run(repo, tmp_path, _not_live, False)
-        assert outcome.removed
+        run(repo, _not_live)
         assert "feat" not in _branches(repo)
 
-    @pytest.mark.parametrize(("run", "can_have_worktree"), _PATHS)
+    @pytest.mark.parametrize("run", _WORKTREE_PATHS)
     def test_a_merged_worktree_nobody_works_in_is_still_removed(
-        self, repo: Path, tmp_path: Path, run: Run, can_have_worktree: bool
+        self, repo: Path, tmp_path: Path, run: Run
     ) -> None:
-        if not can_have_worktree:
-            pytest.skip("this path only advises on a branch a worktree holds")
         _merged_branch(repo)
         where = _worktree(repo, tmp_path)
-        outcome = run(repo, tmp_path, _not_live, False)
-        assert outcome.removed
+        run(repo, _not_live)
+        assert "feat" not in _branches(repo)
         assert not where.exists()
+
+
+class TestDefaultVerdict:
+    """With no check given, each path reads the real work queue and the real git lock."""
+
+    @pytest.mark.parametrize("run", _ALL_PATHS)
+    def test_a_running_queue_record_keeps_the_branch(self, repo: Path, run: Run) -> None:
+        _merged_branch(repo)
+        _queue(repo, branch="feat")
+        outcome = run(repo, None)
+        assert "feat" in _branches(repo)
+        assert _kept_with_reason(outcome)
+
+    @pytest.mark.parametrize("run", _ALL_PATHS)
+    def test_an_unreadable_queue_keeps_the_branch(self, repo: Path, run: Run) -> None:
+        _merged_branch(repo)
+        _broken_queue(repo)
+        outcome = run(repo, None)
+        assert "feat" in _branches(repo)
+        assert any("feat" in line and "cannot be determined" in line for line in outcome.kept)
+
+    @pytest.mark.parametrize("run", _WORKTREE_PATHS)
+    def test_a_locked_worktree_is_kept(self, repo: Path, tmp_path: Path, run: Run) -> None:
+        _merged_branch(repo)
+        where = _worktree(repo, tmp_path)
+        _git(repo, "worktree", "lock", str(where))
+        outcome = run(repo, None)
+        assert where.is_dir()
+        assert "feat" in _branches(repo)
+        assert _kept_with_reason(outcome)
+
+    @pytest.mark.parametrize("run", _ALL_PATHS)
+    def test_a_merged_branch_nobody_works_in_is_still_removed(self, repo: Path, run: Run) -> None:
+        _merged_branch(repo)
+        run(repo, None)
+        assert "feat" not in _branches(repo)
+
+    def test_a_finished_agents_worktree_under_the_harness_directory_is_removed(
+        self, repo: Path
+    ) -> None:
+        """Living in ``.claude/worktrees/`` is not liveness: its hand-over is removed."""
+        _merged_branch(repo)
+        where = repo / ".claude" / "worktrees" / "agent-done"
+        where.parent.mkdir(parents=True)
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        outcome = _run_remove_handed_over(repo, None)
+        assert "feat" not in _branches(repo)
+        assert not where.exists()
+        assert not _kept_with_reason(outcome)
