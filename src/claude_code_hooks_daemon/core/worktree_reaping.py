@@ -78,7 +78,6 @@ from claude_code_hooks_daemon.core.worktree_verdict import (
     read_proof,
 )
 from claude_code_hooks_daemon.daemon.branch_safety import (
-    TIER_REMOTE_HELD,
     BranchClassification,
     DeletionReport,
     checked_out_refusal,
@@ -277,6 +276,7 @@ def landed_proof_fn(
     remote: str | None,
     holder_fn: Callable[[str], tuple[str, str] | None] | None = None,
     pr_state_fn: Callable[[], OpenPrState] | None = None,
+    kept_fn: Callable[[str, str], None] | None = None,
 ) -> LandedFn:
     """A :data:`LandedFn` asking `delete-branch`'s engine, with the worktree ignored.
 
@@ -288,9 +288,11 @@ def landed_proof_fn(
     nothing: a tip held by a surviving, live-verified remote ref counts as landed too, and
     the branch is then deleted against that holder.
 
-    pr_state_fn (Plan 00665 C8) gates every proof that rests on a remote holder
-    (``remote-held`` and held-by-remote-branch) through the one stack-bottom rule: an open
-    pull request naming the branch, or an unreadable pull request state, withholds it.
+    pr_state_fn (Plan 00665 C8) gates a stack-bottom proof (a tip held by the child's
+    remote branch) through the one stack-bottom rule: an open pull request naming the
+    branch, or an unreadable pull request state, withholds it. A ``remote-held`` proof
+    (a holder outside the fetched branches) is not a stack bottom and is not gated.
+    kept_fn is told (branch, reason) for every proof the gate withholds.
 
     Raises:
         ValueError: ``targets`` is empty.
@@ -303,12 +305,14 @@ def landed_proof_fn(
         proof = _prove(branch)
         if proof is None or pr_state_fn is None:
             return proof
-        if proof.tier not in (TIER_REMOTE_HELD, HELD_BY_REMOTE_BRANCH):
+        if proof.tier != HELD_BY_REMOTE_BRANCH:
             return proof
         verdict = stack_bottom_verdict(branch, held_by=proof.detail, prs=pr_state_fn())
         if verdict.removable:
             return proof
         logger.info("worktree-reap: %s is kept, %s", branch, verdict.reason)
+        if kept_fn is not None:
+            kept_fn(branch, verdict.reason)
         return None
 
     def _prove(branch: str) -> LandedProof | None:

@@ -322,11 +322,8 @@ class TestSweepReport:
         assert len(stack_lines) == 1
         assert "stack of 2, bottom stack-2" in stack_lines[0]
 
-    @pytest.mark.parametrize("named", ["stack-1"])
-    def test_a_held_bottom_named_by_an_open_pull_request_stays_live(
-        self, repo: Path, named: str
-    ) -> None:
-        lines, _ = self._handed(repo, OpenPrState.known(frozenset({named})))
+    def test_a_held_bottom_named_by_an_open_pull_request_stays_live(self, repo: Path) -> None:
+        lines, _ = self._handed(repo, OpenPrState.known(frozenset({"stack-1"})))
         assert branch_sweep.HANDED_OVER_TITLE not in lines
         assert any("stack of 3, bottom stack-1" in line for line in lines)
 
