@@ -27,7 +27,10 @@ POOL_DELETE_CONDITION: Final[str] = (
 )
 
 #: What every per-pool text says about parking, matching the principle above.
-POOL_PARK_CLAUSE: Final[str] = "park it only as a short, bounded pause, with a reason"
+POOL_PARK_CLAUSE: Final[str] = (
+    "park it only as a short, bounded pause, with a reason "
+    "(parking publishes nothing: a branch never pushed stays local)"
+)
 
 #: Branch-name globs that read as a recovery copy. Pools count only branches, so a
 #: recovery copy kept as a branch is counted as open work; it belongs under

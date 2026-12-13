@@ -47,6 +47,7 @@ def project(tmp_path: Path) -> Path:
     _git(tmp_path, "add", "f")
     _git(tmp_path, "commit", "-q", "-m", "base")
     _git(tmp_path, "branch", "work")
+    _git(tmp_path, "push", "-q", "origin", "work")  # a park only updates a published branch
     return tmp_path
 
 
@@ -113,6 +114,18 @@ def test_clear_says_the_park_record_is_cleared(
     capsys.readouterr()
     assert _run(project, "work", "--clear") == 0
     assert "Park record cleared: work (waiting)" in capsys.readouterr().out
+
+
+def test_an_unpublished_branch_is_parked_and_cleared_locally_with_a_note(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(project, "branch", "draft")
+    assert _run(project, "draft", "--reason", "waiting") == 0
+    out = capsys.readouterr().out
+    assert "never published to origin" in out and "stands in this clone only" in out
+    assert _run(project, "draft", "--clear") == 0
+    assert "never published to origin" in capsys.readouterr().out
+    assert "draft" not in _git(project, "ls-remote", "--heads", "origin")
 
 
 def test_no_commit_records_the_park_and_pushes_nothing(

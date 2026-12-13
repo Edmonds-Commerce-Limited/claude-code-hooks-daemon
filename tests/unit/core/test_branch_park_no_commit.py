@@ -64,6 +64,7 @@ def repo(tmp_path: Path) -> Path:
     (root / "f.txt").write_text("x")
     _git(root, "add", "f.txt")
     _git(root, "commit", "-q", "-m", "work")
+    _git(root, "push", "-q", "origin", "work")  # a park only updates a published branch
     _git(root, "checkout", "-q", "main")
     _git(root, "config", "--add", f"branch.work.{TOUCHED_KEY}", f"{_SESSION}:agent-1")
     return root

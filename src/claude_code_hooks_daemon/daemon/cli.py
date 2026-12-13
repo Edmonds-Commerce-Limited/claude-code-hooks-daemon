@@ -7863,6 +7863,11 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         clear_label_stage(repo / LABELS_RELATIVE_PATH, args.name)
     if cleared_record is not None:
         print(f"Park record cleared: {args.name} ({cleared_record.reason})")
+    if result.note is not None:
+        print(
+            f"Note: {result.note}. The {'unpark' if args.clear else 'park'} stands in this clone only."
+        )
+        return 0
     if result.local_only:
         if not args.clear:
             print(
