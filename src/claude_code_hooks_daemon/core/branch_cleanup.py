@@ -1081,8 +1081,21 @@ def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
     return "; ".join(parts)
 
 
-def _remove_worktree(repo: Path, path: Path) -> str | None:
-    """Remove a linked worktree without ``--force``; git's refusal verbatim, or None."""
+def _remove_worktree(
+    repo: Path, path: Path, *, regenerable: Sequence[str] | None = None
+) -> str | None:
+    """Remove a linked worktree without ``--force``; the refusal, or None when it went.
+
+    With ``regenerable`` the loss check is read again as the last step, so a note
+    written after the caller's own check keeps the worktree (N734); an unreadable
+    check keeps it too. Without it the caller has just read the check itself.
+    """
+    if regenerable is not None:
+        found = worktree_blockers(path, regenerable)
+        if found:
+            return (
+                f"it gained or still holds paths a removal would lose: {blockers_line(path, found)}"
+            )
     result = run_git(
         repo,
         "worktree",
@@ -1093,6 +1106,42 @@ def _remove_worktree(repo: Path, path: Path) -> str | None:
     if result.returncode == 0:
         return None
     return result.stderr.strip() or f"git worktree remove exited {result.returncode}"
+
+
+def dispose_proven_leftovers(
+    repo: Path,
+    path: Path,
+    blockers: Sequence[str],
+    *,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+    untracked: Path | None = None,
+) -> str | None:
+    """Delete the disposable leftovers of a worktree whose work is proven held, or say why not.
+
+    The caller has proved the worktree's commits are held elsewhere. None means no
+    blocker is left; otherwise the reason the worktree is kept. The disposal's own
+    rules still keep scratch inside its TTL, a non-ignored untracked file, a nested
+    repository, a keep marker, a live process and a lock (Plan 00657, 00665 O10).
+    """
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        dispose_leftovers,
+        merged_leftovers_disposable,
+        project_scratch_config,
+    )
+    from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
+
+    if not blockers:
+        return None
+    scratch = project_scratch_config(repo)
+    if not merged_leftovers_disposable(path, blockers, scratch=scratch):
+        return blockers_line(path, blockers)
+    events = (untracked if untracked is not None else get_untracked_dir(repo)) / EVENTS_FILE_NAME
+    disposal = dispose_leftovers(
+        path, events_path=events, process_cwds=process_cwds, scratch=scratch
+    )
+    if not disposal.deleted:
+        return "; ".join(line.strip() for line in disposal.lines)
+    return None
 
 
 def _lift_stale_marks_of_kept_branches(repo: Path, records: Mapping[str, BranchRecord]) -> None:

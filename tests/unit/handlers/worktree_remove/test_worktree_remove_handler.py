@@ -133,6 +133,29 @@ class TestHandle:
         assert not wt.exists()
         assert wt.name not in _worktree_list(repo)
 
+    def test_a_kept_worktree_still_carries_its_spare_lock(self, repo: Path) -> None:
+        wt = _add_worktree(repo, "spare-kept-abc123")
+        (wt / "untracked" / "scratch").mkdir(parents=True)
+        (wt / "untracked" / "scratch" / "note.md").write_text("mine\n", encoding="utf-8")
+        subprocess.run(
+            [
+                *("git", "-C", str(repo), "worktree", "lock", "--reason"),
+                spare_lock_reason(Path("/nonexistent-root")),
+                str(wt),
+            ],
+            check=True,
+        )
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert (wt / "untracked" / "scratch" / "note.md").exists()
+        listing = subprocess.run(
+            ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        block = next(b for b in listing.split("\n\n") if str(wt) in b)
+        assert "locked" in block
+
     def test_the_prune_fits_the_one_metadata_slot(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -336,6 +359,26 @@ class TestLosslessRemoval:
         assert wt.exists()
         assert "could not be checked" in caplog.text
         assert "would lose: <git status timed out" not in caplog.text
+
+    def test_a_note_written_while_containment_is_read_keeps_the_worktree(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The loss check is the last step before the (forced) removal, so a write
+        # landing during the containment read is seen by it (N734).
+        wt = _work(main_repo, _ELIGIBLE, merge=True)
+        notes = wt / "untracked" / "scratch" / "late.md"
+        real = wrh._contained_elsewhere
+
+        def contained_then_a_note_lands(*args: Any, **kwargs: Any) -> bool:
+            found = real(*args, **kwargs)
+            notes.parent.mkdir(parents=True)
+            notes.write_text("late\n", encoding="utf-8")
+            return found
+
+        monkeypatch.setattr(wrh, "_contained_elsewhere", contained_then_a_note_lands)
+        _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
+        assert notes.read_text(encoding="utf-8") == "late\n"
+        assert wt.exists()
 
     def test_an_untracked_file_keeps_the_worktree(self, main_repo: Path) -> None:
         wt = _work(main_repo, _ELIGIBLE, merge=True)

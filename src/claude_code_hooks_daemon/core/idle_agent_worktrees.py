@@ -25,7 +25,11 @@ from claude_code_hooks_daemon.core.agent_ownership import (
     in_harness_directory,
     read_running_holds,
 )
-from claude_code_hooks_daemon.core.branch_cleanup import _remove_worktree, worktree_blockers
+from claude_code_hooks_daemon.core.branch_cleanup import (
+    _remove_worktree,
+    dispose_proven_leftovers,
+    worktree_blockers,
+)
 from claude_code_hooks_daemon.core.branch_handover import (
     WORKTREE_GRACE_SECONDS,
     HandoverReadError,
@@ -93,9 +97,6 @@ def _keep_reason(
         return live
     if clock - _last_touched(path) < WORKTREE_GRACE_SECONDS:
         return "it was used within the grace period"
-    blockers = worktree_blockers(path, config.cleanup_after_merge.regenerable)
-    if blockers:
-        return f"it holds {len(blockers)} path(s) a removal would lose"
     # The worktree's HEAD reflog goes with it: a commit only that reflog holds is lost.
     unheld = unheld_reflog_commit(lambda *argv: run_git(path, *argv, timeout=Timeout.GIT_CONTEXT))
     if unheld is None:
@@ -165,7 +166,14 @@ def reap_idle_agent_worktrees(
         if not _held_live(repo, config, default, head, containment, live):
             kept.append(f"{path}: its HEAD is not held by a final holder on the live remote")
             continue
-        refusal = _remove_worktree(repo, path)
+        blockers = worktree_blockers(path, config.cleanup_after_merge.regenerable)
+        held = dispose_proven_leftovers(
+            repo, path, blockers, process_cwds=process_cwds, untracked=untracked
+        )
+        if held is not None:
+            kept.append(f"{path}: {held}")
+            continue
+        refusal = _remove_worktree(repo, path, regenerable=config.cleanup_after_merge.regenerable)
         if refusal is not None:
             kept.append(f"{path}: git refused to remove it: {refusal}")
             continue

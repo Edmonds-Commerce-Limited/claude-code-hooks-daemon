@@ -36,6 +36,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     _never_work,
     _remove_worktree,
     delete_remote_branches,
+    dispose_proven_leftovers,
     linked_worktrees,
     policy_refusal,
     worktree_blockers,
@@ -575,13 +576,17 @@ def remove_handed_over(
                 kept.append(f"{name}: its worktree {tree} was used within the grace period")
                 continue
             blockers = worktree_blockers(tree, regenerable)
-            if blockers:
-                kept.append(f"{name}: its worktree {tree} holds {len(blockers)} path(s)")
+            if blockers and not _still_proven(repo, name, handover):
+                kept.append(f"{name}: its tip moved or left its holder since it was proven")
+                continue
+            held = dispose_proven_leftovers(repo, tree, blockers)
+            if held is not None:
+                kept.append(f"{name}: its worktree {tree} is kept: {held}")
                 continue
             if not _still_proven(repo, name, handover):
                 kept.append(f"{name}: its tip moved or left its holder since it was proven")
                 continue
-            refusal = _remove_worktree(repo, tree)
+            refusal = _remove_worktree(repo, tree, regenerable=regenerable)
             if refusal is not None:
                 kept.append(f"{name}: git refused to remove its worktree: {refusal}")
                 continue

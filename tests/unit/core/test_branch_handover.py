@@ -218,6 +218,67 @@ class TestRemoveHandedOver:
         assert removal.worktrees == (where,)
         assert not where.exists()
 
+    def test_a_note_landing_after_the_check_keeps_the_worktree(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_cleanup, branch_handover
+
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        # The caller's own check finds nothing; the removal's last read finds a note.
+        monkeypatch.setattr(branch_handover, "worktree_blockers", lambda *_a: ())
+        monkeypatch.setattr(
+            branch_cleanup, "worktree_blockers", lambda *_a: ("untracked/scratch/",)
+        )
+        config = BranchesConfig()
+        found = handed_over(repo, config, "main")
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
+        assert removal.worktrees == ()
+        assert where.exists()
+        assert any("untracked/scratch/" in line for line in removal.kept)
+
+    def test_a_stale_report_file_goes_with_the_proven_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        # N845/N810: an ignored non-scratch leftover of a handed-over branch is not a loss.
+        exclude = repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("untracked/\n", encoding="utf-8")
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        (where / "untracked").mkdir()
+        (where / "untracked" / "report.txt").write_text("old\n", encoding="utf-8")
+        config = BranchesConfig()
+        removal = remove_handed_over(
+            repo, config, "main", handed_over(repo, config, "main"), now=LATER
+        )
+        assert removal.worktrees == (where,)
+        assert not where.exists()
+
+    def test_scratch_inside_its_ttl_keeps_the_proven_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        exclude = repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("untracked/\n", encoding="utf-8")
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        note = where / "untracked" / "scratch" / "s" / "note.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("fresh\n", encoding="utf-8")
+        config = BranchesConfig()
+        removal = remove_handed_over(
+            repo, config, "main", handed_over(repo, config, "main"), now=LATER
+        )
+        assert removal.worktrees == ()
+        assert note.read_text(encoding="utf-8") == "fresh\n"
+
     def test_a_young_clean_worktree_is_kept_within_its_grace(
         self, repo: Path, tmp_path: Path
     ) -> None:

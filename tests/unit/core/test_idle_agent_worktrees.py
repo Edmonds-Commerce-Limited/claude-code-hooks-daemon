@@ -116,6 +116,55 @@ def test_kept_when_dirty(repo: Path) -> None:
     assert (tree / "new.txt").exists()
 
 
+def test_kept_when_a_note_lands_after_the_check(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from claude_code_hooks_daemon.core import branch_cleanup
+
+    tree = _agent_tree(repo)
+    # The reaper's own check finds nothing; the removal's last read finds a note.
+    monkeypatch.setattr(idle_agent_worktrees, "worktree_blockers", lambda *_a: ())
+    monkeypatch.setattr(branch_cleanup, "worktree_blockers", lambda *_a: ("untracked/scratch/",))
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
+def _ignore_untracked(repo: Path) -> None:
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text("untracked/\n", encoding="utf-8")
+
+
+def test_a_stale_report_file_is_deleted_with_the_proven_worktree(repo: Path) -> None:
+    # N845/N810: an ignored non-scratch leftover of a held-HEAD worktree is not a loss.
+    _ignore_untracked(repo)
+    tree = _agent_tree(repo)
+    (tree / "untracked").mkdir()
+    (tree / "untracked" / "report.txt").write_text("old\n", encoding="utf-8")
+    assert _reap(repo) == (tree,)
+    assert not tree.exists()
+
+
+def test_scratch_inside_its_ttl_still_keeps_the_worktree(repo: Path) -> None:
+    _ignore_untracked(repo)
+    tree = _agent_tree(repo)
+    note = tree / "untracked" / "scratch" / "s" / "note.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("fresh\n", encoding="utf-8")
+    assert _reap(repo) == ()
+    assert note.read_text(encoding="utf-8") == "fresh\n"
+
+
+def test_a_keep_marker_still_keeps_the_worktree(repo: Path) -> None:
+    _ignore_untracked(repo)
+    tree = _agent_tree(repo)
+    (tree / "untracked").mkdir()
+    (tree / "untracked" / "report.txt").write_text("old\n", encoding="utf-8")
+    (tree / "untracked" / ".scratch-keep").write_text("", encoding="utf-8")
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
 def test_kept_when_a_live_process_works_inside_it(repo: Path) -> None:
     tree = _agent_tree(repo)
     assert _reap(repo, cwds=lambda: {42: tree / "sub"}) == ()
