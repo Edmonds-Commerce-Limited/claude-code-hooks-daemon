@@ -100,7 +100,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Callable[[_FakeGit], _FakeGit]:
         # The fake git cannot answer ``ls-remote --symref``; the live default has its own
         # real-git tests (test_remote_branch_proof_live_default.py).
         monkeypatch.setattr(
-            remote_branch_proof, "live_remote_default", lambda _directory, _remote: ("main", "")
+            remote_branch_proof,
+            "live_remote_default",
+            lambda _directory, _remote, **_budget: ("main", ""),
         )
         return fake
 

@@ -140,7 +140,9 @@ _REMOTE_URL: Final[re.Pattern[str]] = re.compile(
 )
 _HEADS: Final[str] = "heads/"
 _TAGS: Final[str] = "tags/"
-_PR_FIELDS: Final[str] = "headRefName,headRepositoryOwner,baseRefName,headRefOid"
+_PR_FIELDS: Final[str] = "headRefName,headRepositoryOwner,baseRefName,headRefOid,state"
+#: The state of a pull request that is still waiting for its merge.
+PR_STATE_OPEN: Final[str] = "OPEN"
 _REMOTE_URL_KEY: Final[re.Pattern[str]] = re.compile(r"remote\.(.+)\.url")
 
 
@@ -178,6 +180,8 @@ class PullRequestHead:
     base: str
     #: The commit the pull request's head is at, which a local copy is compared with.
     oid: str
+    #: The pull request's state as ``gh`` reports it; empty when it could not be read.
+    state: str = ""
 
 
 @dataclass(frozen=True)
@@ -404,7 +408,9 @@ def _check_graphql(
             raise _unreadable_query("a GraphQL mutation deletes a ref by an id, not by its name")
 
 
-def _api_routes(step: SimpleCommand, arguments: list[str], cwd: Path | None) -> list[GhDeleteRoute]:
+def _api_routes(
+    step: SimpleCommand, arguments: list[str], cwd: Path | None, before: list[str]
+) -> list[GhDeleteRoute]:
     """The routes of ``gh api <arguments>``: one per ref endpoint a DELETE names."""
     method: list[str] = []
     fields: list[str] = []
@@ -436,6 +442,7 @@ def _api_routes(step: SimpleCommand, arguments: list[str], cwd: Path | None) -> 
         if names_refs:
             raise GhDeleteUnreadable("a `gh api` DELETE names a git ref in no endpoint it reads")
         return []
+    _refuse_repository_variables(before)
     return [_api_route(step, endpoint) for endpoint in endpoints]
 
 
@@ -467,6 +474,20 @@ def _repository(owner: str, name: str, where: str) -> str | None:
     return f"{owner}/{name}"
 
 
+def _refuse_repository_variables(before: Sequence[str]) -> None:
+    """Refuse a leading assignment that moves the repository ``gh`` acts on.
+
+    Raises:
+        GhDeleteUnreadable: When ``GH_REPO`` or ``GH_HOST`` is set in front of ``gh``.
+    """
+    if any(
+        word.split("=", 1)[0] in _REPOSITORY_VARIABLES
+        for word in before
+        if is_assignment_word(word)
+    ):
+        raise GhDeleteUnreadable("`GH_REPO`/`GH_HOST` moves the repository `gh` acts on")
+
+
 def _pr_route(
     step: SimpleCommand, kind: str, arguments: list[str], before: list[str]
 ) -> GhDeleteRoute | None:
@@ -490,12 +511,7 @@ def _pr_route(
         return None
     if broken:
         raise GhDeleteUnreadable("a `gh pr` option is missing its value")
-    if any(
-        word.split("=", 1)[0] in _REPOSITORY_VARIABLES
-        for word in before
-        if is_assignment_word(word)
-    ):
-        raise GhDeleteUnreadable("`GH_REPO`/`GH_HOST` moves the repository `gh` acts on")
+    _refuse_repository_variables(before)
     repository = str(state["repository"]) or None
     if repository is not None and not _REPOSITORY_FLAG.fullmatch(repository):
         raise GhDeleteUnreadable(f"`{repository}` is not a literal `owner/name`")
@@ -544,7 +560,7 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
         subcommand, rest = arguments[0], arguments[1:]
         found: list[GhDeleteRoute]
         if subcommand == API:
-            found = _api_routes(step, rest, cwd)
+            found = _api_routes(step, rest, cwd, before)
         elif subcommand == _PR and rest and rest[0] in _PR_VERBS:
             route = _pr_route(step, _PR_VERBS[rest[0]], rest[1:], before)
             found = [] if route is None else [route]
@@ -601,7 +617,14 @@ def pull_request_head(
             "the pull request's head branch, its owner, its base or its head commit "
             "could not be read"
         )
-    return PullRequestHead(branch=branch, owner=login, base=base, oid=oid)
+    state = record.get("state")
+    return PullRequestHead(
+        branch=branch,
+        owner=login,
+        base=base,
+        oid=oid,
+        state=state if isinstance(state, str) else "",
+    )
 
 
 def _configured_remotes(directory: Path) -> dict[str, tuple[str, str]]:
