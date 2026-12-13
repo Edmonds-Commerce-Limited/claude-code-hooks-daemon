@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.config.models import (
     BranchParkedConfig,
     BranchWipConfig,
 )
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import branch_stop_gate as gate
 from claude_code_hooks_daemon.core.branch_creation import creation_report
@@ -292,6 +293,12 @@ _GIT_ROUTE = re.compile(
 #: What an elided argument (``--reason ...``) is run with.
 _REASON = "waiting-on-review"
 
+#: What the vote's ``--reasons '<why it holds no value>'`` placeholder is run with.
+_VOTE = "--reasons 'superseded by other work'"
+
+#: A printed vote line names its reason: ``branch-reject request <name> ... --reasons ...``.
+_VOTE_LINE = re.compile(r"branch-reject request (?![-`])[^`\n;)]+")
+
 #: Routes this harness skips because they need a forge or a human, with why. None does: a
 #: vote (`branch-reject request`) is admitted and stored in-process, and a human-approved
 #: remote delete (`--approval`) is never named by a refusal for an unpublished branch. The
@@ -316,15 +323,12 @@ def extract_routes(texts: list[str]) -> list[Route]:
     for text in texts:
         found: list[tuple[int, Route]] = []
         for match in _DAEMON_ROUTE.finditer(text):
-            arguments = match.group(2).replace("...", _REASON)
+            # The two placeholders a person fills in: the park reason and the vote's reason.
+            arguments = match.group(2).replace("...", _REASON).replace(REASONS_ARGUMENT, _VOTE)
             if "<" in arguments:
                 continue  # a placeholder (`<name>`): a pattern, not a command
             verb = match.group(1)
-            words = shlex.split(f"{verb} {arguments}")
-            if verb == "branch-reject request" and "--reasons" not in words:
-                # The refusals name the route without its required one-line reason.
-                words += ["--reasons", "superseded by other work"]
-            found.append((match.start(), Route(verb, tuple(words))))
+            found.append((match.start(), Route(verb, tuple(shlex.split(f"{verb} {arguments}")))))
         for match in _GIT_ROUTE.finditer(text):
             git_words = tuple(shlex.split(match.group(1)))
             if "<" in match.group(1) or git_words[-1].startswith("-"):
@@ -398,6 +402,18 @@ def _routes_of(
 ) -> list[Route]:
     (repo / ".claude" / "hooks-daemon").mkdir(parents=True, exist_ok=True)
     return extract_routes(ROWS[rule_id](repo, tmp_path, monkeypatch))
+
+
+@pytest.mark.parametrize("rule_id", sorted(ROWS))
+def test_every_printed_vote_line_names_its_reasons(
+    rule_id: str, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``branch-reject request`` requires ``--reasons``: a line printed without it fails."""
+    joined = "\n".join(ROWS[rule_id](repo, tmp_path, monkeypatch))
+    lines = [m.group(0) for m in _VOTE_LINE.finditer(joined)]
+    assert lines, f"{rule_id} prints no vote line"
+    for line in lines:
+        assert REASONS_ARGUMENT in line, f"{rule_id} prints `{line}` without --reasons"
 
 
 @pytest.mark.parametrize("rule_id", sorted(ROWS))

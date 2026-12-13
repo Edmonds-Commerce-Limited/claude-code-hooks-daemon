@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.constants import (
     HandlerTag,
     Priority,
 )
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT, VOTE_REQUEST_LINE
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
@@ -53,7 +54,9 @@ _ICON = "⬇️"
 _GONE_ICON = "🧹"
 _MERGED_MARK = "✓"
 _UNMERGED_MARK = "⚠"
-_REJECT_REQUEST = daemon_cli_command_for_docs("branch-reject", "request", "<name>")
+_REJECT_REQUEST = daemon_cli_command_for_docs(
+    "branch-reject", "request", "<name>", REASONS_ARGUMENT
+)
 _FAST_FORWARD_DETAIL = "fast-forwarded"
 
 
@@ -339,7 +342,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             "**If local branches track a remote branch that was deleted**, it lists them "
             "(marked merged = safe vs not-merged = has unique commits) and asks you to clean "
             "up AFTER checking: `git branch -d <name>` for merged branches, send the rest "
-            "through `branch-reject request <name>`, and optionally `git fetch --prune` the stale remote-tracking refs. The "
+            f"through `{VOTE_REQUEST_LINE}`, and optionally `git fetch --prune` the stale remote-tracking refs. The "
             "daemon never prunes or deletes a branch itself; never use `git branch -D`.\n\n"
             "It is silent when up to date with no gone branches, not in a git repo, on a "
             "detached HEAD, or without an upstream. Configure via "

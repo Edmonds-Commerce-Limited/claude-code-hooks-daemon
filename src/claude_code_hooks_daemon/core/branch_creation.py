@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.constants.branch_guard import (
     BRANCH_LIMIT_PRINCIPLE,
     POOL_DELETE_CONDITION,
     POOL_PARK_CLAUSE,
+    VOTE_REQUEST_LINE,
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -958,8 +959,8 @@ def _dormancy_context_lines(
     return [
         f"Dormant branches need attention: {details}. Finish them, or {POOL_PARK_CLAUSE} "
         "(`hooks-daemon branch-park <name> --reason ...`), or delete them (only when the "
-        "guard proves nothing is lost, or a reviewer's verdict (`branch-reject request "
-        "<name>`) finds them to hold no value; your own assertion never counts)."
+        f"guard proves nothing is lost, or a reviewer's verdict (`{VOTE_REQUEST_LINE}`) "
+        "finds them to hold no value; your own assertion never counts)."
     ]
 
 
@@ -1082,8 +1083,8 @@ def _merged_pool_lines(
     remote = any(work.on_remote for work in merged)
     lines = [
         f"{head}. Delete the merged branches (branch-sweep deletes only what its proof shows "
-        "loses nothing; a branch it will not delete goes through `branch-reject request "
-        "<name>`; your own assertion never counts), or keep one with a reason:",
+        f"loses nothing; a branch it will not delete goes through `{VOTE_REQUEST_LINE}`; "
+        "your own assertion never counts), or keep one with a reason:",
         sweep_clean_line(remote=remote),
     ]
     sweep = sweep_clean_command(remote=remote)

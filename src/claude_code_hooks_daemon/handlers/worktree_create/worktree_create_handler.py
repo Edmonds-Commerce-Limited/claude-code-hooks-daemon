@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.config.models import BRANCH_DEFAULT_AUTO, BranchesConfig
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.handlers import HandlerID
 from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -533,7 +534,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 f"landing on `{default}`. Land each one (`git merge --no-ff <branch>` on "
                 f"`{default}`, push, then `git worktree remove <path>` and "
                 "`git branch -d <branch>`). A branch whose work should not land goes "
-                f"through `{daemon_cli_command_for_docs('branch-reject', 'request', '<branch>')}`.",
+                f"through `{daemon_cli_command_for_docs('branch-reject', 'request', '<branch>', REASONS_ARGUMENT)}`.",
                 rule,
             )
 

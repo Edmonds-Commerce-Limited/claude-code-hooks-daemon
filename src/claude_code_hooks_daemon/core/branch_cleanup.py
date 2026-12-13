@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_inventory, branch_keep
 from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, read_running_holds
@@ -743,7 +744,7 @@ def remote_delete_advice(
         problem = problem or "the proof did not accept it"
     return (
         f"remote delete of {remote}/{name} is not proven: {problem}; "
-        f"`{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(name), '--remote-only')}` "
+        f"`{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(name), '--remote-only', REASONS_ARGUMENT)}` "
         "sends it for an independent reviewer's verdict"
     )
 

@@ -2073,7 +2073,8 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
         problems = call_problems(call, call.subagent_type if known else REVIEWER_AGENT_TYPE)
         problems.append(
             "the prompt is not a daemon-composed review prompt; dispatch the reviewer only "
-            "with the exact prompt `hooks-daemon branch-reject request <branch>` prints"
+            "with the exact prompt `hooks-daemon branch-reject request <branch> --reasons "
+            "'<why it holds no value>'` prints"
         )
         return problems
     try:
