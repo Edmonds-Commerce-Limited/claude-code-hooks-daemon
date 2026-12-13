@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
@@ -36,7 +36,6 @@ from claude_code_hooks_daemon.core.branch_open_pr_record import (
     OPEN_PR_RECORD_FILENAME,
     read_open_pr_record,
 )
-from claude_code_hooks_daemon.core.branch_removal_request import RemovalNotFiled, file_removal
 from claude_code_hooks_daemon.core.branch_stop_guard import (
     FilingOutcome,
     StopCheck,
@@ -53,6 +52,9 @@ from claude_code_hooks_daemon.utils.session_load import (
 )
 from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
 from claude_code_hooks_daemon.utils.transcript_tail import subagents_dir
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.branch_removal_request import FiledRemoval
 
 logger = logging.getLogger(__name__)
 
@@ -431,6 +433,16 @@ def _without_cited_over_cap(
     return [f for f in blocking if f.check != StopCheck.OVER_CAP]
 
 
+def file_removal(repo: Path, branches: BranchesConfig, name: str) -> FiledRemoval:
+    """File ``name`` for the removal vote; imported late so handler discovery stays light.
+
+    ``branch_removal_request`` imports ``branch_reject``, which discovery must not load.
+    """
+    from claude_code_hooks_daemon.core import branch_removal_request
+
+    return branch_removal_request.file_removal(repo, branches, name)
+
+
 def _removal_filer(repo: Path, branches: BranchesConfig) -> Callable[[str], FilingOutcome]:
     """The stopping sub-agent's way to file a branch for the removal vote (Plan 00665 F1).
 
@@ -439,6 +451,8 @@ def _removal_filer(repo: Path, branches: BranchesConfig) -> Callable[[str], Fili
     """
 
     def file_branch(name: str) -> FilingOutcome:
+        from claude_code_hooks_daemon.core.branch_removal_request import RemovalNotFiled
+
         try:
             filed = file_removal(repo, branches, name)
         except RemovalNotFiled as exc:
