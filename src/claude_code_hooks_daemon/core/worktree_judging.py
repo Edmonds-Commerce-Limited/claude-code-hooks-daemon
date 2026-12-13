@@ -60,6 +60,7 @@ logger = logging.getLogger(__name__)
 
 _LIST_FAILED = "git worktree list failed, so a lock cannot be ruled out"
 _LIVENESS_UNKNOWN = "liveness unknown: no process working directory could be read"
+_QUEUE_UNREADABLE = "the work queue could not be read, so a running agent cannot be ruled out"
 _GONE: Final[str] = "its directory is gone; `git worktree prune` clears the record"
 #: Sides whose record only the other side can judge (never acted on from here).
 _OTHER_SIDE: Final[frozenset[WorktreeSide]] = frozenset(
@@ -127,7 +128,7 @@ def tip_on_a_remote(path: Path, *, run_fn: RunGit = run_git) -> bool:
 def facts_for_state(
     state: WorktreeState,
     *,
-    holds: agent_ownership.RunningHolds,
+    holds: agent_ownership.RunningHolds | None,
     locked_paths: frozenset[Path] | None,
     liveness_known: bool,
     blockers: Callable[[Path], Sequence[str]],
@@ -149,6 +150,8 @@ def facts_for_state(
         human = _GONE
     elif locked_paths is None:
         human = _LIST_FAILED
+    elif holds is None:
+        human = _QUEUE_UNREADABLE
     elif not liveness_known:
         human = _LIVENESS_UNKNOWN
     else:
@@ -314,7 +317,7 @@ def _judge_all(
         age_fn=age_fn,
         landed_fn=landed_proof_fn(repo, tuple(dict.fromkeys((proof_base, base))), remote=None),
     )
-    holds = agent_ownership.running_holds(get_untracked_dir(repo), repo)
+    holds = agent_ownership.read_running_holds(get_untracked_dir(repo), repo)
     locked = frozenset(item.record.path for item in classified if item.record.locked)
     regenerable = config.cleanup_after_merge.regenerable
     for state in states:

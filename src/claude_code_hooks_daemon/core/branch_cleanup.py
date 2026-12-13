@@ -31,11 +31,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_inventory, branch_keep
-from claude_code_hooks_daemon.core.agent_ownership import (
-    RunningHolds,
-    ownership_refusal,
-    running_holds,
-)
+from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, read_running_holds
 from claude_code_hooks_daemon.core.branch_inventory import BranchRecord, BranchState
 from claude_code_hooks_daemon.core.branch_park import (
     BranchParkError,
@@ -329,19 +325,6 @@ def other_side_skips(classified: Mapping[str, ClassifiedWorktree]) -> dict[str, 
 def linked_worktrees(repo: Path) -> dict[str, Path]:
     """Branch name to path for every LINKED worktree (never the main one)."""
     return {name: record.path for name, record in linked_worktree_records(repo).items()}
-
-
-def _agent_owned(
-    name: str, records: Mapping[str, WorktreeRecord], holds: RunningHolds
-) -> str | None:
-    """Why ``name`` belongs to a live agent (see :mod:`agent_ownership`), or None."""
-    record = records.get(name)
-    return ownership_refusal(
-        name,
-        record.path if record is not None else None,
-        locked=record.locked if record is not None else False,
-        holds=holds,
-    )
 
 
 def _expand(root: Path, entry: str) -> list[str]:
@@ -1553,7 +1536,16 @@ def _owned_now(plan: _BulkPlan, name: str) -> str | None:
             logger, exc, reason="branch cleanup: worktree list unreadable before an archive"
         )
         return "the worktree list could not be re-read, so a git lock cannot be ruled out"
-    return _agent_owned(name, records, running_holds(untracked, plan.repo))
+    holds = read_running_holds(untracked, plan.repo)
+    if holds is None:
+        return "whether an agent is working in it cannot be determined (the work queue could not be read)"
+    record = records.get(name)
+    return ownership_refusal(
+        name,
+        record.path if record is not None else None,
+        locked=record.locked if record is not None else False,
+        holds=holds,
+    )
 
 
 def _worktree_changed_line(name: str, planned: Path, now_held: Mapping[str, Path]) -> str:
