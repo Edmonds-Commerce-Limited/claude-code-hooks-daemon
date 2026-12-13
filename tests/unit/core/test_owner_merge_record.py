@@ -102,3 +102,28 @@ def test_concurrent_recordings_lose_no_entry(tmp_path: Path) -> None:
     for thread in threads:
         thread.join()
     assert {m.name for m in read_owned(tmp_path, "s1", now=NOW)} == set(names)
+
+
+def test_a_held_lock_makes_recording_return_promptly_without_writing(tmp_path: Path) -> None:
+    import fcntl
+    import time
+
+    from claude_code_hooks_daemon.core.owner_merge_record import LOCK_NAME, RECORD_DIR
+
+    lock_dir = tmp_path / RECORD_DIR
+    lock_dir.mkdir()
+    with (lock_dir / LOCK_NAME).open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        started = time.monotonic()
+        record_merges(tmp_path, "s1", [_merge("feat")])
+        drop_owned(tmp_path, "s1", ["feat"])
+        assert time.monotonic() - started < 1.0
+    assert read_owned(tmp_path, "s1", now=NOW) == ()
+    assert not list(lock_dir.glob("*.json"))
+
+
+def test_one_shared_lock_file_serves_every_session(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge("a")])
+    record_merges(tmp_path, "s2", [_merge("b", session="s2")])
+    drop_owned(tmp_path, "s1", ["a"])
+    assert [p.name for p in tmp_path.rglob("*.lock")] == [".lock"]

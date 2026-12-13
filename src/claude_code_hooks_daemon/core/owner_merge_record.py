@@ -12,6 +12,7 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
+import time
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -43,6 +44,13 @@ MAX_AGE_SECONDS: Final[float] = 24 * 3600.0
 MAX_ENTRIES: Final[int] = 50
 
 _KEY: Final[str] = "merges"
+
+#: The one lock file of the record directory (never removed, so all holders share an inode).
+LOCK_NAME: Final[str] = ".lock"
+
+#: Longest the hook path waits for the lock, and the pause between tries.
+LOCK_WAIT_SECONDS: Final[float] = 0.3
+LOCK_POLL_SECONDS: Final[float] = 0.02
 
 
 @dataclass(frozen=True)
@@ -119,22 +127,44 @@ def _store(untracked: Path, session_id: str, merges: Sequence[OwnedMerge]) -> No
 
 
 @contextmanager
-def _locked(untracked: Path, session_id: str) -> Iterator[None]:
-    """Serialise one session's read-modify-write (the hook and the runner can overlap).
+def _locked(untracked: Path) -> Iterator[bool]:
+    """Serialise the read-modify-write (the hook and the runner can overlap); True when held.
 
-    An ``flock`` on a sibling lock file, as the other small records here do; the file
-    is never removed, so every holder locks the same inode.
+    One ``flock`` on a single shared lock file for the whole record directory, so no
+    per-session lock file is left behind. The wait is bounded (``LOCK_NB`` with a short
+    retry, well under a second): the hook path must never stall. A timeout yields False
+    and the caller skips its write; that is safe, since the periodic sweep, with its
+    grace, still cleans the branch and an entry that was not dropped is retried later.
     """
-    path = _path(untracked, session_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(".lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+    directory = untracked / RECORD_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / LOCK_NAME).open("a") as handle:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    logger.warning(
+                        "owner merge record busy for %.2fs; this write is skipped and the "
+                        "periodic sweep cleans the branch with its grace",
+                        LOCK_WAIT_SECONDS,
+                    )
+                    yield False
+                    return
+                time.sleep(LOCK_POLL_SECONDS)
+        yield True
 
 
 def record_merges(untracked: Path, session_id: str, merges: Sequence[OwnedMerge]) -> None:
-    """Add ``merges`` to this session's record (a name recorded again is replaced)."""
-    with _locked(untracked, session_id):
+    """Add ``merges`` to this session's record (a name recorded again is replaced).
+
+    Nothing is written when the lock cannot be taken within its short bound.
+    """
+    with _locked(untracked) as held:
+        if not held:
+            return
         by_name = {m.name: m for m in _load(untracked, session_id)}
         by_name.update({m.name: m for m in merges})
         _store(untracked, session_id, list(by_name.values()))
@@ -147,6 +177,8 @@ def read_owned(untracked: Path, session_id: str, *, now: float) -> tuple[OwnedMe
 
 def drop_owned(untracked: Path, session_id: str, names: Collection[str]) -> None:
     """Forget the entries named ``names``."""
-    with _locked(untracked, session_id):
+    with _locked(untracked) as held:
+        if not held:
+            return
         remaining = [m for m in _load(untracked, session_id) if m.name not in names]
         _store(untracked, session_id, remaining)
