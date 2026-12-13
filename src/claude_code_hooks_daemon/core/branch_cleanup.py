@@ -1669,6 +1669,50 @@ def proven_remote_only(
     return frozenset(tips)
 
 
+def judge_remote_branches(
+    repo: Path, config: BranchesConfig, default: str, names: Sequence[str]
+) -> tuple[RemoteProof, list[str]]:
+    """Judge each remote branch on its own: ``(proof of the accepted ones, refusal lines)``.
+
+    One refused name never refuses another; the whole batch is ``also_deleting`` so no
+    branch vouches for another. Nothing is pushed: :func:`delete_remote_branches` deletes
+    what this accepts, and a dry run reports it.
+    """
+    unique = list(dict.fromkeys(branch_name(name) for name in names))
+    refused: list[str] = []
+    judged: list[str] = []
+    for name in unique:
+        problem = named_ref_problem(config.remote, name, default, config)
+        if problem is None:
+            judged.append(name)
+        else:
+            refused.append(f"{config.remote}/{name}: {problem}")
+    proof = RemoteProof(tips={}, problems={}, evidence={})
+    if judged:
+        proof = prove_remote_merged(
+            repo, config.remote, judged, default, config, also_deleting=unique
+        )
+        refused += [
+            f"{config.remote}/{name}: {proof.problems.get(name, 'the proof did not accept it')}"
+            for name in judged
+            if name not in proof.tips
+        ]
+    return proof, refused
+
+
+def would_delete_lines(config: BranchesConfig, proof: RemoteProof) -> list[str]:
+    """One ``Would delete`` verdict line per branch the proof accepted (a dry run)."""
+    lines: list[str] = []
+    for name, tip in proof.tips.items():
+        holder = proof.holders.get(name)
+        held = f", held by {holder}" if holder else ""
+        lines.append(
+            f"Would delete {config.remote}/{name} at {tip[:12]} "
+            f"(proof: {proof.evidence.get(name, 'accepted')}{held})"
+        )
+    return lines
+
+
 def delete_remote_branches(
     repo: Path, config: BranchesConfig, default: str, names: Sequence[str]
 ) -> CleanupReport:
@@ -1681,27 +1725,8 @@ def delete_remote_branches(
     one report line (remote branch, short tip, holder). A refused
     name is reported in ``skipped`` with the reason and nothing is pushed for it.
     """
-    unique = list(dict.fromkeys(branch_name(name) for name in names))
-    refused: list[str] = []
-    judged: list[str] = []
-    for name in unique:
-        problem = named_ref_problem(config.remote, name, default, config)
-        if problem is None:
-            judged.append(name)
-        else:
-            refused.append(f"{config.remote}/{name}: {problem}")
-    tips: dict[str, str] = {}
-    proof = RemoteProof(tips={}, problems={}, evidence={})
-    if judged:
-        proof = prove_remote_merged(
-            repo, config.remote, judged, default, config, also_deleting=unique
-        )
-        tips = proof.tips
-        refused += [
-            f"{config.remote}/{name}: {proof.problems.get(name, 'the proof did not accept it')}"
-            for name in judged
-            if name not in tips
-        ]
+    proof, refused = judge_remote_branches(repo, config, default, names)
+    tips = proof.tips
     gone: list[str] = []
     if tips:
         gone, push_refusals = push_leased_deletes(repo, config.remote, tips)
@@ -1816,6 +1841,7 @@ __all__ = [
     "cleanup_targets",
     "delete_if_merged",
     "delete_remote_branches",
+    "judge_remote_branches",
     "linked_worktrees",
     "loose_untracked_blockers",
     "merge_target_qualifies",
@@ -1829,4 +1855,5 @@ __all__ = [
     "sweep_clean_line",
     "worktree_blockers",
     "worktree_verdict_of",
+    "would_delete_lines",
 ]

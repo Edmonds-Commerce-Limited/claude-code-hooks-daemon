@@ -8704,21 +8704,33 @@ def _delete_remote_branches(
     """``delete-branch --remote-only``: the leased route to a proven remote delete.
 
     The proof target is always the default and the declared integration lines, and
-    the proof is judged afresh, so ``--protected-ref`` and ``--dry-run`` (which would
-    skip the lease) have no meaning here and are a usage error.
+    the proof is judged afresh, so ``--protected-ref`` has no meaning here and is a usage
+    error. ``--dry-run`` runs that same proof and prints each branch's verdict; nothing is
+    pushed. A refused name never stops a proven one from being deleted.
 
     Returns:
-        0 when every named branch was deleted, 1 when any was refused, 2 on a usage error.
+        0 when every named branch was deleted (or would be), 1 when any was refused,
+        2 on a usage error.
     """
     from claude_code_hooks_daemon.core import branch_cleanup
 
-    if args.protected_ref is not None or args.dry_run:
+    if args.protected_ref is not None:
         print(
             "ERROR: --remote-only judges against the default branch and declared "
-            "integration lines only; --protected-ref and --dry-run do not apply",
+            "integration lines only; --protected-ref does not apply",
             file=sys.stderr,
         )
         return 2
+    if args.dry_run:
+        proof, refused_lines = branch_cleanup.judge_remote_branches(
+            repo, branches, default, args.branches
+        )
+        for line in branch_cleanup.would_delete_lines(branches, proof):
+            print(line)
+        for line in refused_lines:
+            print(f"Refused {line}", file=sys.stderr)
+        print("\nDry run — nothing was deleted.")
+        return 1 if refused_lines else 0
     from dataclasses import replace
 
     from claude_code_hooks_daemon.core.remote_branch_proof import branch_name

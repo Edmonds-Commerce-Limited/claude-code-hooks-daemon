@@ -94,9 +94,39 @@ def test_an_unproven_branch_is_refused_with_exit_one(
     assert "refs/heads/novel" in _heads(clone)
 
 
-@pytest.mark.parametrize("override", [{"protected_ref": "main"}, {"dry_run": True}])
-def test_options_that_have_no_meaning_here_are_a_usage_error(
-    clone: Path, override: dict[str, Any]
-) -> None:
-    assert cmd_delete_branch(_args(clone, ["dup"], **override)) == _EXIT_USAGE
+def test_protected_ref_has_no_meaning_here_and_is_a_usage_error(clone: Path) -> None:
+    assert cmd_delete_branch(_args(clone, ["dup"], protected_ref="main")) == _EXIT_USAGE
     assert "refs/heads/dup" in _heads(clone)
+
+
+def test_dry_run_prints_each_verdict_and_deletes_nothing(
+    clone: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = cmd_delete_branch(_args(clone, ["dup", "novel"], dry_run=True))
+    captured = capsys.readouterr()
+    assert code == _EXIT_REFUSED
+    assert "Would delete origin/dup" in captured.out
+    assert "novel.txt" in captured.err
+    heads = _heads(clone)
+    assert "refs/heads/dup" in heads
+    assert "refs/heads/novel" in heads
+
+
+def test_dry_run_of_only_proven_branches_exits_zero(
+    clone: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cmd_delete_branch(_args(clone, ["dup"], dry_run=True)) == 0
+    assert "Would delete origin/dup" in capsys.readouterr().out
+    assert "refs/heads/dup" in _heads(clone)
+
+
+def test_a_refused_name_does_not_stop_a_proven_one_and_exit_is_nonzero(
+    clone: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cmd_delete_branch(_args(clone, ["novel", "dup"])) == _EXIT_REFUSED
+    captured = capsys.readouterr()
+    assert "Deleted remote branch(es): origin/dup" in captured.out
+    assert "novel.txt" in captured.out + captured.err
+    heads = _heads(clone)
+    assert "refs/heads/dup" not in heads
+    assert "refs/heads/novel" in heads
