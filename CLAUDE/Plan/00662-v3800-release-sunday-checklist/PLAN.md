@@ -43,6 +43,14 @@ This plan is the checklist the release seat works through on Sunday, after the b
 
 ### Phase 3: Post-release landings
 
+Review fixes to apply on each unit before it lands (.4's independent reviews; reports on the coordination repo's `evidence/secreview-664-r5`, under `reviews/post380/`):
+
+- A and C: LGTM, no change.
+- B: replace the stale N964 cites with N975 (`release_authorise.py` lines 75, 77, 235; `test_release_authorise.py` line 840); add `auto` to `_LINE_TO_SEND`; allow only 1 edit for targets of 4 letters or fewer, so `/release to` gets no `auto` hint.
+- D: one advisory when detached worktrees could not be checked (unreadable reflog or spent budget); include prunable worktrees; tests for the unreadable, budget and prunable paths.
+- E (blocking): add a release-note fragment under `CLAUDE/UPGRADES/UNRELEASED/release-notes/`; optionally test the unreadable-directory and linked-worktree paths and reuse `_is_foreign`. The `archive/*` part of #614 needs its own issue or plan.
+- Plan 00663: owner review, not approved. It waits for the owner's decisions D1 (Phase 3), D2 (holder tags) and D3 (gating), and must not land before them.
+
 The backup stack `refs/backup/w651-stack` is split at its commit boundaries into one ref per unit, on origin and locally. A unit becomes a branch only when it is pushed, so nothing waits in a branch pool. Land the units in this order, each with `gh pr merge <n> --merge --match-head-commit <full sha>` once CI is green and .4 has reviewed it. Before each push, fetch, merge origin/main into the unit (never a rebase), renumber any niggle a remote branch has passed, and rerun the unit's tests.
 
 - [ ] ⬜ **Task 3.1**: Unit A: name the closest valid line when a `/release` argument is refused (N964). Ref `refs/backup/post380-a-n964-closest-line` (b777d6cf5). Run `git branch n964-closest-line refs/backup/post380-a-n964-closest-line`, push it, and open the pull request.
