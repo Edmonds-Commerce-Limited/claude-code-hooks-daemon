@@ -813,6 +813,48 @@
       "function": "_load",
       "rule": "return-none-on-error",
       "reason": "Plan 00634 P1: CiteLedger._load returns None for an unreadable single-use ledger (OSError other than a missing file), which becomes LedgerOutcome.UNAVAILABLE and refuses the cite: an unreadable ledger can never let a used cite pass again. Logged via log_and_continue; the ledger holds ids and act classes only, never line text. Covered by test_an_unreadable_ledger_refuses and test_an_oversized_ledger_refuses."
+    },
+    {
+      "file": "core/agent_ownership.py",
+      "function": "read_running_holds",
+      "rule": "return-none-on-error",
+      "reason": "Plan 00665: None means 'whether an agent is running is unknown', and every caller that removes a branch or worktree keeps it on None (fail closed): an unreadable work queue cannot prove no agent holds the branch. Raising would abort a sweep over a probe. The WorkQueueError is logged via log_and_continue with a reason. Covered by tests/unit/core/test_agent_ownership.py::TestRunningHolds::test_unreadable_queue_is_unknown_not_empty."
+    },
+    {
+      "file": "core/branch_stop_guard.py",
+      "function": "_no_creator_finding",
+      "rule": "return-none-on-error",
+      "reason": "Plan 00665 F2: None means 'no finding to raise', never 'allow a removal'. An unreadable creator record (RuntimeError) must not be named as a missing creator, and no vote is filed from it; the stop guard's other findings still hold the stop. Logged via log_and_continue. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableCreatorRecord::test_an_unreadable_record_names_no_missing_creator."
+    },
+    {
+      "file": "core/branch_stop_guard.py",
+      "function": "_filed_finding",
+      "rule": "return-none-on-error",
+      "reason": "Plan 00665 F1: None means 'do not file this branch for the removal vote; keep the push finding'. An unreadable creator record cannot prove the branch is this agent's, so nothing is filed for removal (fail closed). Logged via log_and_continue. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableCreatorRecord::test_an_unreadable_record_files_nothing_for_removal."
+    },
+    {
+      "file": "core/merged_worktree_disposal.py",
+      "function": "project_scratch_config",
+      "rule": "return-none-on-error",
+      "reason": "Plan 00657: None means 'scratch config unknown', and _scratch_expired answers False for it, so scratch is kept and the worktree leftovers are never deleted (fail closed). Raising would abort branch cleanup over a config read. Logged via log_and_continue. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableProjectConfig::test_an_unreadable_config_keeps_scratch."
+    },
+    {
+      "file": "handlers/pre_tool_use/destructive_git.py",
+      "function": "_payload_cwd",
+      "rule": "return-none-on-error",
+      "reason": "None means 'working directory unknown' (no cwd in the event and no initialised project). Callers treat it as unknown and deny or do not spare the command, with one exception: _only_plain_non_agent_delete returns True on None, so a plain -d of non-agent-prefixed branch names is allowed, which git itself refuses when the branch is unmerged. _cwd still raises RuntimeError for callers that need the failure. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestPayloadCwd and tests/unit/handlers/pre_tool_use/test_destructive_git_branch_delete.py::test_unknown_working_directory_denies."
+    },
+    {
+      "file": "utils/github_ssh_alias.py",
+      "function": "ssh_config_hostname",
+      "rule": "return-none-on-error",
+      "reason": "None means 'ssh config unreadable', documented in the docstring, so the host stays as written, which gh refuses (fail closed). A missing ssh binary, a timeout and a non-zero exit (with its trimmed stderr) are each logged via log_and_continue before returning None. Covered by tests/unit/utils/test_github_ssh_alias.py::test_a_missing_ssh_binary_reads_as_unknown, test_a_timeout_reads_as_unknown, test_a_failed_ssh_g_reads_as_unknown and test_a_failed_ssh_g_is_logged_with_its_stderr."
+    },
+    {
+      "file": "daemon/branch_safety.py",
+      "function": "delete_branches",
+      "rule": "log-and-continue",
+      "reason": "False positive: the handler's only call is refuse(), the local closure that appends the blocker line to blocker_list and adds the name to refused_names, so the no-value route's refusal reaches the caller's blockers and the branch is not deleted. Nothing is swallowed. Covered by tests/unit/daemon/test_cli_delete_branch_reject_route.py::test_no_verdict_refuses_and_names_the_route."
     }
   ]
 }

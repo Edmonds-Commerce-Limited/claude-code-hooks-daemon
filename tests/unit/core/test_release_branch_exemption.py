@@ -40,6 +40,21 @@ class TestStateFile:
         (tmp_path / "untracked/release-state.json").write_text("{nope", encoding="utf-8")
         assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
 
+    def test_corrupt_state_with_an_open_used_window_does_not(self, tmp_path: Path) -> None:
+        (tmp_path / "untracked").mkdir()
+        (tmp_path / "untracked/release-state.json").write_text("{nope", encoding="utf-8")
+        _write(tmp_path, USED_AUTHORISATION_FILE, _window())
+        assert authorised_release_reason(tmp_path, "release/9.9.9", NOW_MS) is None
+
+    def test_non_object_state_with_an_open_used_window_does_not(self, tmp_path: Path) -> None:
+        _write(tmp_path, "untracked/release-state.json", ["9.9.9"])
+        _write(tmp_path, USED_AUTHORISATION_FILE, _window())
+        assert authorised_release_reason(tmp_path, "release/9.9.9", NOW_MS) is None
+
+    def test_absent_state_still_lets_an_open_used_window_exempt(self, tmp_path: Path) -> None:
+        _write(tmp_path, USED_AUTHORISATION_FILE, _window())
+        assert authorised_release_reason(tmp_path, "release/9.9.9", NOW_MS) is not None
+
     def test_non_object_state_does_not(self, tmp_path: Path) -> None:
         _write(tmp_path, "untracked/release-state.json", ["3.80.0"])
         assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
