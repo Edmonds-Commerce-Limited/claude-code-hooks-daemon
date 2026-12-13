@@ -5,7 +5,8 @@ nothing a commit holds when its untracked and ignored leftovers go: reports, out
 commit-message files and scratch, in its TTL or not. They are deleted outright (never
 archived) and one event line records the worktree, its size and file count and why.
 
-Still refused: a ``.scratch-keep`` marker inside the worktree, a live process with its
+Still refused: a nested git repository among the leftovers (a clone's unpushed commits
+exist nowhere else, issue #679), a ``.scratch-keep`` marker inside the worktree, a live process with its
 working directory inside it (an unreadable process table counts as live), a locked
 worktree, and a tracked change. The caller has already refused a worktree a running
 work-queue agent owns.
@@ -35,6 +36,10 @@ EVENT_NAME: Final[str] = "worktree-leftovers-delete"
 EVENT_REASON: Final[str] = "merged-worktree"
 #: How deep below a leftover a keep marker is looked for (scratch/<session>/<entry>/marker).
 _MARKER_DEPTH: Final[int] = 5
+#: Directory entries one leftover walk reads before it stops and keeps the worktree.
+_REPO_WALK_BUDGET: Final[int] = 200_000
+#: What a bare repository holds at its top (``git init --bare``).
+_BARE_REPO_NAMES: Final[frozenset[str]] = frozenset({"HEAD", "objects", "refs"})
 
 
 @dataclass(frozen=True)
@@ -94,6 +99,44 @@ def _kept_leftover(worktree: Path, leftover: str) -> bool:
     return _marker_inside(worktree / relative)
 
 
+def _holds_repository(path: Path) -> bool:
+    """True when ``path`` is or holds a git repository, or cannot be walked to the end.
+
+    A ``.git`` file or directory, or a directory holding a bare repository's ``HEAD``,
+    ``objects`` and ``refs``, at any depth. Deletion here is permanent, so an
+    unreadable directory and a walk past :data:`_REPO_WALK_BUDGET` entries count as
+    holding one. Symlinks are not followed.
+    """
+    if not path.is_dir() or path.is_symlink():
+        return False
+    pending = [str(path)]
+    seen = 0
+    while pending:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as listing:
+                entries = list(listing)
+        except OSError as exc:
+            _LOG.warning("%s: unreadable, treated as holding a git repository: %s", current, exc)
+            return True
+        seen += len(entries)
+        if seen > _REPO_WALK_BUDGET:
+            _LOG.warning("%s: too large to search, treated as holding a git repository", path)
+            return True
+        names = {each.name for each in entries}
+        if ".git" in names or names >= _BARE_REPO_NAMES:
+            return True
+        pending.extend(each.path for each in entries if each.is_dir(follow_symlinks=False))
+    return False
+
+
+def _nested_repository(worktree: Path, leftovers: Sequence[str]) -> str | None:
+    """The first leftover that holds a git repository, or None."""
+    return next(
+        (each for each in leftovers if _holds_repository(worktree / each.rstrip("/"))), None
+    )
+
+
 def _leftovers(worktree: Path, run_fn: Callable[..., Any]) -> tuple[str, ...] | None:
     """Ignored top paths of ``worktree``; None when git cannot list them.
 
@@ -135,7 +178,9 @@ def merged_leftovers_disposable(
         return False
     if _marker_at(worktree):
         return False
-    return not any(_kept_leftover(worktree, each) for each in leftovers)
+    if any(_kept_leftover(worktree, each) for each in leftovers):
+        return False
+    return _nested_repository(worktree, leftovers) is None
 
 
 def _live_refusal(
@@ -203,6 +248,13 @@ def dispose_leftovers(
         _marker_at(worktree) or any(_kept_leftover(worktree, each) for each in leftovers or ())
     ):
         refusal = f"a {KEEP_MARKER} marker is inside it"
+    if refusal is None and leftovers is not None:
+        nested = _nested_repository(worktree, leftovers)
+        if nested is not None:
+            refusal = (
+                f"leftover {nested} holds a git repository, whose commits may exist nowhere "
+                "else: move or push it first"
+            )
     if refusal is not None or leftovers is None:
         return Disposal(False, (f"KEEP    {name}: leftovers not deleted: {refusal}",))
     root = worktree.resolve()
