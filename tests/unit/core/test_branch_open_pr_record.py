@@ -69,7 +69,7 @@ class TestOpenPrHeads:
         rows = [{"number": 7, "headRefName": "feat", "baseRefName": "main"}]
         assert open_pr_heads(tmp_path, _gh(rows)) == {}
 
-    def test_one_gh_read_serves_the_names_and_the_heads(
+    def test_the_record_step_reuses_the_read_a_removal_caller_just_made(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from claude_code_hooks_daemon.core import branch_open_pr_record as module
@@ -88,8 +88,53 @@ class TestOpenPrHeads:
         monkeypatch.setattr(module, "make_gh_runner", fake_runner)
         module.clear_open_pr_rows_cache()
         assert open_pr_branches(tmp_path) == {"feat", "main"}
-        assert open_pr_heads(tmp_path) == {"feat": HandedPr(7, "main", SHA)}
+        module.record_open_prs_for(tmp_path, tmp_path)
         assert len(calls) == 1
+        module.clear_open_pr_rows_cache()
+
+    def test_a_removal_caller_always_reads_afresh(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_open_pr_record as module
+        from claude_code_hooks_daemon.core.branch_handover import open_pr_branches
+
+        answers = [[], [{"headRefName": "new", "baseRefName": "main"}]]
+        calls: list[Sequence[str]] = []
+
+        def fake_runner(*, timeout: float = 0.0, cwd: Path | None = None) -> Callable[..., str]:
+            def run(args: Sequence[str]) -> str:
+                calls.append(args)
+                return json.dumps(answers[len(calls) - 1])
+
+            return run
+
+        monkeypatch.setattr(module, "make_gh_runner", fake_runner)
+        module.clear_open_pr_rows_cache()
+        assert open_pr_branches(tmp_path) == frozenset()
+        module.record_open_prs_for(tmp_path, tmp_path)
+        assert open_pr_branches(tmp_path) == {"new", "main"}
+        assert len(calls) == 2
+        module.clear_open_pr_rows_cache()
+
+    def test_the_record_is_stamped_with_the_time_of_the_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        from claude_code_hooks_daemon.core import branch_open_pr_record as module
+
+        wall = [5000.0]
+        monkeypatch.setattr(
+            module, "time", SimpleNamespace(time=lambda: wall[0], monotonic=lambda: wall[0])
+        )
+        row = {"number": 7, "headRefName": "feat", "baseRefName": "main", "headRefOid": SHA}
+        monkeypatch.setattr(module, "make_gh_runner", lambda **_kw: lambda _args: json.dumps([row]))
+        module.clear_open_pr_rows_cache()
+        module.open_pr_rows(tmp_path)  # a removal caller's read, at 5000
+        wall[0] = 5030.0
+        module.record_open_prs_for(tmp_path, tmp_path)  # reuses it, 30 seconds later
+        document = json.loads((tmp_path / OPEN_PR_RECORD_FILENAME).read_text(encoding="utf-8"))
+        assert document["recorded_at"] == 5000.0
         module.clear_open_pr_rows_cache()
 
     def test_an_unreadable_answer_raises(self, tmp_path: Path) -> None:
@@ -167,9 +212,9 @@ class TestRunnerWritesTheRecord:
     ) -> None:
         from claude_code_hooks_daemon.core import branch_open_pr_record as module
 
-        def failing(repo: Path, run_gh: object = None) -> dict[str, HandedPr]:
+        def failing(repo: Path, run_gh: object = None, *, reuse: bool = False) -> object:
             raise GhError("down")
 
-        monkeypatch.setattr(module, "open_pr_heads", failing)
-        module.record_open_prs_for(tmp_path, tmp_path, now=NOW)
+        monkeypatch.setattr(module, "open_pr_rows", failing)
+        module.record_open_prs_for(tmp_path, tmp_path)
         assert not (tmp_path / OPEN_PR_RECORD_FILENAME).exists()

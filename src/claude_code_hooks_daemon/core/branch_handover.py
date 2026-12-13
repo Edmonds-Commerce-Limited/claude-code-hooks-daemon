@@ -416,7 +416,7 @@ def open_pr_branches(repo: Path, run_gh: GhRunner | None = None) -> frozenset[st
     """
     return frozenset(
         value
-        for row in open_pr_rows(repo, run_gh)
+        for row in open_pr_rows(repo, run_gh).rows
         if isinstance(row, dict)
         for value in (row.get("headRefName"), row.get("baseRefName"))
         if isinstance(value, str)

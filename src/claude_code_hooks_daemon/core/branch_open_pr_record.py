@@ -50,9 +50,17 @@ class HandedPr:
     head_sha: str
 
 
-#: Seconds a real ``gh pr list`` answer is reused, so one hygiene pass reads it once.
+@dataclass(frozen=True)
+class PrRows:
+    """The rows of one ``gh pr list`` and the wall-clock time the read began."""
+
+    rows: list[Any]
+    read_at: float
+
+
+#: Seconds the record step may reuse a read a removal caller just made in the same pass.
 _ROWS_REUSE_SECONDS: Final[float] = 60.0
-_rows_cache: dict[Path, tuple[float, list[Any]]] = {}
+_rows_cache: dict[Path, tuple[float, PrRows]] = {}
 _rows_lock = threading.Lock()
 
 
@@ -62,21 +70,24 @@ def clear_open_pr_rows_cache() -> None:
         _rows_cache.clear()
 
 
-def open_pr_rows(repo: Path, run_gh: GhRunner | None = None) -> list[Any]:
+def open_pr_rows(repo: Path, run_gh: GhRunner | None = None, *, reuse: bool = False) -> PrRows:
     """The rows of one ``gh pr list`` of the open pull requests.
 
-    A read through the real runner is reused for :data:`_ROWS_REUSE_SECONDS`, so the
-    names the sweep keeps and the record the stop guard reads come from ONE gh call. A
-    runner given by the caller is always called.
+    Every call reads afresh unless ``reuse`` is given, because a removal decision must see
+    a pull request opened a moment ago. Only the record step passes ``reuse``: it takes the
+    real read a removal caller made in the same pass (at most :data:`_ROWS_REUSE_SECONDS`
+    old) so one pass calls gh once. Each fresh real read is kept for that purpose. A runner
+    given by the caller is called and never cached.
 
     Raises:
         GhError: When gh fails, or its answer is unreadable or may be incomplete.
     """
-    if run_gh is None:
+    if reuse and run_gh is None:
         with _rows_lock:
             cached = _rows_cache.get(repo)
         if cached is not None and time.monotonic() - cached[0] < _ROWS_REUSE_SECONDS:
             return cached[1]
+    read_at = time.time()
     run = run_gh if run_gh is not None else make_gh_runner(cwd=repo)
     out = run(["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", _PR_FIELDS])
     try:
@@ -87,23 +98,21 @@ def open_pr_rows(repo: Path, run_gh: GhRunner | None = None) -> list[Any]:
         raise GhError("gh pr list printed no list")
     if len(rows) >= LIST_LIMIT:
         raise GhError(f"gh pr list returned {LIST_LIMIT} open pull requests; may be incomplete")
+    read = PrRows(rows, read_at)
     if run_gh is None:
         with _rows_lock:
-            _rows_cache[repo] = (time.monotonic(), rows)
-    return rows
+            _rows_cache[repo] = (time.monotonic(), read)
+    return read
 
 
-def open_pr_heads(repo: Path, run_gh: GhRunner | None = None) -> dict[str, HandedPr]:
+def heads_of(rows: list[Any]) -> dict[str, HandedPr]:
     """Every open pull request of this repository by its head branch.
 
     A pull request from a fork is skipped: its head name is not a branch here. A row
     with no head commit is skipped too, since nothing could be matched to it.
-
-    Raises:
-        GhError: As :func:`open_pr_rows`.
     """
     found: dict[str, HandedPr] = {}
-    for row in open_pr_rows(repo, run_gh):
+    for row in rows:
         if not isinstance(row, dict) or row.get("isCrossRepository") is True:
             continue
         head, base, number = row.get("headRefName"), row.get("baseRefName"), row.get("number")
@@ -117,6 +126,15 @@ def open_pr_heads(repo: Path, run_gh: GhRunner | None = None) -> dict[str, Hande
         ):
             found[head] = HandedPr(number, base, sha)
     return found
+
+
+def open_pr_heads(repo: Path, run_gh: GhRunner | None = None) -> dict[str, HandedPr]:
+    """:func:`heads_of` the open pull requests, read afresh.
+
+    Raises:
+        GhError: As :func:`open_pr_rows`.
+    """
+    return heads_of(open_pr_rows(repo, run_gh).rows)
 
 
 def _is_int(value: object) -> TypeGuard[int]:
@@ -182,15 +200,18 @@ def read_open_pr_record(path: Path, *, now: float) -> dict[str, HandedPr]:
     return found
 
 
-def record_open_prs_for(repo: Path, directory: Path, *, now: float) -> None:
+def record_open_prs_for(repo: Path, directory: Path) -> None:
     """Read the open pull requests of ``repo`` and record them in ``directory``.
+
+    The read may be one a removal caller made earlier in the same pass; the record is
+    stamped with the time that read began, so its age bound is the true one.
 
     A failed read writes nothing: the earlier record ages out, so no branch stays handed
     on an answer the runner could not renew.
     """
     try:
-        prs = open_pr_heads(repo)
-        record_open_prs(directory, prs, now=now)
+        read = open_pr_rows(repo, reuse=True)
+        record_open_prs(directory, heads_of(read.rows), now=read.read_at)
     except (GhError, OSError) as exc:
         log_and_continue(
             logger,
@@ -205,4 +226,4 @@ def record_open_prs_default(repo: Path) -> None:
     """The runner's step: record into the daemon's untracked directory, when there is one."""
     if not ProjectContext.is_initialized():
         return
-    record_open_prs_for(repo, ProjectContext.daemon_untracked_dir(), now=time.time())
+    record_open_prs_for(repo, ProjectContext.daemon_untracked_dir())
