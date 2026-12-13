@@ -84,6 +84,12 @@ def ssh_config_hostname(host: str) -> str | None:
         )
         return None
     if result.returncode != 0:
+        log_and_continue(
+            logger,
+            subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr),
+            reason=f"ssh -G {host} exited {result.returncode} ({result.stderr.strip()[:200]}), "
+            "so the host stays as written, which gh refuses",
+        )
         return None
     for line in result.stdout.splitlines():
         key, _, value = line.partition(" ")

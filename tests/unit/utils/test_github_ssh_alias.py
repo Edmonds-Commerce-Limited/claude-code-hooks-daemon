@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 
 import pytest
@@ -139,3 +140,15 @@ class TestSshConfigHostname:
 
         monkeypatch.setattr(subprocess, "run", fake)
         assert ssh_config_hostname("work") is None
+
+    def test_a_failed_ssh_g_is_logged_with_its_stderr(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def fake(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(args, 255, stdout="", stderr="  Bad configuration\n")
+
+        monkeypatch.setattr(subprocess, "run", fake)
+        with caplog.at_level(logging.WARNING):
+            assert ssh_config_hostname("work") is None
+        assert "exited 255" in caplog.text
+        assert "Bad configuration" in caplog.text

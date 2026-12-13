@@ -786,6 +786,12 @@ def _unheld_detached_heads(
                 repo, _admin_dir(listing.common_git_dir, item.record), step, step_for
             )
         except (OSError, ValueError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"worktree_side: the HEAD, reflog or refs of {path} could not be read, "
+                "so it is reported unheld and locked against the prune",
+            )
             unheld[path] = f"its HEAD, reflog or per-worktree refs could not be read ({exc})"
         else:
             if found:
