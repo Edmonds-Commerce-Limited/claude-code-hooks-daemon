@@ -12,10 +12,14 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import branch_creation, branch_inventory
 from claude_code_hooks_daemon.core.branch_creation import read_pools
 from claude_code_hooks_daemon.core.branch_inventory import Pool
 from tests.conftest import HERMETIC_GIT_EMAIL
@@ -123,3 +127,88 @@ class TestStubBranches:
         old = loose.stat().st_mtime - 25 * 3600
         os.utime(loose, (old, old))
         assert _STUB in _open(repo)
+
+
+class TestStubsStayCountedOnDoubt:
+    def test_a_stub_rebased_onto_a_newer_tip_is_open(self, repo: Path) -> None:
+        _git(repo, "branch", _STUB, "release/1~1")
+        _git(repo, "switch", "-q", _STUB)
+        _git(repo, "rebase", "-q", "release/1")
+        _git(repo, "switch", "-q", "main")
+        age_branch_reflog(repo, _STUB, hours=25)
+        assert _STUB in _open(repo)
+
+    def test_a_stub_made_from_a_remote_ref_then_advanced_is_open(self, repo: Path) -> None:
+        _git(repo, "update-ref", "refs/remotes/origin/release/1", "release/1~1")
+        _git(repo, "switch", "-q", "-c", _STUB, "origin/release/1")
+        _git(repo, "update-ref", "refs/remotes/origin/release/1", "release/1")
+        _git(repo, "merge", "-q", "--ff-only", "origin/release/1")
+        _git(repo, "switch", "-q", "main")
+        age_branch_reflog(repo, _STUB, hours=25)
+        assert _STUB in _open(repo)
+
+    def test_a_failed_reflog_read_keeps_the_stub_open(self, repo: Path) -> None:
+        _stub_at(repo, "release/1~1")
+        real = branch_creation.run_git
+
+        def failing(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:2] == ("log", "-g"):
+                return subprocess.CompletedProcess(args, 128, "", "boom")
+            return real(cwd, *args, **kwargs)
+
+        with patch.object(branch_creation, "run_git", failing):
+            assert _STUB in _open(repo)
+
+    def test_a_failed_worktree_listing_keeps_the_stub_open(self, repo: Path) -> None:
+        _stub_at(repo, "release/1~1")
+        with patch.object(branch_creation, "worktrees_by_branch", return_value=None):
+            assert _STUB in _open(repo)
+
+
+class TestStubCallBudget:
+    def _calls(self, repo: Path) -> int:
+        real = branch_creation.run_git
+        count = 0
+
+        def counting(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            nonlocal count
+            count += 1
+            return real(cwd, *args, **kwargs)
+
+        inventory_real = branch_inventory.run_git
+
+        def counting_inventory(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            nonlocal count
+            count += 1
+            return inventory_real(cwd, *args, **kwargs)
+
+        with (
+            patch.object(branch_creation, "run_git", counting),
+            patch.object(branch_inventory, "run_git", counting_inventory),
+        ):
+            _open(repo)
+        return count
+
+    def test_many_stubs_add_a_bounded_number_of_git_calls(self, repo: Path, tmp_path: Path) -> None:
+        _git(repo, "switch", "-q", "release/1")
+        for index in range(8):
+            _commit(repo, f"more{index}")
+        _git(repo, "switch", "-q", "main")
+        baseline = self._calls(repo)
+        stubs = [f"agent-{index:06x}-s" for index in range(6)]
+        for index, name in enumerate(stubs):
+            _git(repo, "branch", name, f"release/1~{index}")
+            age_branch_reflog(repo, name, hours=25)
+            _git(repo, "worktree", "add", "-q", str(tmp_path / f"wt{index}"), name)
+        assert self._calls(repo) <= baseline + Timeout.GIT_BRANCH_STUB_CALLS
+
+    def test_stubs_past_the_check_cap_stay_counted(self, repo: Path) -> None:
+        _git(repo, "switch", "-q", "release/1")
+        for index in range(8):
+            _commit(repo, f"more{index}")
+        _git(repo, "switch", "-q", "main")
+        stubs = [f"agent-{index:06x}-s" for index in range(6)]
+        for index, name in enumerate(stubs):
+            _git(repo, "branch", name, f"release/1~{index}")
+            age_branch_reflog(repo, name, hours=25)
+        assert len(set(stubs) & _open(repo)) == 6 - Timeout.GIT_BRANCH_STUB_CHECK_MAX

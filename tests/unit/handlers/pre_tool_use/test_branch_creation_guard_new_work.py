@@ -74,7 +74,8 @@ class TestNewWorkOverTheCap:
     def test_a_read_only_dispatch_over_the_cap_is_not_refused(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
         hook_input = _with_cwd(
-            {**DISPATCH, "tool_input": {"prompt": "look", "subagent_type": "Explore"}}, handler
+            {**DISPATCH, "tool_input": {"prompt": "look", "subagent_type": "claude-code-guide"}},
+            handler,
         )
         assert handler.matches(hook_input) is False
 

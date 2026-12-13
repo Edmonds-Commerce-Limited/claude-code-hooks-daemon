@@ -26,9 +26,18 @@ class TestDispatchMayCreateBranch:
         hook = _dispatch(subagent_type="ro", isolation="worktree")
         assert dispatch_may_create_branch(hook, tmp_path) is True
 
-    @pytest.mark.parametrize("kind", ["Explore", "Plan", "claude-code-guide"])
-    def test_builtin_read_only_types_are_exempt(self, tmp_path: Path, kind: str) -> None:
-        assert dispatch_may_create_branch(_dispatch(subagent_type=kind), tmp_path) is False
+    def test_builtin_claude_code_guide_is_exempt(self, tmp_path: Path) -> None:
+        hook = _dispatch(subagent_type="claude-code-guide")
+        assert dispatch_may_create_branch(hook, tmp_path) is False
+
+    @pytest.mark.parametrize("kind", ["Explore", "Plan"])
+    def test_builtins_with_bash_count(self, tmp_path: Path, kind: str) -> None:
+        assert dispatch_may_create_branch(_dispatch(subagent_type=kind), tmp_path) is True
+
+    def test_a_file_shadowing_a_builtin_is_judged_by_its_tools(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "claude-code-guide", "tools: Read, Bash")
+        hook = _dispatch(subagent_type="claude-code-guide")
+        assert dispatch_may_create_branch(hook, tmp_path) is True
 
     def test_general_purpose_counts(self, tmp_path: Path) -> None:
         hook = _dispatch(subagent_type="general-purpose")
@@ -36,6 +45,31 @@ class TestDispatchMayCreateBranch:
 
     def test_defined_read_only_agent_is_exempt(self, tmp_path: Path) -> None:
         _agent(tmp_path, "ro", "tools: Read, Glob, Grep")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
+
+    @pytest.mark.parametrize(
+        "tools",
+        [
+            "Read, Bash(git:*)",
+            "*",
+            "Read, MultiEdit",
+            "Read, mcp__server__write_file",
+            "Read, Grep, Unknown",
+            "[]",
+            "",
+            "Read, ",
+        ],
+    )
+    def test_unproven_tool_shapes_fail_closed(self, tmp_path: Path, tools: str) -> None:
+        _agent(tmp_path, "odd", f"tools: {tools}")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="odd"), tmp_path) is True
+
+    def test_empty_yaml_list_counts(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "odd", "tools:\n  - ''")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="odd"), tmp_path) is True
+
+    def test_read_only_tools_with_a_scope_are_exempt(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "ro", "tools: Read(src/**), WebFetch, WebSearch")
         assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
 
     @pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit", "Bash"])

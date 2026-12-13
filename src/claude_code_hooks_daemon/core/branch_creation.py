@@ -69,9 +69,8 @@ from claude_code_hooks_daemon.core.branch_park import (
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
-    Unstarted,
+    created_at,
     creation_time,
-    judge_branch,
     made_commits,
     parse_reflogs,
     read_common_dir,
@@ -1148,6 +1147,9 @@ def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
     return standing
 
 
+_CREATED_SUBJECT = "branch: Created from "
+
+
 def _stub_refnames(
     repo: Path,
     config: BranchesConfig,
@@ -1162,9 +1164,9 @@ def _stub_refnames(
     An isolated agent's ``agent-<id>-<suffix>`` branch stays at the dispatch base
     while the agent works on a branch of its own. The branch holds no work when no
     reflog entry made a commit of its own (:func:`made_commits`), it is past the
-    unstarted grace window (the inventory's :func:`judge_branch`; a younger one is
-    work about to start), and its tip is contained in an integration line or in
-    another counted branch. A branch whose worktree has uncommitted changes, or
+    unstarted grace window (a younger one is work about to start), its tip is still
+    the one it was created at (:func:`_made_nothing`), and its tip is contained in
+    an integration line or in another counted branch. A branch whose worktree has uncommitted changes, or
     whose worktree cannot be read, is kept; so is any branch whose reflog cannot be
     read. Every doubt leaves the branch counted (over-counting is the safe direction).
     """
@@ -1183,34 +1185,57 @@ def _stub_refnames(
     reflogs = reflog_cache.read(names)
     if reflogs is None:
         return set()
-    common_dir = read_common_dir(repo, timeout=branch_metadata_timeout())
+    now = time.time()
+    grace = config.unstarted_grace_hours * 3600
+    stubs = sorted(
+        (
+            ref
+            for ref in candidates
+            if _made_nothing(ref, reflogs.get(ref.name, ()))
+            and _aged(reflogs[ref.name], now, grace)
+        ),
+        key=lambda ref: ref.name,
+    )
+    if not stubs:
+        return set()
     worktrees = worktrees_by_branch(repo)
     if worktrees is None:
         return set()
-    now = time.time()
-    grace = config.unstarted_grace_hours * 3600
-
-    def created(name: str) -> int:
-        ref = next(ref for ref in candidates if ref.name == name)
-        return creation_time(name, ref.committed, worktrees=worktrees, common_dir=common_dir)
-
-    stubs = [
-        ref
-        for ref in candidates
-        if reflogs.get(ref.name)
-        and not made_commits(reflogs[ref.name])
-        and judge_branch(ref.name, reflogs, now=now, grace_seconds=grace, fallback_created=created)
-        == Unstarted.NO
-    ]
+    # No stub vouches for another, checked or not.
     stub_refnames = {ref.refname for ref in stubs}
     anchors = integration | {ref.refname for ref in work_refs if ref.refname not in stub_refnames}
     name_of = {ref.refname: ref.name for ref in refs}
-    return {
-        ref.refname
-        for ref in stubs
-        if _contained_in(repo, config, ref, anchors, name_of)
-        and _worktree_clean(worktrees.get(ref.name))
-    }
+    contained: dict[str, bool] = {}
+    dropped: set[str] = set()
+    # Past the check cap a stub stays counted: the calls below are bounded.
+    for ref in stubs[: Timeout.GIT_BRANCH_STUB_CHECK_MAX]:
+        if ref.tip not in contained:
+            contained[ref.tip] = _contained_in(repo, config, ref, anchors, name_of)
+        if contained[ref.tip] and _worktree_clean(worktrees.get(ref.name)):
+            dropped.add(ref.refname)
+    return dropped
+
+
+def _made_nothing(ref: _Ref, entries: tuple[ReflogEntry, ...]) -> bool:
+    """Whether the branch sits where it was created, with no commit of its own.
+
+    The oldest reflog entry must be the creation (``branch: Created from``) and
+    name the branch's current tip, so a branch that was rebased, fast-forwarded or
+    reset since is not a stub, whatever its other entries say.
+    """
+    return (
+        bool(entries)
+        and not made_commits(entries)
+        and entries[-1].subject.startswith(_CREATED_SUBJECT)
+        and bool(entries[-1].sha)
+        and entries[-1].sha == ref.tip
+    )
+
+
+def _aged(entries: tuple[ReflogEntry, ...], now: float, grace: float) -> bool:
+    """Whether the oldest reflog entry is past the unstarted grace window."""
+    created = created_at(entries)
+    return created is not None and now - created >= grace
 
 
 def _contained_in(

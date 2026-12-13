@@ -20,11 +20,12 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 logger = logging.getLogger(__name__)
 
-#: Tools with which an agent can write a file or run a command (and so make a branch).
-WRITE_CAPABLE_TOOLS: frozenset[str] = frozenset({"Write", "Edit", "NotebookEdit", "Bash"})
+#: The only tools known to be unable to write or run a command. Every other name,
+#: including one this list has never heard of, is treated as able to make a branch.
+READ_ONLY_TOOLS: frozenset[str] = frozenset({"Read", "Glob", "Grep", "WebFetch", "WebSearch"})
 
-#: Built-in agent types whose tool set holds no write-capable tool.
-READ_ONLY_BUILTIN_TYPES: frozenset[str] = frozenset({"Explore", "Plan", "claude-code-guide"})
+#: Built-in agent types whose whole tool set is read-only (Explore and Plan hold Bash).
+READ_ONLY_BUILTIN_TYPES: frozenset[str] = frozenset({"claude-code-guide"})
 
 _AGENTS_RELATIVE_PATH = Path(".claude") / "agents"
 _ISOLATION_KEY = "isolation"
@@ -36,6 +37,8 @@ _TOOLS_KEY = "tools"
 
 def _declared_tools(definition: Path) -> frozenset[str] | None:
     """The ``tools:`` of an agent definition; None when it declares none (inherits all).
+
+    Each entry is reduced to its name before any ``(`` scope.
 
     Raises:
         OSError: The file could not be read.
@@ -56,10 +59,15 @@ def _declared_tools(definition: Path) -> frozenset[str] | None:
         return None
     tools = front[_TOOLS_KEY]
     if isinstance(tools, str):
-        return frozenset(part.strip() for part in tools.split(",") if part.strip())
+        return frozenset(_tool_name(part) for part in tools.split(","))
     if isinstance(tools, list):
-        return frozenset(str(part).strip() for part in tools)
+        return frozenset(_tool_name(str(part)) for part in tools)
     raise ValueError(f"unreadable tools declaration in {definition}")
+
+
+def _tool_name(entry: str) -> str:
+    """The tool name of a ``tools:`` entry, without any ``(scope)``; empty stays empty."""
+    return entry.split("(", 1)[0].strip()
 
 
 def dispatch_may_create_branch(hook_input: dict[str, Any], project_root: Path) -> bool:
@@ -70,8 +78,8 @@ def dispatch_may_create_branch(hook_input: dict[str, Any], project_root: Path) -
         project_root: The project whose ``.claude/agents`` defines custom agent types.
 
     Returns:
-        False only for a non-isolated dispatch of an agent type known to hold no
-        write-capable tool; True otherwise, including whenever that is unknown.
+        False only for a non-isolated dispatch whose agent type lists tools that
+        are all on the read-only allowlist; True otherwise, including whenever that is unknown.
     """
     tool_input = hook_input.get(HookInputField.TOOL_INPUT)
     if not isinstance(tool_input, dict):
@@ -94,4 +102,4 @@ def dispatch_may_create_branch(hook_input: dict[str, Any], project_root: Path) -
             "the dispatch is counted as able to create a branch",
         )
         return True
-    return tools is None or bool(tools & WRITE_CAPABLE_TOOLS)
+    return not tools or not tools <= READ_ONLY_TOOLS

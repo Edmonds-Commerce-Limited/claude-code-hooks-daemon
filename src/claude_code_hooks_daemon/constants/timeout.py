@@ -265,7 +265,14 @@ class Timeout:
     # Plan 00558 Task 4.2: the branch-cap verdict before the add -- one
     # for-each-ref, the --merged for-each-ref that splits the pools (Plan
     # 00571), and a worktree list when a deny or a warning names worktrees.
-    GIT_BRANCH_CREATION_CALLS = 3
+    GIT_BRANCH_VERDICT_CALLS = 3
+    # Plan 00665 G9b: the stub rule reads the stubs' reflogs once and the worktree
+    # list once (two git calls: the list and the git-common-dir), then checks at most GIT_BRANCH_STUB_CHECK_MAX stubs, each with
+    # one containment read and one worktree status; a stub past that stays
+    # counted.
+    GIT_BRANCH_STUB_CHECK_MAX = 3
+    GIT_BRANCH_STUB_CALLS = 3 + 2 * GIT_BRANCH_STUB_CHECK_MAX
+    GIT_BRANCH_CREATION_CALLS = GIT_BRANCH_VERDICT_CALLS + GIT_BRANCH_STUB_CALLS
     # Plan 00558 Task 4.2: the creator record after the add -- three git config
     # writes (creator, created, route).
     GIT_BRANCH_RECORD_CALLS = 3

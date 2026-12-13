@@ -109,7 +109,7 @@ class TestBudgetOrdering:
             * Timeout.GIT_BRANCH_RECORD_CALLS
         )
         assert Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_CREATE] == expected
-        assert expected == 560
+        assert expected == 650
 
     def test_a_timed_out_add_and_its_retry_at_the_ceiling_fit_the_budget(
         self, tmp_path: Path
@@ -184,7 +184,7 @@ class TestBudgetOrdering:
             patch.object(branch_inventory, "run_git", fake_run_git),
         ):
             assert branch_creation.creation_verdict(tmp_path, config, "b").decision == "deny"
-        assert len(timeouts) == Timeout.GIT_BRANCH_CREATION_CALLS
+        assert len(timeouts) == Timeout.GIT_BRANCH_VERDICT_CALLS
         assert all(value <= Timeout.GIT_BRANCH_METADATA_MAX for value in timeouts)
 
     def test_remove_handler_worst_case_git_time_is_within_its_budget(self, tmp_path: Path) -> None:

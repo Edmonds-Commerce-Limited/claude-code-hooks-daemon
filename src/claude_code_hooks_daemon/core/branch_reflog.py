@@ -59,10 +59,14 @@ class Unstarted(StrEnum):
 
 @dataclass(frozen=True)
 class ReflogEntry:
-    """One reflog line: when it was written (unix seconds) and its subject."""
+    """One reflog line: when it was written (unix seconds), its subject, and the commit it set.
+
+    ``sha`` is empty when the read did not ask for it.
+    """
 
     at: int
     subject: str
+    sha: str = ""
 
 
 def reflog_args(name: str) -> tuple[str, ...]:
@@ -97,10 +101,10 @@ def reflogs_args(names: Sequence[str]) -> tuple[str, ...]:
     "unreadable".
     """
     refs = tuple(f"refs/heads/{name}" for name in names)
-    return ("log", "-g", "--date=unix", "--format=%gD%x09%gs", *refs, "--")
+    return ("log", "-g", "--date=unix", "--format=%gD %H%x09%gs", *refs, "--")
 
 
-_BATCH_SELECTOR = re.compile(r"^refs/heads/(.+)@\{(\d+)\}$")
+_BATCH_SELECTOR = re.compile(r"^refs/heads/(.+)@\{(\d+)\}(?: ([0-9a-f]{40,64}))?$")
 
 
 def parse_reflogs(result: GitOutcome | None) -> dict[str, tuple[ReflogEntry, ...]] | None:
@@ -117,7 +121,9 @@ def parse_reflogs(result: GitOutcome | None) -> dict[str, tuple[ReflogEntry, ...
         found = _BATCH_SELECTOR.match(selector)
         if found is None:
             return None
-        grouped.setdefault(found.group(1), []).append(ReflogEntry(int(found.group(2)), subject))
+        grouped.setdefault(found.group(1), []).append(
+            ReflogEntry(int(found.group(2)), subject, found.group(3) or "")
+        )
     return {name: tuple(entries) for name, entries in grouped.items()}
 
 
