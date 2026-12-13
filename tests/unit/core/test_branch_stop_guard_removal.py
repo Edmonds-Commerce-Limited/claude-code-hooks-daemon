@@ -9,7 +9,13 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
-from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY, TOUCHED_KEY
+from claude_code_hooks_daemon.core.branch_records import (
+    AGENT_WORKTREE_ROUTE,
+    CREATOR_KEY,
+    ROUTE_KEY,
+    TOUCHED_KEY,
+    WORKTREE_CREATE_ROUTE,
+)
 from claude_code_hooks_daemon.core.branch_stop_guard import (
     FilingOutcome,
     StopCheck,
@@ -43,7 +49,7 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-def _work(repo: Path, name: str, *, creator: str | None) -> None:
+def _work(repo: Path, name: str, *, creator: str | None, route: str = "switch") -> None:
     _git(repo, "switch", "-q", "-c", name)
     (repo / f"{name}.txt").write_text("x\n")
     _git(repo, "add", ".")
@@ -52,6 +58,7 @@ def _work(repo: Path, name: str, *, creator: str | None) -> None:
     _git(repo, "config", "--add", f"branch.{name}.{TOUCHED_KEY}", f"{SESSION}:{AGENT}")
     if creator is not None:
         _git(repo, "config", f"branch.{name}.{CREATOR_KEY}", creator)
+        _git(repo, "config", f"branch.{name}.{ROUTE_KEY}", route)
 
 
 class _Filer:
@@ -126,6 +133,70 @@ class TestFiledForRemoval:
         filer = _Filer(FilingOutcome(True, "filed"))
         assert _checks(_judge(repo, filer, config)) == {("work", StopCheck.UNPUSHED)}
         assert filer.asked == []
+
+
+class TestOnlyTheAgentsOwnWorkIsFiled:
+    @pytest.mark.parametrize("creator", [f"{SESSION}:", f"{SESSION}:sibling"])
+    def test_the_main_threads_and_a_siblings_branch_is_not_filed(
+        self, repo: Path, creator: str
+    ) -> None:
+        _work(repo, "work", creator=creator)
+        filer = _Filer(FilingOutcome(True, "filed"))
+        assert ("work", StopCheck.UNPUSHED) in _checks(_judge(repo, filer))
+        assert filer.asked == []
+
+    def test_a_rebound_worktree_create_branch_is_not_filed(self, repo: Path) -> None:
+        _work(repo, "work", creator=f"{SESSION}:{AGENT}", route=WORKTREE_CREATE_ROUTE)
+        filer = _Filer(FilingOutcome(True, "filed"))
+        assert ("work", StopCheck.UNPUSHED) in _checks(_judge(repo, filer))
+        assert filer.asked == []
+
+    def test_an_isolation_branch_the_agent_made_is_filed(self, repo: Path) -> None:
+        _work(repo, "work", creator=f"{SESSION}:{AGENT}", route=AGENT_WORKTREE_ROUTE)
+        filer = _Filer(FilingOutcome(True, "filed"))
+        assert _checks(_judge(repo, filer)) == {("work", StopCheck.FILED_FOR_REMOVAL)}
+
+    def test_a_branch_checked_out_in_the_main_worktree_is_not_filed(self, repo: Path) -> None:
+        _work(repo, "work", creator=f"{SESSION}:{AGENT}")
+        _git(repo, "switch", "-q", "work")
+        filer = _Filer(FilingOutcome(True, "filed"))
+        _judge(repo, filer)
+        assert filer.asked == []
+
+    def test_a_branch_in_another_worktree_than_the_agents_is_not_filed(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _work(repo, "work", creator=f"{SESSION}:{AGENT}")
+        _git(repo, "worktree", "add", "-q", str(tmp_path / "other"), "work")
+        filer = _Filer(FilingOutcome(True, "filed"))
+        cfg = BranchesConfig()
+        judge_stop(
+            repo,
+            build_inventory(repo, cfg),
+            cfg,
+            session_id=SESSION,
+            agent_id=AGENT,
+            file_removal=filer,
+            agent_cwd=repo,
+        )
+        assert filer.asked == []
+
+    def test_a_branch_in_the_agents_own_worktree_is_filed(self, repo: Path, tmp_path: Path) -> None:
+        _work(repo, "work", creator=f"{SESSION}:{AGENT}")
+        tree = tmp_path / "mine"
+        _git(repo, "worktree", "add", "-q", str(tree), "work")
+        filer = _Filer(FilingOutcome(True, "filed"))
+        cfg = BranchesConfig()
+        judge_stop(
+            repo,
+            build_inventory(repo, cfg),
+            cfg,
+            session_id=SESSION,
+            agent_id=AGENT,
+            file_removal=filer,
+            agent_cwd=tree,
+        )
+        assert filer.asked == ["work"]
 
 
 class TestNoCreatorRecord:

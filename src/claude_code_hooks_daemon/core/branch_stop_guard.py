@@ -47,7 +47,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_record,
 )
 from claude_code_hooks_daemon.core.branch_records import (
-    creator_names_session,
+    creator_is_agent,
     has_creator_record,
     touched_by_session,
 )
@@ -130,9 +130,10 @@ RemovalFiler = Callable[[str], FilingOutcome]
 
 @dataclass(frozen=True)
 class _Filing:
-    """The stopping sub-agent's session and the filer its unmerged branches go through."""
+    """The stopping sub-agent's identity and the filer its unmerged branches go through."""
 
     session_id: str
+    agent_id: str
     file_removal: RemovalFiler
 
 
@@ -630,7 +631,11 @@ def judge_stop(
     findings: list[StopFinding] = []
     tips: dict[str, str] = {}
     incomplete = False
-    filing = _Filing(session_id, file_removal) if agent_id and file_removal is not None else None
+    filing = (
+        _Filing(session_id, agent_id, file_removal)
+        if agent_id and file_removal is not None
+        else None
+    )
     for name in sorted(own | owned):
         record = inventory.records.get(name)
         if record is None or not _judgeable(record, config):
@@ -1038,7 +1043,12 @@ def _branch_findings(
     finished = finished and unpushed is not None
     if unpushed and filing is not None and mode == "block" and full:
         filed = _filed_finding(
-            repo, record, filing, held=any(f.check == StopCheck.DIRTY for f in findings)
+            repo,
+            record,
+            filing,
+            held=any(f.check == StopCheck.DIRTY for f in findings),
+            agent=agent,
+            budget=budget,
         )
         if filed is not None:
             return [*findings, *filed], finished
@@ -1056,19 +1066,34 @@ def _branch_findings(
 
 
 def _filed_finding(
-    repo: Path, record: BranchRecord, filing: _Filing, *, held: bool
+    repo: Path,
+    record: BranchRecord,
+    filing: _Filing,
+    *,
+    held: bool,
+    agent: AgentWorktree | None,
+    budget: _Budget,
 ) -> list[StopFinding] | None:
     """File the sub-agent's own unmerged branch for the removal vote (F1); None to push instead.
 
-    Only a branch whose creator record names this session is filed: the stopping agent made
-    it, and no one else is waiting on it. A dirty tree is committed first, so nothing is
+    Only a branch this exact agent made is filed (its creator record equals its identity on
+    a creation route, not a main-thread or sibling record or a rebound WorktreeCreate branch),
+    and only when it is not checked out in the main worktree or any worktree but the
+    agent's own: no one else is waiting on it. A dirty tree is committed first, so nothing is
     filed while a finding already holds this stop (``held``): the commit changes the tip.
     A branch that cannot be filed (refused, or no creator record) keeps the push finding.
     """
     if held:
         return []
+    if record.worktree is not None and (
+        agent is None
+        or agent.is_main
+        or record.worktree.resolve() != agent.path
+        or _in_main_worktree(record, budget, agent) is not False
+    ):
+        return None
     try:
-        mine = creator_names_session(repo, record.name, filing.session_id)
+        mine = creator_is_agent(repo, record.name, filing.session_id, filing.agent_id)
     except RuntimeError as exc:
         log_and_continue(
             logger,

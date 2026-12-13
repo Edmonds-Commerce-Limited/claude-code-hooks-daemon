@@ -69,6 +69,20 @@ def test_a_worker_is_refused_a_branch_another_seat_created(
     assert not (repo / config.state_dir / "requests").exists()
 
 
+def test_a_worker_remote_only_request_needs_its_own_creator_record(
+    repo: Path,
+    config: BranchRejectConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _as(monkeypatch, _holding("worker"), session="teammate")
+    args = _request(repo)
+    args.remote_only = True
+    assert cli.cmd_branch_reject_request(args) == 1
+    assert "worker seat may request" in capsys.readouterr().err
+    assert not (repo / config.state_dir / "requests").exists()
+
+
 def test_the_coordinator_may_request_any_branch(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -28,6 +28,13 @@ from pathlib import Path
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_branch_creation import (
+    ROUTE_BRANCH,
+    ROUTE_CHECKOUT,
+    ROUTE_SETUP_WORKTREE,
+    ROUTE_SWITCH,
+    ROUTE_WORKTREE,
+)
 from claude_code_hooks_daemon.utils.git_config_write import GitConfigLockError, run_git_config_write
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
@@ -46,6 +53,21 @@ WORKTREE_CREATE_ROUTE = "worktree_create"
 #: The route of a branch an agent made through Claude Code's own isolation worktree: no
 #: WorktreeCreate or git command of ours saw it made, so its first agent touch records it.
 AGENT_WORKTREE_ROUTE = "agent_worktree"
+
+#: Routes on which a creator record means the recording identity ran the creating command
+#: (or owns Claude Code's isolation worktree); ``worktree_create`` is deliberately absent.
+AGENT_MADE_ROUTES = frozenset(
+    {
+        AGENT_WORKTREE_ROUTE,
+        ROUTE_SWITCH,
+        ROUTE_CHECKOUT,
+        ROUTE_BRANCH,
+        ROUTE_WORKTREE,
+        ROUTE_SETUP_WORKTREE,
+    }
+)
+
+_REMOTE_REFS = "refs/remotes/"
 
 #: The names Claude Code gives its isolation worktree branches (``agent-<id>[-<suffix>]``).
 _AGENT_BRANCH_NAME = re.compile(r"agent-(?P<agent>[0-9a-f]+)(?:-[0-9a-z]+)?")
@@ -170,6 +192,23 @@ def write_creator(
     return all(results)
 
 
+def _copies_remote_branch(repo: Path, name: str, start_point: str | None) -> bool:
+    """Whether ``name`` was made from a remote-tracking ref, or shares a name the remote holds.
+
+    The second case is the DWIM forms (``git switch foo``, ``git worktree add ../foo``),
+    which pick up ``<remote>/foo`` with no start point named. A name a remote holds is
+    never recorded as this identity's, whatever else the command said: it fails safe.
+    """
+    if start_point is not None:
+        full = run_git(repo, "rev-parse", "--symbolic-full-name", start_point)
+        if full.returncode == 0 and full.stdout.strip().startswith(_REMOTE_REFS):
+            return True
+    remotes = run_git(repo, "for-each-ref", "--format=%(refname)", _REMOTE_REFS)
+    return remotes.returncode == 0 and any(
+        ref.split("/", 3)[3:] == [name] for ref in remotes.stdout.splitlines()
+    )
+
+
 def record_creation(
     repo: Path,
     name: str,
@@ -177,15 +216,19 @@ def record_creation(
     session_id: str,
     agent_id: str | None,
     route: str,
+    start_point: str | None = None,
     now: float | None = None,
 ) -> bool:
     """Record the creator of ``name`` once the ref is confirmed and nobody claims it.
 
-    Returns True when the record was written. A missing ref, an existing creator
-    or a git failure writes nothing (failures are logged).
+    Returns True when the record was written. A missing ref, an existing creator, a
+    git failure, or a local copy of a remote branch writes nothing (failures are logged):
+    a copy of a teammate's work is not work this identity made (Plan 00665 A7).
     """
     exists = run_git(repo, "show-ref", "--verify", "--quiet", branch_ref(name))
     if exists.returncode != 0:
+        return False
+    if _copies_remote_branch(repo, name, start_point):
         return False
     try:
         if _get_all(repo, name, CREATOR_KEY, Timeout.GIT_CONTEXT):
@@ -259,6 +302,31 @@ def creator_names_session(
         return False
     prefix = f"{session_id}:"
     return any(value.startswith(prefix) for value in _get_all(repo, name, CREATOR_KEY, timeout))
+
+
+def creator_is_agent(
+    repo: Path,
+    name: str,
+    session_id: str,
+    agent_id: str,
+    *,
+    timeout: float = Timeout.GIT_CONTEXT,
+) -> bool:
+    """Whether this exact agent made ``name`` itself, by the creator and route records.
+
+    The creator must equal ``<session>:<agent>`` and the route must be one this agent
+    runs itself. A main-thread creator (``<session>:``), a sibling's, and a WorktreeCreate
+    branch (route ``worktree_create``, whose creator touch-rebinding may have moved to
+    the agent) do not qualify.
+
+    Raises:
+        RuntimeError: git could not read the config.
+    """
+    if not session_id or not agent_id:
+        return False
+    if identity(session_id, agent_id) not in _get_all(repo, name, CREATOR_KEY, timeout):
+        return False
+    return creator_route(repo, name, timeout=timeout) in AGENT_MADE_ROUTES
 
 
 def worktree_branch_deletable(
