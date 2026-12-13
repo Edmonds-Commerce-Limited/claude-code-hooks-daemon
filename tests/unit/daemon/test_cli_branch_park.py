@@ -47,8 +47,12 @@ def project(tmp_path: Path) -> Path:
     _git(tmp_path, "add", "f")
     _git(tmp_path, "commit", "-q", "-m", "base")
     _git(tmp_path, "branch", "work")
-    _git(tmp_path, "push", "-q", "origin", "work")  # a park only updates a published branch
     return tmp_path
+
+
+def _publish(project: Path) -> None:
+    """Publish ``work``: a park only updates a branch that is already on the remote."""
+    _git(project, "push", "-q", "origin", "work")
 
 
 def _run(project: Path, *argv: str) -> int:
@@ -60,6 +64,7 @@ def _run(project: Path, *argv: str) -> int:
 def test_park_reports_a_failed_push_with_retry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _publish(project)
     _git(project, "remote", "set-url", "origin", str(project / "missing.git"))
     assert _run(project, "work", "--reason", "waiting") == EXIT_PARKED_NOT_PUSHED
     out = capsys.readouterr().out
@@ -96,6 +101,7 @@ def test_clear_unparks(project: Path, capsys: pytest.CaptureFixture[str]) -> Non
 def test_a_refused_push_exits_distinctly_and_names_git_reason_and_retry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _publish(project)
     hook = project / ".git" / "hooks" / "pre-push"
     hook.write_text("#!/bin/sh\necho 'gate: full-QA verdict required' >&2\nexit 1\n")
     hook.chmod(0o755)
