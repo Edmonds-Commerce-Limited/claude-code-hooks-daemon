@@ -140,9 +140,12 @@ a language change still pays.
 
 - [ ] 🔄 **Task 1.4**: The subprocess-spawning handlers: child CPU when they fire, and how often in a real session.
   Measured for every handler the payloads trigger
-  ([261213-phase1-tasks-1.4-1.7.md](subagent-reports/261213-phase1-tasks-1.4-1.7.md)). Still open: what starts the
-  per-prompt scratch `git grep` (about 2 s of child CPU per prompt), the Stop's fixed 3 s wait, and the handlers the
-  payloads did not trigger (teamchat seat probes, `gh`, eslint).
+  ([261213-phase1-tasks-1.4-1.7.md](subagent-reports/261213-phase1-tasks-1.4-1.7.md)). The scratch `git grep` is
+  the background scratch cleanup, started at most once per 600 s per repository and after each restart. It greps
+  every tracked file at every unmerged branch tip even when nothing is due (about 21 CPU-seconds per run on this
+  repository; issue #684). The Stop's 3 s is an intended wait for the transcript to catch up
+  ([261213-task-1.4-followup.md](subagent-reports/261213-task-1.4-followup.md)). Still open: the handlers the payloads
+  did not trigger (teamchat seat probes, `gh`, eslint).
 
 - [x] ✅ **Task 1.5**: Start-up CPU and the import breakdown on a quiet host, compared with #457's 1.9 s. 1.72 s CPU;
   78% of import time is the daemon's own modules (round 2 report).
