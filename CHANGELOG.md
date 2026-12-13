@@ -53,7 +53,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 
 ### Fixed
 
-- `untracked/screen-build/` is a default regenerable store, and a self-install checkout's `untracked/contract_staleness_cache.json` no longer blocks removing a merged, clean worktree (Plan 00665 G8).
+- In a self-install checkout, `untracked/screen-build/` and `untracked/contract_staleness_cache.json` no longer block removing a merged, clean worktree (Plan 00665 G8).
 - A `git branch -m/-M/-c/-C` (or `--move`/`--copy`, or the one-argument rename) onto a name a remote holds clears the branch's creator record instead of carrying it onto a teammate's branch name, whoever pushed that remote name (Plan 00665 A7).
 - Branch hygiene's automatic run prunes stale worktree registrations whose directory is gone on this side and whose origin marker names this side, naming each in its report line, and spares every foreign-side or unverifiable registration (#651, Plan 00665 B4).
 - The idle-agent-worktree reaper, the branch handover and the WorktreeRemove handler read a worktree's loss check again as the last step before removing it, and the first two delete a proven-held worktree's disposable leftovers (stale reports; never in-TTL scratch) instead of keeping it forever (Plan 00665 B11).

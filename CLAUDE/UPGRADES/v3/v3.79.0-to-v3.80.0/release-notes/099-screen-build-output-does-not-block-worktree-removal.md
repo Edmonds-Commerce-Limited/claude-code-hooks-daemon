@@ -1,8 +1,6 @@
 # Callout: screen build output no longer keeps a merged worktree
 
 **Plan**: 00665
-**Audience**: everyone
+**Audience**: this repository's own checkouts (self-install)
 
-`untracked/screen-build/` is now in the default `branches.cleanup_after_merge.regenerable` list, because `screen/build.sh` rebuilds the screen binary there on demand. In the daemon's own checkout the contract-staleness cache, `untracked/contract_staleness_cache.json`, is regenerable as well. A merged, clean worktree holding only these is removed without hand-deleting them.
-
-A project that sets its own `regenerable` list keeps it and can add `untracked/screen-build/`.
+In the daemon's own checkout, `untracked/screen-build/` (rebuilt by `screen/build.sh` from the committed `screen/` source) and the contract-staleness cache, `untracked/contract_staleness_cache.json`, no longer block removing a merged, clean worktree. A client project is unchanged: the daemon keeps these under `.claude/hooks-daemon/untracked/`, which the defaults already cover, and a same-named path in the project's own `untracked/` still blocks.

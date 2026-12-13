@@ -269,13 +269,23 @@ class TestWorktreeBlockers:
         (path / "untracked" / "qa" / "out.txt").write_text("x\n", encoding="utf-8")
         assert worktree_blockers(path, _REGENERABLE) == ()
 
-    def test_screen_build_output_is_not_a_blocker(self, repo: Path) -> None:
+    def _feat_with_screen_build(self, repo: Path) -> Path:
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         build = path / "untracked" / "screen-build"
         build.mkdir(parents=True)
         (build / "hooks-screen-x86_64-unknown-linux-musl").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, _REGENERABLE) == ()
+        return path
+
+    def test_screen_build_output_is_not_a_blocker_in_a_self_install(self, repo: Path) -> None:
+        path = self._feat_with_screen_build(repo)
+        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
+            assert worktree_blockers(path, _REGENERABLE) == ()
+
+    def test_screen_build_output_blocks_in_a_client_project(self, repo: Path) -> None:
+        path = self._feat_with_screen_build(repo)
+        with patch.object(branch_cleanup, "is_self_install_mode", return_value=False):
+            assert worktree_blockers(path, _REGENERABLE) == ("untracked/screen-build/",)
 
     def test_the_staleness_cache_is_not_a_blocker_in_a_self_install(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
