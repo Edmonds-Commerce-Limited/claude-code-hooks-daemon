@@ -40,11 +40,18 @@ __all__ = ["repo"]
 
 Row = Callable[[Path, Path, pytest.MonkeyPatch], list[str]]
 
+#: A fix must name at least one of these: the merge, the no-value vote, or a proven delete.
+_LOCAL_ROUTES = ("git merge --no-ff", "branch-reject request", "delete-branch")
+
+#: 400 days: past every dormancy stage.
+_AGE_SECONDS = 400 * 86400
+
 #: What a fix line must never contain while the branch is unpublished and unmerged:
 #: a push (it publishes, or deletes a remote ref), a force delete, a forced or hard
 #: history change.
 _FORBIDDEN = {
     "a push": re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?push\b"),
+    "push wording": re.compile(r"\bpush(?:ing)?\b(?!\s+remote)", re.IGNORECASE),
     "a force branch delete": re.compile(r"\bgit\b[^\n`]*\bbranch\s+-[a-zA-Z]*D"),
     "a forced command": re.compile(r"--force(?![-\w])"),
     "a hard reset": re.compile(r"\breset\s+--hard\b"),
@@ -88,27 +95,32 @@ def _creation_texts(rule_id: str) -> Row:
             parked=BranchParkedConfig(cap=1),
             merged=BranchMergedConfig(cap=1),
         )
-        inventory = build_inventory(repo, config, cache_path=None)
+        # Age the repository so `work` is dormant (and contained nowhere), as it is
+        # after months idle, rather than live.
+        later = time.time() + _AGE_SECONDS
+        inventory = build_inventory(repo, config, now=later, cache_path=None)
         labels = {
             str(entry["name"]): {
-                key: (None if entry.get(key) is None else str(entry[key]))
-                for key in ("group", "action", "local_tip", "remote_tip")
+                "group": entry.get("group"),
+                "action": entry.get("action"),
+                "stage": entry.get("dormancy_stage"),
+                "stale": "true" if entry.get("stale") else None,
+                "local_tip": entry.get("local_tip"),
+                "remote_tip": entry.get("remote_tip"),
             }
             for entry in report_json(inventory, cap=1, config=config)["branches"]
         }
-        report = creation_report(
-            repo, config, "fresh", labels=labels, now=time.time() + 400 * 86400
-        )
+        report = creation_report(repo, config, "fresh", labels=labels, now=later)
         texts = [
             "\n".join((*section.lines, *section.fixes))
             for section in report.sections
             if section.rule_id == rule_id
         ]
+        assert texts, f"{rule_id} gave no section: {[s.rule_id for s in report.sections]}"
         guard = BranchCreationGuardHandler()
         texts.extend(
             f"{rule.fix}\n{rule.blocked}" for rule in guard.get_rules() if rule.rule_id == rule_id
         )
-        assert texts, f"{rule_id} was not provoked"
         return texts
 
     return row
@@ -151,19 +163,28 @@ def _destructive_text(command: str) -> Row:
     return row
 
 
+#: The commands a denial quotes to name what it refused; they are not fix lines.
+_REFUSED_COMMANDS = (
+    "`git push --delete <name>` / `git push <remote> :<name>`",
+    "`git branch -D` / `git update-ref -d refs/heads/<name>`",
+)
+
+
 def _without_the_refused_command(reason: str) -> str:
-    """The reason less its header and every `<name>` template: those describe what was refused."""
+    """The reason less its header line and the quoted refused command."""
     body = "\n".join(reason.splitlines()[1:])
-    return re.sub(r"`[^`\n]*<[^`\n]*>[^`\n]*`", "", body)
+    for refused in _REFUSED_COMMANDS:
+        body = body.replace(refused, "")
+    return body
 
 
 def _session_start_text(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     _unpublished_work(repo, tmp_path)
     config = BranchesConfig()
-    inventory = build_inventory(repo, config, cache_path=None)
+    inventory = build_inventory(repo, config, now=time.time() + _AGE_SECONDS, cache_path=None)
     lines = session_summary(inventory, config, cap=1, new_session=True)
     lines.extend(render_report(inventory, config, cap=1))
-    assert any("work" in line for line in lines)
+    assert any("CONTAINED NOWHERE: work " in line for line in lines)
     return ["\n".join(lines)]
 
 
@@ -202,6 +223,8 @@ def test_the_fix_loses_nothing_and_publishes_nothing(
     rule_id: str, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     texts = ROWS[rule_id](repo, tmp_path, monkeypatch)
+    joined = "\n".join(texts)
+    assert any(route in joined for route in _LOCAL_ROUTES), f"{rule_id} names no local route"
     for text in texts:
         for what, pattern in _FORBIDDEN.items():
             assert not pattern.search(text), f"{rule_id} offers {what}:\n{text}"

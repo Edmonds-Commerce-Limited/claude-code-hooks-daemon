@@ -1205,7 +1205,7 @@ def _unpushed_commands(
     if not config.single_branch or default is None or record.name == default:
         local = (
             f"on {shlex.quote(default or 'its target branch')}: git merge --no-ff {name}",
-            daemon_cli_command_for_docs("branch-reject", "request", record.name),
+            daemon_cli_command_for_docs("branch-reject", "request", name),
         )
         if record.upstream is None:
             return local

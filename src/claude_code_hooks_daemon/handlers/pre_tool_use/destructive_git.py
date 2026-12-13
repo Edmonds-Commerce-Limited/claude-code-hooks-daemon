@@ -546,8 +546,8 @@ _BRANCH_DELETE_VERBOSE: Final[str] = (
     "and a `cd` in the same command are honoured). Anything the check cannot establish is "
     "denied. With `branches.force_removal.mode: off` only remote-tracking refs count.\n\n"
     "To proceed: merge each branch named below into its target branch, or file the "
-    f"no-value vote for it (`{_REJECT_REQUEST}`), then retry. Nothing is pushed: a push "
-    "would publish a branch no remote holds. `git branch -d` (lowercase) remains the "
+    f"no-value vote for it (`{_REJECT_REQUEST}`), then retry. Nothing is "
+    "published: no remote receives a branch it does not hold. `git branch -d` (lowercase) remains the "
     "merge-checked delete."
 )
 _WORKTREE_REMOVE_VERBOSE: Final[str] = (
@@ -932,7 +932,9 @@ class _ForceRemovalJudge:
                         advice=local_fix_routes(
                             name,
                             None,
-                            daemon_cli_command_for_docs("branch-reject", "request", name),
+                            daemon_cli_command_for_docs(
+                                "branch-reject", "request", shlex.quote(name)
+                            ),
                         ),
                     )
                 )
@@ -1066,8 +1068,10 @@ class _ForceRemovalJudge:
         note = (
             "Not removed: nothing that survives this command (another branch, a tag, a "
             "remote-tracking ref) holds this work, or it could not be checked, so it would be "
-            "lost: " + "; ".join(losses) + ". Push or merge each branch, commit or move each "
-            "path, then retry." + self._delete_first_advice()
+            "lost: "
+            + "; ".join(losses)
+            + ". Merge each branch or file its no-value vote, commit or "
+            "move each path, then retry." + self._delete_first_advice()
         )
         return rule_id, _with_principle(note)
 

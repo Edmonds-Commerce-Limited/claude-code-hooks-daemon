@@ -15,6 +15,7 @@ unpushed local ref gets no delete command.
 
 from __future__ import annotations
 
+import shlex
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -405,7 +406,7 @@ def secure_action(record: BranchRecord, inventory: BranchInventory) -> str:
     return local_fix_routes(
         record.name,
         inventory.default_branch,
-        daemon_cli_command_for_docs("branch-reject", "request", record.name),
+        daemon_cli_command_for_docs("branch-reject", "request", shlex.quote(record.name)),
     )
 
 
