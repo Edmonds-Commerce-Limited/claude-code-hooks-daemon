@@ -38,3 +38,49 @@ def test_an_unknown_name_still_matches_nothing(capsys: pytest.CaptureFixture[str
     git = _FakeGit(_UNTRACKED_ROOT_LISTING)
     assert _reap(_args(reap=True, only=["nope"]), run_fn=git) != 0
     assert git.mutations == []
+
+
+_CROSSED_LISTING = """worktree /repo
+HEAD aaa
+branch refs/heads/main
+
+worktree /repo/untracked/worktrees/x
+HEAD bbb
+branch refs/heads/y
+
+worktree /repo/untracked/worktrees/y
+HEAD ccc
+branch refs/heads/z
+"""
+
+_SHARED_BRANCH_LISTING = """worktree /repo
+HEAD aaa
+branch refs/heads/main
+
+worktree /repo/untracked/worktrees/p
+HEAD bbb
+branch refs/heads/shared
+
+worktree /repo/.claude/worktrees/q
+HEAD ccc
+branch refs/heads/shared
+"""
+
+
+def _removed(git: _FakeGit) -> list[str]:
+    return [c[2] for c in git.mutations if c[:2] == ("worktree", "remove")]
+
+
+def test_a_directory_name_wins_over_another_worktrees_branch_name() -> None:
+    git = _FakeGit(_CROSSED_LISTING)
+    _reap(_args(reap=True, only=["y"]), run_fn=git)
+    removed = _removed(git)
+    assert len(removed) == 1 and removed[0].endswith("/y")
+
+
+def test_an_ambiguous_branch_name_removes_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+    git = _FakeGit(_SHARED_BRANCH_LISTING)
+    assert _reap(_args(reap=True, only=["shared"]), run_fn=git) != 0
+    assert _removed(git) == []
+    out = capsys.readouterr().out
+    assert "p" in out and "q" in out and "more than one" in out

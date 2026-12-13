@@ -15,6 +15,7 @@ so that classification matches what the user sees inside the worktree.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from claude_code_hooks_daemon.utils.path_containment import (
@@ -38,6 +39,19 @@ def only_names_of(directory_name: str, branch: str | None) -> tuple[str, ...]:
     ``branch-sweep`` lists), so a route printed by either command works in the other.
     """
     return tuple(dict.fromkeys(name for name in (directory_name, branch) if name))
+
+
+def resolve_only_name(name: str, worktrees: Sequence[tuple[str, str | None]]) -> tuple[int, ...]:
+    """The indexes of the worktrees (directory name, branch) that ``--only name`` selects.
+
+    A directory name wins: branch names are consulted only when no directory matches,
+    so a name never selects one worktree by its directory and another by its branch.
+    More than one index means the name is ambiguous and the caller must refuse it.
+    """
+    by_directory = tuple(i for i, (directory, _) in enumerate(worktrees) if directory == name)
+    if by_directory:
+        return by_directory
+    return tuple(i for i, (_, branch) in enumerate(worktrees) if branch == name)
 
 
 def _worktree_subpath_start(relative_parts: tuple[str, ...]) -> int | None:
