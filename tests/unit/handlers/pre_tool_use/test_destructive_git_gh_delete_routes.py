@@ -181,6 +181,30 @@ def test_commands_that_delete_no_remote_branch_are_not_ours(clone: Path, command
     assert DestructiveGitHandler().matches(_input(command, clone)) is False
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -f query='mutation { deleteRef(input: {refId: \"x\"}) { __typename } }'",
+        "gh api graphql -F query=@/nonexistent/q.graphql",
+    ],
+)
+def test_a_graphql_ref_delete_is_refused_naming_the_supported_route(
+    clone: Path, command: str
+) -> None:
+    handler = DestructiveGitHandler()
+    hook_input = _input(command, clone)
+    assert handler.matches(hook_input) is True
+    result = handler.handle(hook_input)
+    assert result.decision == "deny"
+    assert result.rule == RuleID.GIT_PUSH_DELETE_REMOTE
+    assert "delete-branch --remote-only" in (result.reason or "")
+
+
+def test_a_graphql_read_is_not_ours(clone: Path) -> None:
+    command = "gh api graphql -f query='query { viewer { login } }'"
+    assert DestructiveGitHandler().matches(_input(command, clone)) is False
+
+
 def test_a_chain_judges_every_delete(clone: Path) -> None:
     handler = DestructiveGitHandler()
     command = (

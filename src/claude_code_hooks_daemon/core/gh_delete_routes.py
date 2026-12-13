@@ -14,8 +14,10 @@ caller treats as a refusal (fail closed).
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import re
+import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +31,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
+from claude_code_hooks_daemon.utils.request_memo import request_memoised
 
 API: Final[str] = "api"
 PR_CLOSE: Final[str] = "pr-close"
@@ -80,6 +83,29 @@ _METHOD_LETTER: Final[str] = "X"
 _METHOD_NAME: Final[str] = "--method"
 _DELETE_METHOD: Final[str] = "DELETE"
 _REFS_PATH: Final[str] = "git/refs"
+_GRAPHQL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"(?:https?://[^/]+)?/?graphql")
+_FIELD_OPTIONS: Final[frozenset[str]] = frozenset({"f", "F", "--field", "--raw-field"})
+_INPUT_NAME: Final[str] = "--input"
+#: The most of a query file (or request body) that is read.
+_MAX_QUERY_BYTES: Final[int] = 1024 * 1024
+#: A shell expansion in a GraphQL document, which a `$` in GraphQL's own places is not: a
+#: value that is a variable, `$(`, `${`, a backtick, `$` glued to a name, or `$` right after a brace.
+_SHELL_EXPANSION: Final[re.Pattern[str]] = re.compile(r"\A\s*\$|\$[({]|`|\w\$|[{}]\s*\$")
+_GQL_ROUTE: Final[str] = (
+    "A remote branch is deleted by name: `delete-branch --remote-only <name>`, or "
+    "`git push --delete <remote> <name>` once it is merged"
+)
+#: Comments and string literals of a GraphQL document (block strings first).
+_GQL_NOISE: Final[re.Pattern[str]] = re.compile(
+    r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*', re.DOTALL
+)
+_GQL_DELETE_REF: Final[re.Pattern[str]] = re.compile(r"\bdeleteRef\b")
+_GQL_UPDATE_REFS: Final[re.Pattern[str]] = re.compile(r"\bupdateRefs\b")
+#: An `updateRefs` whose ref updates, or one of their new values, come from a variable.
+_GQL_UPDATE_BY_VARIABLE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:afterOid|refUpdates)\s*:\s*\[?\s*\$|\bupdateRefs\s*\(\s*input\s*:\s*\$"
+)
+_ZERO_OID: Final[re.Pattern[str]] = re.compile(r"\b0{40}(?:0{24})?\b")
 
 #: `gh pr close|merge` options that take a value.
 _PR_VALUE_LETTERS: Final[str] = "cRtbFA"
@@ -228,13 +254,169 @@ def _walk_options(
     return positional, False
 
 
-def _api_routes(step: SimpleCommand, arguments: list[str]) -> list[GhDeleteRoute]:
+def _unreadable_query(why: str) -> GhDeleteUnreadable:
+    """The refusal for a GraphQL request that cannot be read, naming the supported route."""
+    return GhDeleteUnreadable(f"{why}. {_GQL_ROUTE}")
+
+
+def _working_directory(step: SimpleCommand, cwd: Path | None) -> Path:
+    """The directory ``step`` runs in, from the payload's ``cwd`` and the ``cd`` words before it.
+
+    Raises:
+        GhDeleteUnreadable: When a ``cd`` before it may not have taken effect.
+    """
+    if not step.moves_certain or None in step.directory:
+        raise _unreadable_query("a `cd` before a relative query file may not have taken effect")
+    if cwd is None:
+        raise _unreadable_query(
+            "the working directory is unknown, so a relative query file is not read"
+        )
+    base = cwd
+    for target in step.directory:
+        if target is not None:
+            base = base / Path(target).expanduser()
+    return base
+
+
+def _read_regular_file(path: Path, reading: str) -> str:
+    """The text of a regular file of at most ``_MAX_QUERY_BYTES``, never waiting on a pipe.
+
+    Raises:
+        GhDeleteUnreadable: When it is not a regular file, is too large or cannot be read.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        raise _unreadable_query(
+            f"the GraphQL {reading} file `{path}` could not be read ({exc})"
+        ) from exc
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise _unreadable_query(f"the GraphQL {reading} `{path}` is not a regular file")
+        data = handle.read(_MAX_QUERY_BYTES + 1)
+    if len(data) > _MAX_QUERY_BYTES:
+        raise _unreadable_query(
+            f"the GraphQL {reading} file `{path}` is larger than {_MAX_QUERY_BYTES} bytes"
+        )
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _unreadable_query(f"the GraphQL {reading} file `{path}` is not text ({exc})") from exc
+
+
+def _graphql_text(raw: str, reading: str, step: SimpleCommand, cwd: Path | None) -> str:
+    """The text of a GraphQL document given as ``raw``, read from a file after ``@``.
+
+    Raises:
+        GhDeleteUnreadable: When the document is a shell variable, standard input or a file
+            that cannot be read.
+    """
+    if not raw.startswith("@"):
+        if _SHELL_EXPANSION.search(_GQL_NOISE.sub(" ", raw)):
+            raise _unreadable_query(f"the GraphQL {reading} carries a shell expansion")
+        return raw
+    name = raw[1:]
+    if name in ("", "-"):
+        raise _unreadable_query(f"the GraphQL {reading} is read from standard input")
+    path = Path(name).expanduser()
+    if not path.is_absolute():
+        path = _working_directory(step, cwd) / path
+    return _read_regular_file(path, reading)
+
+
+def _graphql_body(path: str, step: SimpleCommand, cwd: Path | None) -> tuple[str, str]:
+    """The ``query`` and the ``variables`` (as JSON text) of a request body from ``--input``.
+
+    Raises:
+        GhDeleteUnreadable: When the body is unreadable, not JSON or has no query text.
+    """
+    text = _graphql_text(f"@{path}", "request body", step, cwd)
+    try:
+        body = json.loads(text)
+    except ValueError as exc:
+        raise _unreadable_query("the GraphQL request body is not JSON") from exc
+    query = body.get("query") if isinstance(body, dict) else None
+    if not isinstance(query, str):
+        raise _unreadable_query("the GraphQL request body has no query text")
+    return query, json.dumps(body.get("variables", {}))
+
+
+def _without_comments(query: str) -> str:
+    """``query`` with its comments blanked and its string literals kept."""
+
+    def keep_strings(found: re.Match[str]) -> str:
+        text = found.group(0)
+        return " " if text.startswith("#") else text
+
+    return _GQL_NOISE.sub(keep_strings, query)
+
+
+def _graphql_deletes_a_ref(query: str, supplied: Callable[[], list[str]]) -> bool:
+    """Whether a GraphQL document carries a mutation that deletes a git ref.
+
+    Comments and string literals are blanked first, so a read query that only quotes
+    the mutation's name is not taken for it. ``supplied`` yields the variable values the
+    request carries, read only when the document takes its ref updates from a variable.
+    """
+    code = _GQL_NOISE.sub(" ", query)
+    if _GQL_DELETE_REF.search(code):
+        return True
+    if not _GQL_UPDATE_REFS.search(code):
+        return False
+    if _ZERO_OID.search(_without_comments(query)):
+        return True
+    if not _GQL_UPDATE_BY_VARIABLE.search(code):
+        return False
+    values = supplied()
+    return not values or any(_ZERO_OID.search(value) for value in values)
+
+
+def _check_graphql(
+    step: SimpleCommand, cwd: Path | None, fields: Sequence[str], inputs: Sequence[str]
+) -> None:
+    """Refuse a ``gh api graphql`` request that deletes a git ref, or cannot be read.
+
+    Raises:
+        GhDeleteUnreadable: When the request deletes a ref, or its query cannot be read.
+    """
+    documents: list[str] = []
+    variables: list[str] = []
+    other_fields: list[str] = []
+    for field in fields:
+        key, _, value = field.partition("=")
+        if key == "query":
+            documents.append(_graphql_text(value, "query", step, cwd))
+        else:
+            other_fields.append(value)
+    for path in inputs:
+        query, body_variables = _graphql_body(path, step, cwd)
+        documents.append(query)
+        variables.append(body_variables)
+
+    def supplied() -> list[str]:
+        return [
+            *(_graphql_text(value, "variable", step, cwd) for value in other_fields),
+            *variables,
+        ]
+
+    for query in documents:
+        if _graphql_deletes_a_ref(query, supplied):
+            raise _unreadable_query("a GraphQL mutation deletes a ref by an id, not by its name")
+
+
+def _api_routes(step: SimpleCommand, arguments: list[str], cwd: Path | None) -> list[GhDeleteRoute]:
     """The routes of ``gh api <arguments>``: one per ref endpoint a DELETE names."""
     method: list[str] = []
+    fields: list[str] = []
+    inputs: list[str] = []
 
     def on_value(option: str, value: str) -> None:
         if option in (_METHOD_LETTER, _METHOD_NAME):
             method.append(value.removeprefix("="))
+        elif option in _FIELD_OPTIONS:
+            fields.append(value)
+        elif option == _INPUT_NAME:
+            inputs.append(value)
 
     def on_flag(_option: str, _value: str) -> None:
         return None
@@ -242,6 +424,8 @@ def _api_routes(step: SimpleCommand, arguments: list[str]) -> list[GhDeleteRoute
     positional, broken = _walk_options(
         arguments, _API_VALUE_LETTERS, _API_VALUE_NAMES, on_value, on_flag
     )
+    if any(_GRAPHQL_ENDPOINT.fullmatch(endpoint) for endpoint in positional):
+        _check_graphql(step, cwd, fields, inputs)
     names_refs = any(_REFS_PATH in argument for argument in arguments)
     if broken and names_refs:
         raise GhDeleteUnreadable("a `gh api` option is missing its value")
@@ -318,12 +502,37 @@ def _pr_route(
     return GhDeleteRoute(kind, step, repository, selector=positional[0] if positional else None)
 
 
-def gh_delete_routes(command: str) -> list[GhDeleteRoute]:
+@request_memoised()
+def _read_routes(command: str, cwd: Path | None) -> tuple[tuple[GhDeleteRoute, ...], str | None]:
+    """The routes of ``command`` and, when it cannot be read exactly, why not.
+
+    Memoised for one request, so a query file is read once however often the command
+    is asked about.
+    """
+    try:
+        return tuple(_find_routes(command, cwd)), None
+    except GhDeleteUnreadable as exc:
+        return (), str(exc)
+
+
+def gh_delete_routes(command: str, cwd: Path | None = None) -> list[GhDeleteRoute]:
     """Every ``gh`` command in ``command`` that deletes a remote branch.
+
+    Args:
+        command: The shell command line.
+        cwd: The directory the command starts in; a relative query file is read from it.
 
     Raises:
         GhDeleteUnreadable: When such a command is named but cannot be read exactly.
     """
+    routes, problem = _read_routes(command, cwd)
+    if problem is not None:
+        raise GhDeleteUnreadable(problem)
+    return list(routes)
+
+
+def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
+    """The routes of ``command``, read without memoisation."""
     if _GH not in command:
         return []
     routes: list[GhDeleteRoute] = []
@@ -335,7 +544,7 @@ def gh_delete_routes(command: str) -> list[GhDeleteRoute]:
         subcommand, rest = arguments[0], arguments[1:]
         found: list[GhDeleteRoute]
         if subcommand == API:
-            found = _api_routes(step, rest)
+            found = _api_routes(step, rest, cwd)
         elif subcommand == _PR and rest and rest[0] in _PR_VERBS:
             route = _pr_route(step, _PR_VERBS[rest[0]], rest[1:], before)
             found = [] if route is None else [route]
@@ -347,10 +556,10 @@ def gh_delete_routes(command: str) -> list[GhDeleteRoute]:
     return routes
 
 
-def names_a_gh_delete(command: str) -> bool:
+def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
     """Whether ``command`` deletes a remote branch through ``gh``; a doubt counts as yes."""
     try:
-        return bool(gh_delete_routes(command))
+        return bool(gh_delete_routes(command, cwd))
     except GhDeleteUnreadable:
         return True
 
