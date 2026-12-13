@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import shlex
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
     completion_due,
     keep_lapsed,
 )
+from claude_code_hooks_daemon.core.branch_open_pr_record import HandedPr
 from claude_code_hooks_daemon.core.branch_park import (
     EXPIRED_PARK_ROUTES,
     BranchParkError,
@@ -124,6 +125,7 @@ class StopCheck(StrEnum):
     DETACHED_UNCHECKED = "detached worktrees that could not be checked"
     NO_CREATOR_RECORD = "no creator record"
     FILED_FOR_REMOVAL = "filed for the no-value removal vote"
+    HANDED_TO_PR = "handed to an open pull request"
 
 
 @dataclass(frozen=True)
@@ -664,6 +666,7 @@ def judge_stop(
     budget: float = Timeout.GIT_STOP_GUARD_BUDGET,
     agent_cwd: Path | None = None,
     file_removal: RemovalFiler | None = None,
+    handed: Mapping[str, HandedPr] | None = None,
 ) -> StopJudgement:
     """Judge the branches this session (main thread) or this sub-agent touched.
 
@@ -676,6 +679,11 @@ def judge_stop(
     is waived, because the work continues in a fresh agent. ``agent_cwd`` is a
     stopping sub-agent's cwd: it words findings on the main checkout it shares with
     the coordinator, and notes when its own worktree cannot be told (issue 540).
+
+    ``handed`` is the runner's record of the open pull request each branch heads (Plan
+    00665 A3), read from a file by the caller: an unmerged branch whose local tip equals
+    the pull request's recorded head commit is reported as handed to it and its unpushed
+    check is skipped. Any other tip keeps the normal check. Nothing here calls gh.
     """
     try:
         touches = touched_by_session(repo, session_id)
@@ -725,6 +733,7 @@ def judge_stop(
             agent=agent,
             agent_gone=agent_gone,
             filing=filing,
+            pr=handed.get(name) if handed is not None else None,
         )
         findings.extend(found)
         incomplete = incomplete or not finished
@@ -956,6 +965,7 @@ def _judge_branch(
     agent: AgentWorktree | None = None,
     agent_gone: bool = False,
     filing: _Filing | None = None,
+    pr: HandedPr | None = None,
 ) -> tuple[list[StopFinding], bool]:
     """The findings on one branch, and whether every check could run.
 
@@ -983,6 +993,7 @@ def _judge_branch(
         overdue=overdue,
         agent=agent,
         filing=filing,
+        pr=pr,
     )
     if agent_gone and subagent and _in_main_worktree(record, budget, agent) is True:
         found = [f for f in found if f.check != StopCheck.DIRTY]
@@ -1042,6 +1053,7 @@ def _branch_findings(
     overdue: CompletionKeep | None,
     agent: AgentWorktree | None,
     filing: _Filing | None = None,
+    pr: HandedPr | None = None,
 ) -> tuple[list[StopFinding], bool]:
     """Every check on one branch, before a sub-agent's shared-checkout findings are eased."""
     tip = record.local_tip or ""
@@ -1103,6 +1115,21 @@ def _branch_findings(
     if config.single_branch and _ephemeral_record(repo, record.name):
         landing, judged = _ephemeral_findings(repo, record, inventory, config)
         return [*findings, *landing], finished and judged
+    # Handed over only when the pull request's head IS this branch's tip: a string compare,
+    # no git. Commits ahead of it, or a same-named head elsewhere, fall to the unpushed check.
+    if pr is not None and tip and pr.head_sha == tip:
+        findings.append(
+            StopFinding(
+                record.name,
+                StopCheck.HANDED_TO_PR,
+                tip,
+                (),
+                advisory=True,
+                note=f"pull request #{pr.number} into {pr.base} is open with it as head; "
+                "its lane owns it from here",
+            )
+        )
+        return findings, finished
     mode = config.stop_guard.unpushed_subagent if subagent and full else "block"
     if mode == "off" or _handed_over_by_park(repo, record, config, budget):
         return findings, finished
