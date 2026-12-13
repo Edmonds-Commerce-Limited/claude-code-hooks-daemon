@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
     KeptWork,
     completion_due,
     kept_branch_names,
+    read_branch_keeps,
     read_completion_keeps,
     standing_kept_work,
 )
@@ -968,6 +969,29 @@ def _parked_pool_lines(
     return lines, fixes
 
 
+def _without_standing_keeps(
+    repo: Path, config: BranchesConfig, merged: list[_Work], moment: float
+) -> list[_Work]:
+    """The merged work that still counts against the cap: a standing keep leaves the count.
+
+    A keep with a recorded reason, inside ``branches.merged.max_age_days``, frees its
+    slot (N796); a work whose every name stands kept leaves, so a twin with no keep holds
+    it in. The keep notes are read offline; unreadable notes leave everything counted.
+    """
+    if not merged:
+        return merged
+    wanted = {name: work.tips for work in merged for name in work.names}
+    keeps = read_branch_keeps(repo, wanted, config.remote)
+    max_age = config.effective_pool_max_age(Pool.MERGED)
+
+    def standing(name: str) -> bool:
+        keep = keeps.get(name)
+        # A keep stamped by a fast clock counts as made now: its age is never negative.
+        return keep is not None and max(0.0, moment - keep.at) / _SECONDS_PER_DAY < max_age
+
+    return [work for work in merged if not all(standing(name) for name in work.names)]
+
+
 def _stale_merged(merged: list[_Work]) -> list[_Work]:
     """Merged work the labels snapshot marks stale (unkept or lapsed) at its current tip."""
     return [work for work in merged if work.stale]
@@ -1191,6 +1215,7 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
+    groups[Pool.MERGED] = _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
     counts = {pool: len(works) for pool, works in groups.items()}
     counts[Pool.OPEN] = charge_streams(stacks, config.wip.stack_max_depth)
     return PoolsReading(groups, counts, stacks)
@@ -1292,7 +1317,9 @@ def creation_report(
     over_parked = config.parked.mode != "off" and (
         len(parked) >= config.effective_pool_cap(Pool.PARKED) or bool(stale_parked)
     )
-    merged = [work for work in all_groups if work.pool == Pool.MERGED]
+    merged = _without_standing_keeps(
+        repo, config, [work for work in all_groups if work.pool == Pool.MERGED], moment
+    )
     stale_merged = _stale_merged(merged)
     over_merged = config.merged.mode != "off" and (
         len(merged) >= config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)
