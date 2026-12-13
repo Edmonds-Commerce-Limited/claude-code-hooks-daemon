@@ -4,6 +4,7 @@ One constant so the WIP-cap, dormancy, Stop-guard, force-removal and
 evacuation denials, and their handler guidance, cannot drift apart.
 """
 
+import shlex
 from typing import Final
 
 BRANCH_LIMIT_PRINCIPLE: Final[str] = (
@@ -31,6 +32,22 @@ POOL_PARK_CLAUSE: Final[str] = (
     "park it only as a short, bounded pause, with a reason "
     "(parking publishes nothing: a branch never pushed stays local)"
 )
+
+
+def local_fix_routes(name: str, target: str | None, vote_command: str) -> str:
+    """The fix for an unmerged branch no remote holds: local routes only, nothing published.
+
+    Merge it into its target branch, or file the no-value vote. A push is never in this
+    text: publishing an unpublished branch is not a fix a refusal may offer. The name is
+    shell-quoted in the merge command; ``vote_command`` arrives built, so the caller quotes
+    the name it passes there.
+    """
+    return (
+        f"merge `{name}` into {target or 'its target branch'} "
+        f"(`git merge --no-ff {shlex.quote(name)}` there), or file the no-value vote "
+        f"(`{vote_command}`)"
+    )
+
 
 #: Branch-name globs that read as a recovery copy. No recovery copy is kept (merged
 #: means done and safe), so such a branch is pointed at merging or the no-value

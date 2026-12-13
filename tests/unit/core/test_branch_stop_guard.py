@@ -340,8 +340,31 @@ class TestUnpushed:
         judgement = _judge(repo)
         assert _checks(judgement) == {("work", StopCheck.UNPUSHED)}
         finding = judgement.findings[0]
-        assert any("git push -u origin work" in c for c in finding.commands)
+        assert any("git merge --no-ff work" in c for c in finding.commands)
+        assert any("branch-reject request work" in c for c in finding.commands)
+        assert not any("push" in c for c in finding.commands)
         assert not finding.advisory
+
+    @staticmethod
+    def _published_then_advanced(repo: Path) -> None:
+        _branch(repo, "work")
+        _git(repo, "push", "-q", "origin", "work")
+        _git(repo, "branch", "-q", "--set-upstream-to=origin/work", "work")
+        _git(repo, "checkout", "-q", "work")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "more work")
+        _git(repo, "checkout", "-q", "main")
+        _touch(repo, "work")
+
+    def test_a_branch_with_an_upstream_may_also_be_pushed(self, repo: Path) -> None:
+        self._published_then_advanced(repo)
+        finding = _judge(repo).findings[0]
+        assert "git push origin work" in finding.commands
+
+    def test_a_push_remote_block_removes_the_push_line(self, repo: Path) -> None:
+        self._published_then_advanced(repo)
+        _git(repo, "config", "branch.work.pushRemote", "no-public-push")
+        finding = _judge(repo).findings[0]
+        assert not any("push" in c for c in finding.commands)
 
     def test_a_branch_touched_then_switched_away_from_is_still_judged(self, repo: Path) -> None:
         _git(repo, "checkout", "-q", "-b", "work")

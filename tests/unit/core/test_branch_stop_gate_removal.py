@@ -64,12 +64,13 @@ def test_a_refused_filing_falls_back_to_the_push_demand(
     _work(repo, "work", creator=f"{SESSION}:{AGENT}")
     reason, _ = _stop(repo, tmp_path, agent=AGENT)
     assert reason is not None
-    assert "git push -u origin work" in reason
+    assert "git merge --no-ff work" in reason
+    assert "git push" not in reason
 
 
 def test_the_main_thread_files_nothing(repo: Path, tmp_path: Path) -> None:
     _work(repo, "work", creator=f"{SESSION}:")
     reason, _ = _stop(repo, tmp_path, agent=None)
     assert reason is not None
-    assert "git push" in reason
+    assert "git merge --no-ff work" in reason
     assert not (main_checkout(repo) / BranchesConfig().reject.state_dir).exists()

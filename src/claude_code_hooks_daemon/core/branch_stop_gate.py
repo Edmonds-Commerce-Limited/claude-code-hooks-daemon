@@ -78,7 +78,7 @@ _WORKTREES_KEY: Final[str] = "worktrees_last"
 _UNPUSHED_KEY: Final[str] = "unpushed"
 _UNPUSHED_RECORD: Final[str] = "left unpushed"
 _UNPUSHED_TRUTH: Final[str] = (
-    "The work is intact locally; what is missing is a push, or a branch-park with a reason."
+    "The work is intact locally; what is missing is a merge, or a branch-park with a reason."
 )
 #: State key: the branches the last stop let through as in flight with a live agent.
 _IN_FLIGHT_KEY: Final[str] = "in_flight"

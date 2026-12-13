@@ -213,7 +213,9 @@ class TestReport:
             text.index("Parked"),
         ]
         assert order == sorted(order)
-        assert "git push -u origin lost" in text
+        assert "git merge --no-ff lost" in text
+        assert "branch-reject request lost" in text
+        assert "git push" not in text
         assert "bin/hooks-daemon delete-branch merged-a" in text
         assert "branch -D" not in text
         assert "Open work: 3 of 10 (branches.wip.cap)" in text
@@ -289,7 +291,8 @@ class TestSessionSummary:
     def test_new_session_reports_everything(self, inventory: BranchInventory) -> None:
         text = "\n".join(branch_sweep.session_summary(inventory, _CONFIG, cap=10, new_session=True))
         assert "CONTAINED NOWHERE: lost" in text
-        assert "git push -u origin lost" in text
+        assert "git merge --no-ff lost" in text
+        assert "git push" not in text
         assert "1 merged branch" in text
         assert "bin/hooks-daemon branch-sweep" in text
         assert "Dormant: idle-pushed: advisory, 9d old" in text

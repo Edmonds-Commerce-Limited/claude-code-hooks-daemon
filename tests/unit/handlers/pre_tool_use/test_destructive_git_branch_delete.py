@@ -123,19 +123,21 @@ class TestUnpushedBranchIsDenied:
         reason = _reason(handler, "git branch -D local-only", work)
         assert "R-GIT-BRANCH-FORCE-DELETE" in reason
         assert "local-only" in reason
-        assert "git push -u origin local-only" in reason
+        assert "git merge --no-ff local-only" in reason
+        assert "branch-reject request local-only" in reason
+        assert "git push" not in reason
 
     def test_mixed_list_names_only_the_unpushed_branch(
         self, handler: DestructiveGitHandler, work: Path
     ) -> None:
         reason = _reason(handler, "git branch -D pushed local-only pushed2", work)
-        assert "git push -u origin local-only" in reason
-        assert "git push -u origin pushed" not in reason
+        assert "git merge --no-ff local-only" in reason
+        assert "git merge --no-ff pushed" not in reason
 
     def test_two_unpushed_are_both_named(self, handler: DestructiveGitHandler, work: Path) -> None:
         reason = _reason(handler, "git branch -D local-only local-only2", work)
-        assert "`local-only` (push it: `git push -u origin local-only`)" in reason
-        assert "`local-only2` (push it: `git push -u origin local-only2`)" in reason
+        assert "git merge --no-ff local-only`" in reason
+        assert "git merge --no-ff local-only2`" in reason
 
     @pytest.mark.parametrize(
         "command",
@@ -149,7 +151,7 @@ class TestUnpushedBranchIsDenied:
     def test_two_option_spellings_are_judged_too(
         self, handler: DestructiveGitHandler, work: Path, command: str
     ) -> None:
-        assert "git push -u origin local-only" in _reason(handler, command, work)
+        assert "git merge --no-ff local-only" in _reason(handler, command, work)
 
     def test_plain_merge_checked_delete_is_not_this_handlers_business(
         self, handler: DestructiveGitHandler, work: Path
@@ -161,7 +163,7 @@ class TestUnpushedBranchIsDenied:
         self, handler: DestructiveGitHandler, work: Path
     ) -> None:
         reason = _reason(handler, "git update-ref -d refs/heads/local-only", work)
-        assert "git push -u origin local-only" in reason
+        assert "git merge --no-ff local-only" in reason
 
     def test_unknown_branch_is_denied(self, handler: DestructiveGitHandler, work: Path) -> None:
         reason = _reason(handler, "git branch -D no-such-branch", work)
@@ -174,7 +176,7 @@ class TestUnpushedBranchIsDenied:
         _commit(work, "extra")
         _git(work, "checkout", "main")
         reason = _reason(handler, "git branch -D pushed", work)
-        assert "git push -u origin pushed" in reason
+        assert "git merge --no-ff pushed" in reason
 
 
 class TestRepositoryJudged:
@@ -309,7 +311,7 @@ class TestFailClosed:
         self, handler: DestructiveGitHandler, work: Path
     ) -> None:
         reason = _reason(handler, "git branch -D pushed && git branch -D local-only", work)
-        assert "git push -u origin local-only" in reason
+        assert "git merge --no-ff local-only" in reason
 
     def test_prose_mentioning_the_command_is_not_trusted(
         self, handler: DestructiveGitHandler, work: Path
@@ -323,7 +325,8 @@ class TestGuidanceDescribesTheNewBehaviour:
         rule = next(r for r in handler.get_rules() if r.rule_id == "R-GIT-BRANCH-FORCE-DELETE")
         text = f"{rule.why} {rule.fix} {rule.verbose}"
         assert "remote" in text
-        assert "git push -u origin" in text
+        assert "git push" not in text
+        assert "branch-reject request" in text
         assert "ask the user" not in rule.fix.lower()
 
     def test_claude_md_row_describes_remote_condition(self, handler: DestructiveGitHandler) -> None:
@@ -336,5 +339,6 @@ class TestGuidanceDescribesTheNewBehaviour:
         branch_tests = [t for t in handler.get_acceptance_tests() if "branch" in t.title.lower()]
         assert branch_tests
         assert all(
-            any("push" in pattern for pattern in t.expected_message_patterns) for t in branch_tests
+            any("branch-reject" in pattern for pattern in t.expected_message_patterns)
+            for t in branch_tests
         )
