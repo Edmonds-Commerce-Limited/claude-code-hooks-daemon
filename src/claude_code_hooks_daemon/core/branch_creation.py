@@ -54,7 +54,9 @@ from claude_code_hooks_daemon.core.branch_keep import (
     COMPLETION_OVERDUE,
     KeptWork,
     completion_due,
+    keep_lapsed,
     kept_branch_names,
+    read_branch_keeps,
     read_completion_keeps,
     standing_kept_work,
 )
@@ -72,6 +74,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    sits_at_a_target_tip,
     unstarted_names,
 )
 from claude_code_hooks_daemon.core.branch_stacks import (
@@ -579,10 +582,15 @@ def _unstarted_refnames(
     creation time instead, so it is held open only while young: the guard over-counts
     open work rather than under-counting it, the direction this module already takes.
     """
+    target_refs = set(_default_targets(config, refs, default))
+    target_tips = {ref.tip for ref in refs if ref.refname in target_refs}
     candidates = {
         ref.name: ref
         for ref in refs
-        if ref.local and ref.refname in merged and is_work_branch(ref.name, config, default)
+        if ref.local
+        and ref.refname in merged
+        and is_work_branch(ref.name, config, default)
+        and sits_at_a_target_tip(ref.tip, target_tips)
     }
     if not candidates:
         return set()
@@ -968,6 +976,28 @@ def _parked_pool_lines(
     return lines, fixes
 
 
+def _without_standing_keeps(
+    repo: Path, config: BranchesConfig, merged: list[_Work], moment: float
+) -> list[_Work]:
+    """The merged work that still counts against the cap: a standing keep leaves the count.
+
+    A keep with a recorded reason, inside ``branches.merged.max_age_days``, frees its
+    slot (N796); a work whose every name stands kept leaves, so a twin with no keep holds
+    it in. The keep notes are read offline; unreadable notes leave everything counted.
+    """
+    if not merged:
+        return merged
+    wanted = {name: work.tips for work in merged for name in work.names}
+    keeps = read_branch_keeps(repo, wanted, config.remote)
+    max_age = config.effective_pool_max_age(Pool.MERGED)
+
+    def standing(name: str) -> bool:
+        keep = keeps.get(name)
+        return keep is not None and not keep_lapsed(keep.at, now=moment, max_age_days=max_age)
+
+    return [work for work in merged if not all(standing(name) for name in work.names)]
+
+
 def _stale_merged(merged: list[_Work]) -> list[_Work]:
     """Merged work the labels snapshot marks stale (unkept or lapsed) at its current tip."""
     return [work for work in merged if work.stale]
@@ -1192,6 +1222,11 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
     counts = {pool: len(works) for pool, works in groups.items()}
+    # A standing keep leaves the merged COUNT only; the branch stays a member of the pool,
+    # as it is in the sweep's inventory (see work_pools).
+    counts[Pool.MERGED] = len(
+        _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
+    )
     counts[Pool.OPEN] = charge_streams(stacks, config.wip.stack_max_depth)
     return PoolsReading(groups, counts, stacks)
 
@@ -1292,7 +1327,9 @@ def creation_report(
     over_parked = config.parked.mode != "off" and (
         len(parked) >= config.effective_pool_cap(Pool.PARKED) or bool(stale_parked)
     )
-    merged = [work for work in all_groups if work.pool == Pool.MERGED]
+    merged = _without_standing_keeps(
+        repo, config, [work for work in all_groups if work.pool == Pool.MERGED], moment
+    )
     stale_merged = _stale_merged(merged)
     over_merged = config.merged.mode != "off" and (
         len(merged) >= config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)

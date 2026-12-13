@@ -557,13 +557,25 @@ class TestBudgetAndCache:
         for name in ("cherry", "live", "dormant-nowhere", "parked", "twin-a"):
             assert records[name].state == BranchState.UNCLASSIFIED, name
             assert records[name].ahead is None
-        # A merged-looking branch needs the batched reflog read to rule out "just created",
-        # so with no budget left it is unclassified too (fail closed), with the budget's reason.
-        for name in ("merged-default", "merged-line"):
-            assert records[name].state == BranchState.UNCLASSIFIED, name
-            assert records[name].reason == BUDGET_REASON
+        # merged-default sits behind main's tip, where a branch counts as merged, not as
+        # just created, so no reflog is read and the spent budget cannot touch it.
+        assert records["merged-default"].state == BranchState.MERGED_DEFAULT
+        # merged-line IS release/x's tip: ruling out "just created" needs the batched
+        # reflog read, so with no budget left it fails closed with the budget's reason.
+        assert records["merged-line"].state == BranchState.UNCLASSIFIED
+        assert records["merged-line"].reason == BUDGET_REASON
         assert records["main"].state == BranchState.DEFAULT
         assert records["users/alice"].state == BranchState.EXEMPT
+
+    def test_zero_budget_leaves_a_branch_at_the_tip_unclassified(self, repo: Path) -> None:
+        """At the default's current tip the reflog read is needed, so a spent budget fails closed."""
+        _git(repo, "branch", "tip-fresh", "origin/main")
+        try:
+            records = build_inventory(repo, _with("sweep", budget_ms=0), now=NOW).records
+        finally:
+            _git(repo, "branch", "-D", "tip-fresh")
+        assert records["tip-fresh"].state == BranchState.UNCLASSIFIED
+        assert records["tip-fresh"].reason == BUDGET_REASON
 
     def test_cache_is_written(self, repo: Path, inventory: BranchInventory) -> None:
         data = json.loads((repo / CACHE_RELATIVE_PATH).read_text())

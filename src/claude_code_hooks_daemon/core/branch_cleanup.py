@@ -1235,10 +1235,12 @@ def clean_sweep(
     worktrees = {name: record.path for name, record in worktree_records.items()}
     other_side = other_side_skips(classified_worktrees)
     untracked_dir = untracked if untracked is not None else get_untracked_dir(repo)
-    # The inventory already holds a just-created branch open, so only the other
-    # readings are asked here; the harness directory stays an owner signal for a sweep.
+    # The inventory holds a just-created branch open only while it sits at the default's
+    # current tip; once main advances it counts as merged. Deletion therefore keeps its
+    # own age-based young-branch reading here; the harness directory stays an owner
+    # signal for a sweep.
     check = live_check or default_live_check(
-        repo, config, untracked=untracked_dir, judge_unstarted=False, harness_directory=True
+        repo, config, untracked=untracked_dir, harness_directory=True
     )
     owned = {
         name: why

@@ -323,6 +323,16 @@ def test_rule_fixes_and_guidance_never_offer_an_unproven_delete(
     assert "short, bounded" in guidance
 
 
+def test_wip_cap_text_states_the_grace_dependency(handler: BranchCreationGuardHandler) -> None:
+    """N649: the deny is at cap + grace, so a grace of 0 denies at the cap and the text says so."""
+    by_id = {rule.rule_id: rule for rule in handler.get_rules()}
+    guidance = handler.get_claude_md()
+    assert guidance is not None
+    for text in (by_id["R-BRANCH-WIP-CAP"].blocked, guidance):
+        assert "grace of 0" in text
+        assert "at the cap itself it only warns" not in text.split("PARKED")[0]
+
+
 def test_rules_guidance_and_acceptance_tests(handler: BranchCreationGuardHandler) -> None:
     assert [rule.rule_id for rule in handler.get_rules()] == [
         "R-BRANCH-WIP-CAP",

@@ -1,7 +1,7 @@
 """Deny creating a branch while the open work branches are past the cap (Plan 00558 Task 4.2).
 
-The deny starts at ``branches.wip.cap`` plus ``wip.creation_grace``; at the cap
-itself the guard only warns.
+The deny starts at ``branches.wip.cap`` plus ``wip.creation_grace``; below that the
+guard only warns, so with a grace of 0 it denies at the cap itself.
 
 Two routes create a branch from a tool call: a git command (``switch -c``,
 ``checkout -b``, ``branch <n>``, ``worktree add``, or ``scripts/setup_worktree.sh <n>``,
@@ -75,8 +75,8 @@ _JOURNAL_FLAG = "--journal"
 
 
 class BranchCreationGuardHandler(PreToolUseHandlerBase):
-    """Hold the open work branches to ``branches.wip.cap`` (``wip.creation_grace`` past it
-    the deny starts; at the cap it warns); warn on likely duplicates."""
+    """Hold the open work branches to ``branches.wip.cap`` (the deny starts ``wip.creation_grace``
+    past it, so at a grace of 0 at the cap; below that it warns); warn on likely duplicates."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -89,7 +89,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         self._rule = Rule(
             rule_id=RuleID.BRANCH_WIP_CAP,
             blocked="creating a branch while the open work branches are past `branches.wip.cap` "
-            "plus `wip.creation_grace` (at the cap itself it only warns)",
+            "plus `wip.creation_grace` (it only warns below that point, so with a grace of 0 "
+            "it denies at the cap)",
             why="Work that is started and never finished piles up as branches nobody "
             "returns to; the cap makes an agent finish before it starts",
             fix=f"Finish (merge) one of the listed branches, {POOL_PARK_CLAUSE}, or delete it "
@@ -419,8 +420,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "Creating a branch (`git switch -c`, `checkout -b`, `branch <name>`, "
             '`worktree add`, `scripts/setup_worktree.sh <name>`, or an Agent dispatch with `isolation: "worktree"`) is '
             "denied while a pool is full: OPEN work at `branches.wip.cap` plus "
-            "`branches.wip.creation_grace` (the cap itself only warns; the stop gate and "
-            "session start carry that pressure), PARKED "
+            "`branches.wip.creation_grace` (below that it only warns, so with a grace of 0 it "
+            "denies at the cap; the stop gate holds a stop only past the same point, and "
+            "session start carries the pressure), PARKED "
             "branches past `branches.parked.cap` (or one parked past "
             "`branches.parked.max_age_days`), MERGED branches past `branches.merged.cap` "
             "(at either cap itself it only warns; or one unkept or kept past `branches.merged.max_age_days`). Each pool "

@@ -93,6 +93,11 @@ _AGENT_TREE_UNKNOWN_NOTE: Final[str] = (
     "checkout this branch is in is reported, not held against it"
 )
 
+#: Why a judgement that ran to the end of its branches can still be incomplete.
+_INCOMPLETE_REASON: Final[str] = (
+    "a git call failed or the judging time budget ran out before every check ran"
+)
+
 _DONE_STATES = frozenset(
     {BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE, BranchState.PATCH_EQUIVALENT}
 )
@@ -167,6 +172,8 @@ class StopJudgement:
     findings: tuple[StopFinding, ...]
     tips: dict[str, str]
     incomplete: bool = False
+    #: Why it did not finish (empty when it did): an unjudged branch is allowed, never silently.
+    incomplete_reason: str = ""
     #: The branches judged in full: those the stopping thread itself touched. Carried
     #: so the gate hands one over only on a queue record or a git lock, from this read.
     own: frozenset[str] = frozenset()
@@ -353,6 +360,8 @@ def _is_kept(record: BranchRecord, config: BranchesConfig) -> bool:
     if record.kept_reason is None:
         return False
     if record.kept_at is None:
+        # Unreachable from the inventory, which sets ``kept_reason`` and ``kept_at``
+        # together; a keep with no date is held, the safe reading.
         return True
     max_age = config.effective_pool_max_age(Pool.MERGED)
     return not keep_lapsed(record.kept_at, now=time.time(), max_age_days=max_age)
@@ -593,7 +602,8 @@ def _pressure_findings(
 
     Each follows its pool's mode as the creation guard does: ``off`` reports
     nothing and ``warn`` reports an advisory finding that does not hold the stop
-    (Plan 00618 D-1). The pool is counted by :func:`open_work_count`, so names on
+    (Plan 00618 D-1). The open pool holds the stop only past ``cap +
+    wip.creation_grace``, the same point the creation guard refuses at. The pool is counted by :func:`open_work_count`, so names on
     one tip count once, as in every other open-work count (Plan 00618 D-2).
     """
     if pool_of(record.state) != Pool.OPEN:
@@ -601,7 +611,7 @@ def _pressure_findings(
     tip = record.local_tip or ""
     findings: list[StopFinding] = []
     dormancy = config.dormancy.mode
-    if dormancy != "off" and record.dormancy_stage == DormancyStage.BLOCK:
+    if dormancy != "off" and _past_block_stage(record, config):
         findings.append(
             StopFinding(
                 record.name,
@@ -612,17 +622,35 @@ def _pressure_findings(
             )
         )
     wip = config.wip.mode
-    if wip != "off" and open_work_count(inventory) > config.effective_wip_cap():
+    cap = config.effective_wip_cap()
+    count = open_work_count(inventory)
+    if wip != "off" and count > cap:
+        # The creation guard refuses a branch at ``cap + creation_grace``, so the pool a
+        # session may legitimately leave is that many; past it the stop holds. Between the
+        # cap and that point the pool is reported, never held.
         findings.append(
             StopFinding(
                 record.name,
                 StopCheck.OVER_CAP,
                 tip,
                 _park_commands(record),
-                advisory=wip == "warn",
+                advisory=wip == "warn" or count <= cap + config.wip.creation_grace,
             )
         )
     return findings
+
+
+def _past_block_stage(record: BranchRecord, config: BranchesConfig) -> bool:
+    """Whether the branch is idle for the dormancy block age, whichever mode reports it.
+
+    The inventory stages a branch ``BLOCK`` only in ``block`` mode; under ``warn`` the
+    same age is staged ``NOISY``, so the age is read from the record there (N650).
+    """
+    if record.dormancy_stage == DormancyStage.BLOCK:
+        return True
+    if config.dormancy.mode != "warn" or record.age_days is None:
+        return False
+    return record.age_days >= config.dormancy.effective_days[2]
 
 
 def judge_stop(
@@ -658,7 +686,9 @@ def judge_stop(
             reason="branch_stop_guard: the touch records are unreadable, so no branch can "
             "be judged; the stop is allowed rather than held on a git failure",
         )
-        return StopJudgement((), {}, incomplete=True)
+        return StopJudgement(
+            (), {}, incomplete=True, incomplete_reason=f"the touch records are unreadable ({exc})"
+        )
     own, owned = _scope(touches, agent_id)
     overdue = _overdue_keeps(repo, config, own | owned, inventory.default_branch)
     clock = _Budget(budget, repo)
@@ -715,6 +745,7 @@ def judge_stop(
         tuple(findings),
         tips,
         incomplete,
+        incomplete_reason=_INCOMPLETE_REASON if incomplete else "",
         own=frozenset(own),
         touched_by={name: frozenset(touches[name]) for name in tips},
     )

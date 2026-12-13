@@ -243,8 +243,8 @@ def group_records(inventory: BranchInventory) -> SweepGroups:
     )
 
 
-def _pool_units(inventory: BranchInventory, pool: Pool) -> list[WorkUnit]:
-    """The work units of ``pool``: names linked by ``same_tip_as`` are one unit.
+def _pool_clusters(inventory: BranchInventory, pool: Pool) -> list[tuple[WorkUnit, frozenset[str]]]:
+    """Each work unit of ``pool`` with every name it holds: ``same_tip_as`` links are one unit.
 
     A unit is named by its first name; its tips are every local and remote tip
     of its names.
@@ -253,22 +253,43 @@ def _pool_units(inventory: BranchInventory, pool: Pool) -> list[WorkUnit]:
         name: record for name, record in inventory.records.items() if pool_of(record.state) == pool
     }
     seen: set[str] = set()
-    units: list[WorkUnit] = []
+    clusters: list[tuple[WorkUnit, frozenset[str]]] = []
     for name in sorted(work):
         if name in seen:
             continue
         tips: set[str] = set()
+        names: set[str] = set()
         pending = [name]
         while pending:
             current = pending.pop()
             if current in seen or current not in work:
                 continue
             seen.add(current)
+            names.add(current)
             record = work[current]
             tips.update(tip for tip in (record.local_tip, record.remote_tip) if tip is not None)
             pending.extend(record.same_tip_as)
-        units.append(WorkUnit(name, frozenset(tips)))
-    return units
+        clusters.append((WorkUnit(name, frozenset(tips)), frozenset(names)))
+    return clusters
+
+
+def _pool_units(inventory: BranchInventory, pool: Pool) -> list[WorkUnit]:
+    """The work units of ``pool``: names linked by ``same_tip_as`` are one unit."""
+    return [unit for unit, _names in _pool_clusters(inventory, pool)]
+
+
+def _standing_keep(record: BranchRecord) -> bool:
+    """A merged branch whose keep has a recorded reason and has not lapsed (N796)."""
+    return record.kept_reason is not None and not record.stale
+
+
+def _merged_charge(inventory: BranchInventory) -> int:
+    """The merged pool's count: a unit whose every name stands kept leaves the cap count."""
+    return sum(
+        1
+        for _unit, names in _pool_clusters(inventory, Pool.MERGED)
+        if not all(_standing_keep(inventory.records[name]) for name in names)
+    )
 
 
 def open_stacks(inventory: BranchInventory) -> tuple[WorkStack, ...]:
@@ -282,9 +303,12 @@ def pool_count(inventory: BranchInventory, pool: Pool) -> int:
     Membership is the record's state (:func:`pool_of`); an unclassified
     branch is open work. Names of one pool linked by ``same_tip_as`` count as
     one. The open pool counts a stack once (:func:`branch_stacks.open_work_charge`).
+    The merged pool leaves out a branch kept with a reason inside its age (N796).
     """
     if pool == Pool.OPEN:
         return open_work_charge(open_stacks(inventory), inventory.stack_max_depth)
+    if pool == Pool.MERGED:
+        return _merged_charge(inventory)
     return len(_pool_units(inventory, pool))
 
 
@@ -432,12 +456,18 @@ def _done_line(
     )
 
 
+def _kept_date(epoch: int) -> str:
+    """The UTC date a keep was recorded."""
+    return time.strftime("%Y-%m-%d", time.gmtime(epoch))
+
+
 def _keep_text(record: BranchRecord, config: BranchesConfig) -> str:
     """The keep and stale suffix of a merged line."""
     max_age = f"branches.merged.max_age_days {config.effective_pool_max_age(Pool.MERGED)}"
     text = ""
     if record.kept_reason is not None:
-        text += f", kept: {record.kept_reason} (by {record.kept_by})"
+        kept_on = "" if record.kept_at is None else f" on {_kept_date(record.kept_at)}"
+        text += f", kept: {record.kept_reason} (by {record.kept_by}{kept_on})"
     if record.stale:
         if record.kept_reason is not None:
             text += f", STALE (keep lapsed, past {max_age})"

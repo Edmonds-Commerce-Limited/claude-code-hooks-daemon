@@ -77,7 +77,8 @@ class RuleID:
     GIT_COMMIT_AMEND: str = "R-GIT-COMMIT-AMEND"
 
     #: creating a branch while the open work branches are past ``branches.wip.cap`` plus
-    #: ``wip.creation_grace`` (at the cap itself it only warns).
+    #: ``wip.creation_grace`` (up to the grace past the cap it only warns; with a grace
+    #: of 0 it denies at the cap).
     BRANCH_WIP_CAP: str = "R-BRANCH-WIP-CAP"
 
     #: creating a named branch in a ``branches.mode: single-branch`` repository.

@@ -2375,8 +2375,10 @@ BRANCH_DEFAULT_AUTO = "auto"
 BRANCH_MODE_FEATURE: Literal["feature-branch"] = "feature-branch"
 BRANCH_MODE_SINGLE: Literal["single-branch"] = "single-branch"
 
-#: ``branches.wip.stack_max_depth`` default (Plan 00594 Task 4.6, DESIGN.md 7.1).
-DEFAULT_STACK_MAX_DEPTH = 5
+#: ``branches.wip.stack_max_depth`` default (Plan 00594 Task 4.6, DESIGN.md 7.1). Small on
+#: purpose (N687): a branch cut from a work branch is a stack link in git's eyes, real or not,
+#: so the discount a stack can earn must stay too small to stretch the cap far.
+DEFAULT_STACK_MAX_DEPTH = 2
 
 
 class BranchLadderConfig(BaseModel):
