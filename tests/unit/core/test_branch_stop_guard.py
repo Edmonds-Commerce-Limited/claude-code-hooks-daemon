@@ -17,7 +17,11 @@ from claude_code_hooks_daemon.core import branch_stop_guard as stop_guard_module
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_keep import CompletionKeep, keep_branch
 from claude_code_hooks_daemon.core.branch_park import park_branch, park_history_for
-from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY, touched_by_session
+from claude_code_hooks_daemon.core.branch_records import (
+    CREATOR_KEY,
+    TOUCHED_KEY,
+    touched_by_session,
+)
 from claude_code_hooks_daemon.core.branch_reject import (
     Inventory,
     RejectRequest,
@@ -45,6 +49,11 @@ def _git(repo: Path, *args: str) -> str:
 
 def _touch(repo: Path, branch: str, agent: str = "") -> None:
     _git(repo, "config", "--add", f"branch.{branch}.{TOUCHED_KEY}", f"{SESSION}:{agent}")
+    # The touch recorder names the first agent to touch a branch as its creator (Plan 00665 F2).
+    key = f"branch.{branch}.{CREATOR_KEY}"
+    absent = subprocess.run(["git", "-C", str(repo), "config", "--get", key], check=False)
+    if agent and absent.returncode != 0:
+        _git(repo, "config", key, f"{SESSION}:{agent}")
 
 
 @pytest.fixture

@@ -4,7 +4,22 @@ from __future__ import annotations
 
 import pytest
 
+from claude_code_hooks_daemon.constants.protocol import (
+    TEAMCHAT_KIT_ENV_VAR,
+    TEAMCHAT_RUNTIME_ENV_VAR,
+)
 from claude_code_hooks_daemon.utils import git_sync
+
+
+@pytest.fixture(autouse=True)
+def no_team_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run every CLI test as a session in no team, whatever seat the host session holds.
+
+    ``branch-reject request`` reads the caller's seat from the environment (Plan 00665 A7);
+    a test that needs a seat sets its own.
+    """
+    monkeypatch.delenv(TEAMCHAT_RUNTIME_ENV_VAR, raising=False)
+    monkeypatch.delenv(TEAMCHAT_KIT_ENV_VAR, raising=False)
 
 
 @pytest.fixture

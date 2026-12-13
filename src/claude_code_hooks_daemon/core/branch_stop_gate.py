@@ -32,7 +32,13 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
 )
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
-from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
+from claude_code_hooks_daemon.core.branch_removal_request import RemovalNotFiled, file_removal
+from claude_code_hooks_daemon.core.branch_stop_guard import (
+    FilingOutcome,
+    StopCheck,
+    StopFinding,
+    judge_stop,
+)
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_load import (
@@ -421,6 +427,28 @@ def _without_cited_over_cap(
     return [f for f in blocking if f.check != StopCheck.OVER_CAP]
 
 
+def _removal_filer(repo: Path, branches: BranchesConfig) -> Callable[[str], FilingOutcome]:
+    """The stopping sub-agent's way to file a branch for the removal vote (Plan 00665 F1).
+
+    Filing stores a request and deletes nothing. A refusal or a fact git cannot read is an
+    outcome, not an error: the guard then keeps its push finding for that branch.
+    """
+
+    def file_branch(name: str) -> FilingOutcome:
+        try:
+            filed = file_removal(repo, branches, name)
+        except RemovalNotFiled as exc:
+            return FilingOutcome(False, str(exc))
+        verb = "already on file" if filed.already_filed else f"vote {filed.vote} filed"
+        return FilingOutcome(
+            True,
+            f"{verb} for the no-value removal vote (request {', '.join(n[:8] for n in filed.nonces)});"
+            " nothing is pushed or deleted before the vote ends",
+        )
+
+    return file_branch
+
+
 def decide_stop(
     repo: Path,
     branches: BranchesConfig,
@@ -467,6 +495,7 @@ def decide_stop(
         agent_id=agent_id,
         handoff=handoff,
         agent_cwd=agent_cwd,
+        file_removal=_removal_filer(repo, branches) if agent_id is not None else None,
     )
     state_file = state_path(untracked, session_id, STATE_KIND, agent_id or _MAIN_KEY)
     state = read_state(state_file)

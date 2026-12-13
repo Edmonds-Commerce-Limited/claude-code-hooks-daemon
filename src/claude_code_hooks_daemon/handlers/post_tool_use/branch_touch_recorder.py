@@ -122,6 +122,7 @@ class BranchTouchRecorderHandler(PostToolUseHandlerBase):
                 session_id=session_id,
                 agent_id=agent_id,
                 route=creation.route,
+                start_point=creation.start_point,
             )
         for run in git_invocations(command):
             if run.subcommand in TOUCH_SUBCOMMANDS:

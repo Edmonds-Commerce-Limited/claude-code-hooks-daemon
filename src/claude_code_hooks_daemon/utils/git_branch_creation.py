@@ -83,6 +83,8 @@ class Creation:
     route: str
     dwim: bool
     invocation: GitInvocation
+    #: The start point the command names (``switch -c n <start>``), else ``None``.
+    start_point: str | None = None
 
 
 def _option_value(
@@ -99,6 +101,22 @@ def _option_value(
         for flag in short:
             if word.startswith(flag) and len(word) > len(flag):
                 return word[len(flag) :]
+    return None
+
+
+def _start_after_option(
+    arguments: tuple[str, ...], flags: frozenset[str], short: tuple[str, ...]
+) -> str | None:
+    """The first positional after the creating flag's value (``-c n <start>``), else ``None``."""
+    for index, word in enumerate(arguments):
+        if word == "--":
+            return None
+        attached = (word.startswith("--") and "=" in word and word.split("=", 1)[0] in flags) or (
+            any(word.startswith(flag) and len(word) > len(flag) for flag in short)
+        )
+        if word in flags or attached:
+            rest = arguments[index + (1 if attached else 2) :]
+            return next((item for item in rest if not item.startswith("-")), None)
     return None
 
 
@@ -132,26 +150,51 @@ def _worktree_name(arguments: tuple[str, ...]) -> tuple[str, bool] | None:
     return PurePosixPath(positionals[0]).name, True
 
 
+def _worktree_start(arguments: tuple[str, ...]) -> str | None:
+    """The commit-ish after the path of a ``git worktree add`` run, else ``None``."""
+    path = worktree_add_path(arguments)
+    if path is None:
+        return None
+    skip = False
+    seen_path = False
+    for word in arguments[1:]:
+        if skip:
+            skip = False
+        elif word.startswith("-"):
+            skip = word in _WORKTREE_VALUED
+        elif not seen_path:
+            seen_path = word == path
+        else:
+            return word
+    return None
+
+
 def _creation(run: GitInvocation) -> Creation | None:
     """The branch ``run`` would create, or ``None``."""
     found: tuple[str, bool] | None = None
+    start: str | None = None
     if run.subcommand == ROUTE_SWITCH:
         value = _option_value(run.arguments, _SWITCH_CREATE, _SWITCH_SHORT)
         found = (value, False) if value is not None else None
+        start = _start_after_option(run.arguments, _SWITCH_CREATE, _SWITCH_SHORT)
     elif run.subcommand == ROUTE_CHECKOUT:
         value = _option_value(run.arguments, _CHECKOUT_CREATE, _CHECKOUT_SHORT)
         found = (value, False) if value is not None else None
+        start = _start_after_option(run.arguments, _CHECKOUT_CREATE, _CHECKOUT_SHORT)
     elif run.subcommand == ROUTE_BRANCH:
         value = _branch_name(run.arguments)
         found = (value, False) if value is not None else None
+        positionals = [word for word in run.arguments if not word.startswith("-")]
+        start = positionals[1] if len(positionals) > 1 else None
     elif run.subcommand == ROUTE_WORKTREE:
         found = _worktree_name(run.arguments)
+        start = _worktree_start(run.arguments)
     if found is None:
         return None
     name, dwim = found
     if not name or name.startswith("-") or is_shell_resolved(name):
         return None
-    return Creation(name=name, route=run.subcommand, dwim=dwim, invocation=run)
+    return Creation(name=name, route=run.subcommand, dwim=dwim, invocation=run, start_point=start)
 
 
 def _is_setup_script(word: str, directory: tuple[str | None, ...]) -> bool:

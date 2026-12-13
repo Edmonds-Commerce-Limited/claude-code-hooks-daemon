@@ -274,6 +274,7 @@ if TYPE_CHECKING:
     )
     from claude_code_hooks_daemon.daemon.tracemalloc_profile import TracemallocProfiler
     from claude_code_hooks_daemon.rule_explain.checks import CheckEntry
+    from claude_code_hooks_daemon.utils.teamchat_seat import SeatContextResolver
 
 # Test-runner module ``test-project-handlers`` shells out to. It is a dev-only
 # extra (see pyproject ``[project.optional-dependencies].dev``), so it is
@@ -8086,22 +8087,39 @@ def _delete_reject_route(
     delete runs without the route, which refuses every ``unproven`` branch exactly as
     it did before the route existed (Plan 00620).
     """
-    from claude_code_hooks_daemon.core import branch_reject
+    from claude_code_hooks_daemon.core import branch_removal_request
 
-    config = branches.reject
+    return branch_removal_request.reject_route(repo, branches, default_ref)
+
+
+def _requester_seat_resolver(repo: Path) -> "SeatContextResolver":
+    """The shared seat resolver for the project's ``team_seat`` block (ValueError when invalid)."""
+    from claude_code_hooks_daemon.daemon.team_seat_cli import load_team_seat_config
+    from claude_code_hooks_daemon.utils.teamchat_seat import shared_resolver
+
+    return shared_resolver(load_team_seat_config(repo))
+
+
+def _requester_refusal(repo: Path, name: str) -> str | None:
+    """Why this seat may not request the removal of ``name`` (Plan 00665 A7); None when it may.
+
+    The seat is read from the session's own teamchat environment. A failure to read the
+    ``team_seat`` block is not a seat verdict: the answer is "could not determine the seat".
+    """
+    from claude_code_hooks_daemon.core import branch_removal_request
+    from claude_code_hooks_daemon.utils.teamchat_seat import SessionSignals
+
     try:
-        store_root = branch_reject.main_checkout(repo) / config.state_dir
-    except branch_reject.RejectError as exc:
-        return None, str(exc)
-    route = branch_reject.RejectRoute(
-        store=branch_reject.RejectStore(store_root),
-        ledger_path=repo / config.ledger_path,
-        config=config,
-        now=time.time(),
-        default_ref=default_ref,
-        completion_days=branch_reject.completion_days(branches),
+        resolver = _requester_seat_resolver(repo)
+    except ValueError as exc:
+        return f"{branch_removal_request.SEAT_UNDETERMINED} ({exc})"
+    seat = resolver.resolve(SessionSignals.from_environ(os.environ))
+    return branch_removal_request.requester_refusal(
+        repo,
+        name,
+        session_id=os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip(),
+        seat=seat,
     )
-    return route, ""
 
 
 def _delete_protected_names(
@@ -8153,6 +8171,10 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     repo = get_project_path(getattr(args, "project_root", None))
     branches = _branches_config(repo)
     name: str = args.branch
+    seat_refusal = _requester_refusal(repo, name)
+    if seat_refusal is not None:
+        print(f"REFUSED: {name}: {seat_refusal}", file=sys.stderr)
+        return 1
     if getattr(args, "remote_only", False):
         return _branch_reject_request_remote(args, repo, branches, name)
     resolved_default = git_sync.resolve_default_branch(branches, repo)
