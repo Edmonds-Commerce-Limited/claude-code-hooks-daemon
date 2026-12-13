@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -31,7 +32,7 @@ from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
     run_git_config_write,
 )
-from claude_code_hooks_daemon.utils.git_repo import read_blobs, run_git
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, read_blobs, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
@@ -1000,6 +1001,29 @@ def resolve_push_target(repo: Path, name: str, remote: str) -> tuple[str | None,
     return target, None
 
 
+def _run_push(repo: Path, remote: str, refspec: str) -> subprocess.CompletedProcess[str]:
+    """``git push <remote> <refspec>`` with a budget that covers a slow pre-push hook."""
+    return run_git(
+        repo,
+        "push",
+        remote,
+        refspec,
+        timeout=scaled_timeout(Timeout.GIT_PUSH_HOOK, Timeout.GIT_PUSH_HOOK_MAX),
+        env=remote_git_env(),
+    )
+
+
+def _push_failure(pushed: subprocess.CompletedProcess[str]) -> str:
+    """Why a park push failed; a timeout names itself and the pre-push hook."""
+    if pushed.returncode == GIT_TIMED_OUT:
+        return (
+            f"git push timed out (limit {Timeout.GIT_PUSH_HOOK:g}s before load scaling; a "
+            "slow pre-push hook counts against it): the park commit is kept locally and "
+            "was not pushed"
+        )
+    return pushed.stderr.strip() or "git push failed"
+
+
 def _keep_remote_park_locally(
     repo: Path, name: str, why: str, new: str, reason: str, clear: bool
 ) -> None:
@@ -1085,16 +1109,11 @@ def _park_remote_only(
         return ParkResult(new, False, None, None, local_only=True, note=why_not)
     remote = target
     remote_ref = f"{_REMOTES}{remote}/{name}"
-    pushed = run_git(
-        repo,
-        "push",
-        remote,
-        f"{new}:{_HEADS}{name}",
-        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
-        env=remote_git_env(),
-    )
+    pushed = _run_push(repo, remote, f"{new}:{_HEADS}{name}")
     if pushed.returncode != 0:
-        return _keep_refused_remote_park(repo, name, remote, new, reason, clear, pushed.stderr)
+        return _keep_refused_remote_park(
+            repo, name, remote, new, reason, clear, _push_failure(pushed)
+        )
     # ``git push`` already advances the tracking ref when the remote has the default
     # fetch refspec; setting it to ``new`` is idempotent and covers a remote without one.
     moved = run_git(repo, "update-ref", remote_ref, new)
@@ -1223,14 +1242,7 @@ def park_branch(
         return ParkResult(new, False, None, None, local_only=True, note=why_not)
     remote = target
     retry = f"git push {remote} {name}"
-    pushed = run_git(
-        repo,
-        "push",
-        remote,
-        name,
-        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
-        env=remote_git_env(),
-    )
+    pushed = _run_push(repo, remote, name)
     if pushed.returncode != 0:
-        return ParkResult(new, False, pushed.stderr.strip() or "git push failed", retry)
+        return ParkResult(new, False, _push_failure(pushed), retry)
     return ParkResult(new, True, None, None)
