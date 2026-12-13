@@ -269,6 +269,34 @@ class TestWorktreeBlockers:
         (path / "untracked" / "qa" / "out.txt").write_text("x\n", encoding="utf-8")
         assert worktree_blockers(path, _REGENERABLE) == ()
 
+    def test_screen_build_output_is_not_a_blocker(self, repo: Path) -> None:
+        _git(repo, "branch", "feat")
+        path = _worktree(repo, "feat")
+        build = path / "untracked" / "screen-build"
+        build.mkdir(parents=True)
+        (build / "hooks-screen-x86_64-unknown-linux-musl").write_text("x\n", encoding="utf-8")
+        assert worktree_blockers(path, _REGENERABLE) == ()
+
+    def test_the_staleness_cache_is_not_a_blocker_in_a_self_install(self, repo: Path) -> None:
+        _git(repo, "branch", "feat")
+        path = _worktree(repo, "feat")
+        (path / "untracked").mkdir()
+        (path / "untracked" / "contract_staleness_cache.json").write_text("{}\n", encoding="utf-8")
+        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
+            assert worktree_blockers(path, _REGENERABLE) == ()
+
+    def test_a_sibling_of_the_build_output_still_blocks(self, repo: Path) -> None:
+        _git(repo, "branch", "feat")
+        path = _worktree(repo, "feat")
+        (path / "untracked" / "screen-build-notes").mkdir(parents=True)
+        (path / "untracked" / "screen-build-notes" / "n.md").write_text("x\n", encoding="utf-8")
+        (path / "untracked" / "screen-build.md").write_text("x\n", encoding="utf-8")
+        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
+            assert worktree_blockers(path, _REGENERABLE) == (
+                "untracked/screen-build-notes/",
+                "untracked/screen-build.md",
+            )
+
     def test_scratch_notes_block(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")

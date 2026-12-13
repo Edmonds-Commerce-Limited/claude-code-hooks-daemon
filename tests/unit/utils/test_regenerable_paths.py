@@ -48,6 +48,8 @@ class TestDefaults:
             "untracked/logs/daemon.log",
             "untracked/acceptance/",
             ".CLAUDE.md.pre-inject",
+            "untracked/screen-build/",
+            "untracked/screen-build/hooks-screen-x86_64-unknown-linux-musl",
             "untracked/spend-ledger/",
             "untracked/spend-ledger/00000000-0000-0000-0000-000000000000/unmeasured/x.json",
         ],
@@ -63,6 +65,9 @@ class TestDefaults:
             "untracked/",
             "secret.env",
             "untracked/qa",
+            "untracked/screen-build",
+            "untracked/screen-build-old/",
+            "untracked/contract_staleness_cache.json",
             "untracked/lsp-venv",
             "src/x.egg-info",
             ".claude/settings.local.json",
@@ -87,6 +92,7 @@ class TestSelfInstallRuntimeStores:
             "untracked/stop-events.jsonl",
             "untracked/thread-registry/",
             "untracked/thread-registry/session-1.json",
+            "untracked/contract_staleness_cache.json",
         ],
     )
     def test_daemon_runtime_stores_are_regenerable_in_self_install(self, entry: str) -> None:

@@ -46,6 +46,8 @@ DEFAULT_REGENERABLE_STORES: tuple[str, ...] = (
     "untracked/logs/",
     "untracked/acceptance/",
     "untracked/spend-ledger/",
+    # screen/build.sh and the supervisor rebuild the screen binary here when it is missing.
+    "untracked/screen-build/",
     # Reports the daemon's upgrade checks write into <project>/untracked/ in every mode (N776).
     "untracked/config-changes/",
     "untracked/truth-changes/",
@@ -71,6 +73,8 @@ SELF_INSTALL_RUNTIME_STORES: tuple[str, ...] = (
     "untracked/.protected-paths.snapshot",
     "untracked/bin/",
     "untracked/cleanup_status.json",
+    # The contract-staleness SessionStart check recomputes a missing or unreadable cache.
+    "untracked/contract_staleness_cache.json",
     "untracked/daemon.launch.lock",
     "untracked/relay-build/",
     "untracked/relay-repair/",
