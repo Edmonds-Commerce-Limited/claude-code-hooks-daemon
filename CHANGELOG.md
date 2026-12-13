@@ -52,6 +52,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 
 ### Fixed
 
+- The idle-agent-worktree reaper and the branch handover read a worktree's loss check again as the last step before removing it, so a note written in between keeps the worktree instead of being deleted (Plan 00665 B11).
 - Branch hygiene removes the worktree of a stopped sub-agent (under `.claude/worktrees/` or named `agent-*`) when it is clean, unlocked, not live, its HEAD reflog holds no commit found nowhere else, and its HEAD is held by the default branch or an integration line on the live remote; unmerged, unpushed, dirty or live worktrees are never removed (Plan 00665 B5).
 - A full branch pool no longer refuses an authorised release: `release/<version>` is exempt only while `untracked/release-state.json` records that version, or a `release-authorise` window for that version (or for a bump) is open (Plan 00665 C3).
 - A sub-agent's stop no longer demands a push of an abandoned unmerged branch it made itself: the branch is filed for the no-value removal vote (nothing is deleted before the vote), a branch with no creator record is named, and Claude Code's `agent-<id>` isolation branch gets its agent as creator. `branch-reject request` lets a worker seat ask only for branches its session made (the coordinator for any; a local copy of a remote branch is never "made"), and a seat that cannot be determined is told to retry (Plan 00665 F1, F2, A7, #628).

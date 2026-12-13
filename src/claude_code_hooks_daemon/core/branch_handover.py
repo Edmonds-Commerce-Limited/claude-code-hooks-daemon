@@ -581,7 +581,7 @@ def remove_handed_over(
             if not _still_proven(repo, name, handover):
                 kept.append(f"{name}: its tip moved or left its holder since it was proven")
                 continue
-            refusal = _remove_worktree(repo, tree)
+            refusal = _remove_worktree(repo, tree, regenerable=regenerable)
             if refusal is not None:
                 kept.append(f"{name}: git refused to remove its worktree: {refusal}")
                 continue

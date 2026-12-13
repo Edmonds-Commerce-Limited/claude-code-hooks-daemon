@@ -1071,8 +1071,21 @@ def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
     return "; ".join(parts)
 
 
-def _remove_worktree(repo: Path, path: Path) -> str | None:
-    """Remove a linked worktree without ``--force``; git's refusal verbatim, or None."""
+def _remove_worktree(
+    repo: Path, path: Path, *, regenerable: Sequence[str] | None = None
+) -> str | None:
+    """Remove a linked worktree without ``--force``; the refusal, or None when it went.
+
+    With ``regenerable`` the loss check is read again as the last step, so a note
+    written after the caller's own check keeps the worktree (N734); an unreadable
+    check keeps it too. Without it the caller has just read the check itself.
+    """
+    if regenerable is not None:
+        found = worktree_blockers(path, regenerable)
+        if found:
+            return (
+                f"it gained or still holds paths a removal would lose: {blockers_line(path, found)}"
+            )
     result = run_git(
         repo,
         "worktree",

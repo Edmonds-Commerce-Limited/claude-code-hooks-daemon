@@ -165,7 +165,7 @@ def reap_idle_agent_worktrees(
         if not _held_live(repo, config, default, head, containment, live):
             kept.append(f"{path}: its HEAD is not held by a final holder on the live remote")
             continue
-        refusal = _remove_worktree(repo, path)
+        refusal = _remove_worktree(repo, path, regenerable=config.cleanup_after_merge.regenerable)
         if refusal is not None:
             kept.append(f"{path}: git refused to remove it: {refusal}")
             continue
