@@ -95,7 +95,10 @@ def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
             level=logging.WARNING,
         )
         return ()
-    return tuple(sorted(before - after))
+    # Only a path this run saw as truly-gone and that is now absent: a record another
+    # session removed in the meantime was in `before` too, so the run's own prune is
+    # told apart only by it not being spared.
+    return tuple(sorted(before - after - set(outcome.spared)))
 
 
 def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> ScratchApplyResult:

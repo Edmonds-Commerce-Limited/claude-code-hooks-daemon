@@ -76,6 +76,21 @@ class TestPruneStaleRegistrations:
         assert prune_stale_registrations(repo) == ()
         assert str(tree) in _listed(repo)
 
+    def test_only_the_gone_registration_of_this_side_is_pruned(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path)
+        gone = tmp_path / "wt-gone"
+        unknown = tmp_path / "wt-unknown"
+        for tree in (gone, unknown):
+            _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+        mark_origin(gone, repo)
+        shutil.rmtree(gone)
+        shutil.rmtree(unknown)
+        assert prune_stale_registrations(repo) == (gone,)
+        listed = _listed(repo)
+        assert str(gone) not in listed
+        assert str(unknown) in listed
+        assert "locked" not in listed
+
     def test_a_live_registration_is_kept(self, tmp_path: Path) -> None:
         repo = _repo(tmp_path)
         tree = tmp_path / "wt-live"
@@ -89,6 +104,24 @@ class TestPruneStaleRegistrations:
 
 
 class TestInTheRun:
+    def test_a_real_run_prunes_and_reports_the_gone_tree(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path)
+        gone = tmp_path / "wt-gone"
+        _git(repo, "worktree", "add", "-q", "--detach", str(gone))
+        mark_origin(gone, repo)
+        shutil.rmtree(gone)
+        runner = HygieneRunner(
+            sweep=lambda _r, _c: HandoverRemoval(),
+            scratch=_no_scratch,
+            start=_inline,
+            clock=lambda: 0.0,
+        )
+        runner.kick(repo, CONFIG)
+        line = runner.take_report(repo)
+        assert line is not None
+        assert str(gone) in line
+        assert str(gone) not in _listed(repo)
+
     def test_the_pruned_paths_join_the_one_line(self, tmp_path: Path) -> None:
         gone = tmp_path / "wt-a"
         runner = HygieneRunner(
