@@ -363,6 +363,12 @@ class TestReviewFindings:
         assert "a" in line and "b" in line
 
 
+#: A config that still names the deprecated archive namespace (it loads, with a warning).
+_ARCHIVE_CONFIG = BranchesConfig.model_validate(
+    {"holder_namespaces": ["refs/heads/*", "refs/archive/*"]}
+)
+
+
 class TestArchiveHolders:
     """fedora-desktop: a tip held only under a live remote `refs/archive/*` ref is held."""
 
@@ -375,7 +381,7 @@ class TestArchiveHolders:
 
     def test_an_archive_ref_holder_deletes_the_branch(self, repo: Path) -> None:
         self._archived(repo)
-        config = BranchesConfig()
+        config = _ARCHIVE_CONFIG
         assert fetch_holder_refs(repo, config) is True
         found = handed_over(repo, config, "main")
         assert [h.name for h in found] == ["feat"]
@@ -385,7 +391,7 @@ class TestArchiveHolders:
 
     def test_a_stale_archive_ref_refuses(self, repo: Path, tmp_path: Path) -> None:
         self._archived(repo)
-        config = BranchesConfig()
+        config = _ARCHIVE_CONFIG
         fetch_holder_refs(repo, config)
         found = handed_over(repo, config, "main")
         other = tmp_path / "other"
@@ -401,16 +407,28 @@ class TestArchiveHolders:
         fetch_holder_refs(repo, config)
         assert handed_over(repo, config, "main") == ()
 
+    def test_by_default_an_archive_ref_holds_nothing(self, repo: Path) -> None:
+        """Only a remote branch holds work (O2): the default names no archive namespace."""
+        self._archived(repo)
+        config = BranchesConfig()
+        fetch_holder_refs(repo, config)
+        assert handed_over(repo, config, "main") == ()
+
     def test_the_cap_stops_counting_an_archive_held_branch(self, repo: Path) -> None:
         self._archived(repo)
-        config = BranchesConfig.model_validate({"wip": {"cap": 50, "count_remote": True}})
+        config = BranchesConfig.model_validate(
+            {
+                "wip": {"cap": 50, "count_remote": True},
+                "holder_namespaces": ["refs/heads/*", "refs/archive/*"],
+            }
+        )
         before = open_work_charge(repo, config)
         fetch_holder_refs(repo, config)
         assert open_work_charge(repo, config) == before - 1
 
     def test_an_archive_pruned_upstream_is_pruned_here(self, repo: Path, tmp_path: Path) -> None:
         self._archived(repo)
-        config = BranchesConfig()
+        config = _ARCHIVE_CONFIG
         fetch_holder_refs(repo, config)
         other = tmp_path / "other"
         _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))

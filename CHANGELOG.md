@@ -15,7 +15,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - A git `pre-push` hook the daemon installs into the clone's own hooks directory: refuses non-merge commits and re-landed topics on the default branch, fails open (#629).
 - Rule R-GIT-PUSH-RELANDED-TOPIC: a push to the default branch that re-lands another branch's commits under new ids is refused (Plan 00655).
 - `ancestry_preserving_merge.options.allow_direct_commits` (default false): the owner's opt-in for direct commits on the default branch (#629).
-- `branches.holder_namespaces`: remote ref namespaces that hold a branch's work, default `refs/heads/*` and `refs/archive/*` (Plan 00656).
+- `branches.holder_namespaces`: remote ref namespaces that hold a branch's work, default `refs/heads/*` only; any other namespace loads with a deprecation warning (Plan 00656, Plan 00665).
 - Automatic hand-over: merged branches, their remote copies and idle merged worktrees are removed at most every ten minutes, with one line naming what went (Plan 00656).
 - `scratch-sweep purge-archives` and `scratch-sweep references`; the `scratch-reference` docs QA check blocks new concrete scratch paths in tracked markdown (Plan 00657).
 - Scratch deletion events in `untracked/scratch-disposal-events.jsonl` (Plan 00657).

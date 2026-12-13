@@ -1,8 +1,9 @@
 """Advisories for two branch practices a command can be seen breaking.
 
-Recovery copies go to ``refs/archive/<name>``, never to a branch (the
-pools count only branches), and a worktree is created from the main checkout,
-never inside another worktree. The practice itself is written once in
+A recovery copy is not kept at all: merged means done and safe, and the daemon
+offers no backup, archive or restore route, so a branch named like one is pointed
+at merging its work or at the no-value vote. A worktree is created from the main
+checkout, never inside another worktree. The practice itself is written once in
 ``CLAUDE/core/Worktree.core.md``; these lines only point the agent at it.
 Advisory only: neither function ever denies.
 """
@@ -21,13 +22,13 @@ _WORKTREE_PREFIX: Final[str] = "worktree "
 
 
 def recovery_copy_advisory(name: str) -> str | None:
-    """Advice to archive instead, when ``name`` is shaped like a recovery copy."""
+    """Advice to merge or file the vote, when ``name`` is shaped like a recovery copy."""
     if not any(fnmatchcase(name, pattern) for pattern in RECOVERY_COPY_PATTERNS):
         return None
     return (
-        f"`{name}` looks like a recovery copy. Branches count against the work-branch "
-        f"cap, so keep a recovery copy as `git update-ref refs/archive/{name} <sha>`, "
-        "not as a branch."
+        f"`{name}` looks like a recovery copy. Merged means done and safe, so no "
+        "backup is kept: merge the work it holds, or, when it holds nothing needed, "
+        f"file it for the no-value vote with `branch-reject request {name}`."
     )
 
 

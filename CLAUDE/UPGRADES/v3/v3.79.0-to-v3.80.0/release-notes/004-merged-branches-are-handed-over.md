@@ -3,7 +3,7 @@
 **Plan**: 00656
 **Audience**: everyone
 
-A branch whose tip (local and remote) is an ancestor of another branch that exists on the remote is now handed over: any merge counts, with no list of integration lines. The daemon removes such branches itself, at most every ten minutes, from the every-prompt pool surface: the remote copy through the remote-delete proof and its lease on the proven tip, a linked worktree only when it loses nothing, and the local branch through the safe-delete engine. A local-only holder never counts, a holder being removed in the same run never vouches, and the default branch, protected and exempt names and integration lines are never removed. A holder may also be a remote ref under another namespace in `branches.holder_namespaces` (default `refs/archive/*` beside branches), which the run mirrors locally, so the open pool stops counting a branch kept only in an archive ref.
+A branch whose tip (local and remote) is an ancestor of another branch that exists on the remote is now handed over: any merge counts, with no list of integration lines. The daemon removes such branches itself, at most every ten minutes, from the every-prompt pool surface: the remote copy through the remote-delete proof and its lease on the proven tip, a linked worktree only when it loses nothing, and the local branch through the safe-delete engine. A local-only holder never counts, a holder being removed in the same run never vouches, and the default branch, protected and exempt names and integration lines are never removed. Only a remote branch is a holder: `branches.holder_namespaces` defaults to `refs/heads/*`, and a config that names another namespace (such as `refs/archive/*`) still loads but logs a deprecation warning.
 
 Safety:
 
