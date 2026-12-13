@@ -37,7 +37,7 @@ def test_an_explicit_archive_namespace_loads_with_a_deprecation_warning(
 def test_branches_alone_draw_no_warning(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING):
         BranchesConfig.model_validate({"holder_namespaces": ["refs/heads/*"]})
-        BranchesConfig()
+        BranchesConfig.model_validate({})
     assert not [r for r in caplog.records if "holder_namespaces" in r.getMessage()]
 
 
