@@ -450,6 +450,10 @@ class TestPruneSparesUnheldDetachedHeads:
         outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
         assert wt in _records(main_repo)
         assert wt in outcome.unheld
+        assert any(
+            "git branch deleted-branch <sha>" in p and "git worktree prune" in p
+            for p in outcome.problems
+        )
 
     def test_the_warning_names_the_recovery_and_it_works(self, main_repo: Path) -> None:
         wt, lost = _gone_detached(main_repo, "det-recover", commit=True)

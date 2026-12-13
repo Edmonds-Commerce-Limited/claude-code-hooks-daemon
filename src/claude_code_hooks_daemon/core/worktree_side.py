@@ -501,8 +501,8 @@ def prune_sparing_other_side(
     """
     budget = _Budget(timeout, deadline)
     try:
-        # Six git calls in all: this listing (2), the one reachability check, the second
-        # listing (2), the prune.
+        # Git calls: this listing (2), :data:`_ADMIN_GIT_CALLS` per gone record, the one
+        # reachability check, the second listing (2), the prune. Spared records add none.
         listing = _list_and_classify(repo, budget.share(_GIT_CALLS, "the classification"))
     except _OutOfTime as exc:
         return PruneOutcome(
@@ -624,7 +624,13 @@ def _admin_commits(repo: Path, admin_dir: Path, timeout: float) -> tuple[str, ..
         repo, f"--git-dir={admin_dir}", "rev-parse", "--verify", "-q", "HEAD", timeout=timeout
     )
     if head.returncode != 0:
-        raise ValueError("HEAD names no commit (a deleted branch?), so its reflog cannot be read")
+        target = symbolic.stdout.strip().removeprefix("refs/heads/") or "<branch>"
+        raise ValueError(
+            f"HEAD names no commit (branch {target!r} does not exist), so git cannot read "
+            f"its reflog in {admin_dir}; if its commits matter, run "
+            f"`git branch {target} <sha>` with a sha known from elsewhere and the next run "
+            "judges it, or once nothing is needed run `git worktree prune` to drop it"
+        )
     if symbolic.returncode == 1:
         take(head.stdout)
     take(_admin_git(repo, admin_dir, timeout, "reflog", "show", "--format=%H", "HEAD"))
@@ -646,12 +652,13 @@ def _unheld_detached_heads(
 ) -> dict[Path, str]:
     """The ``truly-gone`` records holding a commit no ref reaches, or that cannot be judged.
 
-    Pruning deletes a registration's HEAD and HEAD reflog, so a commit only they
-    name would become unreachable. Every gone record's commits go to ONE
-    ``git rev-list`` excluding every ref under ``refs/`` except the per-worktree
-    namespaces (``--all`` would count the gone worktree's own HEAD); a record with a commit in its output is
-    returned (path -> why), as is any whose files cannot be read, and all of them
-    when git fails or times out. Each is named in ``problems`` with the
+    Pruning deletes a registration's HEAD, HEAD reflog and per-worktree refs, so a
+    commit only they name would become unreachable. Each gone record's commits are
+    asked of git (:func:`_admin_commits`), then all go to ONE ``git rev-list``
+    excluding every ref under ``refs/`` except the per-worktree namespaces
+    (``--all`` would count the gone worktree's own HEAD). A record with a commit in
+    the output is returned (path -> why), as is any git cannot answer for, and all
+    of them when the rev-list fails or times out. Each is named in ``problems`` with the
     ``git branch <name> <sha>`` that lets the next run prune it. The caller locks
     them so the prune skips them.
 
