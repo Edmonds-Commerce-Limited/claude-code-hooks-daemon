@@ -371,6 +371,78 @@ class TestPruneSparingOtherSide:
         assert _records(main_repo)[recorded] == (False, None)
 
 
+def _gone_detached(repo: Path, name: str, *, commit: bool) -> tuple[Path, str]:
+    """A marked detached worktree, optionally with a commit of its own, then removed."""
+    wt = repo / "wts" / name
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    mark_origin(wt, repo)
+    if commit:
+        (wt / "work.txt").write_text(name)
+        _git(wt, "add", "work.txt")
+        _git(wt, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", name)
+    sha = _git(wt, "rev-parse", "HEAD").strip()
+    shutil.rmtree(wt)
+    return wt, sha
+
+
+class TestPruneSparesUnheldDetachedHeads:
+    def test_unreferenced_detached_head_is_spared_and_named(self, main_repo: Path) -> None:
+        wt, sha = _gone_detached(main_repo, "det-lost", commit=True)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is True
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+        assert any(sha in p and str(wt) in p for p in outcome.problems)
+        assert _records(main_repo)[wt] == (False, None)
+
+    def test_detached_head_held_by_a_branch_is_pruned(self, main_repo: Path) -> None:
+        wt, _ = _gone_detached(main_repo, "det-held", commit=False)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+        assert outcome.unheld == ()
+
+    def test_detached_head_held_by_a_later_branch_is_pruned(self, main_repo: Path) -> None:
+        wt, sha = _gone_detached(main_repo, "det-saved", commit=True)
+        _git(main_repo, "branch", "saved", sha)
+        prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+
+    def test_unreadable_head_is_spared(self, main_repo: Path) -> None:
+        wt, _ = _gone_detached(main_repo, "det-bad", commit=False)
+        (main_repo / ".git" / "worktrees" / "det-bad" / "HEAD").write_text("garbage\n")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+
+    def test_missing_head_file_is_spared(self, main_repo: Path) -> None:
+        wt, _ = _gone_detached(main_repo, "det-nohead", commit=False)
+        (main_repo / ".git" / "worktrees" / "det-nohead" / "HEAD").unlink()
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in outcome.unheld
+
+    def test_branch_registration_is_pruned_as_before(self, main_repo: Path) -> None:
+        wt = _gone_marked(main_repo, "on-branch")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+        assert outcome.unheld == ()
+
+    def test_a_failed_reachability_check_spares(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt, _ = _gone_detached(main_repo, "det-slow", commit=False)
+        real = worktree_side.run_git
+
+        def failing(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+            if "for-each-ref" in args:
+                return subprocess.CompletedProcess(args, 124, "", "timed out")
+            return real(cwd, *args, timeout=timeout)
+
+        monkeypatch.setattr(worktree_side, "run_git", failing)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+
+
 def _record_of(repo: Path, path: Path) -> WorktreeRecord:
     listing = parse_worktree_porcelain(_git(repo, "worktree", "list", "--porcelain"))
     return next(r for r in listing if r.path == path)

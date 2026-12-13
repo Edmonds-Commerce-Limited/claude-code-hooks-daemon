@@ -393,6 +393,7 @@ class PruneOutcome:
     pruned: bool
     spared: tuple[Path, ...] = ()
     problems: tuple[str, ...] = ()
+    unheld: tuple[Path, ...] = ()
 
 
 def _git_step(repo: Path, timeout: float, *args: str) -> str | None:
@@ -509,10 +510,16 @@ def prune_sparing_other_side(
         return PruneOutcome(pruned=False, problems=(f"worktree records not classified: {exc}",))
     own = spare_lock_reason(listing.main_checkout)
     common = listing.common_git_dir
-    spared = [item for item in listing.classified if item.side in _SPARED_SIDES]
     problems: list[str] = []
     held: list[Path] = []
+    unheld: dict[Path, str] = {}
     try:
+        unheld = _unheld_detached_heads(repo, listing, budget, problems)
+        spared = [
+            item
+            for item in listing.classified
+            if item.side in _SPARED_SIDES or item.record.path in unheld
+        ]
         for item in spared:
             if item.record.locked:
                 why = _not_held(item, own, common)
@@ -520,7 +527,11 @@ def prune_sparing_other_side(
                     return PruneOutcome(pruned=False, problems=(why,))
         step = budget.share(_GIT_CALLS - 2, "the prune")
         for item in listing.classified:
-            if item.side is WorktreeSide.TRULY_GONE and is_spare_lock(item.record.lock_reason):
+            if (
+                item.side is WorktreeSide.TRULY_GONE
+                and item.record.path not in unheld
+                and is_spare_lock(item.record.lock_reason)
+            ):
                 _lift_lock(_admin_dir(common, item.record), item.record.lock_reason)
         for item in spared:
             if item.record.lock_reason == own:
@@ -530,7 +541,7 @@ def prune_sparing_other_side(
                 held.append(item.record.path)
         again = _list_and_classify(repo, step)
         for item in again.classified:
-            if item.side in _SPARED_SIDES:
+            if item.side in _SPARED_SIDES or item.record.path in unheld:
                 why = _not_held(item, own, again.common_git_dir)
                 if why is not None:
                     problems.append(why)
@@ -538,7 +549,12 @@ def prune_sparing_other_side(
         failure = _git_step(repo, step, "worktree", "prune")
         if failure is not None:
             problems.append(failure)
-        return PruneOutcome(pruned=failure is None, spared=tuple(held), problems=tuple(problems))
+        return PruneOutcome(
+            pruned=failure is None,
+            spared=tuple(held),
+            problems=tuple(problems),
+            unheld=tuple(unheld),
+        )
     except _OutOfTime as exc:
         problems.append(f"too little time left before {exc}; nothing was pruned")
         return PruneOutcome(pruned=False, problems=tuple(problems))
@@ -547,6 +563,69 @@ def prune_sparing_other_side(
         return PruneOutcome(pruned=False, problems=tuple(problems))
     finally:
         _release_held(common, listing.classified, held, own)
+
+
+_SHA_LENGTHS: Final[frozenset[int]] = frozenset({40, 64})
+
+
+def _detached_head(admin_dir: Path) -> str | None:
+    """The commit a detached registration's HEAD names; None when HEAD is on a branch.
+
+    Raises:
+        OSError: If HEAD cannot be read.
+        ValueError: If HEAD is neither a ``ref:`` line nor a full hexadecimal commit id.
+    """
+    text = (admin_dir / "HEAD").read_text(encoding="utf-8").strip()
+    if text.startswith("ref:"):
+        return None
+    if len(text) not in _SHA_LENGTHS or any(c not in "0123456789abcdef" for c in text):
+        raise ValueError(f"HEAD is not a commit id: {text[:80]!r}")
+    return text
+
+
+def _unheld_detached_heads(
+    repo: Path, listing: _Listing, budget: _Budget, problems: list[str]
+) -> dict[Path, str]:
+    """The ``truly-gone`` records whose detached HEAD no ref holds, or cannot be judged.
+
+    Pruning deletes a registration's HEAD and reflog, so a detached HEAD no ref
+    contains would become unreachable. Each such record, and any whose HEAD cannot
+    be read or checked in time, is returned (path -> why) and named in ``problems``;
+    the caller locks it so the prune skips it. A registration on a branch is not
+    judged: the branch keeps its commits.
+
+    Raises:
+        _OutOfTime: When the deadline leaves too little for the checks and the prune.
+    """
+    gone = [item for item in listing.classified if item.side is WorktreeSide.TRULY_GONE]
+    unheld: dict[Path, str] = {}
+    heads: dict[Path, str] = {}
+    for item in gone:
+        path = item.record.path
+        try:
+            sha = _detached_head(_admin_dir(listing.common_git_dir, item.record))
+        except (OSError, ValueError) as exc:
+            unheld[path] = f"HEAD could not be read ({exc})"
+        else:
+            if sha is not None:
+                heads[path] = sha
+    if heads:
+        step = budget.share(_GIT_CALLS - 2 + len(heads), "the reachability checks")
+        for path, sha in heads.items():
+            found = run_git(
+                repo,
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname)",
+                f"--contains={sha}",
+                timeout=step,
+            )
+            if found.returncode != 0:
+                unheld[path] = f"HEAD {sha} could not be checked ({found.stderr.strip()})"
+            elif not found.stdout.strip():
+                unheld[path] = f"HEAD {sha} is held by no ref"
+    problems.extend(f"{path} spared, not pruned: {why}" for path, why in unheld.items())
+    return unheld
 
 
 def _admin_dir(common_git_dir: Path, record: WorktreeRecord) -> Path:
