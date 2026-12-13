@@ -41,6 +41,11 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     apply_expired_scratch,
     project_config,
 )
+from claude_code_hooks_daemon.core.worktree_side import (
+    WorktreeSide,
+    classify_worktrees,
+    prune_sparing_other_side,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
@@ -54,6 +59,43 @@ Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
 #: ``(repo, prompting session id or None)``.
 ScratchStep = Callable[[Path, str | None], ScratchApplyResult]
 Starter = Callable[[Callable[[], None]], None]
+#: ``repo`` -> the stale registrations it pruned.
+PruneStep = Callable[[Path], tuple[Path, ...]]
+
+
+def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
+    """Prune the worktree registrations whose directory is gone on THIS side (Plan 00665 B4).
+
+    Only a record classified ``truly-gone`` is a candidate: git lists it prunable, its
+    directory is missing and its origin marker names this side's own checkout. The
+    scoped prune (:func:``prune_sparing_other_side``) locks every foreign-side or
+    unverifiable record for its length, so another side's registration is never
+    pruned. Nothing is pruned when the records cannot be read; the paths pruned are
+    returned, empty on any failure (logged, never raised).
+    """
+    try:
+        before = {
+            item.record.path
+            for item in classify_worktrees(repo)
+            if item.side is WorktreeSide.TRULY_GONE
+        }
+        if not before:
+            return ()
+        outcome = prune_sparing_other_side(repo, timeout=Timeout.GIT_WORKTREE)
+        for problem in outcome.problems:
+            logger.warning("branch hygiene: worktree prune: %s", problem)
+        if not outcome.pruned:
+            return ()
+        after = {item.record.path for item in classify_worktrees(repo)}
+    except (RuntimeError, OSError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch hygiene: worktree registrations could not be read; none is pruned",
+            level=logging.WARNING,
+        )
+        return ()
+    return tuple(sorted(before - after))
 
 
 def apply_expired_scratch_quietly(repo: Path, session_id: str | None) -> ScratchApplyResult:
@@ -112,16 +154,40 @@ def _scratch_removed(step: ScratchStep, repo: Path, session_id: str | None) -> i
     return result.deleted
 
 
-def run_summary(removal: HandoverRemoval, scratch_removed: int) -> str | None:
-    """The run's ONE line: the branch summary plus the expired scratch count, or None."""
+def _pruned_registrations(prune: PruneStep, repo: Path) -> tuple[Path, ...]:
+    """The registrations ``prune`` removed; none when it fails (logged, never stops the run)."""
+    try:
+        return prune(repo)
+    except Exception as exc:  # the prune part must never stop the rest of the run
+        log_and_continue(
+            logger,
+            exc,
+            reason="branch hygiene: the stale-registration prune failed; the rest is reported",
+            level=logging.WARNING,
+        )
+        return ()
+
+
+def run_summary(
+    removal: HandoverRemoval, scratch_removed: int, pruned: tuple[Path, ...] = ()
+) -> str | None:
+    """The run's ONE line: branches, expired scratch count and pruned registrations, or None."""
+    parts: list[str] = []
     branches = removal.summary()
-    if not scratch_removed:
-        return branches
-    noun = "entry" if scratch_removed == 1 else "entries"
-    scratch = f"removed {scratch_removed} expired scratch {noun}"
-    if branches is None:
-        return f"Scratch hygiene: {scratch}."
-    return f"{branches} {scratch[0].upper()}{scratch[1:]}."
+    if branches is not None:
+        parts.append(branches)
+    if scratch_removed:
+        noun = "entry" if scratch_removed == 1 else "entries"
+        scratch = f"removed {scratch_removed} expired scratch {noun}"
+        parts.append(
+            f"{scratch[0].upper()}{scratch[1:]}." if parts else f"Scratch hygiene: {scratch}."
+        )
+    if pruned:
+        noun = "registration" if len(pruned) == 1 else "registrations"
+        names = ", ".join(str(path) for path in pruned)
+        lead = "Pruned" if parts else "Worktree hygiene: pruned"
+        parts.append(f"{lead} {len(pruned)} stale worktree {noun}: {names}.")
+    return " ".join(parts) if parts else None
 
 
 def sweep_handed_over(
@@ -174,12 +240,14 @@ class HygieneRunner:
         *,
         sweep: Sweep = sweep_handed_over,
         scratch: ScratchStep = apply_expired_scratch_quietly,
+        prune: PruneStep = prune_stale_registrations,
         start: Starter = _background,
         clock: Callable[[], float] = time.monotonic,
         interval: float = HYGIENE_INTERVAL_SECONDS,
     ) -> None:
         self._sweep = sweep
         self._scratch = scratch
+        self._prune = prune
         self._start = start
         self._clock = clock
         self._interval = interval
@@ -216,7 +284,11 @@ class HygieneRunner:
                     "the next interval tries again",
                     level=logging.WARNING,
                 )
-            line = run_summary(removal, _scratch_removed(self._scratch, repo, session_id))
+            line = run_summary(
+                removal,
+                _scratch_removed(self._scratch, repo, session_id),
+                _pruned_registrations(self._prune, repo),
+            )
             with self._lock:
                 self._running.discard(key)
                 if line is not None:
