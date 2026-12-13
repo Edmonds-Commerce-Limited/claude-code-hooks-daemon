@@ -31,11 +31,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_inventory, branch_keep
-from claude_code_hooks_daemon.core.agent_ownership import (
-    RunningHolds,
-    ownership_refusal,
-    running_holds,
-)
+from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, read_running_holds
 from claude_code_hooks_daemon.core.branch_inventory import BranchRecord, BranchState
 from claude_code_hooks_daemon.core.branch_park import (
     BranchParkError,
@@ -44,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     clear_park_record,
     read_park_records,
 )
+from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     RemoteProof,
     branch_name,
@@ -325,19 +322,6 @@ def other_side_skips(classified: Mapping[str, ClassifiedWorktree]) -> dict[str, 
 def linked_worktrees(repo: Path) -> dict[str, Path]:
     """Branch name to path for every LINKED worktree (never the main one)."""
     return {name: record.path for name, record in linked_worktree_records(repo).items()}
-
-
-def _agent_owned(
-    name: str, records: Mapping[str, WorktreeRecord], holds: RunningHolds
-) -> str | None:
-    """Why ``name`` belongs to a live agent (see :mod:`agent_ownership`), or None."""
-    record = records.get(name)
-    return ownership_refusal(
-        name,
-        record.path if record is not None else None,
-        locked=record.locked if record is not None else False,
-        holds=holds,
-    )
 
 
 def _expand(root: Path, entry: str) -> list[str]:
@@ -886,8 +870,12 @@ def cleanup_after_merge(
     target: str,
     mode: CleanupMode,
     default: str | None = None,
+    live_check: LiveCheck | None = None,
 ) -> CleanupReport:
     """Delete (``act``) or advise deleting the branches just merged into ``target``.
+
+    A branch an agent is working in (``live_check``, :mod:`live_agent_work`) is skipped
+    with that reason, in either mode.
 
     Only the merged tiers are deleted: one report line is printed. A worktree holding the branch, and a patch-equivalent branch, are
     only ever advised.
@@ -920,6 +908,7 @@ def cleanup_after_merge(
     from claude_code_hooks_daemon.core.worktree_side import resolve_meta_branch
 
     meta_branch = resolve_meta_branch(repo)
+    check = live_check or default_live_check(repo, config, untracked=get_untracked_dir(repo))
     for name in names:
         refusal = policy_refusal(name, config, protected_default, refuse_lines=refuse_lines)
         if refusal is not None:
@@ -929,6 +918,11 @@ def cleanup_after_merge(
             skipped.append(f"{name}: {other_side[name]}")
             continue
         held_by = worktrees.get(name)
+        # No worktree is passed: a held branch is only ever advised here, never removed,
+        # so the question is whether the BRANCH is a live agent's.
+        if (why := check(name, None)) is not None:
+            skipped.append(f"{name}: {why}")
+            continue
         verdict = _classify(
             repo,
             name,
@@ -1119,8 +1113,12 @@ def clean_sweep(
     dry_run: bool,
     remote: bool = False,
     untracked: Path | None = None,
+    live_check: LiveCheck | None = None,
 ) -> CleanupReport:
     """Delete every merged and patch-equivalent local branch.
+
+    A branch an agent is working in (``live_check``, :mod:`live_agent_work`: a process
+    inside its worktree, a just-created branch) is skipped with that reason.
 
     With ``remote`` (``--clean --remote``) every merged branch the remote holds is
     deleted there too, by the remote-delete guard's proof. That path contacts the remote (``ls-remote``, ``push``).
@@ -1169,11 +1167,15 @@ def clean_sweep(
     worktrees = {name: record.path for name, record in worktree_records.items()}
     other_side = other_side_skips(classified_worktrees)
     untracked_dir = untracked if untracked is not None else get_untracked_dir(repo)
-    holds = running_holds(untracked_dir, repo)
+    # The inventory already holds a just-created branch open, so only the other
+    # readings are asked here; the harness directory stays an owner signal for a sweep.
+    check = live_check or default_live_check(
+        repo, config, untracked=untracked_dir, judge_unstarted=False, harness_directory=True
+    )
     owned = {
         name: why
         for name in {*inventory.records, *worktree_records}
-        if (why := _agent_owned(name, worktree_records, holds)) is not None
+        if (why := check(name, worktrees.get(name))) is not None
     }
     spared = _spared(config, inventory.records, repo)
     candidates = sorted(
@@ -1543,7 +1545,16 @@ def _owned_now(plan: _BulkPlan, name: str) -> str | None:
             logger, exc, reason="branch cleanup: worktree list unreadable before an archive"
         )
         return "the worktree list could not be re-read, so a git lock cannot be ruled out"
-    return _agent_owned(name, records, running_holds(untracked, plan.repo))
+    holds = read_running_holds(untracked, plan.repo)
+    if holds is None:
+        return "whether an agent is working in it cannot be determined (the work queue could not be read)"
+    record = records.get(name)
+    return ownership_refusal(
+        name,
+        record.path if record is not None else None,
+        locked=record.locked if record is not None else False,
+        holds=holds,
+    )
 
 
 def _worktree_changed_line(name: str, planned: Path, now_held: Mapping[str, Path]) -> str:

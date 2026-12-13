@@ -164,10 +164,57 @@ class TestRunningAgentsAreLeftAlone:
         assert report.removed_worktrees == (path,)
         assert report.deleted == ("feat",)
 
-    def test_an_unreadable_queue_does_not_block_the_sweep(self, repo: Path, tmp_path: Path) -> None:
+    def test_the_fresh_recheck_before_a_removal_keeps_on_an_unreadable_queue(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """A queue that breaks between plan and act must not let a removal through."""
         _fresh_worktree(repo, "feat", under="elsewhere")
         untracked = tmp_path / "untracked"
         untracked.mkdir()
         (untracked / WORK_QUEUE_FILENAME).write_text("not json", encoding="utf-8")
+        plan = branch_cleanup._BulkPlan(
+            repo=repo,
+            config=_CONFIG,
+            default="main",
+            targets=("main",),
+            line_targets=(),
+            never_work=(),
+            proven=frozenset({"feat"}),
+            remote_tips={},
+            worktrees={},
+            untracked=untracked,
+        )
+        why = branch_cleanup._owned_now(plan, "feat")
+        assert why is not None
+        assert "cannot be determined" in why
+
+    def test_the_fresh_recheck_is_clear_when_nothing_owns_the_branch(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _fresh_worktree(repo, "feat", under="elsewhere")
+        plan = branch_cleanup._BulkPlan(
+            repo=repo,
+            config=_CONFIG,
+            default="main",
+            targets=("main",),
+            line_targets=(),
+            never_work=(),
+            proven=frozenset({"feat"}),
+            remote_tips={},
+            worktrees={},
+            untracked=tmp_path / "untracked",
+        )
+        assert branch_cleanup._owned_now(plan, "feat") is None
+
+    def test_an_unreadable_queue_keeps_the_branch(self, repo: Path, tmp_path: Path) -> None:
+        """An unreadable queue cannot say no agent is running, so nothing is removed."""
+        path = _fresh_worktree(repo, "feat", under="elsewhere")
+        untracked = tmp_path / "untracked"
+        untracked.mkdir()
+        (untracked / WORK_QUEUE_FILENAME).write_text("not json", encoding="utf-8")
         report = _sweep(repo, tmp_path)
-        assert report.deleted == ("feat",)
+        assert report.deleted == ()
+        assert path.is_dir()
+        assert any(
+            line.startswith("feat:") and "cannot be determined" in line for line in report.skipped
+        )

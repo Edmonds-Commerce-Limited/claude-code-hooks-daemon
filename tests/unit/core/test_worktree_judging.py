@@ -92,6 +92,20 @@ def test_an_unreadable_worktree_list_is_for_a_human() -> None:
     assert "lock cannot be ruled out" in verdict.detail
 
 
+def test_an_unreadable_work_queue_is_for_a_human() -> None:
+    facts = facts_for_state(
+        _state(Path("/repo/.claude/worktrees/wt")),
+        holds=None,
+        locked_paths=frozenset(),
+        liveness_known=True,
+        blockers=_no_blockers,
+        unstarted=lambda: None,
+    )
+    verdict = judge_worktree(facts)
+    assert verdict.kind is VerdictKind.HUMAN
+    assert "work queue" in verdict.detail
+
+
 def test_an_unreadable_process_table_is_for_a_human() -> None:
     facts = facts_for_state(
         _state(Path("/repo/.claude/worktrees/wt")),

@@ -12015,9 +12015,9 @@ def cmd_worktree_reap(
 
     # A live agent's worktree and branch are never reaped: a `running` work-queue
     # record or a git lock marks them, whatever the predicate below says.
-    def read_holds() -> tuple[agent_ownership.RunningHolds, frozenset[Path] | None]:
-        """The running holds and git-locked paths; None for the locks when git cannot list."""
-        read = agent_ownership.running_holds(_daemon_untracked_dir(repo_root), repo_root)
+    def read_holds() -> tuple[agent_ownership.RunningHolds | None, frozenset[Path] | None]:
+        """The running holds and git-locked paths; None for either that cannot be read."""
+        read = agent_ownership.read_running_holds(_daemon_untracked_dir(repo_root), repo_root)
         listing = git(repo_root, "worktree", "list", "--porcelain")
         if listing.returncode != 0:
             return read, None
@@ -12034,7 +12034,7 @@ def cmd_worktree_reap(
 
     def verdict_of(
         state: WorktreeState,
-        holds: agent_ownership.RunningHolds,
+        holds: agent_ownership.RunningHolds | None,
         locked_paths: frozenset[Path] | None,
     ) -> WorktreeVerdict:
         """The one verdict (Plan 00646 Task 2.1); an empty process read is liveness unknown."""
@@ -12171,6 +12171,12 @@ def cmd_worktree_reap(
         holds, _locked = read_holds()
     unmerged = 0
     for branch in orphans:
+        if holds is None:
+            print(
+                f"ORPHAN  {branch.name}: the work queue could not be read, so a running agent "
+                "cannot be ruled out; left alone"
+            )
+            continue
         if branch.name in holds.branches:
             print(f"ORPHAN  {branch.name}: a running work-queue agent owns it; left alone")
             continue

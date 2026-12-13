@@ -41,6 +41,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - A merged delete prints no restore line on any path; it reports one line naming the branch, its short tip and the ref that holds it, and a remote delete reads the remote's default branch live every time, refusing when it moved or cannot be reached (Plan 00665 A1, A13).
 - `gh api -X DELETE …/git/refs/heads/<name>` and `gh pr close|merge --delete-branch` meet the same merged proof as `git push --delete` (R-GIT-PUSH-DELETE-REMOTE); an unmerged branch is refused and pointed at the no-value vote or a human approval (Plan 00665 A2).
 - `delete-branch --remote-only <name> --approval <event-id> --approval-team <team>` deletes one unmerged published branch on a verified human approval, used once and leased on the tip, only when another remote branch holds that tip (Plan 00665 A6).
+- No cleanup path removes a branch or worktree while its agent is live (a running work-queue record, a worktree lock, a process inside it, or a fresh branch with no commits of its own); an unreadable queue or process table keeps it (Plan 00665 B10).
 - The scratch sweep asks git each question once per run; a dry sweep here fell from 64 s to 24 s (Plan 00656).
 - Release process: `invoke.sh` records the release route and Step 13 checks it (#657); Step 13 refuses a stale config surface snapshot (#672).
 - The full CI tier runs every code-tier QA tool, not only the targeted set (N957, #675).

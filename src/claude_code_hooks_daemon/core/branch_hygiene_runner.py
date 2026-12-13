@@ -33,6 +33,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
 )
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
+from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
 from claude_code_hooks_daemon.core.scratch_apply import (
     SCRATCH_AUTO_APPLY_MAX_INODES,
     SCRATCH_AUTO_APPLY_SECONDS,
@@ -127,8 +128,10 @@ def sweep_handed_over(
     repo: Path,
     config: BranchesConfig,
     pr_lookup: Callable[[Path], frozenset[str]] = open_pr_branches,
+    *,
+    live_check: LiveCheck | None = None,
 ) -> HandoverRemoval:
-    """Remove every branch R1 proves handed over.
+    """Remove every branch R1 proves handed over, except one an agent is working in.
 
     Nothing when the remote default is unknown, or when the open pull requests cannot
     be read: the head or base of an open pull request is never removed (review I-A).
@@ -151,7 +154,7 @@ def sweep_handed_over(
     fetch_holder_refs(repo, config)
     idle = reap_idle_agent_worktrees(repo, config, default, keep=open_prs)
     found = handed_over(repo, config, default, keep=open_prs)
-    removal = remove_handed_over(repo, config, default, found)
+    removal = remove_handed_over(repo, config, default, found, live_check=live_check)
     return replace(
         removal,
         worktrees=(*idle.worktrees, *removal.worktrees),
