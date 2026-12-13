@@ -1,0 +1,67 @@
+"""Which sub-agent dispatches can create a branch (Plan 00665 G9a)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from claude_code_hooks_daemon.core.dispatch_write_capability import dispatch_may_create_branch
+
+
+def _dispatch(**tool_input: Any) -> dict[str, Any]:
+    return {"tool_name": "Agent", "tool_input": tool_input}
+
+
+def _agent(root: Path, name: str, front: str) -> None:
+    folder = root / ".claude" / "agents"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.md").write_text(f"---\nname: {name}\n{front}\n---\nbody\n")
+
+
+class TestDispatchMayCreateBranch:
+    def test_isolated_dispatch_always_counts(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "ro", "tools: Read, Grep")
+        hook = _dispatch(subagent_type="ro", isolation="worktree")
+        assert dispatch_may_create_branch(hook, tmp_path) is True
+
+    @pytest.mark.parametrize("kind", ["Explore", "Plan", "claude-code-guide"])
+    def test_builtin_read_only_types_are_exempt(self, tmp_path: Path, kind: str) -> None:
+        assert dispatch_may_create_branch(_dispatch(subagent_type=kind), tmp_path) is False
+
+    def test_general_purpose_counts(self, tmp_path: Path) -> None:
+        hook = _dispatch(subagent_type="general-purpose")
+        assert dispatch_may_create_branch(hook, tmp_path) is True
+
+    def test_defined_read_only_agent_is_exempt(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "ro", "tools: Read, Glob, Grep")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
+
+    @pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit", "Bash"])
+    def test_defined_agent_with_a_write_tool_counts(self, tmp_path: Path, tool: str) -> None:
+        _agent(tmp_path, "rw", f"tools: Read, {tool}")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="rw"), tmp_path) is True
+
+    def test_defined_agent_listing_tools_as_yaml_list(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "ro", "tools:\n  - Read\n  - Grep")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
+
+    def test_agent_without_tools_line_inherits_all_and_counts(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "any", "description: x")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="any"), tmp_path) is True
+
+    def test_unknown_type_fails_closed(self, tmp_path: Path) -> None:
+        assert dispatch_may_create_branch(_dispatch(subagent_type="mystery"), tmp_path) is True
+
+    def test_no_type_fails_closed(self, tmp_path: Path) -> None:
+        assert dispatch_may_create_branch(_dispatch(prompt="x"), tmp_path) is True
+
+    def test_unreadable_definition_fails_closed(self, tmp_path: Path) -> None:
+        folder = tmp_path / ".claude" / "agents"
+        folder.mkdir(parents=True)
+        (folder / "bad.md").write_bytes(b"\xff\xfe\x00")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="bad"), tmp_path) is True
+
+    def test_type_with_path_separator_is_not_looked_up(self, tmp_path: Path) -> None:
+        assert dispatch_may_create_branch(_dispatch(subagent_type="../x"), tmp_path) is True

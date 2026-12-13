@@ -71,6 +71,20 @@ class TestNewWorkOverTheCap:
             handler.handle(hook_input).decision == Decision.ALLOW
         )
 
+    def test_a_read_only_dispatch_over_the_cap_is_not_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        hook_input = _with_cwd(
+            {**DISPATCH, "tool_input": {"prompt": "look", "subagent_type": "Explore"}}, handler
+        )
+        assert handler.matches(hook_input) is False
+
+    def test_an_isolated_read_only_dispatch_over_the_cap_is_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        tool_input = {"prompt": "x", "subagent_type": "Explore", "isolation": "worktree"}
+        hook_input = _with_cwd({**DISPATCH, "tool_input": tool_input}, handler)
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == Decision.DENY
+
     def test_a_journal_entry_is_not_new_work(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
         assert handler.matches(_with_cwd(JOURNAL, handler)) is False
