@@ -75,8 +75,60 @@ def test_a_branch_merged_into_the_live_default_is_allowed(moved_default: Path) -
     assert proof.problems == {}
 
 
-def test_an_unreachable_remote_is_refused(moved_default: Path, tmp_path: Path) -> None:
-    run_git(moved_default, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
-    proof = prove_remote_merged(moved_default, "origin", ["new-only"], "trunk", BranchesConfig())
+def test_a_named_default_the_remote_no_longer_has_is_refused(moved_default: Path) -> None:
+    """``branches.default`` naming ``main`` does not skip the live read."""
+    config = BranchesConfig(default="main")
+    proof = prove_remote_merged(moved_default, "origin", ["old-only"], "main", config)
     assert proof.tips == {}
-    assert "new-only" in proof.problems
+    assert "live default is `trunk`" in proof.problems["old-only"]
+
+
+def test_a_named_default_the_remote_still_has_is_allowed(moved_default: Path) -> None:
+    config = BranchesConfig(default="trunk")
+    proof = prove_remote_merged(moved_default, "origin", ["new-only"], "trunk", config)
+    assert set(proof.tips) == {"new-only"}
+
+
+@pytest.fixture
+def cached_head_matches(tmp_path: Path) -> Path:
+    """The remote default and the cached ``origin/HEAD`` are both ``main``."""
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(origin))
+    run_git(tmp_path, "init", "--initial-branch=main", str(work))
+    run_git(work, "config", "user.email", "t@example.invalid")
+    run_git(work, "config", "user.name", "Tester")
+    run_git(work, "config", "commit.gpgsign", "false")
+    run_git(work, "remote", "add", "origin", str(origin))
+    run_git(work, "commit", "--allow-empty", "-m", "base")
+    run_git(work, "push", "-u", "origin", "main")
+    run_git(work, "checkout", "-q", "-b", "done", "main")
+    _commit_file(work, "done")
+    run_git(work, "push", "-u", "origin", "done")
+    run_git(work, "checkout", "-q", "main")
+    run_git(work, "merge", "--ff-only", "done")
+    run_git(work, "push", "origin", "main")
+    run_git(work, "remote", "set-head", "origin", "main")
+    return work
+
+
+@pytest.mark.parametrize("named", ["auto", "main"])
+def test_the_merged_branch_is_proven_while_the_remote_answers(
+    cached_head_matches: Path, named: str
+) -> None:
+    proof = prove_remote_merged(
+        cached_head_matches, "origin", ["done"], "main", BranchesConfig(default=named)
+    )
+    assert set(proof.tips) == {"done"}, proof.problems
+
+
+@pytest.mark.parametrize("named", ["auto", "main"])
+def test_an_unreachable_remote_is_refused_with_the_live_read_reason(
+    cached_head_matches: Path, tmp_path: Path, named: str
+) -> None:
+    run_git(cached_head_matches, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    proof = prove_remote_merged(
+        cached_head_matches, "origin", ["done"], "main", BranchesConfig(default=named)
+    )
+    assert proof.tips == {}
+    assert "could not be read live" in proof.problems["done"]

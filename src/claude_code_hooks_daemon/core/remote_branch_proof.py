@@ -49,11 +49,11 @@ import logging
 import re
 import time
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.config.models import BRANCH_DEFAULT_AUTO, BranchesConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_inventory import (
     merge_proof_key,
@@ -78,7 +78,6 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, SEE_SUBMODULES, run_git
-from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs, remote_git_env
 
@@ -134,11 +133,14 @@ class RemoteProof:
         evidence: Branch name to the evidence that proved it (a ``branch_safety`` tier:
             ``merged``, ``park-carried``, ``empty-commits-only``, ``patch-equivalent``,
             ``content-preserved`` or ``surviving-content``).
+        holders: Branch name to the remote ref(s) that proved it, as ``<remote>/<branch>``
+            (the default or the integration line), for every branch proven deletable.
     """
 
     tips: dict[str, str]
     problems: dict[str, str]
     evidence: dict[str, str]
+    holders: dict[str, str] = field(default_factory=dict)
 
 
 def branch_name(ref: str) -> str:
@@ -1231,9 +1233,10 @@ def prove_remote_merged(
     when a name was judged unmerged: an unmerged name's problem then says whether the
     remote default differs from the tracking default, or that it could not be read.
     That note never changes the decision (issue #485). The listing's budget is
-    :func:`proof_listing_timeout`. ``default`` must be the remote's own default
-    (:func:`resolve_remote_default_branch`), whoever resolved it: a caller that took a local ``main`` fallback is refused here,
-    so no remote-delete path can judge against a stale branch (Plan 00626).
+    :func:`proof_listing_timeout`. ``default`` must be the remote's own live default
+    (:func:`live_remote_default`, read for every delete): a caller that took a cached or
+    local ``main`` is refused here, so no remote-delete path can judge against a stale
+    branch (Plan 00626), and an unreachable remote refuses every name.
     Every git call of the proof runs from the repository top level, resolved once, so
     a command typed in a subdirectory reads root-relative paths the way git printed them.
     """
@@ -1248,13 +1251,10 @@ def prove_remote_merged(
             evidence={},
         )
     directory = Path(top.stdout.strip())
-    # A named ``branches.default`` is the owner's word; ``auto`` is read from the remote
-    # itself, every time, never from the clone's cached ``refs/remotes/<remote>/HEAD``.
-    why = ""
-    if branches.default == BRANCH_DEFAULT_AUTO:
-        remote_default, why = live_remote_default(directory, remote)
-    else:
-        remote_default = resolve_remote_default_branch(branches, directory, remote=remote)
+    # The remote's default is read from the remote for every delete, whether
+    # ``branches.default`` names a branch or is ``auto``; never from the clone's cached
+    # ``refs/remotes/<remote>/HEAD``. A named default that the remote does not have is refused.
+    remote_default, why = live_remote_default(directory, remote)
     if remote_default != default:
         if remote_default:
             reason = (
@@ -1301,6 +1301,11 @@ def prove_remote_merged(
         tips={name: tip for name, tip in local.tips.items() if name not in stale},
         problems={**local.problems, **unmerged, **stale},
         evidence={name: tier for name, tier in local.evidence.items() if name not in stale},
+        holders={
+            name: ", ".join(f"{remote}/{target}" for target in local.anchors[name])
+            for name in local.tips
+            if name not in stale
+        },
     )
 
 

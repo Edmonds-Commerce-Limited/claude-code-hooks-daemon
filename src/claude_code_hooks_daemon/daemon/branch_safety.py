@@ -117,6 +117,10 @@ TIER_MERGED_UNPUSHED = "merged-unpushed"
 #: inaccurate label this tier exists to remove (Plan 00253).
 TIER_MERGED_NOT_IN_HEAD = "merged-not-in-head"
 
+#: Tiers whose every commit is reachable from the protected ref: a delete at one of
+#: these reports its holder and prints no restore command.
+MERGED_TIERS = frozenset({TIER_MERGED, TIER_MERGED_UNPUSHED, TIER_MERGED_NOT_IN_HEAD})
+
 # Blocking preconditions. A refusal is absolute — no tier is computed.
 REFUSAL_CURRENT_BRANCH = "current-branch"
 REFUSAL_WORKTREE = "checked-out-in-worktree"
@@ -344,9 +348,9 @@ class BranchClassification:
         if self.proven_against:
             holder = self.proven_against.removeprefix("refs/heads/").removeprefix("refs/remotes/")
         elif self.held_by:
-            holder = self.held_by.replace(": ", "/", 1)
+            holder = self.held_by  # ``<remote>: <ref>``, kept as proven
         else:
-            holder = "the default branch"
+            holder = "the protected ref"
         return f"{self.name} at {self.tip[:12]}, held by {holder}"
 
     @property
@@ -373,36 +377,34 @@ class DeletionReport:
     refused: bool = False
     blockers: tuple[str, ...] = field(default_factory=tuple)
 
-    def _deleted_with_tip(self, *, voted: bool) -> list[BranchClassification]:
-        """Deleted classifications that carry a tip, split by the no-value (voted) tier."""
-        # Imported here: ``branch_reject`` is a large module that imports this one.
-        from claude_code_hooks_daemon.core.branch_reject import TIER_REJECTED_VOTED
-
+    def _deleted_with_tip(self, *, merged: bool) -> list[BranchClassification]:
+        """Deleted classifications that carry a tip, split by merged tier or any other."""
         by_name = {c.name: c for c in self.classifications}
         found = (by_name.get(name) for name in self.deleted)
-        return [
-            c for c in found if c is not None and c.tip and (c.tier == TIER_REJECTED_VOTED) is voted
-        ]
+        return [c for c in found if c is not None and c.tip and (c.tier in MERGED_TIERS) is merged]
 
     @property
     def restore_commands(self) -> tuple[str, ...]:
-        """One ``git branch <name> <sha>`` per branch deleted by a no-value verdict.
+        """One ``git branch <name> <sha>`` per deleted branch whose tier is not a merged one.
 
-        Only a branch whose content is held nowhere (a reviewer's no-value verdict)
-        gets a pointer back to its tip. A merged delete gets none: see :attr:`report_lines`.
+        The machine-written record of what each such delete removed: its content is held
+        by a copy, a patch or a net change (or by no ref, for a no-value verdict), so
+        this is a pointer back to the exact tip, valid while git still holds the commit.
+        A merged delete gets none: see :attr:`report_lines`.
         """
         return tuple(
-            f"git branch {shlex.quote(c.name)} {c.tip}" for c in self._deleted_with_tip(voted=True)
+            f"git branch {shlex.quote(c.name)} {c.tip}"
+            for c in self._deleted_with_tip(merged=False)
         )
 
     @property
     def report_lines(self) -> tuple[str, ...]:
         """One line per merged delete: the branch, its short tip, and the ref that holds it.
 
-        There is no restore command: a merged branch's content is held by the ref
-        named, so the line is a record of what went, not a way back.
+        There is no restore command: every commit of a merged branch is reachable from
+        the ref named, so the line is a record of what went, not a way back.
         """
-        return tuple(c.delete_report_line for c in self._deleted_with_tip(voted=False))
+        return tuple(c.delete_report_line for c in self._deleted_with_tip(merged=True))
 
 
 def _git(

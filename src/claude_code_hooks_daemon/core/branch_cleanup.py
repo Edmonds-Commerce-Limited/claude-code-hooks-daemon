@@ -45,15 +45,15 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.remote_branch_proof import (
+    RemoteProof,
     branch_name,
     named_ref_problem,
     prove_remote_merged,
 )
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.daemon.branch_safety import (
+    MERGED_TIERS,
     TIER_MERGED,
-    TIER_MERGED_NOT_IN_HEAD,
-    TIER_MERGED_UNPUSHED,
     TIER_PATCH_EQUIVALENT,
     BranchClassification,
     classify_branch,
@@ -99,9 +99,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CleanupMode = Literal["act", "advise", "off"]
-
-#: Tiers whose every commit is reachable from the target: deletable on the ancestry proof alone.
-MERGED_TIERS = frozenset({TIER_MERGED, TIER_MERGED_UNPUSHED, TIER_MERGED_NOT_IN_HEAD})
 
 #: Inventory states ``branch-sweep --clean`` considers, a park marker over work the
 #: default holds included: ``classify_branch`` proves its local delete and
@@ -1252,13 +1249,14 @@ def clean_sweep(
 
     remote_tips: dict[str, str] = {}
     remote_evidence: dict[str, str] = {}
+    remote_holders: dict[str, str] = {}
     if remote and keep_fetch_error is not None:
         skipped.append(
             f"{config.remote}: keep notes could not be fetched ({keep_fetch_error}), "
             "so the remote half was refused"
         )
     elif remote:
-        remote_tips, problems, remote_evidence = _proven_remote(
+        remote_tips, problems, remote_evidence, remote_holders = _proven_remote(
             repo, config, default, inventory.records, spared=frozenset({*owned, *spared})
         )
         skipped += [f"{config.remote}/{name}: {why}" for name, why in problems.items()]
@@ -1294,6 +1292,8 @@ def clean_sweep(
         never_work=never_work,
         proven=frozenset(proven),
         remote_tips=remote_tips,
+        remote_evidence=remote_evidence,
+        remote_holders=remote_holders,
         worktrees=worktrees,
         untracked=untracked_dir,
         proofs={name: proofs[name] for name in proven if name in proofs},
@@ -1318,6 +1318,9 @@ class _BulkPlan:
     proven: frozenset[str]
     remote_tips: Mapping[str, str]
     worktrees: Mapping[str, Path]
+    #: The proof tier and the proving ref of each remote branch, for the delete's report line.
+    remote_evidence: Mapping[str, str] = field(default_factory=dict)
+    remote_holders: Mapping[str, str] = field(default_factory=dict)
     #: Where the disposal's event lines are written.
     untracked: Path | None = None
     #: The proof each held worktree's removal rests on, compared again at the removal.
@@ -1503,7 +1506,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
         deleted = report.deleted
         outcome.park_cleared += _clear_parks(repo, deleted, before)
         outcome.skipped += report.blockers
-        outcome.commands += report.report_lines
+        outcome.commands += [*report.report_lines, *report.restore_commands]
     outcome.deleted += deleted
     outcome.remaining += [name for name in local if name not in deleted]
     if tips:
@@ -1512,7 +1515,14 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
         outcome.deleted_remote += [f"{config.remote}/{name}" for name in gone]
         outcome.remaining += [name for name in tips if name not in gone]
         outcome.commands += [
-            _remote_report_line(config.remote, name, tips[name], plan.default) for name in gone
+            _remote_delete_line(
+                config.remote,
+                name,
+                tips[name],
+                plan.remote_evidence.get(name),
+                plan.remote_holders.get(name),
+            )
+            for name in gone
         ]
     for name in deleted:
         advice = remote_delete_advice(repo, config, plan.default, name)
@@ -1606,8 +1616,8 @@ def _proven_remote(
     records: Mapping[str, BranchRecord],
     *,
     spared: frozenset[str] = frozenset(),
-) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
-    """``(name -> live tip, name -> problem, name -> evidence tier)`` per merged remote branch.
+) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
+    """``(name -> live tip, name -> problem, name -> evidence tier, name -> holder)`` per merged remote branch.
 
     Candidates are the inventory's merged and patch-equivalent records with a remote
     copy, past the cleanup policy; each is then judged by the remote-delete guard's
@@ -1632,9 +1642,9 @@ def _proven_remote(
         else:
             problems[name] = problem
     if not names:
-        return {}, problems, {}
+        return {}, problems, {}, {}
     proof = prove_remote_merged(repo, config.remote, names, default, config)
-    return proof.tips, {**problems, **proof.problems}, proof.evidence
+    return proof.tips, {**problems, **proof.problems}, proof.evidence, proof.holders
 
 
 def proven_remote_only(
@@ -1655,7 +1665,7 @@ def proven_remote_only(
     }
     if not remote_only:
         return frozenset()
-    tips, _problems, _evidence = _proven_remote(repo, config, default, remote_only)
+    tips = _proven_remote(repo, config, default, remote_only)[0]
     return frozenset(tips)
 
 
@@ -1681,6 +1691,7 @@ def delete_remote_branches(
         else:
             refused.append(f"{config.remote}/{name}: {problem}")
     tips: dict[str, str] = {}
+    proof = RemoteProof(tips={}, problems={}, evidence={})
     if judged:
         proof = prove_remote_merged(
             repo, config.remote, judged, default, config, also_deleting=unique
@@ -1698,19 +1709,28 @@ def delete_remote_branches(
     return CleanupReport(
         skipped=tuple(refused),
         commands=tuple(
-            _remote_report_line(config.remote, name, tips[name], default) for name in gone
+            _remote_delete_line(
+                config.remote, name, tips[name], proof.evidence.get(name), proof.holders.get(name)
+            )
+            for name in gone
         ),
         deleted_remote=tuple(f"{config.remote}/{name}" for name in gone),
     )
 
 
-def _remote_report_line(remote: str, name: str, tip: str, default: str) -> str:
-    """The one report line for a merged remote delete: branch, short tip and holder.
+def _remote_delete_line(
+    remote: str, name: str, tip: str, evidence: str | None, holder: str | None
+) -> str:
+    """What a remote delete reports: a merged one its holder, any other proof its restore line.
 
-    The proof accepted the branch against the default (or an integration line), so the
-    default is named; there is no restore command, the content is held there.
+    ``holder`` is the ref the proof rested on (the default or the integration line that
+    holds every commit), so a merged delete prints no restore command. Any other tier
+    (patch-equivalent, park-carried, surviving content, ...) keeps the
+    ``git push <remote> <sha>:refs/heads/<name>`` line, as its content is not held by ancestry.
     """
-    return f"{remote}/{name} at {tip[:12]}, held by {remote}/{default}"
+    if evidence == TIER_MERGED and holder:
+        return f"{remote}/{name} at {tip[:12]}, held by {holder}"
+    return f"git push {shlex.quote(remote)} {shlex.quote(f'{tip}:{branch_ref(name)}')}"
 
 
 def push_leased_deletes(

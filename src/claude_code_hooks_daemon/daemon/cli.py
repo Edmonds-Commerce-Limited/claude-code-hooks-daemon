@@ -8813,7 +8813,7 @@ def _delete_rejected_remotes(
 
 
 def _print_deleted_lines(report: "DeletionReport", *, file: TextIO) -> None:
-    """One report line per merged delete (branch, tip, holder), then any no-value restore line."""
+    """One report line per merged delete (branch, tip, holder), then a restore line per other delete."""
     if report.report_lines:
         print("\nDeleted (the content is held by the ref named):", file=file)
         for line in report.report_lines:

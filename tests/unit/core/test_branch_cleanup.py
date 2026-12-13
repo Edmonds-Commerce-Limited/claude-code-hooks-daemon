@@ -490,7 +490,7 @@ class TestCleanSweep:
         assert "feat" in _branches(repo)
         assert any("feat" in line for line in report.commands)
 
-    def test_deletes_merged_and_patch_equivalent_and_reports_a_line_each_with_no_restore(
+    def test_merged_reports_a_holder_and_patch_equivalent_keeps_its_restore_line(
         self, repo: Path, tmp_path: Path
     ) -> None:
         feat_tip = _merged(repo, "feat")
@@ -501,8 +501,8 @@ class TestCleanSweep:
         assert set(report.deleted) == {"feat", "picked"}
         assert "novel" in _branches(repo)
         assert f"feat at {feat_tip[:12]}, held by main" in report.commands
-        assert f"picked at {picked_tip[:12]}, held by main" in report.commands
-        assert not any("git branch" in line or "git push" in line for line in report.commands)
+        assert f"git branch picked {picked_tip}" in report.commands
+        assert not any(line.startswith("git branch feat") for line in report.commands)
 
     def test_the_sweep_never_offers_an_integration_line(self, repo: Path, tmp_path: Path) -> None:
         _merged(repo, "release/1")
@@ -672,7 +672,7 @@ class TestFailuresAndEdges:
 
     def test_the_sweep_prints_the_remote_delete(self, repo: Path, tmp_path: Path) -> None:
         bare = tmp_path / "remote.git"
-        _git(tmp_path, "init", "--quiet", "--bare", str(bare))
+        _git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(bare))
         _git(repo, "remote", "add", "origin", str(bare))
         _merged(repo, "feat")
         _git(repo, "push", "--quiet", "origin", "feat")
