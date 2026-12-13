@@ -76,7 +76,7 @@ class TestUnpublishedBranch:
         result = park_branch(repo, "work", reason="waiting", remote="origin")
         assert result.pushed is False and result.local_only is True
         assert result.push_error is None and result.retry_command is None
-        assert result.note is not None and "never published" in result.note
+        assert result.note is not None and "no origin/work remote-tracking ref" in result.note
         assert not _on_remote(repo, "origin", "work")
         assert "Parked-Reason: waiting" in _git(repo, "log", "-1", "--format=%B", "work")
 
