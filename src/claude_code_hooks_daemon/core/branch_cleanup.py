@@ -41,7 +41,6 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
-from claude_code_hooks_daemon.core.merged_worktree_disposal import project_scratch_config
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     RemoteProof,
     branch_name,
@@ -1197,6 +1196,8 @@ def clean_sweep(
 
     meta_branch = resolve_meta_branch(repo)
     proofs: dict[str, WorktreeProof] = {}
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import project_scratch_config
+
     scratch = project_scratch_config(repo)
     for name in candidates:
         if name in spared:
@@ -1408,6 +1409,8 @@ def _dispose_merged_leftovers(
     claimed = _owned_now(plan, name)
     if claimed is not None:
         return None, claimed
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import project_scratch_config
+
     untracked = plan.untracked if plan.untracked is not None else get_untracked_dir(plan.repo)
     disposal = dispose_leftovers(
         held_by,
@@ -1468,6 +1471,10 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             # The proof ran long ago; work may have landed in the worktree since.
             regenerable = config.cleanup_after_merge.regenerable
             refreshed: WorktreeProof | None = None
+            from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+                project_scratch_config,
+            )
+
             scratch = project_scratch_config(repo)
             if worktree_verdict_of(held_by, regenerable, scratch).dispose_first:
                 refreshed, why = _dispose_merged_leftovers(plan, name, held_by)
