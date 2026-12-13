@@ -232,7 +232,7 @@ def _command(pressure: PoolPressure, work: WorkGroup) -> str:
     if pressure.pool == Pool.MERGED:
         return sweep_clean_command(remote=any(w.on_remote for w in pressure.work))
     if pressure.pool == Pool.PARKED:
-        return f"{park} {work.name} --clear, then merge it"
+        return f"{park} {work.name} --clear (local for an unpublished branch), then merge it"
     return str(work.label.get("action") or f"{park} {work.name} --reason ...")
 
 

@@ -5,9 +5,11 @@
 ``git update-ref <ref> <new> <old>`` moves the branch only if its tip has not
 moved meanwhile. No checkout is needed. When ``commit.gpgsign`` is true the commit
 is signed (``commit-tree`` ignores that key itself); a failed signing aborts the
-park before any ref moves. The branch is then pushed with a plain
-fast-forward ``git push``; a failed push leaves the local park standing and
-is reported with the command to retry.
+park before any ref moves. A branch already published on its push remote
+(``branch.<name>.pushRemote``, ``remote.pushDefault``, then the configured remote)
+is then pushed with a plain fast-forward ``git push``; a branch never published
+there, or whose push remote is not configured, is never pushed. A failed push
+leaves the local park standing and is reported with the command to retry.
 
 The park record in git config is the park itself, written before any push. The
 trailer commit and the push are optional: ``commit=False`` records the park with
@@ -128,6 +130,8 @@ class ParkResult:
     retry_command: str | None
     #: No push was attempted by choice (no commit, or push off): the park is this clone's alone.
     local_only: bool = False
+    #: Why nothing was pushed, when the park chose not to (never published, no push remote).
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -970,6 +974,47 @@ def _signing_requested(repo: Path) -> bool:
     return result.stdout.strip() == "true"
 
 
+def resolve_push_target(repo: Path, name: str, remote: str) -> tuple[str | None, str | None]:
+    """The remote a park of ``name`` may push to, or None and why not.
+
+    Follows git's own push target (``branch.<name>.pushRemote``, then
+    ``remote.pushDefault``, then ``remote``). Nothing is pushed to a remote that is
+    not configured, nor to one the branch was never published to (no remote-tracking
+    ref ``<remote>/<name>``): a park must not publish a branch.
+    """
+    target = ""
+    for key in (f"branch.{name}.pushRemote", "remote.pushDefault"):
+        found = run_git(repo, "config", "--get", key)
+        if found.returncode == 0 and found.stdout.strip():
+            target = found.stdout.strip()
+            break
+    target = target or remote
+    if run_git(repo, "config", "--get", f"remote.{target}.url").returncode != 0:
+        return None, f"not pushed: the push remote {target!r} is not a configured remote"
+    tracking = run_git(repo, "rev-parse", "--verify", "--quiet", f"{_REMOTES}{target}/{name}")
+    if tracking.returncode != 0:
+        return None, (
+            f"not pushed: {name} has no {target}/{name} remote-tracking ref, and parking "
+            "does not publish a branch (fetch first if it was pushed from another clone)"
+        )
+    return target, None
+
+
+def _keep_remote_park_locally(
+    repo: Path, name: str, why: str, new: str, reason: str, clear: bool
+) -> None:
+    """Keep a remote-only park that is not on the remote: a local branch plus the record.
+
+    ``why`` is the head of the error raised when the local branch cannot be made.
+    """
+    created = run_git(repo, "update-ref", f"{_HEADS}{name}", new, "")
+    if created.returncode != 0:
+        raise BranchParkError(
+            f"{why} and the park could not be kept locally: {created.stderr.strip()}"
+        )
+    _record_park(repo, name, new, reason, clear=clear)
+
+
 def _keep_refused_remote_park(
     repo: Path, name: str, remote: str, new: str, reason: str, clear: bool, stderr: str
 ) -> ParkResult:
@@ -978,13 +1023,7 @@ def _keep_refused_remote_park(
     The park then stands locally exactly as it does for a local branch, so the
     pool counts, the retry command and the exit status all agree with that path.
     """
-    created = run_git(repo, "update-ref", f"{_HEADS}{name}", new, "")
-    if created.returncode != 0:
-        raise BranchParkError(
-            f"push of {name} to {remote} failed and the park could not be kept locally: "
-            f"{created.stderr.strip()}"
-        )
-    _record_park(repo, name, new, reason, clear=clear)
+    _keep_remote_park_locally(repo, name, f"push of {name} to {remote} failed", new, reason, clear)
     return ParkResult(new, False, stderr.strip() or "git push failed", f"git push {remote} {name}")
 
 
@@ -1038,6 +1077,14 @@ def _park_remote_only(
     new = _write_park_commit(repo, old, reason, clear=clear)
     if not clear:
         _note_park_history(repo, name, old, remote)
+    target, why_not = resolve_push_target(repo, name, remote)
+    if target is None:
+        _keep_remote_park_locally(
+            repo, name, f"{name} was not pushed ({why_not})", new, reason, clear
+        )
+        return ParkResult(new, False, None, None, local_only=True, note=why_not)
+    remote = target
+    remote_ref = f"{_REMOTES}{remote}/{name}"
     pushed = run_git(
         repo,
         "push",
@@ -1171,6 +1218,10 @@ def park_branch(
         raise _restore_tip(repo, ref, name, old, new, exc) from exc
     if not push:
         return ParkResult(new, False, None, None, local_only=True)
+    target, why_not = resolve_push_target(repo, name, remote)
+    if target is None:
+        return ParkResult(new, False, None, None, local_only=True, note=why_not)
+    remote = target
     retry = f"git push {remote} {name}"
     pushed = run_git(
         repo,

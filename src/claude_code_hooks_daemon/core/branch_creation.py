@@ -954,7 +954,7 @@ def _parked_pool_lines(
         flag = "  [STALE]" if work.name in stale_names else ""
         clear = f"{park} {work.name} --clear"
         remove = f"{delete} {work.name}"
-        action = f"{clear}, then merge it; or {remove} (only when the guard proves nothing is lost)"
+        action = f"{clear} (local for an unpublished branch), then merge it; or {remove} (only when the guard proves nothing is lost)"
         fixes.extend((clear, remove))
         if work.name in stale_names:
             repark = f"{park} {work.name} --reason ..."
