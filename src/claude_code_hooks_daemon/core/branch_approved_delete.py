@@ -139,8 +139,11 @@ def bus_reader(signals: SessionSignals, verifier: Verifier = DEFAULT_VERIFIER) -
 
 def approved_tip(
     answer: object, cite: ApprovalCite, remote: str, name: str, claimed_tip: str | None
-) -> str:
-    """The full tip a verified line approves for ``remote``/``name``, or a refusal.
+) -> tuple[str, ApprovalCite]:
+    """The full tip a verified line approves for ``remote``/``name``, and its use-once key.
+
+    The key is the line's own cite for a top-level post, and the question thread
+    (:func:`thread_cite`) for a reply, so two replies in one thread are one approval.
 
     Raises:
         ApprovalRefusedError: unless a declared human's line, in the cited team's
@@ -160,7 +163,12 @@ def approved_tip(
     tip = _thread_tip(answer, remote, name) if answer.question else _post_tip(answer, remote, name)
     if claimed_tip is not None and claimed_tip != tip:
         raise ApprovalRefusedError("--tip is not the tip the approval names")
-    return tip
+    return tip, thread_cite(cite, answer.question) if answer.question else cite
+
+
+def thread_cite(cite: ApprovalCite, question: str) -> ApprovalCite:
+    """The use-once key of question ``question`` in ``cite``'s team."""
+    return ApprovalCite(cite.team, f"thread:{question}")
 
 
 def _post_tip(answer: VerifiedLine, remote: str, name: str) -> str:
@@ -183,6 +191,8 @@ def _post_tip(answer: VerifiedLine, remote: str, name: str) -> str:
 
 def _thread_tip(answer: VerifiedLine, remote: str, name: str) -> str:
     """The tip named by the headline of the thread a ``delete <branch>`` reply answers."""
+    if statement_digest(answer.text) != answer.body_sha256:
+        raise ApprovalRefusedError("the cited line's text does not match its recorded hash")
     named = parse_headline(answer.headline)
     if named is None:
         raise ApprovalRefusedError(
@@ -234,11 +244,11 @@ def delete_approved_unmerged(
     problem = named_ref_problem(remote, name, default, config)
     if problem is not None:
         raise ApprovalRefusedError(problem)
-    if ledger.used(cite, frozenset({ActClass.DELETE})) is not LedgerOutcome.UNUSED:
+    tip, key = approved_tip(read_line(cite), cite, remote, name, tip)
+    if ledger.used(key, frozenset({ActClass.DELETE})) is not LedgerOutcome.UNUSED:
         raise ApprovalRefusedError(
             "this approval was already used (or the use record cannot be read)"
         )
-    tip = approved_tip(read_line(cite), cite, remote, name, tip)
     if not FULL_SHA.fullmatch(tip):
         raise ApprovalRefusedError("the approval names a tip that is not a full 40-hex SHA")
     if _tracking_tip(repo, remote, name) != tip:
@@ -262,7 +272,7 @@ def delete_approved_unmerged(
         raise ApprovalRefusedError(
             f"`{holder}` no longer holds the tip on {remote}; run `git fetch {remote}` and retry"
         )
-    consumed = ledger.consume(cite, frozenset({ActClass.DELETE}))
+    consumed = ledger.consume(key, frozenset({ActClass.DELETE}))
     if consumed is not LedgerOutcome.CONSUMED:
         raise ApprovalRefusedError(
             "this approval was already used (or the use record cannot be written)"

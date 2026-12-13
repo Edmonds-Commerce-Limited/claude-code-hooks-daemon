@@ -94,6 +94,7 @@ def _reply(tip: str, *, human: bool = True) -> VerifiedLine:
         body_sha256=hashlib.sha256(b"delete pub").hexdigest(),
         headline=f"Delete origin/pub at {tip}?",
         reply_digest=reply_digest_of("delete pub"),
+        text="delete pub",
     )
 
 

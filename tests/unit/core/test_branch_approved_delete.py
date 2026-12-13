@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.core.branch_approved_delete import (
     parse_headline,
     shared_ledger_directory,
     statement_digest,
+    thread_cite,
 )
 from claude_code_hooks_daemon.utils.human_approval import (
     ActClass,
@@ -121,18 +122,22 @@ def _thread_line(
     human: bool = True,
     question: str = "Q7",
     room: str = "questions",
+    event: str = EVENT_ID,
+    recorded_hash_of: str | None = None,
 ) -> VerifiedLine:
-    """A ``delete <branch>`` reply in a thread."""
+    """A ``delete <branch>`` reply in a thread (``recorded_hash_of``: hash another text)."""
+    hashed = reply if recorded_hash_of is None else recorded_hash_of
     return VerifiedLine(
         "team-a",
-        EVENT_ID,
+        event,
         room,
         human,
         question,
         1,
-        body_sha256=hashlib.sha256(reply.encode("utf-8")).hexdigest(),
+        body_sha256=hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
         headline=headline,
         reply_digest=reply_digest_of(reply),
+        text=reply,
     )
 
 
@@ -152,6 +157,7 @@ def _run(
     name: str = "pub",
     ledger_dir: Path | None = None,
     config: BranchesConfig | None = None,
+    cite: ApprovalCite = CITE,
 ) -> approved.ApprovedRemoval:
     return delete_approved_unmerged(
         clone,
@@ -159,7 +165,7 @@ def _run(
         "main",
         name,
         tip=tip,
-        cite=CITE,
+        cite=cite,
         read_line=_reader(line),
         ledger=approval_ledger(ledger_dir or clone / ".approvals"),
     )
@@ -519,7 +525,31 @@ def test_the_consumption_is_recorded_durably(clone: Path, tip: str, tmp_path: Pa
     _run(clone, _thread_line(_headline(tip)), ledger_dir=ledger_dir)
     recorded = ledger_dir / approved.LEDGER_FILE_NAME
     assert recorded.is_file()
-    assert EVENT_ID in recorded.read_text(encoding="utf-8")
+    assert "thread:Q7" in recorded.read_text(encoding="utf-8")
+
+
+def test_two_replies_in_one_thread_are_one_approval(clone: Path, tip: str) -> None:
+    _run(clone, _thread_line(_headline(tip)))
+    run_git(clone, "push", "origin", f"{tip}:refs/heads/pub")
+    second = ApprovalCite("team-a", OTHER_EVENT_ID)
+    with pytest.raises(ApprovalRefusedError, match="already used"):
+        _run(clone, _thread_line(_headline(tip), event=OTHER_EVENT_ID), cite=second)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_reply_in_another_thread_is_a_separate_approval(clone: Path, tip: str) -> None:
+    _run(clone, _thread_line(_headline(tip), question="Q7"))
+    run_git(clone, "push", "origin", f"{tip}:refs/heads/pub")
+    second = ApprovalCite("team-a", OTHER_EVENT_ID)
+    _run(clone, _thread_line(_headline(tip), question="Q8", event=OTHER_EVENT_ID), cite=second)
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_a_reply_whose_text_does_not_match_its_hash_is_refused(clone: Path, tip: str) -> None:
+    line = _thread_line(_headline(tip), recorded_hash_of="something else")
+    with pytest.raises(ApprovalRefusedError, match="hash"):
+        _run(clone, line)
+    assert "refs/heads/pub" in _heads(clone)
 
 
 def test_the_consumption_is_recorded_before_the_push(
@@ -532,8 +562,9 @@ def test_the_consumption_is_recorded_before_the_push(
     ledger_dir = tmp_path / "state"
     with pytest.raises(RuntimeError, match="push failed"):
         _run(clone, _thread_line(_headline(tip)), ledger_dir=ledger_dir)
-    assert EVENT_ID in (ledger_dir / approved.LEDGER_FILE_NAME).read_text(encoding="utf-8")
-    assert approval_ledger(ledger_dir).used(CITE, DELETE) is LedgerOutcome.ALREADY_USED
+    assert "thread:Q7" in (ledger_dir / approved.LEDGER_FILE_NAME).read_text(encoding="utf-8")
+    key = thread_cite(CITE, "Q7")
+    assert approval_ledger(ledger_dir).used(key, DELETE) is LedgerOutcome.ALREADY_USED
     assert "refs/heads/pub" in _heads(clone)
 
 
