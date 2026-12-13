@@ -504,6 +504,22 @@ class TestCleanSweep:
         assert f"git branch picked {picked_tip}" in report.commands
         assert not any(line.startswith("git branch feat") for line in report.commands)
 
+    def test_a_young_branch_at_an_older_main_commit_is_never_deleted(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """Main moved on after an agent made its branch: the branch still has no commit.
+
+        The inventory counts it as merged (it is an ancestor of main), but deletion
+        keeps the age-based protection for a just-created branch.
+        """
+        _git(repo, "branch", "fresh")
+        _commit(repo, "advance.txt", "advance\n", "Main moves on")
+        dry = clean_sweep(repo, _CONFIG, dry_run=True)
+        assert not any("fresh" in line for line in dry.commands)
+        report = clean_sweep(repo, _CONFIG, dry_run=False)
+        assert "fresh" not in report.deleted
+        assert "fresh" in _branches(repo)
+
     def test_the_sweep_never_offers_an_integration_line(self, repo: Path, tmp_path: Path) -> None:
         _merged(repo, "release/1")
         _unproven(repo, "release/2")
