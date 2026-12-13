@@ -114,7 +114,7 @@ _REMOTE_URL: Final[re.Pattern[str]] = re.compile(
 )
 _HEADS: Final[str] = "heads/"
 _TAGS: Final[str] = "tags/"
-_PR_FIELDS: Final[str] = "headRefName,headRepositoryOwner,baseRefName"
+_PR_FIELDS: Final[str] = "headRefName,headRepositoryOwner,baseRefName,headRefOid"
 _REMOTE_URL_KEY: Final[re.Pattern[str]] = re.compile(r"remote\.(.+)\.url")
 
 
@@ -150,6 +150,8 @@ class PullRequestHead:
     branch: str
     owner: str
     base: str
+    #: The commit the pull request's head is at, which a local copy is compared with.
+    oid: str
 
 
 @dataclass(frozen=True)
@@ -375,6 +377,7 @@ def pull_request_head(
     branch = record.get("headRefName")
     login = owner.get("login") if isinstance(owner, dict) else None
     base = record.get("baseRefName")
+    oid = record.get("headRefOid")
     if not (
         isinstance(branch, str)
         and branch
@@ -382,11 +385,14 @@ def pull_request_head(
         and login
         and isinstance(base, str)
         and base
+        and isinstance(oid, str)
+        and oid
     ):
         raise GhDeleteUnreadable(
-            "the pull request's head branch, its owner or its base could not be read"
+            "the pull request's head branch, its owner, its base or its head commit "
+            "could not be read"
         )
-    return PullRequestHead(branch=branch, owner=login, base=base)
+    return PullRequestHead(branch=branch, owner=login, base=base, oid=oid)
 
 
 def _configured_remotes(directory: Path) -> dict[str, tuple[str, str]]:

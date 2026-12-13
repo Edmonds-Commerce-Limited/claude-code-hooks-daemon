@@ -169,18 +169,19 @@ def test_pull_request_head_reads_the_three_fields() -> None:
                 "headRefName": "topic",
                 "headRepositoryOwner": {"login": "acme"},
                 "baseRefName": "main",
+                "headRefOid": "abc123",
             }
         )
     )
     head = pull_request_head(runner, "7", "acme/widgets")
-    assert head == PullRequestHead(branch="topic", owner="acme", base="main")
+    assert head == PullRequestHead(branch="topic", owner="acme", base="main", oid="abc123")
     assert runner.calls == [
         [
             "pr",
             "view",
             "7",
             "--json",
-            "headRefName,headRepositoryOwner,baseRefName",
+            "headRefName,headRepositoryOwner,baseRefName,headRefOid",
             "-R",
             "acme/widgets",
         ]
@@ -197,6 +198,7 @@ def test_pull_request_head_reads_the_three_fields() -> None:
         json.dumps({"headRefName": "t", "headRepositoryOwner": "a", "baseRefName": "m"}),
         json.dumps({"headRefName": "t", "headRepositoryOwner": {"login": ""}, "baseRefName": "m"}),
         json.dumps({"headRefName": "t", "headRepositoryOwner": {"login": "a"}}),
+        json.dumps({"headRefName": "t", "headRepositoryOwner": {"login": "a"}, "baseRefName": "m"}),
     ],
 )
 def test_an_unusable_pull_request_answer_is_unreadable(answer: str) -> None:

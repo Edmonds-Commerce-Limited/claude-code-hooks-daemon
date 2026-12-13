@@ -46,6 +46,7 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
     PR_MERGE,
     GhDeleteRoute,
     GhDeleteUnreadable,
+    PullRequestHead,
     gh_delete_routes,
     names_a_gh_delete,
     pull_request_head,
@@ -61,6 +62,7 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
     branch_name,
+    live_remote_default,
     named_ref_problem,
     prove_remote_merged,
 )
@@ -593,6 +595,11 @@ _PUSH_DELETE_VERBOSE: Final[str] = (
     "Otherwise do not run it, and do not look for another spelling of it. A branch holding "
     f"content found nowhere else goes through `{_REJECT_REMOTE}` (an independent reviewer's "
     "verdict); a tag, the default branch or a protected name is left in place.\n\n"
+    "The same proof governs `gh api -X DELETE .../git/refs/heads/<name>` and `gh pr "
+    "close|merge --delete-branch`. A merge's own `--delete-branch` is the one exception: "
+    "it is allowed when the pull request lands on the remote's live default branch or an "
+    "integration line, because a squash or rebase merge lands the content in the base, "
+    "not by ancestry.\n\n"
     "Local clean-up is not affected: `git tag -d <tag>` and `git branch -d <name>` only touch "
     "this checkout and are allowed."
 )
@@ -2689,6 +2696,40 @@ class _RemoteDeletion:
     remote: str
     refs: list[str]
     lands_on: str | None = None
+    #: Why the local branch of the same name, which ``gh pr ... --delete-branch`` deletes
+    #: too, may not go: it holds commits the pull request's head does not.
+    local_problem: str | None = None
+
+
+_COMMIT_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def _local_head_problem(directory: Path, head: PullRequestHead) -> str | None:
+    """Why the local branch named like the pull request's head cannot be deleted with it.
+
+    ``gh pr close|merge --delete-branch`` removes the local branch as well. It may go when
+    it is absent or every commit on it is on the pull request's head; any commit beyond
+    that would be lost, and a doubt counts as a refusal. This is the narrow check, not
+    the full local safety proof.
+    """
+    name = head.branch
+    if not LITERAL_BRANCH_NAME.fullmatch(name):
+        return None  # the named-ref check refuses the branch itself
+    ref = f"{HEADS_PREFIX}{name}"
+    exists = run_git(directory, "rev-parse", "--verify", "--quiet", ref)
+    if exists.returncode == 1:
+        return None
+    where = f"the local branch `{name}`, which `--delete-branch` deletes too"
+    if exists.returncode != 0:
+        return f"{where}, could not be read"
+    if not _COMMIT_ID.fullmatch(head.oid):
+        return f"{where}, cannot be compared with the pull request's head `{head.oid}`"
+    contained = run_git(directory, "merge-base", "--is-ancestor", ref, head.oid)
+    if contained.returncode == 0:
+        return None
+    if contained.returncode == 1:
+        return f"{where}, holds commits the pull request's head does not"
+    return f"{where}, could not be compared with the pull request's head"
 
 
 def _placed_directory(run: GitInvocation, cwd: Path) -> Path:
@@ -2741,7 +2782,13 @@ def _gh_deletion(
             f"`{target.remote}`'s"
         )
     lands_on = head.base if route.kind == PR_MERGE else None
-    return _RemoteDeletion(directory, target.remote, [head.branch], lands_on=lands_on)
+    return _RemoteDeletion(
+        directory,
+        target.remote,
+        [head.branch],
+        lands_on=lands_on,
+        local_problem=_local_head_problem(directory, head),
+    )
 
 
 def _gh_word_index(words: Sequence[str]) -> int:
@@ -2795,6 +2842,8 @@ def _remote_delete_note(
     batch = {branch_name(ref) for deletion in deletions for ref in deletion.refs}
     for deletion in deletions:
         directory, remote = deletion.directory, deletion.remote
+        if deletion.local_problem is not None:
+            problems.append(deletion.local_problem)
         default = resolve_remote_default_branch(branches, directory, remote=remote)
         if default is None:
             return _unverified(
@@ -2802,6 +2851,17 @@ def _remote_delete_note(
                 f"`refs/remotes/{remote}/HEAD`; run `git remote set-head "
                 f"{remote} --auto`, or set `branches.default`)"
             )
+        if deletion.lands_on is not None:
+            # A merge's own delete skips the ancestry proof, so where it lands is judged
+            # against the remote's LIVE default, never the clone's cached one.
+            live, why = live_remote_default(directory, remote)
+            if live is None:
+                problems.append(
+                    f"where the pull request lands could not be judged: {remote}'s default "
+                    f"branch could not be read live ({why or 'unknown'})"
+                )
+                continue
+            default = live
         judged: list[str] = []
         for ref in deletion.refs:
             problem = named_ref_problem(remote, ref, default, branches)
@@ -3645,8 +3705,11 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "`gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<name>` and "
             "`gh pr close|merge <n> --delete-branch`: the branch of the pull request is read "
             "with `gh pr view`, and a head that cannot be read is refused. A merge's own "
-            "`--delete-branch` is allowed when the pull request lands on the default branch "
-            "or an integration line. An unmerged branch goes through "
+            "`--delete-branch` is allowed when the pull request lands on the remote's live "
+            "default branch or an integration line: a squash or rebase merge lands the "
+            "content in the base, not by ancestry, so the ancestry proof is not asked of it. "
+            "The local branch of the same name is deleted too, so it is refused when it holds "
+            "commits the pull request's head does not. An unmerged branch goes through "
             f"`{_REJECT_REMOTE}` or a human's approval |\n\n"
             "The last four rows close spellings that reached an outcome this handler "
             "already guarded: `git checkout -- <file>` was blocked while "

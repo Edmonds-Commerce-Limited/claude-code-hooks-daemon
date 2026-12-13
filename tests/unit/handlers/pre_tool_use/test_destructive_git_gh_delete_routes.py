@@ -6,6 +6,7 @@ a tag, the default branch and anything that cannot be read are refused.
 """
 
 import json
+import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
+from claude_code_hooks_daemon.utils.git_repo import run_git as read_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
 
 _GITHUB_URL = "https://github.com/acme/widgets.git"
@@ -47,8 +49,22 @@ class _FakeGh:
         return lambda _directory: self
 
 
-def _pr(head: str, *, owner: str = "acme", base: str = "main") -> dict[str, Any]:
-    return {"headRefName": head, "headRepositoryOwner": {"login": owner}, "baseRefName": base}
+_SOME_OID = "1" * 40
+
+
+def _pr(
+    head: str, *, owner: str = "acme", base: str = "main", oid: str = _SOME_OID
+) -> dict[str, Any]:
+    return {
+        "headRefName": head,
+        "headRepositoryOwner": {"login": owner},
+        "baseRefName": base,
+        "headRefOid": oid,
+    }
+
+
+def _tip(clone: Path, ref: str) -> str:
+    return read_git(clone, "rev-parse", ref).stdout.strip()
 
 
 @pytest.fixture
@@ -292,9 +308,95 @@ def test_pr_repo_flag_is_passed_to_the_lookup_and_picks_the_remote(clone: Path) 
 def test_pr_merge_into_the_default_branch_deletes_its_own_merged_head(
     clone: Path, command: str
 ) -> None:
-    fake = _FakeGh(_pr("unmerged", base="main"))
+    fake = _FakeGh(_pr("unmerged", base="main", oid=_tip(clone, "unmerged")))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
     assert handler.handle(_input(command, clone)).decision == "allow"
+
+
+def _move_remote_default(clone: Path) -> None:
+    """Make the remote's live default `newmain` while the clone still caches `main`."""
+    run_git(clone, "push", "origin", "main:refs/heads/newmain")
+    origin = clone.parent / "origin.git"
+    run_git(origin, "symbolic-ref", "HEAD", "refs/heads/newmain")
+
+
+def test_pr_merge_is_judged_against_the_live_default_not_the_cached_one(clone: Path) -> None:
+    _move_remote_default(clone)
+    oid = _tip(clone, "unmerged")
+    old = DestructiveGitHandler(
+        gh_runner_factory=_FakeGh(_pr("unmerged", base="main", oid=oid)).factory()
+    )
+    refused = old.handle(_input("gh pr merge 12 -d", clone))
+    assert refused.decision == "deny"
+    assert "branch-reject request" in (refused.reason or "")
+    live = DestructiveGitHandler(
+        gh_runner_factory=_FakeGh(_pr("unmerged", base="newmain", oid=oid)).factory()
+    )
+    assert live.handle(_input("gh pr merge 12 -d", clone)).decision == "allow"
+
+
+def test_pr_merge_is_refused_when_the_live_default_cannot_be_read(clone: Path) -> None:
+    shutil.rmtree(clone.parent / "origin.git")
+    fake = _FakeGh(_pr("unmerged", base="main", oid=_tip(clone, "unmerged")))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    result = handler.handle(_input("gh pr merge 12 -d", clone))
+    assert result.decision == "deny"
+    assert "live" in (result.reason or "")
+
+
+def test_a_local_branch_with_commits_the_head_lacks_is_refused(clone: Path) -> None:
+    head = _tip(clone, "origin/unmerged")
+    run_git(clone, "checkout", "unmerged")
+    commit_content(clone, "local only")
+    run_git(clone, "checkout", "main")
+    for verb in ("merge", "close"):
+        fake = _FakeGh(_pr("unmerged", base="main", oid=head))
+        handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+        result = handler.handle(_input(f"gh pr {verb} 12 -d", clone))
+        assert result.decision == "deny"
+        assert "local branch `unmerged`" in (result.reason or "")
+
+
+def test_a_merged_remote_head_with_extra_local_commits_is_refused(clone: Path) -> None:
+    head = _tip(clone, "origin/merged")
+    run_git(clone, "checkout", "-b", "merged", "origin/merged")
+    commit_content(clone, "local only")
+    run_git(clone, "checkout", "main")
+    fake = _FakeGh(_pr("merged", oid=head))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    result = handler.handle(_input("gh pr close 12 -d", clone))
+    assert result.decision == "deny"
+    assert "holds commits the pull request's head does not" in (result.reason or "")
+
+
+def test_a_local_branch_behind_the_head_is_deleted_with_it(clone: Path) -> None:
+    run_git(clone, "checkout", "-b", "ahead", "unmerged")
+    commit_content(clone, "pushed head")
+    head = _tip(clone, "ahead")
+    run_git(clone, "checkout", "main")
+    fake = _FakeGh(_pr("unmerged", base="main", oid=head))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    assert handler.handle(_input("gh pr merge 12 -d", clone)).decision == "allow"
+
+
+@pytest.mark.parametrize("oid", ["not-a-commit", "--all", "2" * 40])
+def test_a_local_branch_that_cannot_be_compared_is_refused(clone: Path, oid: str) -> None:
+    fake = _FakeGh(_pr("unmerged", base="main", oid=oid))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    assert handler.handle(_input("gh pr merge 12 -d", clone)).decision == "deny"
+
+
+def test_the_merge_exception_says_a_squash_lands_the_content_not_by_ancestry(
+    clone: Path,
+) -> None:
+    claude_md = DestructiveGitHandler().get_claude_md() or ""
+    assert "squash or rebase merge lands the content in the base, not by ancestry" in claude_md
+    rule = next(
+        rule
+        for rule in DestructiveGitHandler().get_rules()
+        if rule.rule_id == RuleID.GIT_PUSH_DELETE_REMOTE
+    )
+    assert "squash or rebase merge lands the content in the base, not by ancestry" in rule.verbose
 
 
 def test_pr_merge_into_another_base_is_judged_by_the_proof(clone: Path) -> None:
@@ -306,7 +408,7 @@ def test_pr_merge_into_another_base_is_judged_by_the_proof(clone: Path) -> None:
 
 
 def test_pr_merge_into_an_integration_line_deletes_its_own_head(clone: Path) -> None:
-    fake = _FakeGh(_pr("unmerged", base="release/1.0"))
+    fake = _FakeGh(_pr("unmerged", base="release/1.0", oid=_tip(clone, "unmerged")))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
     handler._branches = BranchesConfig(integration_lines=["release/*"])
     assert handler.handle(_input("gh pr merge 12 -d", clone)).decision == "allow"
