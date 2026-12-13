@@ -30,6 +30,7 @@ remainder) is then tried, longest ``S`` first, and the candidate
 from __future__ import annotations
 
 import logging
+import re
 import shlex
 import time
 from collections.abc import Callable, Iterable
@@ -577,7 +578,9 @@ _MAX_REFLOGS: Final[int] = 6
 _CALLS_PER_REFLOG: Final[int] = 2
 #: Git calls made per gone record besides its reflogs: HEAD's symbolic name and
 #: commit, the list of reflogs and the per-worktree ref tips.
-_ADMIN_FIXED_CALLS: Final[int] = 4
+_ADMIN_FIXED_CALLS: Final[int] = 5
+#: The first git with ``reflog list``.
+_REFLOG_LIST_GIT: Final[tuple[int, int]] = (2, 44)
 #: Git calls a gone record is budgeted before its reflogs are listed (HEAD's is expected);
 #: once they are, the budget is for exactly the calls still to make.
 _ADMIN_GIT_CALLS: Final[int] = _ADMIN_FIXED_CALLS + _CALLS_PER_REFLOG
@@ -668,16 +671,32 @@ def _admin_commits(
     return tuple(commits)
 
 
+def _reflog_list_supported(repo: Path, timeout: float) -> bool:
+    """Whether the installed git has ``reflog list`` (2.44 and later).
+
+    Raises:
+        ValueError: If git fails, times out or reports a version that cannot be read.
+    """
+    result = run_git(repo, "--version", timeout=timeout)
+    found = re.search(r"(\d+)\.(\d+)", result.stdout)
+    if result.returncode != 0 or found is None:
+        raise ValueError(f"git --version failed ({result.stderr.strip()[:200]})")
+    return (int(found.group(1)), int(found.group(2))) >= _REFLOG_LIST_GIT
+
+
 def _reflog_names(repo: Path, admin_dir: Path, timeout: float, tip_refs: list[str]) -> list[str]:
     """The reflogs a prune of ``admin_dir`` deletes: HEAD's and each per-worktree ref's.
 
-    Git lists them (2.44 and later). On a git that cannot, HEAD and the per-worktree
-    refs that exist are used; a reflog of a ref already deleted is then not seen.
+    Git lists them (2.44 and later); a failure or timeout of that listing raises. Only
+    on a git older than that are HEAD and the per-worktree refs that exist used, and a
+    reflog of a ref already deleted is then not seen.
+
+    Raises:
+        ValueError: If git cannot say which version it is, or the listing fails.
     """
-    try:
-        listed = _admin_git(repo, admin_dir, timeout, "reflog", "list").split()
-    except ValueError:
+    if not _reflog_list_supported(repo, timeout):
         return ["HEAD", *tip_refs]
+    listed = _admin_git(repo, admin_dir, timeout, "reflog", "list").split()
     return [name for name in listed if name == "HEAD" or name.startswith(_PER_WORKTREE_REFS)]
 
 
@@ -709,6 +728,14 @@ def _reflog_ids(
     for name in names:
         shown = _admin_git(repo, admin_dir, timeout, "reflog", "show", "--format=%H", name)
         texts.append(shown)
+        if len(shown.split()) > 1 and not raw:
+            raise ValueError(
+                f"its reflog history cannot be fully read on this ref backend ({name} has "
+                f"{len(shown.split())} entries, and git prints no id an interior entry moved "
+                f"from); if its commits matter, read `git --git-dir={admin_dir} reflog show "
+                f"{name}`, run `git branch <name> <sha>` and the next run judges it, or once "
+                "nothing is needed run `git worktree prune` to drop it"
+            )
         if shown.split():
             before_all = f"{name}@{{{_BEFORE_ANY_ENTRY}}}"
             texts.append(

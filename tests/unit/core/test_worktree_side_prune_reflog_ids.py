@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain
 
 TIMEOUT = 30.0
 _IDENTITY = ("-c", "user.email=t@example.com", "-c", "user.name=t")
+_UNREADABLE_HISTORY = "its reflog history cannot be fully read on this ref backend"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -128,7 +129,7 @@ class TestAnIdOnlyAnOldestEntryMovedFrom:
 class TestPerWorktreeRefReflogs:
     @pytest.mark.parametrize("ref", ["refs/worktree/k", "refs/bisect/bad", "refs/rewritten/r"])
     def test_a_commit_only_the_reflog_of_a_moved_ref_holds_spares_it(
-        self, repo: Path, ref: str
+        self, repo: Path, backend: str, ref: str
     ) -> None:
         wt = _worktree(repo, "ref-new")
         sha = _own_commit(wt)
@@ -139,28 +140,61 @@ class TestPerWorktreeRefReflogs:
 
         assert wt in _registered(repo)
         assert wt in outcome.unheld
-        assert any(sha in problem for problem in outcome.problems)
+        # On reftable the two-entry reflog is spared unread, so no commit is named.
+        named = sha if backend == "files" else _UNREADABLE_HISTORY
+        assert any(named in problem for problem in outcome.problems)
 
-    def test_the_listing_of_reflogs_failing_still_reads_the_refs_that_exist(
+    def test_a_git_without_reflog_list_reads_the_refs_that_exist(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         real: Callable[..., str] = worktree_side._admin_git
 
-        def without_reflog_list(repo_: Path, admin: Path, timeout: float, *args: str) -> str:
-            if args[:2] == ("reflog", "list"):
-                raise ValueError("git reflog failed (unknown subcommand)")
+        def never_lists(repo_: Path, admin: Path, timeout: float, *args: str) -> str:
+            assert args[:2] != ("reflog", "list")
             return real(repo_, admin, timeout, *args)
 
-        monkeypatch.setattr(worktree_side, "_admin_git", without_reflog_list)
+        monkeypatch.setattr(worktree_side, "_reflog_list_supported", lambda _repo, _timeout: False)
+        monkeypatch.setattr(worktree_side, "_admin_git", never_lists)
         wt = _worktree(repo, "fallback")
         sha = _own_commit(wt)
         _git(wt, "update-ref", "refs/worktree/k", sha)
-        _git(wt, "update-ref", "refs/worktree/k", "main")
 
         outcome = _prune_and_gone(repo, wt)
 
         assert wt in outcome.unheld
         assert any(sha in problem for problem in outcome.problems)
+
+    def test_the_listing_of_reflogs_failing_on_a_git_that_has_it_spares(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real: Callable[..., str] = worktree_side._admin_git
+
+        def list_fails(repo_: Path, admin: Path, timeout: float, *args: str) -> str:
+            if args[:2] == ("reflog", "list"):
+                raise ValueError("git reflog failed (timed out)")
+            return real(repo_, admin, timeout, *args)
+
+        monkeypatch.setattr(worktree_side, "_reflog_list_supported", lambda _repo, _timeout: True)
+        monkeypatch.setattr(worktree_side, "_admin_git", list_fails)
+        wt = _worktree(repo, "list-fails")
+
+        outcome = _prune_and_gone(repo, wt)
+
+        assert wt in _registered(repo)
+        assert wt in outcome.unheld
+
+    def test_an_unreadable_git_version_spares(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken(_repo: Path, _timeout: float) -> bool:
+            raise ValueError("git --version failed")
+
+        monkeypatch.setattr(worktree_side, "_reflog_list_supported", broken)
+        wt = _worktree(repo, "no-version")
+
+        outcome = _prune_and_gone(repo, wt)
+
+        assert wt in outcome.unheld
 
 
 class TestFailClosed:
@@ -229,11 +263,47 @@ class TestNothingUniqueIsStillPruned:
         assert wt not in _registered(repo)
         assert outcome.unheld == ()
 
-    def test_a_moved_ref_on_held_commits_is_pruned(self, repo: Path) -> None:
+    def test_a_single_entry_reflog_on_a_held_commit_is_pruned(self, repo: Path) -> None:
         wt = _worktree(repo, "held")
-        _git(wt, "update-ref", "refs/worktree/k", "main")
         _git(wt, "update-ref", "refs/worktree/k", "main")
 
         _prune_and_gone(repo, wt)
 
         assert wt not in _registered(repo)
+
+    def test_a_long_reflog_on_held_commits_is_pruned_only_where_it_is_fully_read(
+        self, repo: Path, backend: str
+    ) -> None:
+        wt = _worktree(repo, "held-long")
+        other = _git(wt, *_IDENTITY, "commit-tree", "main^{tree}", "-m", "held").strip()
+        _git(repo, "branch", "keep", other)
+        _git(wt, "update-ref", "refs/worktree/k", other)
+        _git(wt, "update-ref", "refs/worktree/k", "main")
+
+        _prune_and_gone(repo, wt)
+
+        assert (wt not in _registered(repo)) is (backend == "files")
+
+
+class TestReftableInteriorHistory:
+    def test_a_gc_expired_interior_entry_spares_the_registration(
+        self, repo: Path, backend: str
+    ) -> None:
+        if backend != "reftable":
+            pytest.skip("files-backend reflogs are read in full")
+        wt = _worktree(repo, "gc-gap")
+        first = _own_commit(wt)
+        tree = _git(wt, "rev-parse", "HEAD^{tree}").strip()
+        second = _git(wt, *_IDENTITY, "commit-tree", tree, "-p", "HEAD", "-m", "two").strip()
+        for target in (first, second, "main"):
+            _git(wt, "checkout", "-q", "--detach", target)
+        # A deleted interior entry leaves its neighbour naming an id the list no longer shows.
+        _git(wt, "reflog", "delete", "HEAD@{1}")
+        assert len(_git(wt, "reflog", "show", "--format=%H", "HEAD").split()) > 1
+
+        outcome = _prune_and_gone(repo, wt)
+
+        assert wt in _registered(repo)
+        assert wt in outcome.unheld
+        assert any(_UNREADABLE_HISTORY in problem for problem in outcome.problems)
+        assert any("git worktree prune" in problem for problem in outcome.problems)
