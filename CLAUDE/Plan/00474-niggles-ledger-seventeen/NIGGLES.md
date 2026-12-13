@@ -11129,3 +11129,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665.
 
 **Status**: ⬜ Open. Wanted: the counter keys on the dispatch's declared plan folder, not on any plan number the prompt mentions, and counts only reviewer agent types.
+
+### N983 — three small cleanups left after Plan 00665 group C
+
+**Source**: independent re-review of Plan 00665 Set 2 group C (`fix/s2-c-pool-counting`), 13 December 2026.
+
+**Evidence**: `branch_stop_guard.py:538` has a 131-character docstring line. `branch_stop_guard.py:585` indexes `effective_days[2]` where `models.py:2522` unpacks the same value into names. `test_branch_creation_guard.py:333` splits guidance text on `"PARKED"`, which breaks if the text is reordered.
+
+**Severity**: LOW. Readability and test brittleness; no behaviour is wrong.
+
+**Related**: Plan 00665 gaps C7 and C2.
+
+**Status**: ⬜ Open. Wanted: reflow the docstring, unpack the tuple into named values, and assert on a structured part of the guidance instead of a split.
