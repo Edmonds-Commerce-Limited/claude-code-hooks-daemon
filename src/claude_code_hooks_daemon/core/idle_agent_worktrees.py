@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
     is_final_holder,
 )
 from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
+from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, parse_worktree_porcelain, run_git
 
@@ -95,6 +96,12 @@ def _keep_reason(
     blockers = worktree_blockers(path, config.cleanup_after_merge.regenerable)
     if blockers:
         return f"it holds {len(blockers)} path(s) a removal would lose"
+    # The worktree's HEAD reflog goes with it: a commit only that reflog holds is lost.
+    unheld = unheld_reflog_commit(lambda *argv: run_git(path, *argv, timeout=Timeout.GIT_CONTEXT))
+    if unheld is None:
+        return "its HEAD reflog could not be read"
+    if unheld:
+        return f"commit {unheld} is held only by its HEAD reflog"
     return None
 
 

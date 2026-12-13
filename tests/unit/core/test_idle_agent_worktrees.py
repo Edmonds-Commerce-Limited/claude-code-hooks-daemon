@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import idle_agent_worktrees
 from claude_code_hooks_daemon.core.branch_handover import WORKTREE_GRACE_SECONDS
 from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
 from claude_code_hooks_daemon.utils.work_queue import WORK_QUEUE_FILENAME, add_record
@@ -177,5 +178,24 @@ def test_kept_when_the_live_remote_no_longer_holds_the_head(repo: Path, tmp_path
     _git(
         tmp_path / "remote.git", "update-ref", "refs/heads/main", _git(repo, "rev-parse", "main~1")
     )
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
+def test_kept_when_only_its_head_reflog_holds_a_commit(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    _git(tree, "commit", "-q", "--allow-empty", "-m", "agent work")
+    lost = _git(tree, "rev-parse", "HEAD")
+    _git(tree, "checkout", "-q", "--detach", "main")
+    assert _reap(repo) == ()
+    assert tree.exists()
+    assert lost in _git(tree, "log", "-g", "--format=%H", "HEAD").split()
+
+
+def test_kept_when_the_head_reflog_cannot_be_read(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _agent_tree(repo)
+    monkeypatch.setattr(idle_agent_worktrees, "unheld_reflog_commit", lambda run: None)
     assert _reap(repo) == ()
     assert tree.exists()
