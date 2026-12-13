@@ -27,9 +27,11 @@ from claude_code_hooks_daemon.config.models import (
 )
 from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.core import branch_inventory
 from claude_code_hooks_daemon.core import branch_stop_gate as gate
 from claude_code_hooks_daemon.core.branch_creation import creation_report
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
+from claude_code_hooks_daemon.core.branch_keep import KEEP_NOTES_REF
 from claude_code_hooks_daemon.core.branch_removal_request import FiledRemoval, RemovalNotFiled
 from claude_code_hooks_daemon.core.branch_stop_gate import decide_stop
 from claude_code_hooks_daemon.core.branch_sweep import render_report, report_json, session_summary
@@ -335,14 +337,6 @@ EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
     (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work2"): _NO_REVIEWER_VERDICT,
     (RuleID.BRANCH_PARKED_POOL, "hooks-daemon delete-branch held"): _NO_REVIEWER_VERDICT,
     (
-        RuleID.BRANCH_MERGED_POOL,
-        "hooks-daemon branch-keep done --reason waiting-on-review",
-    ): "`done` is not merged once main has moved on, so it cannot be kept as merged",
-    (
-        "session-start",
-        "hooks-daemon branch-keep done --reason waiting-on-review",
-    ): "`done` is not merged once main has moved on, so it cannot be kept as merged",
-    (
         RuleID.GIT_BRANCH_FORCE_DELETE,
         "hooks-daemon branch-reject request work --reasons superseded by other work",
     ): _NOT_THE_CREATOR,
@@ -427,13 +421,36 @@ def run_route(repo: Path, route: Route) -> int:
     return int(args.func(args))
 
 
+def _run_at_the_reports_clock(patch: pytest.MonkeyPatch) -> None:
+    """Make the CLI's inventory read the clock the refusal's report was aged to.
+
+    The refusals are provoked 400 days on; ``branch-keep`` builds its own inventory at real
+    time, where a merged branch is still ``live`` and not yet ``merged``.
+    """
+    real = branch_inventory.build_inventory
+
+    def aged(repo: Path, config: BranchesConfig, **kwargs: Any) -> Any:
+        kwargs.setdefault("now", time.time() + _AGE_SECONDS)
+        return real(repo, config, **kwargs)
+
+    patch.setattr(branch_inventory, "build_inventory", aged)
+
+
 def _run_and_check(repo: Path, remote: Path, route: Route) -> int:
     """Run ``route`` and assert it lost no work, published nothing and moved no ref back."""
-    remote_before = _ref_tips(remote)
+    # A keep is a note on a branch's tip, pushed so every clone sees it: that note ref is the
+    # one remote ref `branch-keep` is meant to publish. It carries no branch and no commit
+    # of the kept branch's, so every other remote ref must still be untouched.
+    published = (KEEP_NOTES_REF,) if route.kind == "branch-keep" else ()
+
+    def remote_refs() -> dict[str, str]:
+        return {k: v for k, v in _ref_tips(remote).items() if k not in published}
+
+    remote_before = remote_refs()
     refs_before = _ref_tips(repo)
     commits_before = _reachable(repo)
     code = run_route(repo, route)
-    assert _ref_tips(remote) == remote_before, f"`{route}` changed the remote's refs"
+    assert remote_refs() == remote_before, f"`{route}` changed the remote's refs"
     lost = commits_before - _reachable(repo)
     assert not lost, f"`{route}` left commits reachable from no ref: {sorted(lost)}"
     refs_after = _ref_tips(repo)
@@ -474,7 +491,10 @@ def test_running_each_fix_line_loses_nothing_and_publishes_nothing(
     remote = tmp_path / "remote.git"
     assert not SKIPPED_ROUTES, "a skipped route needs a forge or a human; name it with its reason"
     for route in routes:
-        code = _run_and_check(repo, remote, route)
+        with monkeypatch.context() as clock:
+            if route.kind == "branch-keep":
+                _run_at_the_reports_clock(clock)
+            code = _run_and_check(repo, remote, route)
         if route.kind == "git" and route.argv[:2] != ("merge", "--no-ff"):
             continue  # a plain git command's exit is not a daemon route's promise
         why = EXPECTED_REFUSALS.get((rule_id, str(route)))
