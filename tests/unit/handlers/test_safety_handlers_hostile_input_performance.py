@@ -40,6 +40,7 @@ import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.evaluation_deadlines import lengthen_deadlines
@@ -269,6 +270,30 @@ def _growth_finding(
     if ratio > SUPERLINEAR_RATIO:
         return f"cost grew {ratio:.0f}x for {SIZE_FACTOR}x input"
     return None
+
+
+class TestPoolAdvisorVerdictIsLiveStateIndependent:
+    """N979: the pool advisor's regime must not follow the live repository."""
+
+    def test_a_flipping_live_reader_is_replaced_by_the_pinned_one(self) -> None:
+        from claude_code_hooks_daemon.handlers.pre_tool_use.branch_pool_pressure_advisor import (
+            BranchPoolPressureAdvisorHandler,
+        )
+
+        answers = iter([[], ["pool near its cap"]])
+
+        def flipping(*_args: object, **_kwargs: object) -> list[str]:
+            return next(answers)
+
+        handler = BranchPoolPressureAdvisorHandler()
+        handler._notice_reader = flipping
+        assert _regime(handler, _bash_input("x" * 10)) != _regime(handler, _bash_input("x" * 40))
+
+        pinned = BranchPoolPressureAdvisorHandler()
+        _pin_pool_reader(pinned)
+        small = _regime(pinned, _bash_input("x" * 10))
+        assert small == _regime(pinned, _bash_input("x" * 40))
+        assert _growth_finding(pinned, lambda size: _bash_input("x" * size), 10, "x" * 40) is None
 
 
 class TestNoVacuousDiscovery:
@@ -624,7 +649,24 @@ def _all_pre_tool_use_handlers() -> list[Handler]:
         for ref in iter_builtin_handler_classes()
         if ref.event_dir == "pre_tool_use" and ref.handler_cls not in configured
     )
+    for handler in handlers:
+        _pin_pool_reader(handler)
     return handlers
+
+
+def _fixed_pool_reader(*_args: object, **_kwargs: object) -> list[str]:
+    """A pool answer that never depends on the live repository's branches."""
+    return []
+
+
+def _pin_pool_reader(handler: Any) -> None:  # any handler: only pool handlers carry the seam
+    """Give a branch-pool handler a fixed reader (N979).
+
+    The advisor reads the live repository's pools, so its answer changed
+    between the small and large call when the real pools neared their cap.
+    """
+    if hasattr(handler, "_notice_reader"):
+        handler._notice_reader = _fixed_pool_reader
 
 
 def _bash_input(command: str) -> dict:
