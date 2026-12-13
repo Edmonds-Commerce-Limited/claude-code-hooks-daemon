@@ -46,6 +46,7 @@ from claude_code_hooks_daemon.core.force_removal import (
 from claude_code_hooks_daemon.core.gh_delete_routes import (
     API,
     PR_MERGE,
+    PR_STATE_OPEN,
     GhDeleteRoute,
     GhDeleteUnreadable,
     PullRequestHead,
@@ -65,7 +66,9 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
     branch_name,
     live_remote_default,
+    live_remote_listing,
     named_ref_problem,
+    proof_listing_timeout,
     prove_remote_merged,
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
@@ -2865,6 +2868,9 @@ class _RemoteDeletion:
     remote: str
     refs: list[str]
     lands_on: str | None = None
+    #: With ``lands_on``: the commit the pull request's head is at, which the remote
+    #: branch must still be at for the merge's own delete to take only that head.
+    head_oid: str | None = None
     #: Why the local branch of the same name, which ``gh pr ... --delete-branch`` deletes
     #: too, may not go: it holds commits the pull request's head does not.
     local_problem: str | None = None
@@ -2950,12 +2956,15 @@ def _gh_deletion(
             f"the pull request's head branch is in `{head.owner}`'s repository, not in "
             f"`{target.remote}`'s"
         )
-    lands_on = head.base if route.kind == PR_MERGE else None
+    # Only a pull request still open is merged by this very command; any other state
+    # (or one that could not be read) leaves the head to the ordinary remote proof.
+    merges_now = route.kind == PR_MERGE and head.state == PR_STATE_OPEN
     return _RemoteDeletion(
         directory,
         target.remote,
         [head.branch],
-        lands_on=lands_on,
+        lands_on=head.base if merges_now else None,
+        head_oid=head.oid if merges_now else None,
         local_problem=_local_head_problem(directory, head),
     )
 
@@ -2975,6 +2984,53 @@ def _merge_lands_the_head(base: str, name: str, default: str, branches: Branches
     if matches_any_glob(name, branches.integration_lines):
         return False
     return base == default or matches_any_glob(base, branches.integration_lines)
+
+
+#: The seconds of the guard's chain deadline its remote reads may use between them.
+_REMOTE_READ_BUDGET: Final[float] = float(
+    Timeout.CHAIN_DEADLINE_DEFAULT - Timeout.CHAIN_DEADLINE_HANDLER_MARGIN_SECONDS
+)
+_MATCH_HEAD_HINT: Final[str] = (
+    "`gh pr merge --match-head-commit <head commit>` makes the merge itself refuse when the "
+    "head has moved"
+)
+
+
+def _remote_tip_check(
+    directory: Path, remote: str, name: str, oid: str | None, started: float
+) -> str | None:
+    """Why ``remote``'s live branch ``name`` is not at commit ``oid`` (None: it is).
+
+    The read shares the guard's remote budget (``started`` is when its first remote read
+    began). A tip that cannot be read in time, or that differs from ``oid``, is a
+    refusal: the caller asks the remote nothing further.
+    """
+    remaining = _remote_budget_left(started)
+    problem = f"the live tip of `{name}` on {remote} could not be read"
+    if oid is None or remaining <= 0:
+        return f"{problem} within the time the check has"
+    tips, failures = live_remote_listing(
+        directory, remote, [name], timeout=min(proof_listing_timeout(), remaining)
+    )
+    if failures:
+        return f"{problem} ({'; '.join(failures)})"
+    if tips.get(name) != oid:
+        return (
+            f"the remote branch has moved past the pull request head (`{name}` on {remote} is "
+            f"not at `{oid}`); view the pull request again, or merge with "
+            "`--match-head-commit <head commit>`"
+        )
+    return None
+
+
+def _remote_budget_left(started: float) -> float:
+    """Seconds of the guard's shared remote budget not yet spent since ``started``."""
+    return _REMOTE_READ_BUDGET - (time.monotonic() - started)
+
+
+def _merges_a_pull_request(routes: Sequence[GhDeleteRoute]) -> bool:
+    """Whether any of ``routes`` is a ``gh pr merge``."""
+    return any(route.kind == PR_MERGE for route in routes)
 
 
 def _remote_delete_note(
@@ -3009,6 +3065,7 @@ def _remote_delete_note(
     problems: list[str] = []
     # Every branch ANY delete in this command makes: none may vouch for another's content.
     batch = {branch_name(ref) for deletion in deletions for ref in deletion.refs}
+    started = time.monotonic()
     for deletion in deletions:
         directory, remote = deletion.directory, deletion.remote
         if deletion.local_problem is not None:
@@ -3023,7 +3080,7 @@ def _remote_delete_note(
         if deletion.lands_on is not None:
             # A merge's own delete skips the ancestry proof, so where it lands is judged
             # against the remote's LIVE default, never the clone's cached one.
-            live, why = live_remote_default(directory, remote)
+            live, why = live_remote_default(directory, remote, budget=_remote_budget_left(started))
             if live is None:
                 problems.append(
                     f"where the pull request lands could not be judged: {remote}'s default "
@@ -3036,16 +3093,28 @@ def _remote_delete_note(
             problem = named_ref_problem(remote, ref, default, branches)
             if problem is not None:
                 problems.append(problem)
-            elif deletion.lands_on is not None and _merge_lands_the_head(
+                continue
+            if deletion.lands_on is not None and _merge_lands_the_head(
                 deletion.lands_on, branch_name(ref), default, branches
             ):
+                tip_problem = _remote_tip_check(
+                    directory, remote, branch_name(ref), deletion.head_oid, started
+                )
+                if tip_problem is not None:
+                    problems.append(tip_problem)
                 continue
-            elif branch_name(ref) not in judged:
+            if branch_name(ref) not in judged:
                 judged.append(branch_name(ref))
         if judged:
             # The same proof `branch-sweep --clean --remote` uses (Plan 00571).
             proof = prove_remote_merged(
-                directory, remote, judged, default, branches, also_deleting=batch
+                directory,
+                remote,
+                judged,
+                default,
+                branches,
+                also_deleting=batch,
+                remote_budget=_remote_budget_left(started),
             )
             problems.extend(proof.problems.values())
     if not problems:
@@ -3058,6 +3127,7 @@ def _remote_delete_note(
             f"`{_REJECT_REMOTE}` (an independent reviewer's verdict) or a human's approval. "
             "The default branch, an exempt or protected name and any tag are left in place "
             "(after a `git fetch` and a retry, where the reason above names a stale fetch)."
+            + (f" For a merge: {_MATCH_HEAD_HINT}." if _merges_a_pull_request(gh_routes) else "")
         )
     return (
         "Not deleted: " + "; ".join(problems) + ". A remote branch that is already merged into "

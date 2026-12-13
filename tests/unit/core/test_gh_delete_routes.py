@@ -138,6 +138,18 @@ def test_an_environment_that_moves_the_repository_is_unreadable() -> None:
         gh_delete_routes("GH_REPO=a/b gh pr close 3 -d")
 
 
+@pytest.mark.parametrize("variable", ["GH_REPO=a/b", "GH_HOST=example.invalid"])
+def test_an_api_delete_under_an_environment_that_moves_the_repository_is_unreadable(
+    variable: str,
+) -> None:
+    with pytest.raises(GhDeleteUnreadable, match="GH_REPO"):
+        gh_delete_routes(f"{variable} gh api -X DELETE repos/a/b/git/refs/heads/x")
+
+
+def test_an_api_read_under_a_repository_environment_is_not_a_route() -> None:
+    assert gh_delete_routes("GH_REPO=a/b gh api repos/a/b/git/refs/heads/x") == []
+
+
 def test_a_route_after_an_uncertain_directory_change_is_unreadable() -> None:
     with pytest.raises(GhDeleteUnreadable):
         gh_delete_routes("cd - && gh api -X DELETE repos/a/b/git/refs/heads/t")
@@ -172,18 +184,21 @@ def test_pull_request_head_reads_the_three_fields() -> None:
                 "headRepositoryOwner": {"login": "acme"},
                 "baseRefName": "main",
                 "headRefOid": "abc123",
+                "state": "OPEN",
             }
         )
     )
     head = pull_request_head(runner, "7", "acme/widgets")
-    assert head == PullRequestHead(branch="topic", owner="acme", base="main", oid="abc123")
+    assert head == PullRequestHead(
+        branch="topic", owner="acme", base="main", oid="abc123", state="OPEN"
+    )
     assert runner.calls == [
         [
             "pr",
             "view",
             "7",
             "--json",
-            "headRefName,headRepositoryOwner,baseRefName,headRefOid",
+            "headRefName,headRepositoryOwner,baseRefName,headRefOid,state",
             "-R",
             "acme/widgets",
         ]

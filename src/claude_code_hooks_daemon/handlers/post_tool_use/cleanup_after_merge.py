@@ -5,7 +5,7 @@ merged LOCAL branch named on the command line is handed to
 ``core.branch_cleanup.cleanup_after_merge`` under
 ``branches.cleanup_after_merge.mode``: ``act`` deletes a branch whose every
 commit the target now holds and reports one line (branch, short tip, the branch
-that holds it; no restore command); ``advise`` prints the delete command; ``off`` is silent. A worktree is
+that holds it; no restore command); ``act`` is the default; ``advise`` prints the delete command; ``off`` is silent. A worktree is
 never removed here (a holding worktree with scratch gets the human
 ``worktree-reap --reap --only <name>`` line instead of ``git worktree remove``),
 and a patch-equivalent branch is left to ``branch-sweep --clean``.
@@ -233,7 +233,7 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             "## cleanup_after_merge — a merged branch is cleaned up after the merge\n\n"
             "After a `git merge` into the default branch or an integration line, each "
             "merged local branch on the command line is handled per "
-            "`branches.cleanup_after_merge.mode`: `act` deletes it when the target holds "
+            "`branches.cleanup_after_merge.mode`: `act` (the default) deletes it when the target holds "
             "every commit and reports one line naming the branch, its short tip and the "
             "branch that holds it; `advise` "
             f"prints the `{daemon_cli_command_for_docs('delete-branch')}` command; `off` is silent. A "

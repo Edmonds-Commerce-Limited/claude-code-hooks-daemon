@@ -7,10 +7,13 @@ merged only into the old one must not read as merged.
 
 import subprocess
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import remote_branch_proof
 from claude_code_hooks_daemon.core.remote_branch_proof import prove_remote_merged
 from tests.support.git_fixtures import git_setup_timeout, run_git
 
@@ -73,6 +76,32 @@ def test_a_branch_merged_into_the_live_default_is_allowed(moved_default: Path) -
     proof = prove_remote_merged(moved_default, "origin", ["new-only"], "trunk", BranchesConfig())
     assert set(proof.tips) == {"new-only"}
     assert proof.problems == {}
+
+
+def test_an_exhausted_remote_budget_refuses_without_contacting_the_remote(
+    moved_default: Path,
+) -> None:
+    proof = prove_remote_merged(
+        moved_default, "origin", ["new-only"], "trunk", BranchesConfig(), remote_budget=0.0
+    )
+    assert proof.tips == {}
+    assert "could not be confirmed" in proof.problems["new-only"]
+
+
+def test_a_remote_budget_bounds_each_remote_call_of_the_proof(moved_default: Path) -> None:
+    seen: list[float] = []
+    real = remote_branch_proof.live_remote_listing
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["timeout"])
+        return real(*args, **kwargs)
+
+    with patch.object(remote_branch_proof, "live_remote_listing", spy):
+        prove_remote_merged(
+            moved_default, "origin", ["new-only"], "trunk", BranchesConfig(), remote_budget=3.0
+        )
+    assert seen
+    assert all(0 < value <= 3.0 for value in seen)
 
 
 def test_a_named_default_the_remote_no_longer_has_is_refused(moved_default: Path) -> None:
