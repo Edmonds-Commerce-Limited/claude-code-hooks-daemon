@@ -51,6 +51,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - The scratch keep-marker walk stops at the swept root, a keep wins over every other verdict, and the empty-session pass never removes the calling session's directory (#654).
 - Deleting a scratch worktree also prunes its git worktree record (#673, #651).
 - `worktree-reap` keeps a detached worktree whose commits only its HEAD reflog holds (#678, #677).
+- The stop guard names, as advisory, a detached worktree whose commits only its HEAD reflog holds, a prunable one included, and says which it could not check (#677).
 - Merged-worktree disposal keeps a leftover that holds a git repository, whose commits may exist nowhere else (#680, #679).
 - Tighten recursive-read root resolution in the secret-file guard (#676).
 
