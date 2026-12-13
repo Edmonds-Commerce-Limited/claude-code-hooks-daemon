@@ -21,6 +21,7 @@ import pytest
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import shell_expansion
 from claude_code_hooks_daemon.utils.shell_expansion import TooManyToEnumerateError
+from tests.evaluation_deadlines import GENEROUS_DEADLINE_SECONDS
 from tests.indexed_project import index_project
 from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, scaling_ratio
 
@@ -1938,7 +1939,7 @@ class TestBraceAndFsWalkAreBounded:
         result = sfm.find_protected_mention_detail(
             command_at(repetitions),
             sfm.DEFAULT_PROTECTED_PATTERNS,
-            deadline=time.monotonic() + sfm.SCAN_DEADLINE_SECONDS,
+            deadline=time.monotonic() + GENEROUS_DEADLINE_SECONDS,
         )
         assert result is not None
         _assert_scan_grows_linearly(command_at, max(1, repetitions // SIZE_FACTOR))
@@ -1958,7 +1959,7 @@ class TestBraceAndFsWalkAreBounded:
                 sfm.iter_protected_mentions(
                     command_at(repetitions),
                     sfm.DEFAULT_PROTECTED_PATTERNS,
-                    deadline=time.monotonic() + sfm.SCAN_DEADLINE_SECONDS,
+                    deadline=time.monotonic() + GENEROUS_DEADLINE_SECONDS,
                 )
             )
         _assert_scan_grows_linearly(command_at, max(1, repetitions // SIZE_FACTOR))
@@ -1980,7 +1981,7 @@ class TestBraceAndFsWalkAreBounded:
         result = sfm.find_protected_mention_detail(
             command_at(size_kb),
             sfm.DEFAULT_PROTECTED_PATTERNS,
-            deadline=time.monotonic() + sfm.SCAN_DEADLINE_SECONDS,
+            deadline=time.monotonic() + GENEROUS_DEADLINE_SECONDS,
         )
         assert result is not None
         _assert_scan_grows_linearly(command_at, max(1, size_kb // SIZE_FACTOR))

@@ -13,8 +13,10 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
-from tests.load_scaling import scaled_seconds
+from tests.load_scaling import scaled_cpu_seconds
+from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, scaling_ratio
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -32,10 +34,16 @@ _ANSI_C = "$'demo." + _SUFFIX[:5] + "\\x" + "74'"
 _HEAD = "demo." + _SUFFIX[:3]
 _TAIL = _SUFFIX[3:]
 
+#: Idle-host budget for a judgement that must only not hang; cost is the growth ratio.
+_HANG_GUARD_SECONDS = 30.0
+
 
 @pytest.fixture()
-def project(tmp_path: Path) -> Iterator[Path]:
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A project whose root holds a protected file and ``sub`` a plain one."""
+    # Crossing a deadline is a fail-closed deny, so an ALLOW here must not depend
+    # on how fast the host is.
+    lengthen_deadlines(monkeypatch)
     root = tmp_path / "project"
     root.mkdir()
     (root / _PROTECTED).write_bytes(b"not-a-real-secret\n")
@@ -186,18 +194,25 @@ class TestDeadAssignmentsCannotDisplaceTheLiveValue:
         command = _PAD + "x=sub/pla; y=in.txt; false && x=zz; cat $x$y"
         assert _verdict(project, command) is Decision.ALLOW
 
+    @pytest.mark.perf_sweep
     def test_many_words_are_judged_fast(self, project: Path) -> None:
-        count = 2000
-        command = (
-            " ".join(f"v{n}=a{n};" for n in range(count))
-            + " echo "
-            + " ".join(f"$v{n}x" for n in range(count))
-        )
+        def command_at(count: int) -> str:
+            return (
+                " ".join(f"v{n}=a{n};" for n in range(count))
+                + " echo "
+                + " ".join(f"$v{n}x" for n in range(count))
+            )
+
+        large = 2000
         _verdict(project, "echo warm")
         started = time.monotonic()
-        verdict = _verdict(project, command)
-        assert time.monotonic() - started < scaled_seconds(10.0)
+        verdict = _verdict(project, command_at(large))
+        # A hang guard only: the cost claim is the growth ratio below.
+        assert time.monotonic() - started < scaled_cpu_seconds(_HANG_GUARD_SECONDS)
         assert verdict is Decision.ALLOW
+        small = large // SIZE_FACTOR
+        ratio = scaling_ratio(lambda n: _verdict(project, command_at(n)), small, command_at(large))
+        assert ratio <= SUPERLINEAR_RATIO, f"cost grew {ratio:.1f}x for {SIZE_FACTOR}x the words"
 
 
 class TestOrdinaryReassignmentIsAllowed:
@@ -213,13 +228,22 @@ class TestOrdinaryReassignmentIsAllowed:
         command = assignments + "; echo " + "".join("$" + name for name in names)
         assert _verdict(project, command) is Decision.ALLOW
 
+    @pytest.mark.perf_sweep
     def test_a_hundred_assignments_are_judged_fast(self, project: Path) -> None:
-        command = "; ".join(f"i={n}" for n in range(100)) + "; echo $i"
+        def command_at(count: int) -> str:
+            return "; ".join(f"i={n}" for n in range(count)) + "; echo $i"
+
+        small = 100
         _verdict(project, "echo warm")
         started = time.monotonic()
-        verdict = _verdict(project, command)
-        assert time.monotonic() - started < scaled_seconds(1.0)
+        verdict = _verdict(project, command_at(small))
+        # A hang guard only: the cost claim is the growth ratio below.
+        assert time.monotonic() - started < scaled_cpu_seconds(_HANG_GUARD_SECONDS)
         assert verdict is Decision.ALLOW
+        large_command = command_at(SIZE_FACTOR * small)
+        assert _verdict(project, large_command) is Decision.ALLOW
+        ratio = scaling_ratio(lambda n: _verdict(project, command_at(n)), small, large_command)
+        assert ratio <= SUPERLINEAR_RATIO, f"cost grew {ratio:.1f}x for {SIZE_FACTOR}x the input"
 
 
 class TestDeepNestingInAuthoredContent:

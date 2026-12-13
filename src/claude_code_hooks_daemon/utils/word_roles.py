@@ -50,6 +50,7 @@ from claude_code_hooks_daemon.utils.command_position import (
     segment_spans,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
 from claude_code_hooks_daemon.utils.grep_option_grammar import grammar_for, parse_arguments
 from claude_code_hooks_daemon.utils.message_sink import (
     MESSAGE_SINK_FLAGS,
@@ -573,7 +574,10 @@ def _read_words(segment: str, offset: int) -> list[_Word] | None:
     if "".join(uncovered).strip(" \t\n"):
         return None
     words: list[_Word] = []
-    for start, end in spans:
+    for position, (start, end) in enumerate(spans):
+        if position % CHECK_STRIDE == 0:
+            # A guard's evaluation deadline, when one is bound (a no-op otherwise).
+            check_evaluation_deadline()
         raw = segment[start:end]
         unquoted = _unquoted_text(raw)
         if raw.startswith(_COMMENT) or any(mark in unquoted for mark in _UNPLACEABLE):

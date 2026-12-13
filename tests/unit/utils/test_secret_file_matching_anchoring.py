@@ -159,3 +159,58 @@ class TestEffectiveCwds:
 
     def test_cd_option_before_operand(self, tree: Path) -> None:
         assert sfm.effective_cwds("cd -P vault", str(tree)) == (str(tree), str(tree / "vault"))
+
+
+class TestAnchoredSpellingsScreen:
+    """A relative word is matched from a cwd only where some pattern's literals can occur.
+
+    Each literal of a pattern lies inside one path component, and every component of
+    the path a word reaches is part of the cwd or of the word, so a cwd holding none
+    of what the word lacks cannot make any pattern match there.
+    """
+
+    PATTERNS = ("*.tok*", ".keep*", "*kp_word*", "fakename", "**/keys/*")
+    DECOYS = tuple(f"/nonexistent-664/d{n}" for n in range(200))
+
+    def _judged(self, word: str, cwds: tuple[str, ...], root: str | None = None) -> str | None:
+        return sfm._token_mention_judged(word, self.PATTERNS, [], root, effective_cwds=cwds)
+
+    def test_a_cwd_spelling_the_pattern_matches_among_many_decoys(self) -> None:
+        cwds = (*self.DECOYS, "/w/b_kp_word_c/d")
+        assert self._judged("..", cwds) == "*kp_word*"
+
+    def test_a_pattern_whose_literal_holds_a_slash_is_still_matched(self) -> None:
+        cwds = (*self.DECOYS, "/w/keys")
+        assert self._judged("plain.txt", cwds) == "**/keys/*"
+
+    def test_a_relative_cwd_is_still_matched(self) -> None:
+        assert self._judged("..", ("rel/b_kp_word_c/d",)) == "*kp_word*"
+
+    def test_a_word_far_from_every_pattern_costs_no_call_per_cwd(self) -> None:
+        patterns = self.PATTERNS[:4]
+        with patch.object(sfm, "first_matching_glob", wraps=sfm.first_matching_glob) as spy:
+            found = sfm._token_mention_judged(
+                "word1.txt", patterns, [], None, effective_cwds=self.DECOYS
+            )
+        assert found is None
+        assert spy.call_count < 5
+
+    @pytest.mark.parametrize(
+        "word",
+        ["..", "../..", "a", "x.tok", "../fakename", "q/../kp_word", "s\\t", "./k", "..\\.."],
+    )
+    def test_the_screen_never_changes_a_verdict(self, word: str) -> None:
+        cwds = (
+            "/w/b_kp_word_c/d",
+            "/w/.keep1/e",
+            "/w/a.tok/f/g",
+            "/w/keys",
+            "/h/fakename/j",
+            "/plain/dir",
+            "/w/s\\t",
+            "rel/x.tok/y",
+        )
+        for root in (None, "/w", "/w/keys", "/w/a.tok/f/g"):
+            screened = self._judged(word, cwds, root)
+            with patch.object(sfm, "_anchor_screen", return_value=None):
+                assert self._judged(word, cwds, root) == screened, (word, root)

@@ -16,7 +16,10 @@ from collections.abc import Iterable
 from typing import Final
 
 from claude_code_hooks_daemon.utils.command_evasion import normalise_line_continuations
-from claude_code_hooks_daemon.utils.heredoc_operators import scan_heredocs
+from claude_code_hooks_daemon.utils.heredoc_operators import (
+    remove_line_continuations,
+    scan_heredocs,
+)
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     iter_shell_words,
     split_unquoted,
@@ -86,7 +89,12 @@ def _drop_heredoc_bodies(command: str) -> str:
     return "".join(pieces)
 
 
-def split_statements(command: str, *, heredoc_bodies_executable: bool = False) -> list[str]:
+def split_statements(
+    command: str,
+    *,
+    heredoc_bodies_executable: bool = False,
+    quoted_continuations_kept: bool = False,
+) -> list[str]:
     """Split ``command`` into stripped, non-empty sequenced statements.
 
     Line continuations are joined first. By default every heredoc (the opener
@@ -100,8 +108,17 @@ def split_statements(command: str, *, heredoc_bodies_executable: bool = False) -
     Pass ``heredoc_bodies_executable=True`` to keep the old reading for a
     caller that must SEE a command inside a body that is executed: sink-fed
     quoted bodies are still blanked, but any other body stays as its lines.
+
+    Pass ``quoted_continuations_kept=True`` to keep each backslash-newline inside
+    single quotes, ANSI-C quotes and quoted heredoc bodies, as bash does: a
+    shell that later runs that text ends a comment at the newline and runs the
+    next line, which joining it would hide.
     """
-    normalised = normalise_line_continuations(command)
+    normalised = (
+        remove_line_continuations(command, keep_quoted=True)
+        if quoted_continuations_kept
+        else normalise_line_continuations(command)
+    )
     if heredoc_bodies_executable:
         normalised = strip_quoted_heredoc_bodies(normalised)
     else:
