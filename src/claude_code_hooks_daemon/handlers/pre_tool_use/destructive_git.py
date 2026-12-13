@@ -3602,7 +3602,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if "git" not in command.lower():
             return False
 
-        if self._match_reason(command) is not None:
+        if self._match_reason(command) is not None and not self._only_plain_non_agent_delete(
+            command, hook_input
+        ):
             return True
         if self._unpatterned_rule_ids(command, hook_input):
             return True
@@ -3612,6 +3614,25 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return True
         # An `rm -r` of a worktree matches no git pattern; only its evacuation makes it ours.
         return self._evacuation(command, hook_input) is not None
+
+    def _only_plain_non_agent_delete(self, command: str, hook_input: dict[str, Any]) -> bool:
+        """Whether the only pattern hit is a plain ``-d`` of branches that are not agent's.
+
+        Such a delete is outside the remote-copy rule, so it does not match, as before the
+        rule existed. A name is an agent branch by its literal prefix or by a creator record,
+        and a record can be read only when the starting directory is known: with one, the
+        command is judged once the repository has a remote (``handle()`` allows a non-agent
+        name); with no remote there is no copy to strand.
+        """
+        if self._match_rule_ids(command) != [RuleID.GIT_BRANCH_FORCE_DELETE]:
+            return False
+        if not _only_non_agent_plain_deletes(command):
+            return False
+        directory = self._payload_cwd(hook_input)
+        if directory is None:
+            return True
+        remotes = run_git(directory, "remote", timeout=Timeout.GIT_CONTEXT)
+        return remotes.returncode == 0 and not remotes.stdout.strip()
 
     def _meta_raw_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
         """Why a raw commit/merge/push would run in the plans meta worktree, else None."""
