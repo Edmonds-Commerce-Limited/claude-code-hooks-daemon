@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.constants import (
     HookInputField,
     Priority,
 )
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, GatingResult, ProjectContext
 from claude_code_hooks_daemon.core.branch_reject_markers import (
@@ -79,8 +80,8 @@ _RULE: Final[Rule] = Rule(
         "of the shipped definition"
     ),
     fix=(
-        "Run `hooks-daemon branch-reject request <branch>` and dispatch the agent type it "
-        f"names ({REVIEWER_AGENT_TYPE} for vote 2, {DECIDER_AGENT_TYPE} for vote 3) with the "
+        f"Run `hooks-daemon branch-reject request <branch> {REASONS_ARGUMENT}` and dispatch "
+        f"the agent type it names ({REVIEWER_AGENT_TYPE} for vote 2, {DECIDER_AGENT_TYPE} for vote 3) with the "
         "printed prompt, byte for byte, and no model parameter"
     ),
     verbose=(
@@ -92,7 +93,7 @@ _RULE: Final[Rule] = Rule(
         f"`{REVIEWER_AGENT_TYPE}` (vote 2) or `{DECIDER_AGENT_TYPE}` (vote 3) type the\n"
         "request names, on Opus or above, as a fresh agent.\n\n"
         "DO INSTEAD:\n"
-        "  - Run `hooks-daemon branch-reject request <branch>` and pass each printed\n"
+        f"  - Run `hooks-daemon branch-reject request <branch> {REASONS_ARGUMENT}` and pass each printed\n"
         "    prompt to its own Agent call, byte for byte, with no `model` parameter.\n"
         "  - A nonce dispatches once. If a dispatch was refused or lost, run the\n"
         "    request again for a fresh prompt.\n"
@@ -222,8 +223,8 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         return (
             "## branch_reject_dispatch_gate — a branch-reject reviewer runs on the daemon's prompt\n\n"
             "To have a branch whose work no proof clears reviewed for removal, run "
-            "`hooks-daemon branch-reject request <branch>` and dispatch the agent type it "
-            f"names (`{REVIEWER_AGENT_TYPE}` for vote 2, `{DECIDER_AGENT_TYPE}` for vote 3) "
+            f"`hooks-daemon branch-reject request <branch> {REASONS_ARGUMENT}` and dispatch the "
+            f"agent type it names (`{REVIEWER_AGENT_TYPE}` for vote 2, `{DECIDER_AGENT_TYPE}` for vote 3) "
             "with each printed prompt, byte for byte, in its own Agent call and with no "
             "`model` parameter. A vote that ends with no verdict is dispatched again by "
             "running the request again. A review prompt under the other type or any other "

@@ -17,7 +17,11 @@ from typing import Any, Final, NamedTuple, cast
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE, local_fix_routes
+from claude_code_hooks_daemon.constants.branch_guard import (
+    BRANCH_LIMIT_PRINCIPLE,
+    REASONS_ARGUMENT,
+    local_fix_routes,
+)
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
@@ -128,8 +132,12 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 logger = logging.getLogger(__name__)
 
 #: The no-value verdict route every branch-removal denial points at (Plan 00637 D11).
-_REJECT_REQUEST: Final[str] = daemon_cli_command_for_docs("branch-reject", "request", "<name>")
-_REJECT_REMOTE: Final[str] = f"{_REJECT_REQUEST} --remote-only"
+_REJECT_REQUEST: Final[str] = daemon_cli_command_for_docs(
+    "branch-reject", "request", "<name>", REASONS_ARGUMENT
+)
+_REJECT_REMOTE: Final[str] = daemon_cli_command_for_docs(
+    "branch-reject", "request", "<name>", "--remote-only", REASONS_ARGUMENT
+)
 
 # Generic reason used when a destructive pattern matches but warrants no
 # command-specific explanation (e.g. bare `git checkout .`).
@@ -1047,7 +1055,7 @@ class _ForceRemovalJudge:
                             name,
                             None,
                             daemon_cli_command_for_docs(
-                                "branch-reject", "request", shlex.quote(name)
+                                "branch-reject", "request", shlex.quote(name), REASONS_ARGUMENT
                             ),
                         ),
                     )

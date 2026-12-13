@@ -14,7 +14,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.constants.branch_guard import RECOVERY_COPY_PATTERNS
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT, RECOVERY_COPY_PATTERNS
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
@@ -28,7 +28,7 @@ def recovery_copy_advisory(name: str) -> str | None:
     return (
         f"`{name}` looks like a recovery copy. Merged means done and safe, so no "
         "backup is kept: merge the work it holds, or, when it holds nothing needed, "
-        f"file it for the no-value vote with `branch-reject request {name}`."
+        f"file it for the no-value vote with `branch-reject request {name} {REASONS_ARGUMENT}`."
     )
 
 

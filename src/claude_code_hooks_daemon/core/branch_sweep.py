@@ -24,7 +24,11 @@ from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE, local_fix_routes
+from claude_code_hooks_daemon.constants.branch_guard import (
+    BRANCH_LIMIT_PRINCIPLE,
+    REASONS_ARGUMENT,
+    local_fix_routes,
+)
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
@@ -224,7 +228,7 @@ def remote_agent_orphans(repo: Path, inventory: BranchInventory) -> tuple[Branch
 def orphan_line(name: str) -> str:
     """One orphan, with the runnable no-value vote that starts its removal (no push, no delete)."""
     vote = daemon_cli_command_for_docs(
-        "branch-reject", "request", shlex.quote(name), "--remote-only", "--reasons", "'<why>'"
+        "branch-reject", "request", shlex.quote(name), "--remote-only", REASONS_ARGUMENT
     )
     return (
         f"{name}: agent branch held only on the remote, no local copy or creator record, "
@@ -459,7 +463,9 @@ def secure_action(record: BranchRecord, inventory: BranchInventory) -> str:
     return local_fix_routes(
         record.name,
         inventory.default_branch,
-        daemon_cli_command_for_docs("branch-reject", "request", shlex.quote(record.name)),
+        daemon_cli_command_for_docs(
+            "branch-reject", "request", shlex.quote(record.name), REASONS_ARGUMENT
+        ),
     )
 
 
@@ -490,7 +496,7 @@ def delete_action(
                 return f"remote only: git push {config.remote} --delete {record.name}"
             return (
                 f"remote only: the remote-delete guard cannot prove {config.remote}/{record.name} "
-                f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', record.name, '--remote-only')}` "
+                f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(record.name), '--remote-only', REASONS_ARGUMENT)}` "
                 "sends it for a reviewer's verdict"
             )
         return f"remote only, proven by the unpushed {proven}: push {proven} first"

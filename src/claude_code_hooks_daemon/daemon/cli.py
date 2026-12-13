@@ -63,6 +63,7 @@ from claude_code_hooks_daemon.config.models import (
 )
 from claude_code_hooks_daemon.config.release_call import read_release_call
 from claude_code_hooks_daemon.constants import DaemonPath, HandlerID, Timeout
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT, VOTE_REQUEST_LINE
 from claude_code_hooks_daemon.constants.dbf import DefectClass, DefenceBeforeFix
 from claude_code_hooks_daemon.constants.modes import DaemonMode, SessionModeIPC
 from claude_code_hooks_daemon.constants.permissions import FileMode
@@ -8730,7 +8731,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             print(
                 "\nA branch whose content cannot be proven recoverable is deleted by "
                 "this command only through the no-value route: an independent "
-                "reviewer's verdict (`hooks-daemon branch-reject request <name>`, "
+                f"reviewer's verdict (`hooks-daemon {VOTE_REQUEST_LINE}`, "
                 "stating why it should go). Otherwise finish "
                 "the work (merge it) or park it with a reason.",
                 file=sys.stderr,
@@ -15972,7 +15973,7 @@ def build_parser() -> argparse.ArgumentParser:
         "the remote-delete proof accepts it (merged into the default or an integration "
         "line, or holding no file found nowhere else), under a lease on the proven tip; "
         "or, for a branch whose pull request closed unmerged, when a remote-scope "
-        "no-value verdict (`branch-reject request <name> --remote-only`) covers exactly "
+        f"no-value verdict (`branch-reject request <name> --remote-only {REASONS_ARGUMENT}`) covers exactly "
         "its remote tip",
     )
     parser_delete_branch.add_argument(

@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
@@ -81,7 +82,8 @@ class BranchParkExpired(BranchParkError):
 
 #: The two ways out of an expired park, said the same by every guard that names it.
 EXPIRED_PARK_ROUTES = (
-    "resume and complete it, or request its removal with `branch-reject request <branch>` "
+    "resume and complete it, or request its removal with "
+    f"`branch-reject request <branch> {REASONS_ARGUMENT}` "
     "(an adversarial review decides whether it holds value)"
 )
 

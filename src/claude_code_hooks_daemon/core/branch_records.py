@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from claude_code_hooks_daemon.constants import Timeout
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -404,7 +405,7 @@ def agent_remote_copy_refusal(repo: Path, name: str) -> str | None:
     if not agent or not _remote_holds(repo, name):
         return None
     request = daemon_cli_command_for_docs(
-        "branch-reject", "request", shlex.quote(name), "--reasons", "'<why it holds no value>'"
+        "branch-reject", "request", shlex.quote(name), REASONS_ARGUMENT
     )
     return (
         f"{name} is an agent branch that is not merged into a protected line and has a "
