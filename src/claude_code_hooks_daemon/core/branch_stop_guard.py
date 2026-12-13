@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.branch_records import (
 )
 from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
+from claude_code_hooks_daemon.core.claude_md_injector import outside_generated_block
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -66,6 +67,10 @@ from claude_code_hooks_daemon.utils.git_repo import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The file holding the daemon's generated block, and the porcelain codes of an edit to it.
+_GENERATED_FILE: Final[str] = "CLAUDE.md"
+_TRACKED_EDITS: Final[frozenset[str]] = frozenset({" M", "M ", "MM"})
 
 #: Printed with a merged finding made while the main worktree is unknown.
 _MAIN_UNREADABLE_NOTE: Final[str] = (
@@ -381,7 +386,30 @@ def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
     result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES)
     if result is None or result.returncode != 0:
         return None
-    return bool(result.stdout.strip())
+    lines = result.stdout.splitlines()
+    if not any(line.strip() for line in lines):
+        return False
+    return not _only_generated_block_changed(record.worktree, lines, budget)
+
+
+def _only_generated_block_changed(worktree: Path, lines: list[str], budget: _Budget) -> bool:
+    """Whether the whole change is inside CLAUDE.md's generated block (ruling O8).
+
+    The daemon rewrites that block identically, so a diff confined to it is not work.
+    Anything else is dirty: another path, a block added or removed, one character
+    outside the markers, or a side that cannot be read.
+    """
+    if any(line[:2] not in _TRACKED_EDITS or line[3:] != _GENERATED_FILE for line in lines):
+        return False
+    committed = budget.git(worktree, "show", f"HEAD:{_GENERATED_FILE}")
+    if committed is None or committed.returncode != 0:
+        return False
+    try:
+        current = (worktree / _GENERATED_FILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    before = outside_generated_block(committed.stdout)
+    return before is not None and before == outside_generated_block(current)
 
 
 def _held_by_remote(repo: Path, tip: str, budget: _Budget) -> bool | None:

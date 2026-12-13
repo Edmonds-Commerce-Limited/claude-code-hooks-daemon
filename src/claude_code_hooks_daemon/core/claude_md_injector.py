@@ -405,6 +405,18 @@ def _block_of(content: str) -> str | None:
     return content[open_pos : close_pos + len(_CLOSE_TAG)]
 
 
+def outside_generated_block(content: str) -> str | None:
+    """``content`` with its generated block removed, or None when it has no block.
+
+    Two versions of a file that agree here differ only inside the block the daemon
+    rewrites on every restart (the stop guard reads that as "not work").
+    """
+    block = _block_of(content)
+    if block is None:
+        return None
+    return content.replace(block, "", 1)
+
+
 def handler_names_in_guidance(content: str) -> list[str]:
     """Return the handler names recorded in ``content``'s guidance block.
 
