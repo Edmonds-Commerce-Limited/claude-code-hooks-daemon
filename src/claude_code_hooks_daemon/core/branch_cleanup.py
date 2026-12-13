@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     clear_park_record,
     read_park_records,
 )
+from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     branch_name,
     named_ref_problem,
@@ -889,8 +890,12 @@ def cleanup_after_merge(
     target: str,
     mode: CleanupMode,
     default: str | None = None,
+    live_check: LiveCheck | None = None,
 ) -> CleanupReport:
     """Delete (``act``) or advise deleting the branches just merged into ``target``.
+
+    A branch an agent is working in (``live_check``, :mod:`live_agent_work`) is skipped
+    with that reason, in either mode.
 
     Only the merged tiers are deleted: the restore line is printed. A worktree holding the branch, and a patch-equivalent branch, are
     only ever advised.
@@ -923,6 +928,7 @@ def cleanup_after_merge(
     from claude_code_hooks_daemon.core.worktree_side import resolve_meta_branch
 
     meta_branch = resolve_meta_branch(repo)
+    check = live_check or default_live_check(repo, config, untracked=get_untracked_dir(repo))
     for name in names:
         refusal = policy_refusal(name, config, protected_default, refuse_lines=refuse_lines)
         if refusal is not None:
@@ -932,6 +938,11 @@ def cleanup_after_merge(
             skipped.append(f"{name}: {other_side[name]}")
             continue
         held_by = worktrees.get(name)
+        # No worktree is passed: a held branch is only ever advised here, never removed,
+        # so the question is whether the BRANCH is a live agent's.
+        if (why := check(name, None)) is not None:
+            skipped.append(f"{name}: {why}")
+            continue
         verdict = _classify(
             repo,
             name,
@@ -1122,8 +1133,12 @@ def clean_sweep(
     dry_run: bool,
     remote: bool = False,
     untracked: Path | None = None,
+    live_check: LiveCheck | None = None,
 ) -> CleanupReport:
     """Delete every merged and patch-equivalent local branch.
+
+    A branch an agent is working in (``live_check``, :mod:`live_agent_work`: a process
+    inside its worktree, a just-created branch) is skipped with that reason.
 
     With ``remote`` (``--clean --remote``) every merged branch the remote holds is
     deleted there too, by the remote-delete guard's proof. That path contacts the remote (``ls-remote``, ``push``).
@@ -1186,6 +1201,10 @@ def clean_sweep(
         and record.local_tip is not None
         and policy_refusal(name, config, default) is None
     )
+    check = live_check or default_live_check(repo, config, untracked=untracked_dir)
+    for name in candidates:
+        if name not in owned and (why := check(name, worktrees.get(name))) is not None:
+            owned[name] = why
     proven: list[str] = []
     skipped: list[str] = []
     commands: list[str] = []

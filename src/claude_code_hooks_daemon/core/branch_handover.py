@@ -46,7 +46,9 @@ from claude_code_hooks_daemon.core.holder_refs import (
     local_patterns,
     to_remote,
 )
+from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, matches_any_glob
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import (
@@ -496,8 +498,12 @@ def remove_handed_over(
     handovers: Sequence[Handover],
     *,
     now: float | None = None,
+    live_check: LiveCheck | None = None,
 ) -> HandoverRemoval:
     """Remove each handed-over branch: remote copy, clean linked worktree, local branch.
+
+    A branch an agent is still working in (``live_check``, see :mod:`live_agent_work`)
+    is kept whole, remote copy included, with the reason.
 
     Nothing here asks a question. A remote copy goes only when the remote-delete
     proof accepts it and its live tip still equals the proven one (the lease); a local
@@ -513,6 +519,18 @@ def remove_handed_over(
     """
     clock = time.time() if now is None else now
     kept: list[str] = []
+    worktrees = linked_worktrees(repo)
+    check = live_check or default_live_check(
+        repo, config, untracked=get_untracked_dir(repo), judge_unstarted=False
+    )
+    idle: list[Handover] = []
+    for each in handovers:
+        why = check(each.name, worktrees.get(each.name))
+        if why is None:
+            idle.append(each)
+        else:
+            kept.append(f"{each.name}: {why}")
+    handovers = idle
     for twin in (h for h in handovers if h.remote_tip is not None and h.remote_twin):
         kept.append(f"{twin.name}: its remote tip equals another remote branch's tip")
     remote_names = [h.name for h in handovers if h.remote_tip is not None and not h.remote_twin]
@@ -521,7 +539,6 @@ def remove_handed_over(
         report = delete_remote_branches(repo, config, default, remote_names)
         remote_gone = report.deleted_remote
         kept.extend(report.skipped)
-    worktrees = linked_worktrees(repo)
     current = _current_branch(repo)
     never_work = _never_work(config, default, refuse_lines=True)
     regenerable = config.cleanup_after_merge.regenerable
