@@ -63,6 +63,8 @@ logger = logging.getLogger(__name__)
 
 #: Seconds between two automatic runs on one repository.
 HYGIENE_INTERVAL_SECONDS: Final[float] = 600.0
+#: Seconds the whole registration prune (listings, reachability check, prune) may take.
+PRUNE_BUDGET_SECONDS: Final[float] = 60.0
 Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
 #: ``(repo, prompting session id or None)``.
 ScratchStep = Callable[[Path, str | None], ScratchApplyResult]
@@ -93,7 +95,9 @@ def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
         }
         if not before:
             return ()
-        outcome = prune_sparing_other_side(repo, timeout=Timeout.GIT_WORKTREE)
+        outcome = prune_sparing_other_side(
+            repo, timeout=Timeout.GIT_WORKTREE, deadline=time.monotonic() + PRUNE_BUDGET_SECONDS
+        )
         for problem in outcome.problems:
             logger.warning("branch hygiene: worktree prune: %s", problem)
         if not outcome.pruned:
