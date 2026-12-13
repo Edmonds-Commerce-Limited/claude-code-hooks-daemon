@@ -203,6 +203,25 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         if is_meta_worktree(record.path, record.branch, load_meta_worktree_spec(records[0].path)):
             logger.warning("worktree_remove: %s is the plans meta worktree; it is left alone", path)
             return
+        contained = _contained_elsewhere(record, clock)
+        if record.branch is None and not contained:
+            # Plain `git worktree remove` succeeds on a clean detached worktree and
+            # would orphan the commits only its HEAD holds.
+            logger.warning(
+                "worktree_remove: %s is left in place; its detached HEAD holds commits "
+                "no other ref contains (orphan work)",
+                record.path,
+            )
+            return
+        if is_spare_lock(record.lock_reason):
+            # Another side's prune (running or interrupted) never blocks a
+            # removal this side owns. Rare, so it borrows from the removal's
+            # share of the clock rather than a budget slot of its own.
+            release_spare_lock(
+                cwd, record, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
+            )
+        # Last step before the removal: containment and the unlock come first, so a write
+        # landing during them is still seen (N734).
         slot = clock.timeout(branch_metadata_timeout(), "the loss check")
         # The status retry (60 s) must not outrun this slot of the event's handler budget.
         with git_deadline(time.monotonic() + slot):
@@ -224,23 +243,6 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                     failure,
                 )
             return
-        contained = _contained_elsewhere(record, clock)
-        if record.branch is None and not contained:
-            # Plain `git worktree remove` succeeds on a clean detached worktree and
-            # would orphan the commits only its HEAD holds.
-            logger.warning(
-                "worktree_remove: %s is left in place; its detached HEAD holds commits "
-                "no other ref contains (orphan work)",
-                record.path,
-            )
-            return
-        if is_spare_lock(record.lock_reason):
-            # Another side's prune (running or interrupted) never blocks a
-            # removal this side owns. Rare, so it borrows from the removal's
-            # share of the clock rather than a budget slot of its own.
-            release_spare_lock(
-                cwd, record, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
-            )
         args = ["worktree", "remove"]
         if contained:
             args.append("--force")

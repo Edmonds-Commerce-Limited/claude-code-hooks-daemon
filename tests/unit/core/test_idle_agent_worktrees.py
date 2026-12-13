@@ -116,6 +116,19 @@ def test_kept_when_dirty(repo: Path) -> None:
     assert (tree / "new.txt").exists()
 
 
+def test_kept_when_a_note_lands_after_the_check(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from claude_code_hooks_daemon.core import branch_cleanup
+
+    tree = _agent_tree(repo)
+    # The reaper's own check finds nothing; the removal's last read finds a note.
+    monkeypatch.setattr(idle_agent_worktrees, "worktree_blockers", lambda *_a: ())
+    monkeypatch.setattr(branch_cleanup, "worktree_blockers", lambda *_a: ("untracked/scratch/",))
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
 def test_kept_when_a_live_process_works_inside_it(repo: Path) -> None:
     tree = _agent_tree(repo)
     assert _reap(repo, cwds=lambda: {42: tree / "sub"}) == ()

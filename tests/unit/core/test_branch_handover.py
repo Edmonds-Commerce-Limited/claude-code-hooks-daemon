@@ -218,6 +218,27 @@ class TestRemoveHandedOver:
         assert removal.worktrees == (where,)
         assert not where.exists()
 
+    def test_a_note_landing_after_the_check_keeps_the_worktree(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_cleanup, branch_handover
+
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        # The caller's own check finds nothing; the removal's last read finds a note.
+        monkeypatch.setattr(branch_handover, "worktree_blockers", lambda *_a: ())
+        monkeypatch.setattr(
+            branch_cleanup, "worktree_blockers", lambda *_a: ("untracked/scratch/",)
+        )
+        config = BranchesConfig()
+        found = handed_over(repo, config, "main")
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
+        assert removal.worktrees == ()
+        assert where.exists()
+        assert any("untracked/scratch/" in line for line in removal.kept)
+
     def test_a_young_clean_worktree_is_kept_within_its_grace(
         self, repo: Path, tmp_path: Path
     ) -> None:
