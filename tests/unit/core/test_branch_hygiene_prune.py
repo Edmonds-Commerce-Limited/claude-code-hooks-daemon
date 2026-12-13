@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_hygiene_runner
 from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
 from claude_code_hooks_daemon.core.branch_hygiene_runner import (
+    PRUNE_BUDGET_SECONDS,
     HygieneRunner,
     prune_stale_registrations,
     run_summary,
 )
 from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult
-from claude_code_hooks_daemon.core.worktree_side import mark_origin
+from claude_code_hooks_daemon.core.worktree_side import PruneOutcome, mark_origin
 
 CONFIG = BranchesConfig()
 
@@ -98,6 +103,28 @@ class TestPruneStaleRegistrations:
         mark_origin(tree, repo)
         assert prune_stale_registrations(repo) == ()
         assert str(tree) in _listed(repo)
+
+    def test_the_prune_runs_under_a_deadline(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _repo(tmp_path)
+        tree = tmp_path / "wt-gone"
+        _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+        mark_origin(tree, repo)
+        shutil.rmtree(tree)
+        seen: dict[str, float | None] = {}
+        real = branch_hygiene_runner.prune_sparing_other_side
+
+        def spy(path: Path, *, timeout: float, deadline: float | None = None) -> PruneOutcome:
+            seen["deadline"] = deadline
+            return real(path, timeout=timeout, deadline=deadline)
+
+        monkeypatch.setattr(branch_hygiene_runner, "prune_sparing_other_side", spy)
+        before = time.monotonic()
+        assert prune_stale_registrations(repo) == (tree,)
+        deadline = seen["deadline"]
+        assert deadline is not None
+        assert before < deadline <= time.monotonic() + PRUNE_BUDGET_SECONDS
 
     def test_a_repository_that_cannot_be_read_prunes_nothing(self, tmp_path: Path) -> None:
         assert prune_stale_registrations(tmp_path / "missing") == ()

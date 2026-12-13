@@ -178,6 +178,21 @@ config_changes:
           pre_tool_use:
             human_approval_check:
               enabled: true
+    - key: branches.cleanup_after_merge.mode
+      recommended: true
+      recommended_value: act
+      description: >-
+        Default flipped from advise to act (Plan 00665). After a merge, a branch
+        and worktree that are provably merged, clean and not live are removed
+        with no human step; the loss check and the liveness check are the
+        safety. A config that sets mode explicitly keeps its value.
+      migration_note: >-
+        Nothing to do. To keep the old behaviour (print the delete command, remove
+        nothing), set mode: advise.
+      example_yaml: |
+        branches:
+          cleanup_after_merge:
+            mode: advise
     - key: branches.home_commit
       description: >-
         Deprecated, no effect (Plan 00660, issue #648). The daemon never commits

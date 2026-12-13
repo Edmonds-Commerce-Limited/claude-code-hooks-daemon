@@ -959,21 +959,27 @@ def proof_listing_timeout() -> float:
     return scaled_timeout(Timeout.GIT_CONTEXT, Timeout.GIT_REMOTE_PROOF_LISTING_MAX)
 
 
-def live_remote_default(directory: Path, remote: str) -> tuple[str | None, str]:
+def live_remote_default(
+    directory: Path, remote: str, *, budget: float | None = None
+) -> tuple[str | None, str]:
     """``(branch, why)``: the branch ``remote``'s HEAD names right now, read live.
 
     One ``git ls-remote --symref <remote> HEAD``; nothing is read from the clone's
     cached ``refs/remotes/<remote>/HEAD``, which goes stale when the remote's default
     moves. ``branch`` is None, with the reason in ``why``, when the remote cannot be
-    reached or names no branch.
+    reached or names no branch. ``budget`` (seconds left of a shared allowance) caps
+    the call; none left means it is not made.
     """
+    timeout = proof_listing_timeout() if budget is None else min(proof_listing_timeout(), budget)
+    if timeout <= 0:
+        return None, "no time is left for a remote read"
     result = run_git(
         directory,
         "ls-remote",
         "--symref",
         remote,
         "HEAD",
-        timeout=proof_listing_timeout(),
+        timeout=timeout,
         env=remote_git_env(),
     )
     if result.returncode != 0:
@@ -1237,11 +1243,17 @@ def prove_remote_merged(
     also_deleting: Collection[str] = (),
     *,
     clock: Callable[[], float] = time.monotonic,
+    remote_budget: float | None = None,
 ) -> RemoteProof:
     """Prove each of ``names`` (bare branch names, already past :func:`named_ref_problem`).
 
     ``clock`` times the listing so the note's ancestry probe gets only what remains of
     ``Timeout.CHAIN_DEADLINE_DEFAULT``.
+
+    ``remote_budget`` is the seconds a caller still has for remote reads: every remote
+    call of the proof (and the note's probe) is capped by what is left of it, and a
+    proof that finds none left reads nothing and refuses. None leaves the calls bounded
+    only by their own limits.
 
     ``also_deleting`` is every other branch the same command deletes; none may vouch
     for another's content (the surviving-content tier).
@@ -1272,7 +1284,15 @@ def prove_remote_merged(
     # The remote's default is read from the remote for every delete, whether
     # ``branches.default`` names a branch or is ``auto``; never from the clone's cached
     # ``refs/remotes/<remote>/HEAD``. A named default that the remote does not have is refused.
-    remote_default, why = live_remote_default(directory, remote)
+    proof_started = None if remote_budget is None else clock()
+
+    def left() -> float | None:
+        """Seconds of ``remote_budget`` not yet spent (None: no budget was given)."""
+        if remote_budget is None or proof_started is None:
+            return None
+        return remote_budget - (clock() - proof_started)
+
+    remote_default, why = live_remote_default(directory, remote, budget=left())
     if remote_default != default:
         if remote_default:
             reason = (
@@ -1300,12 +1320,22 @@ def prove_remote_merged(
     if local.unmerged:
         wanted.add(default)
     listing_started = clock()
-    live, failures = (
-        live_remote_listing(directory, remote, sorted(wanted), timeout=proof_listing_timeout())
-        if wanted
-        else ({}, [])
+    spare = left()
+    listing_timeout = (
+        proof_listing_timeout() if spare is None else min(proof_listing_timeout(), spare)
     )
+    live: dict[str, str] = {}
+    failures: list[str] = []
+    if wanted and listing_timeout <= 0:
+        failures = ["no time is left for a remote read"]
+    elif wanted:
+        live, failures = live_remote_listing(
+            directory, remote, sorted(wanted), timeout=listing_timeout
+        )
     budget_left = Timeout.CHAIN_DEADLINE_DEFAULT - (clock() - listing_started)
+    spare = left()
+    if spare is not None:
+        budget_left = min(budget_left, spare)
     stale = _live_tip_problems(directory, remote, local, live, failures)
     note = (
         _staleness_note(

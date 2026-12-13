@@ -2566,7 +2566,7 @@ class BranchCleanupAfterMergeConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: Literal["act", "advise", "off"] = Field(default="advise")
+    mode: Literal["act", "advise", "off"] = Field(default="act")
     regenerable: list[str] = Field(
         default_factory=lambda: list(DEFAULT_REGENERABLE_STORES),
         description="Worktree-relative globs of ignored stores rebuilt on demand",
