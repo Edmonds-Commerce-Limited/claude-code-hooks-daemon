@@ -84,7 +84,7 @@ def test_git_alone_refuses_the_fixture_branch(repo: Path) -> None:
     assert result.returncode != 0
 
 
-def test_a_merged_unpushed_branch_is_deleted_and_its_restore_line_printed(
+def test_a_merged_unpushed_branch_is_deleted_with_one_held_by_line_and_no_restore_line(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     tip = _git(repo, "rev-parse", f"refs/heads/{_BRANCH}").strip()
@@ -93,7 +93,8 @@ def test_a_merged_unpushed_branch_is_deleted_and_its_restore_line_printed(
     assert rc == 0, out
     assert _BRANCH not in _branches(repo)
     assert "PRUNED" in out
-    assert f"git branch {_BRANCH} {tip}" in out
+    assert f"{_BRANCH} at {tip[:12]}, held by main" in out
+    assert f"git branch {_BRANCH} {tip}" not in out
 
 
 def test_a_kept_merged_branch_is_reported_as_kept_and_fails_the_run(
