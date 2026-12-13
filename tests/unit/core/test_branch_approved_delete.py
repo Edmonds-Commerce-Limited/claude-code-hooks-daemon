@@ -3,12 +3,18 @@
 Every clause of the owner's ruling has its own test: the approver is a declared human
 verified on the bus; one remote, one branch and one full tip; used once; leased on that
 tip; no ref created; and refused unless another remote branch already holds the tip.
-The bus is behind the ``verify`` seam, so no test needs a live one.
+Two shapes are accepted: a ``delete <branch>`` reply in a thread whose headline names
+the remote, branch and tip, and a top-level ``approve-delete <remote> <branch> <tip>``.
+The bus is behind the ``read_line`` seam, so no test needs a live one.
 """
 
 import hashlib
+import json
+import multiprocessing
 import subprocess
 from collections.abc import Callable
+from multiprocessing.queues import Queue
+from multiprocessing.synchronize import Barrier
 from pathlib import Path
 
 import pytest
@@ -19,23 +25,29 @@ from claude_code_hooks_daemon.core.branch_approved_delete import (
     ApprovalRefusedError,
     approval_ledger,
     approval_statement,
-    bus_verifier,
     delete_approved_unmerged,
+    parse_headline,
+    shared_ledger_directory,
     statement_digest,
 )
 from claude_code_hooks_daemon.utils.human_approval import (
+    ActClass,
     ApprovalCite,
+    CiteLedger,
+    LedgerOutcome,
     Refusal,
     VerifiedLine,
     VerifyFailure,
+    parse_verify_answer,
+    reply_digest_of,
 )
-from claude_code_hooks_daemon.utils.teamchat_seat import SessionSignals
 from tests.support.git_fixtures import git_setup_timeout, run_git
 
 EVENT_ID = "$" + "A" * 43
 OTHER_EVENT_ID = "$" + "B" * 43
 CITE = ApprovalCite("team-a", EVENT_ID)
-SIGNALS = SessionSignals("rt", "kit")
+DELETE = frozenset({ActClass.DELETE})
+Line = VerifiedLine | VerifyFailure
 
 
 def _out(work: Path, *args: str) -> str:
@@ -86,16 +98,56 @@ def tip(clone: Path) -> str:
     return _out(clone, "rev-parse", "origin/pub")
 
 
-def _accept(cite: ApprovalCite, digest: str) -> str | None:
-    return None
+def _statement_line(
+    tip: str,
+    *,
+    remote: str = "origin",
+    name: str = "pub",
+    human: bool = True,
+    room: str = "questions",
+    event: str = EVENT_ID,
+) -> VerifiedLine:
+    """A top-level ``approve-delete`` post."""
+    digest = statement_digest(approval_statement(remote, name, tip))
+    return VerifiedLine("team-a", event, room, human, "", 1, body_sha256=digest)
+
+
+def _thread_line(
+    headline: str,
+    *,
+    reply: str = "delete pub",
+    human: bool = True,
+    question: str = "Q7",
+    room: str = "questions",
+) -> VerifiedLine:
+    """A ``delete <branch>`` reply in a thread."""
+    return VerifiedLine(
+        "team-a",
+        EVENT_ID,
+        room,
+        human,
+        question,
+        1,
+        body_sha256=hashlib.sha256(reply.encode("utf-8")).hexdigest(),
+        headline=headline,
+        reply_digest=reply_digest_of(reply),
+    )
+
+
+def _headline(tip: str, ref: str = "origin/pub") -> str:
+    return f"Delete {ref} at {tip}?"
+
+
+def _reader(line: Line) -> Callable[[ApprovalCite], Line]:
+    return lambda cite: line
 
 
 def _run(
     clone: Path,
-    tip: str,
+    line: Line,
     *,
+    tip: str | None = None,
     name: str = "pub",
-    verify: Callable[[ApprovalCite, str], str | None] = _accept,
     ledger_dir: Path | None = None,
     config: BranchesConfig | None = None,
 ) -> approved.ApprovedRemoval:
@@ -106,17 +158,9 @@ def _run(
         name,
         tip=tip,
         cite=CITE,
-        verify=verify,
+        read_line=_reader(line),
         ledger=approval_ledger(ledger_dir or clone / ".approvals"),
     )
-
-
-def _bus_line(room: str = "questions", human: bool = True, event: str = EVENT_ID) -> VerifiedLine:
-    return VerifiedLine("team-a", event, room, human, "", 1, body_sha256="")
-
-
-def _digest(tip: str, remote: str = "origin", name: str = "pub") -> str:
-    return statement_digest(approval_statement(remote, name, tip))
 
 
 def _push_late_commit(clone: Path) -> None:
@@ -128,12 +172,57 @@ def _push_late_commit(clone: Path) -> None:
     run_git(clone, "checkout", "-q", "main")
 
 
-def test_a_verified_approval_deletes_the_unmerged_branch_at_its_tip(clone: Path, tip: str) -> None:
-    removal = _run(clone, tip)
+def _bus_answer(
+    text: str, *, human: bool, question: str = "none", headline: str | None = None
+) -> str:
+    """A real-shaped ``teamchat verify`` record."""
+    return json.dumps(
+        {
+            "kind": "verified",
+            "v": 1,
+            "team": "team-a",
+            "id": EVENT_ID,
+            "item": "item-1",
+            "from": "someone",
+            "room": "questions",
+            "text": text,
+            "body_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "sent_ms": 1_795_000_000_000,
+            "human": human,
+            "question": question,
+            "headline": headline,
+        }
+    )
+
+
+# --- the happy path, both shapes ----------------------------------------------------
+
+
+def test_a_thread_reply_deletes_the_branch_at_the_headline_tip(clone: Path, tip: str) -> None:
+    removal = _run(clone, _thread_line(_headline(tip)))
     assert (removal.remote, removal.name, removal.tip) == ("origin", "pub", tip)
     assert removal.holder == "keeper"
     assert "refs/heads/pub" not in _heads(clone)
     assert "refs/heads/keeper" in _heads(clone)
+
+
+def test_a_thread_reply_is_case_insensitive(clone: Path, tip: str) -> None:
+    _run(clone, _thread_line(_headline(tip), reply="Delete PUB"))
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_a_given_tip_that_matches_the_headline_is_accepted(clone: Path, tip: str) -> None:
+    _run(clone, _thread_line(_headline(tip)), tip=tip)
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_a_top_level_approval_post_deletes_the_branch_at_its_tip(clone: Path, tip: str) -> None:
+    removal = _run(clone, _statement_line(tip), tip=tip)
+    assert removal.tip == tip
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+# --- the headline, strictly ---------------------------------------------------------
 
 
 def test_the_statement_names_remote_branch_and_full_tip(tip: str) -> None:
@@ -141,74 +230,314 @@ def test_the_statement_names_remote_branch_and_full_tip(tip: str) -> None:
     assert statement_digest("x") == hashlib.sha256(b"x").hexdigest()
 
 
-def test_the_verifier_is_asked_about_this_remote_branch_and_tip(clone: Path, tip: str) -> None:
-    seen: list[str] = []
-
-    def verify(cite: ApprovalCite, digest: str) -> str | None:
-        seen.append(digest)
-        return None
-
-    _run(clone, tip, verify=verify)
-    assert seen == [_digest(tip)]
+def test_a_headline_names_one_remote_branch_and_one_tip(tip: str) -> None:
+    assert parse_headline(_headline(tip)) == ("origin", "pub", tip)
+    assert parse_headline(f"Remove origin/fix/a-b ({tip.upper()})") == ("origin", "fix/a-b", tip)
 
 
-def test_an_unverified_approval_deletes_nothing(clone: Path, tip: str) -> None:
-    with pytest.raises(ApprovalRefusedError, match="not a declared human"):
-        _run(clone, tip, verify=lambda cite, digest: "not a declared human")
+@pytest.mark.parametrize(
+    "headline",
+    [
+        "Delete origin/pub?",
+        "Delete pub at {tip}?",
+        "Delete origin/pub and origin/keeper at {tip}?",
+        "Delete origin/pub at {tip} or {other}?",
+        "",
+    ],
+)
+def test_a_headline_with_zero_or_several_candidates_names_nothing(headline: str, tip: str) -> None:
+    assert parse_headline(headline.format(tip=tip, other="f" * 40)) is None
+
+
+def test_a_headline_naming_zero_candidates_is_refused(clone: Path) -> None:
+    with pytest.raises(ApprovalRefusedError, match="headline"):
+        _run(clone, _thread_line("Please delete the branch"))
     assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_headline_naming_several_candidates_is_refused(clone: Path, tip: str) -> None:
+    other = _out(clone, "rev-parse", "origin/keeper")
+    with pytest.raises(ApprovalRefusedError, match="headline"):
+        _run(clone, _thread_line(f"Delete origin/pub at {tip} or {other}?"))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_headline_tip_that_is_not_the_live_tip_is_refused(clone: Path) -> None:
+    other = _out(clone, "rev-parse", "origin/keeper")
+    with pytest.raises(ApprovalRefusedError, match="tip"):
+        _run(clone, _thread_line(_headline(other)))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_headline_naming_another_branch_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="keeper"):
+        _run(clone, _thread_line(_headline(tip, "origin/keeper")))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_headline_naming_another_remote_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="elsewhere"):
+        _run(clone, _thread_line(_headline(tip, "elsewhere/pub")))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_given_tip_that_differs_from_the_headline_is_refused(clone: Path, tip: str) -> None:
+    other = _out(clone, "rev-parse", "origin/keeper")
+    with pytest.raises(ApprovalRefusedError, match="--tip"):
+        _run(clone, _thread_line(_headline(tip)), tip=other)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+# --- the reply, strictly ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "reply", ["delete keeper", "delete pub now", "please delete pub", "yes", "delete  pub"]
+)
+def test_a_reply_that_is_not_exactly_delete_the_branch_is_refused(
+    clone: Path, tip: str, reply: str
+) -> None:
+    with pytest.raises(ApprovalRefusedError, match="delete pub"):
+        _run(clone, _thread_line(_headline(tip), reply=reply))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+# --- the approver is a declared human on the bus ------------------------------------
+
+
+def test_a_reply_from_a_non_human_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="declared human"):
+        _run(clone, _thread_line(_headline(tip), human=False))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_post_from_a_non_human_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="declared human"):
+        _run(clone, _statement_line(tip, human=False), tip=tip)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_line_outside_the_questions_room_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="questions room"):
+        _run(clone, _thread_line(_headline(tip), room="general"))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_line_about_another_event_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="another team or line"):
+        _run(clone, _statement_line(tip, event=OTHER_EVENT_ID), tip=tip)
+
+
+def test_the_bus_refusal_is_relayed(clone: Path) -> None:
+    with pytest.raises(ApprovalRefusedError, match="declared human"):
+        _run(clone, VerifyFailure(Refusal.NOT_HUMAN))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_an_agents_perfect_approval_line_is_refused_by_the_real_parser(
+    clone: Path, tip: str
+) -> None:
+    """A real-shaped bus answer, human:false, whose text is a perfect approval line."""
+    answer = _bus_answer(approval_statement("origin", "pub", tip), human=False)
+    with pytest.raises(ApprovalRefusedError, match="declared human"):
+        delete_approved_unmerged(
+            clone,
+            BranchesConfig(),
+            "main",
+            "pub",
+            tip=tip,
+            cite=CITE,
+            read_line=lambda cite: parse_verify_answer(answer, cite),
+            ledger=approval_ledger(clone / ".approvals"),
+        )
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_an_agents_perfect_thread_reply_is_refused_by_the_real_parser(
+    clone: Path, tip: str
+) -> None:
+    answer = _bus_answer("delete pub", human=False, question="Q7", headline=_headline(tip))
+    with pytest.raises(ApprovalRefusedError, match="declared human"):
+        delete_approved_unmerged(
+            clone,
+            BranchesConfig(),
+            "main",
+            "pub",
+            tip=None,
+            cite=CITE,
+            read_line=lambda cite: parse_verify_answer(answer, cite),
+            ledger=approval_ledger(clone / ".approvals"),
+        )
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_the_real_parser_carries_the_body_hash_through(tip: str) -> None:
+    text = approval_statement("origin", "pub", tip)
+    line = parse_verify_answer(_bus_answer(text, human=True), CITE)
+    assert isinstance(line, VerifiedLine)
+    assert line.body_sha256 == hashlib.sha256(text.encode("utf-8")).hexdigest()
+    assert line.body_sha256 == statement_digest(text)
+
+
+def test_the_real_parser_carries_the_headline_and_reply_digest_through(tip: str) -> None:
+    headline = _headline(tip)
+    line = parse_verify_answer(
+        _bus_answer("Delete PUB", human=True, question="Q7", headline=headline), CITE
+    )
+    assert isinstance(line, VerifiedLine)
+    assert (line.question, line.headline) == ("Q7", headline)
+    assert line.reply_digest == reply_digest_of("delete pub")
+
+
+def test_a_real_parsed_thread_reply_deletes_the_branch(clone: Path, tip: str) -> None:
+    answer = _bus_answer("delete pub", human=True, question="Q7", headline=_headline(tip))
+    delete_approved_unmerged(
+        clone,
+        BranchesConfig(),
+        "main",
+        "pub",
+        tip=None,
+        cite=CITE,
+        read_line=lambda cite: parse_verify_answer(answer, cite),
+        ledger=approval_ledger(clone / ".approvals"),
+    )
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+# --- one remote, one branch, one full tip -------------------------------------------
 
 
 def test_a_short_sha_does_not_match(clone: Path, tip: str) -> None:
     with pytest.raises(ApprovalRefusedError, match="40"):
-        _run(clone, tip[:12])
+        _run(clone, _statement_line(tip[:12]), tip=tip[:12])
     assert "refs/heads/pub" in _heads(clone)
 
 
-def test_a_sha_that_is_not_the_branch_tip_does_not_match(clone: Path, tip: str) -> None:
+def test_a_post_with_no_tip_given_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="40"):
+        _run(clone, _statement_line(tip))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_sha_that_is_not_the_branch_tip_does_not_match(clone: Path) -> None:
     keeper_tip = _out(clone, "rev-parse", "origin/keeper")
     with pytest.raises(ApprovalRefusedError, match="tip"):
-        _run(clone, keeper_tip)
+        _run(clone, _statement_line(keeper_tip), tip=keeper_tip)
     assert "refs/heads/pub" in _heads(clone)
 
 
 def test_a_different_remote_does_not_match(clone: Path, tip: str) -> None:
     with pytest.raises(ApprovalRefusedError):
-        _run(clone, tip, config=BranchesConfig(remote="elsewhere"))
+        _run(clone, _statement_line(tip), tip=tip, config=BranchesConfig(remote="elsewhere"))
     assert "refs/heads/pub" in _heads(clone)
 
 
-def test_a_line_naming_another_remote_fails_the_bus_check(tip: str) -> None:
-    line = VerifiedLine("team-a", EVENT_ID, "questions", True, "", 1, _digest(tip, "elsewhere"))
-    verify = bus_verifier(SIGNALS, lambda signals, cite: line)
-    assert verify(CITE, _digest(tip)) is not None
+@pytest.mark.parametrize(
+    "kwargs", [{"remote": "elsewhere"}, {"name": "other"}], ids=["remote", "branch"]
+)
+def test_a_post_naming_another_remote_or_branch_is_refused(
+    clone: Path, tip: str, kwargs: dict[str, str]
+) -> None:
+    with pytest.raises(ApprovalRefusedError, match="approve-delete"):
+        _run(clone, _statement_line(tip, **kwargs), tip=tip)
+    assert "refs/heads/pub" in _heads(clone)
 
 
-def test_a_line_naming_another_branch_fails_the_bus_check(tip: str) -> None:
-    line = VerifiedLine("team-a", EVENT_ID, "questions", True, "", 1, _digest(tip, name="other"))
-    verify = bus_verifier(SIGNALS, lambda signals, cite: line)
-    assert verify(CITE, _digest(tip)) is not None
+def test_a_post_naming_a_short_sha_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="approve-delete"):
+        _run(clone, _statement_line(tip[:12]), tip=tip)
+    assert "refs/heads/pub" in _heads(clone)
 
 
-def test_a_line_naming_a_short_sha_fails_the_bus_check(tip: str) -> None:
-    line = VerifiedLine("team-a", EVENT_ID, "questions", True, "", 1, _digest(tip[:12]))
-    verify = bus_verifier(SIGNALS, lambda signals, cite: line)
-    assert verify(CITE, _digest(tip)) is not None
+# --- used once, durably, before the push --------------------------------------------
 
 
 def test_an_approval_is_used_once(clone: Path, tip: str) -> None:
-    _run(clone, tip)
+    line = _thread_line(_headline(tip))
+    _run(clone, line)
     run_git(clone, "push", "origin", f"{tip}:refs/heads/pub")
     with pytest.raises(ApprovalRefusedError, match="already used"):
-        _run(clone, tip)
+        _run(clone, line)
     assert "refs/heads/pub" in _heads(clone)
 
 
 def test_the_consumption_is_recorded_durably(clone: Path, tip: str, tmp_path: Path) -> None:
     ledger_dir = tmp_path / "state"
-    _run(clone, tip, ledger_dir=ledger_dir)
+    _run(clone, _thread_line(_headline(tip)), ledger_dir=ledger_dir)
     recorded = ledger_dir / approved.LEDGER_FILE_NAME
     assert recorded.is_file()
     assert EVENT_ID in recorded.read_text(encoding="utf-8")
+
+
+def test_the_consumption_is_recorded_before_the_push(
+    clone: Path, tip: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def failing_push(*args: object, **kwargs: object) -> tuple[list[str], list[str]]:
+        raise RuntimeError("push failed")
+
+    monkeypatch.setattr(approved, "push_leased_deletes", failing_push)
+    ledger_dir = tmp_path / "state"
+    with pytest.raises(RuntimeError, match="push failed"):
+        _run(clone, _thread_line(_headline(tip)), ledger_dir=ledger_dir)
+    assert EVENT_ID in (ledger_dir / approved.LEDGER_FILE_NAME).read_text(encoding="utf-8")
+    assert approval_ledger(ledger_dir).used(CITE, DELETE) is LedgerOutcome.ALREADY_USED
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def _consume_many(
+    directory: Path, barrier: Barrier, results: "Queue[list[str]]", count: int
+) -> None:
+    ledger = approval_ledger(directory)
+    barrier.wait()
+    outcomes = [
+        ledger.consume(ApprovalCite("team-a", "$" + f"{n:043d}"), DELETE).value
+        for n in range(count)
+    ]
+    results.put(outcomes)
+
+
+def test_two_processes_cannot_both_consume_one_approval(tmp_path: Path) -> None:
+    context = multiprocessing.get_context("fork")
+    barrier = context.Barrier(2)
+    results: Queue[list[str]] = context.Queue()
+    count = 40
+    workers = [
+        context.Process(target=_consume_many, args=(tmp_path, barrier, results, count))
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    outcomes = [outcome for _ in workers for outcome in results.get(timeout=60)]
+    for worker in workers:
+        worker.join(timeout=60)
+    assert outcomes.count(LedgerOutcome.CONSUMED.value) == count
+    assert outcomes.count(LedgerOutcome.ALREADY_USED.value) == count
+    recorded = json.loads((tmp_path / approved.LEDGER_FILE_NAME).read_text(encoding="utf-8"))
+    assert len(recorded["used"]) == count
+
+
+# --- one ledger for every worktree of the repository --------------------------------
+
+
+def test_every_worktree_shares_one_ledger_directory(clone: Path, tmp_path: Path) -> None:
+    other = tmp_path / "second-worktree"
+    run_git(clone, "worktree", "add", "-b", "second", str(other), "main")
+    assert shared_ledger_directory(other) == shared_ledger_directory(clone)
+    assert not str(shared_ledger_directory(other)).startswith(str(other))
+
+
+def test_a_consumption_from_one_worktree_is_refused_from_another(
+    clone: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "second-worktree"
+    run_git(clone, "worktree", "add", "-b", "second", str(other), "main")
+    first: CiteLedger = approval_ledger(shared_ledger_directory(clone))
+    second: CiteLedger = approval_ledger(shared_ledger_directory(other))
+    assert first.consume(CITE, DELETE) is LedgerOutcome.CONSUMED
+    assert second.consume(CITE, DELETE) is LedgerOutcome.ALREADY_USED
+
+
+# --- the delete itself: leased, no refs, a holder -----------------------------------
 
 
 def test_a_moved_tip_lapses_the_approval_under_the_lease(
@@ -225,7 +554,7 @@ def test_a_moved_tip_lapses_the_approval_under_the_lease(
 
     monkeypatch.setattr(approved, "live_remote_listing", listing_then_move)
     with pytest.raises(ApprovalRefusedError, match="refused"):
-        _run(clone, tip)
+        _run(clone, _thread_line(_headline(tip)))
     assert "refs/heads/pub" in _heads(clone)
 
 
@@ -233,13 +562,13 @@ def test_a_tip_that_already_moved_is_refused(clone: Path, tip: str) -> None:
     _push_late_commit(clone)
     run_git(clone, "fetch", "origin")
     with pytest.raises(ApprovalRefusedError, match="tip"):
-        _run(clone, tip)
+        _run(clone, _thread_line(_headline(tip)))
     assert "refs/heads/pub" in _heads(clone)
 
 
 def test_the_delete_creates_no_ref(clone: Path, tip: str) -> None:
     before = set(_out(clone, "for-each-ref", "--format=%(refname)").splitlines())
-    _run(clone, tip)
+    _run(clone, _thread_line(_headline(tip)))
     after = set(_out(clone, "for-each-ref", "--format=%(refname)").splitlines())
     assert after <= before
     assert _out(clone, "tag", "--list") == ""
@@ -249,7 +578,7 @@ def test_a_branch_no_other_ref_holds_is_refused(clone: Path, tip: str) -> None:
     run_git(clone, "push", "origin", "--delete", "keeper")
     run_git(clone, "fetch", "--prune", "origin")
     with pytest.raises(ApprovalRefusedError, match="holds its tip"):
-        _run(clone, tip)
+        _run(clone, _thread_line(_headline(tip)))
     assert "refs/heads/pub" in _heads(clone)
 
 
@@ -259,58 +588,23 @@ def test_a_tag_never_counts_as_the_holder(clone: Path, tip: str) -> None:
     run_git(clone, "tag", "kept", tip)
     run_git(clone, "push", "origin", "kept")
     with pytest.raises(ApprovalRefusedError, match="holds its tip"):
-        _run(clone, tip)
+        _run(clone, _thread_line(_headline(tip)))
     assert "refs/heads/pub" in _heads(clone)
 
 
 def test_a_holder_that_moved_on_the_remote_is_refused(clone: Path, tip: str) -> None:
-    """The tracking ref says `keeper` holds the tip; the live remote no longer agrees."""
+    """The tracking ref says `keeper` holds the tip; the live remote disagrees."""
     origin = _out(clone, "remote", "get-url", "origin")
     main_sha = _out(clone, "rev-parse", "origin/main")
     run_git(clone, "--git-dir", origin, "update-ref", "refs/heads/keeper", main_sha)
     with pytest.raises(ApprovalRefusedError, match="keeper"):
-        _run(clone, tip)
+        _run(clone, _thread_line(_headline(tip)))
     assert "refs/heads/pub" in _heads(clone)
 
 
 def test_the_default_branch_is_never_deleted(clone: Path) -> None:
     main_tip = _out(clone, "rev-parse", "origin/main")
+    line = _thread_line(_headline(main_tip, "origin/main"), reply="delete main")
     with pytest.raises(ApprovalRefusedError, match="default"):
-        _run(clone, main_tip, name="main")
+        _run(clone, line, name="main")
     assert "refs/heads/main" in _heads(clone)
-
-
-def test_bus_verifier_accepts_a_declared_humans_line_naming_the_statement(tip: str) -> None:
-    line = VerifiedLine("team-a", EVENT_ID, "questions", True, "", 1, _digest(tip))
-    verify = bus_verifier(SIGNALS, lambda signals, cite: line)
-    assert verify(CITE, _digest(tip)) is None
-
-
-def test_bus_verifier_refuses_a_line_that_is_not_a_declared_human(tip: str) -> None:
-    line = VerifiedLine("team-a", EVENT_ID, "questions", False, "", 1, _digest(tip))
-    verify = bus_verifier(SIGNALS, lambda signals, cite: line)
-    assert verify(CITE, _digest(tip)) is not None
-
-
-def test_bus_verifier_refuses_a_line_outside_the_questions_room(tip: str) -> None:
-    line = VerifiedLine("team-a", EVENT_ID, "general", True, "", 1, _digest(tip))
-    verify = bus_verifier(SIGNALS, lambda signals, cite: line)
-    assert verify(CITE, _digest(tip)) is not None
-
-
-def test_bus_verifier_refuses_a_line_about_another_event(tip: str) -> None:
-    line = VerifiedLine("team-a", OTHER_EVENT_ID, "questions", True, "", 1, _digest(tip))
-    verify = bus_verifier(SIGNALS, lambda signals, cite: line)
-    assert verify(CITE, _digest(tip)) is not None
-
-
-def test_bus_verifier_relays_the_bus_refusal(tip: str) -> None:
-    verify = bus_verifier(SIGNALS, lambda signals, cite: VerifyFailure(Refusal.NOT_HUMAN))
-    reason = verify(CITE, _digest(tip))
-    assert reason is not None
-    assert "declared human" in reason
-
-
-def test_bus_verifier_refuses_a_line_with_no_body_hash(tip: str) -> None:
-    verify = bus_verifier(SIGNALS, lambda signals, cite: _bus_line())
-    assert verify(CITE, _digest(tip)) is not None

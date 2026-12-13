@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,12 @@ from tests.support.git_fixtures import git_setup_timeout, run_git
 from claude_code_hooks_daemon.core import branch_approved_delete
 from claude_code_hooks_daemon.daemon import cli
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_delete_branch
-from claude_code_hooks_daemon.utils.human_approval import ApprovalCite
+from claude_code_hooks_daemon.utils.human_approval import (
+    ApprovalCite,
+    VerifiedLine,
+    VerifyFailure,
+    reply_digest_of,
+)
 
 _EXIT_REFUSED = 1
 _EXIT_USAGE = 2
@@ -60,7 +66,7 @@ def _out(work: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _args(repo: Path, tip: str | None, **overrides: Any) -> argparse.Namespace:
+def _args(repo: Path, tip: str | None = None, **overrides: Any) -> argparse.Namespace:
     defaults: dict[str, Any] = {
         "project_root": repo,
         "branches": ["pub"],
@@ -76,17 +82,42 @@ def _args(repo: Path, tip: str | None, **overrides: Any) -> argparse.Namespace:
     return argparse.Namespace(**defaults)
 
 
-@pytest.fixture(autouse=True)
-def _bus(monkeypatch: pytest.MonkeyPatch) -> list[tuple[ApprovalCite, str]]:
-    """The bus seam: every ask is recorded and answered as a declared human's line."""
-    asked: list[tuple[ApprovalCite, str]] = []
+def _reply(tip: str, *, human: bool = True) -> VerifiedLine:
+    """A `delete pub` reply in a thread whose headline names origin/pub at ``tip``."""
+    return VerifiedLine(
+        "team-a",
+        EVENT_ID,
+        "questions",
+        human,
+        "Q7",
+        1,
+        body_sha256=hashlib.sha256(b"delete pub").hexdigest(),
+        headline=f"Delete origin/pub at {tip}?",
+        reply_digest=reply_digest_of("delete pub"),
+    )
 
-    def verify(cite: ApprovalCite, digest: str) -> str | None:
-        asked.append((cite, digest))
-        return None
 
-    monkeypatch.setattr(cli, "_approval_verifier", lambda: verify)
+def _post(tip: str) -> VerifiedLine:
+    digest = branch_approved_delete.statement_digest(
+        branch_approved_delete.approval_statement("origin", "pub", tip)
+    )
+    return VerifiedLine("team-a", EVENT_ID, "questions", True, "", 1, body_sha256=digest)
+
+
+def _say(monkeypatch: pytest.MonkeyPatch, line: VerifiedLine | VerifyFailure) -> list[ApprovalCite]:
+    """The bus seam: every ask is recorded and answered with ``line``."""
+    asked: list[ApprovalCite] = []
+
+    def read(cite: ApprovalCite) -> VerifiedLine | VerifyFailure:
+        asked.append(cite)
+        return line
+
+    monkeypatch.setattr(cli, "_approval_reader", lambda: read)
     return asked
+
+
+def _heads(clone: Path) -> str:
+    return _out(clone, "ls-remote", "--heads", "origin")
 
 
 def test_the_flags_are_parsed() -> None:
@@ -98,57 +129,62 @@ def test_the_flags_are_parsed() -> None:
             EVENT_ID,
             "--approval-team",
             "team-a",
-            "--tip",
-            "a" * 40,
             "pub",
         ]
     )
-    assert (args.approval, args.approval_team, args.approved_tip) == (EVENT_ID, "team-a", "a" * 40)
+    assert (args.approval, args.approval_team, args.approved_tip) == (EVENT_ID, "team-a", None)
 
 
-def test_an_approved_unmerged_branch_is_deleted_without_a_restore_line(
-    clone: Path, capsys: pytest.CaptureFixture[str], _bus: list[tuple[ApprovalCite, str]]
+def test_a_thread_reply_deletes_without_a_restore_line_and_without_tip(
+    clone: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tip = _out(clone, "rev-parse", "origin/pub")
-    assert cmd_delete_branch(_args(clone, tip)) == 0
+    asked = _say(monkeypatch, _reply(tip))
+    assert cmd_delete_branch(_args(clone)) == 0
     out = capsys.readouterr().out
     assert f"Deleted remote branch origin/pub at {tip[:12]}" in out
     assert "git push" not in out
     assert "Restore" not in out
-    assert "refs/heads/pub" not in _out(clone, "ls-remote", "--heads", "origin")
-    assert _bus == [
-        (
-            ApprovalCite("team-a", EVENT_ID),
-            branch_approved_delete.statement_digest(
-                branch_approved_delete.approval_statement("origin", "pub", tip)
-            ),
-        )
-    ]
+    assert "refs/heads/pub" not in _heads(clone)
+    assert asked == [ApprovalCite("team-a", EVENT_ID)]
+
+
+def test_a_top_level_post_with_its_tip_deletes(
+    clone: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tip = _out(clone, "rev-parse", "origin/pub")
+    _say(monkeypatch, _post(tip))
+    assert cmd_delete_branch(_args(clone, tip)) == 0
+    assert "refs/heads/pub" not in _heads(clone)
 
 
 def test_a_second_use_of_the_approval_is_refused(
-    clone: Path, capsys: pytest.CaptureFixture[str]
+    clone: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tip = _out(clone, "rev-parse", "origin/pub")
-    assert cmd_delete_branch(_args(clone, tip)) == 0
+    _say(monkeypatch, _reply(tip))
+    assert cmd_delete_branch(_args(clone)) == 0
     run_git(clone, "push", "origin", f"{tip}:refs/heads/pub")
-    assert cmd_delete_branch(_args(clone, tip)) == _EXIT_REFUSED
+    assert cmd_delete_branch(_args(clone)) == _EXIT_REFUSED
     assert "already used" in capsys.readouterr().err
-    assert "refs/heads/pub" in _out(clone, "ls-remote", "--heads", "origin")
+    assert "refs/heads/pub" in _heads(clone)
 
 
-def test_an_unverified_line_is_refused(
-    clone: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_non_human_reply_is_refused(
+    clone: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "_approval_verifier", lambda: lambda cite, digest: "not a human")
     tip = _out(clone, "rev-parse", "origin/pub")
-    assert cmd_delete_branch(_args(clone, tip)) == _EXIT_REFUSED
-    assert "not a human" in capsys.readouterr().err
-    assert "refs/heads/pub" in _out(clone, "ls-remote", "--heads", "origin")
+    _say(monkeypatch, _reply(tip, human=False))
+    assert cmd_delete_branch(_args(clone)) == _EXIT_REFUSED
+    assert "declared human" in capsys.readouterr().err
+    assert "refs/heads/pub" in _heads(clone)
 
 
-def test_a_short_tip_is_refused(clone: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_short_tip_given_with_a_post_is_refused(
+    clone: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     tip = _out(clone, "rev-parse", "origin/pub")
+    _say(monkeypatch, _post(tip[:12]))
     assert cmd_delete_branch(_args(clone, tip[:12])) == _EXIT_REFUSED
     assert "40-hex" in capsys.readouterr().err
 
@@ -157,20 +193,16 @@ def test_a_short_tip_is_refused(clone: Path, capsys: pytest.CaptureFixture[str])
     "overrides",
     [
         {"approval_team": None},
-        {"approved_tip": None},
         {"branches": ["pub", "keeper"]},
         {"dry_run": True},
         {"protected_ref": "main"},
+        {"approval": "not-an-event-id"},
     ],
 )
-def test_an_incomplete_request_is_a_usage_error(
-    clone: Path, overrides: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
-    tip = _out(clone, "rev-parse", "origin/pub")
-    assert cmd_delete_branch(_args(clone, tip, **overrides)) == _EXIT_USAGE
-    assert "refs/heads/pub" in _out(clone, "ls-remote", "--heads", "origin")
+def test_an_incomplete_request_is_a_usage_error(clone: Path, overrides: dict[str, Any]) -> None:
+    assert cmd_delete_branch(_args(clone, **overrides)) == _EXIT_USAGE
+    assert "refs/heads/pub" in _heads(clone)
 
 
 def test_the_approval_flags_need_remote_only(clone: Path) -> None:
-    tip = _out(clone, "rev-parse", "origin/pub")
-    assert cmd_delete_branch(_args(clone, tip, remote_only=False)) == _EXIT_USAGE
+    assert cmd_delete_branch(_args(clone, remote_only=False)) == _EXIT_USAGE

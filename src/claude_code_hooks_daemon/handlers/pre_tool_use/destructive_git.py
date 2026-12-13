@@ -581,8 +581,7 @@ _PUSH_DELETE_VERBOSE: Final[str] = (
     "Otherwise do not run it, and do not look for another spelling of it. A branch holding "
     f"content found nowhere else goes through `{_REJECT_REMOTE}` (an independent reviewer's "
     "verdict), or, when another remote branch holds its tip, `delete-branch --remote-only "
-    "<name> --approval <id> --approval-team <team> --tip <sha>` (a declared human's "
-    "approval); a tag, the default branch or a protected name is left in place.\n\n"
+    "<name> --approval <id> --approval-team <team>` (a declared human's approval); a tag, the default branch or a protected name is left in place.\n\n"
     "Local clean-up is not affected: `git tag -d <tag>` and `git branch -d <name>` only touch "
     "this checkout and are allowed."
 )
