@@ -248,3 +248,86 @@ def test_a_default_remote_with_no_owner_is_unreadable(repo: Path) -> None:
 def test_a_default_remote_that_is_not_configured_is_unreadable(repo: Path) -> None:
     with pytest.raises(GhDeleteUnreadable):
         remote_for_repository(repo, None, "nowhere")
+
+
+_DELETE_MUTATION = 'mutation { deleteRef(input: {refId: "REF_kwDO"}) { clientMutationId } }'
+_ZERO = "0" * 40
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"gh api graphql -f query='{_DELETE_MUTATION}'",
+        f"gh api graphql -F query='{_DELETE_MUTATION}'",
+        f"gh api graphql --field query='{_DELETE_MUTATION}'",
+        f"gh api graphql --raw-field=query='{_DELETE_MUTATION}'",
+        f"gh api graphql -fquery='{_DELETE_MUTATION}'",
+        f"gh api -X POST graphql -f query='{_DELETE_MUTATION}'",
+        "gh api graphql -f query='mutation { x: deleteRef(input: {refId: \"a\"}) { __typename } }'",
+        "gh api graphql -f query='mutation {\n  # note\n  deleteRef(input: {refId: \"a\"}) {id} }'",
+        'gh api graphql -f query="$Q"',
+        "gh api graphql -f query=$Q",
+        'gh api graphql -f query=\'mutation { updateRefs(input: {repositoryId: "r", '
+        f'refUpdates: [{{name: "refs/heads/t", afterOid: "{_ZERO}"}}]}}) {{ clientMutationId }} }}\'',
+    ],
+)
+def test_a_graphql_delete_mutation_is_refused_with_the_supported_route(command: str) -> None:
+    with pytest.raises(GhDeleteUnreadable, match="delete-branch --remote-only"):
+        gh_delete_routes(command)
+    assert names_a_gh_delete(command) is True
+
+
+def test_a_graphql_delete_mutation_read_from_a_file_is_refused(tmp_path: Path) -> None:
+    query = tmp_path / "q.graphql"
+    query.write_text(_DELETE_MUTATION)
+    with pytest.raises(GhDeleteUnreadable, match="git push --delete"):
+        gh_delete_routes(f"gh api graphql -F query=@{query}")
+
+
+def test_a_graphql_query_read_from_a_file_with_no_delete_is_no_route(tmp_path: Path) -> None:
+    query = tmp_path / "q.graphql"
+    query.write_text("query { viewer { login } }")
+    assert gh_delete_routes(f"gh api graphql -F query=@{query}") == []
+
+
+def test_a_graphql_input_file_with_a_delete_is_refused(tmp_path: Path) -> None:
+    body = tmp_path / "body.json"
+    body.write_text(json.dumps({"query": _DELETE_MUTATION}))
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(f"gh api graphql --input {body}")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -F query=@/nonexistent/q.graphql",
+        "gh api graphql -F query=@relative-missing.graphql",
+        "gh api graphql --input /nonexistent/body.json",
+        "gh api graphql --input -",
+    ],
+)
+def test_a_graphql_query_that_cannot_be_read_is_refused(command: str) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -f query='query { viewer { login } }'",
+        "gh api graphql -f query='query($o: String!) { repository(owner: $o, name: \"r\") { id } }'",
+        "gh api graphql -f query='mutation { addStar(input: {starrableId: \"x\"}) { clientMutationId } }'",
+        "gh api graphql -f query='query { search(query: \"deleteRef\", type: ISSUE, first: 1) { issueCount } }'",
+        "gh api graphql -f query='query { # deleteRef is not run\n viewer { login } }'",
+        'gh api graphql -f query=\'query { search(query: """deleteRef""", type: ISSUE, first: 1) { issueCount } }\'',
+        'gh api graphql -f query=\'mutation { updateRefs(input: {repositoryId: "r", '
+        'refUpdates: [{name: "refs/heads/t", afterOid: "abc123"}]}) { clientMutationId } }\'',
+        "gh api graphql -f owner=o -f query='query { viewer { login } }'",
+        "gh api graphql",
+        "gh api user",
+        "echo gh api graphql -f query='deleteRef'",
+    ],
+)
+def test_a_graphql_command_that_deletes_nothing_is_no_route(command: str) -> None:
+    assert gh_delete_routes(command) == []
+    assert names_a_gh_delete(command) is False

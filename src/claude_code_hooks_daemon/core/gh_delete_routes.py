@@ -80,6 +80,23 @@ _METHOD_LETTER: Final[str] = "X"
 _METHOD_NAME: Final[str] = "--method"
 _DELETE_METHOD: Final[str] = "DELETE"
 _REFS_PATH: Final[str] = "git/refs"
+_GRAPHQL: Final[str] = "graphql"
+_FIELD_OPTIONS: Final[frozenset[str]] = frozenset({"f", "F", "--field", "--raw-field"})
+_INPUT_NAME: Final[str] = "--input"
+_SHELL_VARIABLE: Final[re.Pattern[str]] = re.compile(r"[$`]")
+_GQL_ROUTE: Final[str] = (
+    "A remote branch is deleted by name: `delete-branch --remote-only <name>`, or "
+    "`git push --delete <remote> <name>` once it is merged"
+)
+#: Comments and string literals of a GraphQL document (block strings first).
+_GQL_COMMENT: Final[re.Pattern[str]] = re.compile(r"#[^\n]*")
+_GQL_NOISE: Final[re.Pattern[str]] = re.compile(
+    r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*', re.DOTALL
+)
+_GQL_DELETE_REF: Final[re.Pattern[str]] = re.compile(r"\bdeleteRef\b")
+_GQL_UPDATE_REFS: Final[re.Pattern[str]] = re.compile(r"\bupdateRefs\b")
+_GQL_AFTER_OID_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\bafterOid\s*:\s*\$")
+_ZERO_OID: Final[re.Pattern[str]] = re.compile(r"\b0{40}(?:0{24})?\b")
 
 #: `gh pr close|merge` options that take a value.
 _PR_VALUE_LETTERS: Final[str] = "cRtbFA"
@@ -228,13 +245,97 @@ def _walk_options(
     return positional, False
 
 
+def _graphql_text(raw: str, reading: str) -> str:
+    """The text of a GraphQL document given as ``raw``, read from a file after ``@``.
+
+    Raises:
+        GhDeleteUnreadable: When the document is a shell variable or an unreadable file.
+    """
+    if _SHELL_VARIABLE.match(raw):
+        raise GhDeleteUnreadable(
+            f"the GraphQL {reading} is a shell variable, not a literal. {_GQL_ROUTE}"
+        )
+    if not raw.startswith("@"):
+        return raw
+    try:
+        return Path(raw[1:]).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GhDeleteUnreadable(
+            f"the GraphQL {reading} file `{raw[1:]}` could not be read ({exc}). {_GQL_ROUTE}"
+        ) from exc
+
+
+def _graphql_input_query(path: str) -> str:
+    """The ``query`` of a JSON request body ``gh api --input <path>`` sends.
+
+    Raises:
+        GhDeleteUnreadable: When the body is standard input, unreadable or has no query text.
+    """
+    if path == "-":
+        raise GhDeleteUnreadable(f"the GraphQL request body is standard input. {_GQL_ROUTE}")
+    text = _graphql_text(f"@{path}", "request body")
+    try:
+        body = json.loads(text)
+    except ValueError as exc:
+        raise GhDeleteUnreadable(f"the GraphQL request body is not JSON. {_GQL_ROUTE}") from exc
+    query = body.get("query") if isinstance(body, dict) else None
+    if not isinstance(query, str):
+        raise GhDeleteUnreadable(f"the GraphQL request body has no query text. {_GQL_ROUTE}")
+    return query
+
+
+def _graphql_deletes_a_ref(query: str, fields: Sequence[str]) -> bool:
+    """Whether a GraphQL document carries a mutation that deletes a git ref.
+
+    Comments and string literals are blanked first, so a read query that only quotes
+    the mutation's name is not taken for it.
+    """
+    code = _GQL_NOISE.sub(" ", query)
+    if _GQL_DELETE_REF.search(code):
+        return True
+    if not _GQL_UPDATE_REFS.search(code):
+        return False
+    uncommented = _GQL_COMMENT.sub(" ", query)
+    return bool(
+        _ZERO_OID.search(uncommented)
+        or _GQL_AFTER_OID_VARIABLE.search(code)
+        or any(_ZERO_OID.search(field) for field in fields)
+    )
+
+
+def _check_graphql(fields: Sequence[str], inputs: Sequence[str]) -> None:
+    """Refuse a ``gh api graphql`` request that deletes a git ref, or cannot be read.
+
+    Raises:
+        GhDeleteUnreadable: When the request deletes a ref, or its query cannot be read.
+    """
+    documents: list[str] = []
+    for field in fields:
+        key, _, value = field.partition("=")
+        if key == "query":
+            documents.append(_graphql_text(value, "query"))
+    documents.extend(_graphql_input_query(path) for path in inputs)
+    for query in documents:
+        if _graphql_deletes_a_ref(query, fields):
+            raise GhDeleteUnreadable(
+                f"a GraphQL mutation deletes a ref by an id that does not name the branch. "
+                f"{_GQL_ROUTE}"
+            )
+
+
 def _api_routes(step: SimpleCommand, arguments: list[str]) -> list[GhDeleteRoute]:
     """The routes of ``gh api <arguments>``: one per ref endpoint a DELETE names."""
     method: list[str] = []
+    fields: list[str] = []
+    inputs: list[str] = []
 
     def on_value(option: str, value: str) -> None:
         if option in (_METHOD_LETTER, _METHOD_NAME):
             method.append(value.removeprefix("="))
+        elif option in _FIELD_OPTIONS:
+            fields.append(value)
+        elif option == _INPUT_NAME:
+            inputs.append(value)
 
     def on_flag(_option: str, _value: str) -> None:
         return None
@@ -242,6 +343,8 @@ def _api_routes(step: SimpleCommand, arguments: list[str]) -> list[GhDeleteRoute
     positional, broken = _walk_options(
         arguments, _API_VALUE_LETTERS, _API_VALUE_NAMES, on_value, on_flag
     )
+    if _GRAPHQL in positional:
+        _check_graphql(fields, inputs)
     names_refs = any(_REFS_PATH in argument for argument in arguments)
     if broken and names_refs:
         raise GhDeleteUnreadable("a `gh api` option is missing its value")
