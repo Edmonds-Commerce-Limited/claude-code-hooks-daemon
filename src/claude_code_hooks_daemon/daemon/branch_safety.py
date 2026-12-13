@@ -1464,12 +1464,18 @@ def delete_branches(
 
     approvals: dict[str, RemovalApproval] = {}
     blocker_list: list[str] = []
+    refused_names: set[str] = set()
+
+    def refuse(name: str, reason: str) -> None:
+        blocker_list.append(f"{name}: {reason}")
+        refused_names.add(name)
+
     for c in classifications:
         if c.refusal is not None:
-            blocker_list.append(f"{c.name}: {c.detail}")
+            refuse(c.name, c.detail)
         elif c.tier == TIER_UNPROVEN:
             if reject_route is None:
-                blocker_list.append(f"{c.name}: {c.detail}")
+                refuse(c.name, c.detail)
                 continue
             try:
                 approvals[c.name] = branch_reject.approve_removal(
@@ -1481,11 +1487,11 @@ def delete_branches(
                     pending=len(approvals),
                 )
             except (branch_reject.RejectError, branch_reject.RejectRefusedError) as exc:
-                blocker_list.append(f"{c.name}: {c.detail}; the no-value route refused: {exc}")
+                refuse(c.name, f"{c.detail}; the no-value route refused: {exc}")
         elif not c.is_safe:
             # Fail closed: only a proof tier deletes on its own, and unproven work only
             # through the votes above (Plan 00637 Task 4.9 pin), whatever tier is reported.
-            blocker_list.append(f"{c.name}: {c.tier} is not a proof that nothing is lost")
+            refuse(c.name, f"{c.tier} is not a proof that nothing is lost")
     if blocker_list and not skip_refused:
         return DeletionReport(
             classifications=classifications, refused=True, blockers=tuple(blocker_list)
@@ -1494,9 +1500,7 @@ def delete_branches(
         _rejected_voted(c, approvals[c.name]) if c.name in approvals else c for c in classifications
     )
 
-    # Only ``skip_refused`` reaches here with blockers: each is "<name>: <why>" and a
-    # git ref name cannot hold a colon, so the prefix names the refused branch.
-    refused_names = {blocker.split(":", 1)[0] for blocker in blocker_list}
+    # Only ``skip_refused`` reaches here with refused names; they are left alone below.
     if dry_run:
         return DeletionReport(
             classifications=classifications,

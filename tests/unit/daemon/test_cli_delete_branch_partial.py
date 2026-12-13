@@ -7,12 +7,14 @@ when one name was refused. These tests run the real engine against a real repo.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.cli import cmd_delete_branch
 
 _ENV = {
@@ -80,6 +82,33 @@ def _args(repo: Path, names: list[str], **overrides: Any) -> argparse.Namespace:
     return argparse.Namespace(**defaults)
 
 
+class TestRefusedAndGitFailureTogether:
+    def test_both_blockers_are_reported_and_the_earlier_names_deleted(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in ("done-a", "done-b", "done-c"):
+            _merged(repo, name)
+        _unproven(repo, "risky")
+        real_git = branch_safety._git
+
+        def failing_on_done_c(repo_path: Path, *args: str, **kwargs: Any) -> Any:
+            if args[0] == "branch" and args[-1] == "done-c":
+                return subprocess.CompletedProcess(args, 1, "", "simulated git refusal")
+            return real_git(repo_path, *args, **kwargs)
+
+        monkeypatch.setattr(branch_safety, "_git", failing_on_done_c)
+
+        report = branch_safety.delete_branches(
+            repo, ["done-a", "done-b", "done-c", "risky"], skip_refused=True
+        )
+
+        assert report.refused is True
+        assert report.deleted == ("done-a", "done-b")
+        assert any(b.startswith("risky:") for b in report.blockers)
+        assert any(b.startswith("done-c:") and "simulated" in b for b in report.blockers)
+        assert _local(repo) == {"main", "done-c", "risky"}
+
+
 class TestMixedList:
     def test_proven_names_are_deleted_and_the_refused_one_kept(
         self, repo: Path, capsys: pytest.CaptureFixture[str]
@@ -135,6 +164,6 @@ class TestMixedList:
         exit_code = cmd_delete_branch(_args(repo, ["done-a", "risky"], format="json"))
 
         assert exit_code == 1
-        out = capsys.readouterr().out
-        assert '"deleted": [\n    "done-a"\n  ]' in out
-        assert "risky" in out
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["deleted"] == ["done-a"]
+        assert any(blocker.startswith("risky:") for blocker in payload["blockers"])

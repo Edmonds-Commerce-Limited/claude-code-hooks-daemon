@@ -8700,8 +8700,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         # deleted branch survived (Plan 00253).
         if report.deleted:
             print(
-                f"\nPARTIALLY REFUSED — {len(report.deleted)} branch(es) were "
-                f"deleted before the refusal: {', '.join(report.deleted)}",
+                f"\nPARTIALLY REFUSED — deleted {len(report.deleted)} branch(es): "
+                f"{', '.join(report.deleted)}; the blockers below were kept",
                 file=sys.stderr,
             )
         else:
