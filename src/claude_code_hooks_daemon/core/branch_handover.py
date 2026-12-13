@@ -22,7 +22,6 @@ loses nothing. Anything not proven, or a dirty worktree, is left for a person.
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from collections.abc import Callable, Collection, Sequence
@@ -41,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     policy_refusal,
     worktree_blockers,
 )
+from claude_code_hooks_daemon.core.branch_open_pr_record import open_pr_rows
 from claude_code_hooks_daemon.core.holder_refs import (
     HOLDERS_PREFIX,
     fetch_holder_refs,
@@ -53,17 +53,9 @@ from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, match
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
-from claude_code_hooks_daemon.utils.github_issue_validity import (
-    LIST_LIMIT,
-    GhError,
-    GhRunner,
-    make_gh_runner,
-)
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
 
 logger = logging.getLogger(__name__)
-
-#: The pull request fields that name the branches an open pull request needs.
-_PR_FIELDS: Final[str] = "headRefName,baseRefName"
 
 _REMOTES_PREFIX: Final[str] = "refs/remotes/"
 #: Names shown in the one-line summary before it says how many more.
@@ -422,19 +414,9 @@ def open_pr_branches(repo: Path, run_gh: GhRunner | None = None) -> frozenset[st
         GhError: When gh is missing or failing, or its answer is unreadable or may
             be incomplete. The caller then keeps every branch.
     """
-    run = run_gh if run_gh is not None else make_gh_runner(cwd=repo)
-    out = run(["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", _PR_FIELDS])
-    try:
-        rows = json.loads(out)
-    except json.JSONDecodeError as exc:
-        raise GhError("gh pr list printed no JSON") from exc
-    if not isinstance(rows, list):
-        raise GhError("gh pr list printed no list")
-    if len(rows) >= LIST_LIMIT:
-        raise GhError(f"gh pr list returned {LIST_LIMIT} open pull requests; may be incomplete")
     return frozenset(
         value
-        for row in rows
+        for row in open_pr_rows(repo, run_gh)
         if isinstance(row, dict)
         for value in (row.get("headRefName"), row.get("baseRefName"))
         if isinstance(value, str)

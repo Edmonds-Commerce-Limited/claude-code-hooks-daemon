@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -35,28 +36,47 @@ OPEN_PR_RECORD_FILENAME: Final[str] = "branch-open-prs.json"
 #: Three hygiene intervals: a record the runner has not refreshed since is not trusted.
 OPEN_PR_RECORD_MAX_AGE_SECONDS: Final[float] = 1800.0
 
-_PR_FIELDS: Final[str] = "number,headRefName,baseRefName,isCrossRepository"
+_PR_FIELDS: Final[str] = "number,headRefName,baseRefName,headRefOid,isCrossRepository"
 _RECORDED_AT: Final[str] = "recorded_at"
 _PRS: Final[str] = "prs"
 
 
 @dataclass(frozen=True)
 class HandedPr:
-    """The open pull request a branch is the head of."""
+    """The open pull request a branch is the head of, and the commit it holds as head."""
 
     number: int
     base: str
+    head_sha: str
 
 
-def open_pr_heads(repo: Path, run_gh: GhRunner | None = None) -> dict[str, HandedPr]:
-    """Every open pull request of this repository by its head branch.
+#: Seconds a real ``gh pr list`` answer is reused, so one hygiene pass reads it once.
+_ROWS_REUSE_SECONDS: Final[float] = 60.0
+_rows_cache: dict[Path, tuple[float, list[Any]]] = {}
+_rows_lock = threading.Lock()
 
-    A pull request from a fork is skipped: its head name is not a branch here. One
-    ``gh pr list`` per call, run by the hygiene runner only.
+
+def clear_open_pr_rows_cache() -> None:
+    """Forget every reused ``gh pr list`` answer."""
+    with _rows_lock:
+        _rows_cache.clear()
+
+
+def open_pr_rows(repo: Path, run_gh: GhRunner | None = None) -> list[Any]:
+    """The rows of one ``gh pr list`` of the open pull requests.
+
+    A read through the real runner is reused for :data:`_ROWS_REUSE_SECONDS`, so the
+    names the sweep keeps and the record the stop guard reads come from ONE gh call. A
+    runner given by the caller is always called.
 
     Raises:
         GhError: When gh fails, or its answer is unreadable or may be incomplete.
     """
+    if run_gh is None:
+        with _rows_lock:
+            cached = _rows_cache.get(repo)
+        if cached is not None and time.monotonic() - cached[0] < _ROWS_REUSE_SECONDS:
+            return cached[1]
     run = run_gh if run_gh is not None else make_gh_runner(cwd=repo)
     out = run(["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", _PR_FIELDS])
     try:
@@ -67,13 +87,35 @@ def open_pr_heads(repo: Path, run_gh: GhRunner | None = None) -> dict[str, Hande
         raise GhError("gh pr list printed no list")
     if len(rows) >= LIST_LIMIT:
         raise GhError(f"gh pr list returned {LIST_LIMIT} open pull requests; may be incomplete")
+    if run_gh is None:
+        with _rows_lock:
+            _rows_cache[repo] = (time.monotonic(), rows)
+    return rows
+
+
+def open_pr_heads(repo: Path, run_gh: GhRunner | None = None) -> dict[str, HandedPr]:
+    """Every open pull request of this repository by its head branch.
+
+    A pull request from a fork is skipped: its head name is not a branch here. A row
+    with no head commit is skipped too, since nothing could be matched to it.
+
+    Raises:
+        GhError: As :func:`open_pr_rows`.
+    """
     found: dict[str, HandedPr] = {}
-    for row in rows:
+    for row in open_pr_rows(repo, run_gh):
         if not isinstance(row, dict) or row.get("isCrossRepository") is True:
             continue
         head, base, number = row.get("headRefName"), row.get("baseRefName"), row.get("number")
-        if isinstance(head, str) and isinstance(base, str) and _is_int(number):
-            found[head] = HandedPr(number, base)
+        sha = row.get("headRefOid")
+        if (
+            isinstance(head, str)
+            and isinstance(base, str)
+            and isinstance(sha, str)
+            and sha
+            and _is_int(number)
+        ):
+            found[head] = HandedPr(number, base, sha)
     return found
 
 
@@ -89,7 +131,10 @@ def record_open_prs(directory: Path, prs: Mapping[str, HandedPr], *, now: float)
     """
     document: dict[str, Any] = {
         _RECORDED_AT: now,
-        _PRS: {name: {"number": pr.number, "base": pr.base} for name, pr in prs.items()},
+        _PRS: {
+            name: {"number": pr.number, "base": pr.base, "head": pr.head_sha}
+            for name, pr in prs.items()
+        },
     }
     path = directory / OPEN_PR_RECORD_FILENAME
     directory.mkdir(parents=True, exist_ok=True)
@@ -125,9 +170,15 @@ def read_open_pr_record(path: Path, *, now: float) -> dict[str, HandedPr]:
     for name, entry in prs.items():
         if not isinstance(entry, dict):
             continue
-        number, base = entry.get("number"), entry.get("base")
-        if isinstance(name, str) and _is_int(number) and isinstance(base, str):
-            found[name] = HandedPr(number, base)
+        number, base, sha = entry.get("number"), entry.get("base"), entry.get("head")
+        if (
+            isinstance(name, str)
+            and _is_int(number)
+            and isinstance(base, str)
+            and isinstance(sha, str)
+            and sha
+        ):
+            found[name] = HandedPr(number, base, sha)
     return found
 
 

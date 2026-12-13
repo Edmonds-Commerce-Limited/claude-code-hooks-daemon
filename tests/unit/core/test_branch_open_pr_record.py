@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.core.branch_open_pr_record import (
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
 
 NOW = 10_000.0
+SHA = "a" * 40
 
 
 def _gh(rows: object) -> Callable[[Sequence[str]], str]:
@@ -35,19 +36,61 @@ def _gh(rows: object) -> Callable[[Sequence[str]], str]:
 class TestOpenPrHeads:
     def test_maps_each_head_to_its_number_and_base(self, tmp_path: Path) -> None:
         rows = [
-            {"number": 7, "headRefName": "feat", "baseRefName": "main", "isCrossRepository": False}
+            {
+                "number": 7,
+                "headRefName": "feat",
+                "baseRefName": "main",
+                "headRefOid": SHA,
+                "isCrossRepository": False,
+            }
         ]
-        assert open_pr_heads(tmp_path, _gh(rows)) == {"feat": HandedPr(7, "main")}
+        assert open_pr_heads(tmp_path, _gh(rows)) == {"feat": HandedPr(7, "main", SHA)}
 
     def test_a_fork_head_is_not_a_branch_of_this_repository(self, tmp_path: Path) -> None:
         rows = [
-            {"number": 7, "headRefName": "feat", "baseRefName": "main", "isCrossRepository": True}
+            {
+                "number": 7,
+                "headRefName": "feat",
+                "baseRefName": "main",
+                "headRefOid": SHA,
+                "isCrossRepository": True,
+            }
         ]
         assert open_pr_heads(tmp_path, _gh(rows)) == {}
 
     def test_a_malformed_row_is_skipped(self, tmp_path: Path) -> None:
-        rows = [{"number": "x", "headRefName": "a", "baseRefName": "main"}, "junk"]
+        rows = [
+            {"number": "x", "headRefName": "a", "baseRefName": "main", "headRefOid": SHA},
+            "junk",
+        ]
         assert open_pr_heads(tmp_path, _gh(rows)) == {}
+
+    def test_a_row_without_a_head_commit_is_skipped(self, tmp_path: Path) -> None:
+        rows = [{"number": 7, "headRefName": "feat", "baseRefName": "main"}]
+        assert open_pr_heads(tmp_path, _gh(rows)) == {}
+
+    def test_one_gh_read_serves_the_names_and_the_heads(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_open_pr_record as module
+        from claude_code_hooks_daemon.core.branch_handover import open_pr_branches
+
+        calls: list[Sequence[str]] = []
+        row = {"number": 7, "headRefName": "feat", "baseRefName": "main", "headRefOid": SHA}
+
+        def fake_runner(*, timeout: float = 0.0, cwd: Path | None = None) -> Callable[..., str]:
+            def run(args: Sequence[str]) -> str:
+                calls.append(args)
+                return json.dumps([row])
+
+            return run
+
+        monkeypatch.setattr(module, "make_gh_runner", fake_runner)
+        module.clear_open_pr_rows_cache()
+        assert open_pr_branches(tmp_path) == {"feat", "main"}
+        assert open_pr_heads(tmp_path) == {"feat": HandedPr(7, "main", SHA)}
+        assert len(calls) == 1
+        module.clear_open_pr_rows_cache()
 
     def test_an_unreadable_answer_raises(self, tmp_path: Path) -> None:
         with pytest.raises(GhError):
@@ -61,20 +104,20 @@ class TestOpenPrHeads:
 
 class TestRecordRoundTrip:
     def test_a_fresh_record_reads_back(self, tmp_path: Path) -> None:
-        record_open_prs(tmp_path, {"feat": HandedPr(7, "main")}, now=NOW)
+        record_open_prs(tmp_path, {"feat": HandedPr(7, "main", SHA)}, now=NOW)
         found = read_open_pr_record(tmp_path / OPEN_PR_RECORD_FILENAME, now=NOW + 5)
-        assert found == {"feat": HandedPr(7, "main")}
+        assert found == {"feat": HandedPr(7, "main", SHA)}
 
     def test_a_missing_record_reads_as_nothing(self, tmp_path: Path) -> None:
         assert read_open_pr_record(tmp_path / OPEN_PR_RECORD_FILENAME, now=NOW) == {}
 
     def test_a_stale_record_reads_as_nothing(self, tmp_path: Path) -> None:
-        record_open_prs(tmp_path, {"feat": HandedPr(7, "main")}, now=NOW)
+        record_open_prs(tmp_path, {"feat": HandedPr(7, "main", SHA)}, now=NOW)
         late = NOW + OPEN_PR_RECORD_MAX_AGE_SECONDS + 1
         assert read_open_pr_record(tmp_path / OPEN_PR_RECORD_FILENAME, now=late) == {}
 
     def test_a_record_dated_in_the_future_reads_as_nothing(self, tmp_path: Path) -> None:
-        record_open_prs(tmp_path, {"feat": HandedPr(7, "main")}, now=NOW)
+        record_open_prs(tmp_path, {"feat": HandedPr(7, "main", SHA)}, now=NOW)
         assert read_open_pr_record(tmp_path / OPEN_PR_RECORD_FILENAME, now=NOW - 60) == {}
 
     @pytest.mark.parametrize(
@@ -90,10 +133,10 @@ class TestRecordRoundTrip:
         path = tmp_path / OPEN_PR_RECORD_FILENAME
         doc = {
             "recorded_at": NOW,
-            "prs": {"ok": {"number": 3, "base": "main"}, "bad": {"number": "x"}},
+            "prs": {"ok": {"number": 3, "base": "main", "head": SHA}, "bad": {"number": "x"}},
         }
         path.write_text(json.dumps(doc), encoding="utf-8")
-        assert read_open_pr_record(path, now=NOW) == {"ok": HandedPr(3, "main")}
+        assert read_open_pr_record(path, now=NOW) == {"ok": HandedPr(3, "main", SHA)}
 
 
 class TestRunnerWritesTheRecord:

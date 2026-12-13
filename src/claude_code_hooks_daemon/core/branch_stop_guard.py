@@ -681,8 +681,9 @@ def judge_stop(
     the coordinator, and notes when its own worktree cannot be told (issue 540).
 
     ``handed`` is the runner's record of the open pull request each branch heads (Plan
-    00665 A3), read from a file by the caller: an unmerged branch it names is reported as
-    handed to that pull request and its unpushed check is skipped. Nothing here calls gh.
+    00665 A3), read from a file by the caller: an unmerged branch whose local tip equals
+    the pull request's recorded head commit is reported as handed to it and its unpushed
+    check is skipped. Any other tip keeps the normal check. Nothing here calls gh.
     """
     try:
         touches = touched_by_session(repo, session_id)
@@ -1114,7 +1115,9 @@ def _branch_findings(
     if config.single_branch and _ephemeral_record(repo, record.name):
         landing, judged = _ephemeral_findings(repo, record, inventory, config)
         return [*findings, *landing], finished and judged
-    if pr is not None:
+    # Handed over only when the pull request's head IS this branch's tip: a string compare,
+    # no git. Commits ahead of it, or a same-named head elsewhere, fall to the unpushed check.
+    if pr is not None and tip and pr.head_sha == tip:
         findings.append(
             StopFinding(
                 record.name,
