@@ -11779,10 +11779,12 @@ def cmd_worktree_reap(
         0 when every worktree was reapable (or there are none), 1 when at least
         one needs a human. The refusals are the actionable output.
     """
+    from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
     from claude_code_hooks_daemon.core.merged_worktree_disposal import (
         dispose_leftovers,
         merged_leftovers_disposable,
+        project_scratch_config,
     )
     from claude_code_hooks_daemon.core.worktree_judging import (
         facts_for_state,
@@ -11932,6 +11934,14 @@ def cmd_worktree_reap(
             record.path for record in parse_worktree_porcelain(listing.stdout) if record.locked
         )
 
+    scratch_cache: list[ScratchConfig | None] = []
+
+    def project_scratch(repo: Path) -> ScratchConfig | None:
+        """The project's scratch config, read once per run; None keeps scratch."""
+        if not scratch_cache:
+            scratch_cache.append(project_scratch_config(repo))
+        return scratch_cache[0]
+
     def blockers_of(path: Path) -> Sequence[str]:
         # `is_reapable` reads `git status`, which lists no ignored file, and git
         # deletes ignored files on a plain remove: scratch would go with it.
@@ -11960,7 +11970,7 @@ def cmd_worktree_reap(
                 liveness_known=bool((process_cwds_fn or default_process_cwds)()),
                 blockers=blockers_of,
                 disposable_fn=lambda path, found: merged_leftovers_disposable(
-                    path, found, run_fn=git
+                    path, found, run_fn=git, scratch=project_scratch(repo_root)
                 ),
                 unstarted=lambda: unstarted_refusal(
                     repo_root,
@@ -12020,6 +12030,7 @@ def cmd_worktree_reap(
                     state.path,
                     events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
                     run_fn=git,
+                    scratch=project_scratch(repo_root),
                 )
                 if reap
                 else None

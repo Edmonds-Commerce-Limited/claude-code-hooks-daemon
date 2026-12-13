@@ -2,11 +2,12 @@
 
 A worktree whose branch is machine-proven merged and holds no tracked change loses
 nothing a commit holds when its untracked and ignored leftovers go: reports, out files,
-commit-message files and scratch, in its TTL or not. They are deleted outright (never
-archived) and one event line records the worktree, its size and file count and why.
+commit-message files, and scratch only once it is past its TTL on the sweep's clock
+(Plan 00665 O10). They are deleted outright (never archived) and one event line records
+the worktree, its size and file count and why.
 
 Still refused: a nested git repository among the leftovers (a clone's unpushed commits
-exist nowhere else, issue #679), a ``.scratch-keep`` marker inside the worktree, a live process with its
+exist nowhere else, issue #679), a ``.scratch-keep`` marker inside the worktree, scratch inside its TTL (or with none given), a live process with its
 working directory inside it (an unreadable process table counts as live), a locked
 worktree, and a tracked change. The caller has already refused a worktree a running
 work-queue agent owns.
@@ -24,8 +25,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
+from claude_code_hooks_daemon.core.scratch_clock import entry_age
 from claude_code_hooks_daemon.core.scratch_deletion import append_event, tally
 from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER
+from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, list_entries, walk_entry
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
@@ -38,9 +41,12 @@ _LOG = logging.getLogger(__name__)
 EVENT_NAME: Final[str] = "worktree-leftovers-delete"
 EVENT_REASON: Final[str] = "merged-worktree"
 #: The scratch root, relative to a worktree, and the key of its TTL in the scratch config.
+#: This is the self-install layout (``<worktree>/untracked/scratch``); in a normal install
+#: scratch lives elsewhere, so it is an untracked file outside this root, which only keeps.
 _SCRATCH_RELATIVE: Final[str] = "untracked/scratch"
 _SCRATCH_TTL_KEY: Final[str] = "scratch"
-_SECONDS_PER_HOUR: Final[int] = 3600
+#: Seconds one scratch-age walk may take before the worktree is kept.
+_SCRATCH_WALK_SECONDS: Final[float] = 60.0
 #: How deep below a leftover a keep marker is looked for (scratch/<session>/<entry>/marker).
 _MARKER_DEPTH: Final[int] = 5
 #: Directory entries one leftover walk reads before it stops and keeps the worktree.
@@ -177,47 +183,70 @@ def _tracked_clean(worktree: Path, run_fn: Callable[..., Any]) -> bool:
     )
 
 
-def _scratch_config(worktree: Path) -> ScratchConfig:
-    """The project's scratch config, read from the worktree (defaults when it has none)."""
+def project_scratch_config(repo: Path) -> ScratchConfig | None:
+    """The running project's ``scratch`` config, or None when it cannot be read (scratch is kept).
+
+    Read from the project checkout ``repo``, never from a worktree under judgement.
+    """
+    from pydantic import ValidationError
+
     from claude_code_hooks_daemon.config.models import Config
 
-    return Config.load_or_default(Config.project_config_path(worktree)).scratch
+    try:
+        return Config.load_or_default(Config.project_config_path(repo)).scratch
+    except (OSError, ValueError, ValidationError) as exc:
+        _LOG.warning("%s: project config unreadable, scratch kept: %s", repo, exc)
+        return None
+
+
+def _now() -> float:
+    """The wall clock, in seconds; the one place tests move time forward."""
+    return time.time()
 
 
 def _scratch_expired(worktree: Path, scratch: ScratchConfig | None, now: float | None) -> bool:
     """True when the scratch root is absent, or every entry in it is past the sweep's TTL.
 
-    The TTL is the sweep's (``ttl_hours_for("scratch")``). A TTL of "never", a malformed
-    TTL, an entry newer than the TTL, a keep marker or an unreadable entry means keep.
+    Age is the sweep's own clock (:func:`entry_age`): the newer of an entry's newest
+    mtime and its root's ctime, so a copy that restored old mtimes is not expired. The
+    TTL is the sweep's (``ttl_hours_for("scratch")``) from the running project's
+    ``scratch`` config; without one the scratch is kept. A TTL of "never", a malformed
+    TTL, an entry newer than the TTL, a keep marker anywhere inside, a symlinked root or
+    an entry the walk could not finish means keep. This never raises.
     """
     root = worktree / _SCRATCH_RELATIVE
     if not os.path.lexists(root):
         return True
-    config = scratch if scratch is not None else _scratch_config(worktree)
+    if scratch is None:
+        _LOG.warning("%s: no scratch config given, scratch kept", worktree)
+        return False
     try:
-        ttl_hours = config.ttl_hours_for(_SCRATCH_TTL_KEY)
+        ttl_hours = scratch.ttl_hours_for(_SCRATCH_TTL_KEY)
     except ValueError as exc:
         _LOG.warning("%s: scratch TTL unusable, scratch kept: %s", worktree, exc)
         return False
-    if ttl_hours is None:
+    if ttl_hours is None or root.is_symlink():
         return False
-    if _marker_at(root) or _marker_inside(root):
+    moment = now if now is not None else _now()
+    budget = WalkBudget(seconds=_SCRATCH_WALK_SECONDS, max_inodes=_REPO_WALK_BUDGET)
+    names = list_entries(root)
+    if not names.complete:
         return False
-    cutoff = (now if now is not None else time.time()) - ttl_hours * _SECONDS_PER_HOUR
-    try:
-        if os.lstat(root).st_mtime > cutoff:
+    for name in names.value:
+        walk = walk_entry(root, name, now=moment, budget=budget)
+        if not walk.complete or any(
+            Path(node.path).name == KEEP_MARKER for node in walk.value.nodes
+        ):
             return False
-        for base, dirs, files in os.walk(root, onerror=_raise):
-            if any((Path(base) / name).lstat().st_mtime > cutoff for name in (*dirs, *files)):
-                return False
-    except OSError as exc:
-        _LOG.warning("%s: scratch unreadable, kept: %s", root, exc)
-        return False
+        age = entry_age(
+            walk.value,
+            now=moment,
+            ttl_hours=ttl_hours,
+            max_lifetime_hours=scratch.max_lifetime_hours,
+        )
+        if not age.due:
+            return False
     return True
-
-
-def _raise(error: OSError) -> None:
-    raise error
 
 
 def _with_scratch(worktree: Path, leftovers: tuple[str, ...]) -> tuple[str, ...]:

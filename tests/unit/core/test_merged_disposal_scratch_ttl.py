@@ -1,20 +1,31 @@
 """Plan 00665 O10: a merged worktree holding only expired scratch is disposable.
 
 Nothing is evacuated or archived: expired untracked scratch is deleted with the worktree.
+Age is the sweep's clock, so "expired" is reached by moving ``now`` forward, never by
+back-dating mtimes (a copy that restores old mtimes keeps a fresh ctime).
 """
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import ScratchConfig
 from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+    Disposal,
     dispose_leftovers,
     merged_leftovers_disposable,
 )
-from tests.unit.core.test_merged_worktree_disposal import _git, age_tree
+from tests.unit.core.test_merged_worktree_disposal import _git
+
+_CONFIG = ScratchConfig()
+
+
+def _later() -> float:
+    return time.time() + 48 * 3600
 
 
 def _worktree(tmp_path: Path, ignore: str) -> Path:
@@ -43,68 +54,116 @@ def _blockers(wt: Path) -> tuple[str, ...]:
     return ("untracked/",)
 
 
-def _run(wt: Path, tmp_path: Path):
+def _disposable(
+    wt: Path, *, now: float | None = None, scratch: ScratchConfig | None = _CONFIG
+) -> bool:
+    return merged_leftovers_disposable(
+        wt, _blockers(wt), scratch=scratch, now=_later() if now is None else now
+    )
+
+
+def _run(wt: Path, tmp_path: Path, *, now: float | None = None) -> Disposal:
     return dispose_leftovers(
-        wt, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/elsewhere")}
+        wt,
+        events_path=tmp_path / "e.jsonl",
+        process_cwds=lambda: {1: Path("/elsewhere")},
+        scratch=_CONFIG,
+        now=_later() if now is None else now,
     )
 
 
 class TestScratchOnlyWorktree:
     def test_past_ttl_is_disposable_and_deleted(self, worktree: Path, tmp_path: Path) -> None:
-        age_tree(worktree / "untracked" / "scratch")
-        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is True
+        assert _disposable(worktree) is True
         result = _run(worktree, tmp_path)
         assert result.deleted is True
         assert not (worktree / "untracked" / "scratch").exists()
         assert not (tmp_path / "scratch-archive").exists()
 
     def test_in_ttl_is_kept(self, worktree: Path, tmp_path: Path) -> None:
-        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is False
-        result = _run(worktree, tmp_path)
+        assert _disposable(worktree, now=time.time()) is False
+        result = _run(worktree, tmp_path, now=time.time())
         assert result.deleted is False
         assert (worktree / "untracked" / "scratch" / "s-x" / "entry" / "a.txt").exists()
 
-    def test_one_new_file_among_old_ones_keeps(self, worktree: Path, tmp_path: Path) -> None:
-        age_tree(worktree / "untracked" / "scratch")
-        (worktree / "untracked" / "scratch" / "s-x" / "fresh.txt").write_text("new")
-        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is False
+    def test_only_a_fresh_ctime_keeps(self, worktree: Path) -> None:
+        """A copy that restored old mtimes is not expired: the sweep's clock reads the ctime."""
+        scratch = worktree / "untracked" / "scratch"
+        old = time.time() - 72 * 3600
+        for path in sorted(scratch.rglob("*"), reverse=True):
+            os.utime(path, (old, old))
+        os.utime(scratch, (old, old))
+        assert _disposable(worktree, now=time.time()) is False
+
+    def test_one_new_file_among_old_ones_keeps(self, worktree: Path) -> None:
+        fresh = worktree / "untracked" / "scratch" / "s-x" / "fresh.txt"
+        fresh.write_text("new")
+        later = time.time() + 30 * 3600
+        os.utime(fresh, (later, later))
+        assert _disposable(worktree, now=later + 3600) is False
 
     def test_keep_marker_keeps(self, worktree: Path, tmp_path: Path) -> None:
         marker = worktree / "untracked" / "scratch" / "s-x" / ".scratch-keep"
         marker.write_text("keep")
-        age_tree(worktree / "untracked" / "scratch")
-        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is False
+        assert _disposable(worktree) is False
         assert _run(worktree, tmp_path).deleted is False
         assert marker.exists()
 
+    def test_a_deeply_nested_keep_marker_keeps(self, worktree: Path, tmp_path: Path) -> None:
+        deep = worktree / "untracked" / "scratch" / "s-x" / "a" / "b" / "c" / "d" / "e" / "f" / "g"
+        deep.mkdir(parents=True)
+        (deep / ".scratch-keep").write_text("keep")
+        assert _disposable(worktree) is False
+        assert _run(worktree, tmp_path).deleted is False
+        assert (deep / ".scratch-keep").exists()
+
     def test_never_ttl_keeps(self, worktree: Path) -> None:
-        age_tree(worktree / "untracked" / "scratch")
         never = ScratchConfig(untracked_ttl={"scratch": "*"})
-        assert merged_leftovers_disposable(worktree, _blockers(worktree), scratch=never) is False
+        assert _disposable(worktree, scratch=never) is False
 
     def test_malformed_ttl_keeps(self, worktree: Path) -> None:
-        age_tree(worktree / "untracked" / "scratch")
         bad = ScratchConfig(untracked_ttl={"scratch": "soon"})
-        assert merged_leftovers_disposable(worktree, _blockers(worktree), scratch=bad) is False
+        assert _disposable(worktree, scratch=bad) is False
+
+    def test_no_config_keeps(self, worktree: Path) -> None:
+        assert _disposable(worktree, scratch=None) is False
 
     def test_a_longer_ttl_keeps_what_the_default_would_remove(self, worktree: Path) -> None:
-        age_tree(worktree / "untracked" / "scratch", hours=48)
         long = ScratchConfig(untracked_ttl={"scratch": "7d"})
-        assert merged_leftovers_disposable(worktree, _blockers(worktree), scratch=long) is False
+        assert _disposable(worktree, scratch=long) is False
+
+    def test_a_symlink_out_of_scratch_is_removed_but_not_its_target(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "precious.txt").write_text("keep me")
+        (worktree / "untracked" / "scratch" / "s-x" / "link").symlink_to(outside)
+        result = _run(worktree, tmp_path)
+        assert result.deleted is True
+        assert not (worktree / "untracked" / "scratch").exists()
+        assert (outside / "precious.txt").read_text() == "keep me"
 
 
 class TestOutsideTheScratchRoot:
     def test_an_untracked_file_outside_keeps(self, worktree: Path, tmp_path: Path) -> None:
-        age_tree(worktree / "untracked" / "scratch")
         source = worktree / "new_module.py"
         source.write_text("work = 1\n")
-        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is False
+        assert _disposable(worktree) is False
         assert _run(worktree, tmp_path).deleted is False
         assert source.exists()
 
     def test_a_dirty_tracked_file_keeps(self, worktree: Path, tmp_path: Path) -> None:
-        age_tree(worktree / "untracked" / "scratch")
         (worktree / "tracked.txt").write_text("changed")
-        assert merged_leftovers_disposable(worktree, _blockers(worktree)) is False
+        assert _disposable(worktree) is False
         assert _run(worktree, tmp_path).deleted is False
         assert (worktree / "untracked" / "scratch").exists()
+
+
+def test_a_staged_rename_into_scratch_keeps(tmp_path: Path) -> None:
+    """git lists a rename as two fields (new, old); the untracked-file reading refuses it."""
+    wt = _worktree(tmp_path, "other/\n")
+    _git(wt, "mv", "tracked.txt", "untracked/scratch/s-x/moved.txt")
+    assert _disposable(wt) is False
+    assert _run(wt, tmp_path).deleted is False
+    assert (wt / "untracked" / "scratch" / "s-x" / "moved.txt").exists()

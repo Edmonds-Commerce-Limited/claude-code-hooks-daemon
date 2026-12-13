@@ -7,16 +7,32 @@ issue names (reports, out files, commit-message files, in-TTL scratch).
 from __future__ import annotations
 
 import json
-import os
 import subprocess
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core.merged_worktree_disposal import (
-    dispose_leftovers,
-    merged_leftovers_disposable,
-)
+from claude_code_hooks_daemon.config.models import ScratchConfig
+from claude_code_hooks_daemon.core import merged_worktree_disposal as disposal
+
+#: Two days on: the scratch these fixtures build is past the 24h scratch TTL at this time.
+_TWO_DAYS = 48 * 3600
+
+
+def merged_leftovers_disposable(worktree: Path, blockers: tuple[str, ...], **kwargs: Any) -> bool:
+    """The real check, judged two days from now with the default scratch config."""
+    kwargs.setdefault("scratch", ScratchConfig())
+    kwargs.setdefault("now", time.time() + _TWO_DAYS)
+    return disposal.merged_leftovers_disposable(worktree, blockers, **kwargs)
+
+
+def dispose_leftovers(worktree: Path, **kwargs: Any) -> disposal.Disposal:
+    """The real disposal, two days from now with the default scratch config."""
+    kwargs.setdefault("scratch", ScratchConfig())
+    kwargs.setdefault("now", time.time() + _TWO_DAYS)
+    return disposal.dispose_leftovers(worktree, **kwargs)
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -45,17 +61,7 @@ def worktree(tmp_path: Path) -> Path:
     (wt / ".claude" / "reports").mkdir(parents=True)
     (wt / ".claude" / "reports" / "r.md").write_text("report")
     (wt / "commit-msg.txt").write_text("msg")
-    age_tree(wt / "untracked" / "scratch")
     return wt
-
-
-def age_tree(root: Path, hours: float = 48) -> None:
-    """Set every entry under ``root`` (and root) to ``hours`` ago: past the 24h scratch TTL."""
-    stamp = root.stat().st_mtime - hours * 3600
-    for base, dirs, files in os.walk(root, topdown=False):
-        for name in (*files, *dirs):
-            os.utime(Path(base) / name, (stamp, stamp))
-    os.utime(root, (stamp, stamp))
 
 
 def _blockers(wt: Path) -> tuple[str, ...]:
