@@ -118,9 +118,7 @@ def parse_importtime(stderr: str) -> dict[str, Any]:
     for line in stderr.splitlines():
         if not line.startswith(IMPORTTIME_PREFIX) or IMPORTTIME_HEADER in line:
             continue
-        self_text, cum_text, module = (
-            p.strip() for p in line[len(IMPORTTIME_PREFIX) :].split("|")
-        )
+        self_text, cum_text, module = (p.strip() for p in line[len(IMPORTTIME_PREFIX) :].split("|"))
         rows.append((int(self_text), int(cum_text), module))
     by_package: dict[str, int] = {}
     for self_us, _, name in rows:
