@@ -43,7 +43,11 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     stack_line,
 )
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
-from claude_code_hooks_daemon.core.other_remotes import OtherRemoteBranch, OtherRemotes
+from claude_code_hooks_daemon.core.other_remotes import (
+    OTHER_REMOTES_LIST_LIMIT,
+    OtherRemoteBranch,
+    OtherRemotes,
+)
 from claude_code_hooks_daemon.core.ownership import HINT_TEXT, OwnershipHint
 from claude_code_hooks_daemon.core.worktree_side import WorktreeSide, other_side_note
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -551,14 +555,42 @@ def _other_remote_line(branch: OtherRemoteBranch, default: str) -> str:
     return f"  {branch.remote}/{branch.name}: {age}, {state}"
 
 
-def _other_remotes_section(other: OtherRemotes, inventory: BranchInventory) -> list[str]:
+def _other_remote_summary(remote: str, branches: Sequence[OtherRemoteBranch]) -> str:
+    merged = sum(1 for b in branches if b.merged is True)
+    unmerged = sum(1 for b in branches if b.merged is False)
+    unknown = len(branches) - merged - unmerged
+    ages = [b.age_days for b in branches if b.age_days is not None]
+    parts = [f"{len(branches)} branches", f"{merged} merged", f"{unmerged} not merged"]
+    if unknown:
+        parts.append(f"{unknown} merge state unknown")
+    if ages:
+        parts.append(f"oldest {max(ages)} days old")
+    return f"  {remote}: {', '.join(parts)}"
+
+
+def _other_remotes_section(
+    other: OtherRemotes, inventory: BranchInventory, *, show_all: bool
+) -> list[str]:
     if other.failure is not None:
         return [f"WARNING: branches on other remotes could not be listed: {other.failure}", ""]
     default = inventory.default_ref or inventory.default_branch or "the default branch"
+    by_remote: dict[str, list[OtherRemoteBranch]] = {}
+    for branch in other.branches:
+        by_remote.setdefault(branch.remote, []).append(branch)
+    lines: list[str] = []
+    for remote, branches in by_remote.items():
+        lines.append(_other_remote_summary(remote, branches))
+        # A merged branch is done; the rest (unmerged, or unjudged: kept on doubt) are listed.
+        shown = branches if show_all else [b for b in branches if b.merged is not True]
+        limit = None if show_all else OTHER_REMOTES_LIST_LIMIT
+        lines += [_other_remote_line(b, default) for b in shown[:limit]]
+        if not show_all and len(shown) > OTHER_REMOTES_LIST_LIMIT:
+            hidden = len(shown) - OTHER_REMOTES_LIST_LIMIT
+            lines.append(f"    and {hidden} more ({sweep_command()} --all lists every one)")
     return _section(
         "On other remotes (not branches.remote: in no pool, never cleaned or fetched; "
         "listed so they are not forgotten; land or retire them there):",
-        [_other_remote_line(b, default) for b in other.branches],
+        lines,
     )
 
 
@@ -693,7 +725,7 @@ def render_report(
             [f"  {r.name}: {r.state.value}" for r in groups.never_work],
         )
     if other_remotes is not None:
-        out += _other_remotes_section(other_remotes, inventory)
+        out += _other_remotes_section(other_remotes, inventory, show_all=show_all)
     out += pool_count_lines(inventory, config, cap=cap)
     return out
 
