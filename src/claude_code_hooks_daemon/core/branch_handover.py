@@ -47,6 +47,7 @@ from claude_code_hooks_daemon.core.holder_refs import (
     to_remote,
 )
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
+from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_removable
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, matches_any_glob
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -282,10 +283,9 @@ def handed_over(
     """Every branch R1 proves handed over, each with the surviving remote holder.
 
     A branch with no commits of its own is never handed over (:class:`_Work`), nor
-    one named in ``keep`` (the head or base of an open pull request). A holder must
-    be FINAL: the default, an integration line, or a non-branch holder copy. A tip
-    held only by another unmerged work branch is the bottom of a stack (the ladder's
-    own reading), so it is kept (review I-A).
+    one named in ``keep`` (the head or base of an open pull request). A tip held only
+    by a child's remote branch is a stack bottom: it is handed over like any other
+    unless an open pull request names it (:func:`stack_bottom_verdict`, Plan 00665 C8).
 
     Raises:
         HandoverReadError: git could not list the refs.
@@ -293,11 +293,12 @@ def handed_over(
     local, remote_tips, holder_tips = _listed(repo, config)
     containment = _Containment(repo, config)
     work = _Work(repo, config.remote, default)
+    prs = OpenPrState.known(frozenset(keep))
 
     removing: set[str] = set()
     candidates: list[tuple[str, set[str]]] = []
     for name in sorted(set(local) | set(remote_tips)):
-        if name in keep or policy_refusal(name, config, default, refuse_lines=True) is not None:
+        if policy_refusal(name, config, default, refuse_lines=True) is not None:
             continue
         tips = [tip for tip in (local.get(name), remote_tips.get(name)) if tip is not None]
         others = frozenset(
@@ -307,13 +308,21 @@ def handed_over(
             continue
         common: set[str] | None = None
         for tip in tips:
+            # A branch at the very same tip is a twin, not a child: it holds nothing more.
             usable = (
-                {h for h in containment.holders(tip) if is_final_holder(h, config, default)}
+                {
+                    h
+                    for h in containment.holders(tip)
+                    if is_final_holder(h, config, default) or remote_tips.get(h) != tip
+                }
                 - {name}
                 - removing
             )
             common = usable if common is None else common & usable
-        if not common:
+        # A holder may be the child's remote branch: the bottom of a stack is then handed
+        # over too, unless an open pull request names it (the one shared rule).
+        held_by = min(common) if common else None
+        if not common or not stack_bottom_removable(name, held_by=held_by, prs=prs):
             continue
         removing.add(name)
         candidates.append((name, common))
@@ -429,6 +438,29 @@ def open_pr_branches(repo: Path, run_gh: GhRunner | None = None) -> frozenset[st
         for value in (row.get("headRefName"), row.get("baseRefName"))
         if isinstance(value, str)
     )
+
+
+def held_by_remote_branches(repo: Path, config: BranchesConfig, default: str) -> dict[str, str]:
+    """Every branch whose tip a remote holder holds, name to holder ref, ignoring pull requests.
+
+    The report judges each against the shared stack-bottom rule with the real pull
+    request state, so none is excluded here.
+
+    Raises:
+        HandoverReadError: git could not list the refs.
+    """
+    return {h.name: h.holder for h in handed_over(repo, config, default, keep=())}
+
+
+def read_open_pr_state(
+    repo: Path, pr_lookup: Callable[[Path], frozenset[str]] | None = None
+) -> OpenPrState:
+    """The open pull request names, or the reason they could not be read (fail safe)."""
+    lookup = open_pr_branches if pr_lookup is None else pr_lookup
+    try:
+        return OpenPrState.known(lookup(repo))
+    except GhError as exc:
+        return OpenPrState.unreadable(str(exc))
 
 
 def _live_holders(repo: Path, config: BranchesConfig) -> dict[str, str] | None:

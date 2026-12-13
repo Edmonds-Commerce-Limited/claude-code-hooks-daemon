@@ -59,6 +59,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
+from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_verdict
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -77,6 +78,7 @@ from claude_code_hooks_daemon.core.worktree_verdict import (
     read_proof,
 )
 from claude_code_hooks_daemon.daemon.branch_safety import (
+    TIER_REMOTE_HELD,
     BranchClassification,
     DeletionReport,
     checked_out_refusal,
@@ -274,6 +276,7 @@ def landed_proof_fn(
     *,
     remote: str | None,
     holder_fn: Callable[[str], tuple[str, str] | None] | None = None,
+    pr_state_fn: Callable[[], OpenPrState] | None = None,
 ) -> LandedFn:
     """A :data:`LandedFn` asking `delete-branch`'s engine, with the worktree ignored.
 
@@ -285,6 +288,10 @@ def landed_proof_fn(
     nothing: a tip held by a surviving, live-verified remote ref counts as landed too, and
     the branch is then deleted against that holder.
 
+    pr_state_fn (Plan 00665 C8) gates every proof that rests on a remote holder
+    (``remote-held`` and held-by-remote-branch) through the one stack-bottom rule: an open
+    pull request naming the branch, or an unreadable pull request state, withholds it.
+
     Raises:
         ValueError: ``targets`` is empty.
     """
@@ -293,6 +300,18 @@ def landed_proof_fn(
     listing = LazyRemoteRefs(repo_root, remote) if remote is not None else None
 
     def landed(branch: str) -> LandedProof | None:
+        proof = _prove(branch)
+        if proof is None or pr_state_fn is None:
+            return proof
+        if proof.tier not in (TIER_REMOTE_HELD, HELD_BY_REMOTE_BRANCH):
+            return proof
+        verdict = stack_bottom_verdict(branch, held_by=proof.detail, prs=pr_state_fn())
+        if verdict.removable:
+            return proof
+        logger.info("worktree-reap: %s is kept, %s", branch, verdict.reason)
+        return None
+
+    def _prove(branch: str) -> LandedProof | None:
         verdict: BranchClassification | None = None
         try:
             verdict = classify_branch(

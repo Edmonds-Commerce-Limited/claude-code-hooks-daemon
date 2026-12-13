@@ -13,8 +13,15 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_handover, worktree_reaping
 from claude_code_hooks_daemon.core.branch_handover import live_holder_proof
-from claude_code_hooks_daemon.core.worktree_reaping import HELD_BY_REMOTE_BRANCH, landed_proof_fn
+from claude_code_hooks_daemon.core.stack_bottom import BottomVerdict, OpenPrState
+from claude_code_hooks_daemon.core.worktree_reaping import (
+    HELD_BY_REMOTE_BRANCH,
+    LandedProof,
+    landed_proof_fn,
+)
+from claude_code_hooks_daemon.daemon.branch_safety import TIER_REMOTE_HELD, BranchClassification
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
 pytestmark = pytest.mark.usefixtures("default_branch_is_main")
@@ -40,6 +47,12 @@ def _identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setenv(f"GIT_AUTHOR_{key}", value)
         monkeypatch.setenv(f"GIT_COMMITTER_{key}", value)
     monkeypatch.setenv("HOME", str(tmp_path))
+
+
+@pytest.fixture(autouse=True)
+def _no_open_pull_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fixture remote is not a forge: gh would fail, which keeps every branch."""
+    monkeypatch.setattr(branch_handover, "open_pr_branches", lambda *_a, **_k: frozenset())
 
 
 @pytest.fixture
@@ -88,6 +101,62 @@ def test_the_proof_names_the_live_holder(repo: Path) -> None:
     assert proof is not None
     assert proof.tier == HELD_BY_REMOTE_BRANCH
     assert proof.tip == _git(repo, "rev-parse", _NAME)
+
+
+def _gated(repo: Path, prs: OpenPrState) -> LandedProof | None:
+    return landed_proof_fn(
+        repo,
+        ("main",),
+        remote=None,
+        holder_fn=live_holder_proof(
+            repo, _ARCHIVE_CONFIG, "main", pr_lookup=lambda _repo: frozenset()
+        ),
+        pr_state_fn=lambda: prs,
+    )(_NAME)
+
+
+class TestHeldBottomGate:
+    """Plan 00665 C8: a held proof clears a reap only where the shared predicate allows it."""
+
+    def test_no_open_pull_request_keeps_the_proof(self, repo: Path) -> None:
+        assert _gated(repo, OpenPrState.known(frozenset())) is not None
+
+    def test_an_open_pull_request_naming_the_branch_withholds_the_proof(self, repo: Path) -> None:
+        assert _gated(repo, OpenPrState.known(frozenset({_NAME}))) is None
+
+    def test_an_unreadable_pull_request_state_withholds_the_proof_and_says_why(
+        self, repo: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("INFO"):
+            assert _gated(repo, OpenPrState.unreadable("gh timed out")) is None
+        assert "gh timed out" in caplog.text
+
+    def test_the_engines_remote_held_tier_is_gated_too(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tip = _git(repo, "rev-parse", _NAME)
+        fake = BranchClassification(
+            name=_NAME, tier=TIER_REMOTE_HELD, detail="held", tip=tip, held_by="origin: main"
+        )
+        monkeypatch.setattr(worktree_reaping, "classify_branch", lambda *a, **k: fake)
+        landed = landed_proof_fn(
+            repo, ("main",), remote=None, pr_state_fn=lambda: OpenPrState.known(frozenset({_NAME}))
+        )
+        assert landed(_NAME) is None
+
+    def test_the_gate_asks_the_shared_predicate(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[str] = []
+        real = worktree_reaping.stack_bottom_verdict
+
+        def spy(name: str, *, held_by: str | None, prs: OpenPrState) -> BottomVerdict:
+            asked.append(name)
+            return real(name, held_by=held_by, prs=prs)
+
+        monkeypatch.setattr(worktree_reaping, "stack_bottom_verdict", spy)
+        _gated(repo, OpenPrState.known(frozenset()))
+        assert asked == [_NAME]
 
 
 def test_no_holder_function_means_no_proof(repo: Path) -> None:

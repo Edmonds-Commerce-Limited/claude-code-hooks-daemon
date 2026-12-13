@@ -30,6 +30,7 @@ import asyncio
 import datetime
 import difflib
 import fcntl
+import functools
 import importlib.util
 import json
 import logging
@@ -7070,6 +7071,16 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         )
         print(json.dumps(document, indent=2))
         return 0
+    from claude_code_hooks_daemon.core import branch_handover
+    from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
+
+    held: dict[str, str] = {}
+    default_name = resolve_remote_default_branch(branches, repo, remote=branches.remote)
+    if default_name:
+        try:
+            held = branch_handover.held_by_remote_branches(repo, branches, default_name)
+        except branch_handover.HandoverReadError as e:
+            print(f"WARNING: handed-over stack bottoms not judged: {e}", file=sys.stderr)
     for line in branch_sweep.render_report(
         inventory,
         branches,
@@ -7077,6 +7088,8 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         show_all=args.all,
         remote_proven=proven,
         ownership_hints=ownership.config_hints_enabled(config.claude_md),
+        held_by=held,
+        open_prs=branch_handover.read_open_pr_state(repo) if held else None,
     ):
         print(line)
     notice = branch_sweep.deprecation_line(branches, legacy)
@@ -11931,13 +11944,23 @@ def cmd_worktree_reap(
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
     proof_base = proof_base_ref(repo_root, base_branch, remote=reap_config.remote)
-    from claude_code_hooks_daemon.core.branch_handover import live_holder_proof
+    from claude_code_hooks_daemon.core.branch_handover import (
+        live_holder_proof,
+        read_open_pr_state,
+    )
+    from claude_code_hooks_daemon.core.stack_bottom import OpenPrState
+
+    # One read of the open pull requests per run, on the first held proof that asks.
+    @functools.cache
+    def open_pr_state() -> OpenPrState:
+        return read_open_pr_state(repo_root)
 
     landed_fn = landed_proof_fn(
         repo_root,
         tuple(dict.fromkeys((proof_base, base_branch))),
         remote=reap_config.remote,
         holder_fn=live_holder_proof(repo_root, reap_config, base_branch),
+        pr_state_fn=open_pr_state,
     )
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))

@@ -44,8 +44,15 @@ from claude_code_hooks_daemon.core.branch_stacks import (
 )
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
 from claude_code_hooks_daemon.core.ownership import HINT_TEXT, OwnershipHint
+from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_verdict
 from claude_code_hooks_daemon.core.worktree_side import WorktreeSide, other_side_note
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+
+#: The report section for stack bottoms the shared rule hands over (Plan 00665 C8).
+HANDED_OVER_TITLE = (
+    "Handed over (stack bottom held by its child's remote branch; no open pull request "
+    "names it, so branch hygiene removes it):"
+)
 
 #: Entry lines the SessionStart summary prints before "and N more".
 MAX_SUMMARY_LINES = 10
@@ -578,6 +585,37 @@ def _with_clean_line(lines: list[str], *, remote: bool) -> list[str]:
     return [*lines, f"  {sweep_clean_line(remote=remote)}"] if lines else []
 
 
+def _hand_over_bottoms(
+    stacks: Sequence[WorkStack],
+    held_by: Mapping[str, str],
+    prs: OpenPrState,
+) -> tuple[list[WorkStack], list[tuple[str, str]], list[str]]:
+    """Strip each stack's handed-over bottoms: the rest, the (name, reason) pairs, the notes.
+
+    Every judgement is the shared :func:`stack_bottom_verdict`. A bottom whose pull
+    request state is unreadable stays live, and the note says why.
+    """
+    rest: list[WorkStack] = []
+    handed: list[tuple[str, str]] = []
+    notes: list[str] = []
+    for stack in stacks:
+        links = list(stack.links)
+        while links:
+            name = links[0]
+            if name not in held_by:
+                break
+            verdict = stack_bottom_verdict(name, held_by=held_by[name], prs=prs)
+            if not verdict.removable:
+                if prs.names is None:
+                    notes.append(f"  {name}: {verdict.reason}")
+                break
+            handed.append((name, verdict.reason))
+            links.pop(0)
+        if links:
+            rest.append(WorkStack(tuple(links)))
+    return rest, handed, notes
+
+
 def render_report(
     inventory: BranchInventory,
     config: BranchesConfig,
@@ -586,8 +624,14 @@ def render_report(
     show_all: bool = False,
     remote_proven: frozenset[str] = frozenset(),
     ownership_hints: bool = False,
+    held_by: Mapping[str, str] | None = None,
+    open_prs: OpenPrState | None = None,
 ) -> list[str]:
     """The ``branch-sweep`` text: actionable groups first, then the count against the cap.
+
+    ``held_by`` maps a branch whose tip a child's remote branch holds to that holder;
+    with ``open_prs`` (None: never read, so unreadable) the shared stack-bottom rule
+    lists the bottoms it hands over apart from live work.
 
     ``remote_proven`` names the remote-only branches the remote-delete guard's proof
     accepted (see :func:`delete_action`). ``ownership_hints`` (the CLI sets it only
@@ -649,14 +693,29 @@ def render_report(
         or groups.dormant
     ):
         out += [HINT_TEXT[OwnershipHint.BRANCH_OWNED], ""]
-    stacks = [stack for stack in open_stacks(inventory) if stack.depth > 1]
+    whole = [stack for stack in open_stacks(inventory) if stack.depth > 1]
+    pending = open_prs if open_prs is not None else OpenPrState.unreadable("not read")
+    kept, handed, unread = _hand_over_bottoms(whole, held_by or {}, pending)
+    stacks = [stack for stack in kept if stack.depth > 1]
     stacked = {
         name
         for stack in stacks
         for link in stack.links
         for name in (link, *inventory.records[link].same_tip_as)
     }
-    out += _section("Live work:", [_work_line(r) for r in groups.live if r.name not in stacked])
+    gone = {name for name, _ in handed}
+    if unread and open_prs is not None:
+        out += [
+            "WARNING: open pull requests could not be read, so stack bottoms held by a "
+            "child's remote branch stay live:",
+            *unread,
+            "",
+        ]
+    out += _section(HANDED_OVER_TITLE, [f"  {name}: {reason}" for name, reason in handed])
+    out += _section(
+        "Live work:",
+        [_work_line(r) for r in groups.live if r.name not in stacked and r.name not in gone],
+    )
     out += _section(
         "Stacks (dependent branches; each counts once against branches.wip.cap):",
         [f"  {stack_line(stack, inventory.stack_max_depth)}" for stack in stacks],
