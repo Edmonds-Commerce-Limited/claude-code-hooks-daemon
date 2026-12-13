@@ -27,7 +27,7 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
 from claude_code_hooks_daemon.core.scratch_clock import entry_age
 from claude_code_hooks_daemon.core.scratch_deletion import append_event, tally
-from claude_code_hooks_daemon.core.scratch_verdict import KEEP_MARKER
+from claude_code_hooks_daemon.core.scratch_verdict_types import KEEP_MARKER
 from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, list_entries, walk_entry
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git

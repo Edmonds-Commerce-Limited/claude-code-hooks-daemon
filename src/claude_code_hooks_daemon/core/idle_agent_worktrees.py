@@ -40,7 +40,6 @@ from claude_code_hooks_daemon.core.branch_handover import (
     _live_holders,
     is_final_holder,
 )
-from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, parse_worktree_porcelain, run_git
@@ -92,6 +91,8 @@ def _keep_reason(
         for ref in (f"{HEADS_PREFIX}{name}", f"{_REMOTES_PREFIX}{config.remote}/{name}"):
             if _tip(repo, ref) == head:
                 return f"its HEAD is the tip of {name}, a branch of an open pull request"
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
+
     live = live_refusal(path, process_cwds)
     if live is not None:
         return live
