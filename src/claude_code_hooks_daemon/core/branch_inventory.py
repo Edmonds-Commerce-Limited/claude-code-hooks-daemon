@@ -78,6 +78,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    sits_at_a_target_tip,
 )
 from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
 from claude_code_hooks_daemon.daemon import branch_safety
@@ -1161,6 +1162,8 @@ class _Context:
     owners: OwnerRule
     #: Branch to the side (``WorktreeSide`` value) that made its worktree.
     worktree_sides: dict[str, str] = field(default_factory=dict)
+    #: The current tip of every merge target (the default refs and the integration lines).
+    target_tips: frozenset[str] = frozenset()
 
 
 class OwnerRule:
@@ -1294,6 +1297,9 @@ def build_inventory(
         moment=moment,
         owners=OwnerRule(repo),
         worktree_sides={} if listing is None else listing[1],
+        target_tips=frozenset(
+            [sha_of[ref] for ref, _merged in merged_default] + [t.sha for t in targets]
+        ),
     )
     resolved_cache = repo / CACHE_RELATIVE_PATH if cache_path == "default" else cache_path
     cache = _Cache() if resolved_cache is None else _load_cache(resolved_cache)
@@ -1506,6 +1512,8 @@ def _unstarted_verdict(
     time, else the tip commit's date, so a broken reflog never holds a branch for
     good. A spent budget leaves it UNCLASSIFIED with the budget's reason.
     """
+    if not sits_at_a_target_tip(row.sha, context.target_tips):
+        return None
     name = row.refname.removeprefix(_HEADS)
     batch = run.reflogs(_merged_local_names(context))
     if batch.spent:

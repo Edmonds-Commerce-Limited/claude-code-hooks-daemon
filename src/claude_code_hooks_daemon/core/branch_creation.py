@@ -73,6 +73,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    sits_at_a_target_tip,
     unstarted_names,
 )
 from claude_code_hooks_daemon.core.branch_stacks import (
@@ -580,10 +581,15 @@ def _unstarted_refnames(
     creation time instead, so it is held open only while young: the guard over-counts
     open work rather than under-counting it, the direction this module already takes.
     """
+    target_refs = set(_default_targets(config, refs, default))
+    target_tips = {ref.tip for ref in refs if ref.refname in target_refs}
     candidates = {
         ref.name: ref
         for ref in refs
-        if ref.local and ref.refname in merged and is_work_branch(ref.name, config, default)
+        if ref.local
+        and ref.refname in merged
+        and is_work_branch(ref.name, config, default)
+        and sits_at_a_target_tip(ref.tip, target_tips)
     }
     if not candidates:
         return set()

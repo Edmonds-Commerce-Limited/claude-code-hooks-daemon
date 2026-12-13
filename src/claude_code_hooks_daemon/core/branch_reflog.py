@@ -14,7 +14,7 @@ reflog tells the two apart. Two predicates read it, with opposite safe defaults:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -192,6 +192,17 @@ def made_commits(entries: tuple[ReflogEntry, ...]) -> bool:
 def created_at(entries: tuple[ReflogEntry, ...]) -> int | None:
     """When the oldest entry was written, or None when there is none."""
     return entries[-1].at if entries else None
+
+
+def sits_at_a_target_tip(tip: str, target_tips: Collection[str]) -> bool:
+    """True when ``tip`` is a merge target's CURRENT tip: the only place a branch is just created.
+
+    A branch sitting at an older commit the target already holds is not new work: the
+    target moved on after it was cut, so it is merged and never held open by the
+    unstarted rule (N951). The inventory and the creation guard both ask this before
+    they judge a branch's age, so they cannot disagree about it.
+    """
+    return tip in target_tips
 
 
 def judge_unstarted(
