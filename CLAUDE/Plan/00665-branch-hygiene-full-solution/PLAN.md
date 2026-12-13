@@ -1,0 +1,104 @@
+# Plan 00665: branch hygiene full solution
+
+**Status**: In Progress
+**Created**: 2026-12-13
+**Owner**: dev
+**Priority**: High
+**Recommended Executor**: Opus
+**Execution Strategy**: Sub-Agent Orchestration
+
+## Overview
+
+The owner's direction (2026-12-13): branch hygiene needs a complete solution, not another partial fix, and the
+v3.80.0 release waits for it. This plan does three things. It lists every open branch and worktree hygiene gap, from
+the issue tracker, the plans, the niggle ledgers and the warnings the daemon prints on a working estate. It defines the
+complete solution as acceptance criteria a test or a measured week can check. And it gives each gap a status: already
+fixed (with the commit), ready on a held branch, needs building, or waiting on an owner decision.
+
+Plan 00656 (the owner-approved spec for merged branches, In Progress) already covers removing branches that git proves
+are merged into another remote branch, and capping the open pool. This plan does not re-specify 00656's requirements.
+It references them, and adds the gaps 00656 does not cover.
+
+## Owner rules (verified, 2026-12-13)
+
+- **Merged means done and safe.** A remote branch whose tip is provably an ancestor of the remote default branch MUST be
+  deletable, with no backup, archive or restore route. Unmerged branches stay refused.
+- **A full solution before the release.** No partial release of branch hygiene work.
+
+## Must-haves for v3.80.0
+
+- **M1. Merged remote branches are deleted, with no backup.** The destructive-git guard allows a remote branch delete
+  when the branch's tip is an ancestor of the remote default branch, fetched fresh and checked by ancestry, never by
+  name. The branch sweep and the cleanup tools then delete merged remote branches automatically. No backup, archive
+  ref or restore step on this path. An unmerged branch stays refused.
+- **M2. Parking never publishes.** `branch-park` and `branch-park --clear` write a commit and push by default
+  (`branches.park.push: true`), and ignore `branch.<name>.pushremote`. That put a held, unpublished branch on the
+  public remote on 2026-12-13. Parking and unparking must never push a branch that is not already on the remote, and
+  must honour `pushremote`. The pool warnings must not tell an agent to run a command that pushes.
+- **M3. A human-approval path for an accidentally published unmerged branch.** A verified questions-room line from a
+  team human authorises deleting one named remote branch whose content is preserved elsewhere, at one stated tip.
+  Today neither the guard nor `delete-branch --remote-only` accepts a human approval, and the only other route, the
+  no-value vote, would misstate a branch that holds value.
+
+## Gaps
+
+<!-- The gap table is filled from the two audit reports in subagent-reports/. -->
+
+## Acceptance: what "full solution" means
+
+Each line is checked by a test or a measurement.
+
+- **A1. A finished unit leaves nothing behind.** After a seat merges a unit, no merged branch remains, local or remote,
+  and no worktree of that unit remains, with no human step. Test: an end-to-end fixture with a bare remote, which
+  merges a branch and runs the daemon's own cleanup, then asserts zero merged refs and zero leftover worktrees.
+- **A2. Merged remote branches go automatically, unmerged ones never do.** Test: a merged tip on the remote is deleted
+  with no backup ref created anywhere. An unmerged tip, a stale tracking ref and a name-only match are each refused.
+- **A3. Agents clean up after themselves.** A branch or worktree created for an agent is removed or handed over when
+  that agent stops. Test: an agent-stop fixture leaves no agent branch behind.
+- **A4. Parking is local and bounded.** Test: parking and unparking an unpublished branch push nothing, and
+  `pushremote` is honoured. A park past its maximum age is surfaced once, with a fix that pushes nothing.
+- **A5. Pools stay under their caps without manual work.** Measured: on this repository and one client project, a week
+  of normal work shows no pool warning, and no branch creation is refused.
+- **A6. Detached, prunable and nested worktrees are handled.** Test: a detached worktree holding the only copy of a
+  commit is named at stop. A prunable worktree's commits are named before git prunes it. A nested foreign clone is
+  never counted in, or acted on by, this project's pools.
+- **A7. Every refusal names a fix that loses nothing and publishes nothing.** Test: each pool and delete refusal's fix
+  line, when run on a fixture, neither deletes unmerged work nor pushes an unpublished branch.
+
+## Tasks
+
+### Phase 1: Audit (this plan's first deliverable)
+
+- [x] ✅ **Task 1.1**: Inventory every gap from issues, plans and ledgers
+  (`subagent-reports/261213-inventory-sources.md`).
+- [ ] 🔄 **Task 1.2**: Check each gap against main and the held branches, and capture the live estate's numbers
+  (`subagent-reports/261213-code-and-estate.md`).
+- [ ] ⬜ **Task 1.3**: Fill the gap table, each with its status and source.
+
+### Phase 2: Build the must-haves (TDD, one gap per unit)
+
+- [ ] ⬜ **Task 2.1**: M2 first, since it can publish unreleased work. Tests: park and unpark of an unpublished branch
+  push nothing; `pushremote` honoured; pool-warning fix lines push nothing.
+- [ ] ⬜ **Task 2.2**: M1. Tests as in A2.
+- [ ] ⬜ **Task 2.3**: M3. Tests: a verified line for exactly one branch and one tip allows the delete. A line naming
+  another branch or tip, an unverified line, or a branch whose content exists nowhere else is refused.
+
+### Phase 3: The remaining gaps
+
+- [ ] ⬜ **Task 3.1**: One unit per "needs building" row in the gap table, each with its failing test first.
+
+### Phase 4: Prove it
+
+- [ ] ⬜ **Task 4.1**: The end-to-end fixtures for A1 to A7.
+- [ ] ⬜ **Task 4.2**: The measured week for A5, on this repository and one client project.
+
+## Success Criteria
+
+- [ ] A1 to A7 each pass: their tests in the suite, and the measured week for A5.
+- [ ] M1, M2 and M3 ship in v3.80.0.
+- [ ] Every gap in the table is fixed, or carries an owner decision recorded in this plan.
+- [ ] The change sits in the pending-release holding area until the release ships it.
+
+## Delivery & Milestones
+
+- Plan created on `plan/branch-hygiene-full-solution`.
