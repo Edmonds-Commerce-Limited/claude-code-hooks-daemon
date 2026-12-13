@@ -1159,6 +1159,41 @@ def _park_record_only(
     return ParkResult(tip, False, None, None, local_only=True)
 
 
+_SUPERSEDED_CLAIM = re.compile(r"\bsuperseded\b", re.IGNORECASE)
+
+
+def _require_superseding_proof(
+    repo: Path, tip: str, reason: str, superseded_by: str | None
+) -> None:
+    """Refuse a park whose reason claims supersession without a ref that contains it.
+
+    The branch is superseded only when ``superseded_by`` names an existing ref holding
+    all of its work: every commit of ``superseded_by..tip`` is a park commit, which
+    changes nothing (:func:`walk_park_range`).
+    """
+    if _SUPERSEDED_CLAIM.search(reason) is None:
+        return
+    if not superseded_by:
+        raise BranchParkError(
+            "the reason claims the branch is superseded; name the superseding ref with "
+            "--superseded-by <ref> so the claim can be proved, or give a different reason"
+        )
+    found = run_git(repo, "rev-parse", "--verify", "--quiet", f"{superseded_by}^{{commit}}")
+    if found.returncode != 0:
+        raise BranchParkError(f"--superseded-by {superseded_by}: no such ref")
+    walked = walk_park_range(repo, found.stdout.strip(), tip, timeout=Timeout.GIT_CONTEXT)
+    if walked is None:
+        raise BranchParkError(
+            f"--superseded-by {superseded_by}: git could not prove containment; nothing changed"
+        )
+    if len(walked.commits) != len(walked.parks):
+        unique = len(walked.commits) - len(walked.parks)
+        raise BranchParkError(
+            f"the branch is not contained in {superseded_by}: it has {unique} commit(s) "
+            f"{superseded_by} lacks, so it is not superseded"
+        )
+
+
 def park_branch(
     repo: Path,
     name: str,
@@ -1169,6 +1204,7 @@ def park_branch(
     commit: bool = True,
     push: bool = True,
     max_age_days: int | None = None,
+    superseded_by: str | None = None,
 ) -> ParkResult:
     """Park (or, with ``clear``, unpark) branch ``name`` and push it.
 
@@ -1204,6 +1240,8 @@ def park_branch(
         remote_tip = run_git(repo, "rev-parse", "--verify", "--quiet", f"{remote_ref}^{{commit}}")
         if remote_tip.returncode != 0:
             raise BranchParkError(f"no local branch {name} and no {remote}/{name}")
+        if not clear:
+            _require_superseding_proof(repo, remote_tip.stdout.strip(), stripped, superseded_by)
         return _park_remote_only(
             repo,
             name,
@@ -1215,6 +1253,8 @@ def park_branch(
             max_age_days=max_age_days,
         )
     old = verified.stdout.strip()
+    if not clear:
+        _require_superseding_proof(repo, old, stripped, superseded_by)
     if clear and _is_record_only_park(repo, name, old):
         clear_park_record(repo, name)
         return ParkResult(old, False, None, None, local_only=True)

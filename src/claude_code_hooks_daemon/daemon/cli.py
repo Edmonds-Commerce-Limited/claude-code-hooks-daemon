@@ -7852,6 +7852,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
             max_age_days=(
                 None if branches.parked.mode == "off" else branches.effective_pool_max_age("parked")
             ),
+            superseded_by=getattr(args, "superseded_by", None),
         )
     except BranchParkSameReason as e:
         print(f"ERROR: branch-park: {e}", file=sys.stderr)
@@ -16073,6 +16074,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_branch_park.add_argument("name", help="Branch to park (local, or remote-only)")
     parser_branch_park.add_argument("--reason", help="Why the branch is parked (one line)")
+    parser_branch_park.add_argument(
+        "--superseded-by",
+        help="The ref that supersedes the branch; required when the reason says the branch is "
+        "superseded, and refused unless that ref holds all of the branch's work",
+    )
     parser_branch_park.add_argument(
         "--clear",
         action="store_true",
