@@ -133,6 +133,29 @@ class TestHandle:
         assert not wt.exists()
         assert wt.name not in _worktree_list(repo)
 
+    def test_a_kept_worktree_still_carries_its_spare_lock(self, repo: Path) -> None:
+        wt = _add_worktree(repo, "spare-kept-abc123")
+        (wt / "untracked" / "scratch").mkdir(parents=True)
+        (wt / "untracked" / "scratch" / "note.md").write_text("mine\n", encoding="utf-8")
+        subprocess.run(
+            [
+                *("git", "-C", str(repo), "worktree", "lock", "--reason"),
+                spare_lock_reason(Path("/nonexistent-root")),
+                str(wt),
+            ],
+            check=True,
+        )
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert (wt / "untracked" / "scratch" / "note.md").exists()
+        listing = subprocess.run(
+            ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        block = next(b for b in listing.split("\n\n") if str(wt) in b)
+        assert "locked" in block
+
     def test_the_prune_fits_the_one_metadata_slot(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

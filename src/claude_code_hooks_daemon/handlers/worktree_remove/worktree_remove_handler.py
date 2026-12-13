@@ -213,15 +213,8 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                 record.path,
             )
             return
-        if is_spare_lock(record.lock_reason):
-            # Another side's prune (running or interrupted) never blocks a
-            # removal this side owns. Rare, so it borrows from the removal's
-            # share of the clock rather than a budget slot of its own.
-            release_spare_lock(
-                cwd, record, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
-            )
-        # Last step before the removal: containment and the unlock come first, so a write
-        # landing during them is still seen (N734).
+        # The loss check is the last read before the removal (N734), and the spare lock
+        # is released only after it, so a kept worktree still carries its lock.
         slot = clock.timeout(branch_metadata_timeout(), "the loss check")
         # The status retry (60 s) must not outrun this slot of the event's handler budget.
         with git_deadline(time.monotonic() + slot):
@@ -243,6 +236,13 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                     failure,
                 )
             return
+        if is_spare_lock(record.lock_reason):
+            # Another side's prune (running or interrupted) never blocks a
+            # removal this side owns. Rare, so it borrows from the removal's
+            # share of the clock rather than a budget slot of its own.
+            release_spare_lock(
+                cwd, record, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
+            )
         args = ["worktree", "remove"]
         if contained:
             args.append("--force")
