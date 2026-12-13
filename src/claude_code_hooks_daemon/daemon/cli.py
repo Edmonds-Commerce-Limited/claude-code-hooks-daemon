@@ -7828,6 +7828,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         BranchParkSameReason,
         park_branch,
         read_park_record,
+        resolve_push_target,
     )
 
     if args.clear and args.reason:
@@ -7870,10 +7871,15 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         return 0
     if result.local_only:
         if not args.clear:
+            target, why_not = resolve_push_target(repo, args.name, branches.remote)
+            later = (
+                f"Push later: git push {target} {args.name}"
+                if target is not None
+                else f"No push command is offered: {why_not}"
+            )
             print(
                 f"Note: not pushed by choice: this park is recorded in this clone only and "
-                f"is invisible to other checkouts. Push later: git push {branches.remote} "
-                f"{args.name}"
+                f"is invisible to other checkouts. {later}"
             )
         return 0
     if not result.pushed:

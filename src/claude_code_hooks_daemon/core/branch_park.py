@@ -974,7 +974,7 @@ def _signing_requested(repo: Path) -> bool:
     return result.stdout.strip() == "true"
 
 
-def _resolve_push_target(repo: Path, name: str, remote: str) -> tuple[str | None, str | None]:
+def resolve_push_target(repo: Path, name: str, remote: str) -> tuple[str | None, str | None]:
     """The remote a park of ``name`` may push to, or None and why not.
 
     Follows git's own push target (``branch.<name>.pushRemote``, then
@@ -994,8 +994,8 @@ def _resolve_push_target(repo: Path, name: str, remote: str) -> tuple[str | None
     tracking = run_git(repo, "rev-parse", "--verify", "--quiet", f"{_REMOTES}{target}/{name}")
     if tracking.returncode != 0:
         return None, (
-            f"not pushed: {name} was never published to {target}, and parking does not "
-            "publish a branch"
+            f"not pushed: {name} has no {target}/{name} remote-tracking ref, and parking "
+            "does not publish a branch (fetch first if it was pushed from another clone)"
         )
     return target, None
 
@@ -1077,7 +1077,7 @@ def _park_remote_only(
     new = _write_park_commit(repo, old, reason, clear=clear)
     if not clear:
         _note_park_history(repo, name, old, remote)
-    target, why_not = _resolve_push_target(repo, name, remote)
+    target, why_not = resolve_push_target(repo, name, remote)
     if target is None:
         _keep_remote_park_locally(
             repo, name, f"{name} was not pushed ({why_not})", new, reason, clear
@@ -1218,7 +1218,7 @@ def park_branch(
         raise _restore_tip(repo, ref, name, old, new, exc) from exc
     if not push:
         return ParkResult(new, False, None, None, local_only=True)
-    target, why_not = _resolve_push_target(repo, name, remote)
+    target, why_not = resolve_push_target(repo, name, remote)
     if target is None:
         return ParkResult(new, False, None, None, local_only=True, note=why_not)
     remote = target

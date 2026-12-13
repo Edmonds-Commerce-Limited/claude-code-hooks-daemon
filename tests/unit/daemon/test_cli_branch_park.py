@@ -128,9 +128,9 @@ def test_an_unpublished_branch_is_parked_and_cleared_locally_with_a_note(
     _git(project, "branch", "draft")
     assert _run(project, "draft", "--reason", "waiting") == 0
     out = capsys.readouterr().out
-    assert "never published to origin" in out and "stands in this clone only" in out
+    assert "no origin/draft remote-tracking ref" in out and "stands in this clone only" in out
     assert _run(project, "draft", "--clear") == 0
-    assert "never published to origin" in capsys.readouterr().out
+    assert "no origin/draft remote-tracking ref" in capsys.readouterr().out
     assert "draft" not in _git(project, "ls-remote", "--heads", "origin")
 
 
@@ -144,6 +144,33 @@ def test_no_commit_records_the_park_and_pushes_nothing(
     assert _git(project, "rev-parse", "work") == tip
     assert _git(project, "config", "--get", "branch.work.hooksDaemonParkedReason") == "waiting"
     assert _git(project, "ls-remote", "--heads", "origin", "work") == ""
+
+
+def test_a_no_push_park_offers_no_push_command_for_an_unpublished_branch(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The hint never names a remote the branch's own config keeps it off."""
+    _git(project, "config", "branch.work.pushRemote", "no-public-push")
+    assert _run(project, "work", "--reason", "waiting", "--no-push") == 0
+    out = capsys.readouterr().out
+    assert "git push" not in out
+    assert "No push command is offered" in out and "no-public-push" in out
+
+
+def test_a_no_push_park_names_the_branchs_own_push_remote(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = project / "other.git"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(other)], check=True, timeout=git_setup_timeout()
+    )
+    _git(project, "remote", "add", "mirror", str(other))
+    _git(project, "push", "-q", "mirror", "work")
+    _git(project, "config", "branch.work.pushRemote", "mirror")
+    assert _run(project, "work", "--reason", "waiting", "--no-push") == 0
+    out = capsys.readouterr().out
+    assert "Push later: git push mirror work" in out
+    assert "git push origin" not in out
 
 
 def test_no_push_commits_but_does_not_push(project: Path) -> None:
