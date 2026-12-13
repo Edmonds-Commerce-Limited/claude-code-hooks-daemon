@@ -14,12 +14,14 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_handover
 from claude_code_hooks_daemon.core.branch_creation import open_work_charge
 from claude_code_hooks_daemon.core.branch_handover import (
     WORKTREE_GRACE_SECONDS,
     HandoverRemoval,
     handed_over,
     open_pr_branches,
+    read_open_pr_state,
     remove_handed_over,
 )
 from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_handed_over
@@ -80,12 +82,26 @@ class TestHandedOver:
         _merge_into_main(repo, "feat")
         assert _names(repo) == {"feat": "refs/remotes/origin/main"}
 
-    def test_the_bottom_of_a_two_branch_stack_is_kept(self, repo: Path) -> None:
-        """Review I-A: a tip held only by another work branch is a stack bottom, not merged."""
+    def test_a_bottom_held_by_its_childs_remote_branch_is_handed_over(self, repo: Path) -> None:
+        """Plan 00665 C8: the child's remote branch holds the bottom's tip, so it is handed over."""
         _commit_on(repo, "inner", "main", "inner")
         _commit_on(repo, "outer", "inner", "outer")
         _push(repo, "inner")
         _push(repo, "outer")
+        assert _names(repo) == {"inner": "refs/remotes/origin/outer"}
+
+    def test_a_held_bottom_named_by_an_open_pull_request_is_kept(self, repo: Path) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _commit_on(repo, "outer", "inner", "outer")
+        _push(repo, "inner")
+        _push(repo, "outer")
+        found = handed_over(repo, BranchesConfig(), "main", keep=frozenset({"inner"}))
+        assert found == ()
+
+    def test_a_bottom_whose_remote_holder_is_not_pushed_is_kept(self, repo: Path) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _commit_on(repo, "outer", "inner", "outer")
+        _push(repo, "inner")
         assert _names(repo) == {}
 
     def test_an_integration_line_is_a_final_holder(self, repo: Path) -> None:
@@ -522,6 +538,34 @@ class TestOpenPullRequests:
         removal = sweep_handed_over(repo, BranchesConfig(), pr_lookup=unreadable)
         assert removal.local == ()
         assert _git(repo, "branch", "--list", "feat") != ""
+
+    def test_handed_over_judges_every_branch_with_the_shared_predicate(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _commit_on(repo, "outer", "inner", "outer")
+        _push(repo, "inner")
+        _push(repo, "outer")
+        asked: list[str] = []
+
+        def refuse(name: str, *, held_by: str | None, prs: object) -> bool:
+            asked.append(name)
+            return False
+
+        monkeypatch.setattr(branch_handover, "stack_bottom_removable", refuse)
+        assert handed_over(repo, BranchesConfig(), "main") == ()
+        assert "inner" in asked
+
+    def test_an_unreadable_listing_is_an_unreadable_state_with_its_reason(
+        self, tmp_path: Path
+    ) -> None:
+        def offline(_repo: Path) -> frozenset[str]:
+            raise GhError("gh: offline")
+
+        state = read_open_pr_state(tmp_path, offline)
+        assert state.names is None
+        assert "offline" in state.reason
+        assert read_open_pr_state(tmp_path, lambda _repo: frozenset({"a"})).names == {"a"}
 
     def test_the_listing_names_every_head_and_base(self, tmp_path: Path) -> None:
         rows = '[{"headRefName": "feat", "baseRefName": "main"}, {"headRefName": "fix"}]'
