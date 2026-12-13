@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
     StopJudgement,
     judge_stop,
 )
+from claude_code_hooks_daemon.core.branch_sweep import remote_agent_orphans
 
 SESSION = "sess-1"
 AGENT = "agent-1"
@@ -252,6 +253,15 @@ class TestNoFourthOutcome:
         (finding,) = _blocking(_judge(repo, handed=handed))
         assert finding.check == StopCheck.MERGED
         assert finding.on_remote is True
+
+    def test_a_remote_only_agent_branch_is_named_by_the_sweep(self, repo: Path) -> None:
+        """The stop judges local branches; a remote-only unmerged agent branch is the sweep's."""
+        _work(repo, "agent-gone")
+        _push(repo, "agent-gone")
+        _git(repo, "config", "--unset", f"branch.agent-gone.{CREATOR_KEY}")
+        _git(repo, "branch", "-q", "-D", "agent-gone")
+        inventory = build_inventory(repo, BranchesConfig())
+        assert [r.name for r in remote_agent_orphans(repo, inventory)] == ["agent-gone"]
 
     @pytest.mark.parametrize("with_record", [False, True])
     def test_a_refused_filing_leaves_a_finding(self, repo: Path, with_record: bool) -> None:

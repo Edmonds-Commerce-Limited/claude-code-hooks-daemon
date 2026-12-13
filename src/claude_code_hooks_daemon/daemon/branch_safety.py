@@ -1460,7 +1460,7 @@ def delete_branches(
 
     classifications = tuple(explained(classify(name)) for name in names)
 
-    from claude_code_hooks_daemon.core import branch_reject
+    from claude_code_hooks_daemon.core import branch_records, branch_reject
 
     approvals: dict[str, RemovalApproval] = {}
     blocker_list: list[str] = []
@@ -1492,6 +1492,12 @@ def delete_branches(
             # Fail closed: only a proof tier deletes on its own, and unproven work only
             # through the votes above (Plan 00637 Task 4.9 pin), whatever tier is reported.
             refuse(c.name, f"{c.tier} is not a proof that nothing is lost")
+        elif c.tier not in MERGED_TIERS:
+            # A proven-but-unmerged tier (content-equal, park, ...) of an agent branch
+            # whose remote copy would be orphaned by a local-only delete (Plan 00665 A3).
+            orphaning = branch_records.agent_remote_copy_refusal(repo, c.name)
+            if orphaning is not None:
+                refuse(c.name, orphaning)
     if blocker_list and not skip_refused:
         return DeletionReport(
             classifications=classifications, refused=True, blockers=tuple(blocker_list)

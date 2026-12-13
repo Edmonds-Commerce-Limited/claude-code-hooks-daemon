@@ -1,0 +1,132 @@
+"""An unmerged agent branch with a remote copy is not deleted locally without the vote.
+
+A pushed, unmerged agent branch whose local copy is deleted ends in no state: its creator
+and touch records go with it and the remote copy is an unrecorded orphan (Plan 00665 A3).
+Every local delete goes through ``delete_branches``, so the refusal lives there.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from claude_code_hooks_daemon.daemon.branch_safety import (
+    TIER_REMOTE_HELD,
+    delete_branches,
+)
+from claude_code_hooks_daemon.utils import git_repo
+from claude_code_hooks_daemon.utils.git_repo import GitResult
+
+_ENV = {
+    "GIT_AUTHOR_NAME": "Test Author",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test Author",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+    "PATH": "/usr/bin:/bin",
+}
+
+AGENT = "agent-abc123-x1"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**_ENV, "HOME": str(repo)},
+    ).stdout
+
+
+def _commit(repo: Path, name: str) -> None:
+    (repo / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+    _git(repo, "add", f"{name}.txt")
+    _git(repo, "commit", "-m", f"Add {name}")
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    bare = tmp_path / "remote.git"
+    _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(bare))
+    path = tmp_path / "repo"
+    path.mkdir()
+    _git(path, "init", "-b", "main")
+    _commit(path, "base")
+    _git(path, "remote", "add", "origin", str(bare))
+    _git(path, "push", "--quiet", "origin", "main")
+    return path
+
+
+def _pushed_branch(repo: Path, name: str, *, merge: bool = False) -> None:
+    _git(repo, "checkout", "-q", "-b", name)
+    _commit(repo, name)
+    _git(repo, "push", "--quiet", "origin", name)
+    _git(repo, "checkout", "-q", "main")
+    if merge:
+        _git(repo, "merge", "-q", "--no-ff", "-m", f"merge {name}", name)
+
+
+def _delete(repo: Path, name: str) -> tuple[bool, str]:
+    report = delete_branches(repo, [name], protected_ref="main", remote="origin")
+    return name in report.deleted, "\n".join(report.blockers)
+
+
+def _exists(repo: Path, name: str) -> bool:
+    return bool(_git(repo, "branch", "--list", name).strip())
+
+
+def test_an_unmerged_pushed_agent_branch_is_refused_and_names_the_vote(repo: Path) -> None:
+    _pushed_branch(repo, AGENT)
+    report = delete_branches(repo, [AGENT], protected_ref="main", remote="origin")
+    assert report.classifications[0].tier == TIER_REMOTE_HELD
+    assert AGENT not in report.deleted
+    assert report.refused
+    assert f"branch-reject request {AGENT}" in "\n".join(report.blockers)
+    assert _exists(repo, AGENT)
+
+
+def test_a_merged_agent_branch_with_a_remote_copy_is_deleted(repo: Path) -> None:
+    _pushed_branch(repo, AGENT, merge=True)
+    deleted, _ = _delete(repo, AGENT)
+    assert deleted
+    assert not _exists(repo, AGENT)
+
+
+def test_a_non_agent_branch_is_unchanged(repo: Path) -> None:
+    _pushed_branch(repo, "feature-x")
+    deleted, _ = _delete(repo, "feature-x")
+    assert deleted
+
+
+def test_a_creator_record_makes_any_name_an_agent_branch(repo: Path) -> None:
+    _pushed_branch(repo, "feature-x")
+    _git(repo, "config", "branch.feature-x.hooksDaemonCreator", "sess:agent1")
+    deleted, blockers = _delete(repo, "feature-x")
+    assert not deleted
+    assert "branch-reject request feature-x" in blockers
+
+
+def test_an_agent_branch_no_remote_holds_is_not_refused_by_this_rule(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", AGENT)
+    _commit(repo, "local-only")
+    _git(repo, "checkout", "-q", "main")
+    _, blockers = _delete(repo, AGENT)
+    assert "has a remote copy" not in blockers
+
+
+def test_an_unreadable_remote_listing_refuses(repo: Path) -> None:
+    _pushed_branch(repo, AGENT)
+    real = git_repo.run_git
+
+    def failing(repository: Path, *args: str, timeout: float = 5.0) -> GitResult:
+        if args and args[0] == "for-each-ref" and "refs/remotes/" in args:
+            return subprocess.CompletedProcess(args, 128, "", "boom")
+        return real(repository, *args, timeout=timeout)
+
+    with patch("claude_code_hooks_daemon.core.branch_records.run_git", failing):
+        deleted, blockers = _delete(repo, AGENT)
+    assert not deleted
+    assert f"branch-reject request {AGENT}" in blockers

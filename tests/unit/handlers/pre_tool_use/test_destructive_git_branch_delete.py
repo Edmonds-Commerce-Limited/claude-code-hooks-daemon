@@ -153,11 +153,11 @@ class TestUnpushedBranchIsDenied:
     ) -> None:
         assert "git merge --no-ff local-only" in _reason(handler, command, work)
 
-    def test_plain_merge_checked_delete_is_not_this_handlers_business(
+    def test_plain_delete_of_a_non_agent_branch_is_allowed(
         self, handler: DestructiveGitHandler, work: Path
     ) -> None:
         for command in ("git branch -d local-only", "git branch -d feature-f"):
-            assert handler.matches(_input(command, work)) is False
+            assert _allowed(handler, command, work)
 
     def test_update_ref_spelling_denied_when_unpushed(
         self, handler: DestructiveGitHandler, work: Path

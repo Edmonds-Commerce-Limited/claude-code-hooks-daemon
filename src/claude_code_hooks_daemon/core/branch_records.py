@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import logging
 import re
+import shlex
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from claude_code_hooks_daemon.constants import Timeout
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_BRANCH,
@@ -36,7 +39,7 @@ from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_WORKTREE,
 )
 from claude_code_hooks_daemon.utils.git_config_write import GitConfigLockError, run_git_config_write
-from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
+from claude_code_hooks_daemon.utils.git_repo import AGENT_BRANCH_PREFIX, branch_ref, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
 
@@ -369,6 +372,47 @@ def has_creator_record(repo: Path, name: str, *, timeout: float = Timeout.GIT_CO
         RuntimeError: git could not read the config; never read as "no record".
     """
     return bool(_get_all(repo, name, CREATOR_KEY, timeout))
+
+
+def is_agent_branch(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT) -> bool:
+    """Whether ``name`` is an agent branch: a creator record, or the harness's ``agent-*`` name.
+
+    Raises:
+        RuntimeError: git could not read the config.
+    """
+    return name.startswith(AGENT_BRANCH_PREFIX) or has_creator_record(repo, name, timeout=timeout)
+
+
+def agent_remote_copy_refusal(repo: Path, name: str) -> str | None:
+    """Why a LOCAL delete of the UNMERGED branch ``name`` is refused, or None when it may go.
+
+    The caller has already found ``name`` not merged into a protected line. An agent
+    branch with a remote copy ends in no state once its local copy goes: the creator and
+    touch records are deleted with it and the remote copy is an unrecorded orphan (Plan
+    00665 A3). The no-value vote is the route. Fails closed: an unreadable record or
+    remote listing refuses.
+    """
+    try:
+        agent = is_agent_branch(repo, name)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_records: the creator record of {name} is unreadable, so it is "
+            "treated as an agent branch (an unproven branch is never deleted)",
+        )
+        agent = True
+    if not agent or not _remote_holds(repo, name):
+        return None
+    request = daemon_cli_command_for_docs(
+        "branch-reject", "request", shlex.quote(name), REASONS_ARGUMENT
+    )
+    return (
+        f"{name} is an agent branch that is not merged into a protected line and has a "
+        "remote copy (or the remote copy could not be ruled out); deleting only the local "
+        "branch would leave that copy with no record. Send it for the no-value vote: "
+        f"`{request}`"
+    )
 
 
 def creator_names_session(

@@ -15,6 +15,7 @@ unpushed local ref gets no delete command.
 
 from __future__ import annotations
 
+import logging
 import shlex
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -40,6 +41,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     pool_of,
 )
 from claude_code_hooks_daemon.core.branch_park import EXPIRED_PARK_ROUTES
+from claude_code_hooks_daemon.core.branch_records import has_creator_record
 from claude_code_hooks_daemon.core.branch_stacks import (
     WorkStack,
     WorkUnit,
@@ -57,6 +59,10 @@ from claude_code_hooks_daemon.core.ownership import HINT_TEXT, OwnershipHint
 from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_verdict
 from claude_code_hooks_daemon.core.worktree_side import WorktreeSide, other_side_note
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import AGENT_BRANCH_PREFIX
+
+logger = logging.getLogger(__name__)
 
 #: The report section for stack bottoms the shared rule hands over (Plan 00665 C8).
 HANDED_OVER_TITLE = (
@@ -181,6 +187,53 @@ _NEVER_WORK = frozenset(
     }
 )
 _MERGED = frozenset({BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE})
+
+
+def _creator_recorded(repo: Path, name: str) -> bool:
+    """Whether a creator record exists; unreadable config reads as none, so no orphan is hidden."""
+    try:
+        return has_creator_record(repo, name)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="an unreadable creator record must not hide an orphan: the branch is named",
+            level=logging.DEBUG,
+        )
+        return False
+
+
+def remote_agent_orphans(repo: Path, inventory: BranchInventory) -> tuple[BranchRecord, ...]:
+    """Remote-only, unmerged agent branches no local record accounts for, sorted by name.
+
+    A merged one is left to the merged-remote removal. A local copy or a creator
+    record means a local session still owns the branch.
+    """
+    found: list[BranchRecord] = []
+    for name in sorted(inventory.records):
+        record = inventory.records[name]
+        if record.local_tip is not None or record.remote_tip is None:
+            continue
+        if record.state in _NEVER_WORK or record.state in _MERGED:
+            continue
+        if record.state == BranchState.BOT_OWNED or record.proof_state in _MERGED:
+            continue
+        # is_agent_branch(name) without a record is exactly the name test.
+        if not name.startswith(AGENT_BRANCH_PREFIX) or _creator_recorded(repo, name):
+            continue
+        found.append(record)
+    return tuple(found)
+
+
+def orphan_line(name: str) -> str:
+    """One orphan, with the runnable no-value vote that starts its removal (no push, no delete)."""
+    vote = daemon_cli_command_for_docs(
+        "branch-reject", "request", shlex.quote(name), "--remote-only", REASONS_ARGUMENT
+    )
+    return (
+        f"{name}: agent branch held only on the remote, no local copy or creator record, "
+        f"not merged; `{vote}` reviews it for removal"
+    )
 
 
 @dataclass(frozen=True)
@@ -698,8 +751,11 @@ def render_report(
     other_remotes: OtherRemotes | None = None,
     held_by: Mapping[str, str] | None = None,
     open_prs: OpenPrState | None = None,
+    orphans: Sequence[BranchRecord] = (),
 ) -> list[str]:
     """The ``branch-sweep`` text: actionable groups first, then the count against the cap.
+
+    ``orphans`` (see :func:`remote_agent_orphans`) are listed with their vote command.
 
     ``held_by`` maps a branch whose tip a child's remote branch holds to that holder;
     with ``open_prs`` (None: never read, so unreadable) the shared stack-bottom rule
@@ -762,6 +818,10 @@ def render_report(
             [_done_line(r, inventory, config, remote_proven) for r in groups.park_carried],
             remote=any(r.remote_tip is not None for r in groups.park_carried),
         ),
+    )
+    out += _section(
+        "Remote-only agent branches with no local copy or creator record (orphans):",
+        [f"  {orphan_line(r.name)}" for r in orphans],
     )
     out += _section("Dormant:", _dormant_section(groups.dormant))
     if ownership_hints and (
@@ -926,8 +986,12 @@ def report_json(
     config: BranchesConfig | None = None,
     remote_proven: frozenset[str] = frozenset(),
     other_remotes: OtherRemotes | None = None,
+    orphans: Sequence[BranchRecord] | None = None,
 ) -> dict[str, Any]:
-    """The ``--json`` document: every record, never-work ones included."""
+    """The ``--json`` document: every record, never-work ones included.
+
+    ``orphans`` (None: not computed) adds the ``remote_orphans`` name list.
+    """
     branches = config or BranchesConfig()
     document: dict[str, Any] = {
         "default_branch": inventory.default_branch,
@@ -945,6 +1009,8 @@ def report_json(
             for name in sorted(inventory.records)
         ],
     }
+    if orphans is not None:
+        document["remote_orphans"] = [r.name for r in orphans]
     if other_remotes is not None:
         document["other_remotes"] = {
             "failure": other_remotes.failure,
@@ -976,8 +1042,11 @@ def session_summary(
     behind_threshold: int | None = None,
     owned_hint: Callable[[], str | None] | None = None,
     open_pool_reported: bool = False,
+    orphans: Sequence[BranchRecord] = (),
 ) -> list[str]:
     """The SessionStart lines; empty when there is nothing to say.
+
+    ``orphans`` (see :func:`remote_agent_orphans`) are named on every source.
 
     ``open_pool_reported`` is True when the caller prints the full open-work pool
     report beside this summary, so the cap is not stated a second time here.
@@ -995,6 +1064,7 @@ def session_summary(
     """
     groups = group_records(inventory)
     entries = [_nowhere_line(r, inventory, config) for r in groups.contained_nowhere]
+    entries += [f"Orphan: {orphan_line(r.name)}" for r in orphans]
     notes: list[str] = []
     if new_session:
         entries += [f"Dormant: {_dormant_line(r).strip()}" for r in groups.dormant]

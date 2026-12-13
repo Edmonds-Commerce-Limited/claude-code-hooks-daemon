@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.branch_sweep import (
     deprecation_line,
     effective_behind_threshold,
     effective_wip_cap,
+    remote_agent_orphans,
     report_json,
     session_summary,
     single_branch_lines,
@@ -279,6 +280,7 @@ class BranchSweepHandler(SessionStartHandlerBase):
             behind_threshold=effective_behind_threshold(self._branches, legacy),
             owned_hint=owned_hint,
             open_pool_reported=any(s.rule_id == RuleID.BRANCH_WIP_CAP for s in report.blockers),
+            orphans=remote_agent_orphans(root, inventory),
         )
         out = [f"{_ICON}  GIT BRANCHES:", *lines] if lines else []
         # The warning ladder (Plan 00619): every level, from the first warning up to the block.
