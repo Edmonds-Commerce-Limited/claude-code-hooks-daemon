@@ -219,6 +219,9 @@ class VerifiedLine:
     body_sha256: str = ""
     #: The thread's headline ("" when the line is top-level or the headline is null).
     headline: str = field(default="", repr=False)
+    #: The line's text, held in memory for a caller that must read a value out of it
+    #: (never in the repr, never logged); its sha256 is :attr:`body_sha256`.
+    text: str = field(default="", repr=False)
     #: sha256 of the line's text, stripped and case-folded: lets a caller check a short
     #: reply (``delete <branch>``) without the text itself being kept.
     reply_digest: str = ""
@@ -351,6 +354,7 @@ def parse_verify_answer(text: str, cite: ApprovalCite) -> VerifiedLine | VerifyF
         sent_ms=document["sent_ms"],
         body_sha256=document["body_sha256"],
         headline=document["headline"] or "",
+        text=document["text"],
         reply_digest=reply_digest_of(document["text"]),
     )
 

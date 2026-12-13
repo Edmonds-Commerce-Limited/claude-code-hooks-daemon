@@ -8793,8 +8793,8 @@ def _delete_approved_remote(
     """``delete-branch --remote-only --approval``: one unmerged published branch, on a human's line.
 
     Exactly one branch, with the approval's team. The tip comes from the thread headline
-    the human replied ``delete <branch>`` to; a top-level ``approve-delete`` post needs
-    ``--tip``. The branch is deleted under a lease on that tip; no ref, restore line or
+    the human replied ``delete <branch>`` to, or from a top-level ``approve-delete`` post's
+    text; ``--tip`` is optional and must match. The branch is deleted under a lease on that tip; no ref, restore line or
     archive is made.
 
     Returns:
@@ -15807,7 +15807,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --remote-only: the questions-room line ($id) in which a declared human "
         "of --approval-team replied `delete <branch>` to a thread whose headline names the "
         "remote, the branch and the full 40-hex tip (or posted `approve-delete <remote> "
-        "<branch> <40-hex tip>`, which needs --tip). Deletes that one unmerged published "
+        "<branch> <40-hex tip>`). Deletes that one unmerged published "
         "branch at exactly that tip, once, when another remote branch holds the tip; no "
         "backup ref is made",
     )
@@ -15823,8 +15823,8 @@ def build_parser() -> argparse.ArgumentParser:
         dest="approved_tip",
         default=None,
         metavar="SHA",
-        help="The full 40-hex tip: required for an `approve-delete` post; for a thread reply "
-        "it is optional and must match the headline's tip",
+        help="The full 40-hex tip; optional, because the approval names it, and when given "
+        "it must match",
     )
     parser_delete_branch.set_defaults(func=cmd_delete_branch)
 

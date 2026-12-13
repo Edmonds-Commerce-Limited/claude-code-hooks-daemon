@@ -157,20 +157,28 @@ def approved_tip(
         raise ApprovalRefusedError("the cited line is not in the team's questions room")
     if answer.declared_human is not True:
         raise ApprovalRefusedError("the cited line was not sent by a declared human of the team")
-    if answer.question:
-        tip = _thread_tip(answer, remote, name)
-    else:
-        if claimed_tip is None or not FULL_SHA.fullmatch(claimed_tip):
-            raise ApprovalRefusedError("the approval names a tip that is not a full 40-hex SHA")
-        if answer.body_sha256 != statement_digest(approval_statement(remote, name, claimed_tip)):
-            raise ApprovalRefusedError(
-                "the cited line does not say `approve-delete <remote> <branch> <40-hex tip>` "
-                "for this remote, branch and tip"
-            )
-        tip = claimed_tip
+    tip = _thread_tip(answer, remote, name) if answer.question else _post_tip(answer, remote, name)
     if claimed_tip is not None and claimed_tip != tip:
         raise ApprovalRefusedError("--tip is not the tip the approval names")
     return tip
+
+
+def _post_tip(answer: VerifiedLine, remote: str, name: str) -> str:
+    """The tip a top-level ``approve-delete <remote> <branch> <tip>`` post names.
+
+    The text must hash to the bus's ``body_sha256``, say exactly this remote and branch,
+    and carry a full 40-hex tip.
+    """
+    if statement_digest(answer.text) != answer.body_sha256:
+        raise ApprovalRefusedError("the cited line's text does not match its recorded hash")
+    words = answer.text.split(" ")
+    if len(words) != 4 or words[:3] != ["approve-delete", remote, name]:
+        raise ApprovalRefusedError(
+            f"the cited line does not say `approve-delete {remote} {name} <40-hex tip>`"
+        )
+    if not FULL_SHA.fullmatch(words[3]):
+        raise ApprovalRefusedError("the approval names a tip that is not a full 40-hex SHA")
+    return words[3]
 
 
 def _thread_tip(answer: VerifiedLine, remote: str, name: str) -> str:

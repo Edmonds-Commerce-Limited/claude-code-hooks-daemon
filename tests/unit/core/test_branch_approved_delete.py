@@ -108,8 +108,10 @@ def _statement_line(
     event: str = EVENT_ID,
 ) -> VerifiedLine:
     """A top-level ``approve-delete`` post."""
-    digest = statement_digest(approval_statement(remote, name, tip))
-    return VerifiedLine("team-a", event, room, human, "", 1, body_sha256=digest)
+    text = approval_statement(remote, name, tip)
+    return VerifiedLine(
+        "team-a", event, room, human, "", 1, body_sha256=statement_digest(text), text=text
+    )
 
 
 def _thread_line(
@@ -413,10 +415,61 @@ def test_a_short_sha_does_not_match(clone: Path, tip: str) -> None:
     assert "refs/heads/pub" in _heads(clone)
 
 
-def test_a_post_with_no_tip_given_is_refused(clone: Path, tip: str) -> None:
-    with pytest.raises(ApprovalRefusedError, match="40"):
-        _run(clone, _statement_line(tip))
+def test_a_post_deletes_at_the_tip_its_text_names_without_a_given_tip(
+    clone: Path, tip: str
+) -> None:
+    removal = _run(clone, _statement_line(tip))
+    assert removal.tip == tip
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_a_given_tip_that_differs_from_the_posts_tip_is_refused(clone: Path, tip: str) -> None:
+    other = _out(clone, "rev-parse", "origin/keeper")
+    with pytest.raises(ApprovalRefusedError, match="--tip"):
+        _run(clone, _statement_line(tip), tip=other)
     assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_post_whose_text_does_not_match_its_hash_is_refused(clone: Path, tip: str) -> None:
+    line = _statement_line(tip)
+    forged = VerifiedLine(
+        line.team,
+        line.event_id,
+        line.room,
+        True,
+        "",
+        1,
+        body_sha256=line.body_sha256,
+        text=approval_statement("origin", "pub", "f" * 40),
+    )
+    with pytest.raises(ApprovalRefusedError, match="hash"):
+        _run(clone, forged)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_post_with_extra_words_is_refused(clone: Path, tip: str) -> None:
+    text = f"{approval_statement('origin', 'pub', tip)} please"
+    line = VerifiedLine(
+        "team-a", EVENT_ID, "questions", True, "", 1, body_sha256=statement_digest(text), text=text
+    )
+    with pytest.raises(ApprovalRefusedError, match="approve-delete"):
+        _run(clone, line)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_real_parsed_post_deletes_at_its_tip_without_a_given_tip(clone: Path, tip: str) -> None:
+    answer = _bus_answer(approval_statement("origin", "pub", tip), human=True)
+    delete_approved_unmerged(
+        clone,
+        BranchesConfig(),
+        "main",
+        "pub",
+        tip=None,
+        cite=CITE,
+        read_line=lambda cite: parse_verify_answer(answer, cite),
+        ledger=approval_ledger(clone / ".approvals"),
+    )
+    assert "refs/heads/pub" not in _heads(clone)
 
 
 def test_a_sha_that_is_not_the_branch_tip_does_not_match(clone: Path) -> None:
@@ -444,7 +497,7 @@ def test_a_post_naming_another_remote_or_branch_is_refused(
 
 
 def test_a_post_naming_a_short_sha_is_refused(clone: Path, tip: str) -> None:
-    with pytest.raises(ApprovalRefusedError, match="approve-delete"):
+    with pytest.raises(ApprovalRefusedError, match="40-hex"):
         _run(clone, _statement_line(tip[:12]), tip=tip)
     assert "refs/heads/pub" in _heads(clone)
 

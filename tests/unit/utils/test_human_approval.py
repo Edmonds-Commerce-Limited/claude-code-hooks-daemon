@@ -102,6 +102,7 @@ def human_line(**overrides: Any) -> VerifiedLine:
         "sent_ms": fx.SENT_MS,
         "body_sha256": "0" * 64,
         "headline": "",
+        "text": "yes, go ahead",
         "reply_digest": reply_digest_of("yes, go ahead"),
     }
     fields.update(overrides)

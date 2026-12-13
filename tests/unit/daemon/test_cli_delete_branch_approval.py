@@ -98,10 +98,17 @@ def _reply(tip: str, *, human: bool = True) -> VerifiedLine:
 
 
 def _post(tip: str) -> VerifiedLine:
-    digest = branch_approved_delete.statement_digest(
-        branch_approved_delete.approval_statement("origin", "pub", tip)
+    text = branch_approved_delete.approval_statement("origin", "pub", tip)
+    return VerifiedLine(
+        "team-a",
+        EVENT_ID,
+        "questions",
+        True,
+        "",
+        1,
+        body_sha256=branch_approved_delete.statement_digest(text),
+        text=text,
     )
-    return VerifiedLine("team-a", EVENT_ID, "questions", True, "", 1, body_sha256=digest)
 
 
 def _say(monkeypatch: pytest.MonkeyPatch, line: VerifiedLine | VerifyFailure) -> list[ApprovalCite]:
@@ -156,6 +163,23 @@ def test_a_top_level_post_with_its_tip_deletes(
     _say(monkeypatch, _post(tip))
     assert cmd_delete_branch(_args(clone, tip)) == 0
     assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_a_top_level_post_deletes_without_tip(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tip = _out(clone, "rev-parse", "origin/pub")
+    _say(monkeypatch, _post(tip))
+    assert cmd_delete_branch(_args(clone)) == 0
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_a_tip_that_disagrees_with_the_post_is_refused(
+    clone: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tip = _out(clone, "rev-parse", "origin/pub")
+    _say(monkeypatch, _post(tip))
+    assert cmd_delete_branch(_args(clone, "f" * 40)) == _EXIT_REFUSED
+    assert "--tip" in capsys.readouterr().err
+    assert "refs/heads/pub" in _heads(clone)
 
 
 def test_a_second_use_of_the_approval_is_refused(
