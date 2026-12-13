@@ -79,11 +79,6 @@ def read_running_holds(untracked: Path, project_root: Path | None = None) -> Run
     )
 
 
-def running_holds(untracked: Path, project_root: Path | None = None) -> RunningHolds:
-    """:func:`read_running_holds`, empty when the queue is unreadable (advisory readers only)."""
-    return read_running_holds(untracked, project_root) or RunningHolds(frozenset(), frozenset())
-
-
 def in_harness_directory(path: Path) -> bool:
     """Whether ``path`` is a direct child of a ``.claude/worktrees`` directory."""
     return path.parent.parts[-len(_HARNESS_PARTS) :] == _HARNESS_PARTS
