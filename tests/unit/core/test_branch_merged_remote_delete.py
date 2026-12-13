@@ -9,14 +9,17 @@ and left at the moved tip. Real repositories with a bare remote.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Collection
 from pathlib import Path
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_cleanup import delete_remote_branches
 from claude_code_hooks_daemon.core.branch_handover import handed_over, remove_handed_over
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner, sweep_handed_over
+from claude_code_hooks_daemon.core.remote_branch_proof import RemoteProof
 from claude_code_hooks_daemon.core.scratch_apply import ScratchApplyResult
 
 
@@ -140,29 +143,56 @@ class TestRunnerReport:
         assert runner.take_report(repo) is None
 
 
+def _move_after_proof(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bare: Path, name: str
+) -> dict[str, str]:
+    """Let the real proof pass, then move the remote ``name``: only the lease can refuse it.
+
+    The proof's own live check runs before the move, so a refusal can come only from the
+    ``--force-with-lease`` push. Returns a dict that holds the moved tip once the proof ran.
+    """
+    real = branch_cleanup.prove_remote_merged
+    moved: dict[str, str] = {}
+
+    def prove_then_move(
+        directory: Path,
+        remote: str,
+        names: list[str],
+        default: str,
+        branches: BranchesConfig,
+        also_deleting: Collection[str] = (),
+    ) -> RemoteProof:
+        proof = real(directory, remote, names, default, branches, also_deleting)
+        assert not proof.problems, proof.problems
+        moved["tip"] = _move_remote_past(tmp_path, bare, name)
+        return proof
+
+    monkeypatch.setattr(branch_cleanup, "prove_remote_merged", prove_then_move)
+    return moved
+
+
 class TestLease:
-    def test_a_live_tip_past_the_proven_one_is_refused_on_the_handover_path(
-        self, repo: Path, bare: Path, tmp_path: Path
+    def test_a_tip_moved_after_the_proof_is_refused_by_the_lease_on_the_handover_path(
+        self, repo: Path, bare: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _merged_feature(repo)
         config = BranchesConfig()
         found = handed_over(repo, config, "main")
         assert [h.name for h in found] == ["feat"]
-        moved = _move_remote_past(tmp_path, bare, "feat")
+        moved = _move_after_proof(monkeypatch, tmp_path, bare, "feat")
         removal = remove_handed_over(repo, config, "main", found)
+        assert "tip" in moved, "the proof never ran, so the lease was never reached"
         assert removal.remote == ()
-        assert _git(bare, "rev-parse", "refs/heads/feat") == moved
+        assert any(line.startswith("feat") or "origin/feat" in line for line in removal.kept)
+        assert _git(bare, "rev-parse", "refs/heads/feat") == moved["tip"]
 
-    def test_a_live_tip_past_the_tracking_tip_is_refused_on_the_runner_path(
-        self, repo: Path, bare: Path, tmp_path: Path
+    def test_a_tip_moved_after_the_proof_is_refused_by_the_lease_on_the_runner_path(
+        self, repo: Path, bare: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _merged_feature(repo)
-        moved: dict[str, str] = {}
-
-        def lookup_then_move(_repo: Path) -> frozenset[str]:
-            moved["tip"] = _move_remote_past(tmp_path, bare, "feat")
-            return frozenset()
-
-        removal = sweep_handed_over(repo, BranchesConfig(), pr_lookup=lookup_then_move)
+        moved = _move_after_proof(monkeypatch, tmp_path, bare, "feat")
+        removal = sweep_handed_over(repo, BranchesConfig(), pr_lookup=_no_prs)
+        assert "tip" in moved, "the sweep found nothing to prove, so the lease was never reached"
         assert removal.remote == ()
+        assert any(line.startswith("feat") or "origin/feat" in line for line in removal.kept)
         assert _git(bare, "rev-parse", "refs/heads/feat") == moved["tip"]
