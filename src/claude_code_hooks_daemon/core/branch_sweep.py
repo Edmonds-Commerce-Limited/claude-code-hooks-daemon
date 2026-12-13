@@ -581,6 +581,13 @@ def render_report(
             f"{listing.failure}); containment below covers fetched remote-tracking refs only.",
             "",
         ]
+    if inventory.stale_tracking:
+        gone = ", ".join(f"{config.remote}/{name}" for name in inventory.stale_tracking)
+        out += [
+            f"Already gone from {config.remote} (stale remote-tracking ref, not a branch to "
+            f"delete): {gone}. `git fetch --prune {config.remote}` removes the ref.",
+            "",
+        ]
     out += _section(
         f"CONTAINED NOWHERE (no fetched remote-tracking ref of {config.remote} holds these "
         "commits):",
@@ -758,6 +765,7 @@ def report_json(
         "default_branch": inventory.default_branch,
         "default_ref": inventory.default_ref,
         "worktrees_known": inventory.worktrees_known,
+        "stale_tracking": list(inventory.stale_tracking),
         "open_work": open_work_count(inventory),
         "cap": cap,
         "pools": {

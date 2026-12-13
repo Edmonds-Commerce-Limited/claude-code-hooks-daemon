@@ -8711,21 +8711,36 @@ def _delete_remote_branches(
     """``delete-branch --remote-only``: the leased route to a proven remote delete.
 
     The proof target is always the default and the declared integration lines, and
-    the proof is judged afresh, so ``--protected-ref`` and ``--dry-run`` (which would
-    skip the lease) have no meaning here and are a usage error.
+    the proof is judged afresh, so ``--protected-ref`` has no meaning here and is a usage
+    error. ``--dry-run`` runs that same proof and prints each branch's verdict; nothing is
+    pushed. A refused name never stops a proven one from being deleted.
 
     Returns:
-        0 when every named branch was deleted, 1 when any was refused, 2 on a usage error.
+        0 when every named branch was deleted (or would be), 1 when any was refused,
+        2 on a usage error.
     """
     from claude_code_hooks_daemon.core import branch_cleanup
 
-    if args.protected_ref is not None or args.dry_run:
+    if args.protected_ref is not None:
         print(
             "ERROR: --remote-only judges against the default branch and declared "
-            "integration lines only; --protected-ref and --dry-run do not apply",
+            "integration lines only; --protected-ref does not apply",
             file=sys.stderr,
         )
         return 2
+    if args.dry_run:
+        proof, refused_lines = branch_cleanup.judge_remote_branches(
+            repo, branches, default, args.branches
+        )
+        voted, refused_lines = _dry_run_remote_verdicts(
+            repo, branches, default, args.branches, proof.tips, refused_lines
+        )
+        for line in branch_cleanup.would_delete_lines(branches, proof) + voted:
+            print(line)
+        for line in refused_lines:
+            print(f"Refused {line}", file=sys.stderr)
+        print("\nDry run — nothing was deleted.")
+        return 1 if refused_lines else 0
     from dataclasses import replace
 
     from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
@@ -8845,6 +8860,49 @@ def _delete_approved_remote(
         f"(verified human approval; its tip is still held by {removal.holder})"
     )
     return 0
+
+
+def _dry_run_remote_verdicts(
+    repo: Path,
+    branches: BranchesConfig,
+    default: str,
+    requested: Sequence[str],
+    proven: Mapping[str, str],
+    refused_lines: list[str],
+) -> tuple[list[str], list[str]]:
+    """The dry run's view of the no-value route: ``(would-delete lines, refusal lines)``.
+
+    A name the proof refused but a remote verdict names is judged by every precondition of
+    the real delete (:func:`branch_reject_remote.check_rejected_remote`), with nothing
+    deleted or recorded. Its proof refusal line is replaced by the route's verdict.
+    """
+    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+    from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
+
+    reject_route = _delete_reject_route(repo, branches, default)
+    route, unavailable = reject_route
+    names = [
+        name
+        for name in dict.fromkeys(branch_name(n) for n in requested)
+        if name not in proven and _has_remote_verdict(route, branches, name)
+    ]
+    voted: list[str] = []
+    kept = list(refused_lines)
+    for name in names:
+        label = f"{branches.remote}/{name}"
+        kept = [line for line in kept if not line.startswith(f"{label}: ")]
+        if route is None:
+            kept.append(f"{label}: the no-value route is unavailable here: {unavailable}")
+            continue
+        try:
+            subject, _scoped, _approval = branch_reject_remote.check_rejected_remote(
+                repo, branches, default, name, route, branch_reject_remote.pr_runner(repo)
+            )
+        except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
+            kept.append(f"{label}: the no-value route refused: {exc}")
+            continue
+        voted.append(f"Would delete {label} at {subject.tip[:12]} (no-value verdict)")
+    return voted, kept
 
 
 def _has_remote_verdict(route: "RejectRoute | None", branches: BranchesConfig, name: str) -> bool:

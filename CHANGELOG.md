@@ -45,6 +45,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - No cleanup path removes a branch or worktree while its agent is live (a running work-queue record, a worktree lock, a process inside it, or a fresh branch with no commits of its own); an unreadable queue or process table keeps it (Plan 00665 B10).
 - `branch-park`: the park push has its own load-scaled limit (300 s, up to 900 s) for a slow pre-push hook, and a timeout keeps the park locally with the retry command; a "superseded" reason needs `--superseded-by <ref>` that holds every commit of the branch (Plan 00665 D2, D3).
 - A branch keep or completion record stamped more than a day in the future lapses at once instead of holding until that date (Plan 00665 D7).
+- `delete-branch --remote-only --dry-run` judges each branch by the remote proof and the no-value route and deletes nothing; a branch-reject reviewer's or decider's verdict is no longer withdrawn by the report-size cap; pull request state is read through any ssh Host alias of GitHub; branch-sweep reports stale remote-tracking refs as already gone instead of pooling them (Plan 00665 A8, A9, A10, A14).
 - The scratch sweep asks git each question once per run; a dry sweep here fell from 64 s to 24 s (Plan 00656).
 - Release process: `invoke.sh` records the release route and Step 13 checks it (#657); Step 13 refuses a stale config surface snapshot (#672).
 - The full CI tier runs every code-tier QA tool, not only the targeted set (N957, #675).

@@ -143,6 +143,26 @@ class TestRemoteClean:
         assert report.deleted_remote == ("origin/gone-local",)
         assert "gone-local" not in _remote_branches(bare)
 
+    def test_a_stale_tracking_ref_is_reported_as_gone_and_nothing_is_pushed(
+        self, repo: Path, bare: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _pushed(repo, "stale-one", merge=True, keep_local=False)
+        _git(bare, "branch", "-D", "stale-one")
+        pushes: list[tuple[str, ...]] = []
+        real = branch_cleanup.push_leased_deletes
+
+        def spy(repo_: Path, remote: str, tips: dict[str, str]) -> tuple[list[str], list[str]]:
+            pushes.append(tuple(tips))
+            return real(repo_, remote, tips)
+
+        monkeypatch.setattr(branch_cleanup, "push_leased_deletes", spy)
+        report = _sweep(repo, tmp_path)
+        assert report.deleted_remote == ()
+        assert any(
+            line.startswith("origin/stale-one: already gone from origin") for line in report.skipped
+        )
+        assert not any("stale-one" in names for names in pushes)
+
     def test_an_unmerged_remote_branch_is_kept(
         self, repo: Path, bare: Path, tmp_path: Path
     ) -> None:

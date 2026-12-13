@@ -7,6 +7,7 @@ Every fixture is a throwaway clone of a local bare ``origin`` under ``tmp_path``
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -299,6 +300,35 @@ class TestRepositorySlug:
     def test_an_ssh_host_alias_of_github_names_github(self, url: str, slug: str) -> None:
         """N772: ``github.com-<suffix>`` is an ssh config alias for GitHub, not a host."""
         assert remote_route.repository_slug(url) == slug
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "git@github.com-lts:Owner/repo.git",
+            "git@work:Owner/repo.git",
+            "ssh://git@work/Owner/repo.git",
+        ],
+    )
+    def test_any_ssh_alias_whose_hostname_is_github_names_github(
+        self, url: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A Host alias of any name maps to github.com through the ssh config's HostName."""
+
+        def fake_ssh_g(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            assert args[:2] == ["ssh", "-G"]
+            return subprocess.CompletedProcess(args, 0, stdout="hostname github.com\n", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_ssh_g)
+        assert remote_route.repository_slug(url) == "github.com/Owner/repo"
+
+    def test_an_ssh_alias_of_another_server_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def fake_ssh_g(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="hostname git.corp.example\n", stderr=""
+            )
+
+        monkeypatch.setattr(subprocess, "run", fake_ssh_g)
+        assert remote_route.repository_slug("git@work:Owner/repo.git") == "work/Owner/repo"
 
     def test_the_real_world_alias_url_names_github(self) -> None:
         """Regression: this repository's own origin shape made ``gh -R`` dial ``github.com-lts``."""
