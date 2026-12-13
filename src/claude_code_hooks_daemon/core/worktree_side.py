@@ -30,6 +30,7 @@ remainder) is then tried, longest ``S`` first, and the candidate
 from __future__ import annotations
 
 import logging
+import re
 import shlex
 import time
 from collections.abc import Callable, Iterable
@@ -571,8 +572,22 @@ def prune_sparing_other_side(
 _PER_WORKTREE_REFS: Final[tuple[str, ...]] = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")
 _HEX: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _SHA_LENGTHS: Final[frozenset[int]] = frozenset({40, 64})
-#: Git calls made per gone detached-candidate record to learn what its prune deletes.
-_ADMIN_GIT_CALLS: Final[int] = 4
+#: Most reflogs one gone record may carry; more are spared unread, which bounds its git calls.
+_MAX_REFLOGS: Final[int] = 6
+#: Git calls per reflog: its entries, then the id its oldest surviving entry moved from.
+_CALLS_PER_REFLOG: Final[int] = 2
+#: Git calls made per gone record besides its reflogs: HEAD's symbolic name and
+#: commit, the list of reflogs and the per-worktree ref tips.
+_ADMIN_FIXED_CALLS: Final[int] = 5
+#: The first git with ``reflog list``.
+_REFLOG_LIST_GIT: Final[tuple[int, int]] = (2, 44)
+#: Git calls a gone record is budgeted before its reflogs are listed (HEAD's is expected);
+#: once they are, the budget is for exactly the calls still to make.
+_ADMIN_GIT_CALLS: Final[int] = _ADMIN_FIXED_CALLS + _CALLS_PER_REFLOG
+#: Date that precedes every reflog entry: ``<ref>@{<date>}`` is the id the oldest entry moved from.
+_BEFORE_ANY_ENTRY: Final[str] = "1970-01-02"
+#: The directory only the reftable backend keeps in a registration's admin dir.
+_REFTABLE_DIR: Final[str] = "reftable"
 
 
 def _is_sha(text: str) -> bool:
@@ -594,8 +609,13 @@ def _admin_git(repo: Path, admin_dir: Path, timeout: float, *args: str) -> str:
     return result.stdout
 
 
-def _admin_commits(repo: Path, admin_dir: Path, timeout: float) -> tuple[str, ...]:
+def _admin_commits(
+    repo: Path, admin_dir: Path, timeout: float, step_for: Callable[[int], float]
+) -> tuple[str, ...]:
     """Every commit a registration's own record names, as git reports them.
+
+    ``timeout`` is the per-call share for the calls made before its reflogs are
+    known; ``step_for(n)`` is the share once ``n`` more calls are all that is left.
 
     A prune deletes the registration's HEAD, its HEAD reflog and its per-worktree
     refs (:data:`_PER_WORKTREE_REFS`); any of them can be the only holder of a
@@ -633,18 +653,101 @@ def _admin_commits(repo: Path, admin_dir: Path, timeout: float) -> tuple[str, ..
         )
     if symbolic.returncode == 1:
         take(head.stdout)
-    take(_admin_git(repo, admin_dir, timeout, "reflog", "show", "--format=%H", "HEAD"))
-    take(
-        _admin_git(
-            repo,
-            admin_dir,
-            timeout,
-            "for-each-ref",
-            "--format=%(objectname)",
-            *_PER_WORKTREE_REFS,
-        )
+    tips = _admin_git(
+        repo,
+        admin_dir,
+        timeout,
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        *_PER_WORKTREE_REFS,
     )
+    tip_refs: list[str] = []
+    for line in tips.splitlines():
+        sha, _, name = line.partition(" ")
+        take(sha)
+        tip_refs.append(name)
+    for reflog in _reflog_ids(repo, admin_dir, timeout, tip_refs, step_for):
+        take(reflog)
     return tuple(commits)
+
+
+def _reflog_list_supported(repo: Path, timeout: float) -> bool:
+    """Whether the installed git has ``reflog list`` (2.44 and later).
+
+    Raises:
+        ValueError: If git fails, times out or reports a version that cannot be read.
+    """
+    result = run_git(repo, "--version", timeout=timeout)
+    found = re.search(r"(\d+)\.(\d+)", result.stdout)
+    if result.returncode != 0 or found is None:
+        raise ValueError(f"git --version failed ({result.stderr.strip()[:200]})")
+    return (int(found.group(1)), int(found.group(2))) >= _REFLOG_LIST_GIT
+
+
+def _reflog_names(repo: Path, admin_dir: Path, timeout: float, tip_refs: list[str]) -> list[str]:
+    """The reflogs a prune of ``admin_dir`` deletes: HEAD's and each per-worktree ref's.
+
+    Git lists them (2.44 and later); a failure or timeout of that listing raises. Only
+    on a git older than that are HEAD and the per-worktree refs that exist used, and a
+    reflog of a ref already deleted is then not seen.
+
+    Raises:
+        ValueError: If git cannot say which version it is, or the listing fails.
+    """
+    if not _reflog_list_supported(repo, timeout):
+        return ["HEAD", *tip_refs]
+    listed = _admin_git(repo, admin_dir, timeout, "reflog", "list").split()
+    return [name for name in listed if name == "HEAD" or name.startswith(_PER_WORKTREE_REFS)]
+
+
+def _reflog_ids(
+    repo: Path,
+    admin_dir: Path,
+    timeout: float,
+    tip_refs: list[str],
+    step_for: Callable[[int], float],
+) -> Iterable[str]:
+    """Texts of ids, every one an entry of a deleted reflog moved to or from.
+
+    Git prints the id an entry moved to. The id the OLDEST surviving entry moved
+    from (an earlier entry expired or deleted) is what ``<ref>@{<date before any
+    entry>}`` resolves to, on every ref backend. Where the registration keeps its
+    reflogs as files, every entry's two ids are read from the file.
+
+    Raises:
+        ValueError: If git fails, a reflog line is unreadable, or there are more
+            reflogs than :data:`_MAX_REFLOGS`.
+        OSError: If a reflog file cannot be read.
+    """
+    names = _reflog_names(repo, admin_dir, timeout, tip_refs)
+    if len(names) > _MAX_REFLOGS:
+        raise ValueError(f"it has {len(names)} reflogs, more than the {_MAX_REFLOGS} that are read")
+    timeout = step_for(len(names) * _CALLS_PER_REFLOG)
+    texts: list[str] = []
+    raw = not (admin_dir / _REFTABLE_DIR).is_dir()
+    for name in names:
+        shown = _admin_git(repo, admin_dir, timeout, "reflog", "show", "--format=%H", name)
+        texts.append(shown)
+        if len(shown.split()) > 1 and not raw:
+            raise ValueError(
+                f"its reflog history cannot be fully read on this ref backend ({name} has "
+                f"{len(shown.split())} entries, and git prints no id an interior entry moved "
+                f"from); if its commits matter, read `git --git-dir={admin_dir} reflog show "
+                f"{name}`, run `git branch <name> <sha>` and the next run judges it, or once "
+                "nothing is needed run `git worktree prune` to drop it"
+            )
+        if shown.split():
+            before_all = f"{name}@{{{_BEFORE_ANY_ENTRY}}}"
+            texts.append(
+                _admin_git(repo, admin_dir, timeout, "rev-parse", "--verify", "-q", before_all)
+            )
+        if raw:
+            for line in (admin_dir / "logs" / name).read_text(encoding="utf-8").splitlines():
+                ids = line.split(maxsplit=2)[:2]
+                if len(ids) < 2:
+                    raise ValueError(f"unreadable reflog line in {name}: {line[:80]!r}")
+                texts.append(" ".join(ids))
+    return texts
 
 
 def _unheld_detached_heads(
@@ -670,10 +773,18 @@ def _unheld_detached_heads(
     gone = [item for item in listing.classified if item.side is WorktreeSide.TRULY_GONE]
     for index, item in enumerate(gone):
         path = item.record.path
-        left = (len(gone) - index) * _ADMIN_GIT_CALLS + _GIT_CALLS - 2
-        step = budget.share(left, "the reachability check")
+        # Later records are budgeted at their expected calls; one with more reflogs
+        # finds less time left when its turn comes and is refused by `share`.
+        after = (len(gone) - index - 1) * _ADMIN_GIT_CALLS + _GIT_CALLS - 2
+        step = budget.share(_ADMIN_FIXED_CALLS + after, "the reachability check")
+
+        def step_for(calls: int, after: int = after) -> float:
+            return budget.share(calls + after, "the reachability check")
+
         try:
-            found = _admin_commits(repo, _admin_dir(listing.common_git_dir, item.record), step)
+            found = _admin_commits(
+                repo, _admin_dir(listing.common_git_dir, item.record), step, step_for
+            )
         except (OSError, ValueError) as exc:
             log_and_continue(
                 logger,

@@ -189,10 +189,11 @@ class TestPruneSparingOtherSide:
         outcome = prune_sparing_other_side(main_repo, timeout=window, deadline=deadline)
         assert outcome.pruned is True
         assert len(outcome.spared) == 6
-        # listing (2) + the gone record's HEAD, symbolic-ref, reflog and per-worktree
-        # refs (4) + one reachability check + re-listing (2) + prune; the spared
-        # records add none.
-        assert len(latest_ends) == 10
+        # listing (2) + the gone record's symbolic-ref, HEAD, per-worktree refs, git
+        # version and reflog list (5) + HEAD's reflog entries and the id its oldest
+        # entry moved from (2) + one reachability check + re-listing (2) + prune; the
+        # spared records add none.
+        assert len(latest_ends) == 13
         assert max(latest_ends) <= deadline
         assert all(_records(main_repo)[path] == (False, None) for path in foreign)
         assert gone not in _records(main_repo)
