@@ -128,6 +128,15 @@ class _Event:
         return self.branch is None or self.branch == branch
 
 
+def keep_lapsed(kept_at: float, max_age_days: float, now: float) -> bool:
+    """Whether a keep made at ``kept_at`` has reached ``max_age_days`` by ``now``.
+
+    The one place this arithmetic lives (inventory and stop guard share it). A keep
+    stamped by a fast clock counts as made now: its age is never negative.
+    """
+    return max(0.0, now - kept_at) / _SECONDS_PER_DAY >= max_age_days
+
+
 def keep_tracking_ref(remote: str) -> str:
     """The local ref that mirrors ``remote``'s keep notes."""
     return f"{_TRACKING_ROOT}/{remote}/keep"

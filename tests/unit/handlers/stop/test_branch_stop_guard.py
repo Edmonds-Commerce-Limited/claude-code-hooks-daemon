@@ -132,7 +132,9 @@ class TestStopHandler:
             raise RuntimeError("boom")
 
         monkeypatch.setattr(branch_stop_guard_base, "decide_stop", boom)
-        assert handler.handle(_payload()).decision == Decision.ALLOW
+        result = handler.handle(_payload())
+        assert result.decision == Decision.ALLOW
+        assert any("RuntimeError" in line and "boom" in line for line in result.context)
 
     def test_the_payloads_transcript_and_background_tasks_reach_the_gate(
         self, handler: BranchStopGuardHandler, monkeypatch: pytest.MonkeyPatch

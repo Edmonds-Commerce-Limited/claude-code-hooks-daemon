@@ -61,7 +61,11 @@ from claude_code_hooks_daemon.core.branch_block import (
     default_lookups,
     read_block_records,
 )
-from claude_code_hooks_daemon.core.branch_keep import kept_branch_names, read_branch_keeps
+from claude_code_hooks_daemon.core.branch_keep import (
+    keep_lapsed,
+    kept_branch_names,
+    read_branch_keeps,
+)
 from claude_code_hooks_daemon.core.branch_park import (
     ParkRecord,
     park_covers_tip,
@@ -1728,8 +1732,7 @@ def _with_merged_pool(
     for name, record in merged.items():
         keep = keeps.get(name)
         if keep is not None:
-            # A keep stamped by a fast clock counts as made now: its age is never negative.
-            lapsed = max(0.0, moment - keep.at) / _SECONDS_PER_DAY >= max_age
+            lapsed = keep_lapsed(keep.at, max_age, moment)
         else:
             lapsed = record.worktree is None and record.worktree_known
         updated[name] = replace(

@@ -190,7 +190,15 @@ class BranchStopGuardBase(StopHandlerBase):
                 reason="a branch stop-guard failure allows the stop; a hygiene check never "
                 "holds a session on its own malfunction",
             )
-            return allow
+            return BlockingResult(
+                decision=Decision.ALLOW,
+                context=[
+                    "Branch stop guard: it failed with "
+                    f"{type(exc).__name__} ({exc}), so no branch was judged; the stop is "
+                    "allowed rather than held on a failure to judge, so check `git branch -vv` "
+                    "and `git status` yourself"
+                ],
+            )
         if decision.reason is not None:
             return BlockingResult.deny(decision.reason, context=list(decision.context)).under_rule(
                 self._rule

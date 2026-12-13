@@ -421,6 +421,19 @@ def _without_cited_over_cap(
     return [f for f in blocking if f.check != StopCheck.OVER_CAP]
 
 
+def _unjudged_line(reason: str) -> str:
+    """The context line for a stop the guard could not fully judge (N652).
+
+    A guard that cannot judge allows the stop: holding a session on the guard's own
+    failure would trap it. The allowance is stated, with its reason, never silent.
+    """
+    return (
+        f"Branch stop guard: some branches could not be judged ({reason}); the stop is "
+        "allowed rather than held on a failure to judge, so check `git branch -vv` and "
+        "`git status` yourself"
+    )
+
+
 def decide_stop(
     repo: Path,
     branches: BranchesConfig,
@@ -458,7 +471,7 @@ def decide_stop(
             reason="branch_stop_guard: the branches cannot be listed, so none can be judged; "
             "the stop is allowed rather than held on a git failure",
         )
-        return allow
+        return StopDecision(None, (_unjudged_line(f"the branches cannot be listed ({exc})"),))
     judgement = judge_stop(
         repo,
         inventory,
@@ -503,6 +516,8 @@ def decide_stop(
         + (f" ({f.note})" if f.note else "")
         for f in advisory
     ]
+    if judgement.incomplete:
+        context.append(_unjudged_line(judgement.incomplete_reason or "it did not finish"))
     context.extend(_in_flight_line(name, agents) for name, agents in flying.items())
     state_changed = _record_in_flight(state, flying)
     reason: str | None = None

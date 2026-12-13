@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
     extend_completion,
     fetch_keeps,
     keep_branch,
+    keep_lapsed,
     keep_tracking_ref,
     lift_keep,
     parse_keep_note,
@@ -846,3 +847,14 @@ class TestCompletionCitation:
             cite_completion(_completion(feat), "#512"), reason="r", now=KEPT_AT, max_age_days=7
         )
         assert CompletionKeep.from_dict(keep.to_dict()) == keep
+
+
+class TestKeepLapsed:
+    """N862: the one lapse rule shared by the inventory and the stop guard."""
+
+    def test_a_keep_lapses_at_its_max_age(self) -> None:
+        assert keep_lapsed(0.0, 1.0, 86_400.0) is True
+        assert keep_lapsed(0.0, 1.0, 86_399.0) is False
+
+    def test_a_keep_stamped_in_the_future_counts_as_made_now(self) -> None:
+        assert keep_lapsed(1_000_000.0, 1.0, 0.0) is False
