@@ -137,3 +137,51 @@ def test_unreadable_creator_record_refuses(
     decision, reason = _handle(handler, "git branch -d feature-x", work)
     assert decision == Decision.DENY
     assert "branch-reject request feature-x" in reason
+
+
+def _handle_without_cwd(handler: DestructiveGitHandler, command: str) -> tuple[Decision, str]:
+    hook_input: dict[str, Any] = {"tool_name": "Bash", "tool_input": {"command": command}}
+    result = handler.handle(hook_input)
+    return result.decision, result.reason or ""
+
+
+def test_non_agent_plain_delete_without_a_cwd_keeps_its_old_verdict(
+    handler: DestructiveGitHandler,
+) -> None:
+    decision, _ = _handle_without_cwd(handler, "git branch -d merged-feature")
+    assert decision == Decision.ALLOW
+
+
+def test_agent_named_plain_delete_without_a_cwd_is_still_refused(
+    handler: DestructiveGitHandler,
+) -> None:
+    decision, _ = _handle_without_cwd(handler, f"git branch -d {AGENT}")
+    assert decision == Decision.DENY
+
+
+def test_plain_delete_deny_has_its_own_accurate_text(
+    handler: DestructiveGitHandler, work: Path
+) -> None:
+    _push_branch(work, AGENT)
+    decision, reason = _handle(handler, f"git branch -d {AGENT}", work)
+    assert decision == Decision.DENY
+    assert "R-GIT-BRANCH-FORCE-DELETE" in reason
+    assert f"branch-reject request {AGENT} --reasons '<why it holds no value>'" in reason
+    assert "remote copy" in reason
+    for wrong in ("no remote holds", "merge-checked delete", "nothing that survives"):
+        assert wrong not in reason
+
+
+def test_agent_status_is_read_before_any_merge_or_default_read(
+    handler: DestructiveGitHandler, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from claude_code_hooks_daemon.handlers.pre_tool_use import destructive_git
+
+    _push_branch(work, "feature-x")
+
+    def forbidden(*_args: object, **_kwargs: object) -> bool:
+        raise AssertionError("merge state read for a non-agent branch")
+
+    monkeypatch.setattr(destructive_git, "resolve_default_branch", forbidden)
+    decision, _ = _handle(handler, "git branch -d feature-x", work)
+    assert decision == Decision.ALLOW

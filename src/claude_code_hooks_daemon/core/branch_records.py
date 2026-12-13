@@ -403,7 +403,9 @@ def agent_remote_copy_refusal(repo: Path, name: str) -> str | None:
         agent = True
     if not agent or not _remote_holds(repo, name):
         return None
-    request = daemon_cli_command_for_docs("branch-reject", "request", shlex.quote(name))
+    request = daemon_cli_command_for_docs(
+        "branch-reject", "request", shlex.quote(name), "--reasons", "'<why it holds no value>'"
+    )
     return (
         f"{name} is an agent branch that is not merged into a protected line and has a "
         "remote copy (or the remote copy could not be ruled out); deleting only the local "

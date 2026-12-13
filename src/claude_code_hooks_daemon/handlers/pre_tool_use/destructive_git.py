@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
@@ -27,7 +27,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     split_check_failures,
     worktree_blocker_groups,
 )
-from claude_code_hooks_daemon.core.branch_records import agent_remote_copy_refusal
+from claude_code_hooks_daemon.core.branch_records import agent_remote_copy_refusal, is_agent_branch
 from claude_code_hooks_daemon.core.evacuation import (
     Evacuation,
     EvacuationMatch,
@@ -923,6 +923,8 @@ class _ForceRemovalJudge:
         self._unheld: list[_HeldTip] = []
         self._worktree_losses: list[str] = []
         self._agent_losses: list[str] = []
+        #: True when the verdict is only a plain `-d` of unmerged agent branches with a remote copy.
+        self.agent_copy_only = False
         self._command = ""
         self._deletable: list[str] = []
         self._chained_rm: list[str] = []
@@ -988,6 +990,18 @@ class _ForceRemovalJudge:
 
     def _add_remote_copy_loss(self, directory: Path, name: str) -> None:
         """Record a loss when ``name`` is an unmerged agent branch with a remote copy."""
+        try:
+            agent = is_agent_branch(directory, name)
+        except RuntimeError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"the creator record of {name} is unreadable, so it is judged as an "
+                "agent branch (an unproven branch is never deleted)",
+            )
+            agent = True
+        if not agent:
+            return
         tip = _commit_of(directory, branch_ref(name))
         if tip is None or self._merged_into_protected_line(directory, tip):
             return
@@ -1162,6 +1176,14 @@ class _ForceRemovalJudge:
         ]
         if not losses:
             return None
+        if not deletions and not removals and len(losses) == len(self._agent_losses):
+            # A plain `-d` the merge check would let through: the forced-delete wording
+            # does not describe it.
+            self.agent_copy_only = True
+            return RuleID.GIT_BRANCH_FORCE_DELETE, _with_principle(
+                "Not removed: an unmerged agent branch whose remote copy would be left with no "
+                "record: " + "; ".join(self._agent_losses)
+            )
         worktree_rule = self._worktree_losses or any(
             h.rule_id == RuleID.GIT_WORKTREE_REMOVE_FORCE for h in self._unheld
         )
@@ -1179,18 +1201,50 @@ class _ForceRemovalJudge:
         return rule_id, _with_principle(note)
 
 
+class _RemovalVerdict(NamedTuple):
+    """A denying removal verdict: the rule, the reason, and whether the plain-delete text applies."""
+
+    rule_id: str
+    note: str
+    agent_copy_only: bool = False
+
+
 def _force_removal_note(
     command: str, cwd: Path, branches: BranchesConfig, fallback_rule: str
-) -> tuple[str, str] | None:
-    """None when every forced deletion and worktree removal loses nothing, else (rule, why)."""
+) -> _RemovalVerdict | None:
+    """None when every forced deletion and worktree removal loses nothing, else the verdict."""
     if _SUBSTITUTION.search(command):
-        return fallback_rule, _with_principle(
-            _unverified("a command or process substitution can run a delete this reading misses")
+        return _RemovalVerdict(
+            fallback_rule,
+            _with_principle(
+                _unverified(
+                    "a command or process substitution can run a delete this reading misses"
+                )
+            ),
         )
+    judge = _ForceRemovalJudge(cwd, branches)
     try:
-        return _ForceRemovalJudge(cwd, branches).judge(command)
+        verdict = judge.judge(command)
     except _Unverifiable as exc:
-        return fallback_rule, _with_principle(_unverified(str(exc)))
+        return _RemovalVerdict(fallback_rule, _with_principle(_unverified(str(exc))))
+    if verdict is None:
+        return None
+    return _RemovalVerdict(verdict[0], verdict[1], judge.agent_copy_only)
+
+
+def _only_non_agent_plain_deletes(command: str) -> bool:
+    """Whether ``command``'s only branch deletes are plain ``-d`` of literal non-agent names.
+
+    Such a command is outside the remote-copy rule until a repository read says a name has
+    a creator record, so it keeps its earlier verdict when no repository can be read.
+    """
+    try:
+        if _deleted_branches(command):
+            return False
+    except _Unverifiable:
+        return False
+    names = [name for _, listed in _plain_deleted_branches(command) for name in listed]
+    return bool(names) and not any(name.startswith(AGENT_BRANCH_PREFIX) for name in names)
 
 
 _RESTORE: Final[str] = "restore"
@@ -3704,15 +3758,36 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             if checkout is not None:
                 verdicts.append(checkout)
         if lossless:
+            judged: _RemovalVerdict | None
             try:
                 judged = _force_removal_note(command, self._cwd(hook_input), branches, lossless[0])
             except RuntimeError as exc:
                 logger.warning("destructive_git: removal not verified: %s", exc)
-                judged = lossless[0], _with_principle(
-                    _unverified("the directory the command runs in is unknown")
+                if lossless == [RuleID.GIT_BRANCH_FORCE_DELETE] and _only_non_agent_plain_deletes(
+                    command
+                ):
+                    judged = None
+                else:
+                    judged = _RemovalVerdict(
+                        lossless[0],
+                        _with_principle(
+                            _unverified("the directory the command runs in is unknown")
+                        ),
+                    )
+            if (
+                judged is not None
+                and judged.agent_copy_only
+                and not verdicts
+                and remote_note is None
+            ):
+                return GatingResult(
+                    decision=Decision.DENY,
+                    reason=f"BLOCKED [{judged.rule_id}]: `git branch -d` of an unmerged agent "
+                    f"branch with a remote copy\n\n{judged.note}",
+                    rule=judged.rule_id,
                 )
             if judged is not None:
-                verdicts.append(judged)
+                verdicts.append((judged.rule_id, judged.note))
         if remote_note is not None:
             verdicts.append((RuleID.GIT_PUSH_DELETE_REMOTE, remote_note))
         if not verdicts:
