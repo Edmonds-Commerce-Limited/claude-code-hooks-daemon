@@ -72,7 +72,7 @@ class TestNestedDefaults:
         config = BranchesConfig()
         assert config.force_removal.mode == "block"
         assert config.evacuation.mode == "block"
-        assert config.cleanup_after_merge.mode == "advise"
+        assert config.cleanup_after_merge.mode == "act"
 
     def test_cleanup_regenerable_defaults_to_the_shared_list(self) -> None:
         regenerable = BranchesConfig().cleanup_after_merge.regenerable
