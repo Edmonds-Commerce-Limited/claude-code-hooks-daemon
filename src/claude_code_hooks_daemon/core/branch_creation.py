@@ -68,7 +68,11 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
+    ReflogEntry,
+    Unstarted,
     creation_time,
+    judge_branch,
+    made_commits,
     parse_reflogs,
     read_common_dir,
     reflogs_args,
@@ -536,6 +540,7 @@ def _merged_refnames(
     refs: list[_Ref],
     default: str | None,
     holders: Sequence[str] = (),
+    reflogs: _Reflogs | None = None,
 ) -> set[str]:
     """Refs already in the default branch (remote copy or local), in one git call.
 
@@ -562,12 +567,48 @@ def _merged_refnames(
         logger.info("branch_creation: merged listing failed: %s", result.stderr.strip())
         return set()
     merged = {line for line in result.stdout.splitlines() if line}
-    merged -= _unstarted_refnames(repo, config, refs, default, merged)
+    merged -= _unstarted_refnames(repo, config, refs, default, merged, reflogs or _Reflogs(repo))
     return merged | _proven_refnames(repo, config, refs, targets, merged)
 
 
+class _Reflogs:
+    """The reflogs of one pool read, fetched by name and never twice.
+
+    The unstarted rule and the stub rule both judge branches by reflog; this makes
+    the second ask free when it names branches the first already read.
+    """
+
+    def __init__(self, repo: Path) -> None:
+        self._repo = repo
+        self._entries: dict[str, tuple[ReflogEntry, ...]] = {}
+        self._asked: set[str] = set()
+        self._failed: set[str] = set()
+        self.stderr = ""
+
+    def read(self, names: Sequence[str]) -> dict[str, tuple[ReflogEntry, ...]] | None:
+        """The entries of ``names`` (a branch with none is absent); None when a read failed."""
+        missing = sorted(set(names) - self._asked)
+        if missing:
+            result = run_git(self._repo, *reflogs_args(missing), timeout=branch_metadata_timeout())
+            parsed = parse_reflogs(result)
+            self._asked.update(missing)
+            if parsed is None:
+                self._failed.update(missing)
+                self.stderr = result.stderr.strip() or f"git exited {result.returncode}"
+            else:
+                self._entries.update(parsed)
+        if self._failed & set(names):
+            return None
+        return {name: self._entries[name] for name in names if name in self._entries}
+
+
 def _unstarted_refnames(
-    repo: Path, config: BranchesConfig, refs: list[_Ref], default: str | None, merged: set[str]
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    default: str | None,
+    merged: set[str],
+    reflog_cache: _Reflogs,
 ) -> set[str]:
     """The merged-looking local work refs that are just-created open work, not merged.
 
@@ -587,12 +628,10 @@ def _unstarted_refnames(
     if not candidates:
         return set()
     names = sorted(candidates)
-    result = run_git(repo, *reflogs_args(names), timeout=branch_metadata_timeout())
-    reflogs = parse_reflogs(result)
+    reflogs = reflog_cache.read(names)
     if reflogs is None:
         logger.info(
-            "branch_creation: reflog read failed, ageing by creation time: %s",
-            result.stderr.strip() or f"git exited {result.returncode}",
+            "branch_creation: reflog read failed, ageing by creation time: %s", reflog_cache.stderr
         )
 
     @cache
@@ -1109,6 +1148,102 @@ def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
     return standing
 
 
+def _stub_refnames(
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    work_refs: list[_Ref],
+    merged: set[str],
+    kept: frozenset[str],
+    reflog_cache: _Reflogs,
+) -> set[str]:
+    """The local work refs that are a stub left at a dispatch base: no work, so not open work.
+
+    An isolated agent's ``agent-<id>-<suffix>`` branch stays at the dispatch base
+    while the agent works on a branch of its own. The branch holds no work when no
+    reflog entry made a commit of its own (:func:`made_commits`), it is past the
+    unstarted grace window (the inventory's :func:`judge_branch`; a younger one is
+    work about to start), and its tip is contained in an integration line or in
+    another counted branch. A branch whose worktree has uncommitted changes, or
+    whose worktree cannot be read, is kept; so is any branch whose reflog cannot be
+    read. Every doubt leaves the branch counted (over-counting is the safe direction).
+    """
+    candidates = [
+        ref
+        for ref in work_refs
+        if ref.local and not ref.parked and ref.refname not in merged and ref.name not in kept
+    ]
+    integration = {
+        ref.refname for ref in refs if matches_any_glob(ref.name, config.integration_lines)
+    }
+    # A stub needs something to be contained in: an integration line, or a second branch.
+    if not candidates or not (integration or len(work_refs) > 1):
+        return set()
+    names = sorted(ref.name for ref in candidates)
+    reflogs = reflog_cache.read(names)
+    if reflogs is None:
+        return set()
+    common_dir = read_common_dir(repo, timeout=branch_metadata_timeout())
+    worktrees = worktrees_by_branch(repo)
+    if worktrees is None:
+        return set()
+    now = time.time()
+    grace = config.unstarted_grace_hours * 3600
+
+    def created(name: str) -> int:
+        ref = next(ref for ref in candidates if ref.name == name)
+        return creation_time(name, ref.committed, worktrees=worktrees, common_dir=common_dir)
+
+    stubs = [
+        ref
+        for ref in candidates
+        if reflogs.get(ref.name)
+        and not made_commits(reflogs[ref.name])
+        and judge_branch(ref.name, reflogs, now=now, grace_seconds=grace, fallback_created=created)
+        == Unstarted.NO
+    ]
+    stub_refnames = {ref.refname for ref in stubs}
+    anchors = integration | {ref.refname for ref in work_refs if ref.refname not in stub_refnames}
+    name_of = {ref.refname: ref.name for ref in refs}
+    return {
+        ref.refname
+        for ref in stubs
+        if _contained_in(repo, config, ref, anchors, name_of)
+        and _worktree_clean(worktrees.get(ref.name))
+    }
+
+
+def _contained_in(
+    repo: Path, config: BranchesConfig, ref: _Ref, anchors: set[str], name_of: Mapping[str, str]
+) -> bool:
+    """Whether ``ref``'s tip is in some anchor ref other than a copy of ``ref`` itself."""
+    result = run_git(
+        repo,
+        "for-each-ref",
+        f"--contains={ref.tip}",
+        "--format=%(refname)",
+        _HEADS.rstrip("/"),
+        f"{_REMOTES}{config.remote}",
+        timeout=branch_metadata_timeout(),
+    )
+    if result.returncode != 0:
+        return False
+    return any(
+        line in anchors and name_of.get(line) != ref.name for line in result.stdout.splitlines()
+    )
+
+
+def _worktree_clean(worktree: Path | None) -> bool:
+    """Whether the branch's worktree has no uncommitted change; no worktree is clean.
+
+    A status git cannot read counts as not clean.
+    """
+    if worktree is None:
+        return True
+    result = run_git(worktree, "status", "--porcelain", timeout=branch_metadata_timeout())
+    return result.returncode == 0 and not result.stdout.strip()
+
+
 def _pool_groups(
     repo: Path,
     config: BranchesConfig,
@@ -1140,7 +1275,10 @@ def _pool_groups(
         parks,
     )
     work_refs = [replace(ref, parked=False) if ref.name in kept else ref for ref in work_refs]
-    merged = _merged_refnames(repo, config, refs, default, holders)
+    reflog_cache = _Reflogs(repo)
+    merged = _merged_refnames(repo, config, refs, default, holders, reflog_cache)
+    stubs = _stub_refnames(repo, config, refs, work_refs, merged, kept, reflog_cache)
+    work_refs = [ref for ref in work_refs if ref.refname not in stubs]
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
     return _work_groups(work_refs, merged, labels, carried)
 
