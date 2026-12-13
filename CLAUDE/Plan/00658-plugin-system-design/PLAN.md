@@ -143,7 +143,17 @@ a language change still pays.
   background scratch cleanup each prompt starts (the cron ticks were the only prompts). The daemon itself reads every
   undecided scratch file whole to compute its blob id, with no cache, up to the 256 MiB per-run hashing cap. Most idle
   bursts were exactly 219.3 MiB ([261213-task-1.3-idle-burst.md](subagent-reports/261213-task-1.3-idle-burst.md)).
-  Still open: `tracemalloc` on an isolated instance.
+  `tracemalloc` on an isolated instance
+  ([261213-task-1.3-tracemalloc.md](subagent-reports/261213-task-1.3-tracemalloc.md)): about 75 MB of a fresh
+  daemon's roughly 110 MB is objects from module imports. Warm-up adds about 6 MB once, and memory then stays flat over
+  3,300 calls. The live daemon's extra ~185 MB did not reproduce; on the live daemon it is anonymous heap, shaped like
+  glibc's per-thread malloc arenas. Still open: Task 1.9.
+
+- [ ] ⬜ **Task 1.9**: Find what holds the live daemon's extra ~185 MB. Profile an isolated daemon on a clone of a
+  large real project, with its worktrees and branches, through the same tracemalloc harness
+  (`evidence/phase1/tracemalloc_drive.py`). Compare traced Python size with RSS to separate object growth from
+  allocator arenas (try `MALLOC_ARENA_MAX=2` on that instance). If Python objects don't explain the gap, move the
+  periodic sweeps into a short-lived child process.
 
 - [ ] ⬜ **Task 1.8**: Stop the scratch cleanup re-reading the same files on every run: cache each file's blob id
   keyed by (device, inode, size, mtime_ns), and give the prompt-started run a small hashing cap, or skip hashing
