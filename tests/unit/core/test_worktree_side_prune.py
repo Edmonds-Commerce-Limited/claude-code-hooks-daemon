@@ -189,8 +189,10 @@ class TestPruneSparingOtherSide:
         outcome = prune_sparing_other_side(main_repo, timeout=window, deadline=deadline)
         assert outcome.pruned is True
         assert len(outcome.spared) == 6
-        # listing (2) + one reachability check + re-listing (2) + prune.
-        assert len(latest_ends) == 6
+        # listing (2) + the gone record's HEAD, symbolic-ref, reflog and per-worktree
+        # refs (4) + one reachability check + re-listing (2) + prune; the spared
+        # records add none.
+        assert len(latest_ends) == 10
         assert max(latest_ends) <= deadline
         assert all(_records(main_repo)[path] == (False, None) for path in foreign)
         assert gone not in _records(main_repo)
@@ -439,15 +441,19 @@ class TestPruneSparesUnheldDetachedHeads:
         assert wt in outcome.unheld
         assert any(lost in p for p in outcome.problems)
 
-    def test_a_symbolic_head_naming_a_deleted_branch_keeps_its_reflog_commit(
-        self, main_repo: Path
-    ) -> None:
-        wt, lost = _gone_detached(main_repo, "det-sym", commit=True)
+    def test_a_symbolic_head_naming_a_deleted_branch_is_spared(self, main_repo: Path) -> None:
+        # Git cannot read a reflog through a HEAD that names no commit, so the
+        # record is spared rather than pruned unchecked.
+        wt, _ = _gone_detached(main_repo, "det-sym", commit=True)
         admin = main_repo / ".git" / "worktrees" / "det-sym"
         (admin / "HEAD").write_text("ref: refs/heads/deleted-branch\n")
         outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
         assert wt in outcome.unheld
-        assert any(lost in p for p in outcome.problems)
+        assert any(
+            "git branch deleted-branch <sha>" in p and "git worktree prune" in p
+            for p in outcome.problems
+        )
 
     def test_the_warning_names_the_recovery_and_it_works(self, main_repo: Path) -> None:
         wt, lost = _gone_detached(main_repo, "det-recover", commit=True)
