@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.core import branch_inventory
 from claude_code_hooks_daemon.core.branch_creation import (
     creation_verdict,
     read_labels,
+    read_pools,
     write_labels,
 )
 from claude_code_hooks_daemon.core.branch_inventory import (
@@ -521,6 +522,23 @@ class TestMergedPool:
         records = build_inventory(repo, _config(), now=NOW).records
         assert records["kept"].kept_reason == "audit" and records["kept"].stale is False
         assert records["twin"].kept_reason is None and records["twin"].stale is True
+
+    def test_a_kept_branch_stays_a_member_of_the_pool_but_leaves_its_count(
+        self, repo: Path
+    ) -> None:
+        """The guard's membership equals the sweep's; only the count drops the standing keep."""
+        _keep(repo, _merged_distinct(repo, "kept"), "kept", days_ago=2)
+        _merged_distinct(repo, "plain")
+        config = _config()
+        inventory = build_inventory(repo, config, now=NOW)
+        sweep_members = {
+            name for name, r in inventory.records.items() if pool_of(r.state) == Pool.MERGED
+        }
+        reading = read_pools(repo, config)
+        guard_members = {name for work in reading.groups[Pool.MERGED] for name in work.names}
+        assert guard_members == sweep_members == {"kept", "plain"}
+        assert reading.counts[Pool.MERGED] == 1
+        assert reading.counts[Pool.MERGED] == pool_count(inventory, Pool.MERGED)
 
     def test_a_lapsed_keep_is_stale_again(self, repo: Path) -> None:
         _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=31)

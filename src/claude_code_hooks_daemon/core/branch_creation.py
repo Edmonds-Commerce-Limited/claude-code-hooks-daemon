@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
     COMPLETION_OVERDUE,
     KeptWork,
     completion_due,
+    keep_lapsed,
     kept_branch_names,
     read_branch_keeps,
     read_completion_keeps,
@@ -992,8 +993,7 @@ def _without_standing_keeps(
 
     def standing(name: str) -> bool:
         keep = keeps.get(name)
-        # A keep stamped by a fast clock counts as made now: its age is never negative.
-        return keep is not None and max(0.0, moment - keep.at) / _SECONDS_PER_DAY < max_age
+        return keep is not None and not keep_lapsed(keep.at, max_age, moment)
 
     return [work for work in merged if not all(standing(name) for name in work.names)]
 
@@ -1221,8 +1221,12 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
-    groups[Pool.MERGED] = _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
     counts = {pool: len(works) for pool, works in groups.items()}
+    # A standing keep leaves the merged COUNT only; the branch stays a member of the pool,
+    # as it is in the sweep's inventory (see work_pools).
+    counts[Pool.MERGED] = len(
+        _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
+    )
     counts[Pool.OPEN] = charge_streams(stacks, config.wip.stack_max_depth)
     return PoolsReading(groups, counts, stacks)
 
