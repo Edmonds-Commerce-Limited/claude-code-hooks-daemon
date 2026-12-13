@@ -44,7 +44,8 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 
 ### Fixed
 
-- Branch hygiene removes the worktree of a stopped sub-agent (under `.claude/worktrees/` or named `agent-*`) when it is clean, unlocked, not live, and its HEAD is held by the default branch or an integration line on the live remote; unmerged, unpushed, dirty or live worktrees are never removed (Plan 00665 B5).
+- Branch hygiene removes the worktree of a stopped sub-agent (under `.claude/worktrees/` or named `agent-*`) when it is clean, unlocked, not live, its HEAD reflog holds no commit found nowhere else, and its HEAD is held by the default branch or an integration line on the live remote; unmerged, unpushed, dirty or live worktrees are never removed (Plan 00665 B5).
+- A full branch pool no longer refuses an authorised release: `release/<version>` is exempt only while `untracked/release-state.json` records that version, or a `release-authorise` window for that version (or for a bump) is open (Plan 00665 C3).
 - A handler disabled in this project is exempt from the CLAUDE.md coverage check.
 - The scratch-cleanup standing-authorisation text matches the no-archive sweep.
 - A leftover that a `.scratch-keep` marker holds is never disposed of.

@@ -1,0 +1,117 @@
+"""Tests for the authorised-release exemption from the branch pool (Plan 00665 C3)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core.release_authorise import (
+    AUTHORISATION_FILE,
+    USED_AUTHORISATION_FILE,
+)
+from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
+
+NOW_MS = 1_800_000_000_000
+
+
+def _write(root: Path, relative: str, document: object) -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _window() -> dict[str, object]:
+    return {"sent_ms": NOW_MS - 1000, "valid_until_ms": NOW_MS + 1000}
+
+
+class TestStateFile:
+    def test_state_recording_that_version_exempts(self, tmp_path: Path) -> None:
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.0"})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+    def test_state_recording_another_version_does_not(self, tmp_path: Path) -> None:
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.79.0"})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_unreadable_state_does_not(self, tmp_path: Path) -> None:
+        (tmp_path / "untracked").mkdir()
+        (tmp_path / "untracked/release-state.json").write_text("{nope", encoding="utf-8")
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_non_object_state_does_not(self, tmp_path: Path) -> None:
+        _write(tmp_path, "untracked/release-state.json", ["3.80.0"])
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+
+class TestAuthorisationWindow:
+    @pytest.mark.parametrize("filename", [AUTHORISATION_FILE, USED_AUTHORISATION_FILE])
+    def test_open_window_exempts(self, tmp_path: Path, filename: str) -> None:
+        _write(tmp_path, filename, _window())
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+    @pytest.mark.parametrize("filename", [AUTHORISATION_FILE, USED_AUTHORISATION_FILE])
+    def test_expired_window_does_not(self, tmp_path: Path, filename: str) -> None:
+        _write(tmp_path, filename, _window())
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS + 5000) is None
+
+    def test_malformed_window_does_not(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, {"sent_ms": "x"})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_no_files_does_not(self, tmp_path: Path) -> None:
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+
+class TestName:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "main",
+            "feature/x",
+            "release/3.80",
+            "release/3.80.0-rc1",
+            "release/3.80.0/x",
+            "x/release/1.2.3",
+            "",
+        ],
+    )
+    def test_only_an_exact_release_name_is_exempt(self, tmp_path: Path, name: str) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, _window())
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.0"})
+        assert authorised_release_reason(tmp_path, name, NOW_MS) is None
+
+    def test_no_name_is_never_exempt(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, _window())
+        assert authorised_release_reason(tmp_path, None, NOW_MS) is None
+
+
+class TestRequestedVersion:
+    @pytest.mark.parametrize("filename", [AUTHORISATION_FILE, USED_AUTHORISATION_FILE])
+    def test_explicit_version_must_match_the_branch(self, tmp_path: Path, filename: str) -> None:
+        _write(tmp_path, filename, {**_window(), "args": ["3.80.0"]})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+        assert authorised_release_reason(tmp_path, "release/3.81.0", NOW_MS) is None
+
+    @pytest.mark.parametrize("bump", ["major", "minor", "patch"])
+    def test_bump_keyword_means_any_version_while_open(self, tmp_path: Path, bump: str) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, {**_window(), "args": [bump]})
+        assert authorised_release_reason(tmp_path, "release/9.9.9", NOW_MS) is not None
+        assert authorised_release_reason(tmp_path, "release/9.9.9", NOW_MS + 5000) is None
+
+
+class TestUsedWindowAgainstState:
+    def test_used_window_is_ignored_while_state_names_another_version(self, tmp_path: Path) -> None:
+        _write(tmp_path, USED_AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.79.0"})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_used_window_counts_while_state_is_absent(self, tmp_path: Path) -> None:
+        _write(tmp_path, USED_AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+    def test_pending_window_counts_beside_state_for_another_version(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.79.0"})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
