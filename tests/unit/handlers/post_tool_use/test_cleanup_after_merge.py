@@ -136,14 +136,27 @@ class TestMatches:
 
 
 class TestHandle:
-    def test_act_deletes_the_merged_branch_and_prints_the_restore_line(self, repo: Path) -> None:
+    def test_act_deletes_the_merged_branch_and_prints_one_line_with_no_restore(
+        self, repo: Path
+    ) -> None:
         tip = _merge(repo, "feat")
         result = _handler("act").handle(_input("git merge --no-ff feat", repo))
         assert result.decision == Decision.ALLOW
         assert "feat" not in _branches(repo)
         text = "\n".join(result.context)
-        assert f"git branch feat {tip}" in text
+        assert f"feat at {tip[:12]}, held by main" in text
+        assert "git branch feat" not in text
         assert "Deleted branch(es): feat" in text
+
+    def test_the_explain_text_and_acceptance_test_promise_no_restore_line(self) -> None:
+        handler = _handler("act")
+        texts = [handler.get_claude_md() or ""]
+        for test in handler.get_acceptance_tests():
+            texts += [test.title, test.description, test.harness_cannot_produce or ""]
+        joined = "\n".join(texts)
+        assert "restore" not in joined.lower()
+        assert "git branch <name> <sha>" not in joined
+        assert "holds" in joined or "holder" in joined
 
     def test_advise_keeps_the_branch_and_prints_the_delete_command(self, repo: Path) -> None:
         _merge(repo, "feat")

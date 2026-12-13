@@ -265,16 +265,15 @@ class TestStaleTrackingDefaultIsNamed:
         assert "may have been merged" not in problem
         assert "moved ahead" not in problem
 
-    def test_a_remote_without_the_default_says_so(self, repo: Path, tmp_path: Path) -> None:
+    def test_a_remote_without_the_default_refuses_before_judging(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """The live default read finds no branch behind the remote's HEAD: nothing is judged."""
         _pushed_branch(repo, "feat", merge=False)
         _git(tmp_path / "remote.git", "update-ref", "-d", "refs/heads/main")
         proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
         assert proof.tips == {}
-        problem = proof.problems["feat"]
-        assert "not merged" in problem
-        assert "origin has no `main` branch now" in problem
-        assert "`git fetch origin`" in problem
-        assert "could not be read" not in problem
+        assert "could not be read live" in proof.problems["feat"]
 
     def test_the_shared_listing_budget_is_load_scaled_and_capped(self, repo: Path) -> None:
         _pushed_branch(repo, "novel", merge=False)

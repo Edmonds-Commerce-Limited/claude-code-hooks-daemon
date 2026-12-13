@@ -283,7 +283,7 @@ class TestRemoteDefaultDetection:
     def test_a_delete_on_another_remote_is_judged_by_that_remotes_default(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        # `other` has no recorded default here: its deletes refuse, whatever origin says.
+        # `other`'s own HEAD names another branch: its deletes refuse, whatever origin says.
         other = tmp_path / "other.git"
         _git(tmp_path, "init", "--quiet", "--bare", "-b", _DEFAULT, str(other))
         _git(repo, "remote", "add", "other", str(other))
@@ -291,11 +291,10 @@ class TestRemoteDefaultDetection:
         _git(repo, "push", "--quiet", "other", "landed", f"{_DEFAULT}:{_DEFAULT}")
         _git(repo, "checkout", "-q", _DEFAULT)
         _git(repo, "fetch", "--quiet", "other")
-        # git >= 2.48 records the remote's HEAD on fetch (followRemoteHEAD=create).
-        _git(repo, "remote", "set-head", "other", "-d")
+        _git(other, "symbolic-ref", "HEAD", "refs/heads/landed")
         proof = prove_remote_merged(repo, "other", ["landed"], _DEFAULT, BranchesConfig())
         assert proof.tips == {}
-        assert "not confirmed" in proof.problems["landed"]
+        assert "live default is `landed`" in proof.problems["landed"]
 
     def test_a_locally_moved_integration_line_tracking_ref_proves_nothing(self, repo: Path) -> None:
         config = BranchesConfig(default=_DEFAULT, integration_lines=["release/*"])

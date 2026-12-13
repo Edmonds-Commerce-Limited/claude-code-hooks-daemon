@@ -146,11 +146,12 @@ def _sweep(repo: Path, tmp_path: Path, *, dry_run: bool = False) -> CleanupRepor
 
 
 def _restorable(*reports: CleanupReport) -> set[str]:
-    """Branch names the reports print a ``git branch <name> <sha>`` restore line for."""
+    """Branch names the reports give a ``<name> at <tip>, held by <ref>`` line for."""
     found: set[str] = set()
     for report in reports:
+        assert not any("git branch" in line or "git push" in line for line in report.commands)
         for line in report.commands:
-            match = re.fullmatch(r"git branch (\S+) [0-9a-f]{40}", line)
+            match = re.fullmatch(r"(\S+) at [0-9a-f]{12}, held by \S+", line)
             if match:
                 found.add(match.group(1))
     return found
@@ -234,7 +235,9 @@ class TestFullRun:
         assert full_run.report.remaining == ()
         assert full_run.report.next_command is None
 
-    def test_every_deleted_branch_has_a_restore_line(self, full_run: _FullRun) -> None:
+    def test_every_deleted_branch_has_one_report_line_and_no_restore_line(
+        self, full_run: _FullRun
+    ) -> None:
         assert _restorable(full_run.report) >= set(full_run.report.deleted)
 
     def test_a_second_run_has_nothing_left_to_do(self, full_run: _FullRun) -> None:
