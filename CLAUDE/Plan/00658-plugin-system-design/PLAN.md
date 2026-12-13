@@ -144,6 +144,11 @@ a language change still pays.
 - [ ] ⬜ **Task 1.7**: Commit the benchmark scripts as `scripts/perf/` tools with tests, and record a baseline and a
   budget for each of the four numbers in `CLAUDE/Performance/`.
 
+**Worktree provisioning gap (found during round 2):** a plan worktree such as `untracked/worktrees/plugin-system-design`
+has no venv of its own, so the pre-push hook warns `resolve_venv: no usable venv found` (the push still goes through).
+The bench scripts ran on the workspace venv through `PYTHONPATH`. Any script promoted to `scripts/perf/` (Task 1.7)
+must not assume a per-worktree venv, or worktree creation must provision one.
+
 **Exit criteria:** every number above comes from a committed, re-runnable script; each of idle memory, per-call memory,
 per-call latency and disk I/O has a recorded baseline and a budget; the forwarder hop is gone and re-measured.
 
