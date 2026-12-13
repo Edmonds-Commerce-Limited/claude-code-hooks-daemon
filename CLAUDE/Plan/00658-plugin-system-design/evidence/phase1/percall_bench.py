@@ -258,4 +258,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Archival record of the round-2 run. Its start path can adopt a daemon that is already
+    # running and then stop it, so it refuses to run; scripts/perf/percall_bench.py replaces it.
+    raise SystemExit(
+        "archival evidence script: run scripts/perf/percall_bench.py instead "
+        "(it only ever stops a daemon it started itself)"
+    )

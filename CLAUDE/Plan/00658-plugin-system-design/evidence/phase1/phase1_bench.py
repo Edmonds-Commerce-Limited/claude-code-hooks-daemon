@@ -418,4 +418,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Archival record of the round-1 run. It takes a PID from the pid file and can signal a
+    # daemon it did not start, so it refuses to run; scripts/perf/percall_bench.py replaces it.
+    raise SystemExit(
+        "archival evidence script: run scripts/perf/percall_bench.py instead "
+        "(it only ever stops a daemon it started itself)"
+    )

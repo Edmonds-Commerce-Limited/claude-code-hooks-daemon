@@ -131,18 +131,29 @@ a language change still pays.
   wiring, not a rewrite, and it is already Plan 00652 Task 2.3 (H3); it ships there, and this roadmap tracks it.
   Design: [DESIGN-relay-direct.md](DESIGN-relay-direct.md).
 
-- [ ] ⬜ **Task 1.2**: A valid live per-call run, with real session fields and each response checked.
+- [x] ✅ **Task 1.2**: A valid live per-call run, with real session fields and each response checked. Done on an
+  isolated instance of main, with 900 of 900 responses checked
+  ([261213-phase1-measurements-r2.md](subagent-reports/261213-phase1-measurements-r2.md)). A per-call run on the live
+  daemon's socket waits until after the v3.80.0 release.
 
 - [ ] ⬜ **Task 1.3**: The live daemon's growth across a working day: hourly RSS samples and `tracemalloc` snapshots.
 
-- [ ] ⬜ **Task 1.4**: The subprocess-spawning handlers: child CPU when they fire, and how often in a real session.
+- [ ] 🔄 **Task 1.4**: The subprocess-spawning handlers: child CPU when they fire, and how often in a real session.
+  Measured for every handler the payloads trigger
+  ([261213-phase1-tasks-1.4-1.7.md](subagent-reports/261213-phase1-tasks-1.4-1.7.md)). Still open: what starts the
+  per-prompt scratch `git grep` (about 2 s of child CPU per prompt), the Stop's fixed 3 s wait, and the handlers the
+  payloads did not trigger (teamchat seat probes, `gh`, eslint).
 
-- [ ] ⬜ **Task 1.5**: Start-up CPU and the import breakdown on a quiet host, compared with #457's 1.9 s.
+- [x] ✅ **Task 1.5**: Start-up CPU and the import breakdown on a quiet host, compared with #457's 1.9 s. 1.72 s CPU;
+  78% of import time is the daemon's own modules (round 2 report).
 
-- [ ] ⬜ **Task 1.6**: The relay's idle RSS and per-call memory and latency.
+- [x] ✅ **Task 1.6**: The relay's idle RSS and per-call memory and latency. 576 KiB while running, nothing resident
+  at idle; the relay adds about 1 ms, and the forwarder hop about 6 ms (round 2 report).
 
-- [ ] ⬜ **Task 1.7**: Commit the benchmark scripts as `scripts/perf/` tools with tests, and record a baseline and a
-  budget for each of the four numbers in `CLAUDE/Performance/`.
+- [x] ✅ **Task 1.7**: Commit the benchmark scripts as `scripts/perf/` tools with tests, and record a baseline and a
+  budget for each of the four numbers in `CLAUDE/Performance/`. Done, independently reviewed (one blocking finding,
+  fixed and re-reviewed); the budget in `CLAUDE/Performance/daemon-budget.json` is recorded but not yet gated. The
+  old `evidence/phase1/` benches that start a daemon now refuse to run.
 
 **Worktree provisioning gap (found during round 2):** a plan worktree such as `untracked/worktrees/plugin-system-design`
 has no venv of its own, so the pre-push hook warns `resolve_venv: no usable venv found` (the push still goes through).
