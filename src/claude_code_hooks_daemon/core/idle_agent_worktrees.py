@@ -23,7 +23,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.agent_ownership import (
     canonical_path,
     in_harness_directory,
-    running_holds,
+    read_running_holds,
 )
 from claude_code_hooks_daemon.core.branch_cleanup import _remove_worktree, worktree_blockers
 from claude_code_hooks_daemon.core.branch_handover import (
@@ -131,7 +131,17 @@ def reap_idle_agent_worktrees(
     ]
     if not candidates:
         return HandoverRemoval()
-    holds = running_holds(untracked if untracked is not None else get_untracked_dir(repo), repo)
+    holds = read_running_holds(
+        untracked if untracked is not None else get_untracked_dir(repo), repo
+    )
+    if holds is None:
+        unknown = [
+            f"{r.path}: the work queue is unreadable, so a running agent cannot be ruled out"
+            for r in candidates
+        ]
+        for line in unknown:
+            logger.info("idle agent worktree kept %s", line)
+        return HandoverRemoval(kept=tuple(unknown))
     containment = _Containment(repo, config)
     live: Mapping[str, str] | None = None
     removed: list[Path] = []

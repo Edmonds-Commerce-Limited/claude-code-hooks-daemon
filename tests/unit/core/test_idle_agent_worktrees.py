@@ -149,6 +149,16 @@ def test_kept_when_a_running_work_queue_agent_owns_it(repo: Path) -> None:
     assert tree.exists()
 
 
+def test_kept_when_the_work_queue_is_unreadable(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An unreadable queue cannot say that no agent is running (B10): keep, never remove.
+    tree = _agent_tree(repo)
+    monkeypatch.setattr(idle_agent_worktrees, "read_running_holds", lambda untracked, root: None)
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
 def test_kept_when_locked(repo: Path) -> None:
     tree = _agent_tree(repo)
     _git(repo, "worktree", "lock", str(tree))
