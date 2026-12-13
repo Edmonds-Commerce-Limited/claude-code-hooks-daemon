@@ -11141,3 +11141,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665 gaps C7 and C2.
 
 **Status**: ⬜ Open. Wanted: reflow the docstring, unpack the tuple into named values, and assert on a structured part of the guidance instead of a split.
+
+### N984 — an agent branch's creator record dies with its local copy
+
+**Source**: Plan 00665 acceptance re-walk of A3 on release a06ba1eab, 13 December 2026.
+
+**Evidence**: an agent branch's creator and touched records live in its `branch.<name>.*` git config, so deleting the local branch also deletes the record. If the branch was pushed and is unmerged, its remote copy then ends in none of A3's three states, and the stop guard has nothing to judge. For v3.80.0 the coordinator chose the smaller fix: local deletes of such a branch are refused outside the removal vote, and branch-sweep names a remote agent branch that has no creator record.
+
+**Severity**: MEDIUM. With the v3.80.0 refusal and sweep naming in place, an orphan is never silent, but the record itself can still be lost by any path outside the daemon.
+
+**Related**: Plan 00665 criterion A3; gaps F1 and F2.
+
+**Status**: ⬜ Open. Wanted: keep the agent-branch record in a session-scoped file outside the branch's config, and have the stop guard check each recorded branch against the remote.
