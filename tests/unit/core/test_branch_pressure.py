@@ -189,14 +189,30 @@ class TestCreationIsABackstop:
 
 class TestStopJudgesOwnOpenBranches:
     def test_own_branch_in_an_over_cap_pool_denies(self, repo: Path, untracked: Path) -> None:
-        # Plan 00665 C7: the stop holds only past cap + creation_grace, so the grace is 0 here.
+        # Plan 00665 C7: the stop holds only past cap + creation_grace, so with cap 1 and
+        # the default grace of 2 the pool must hold four open branches.
+        _open(repo, "mine", touched=True)
+        for name in ("theirs-a", "theirs-b", "theirs-c"):
+            _open(repo, name)
+        decision = _stop(repo, untracked, _config(1))
+        assert decision.reason is not None
+        assert "mine" in decision.reason
+        assert "open pool over cap" in decision.reason
+        assert "theirs" not in decision.reason
+
+    def test_own_branch_in_a_pool_within_the_grace_is_not_denied(
+        self, repo: Path, untracked: Path
+    ) -> None:
+        _open(repo, "mine", touched=True)
+        _open(repo, "theirs")
+        assert _stop(repo, untracked, _config(1)).reason is None
+
+    def test_own_branch_over_cap_denies_with_no_grace(self, repo: Path, untracked: Path) -> None:
         _open(repo, "mine", touched=True)
         _open(repo, "theirs")
         decision = _stop(repo, untracked, _config(1, {"creation_grace": 0}))
         assert decision.reason is not None
         assert "mine" in decision.reason
-        assert "open pool over cap" in decision.reason
-        assert "theirs" not in decision.reason
 
     def test_a_pool_at_the_cap_is_not_over_it(self, repo: Path, untracked: Path) -> None:
         _open(repo, "mine", touched=True)
