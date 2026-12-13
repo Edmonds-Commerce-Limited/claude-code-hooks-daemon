@@ -386,10 +386,22 @@ def test_pr_merge_delete_is_refused_when_the_remote_tip_cannot_be_read_live(
 ) -> None:
     fake = _FakeGh(_pr("unmerged", base="main", oid=_tip(clone, "unmerged")))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    live = "claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git.live_remote_listing"
-    with patch(live, return_value=({}, ["unreachable"])):
+    module = "claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git"
+    with (
+        patch(f"{module}.live_remote_listing", return_value=({}, ["unreachable"])),
+        patch(f"{module}.prove_remote_merged") as proof,
+    ):
         result = handler.handle(_input("gh pr merge 12 -d", clone))
     assert result.decision == "deny"
+    assert "live tip" in (result.reason or "")
+    proof.assert_not_called()
+
+
+def test_pr_merge_delete_refusal_suggests_matching_the_head_commit(clone: Path) -> None:
+    fake = _FakeGh(_pr("unmerged", base="feature-x"))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    result = handler.handle(_input("gh pr merge 12 -d", clone))
+    assert "--match-head-commit" in (result.reason or "")
 
 
 @pytest.mark.parametrize(

@@ -2829,12 +2829,43 @@ def _merge_lands_the_head(base: str, name: str, default: str, branches: Branches
     return base == default or matches_any_glob(base, branches.integration_lines)
 
 
-def _remote_tip_is(directory: Path, remote: str, name: str, oid: str | None) -> bool:
-    """Whether ``remote``'s live branch ``name`` is at commit ``oid``; a doubt counts as no."""
+#: The seconds of the guard's chain deadline its remote reads may use between them.
+_REMOTE_READ_BUDGET: Final[float] = float(
+    Timeout.CHAIN_DEADLINE_DEFAULT - Timeout.CHAIN_DEADLINE_HANDLER_MARGIN_SECONDS
+)
+_MATCH_HEAD_HINT: Final[str] = (
+    "`gh pr merge --match-head-commit <head commit>` makes the merge itself refuse when the "
+    "head has moved"
+)
+
+
+def _remote_tip_check(
+    directory: Path, remote: str, name: str, oid: str | None, started: float
+) -> tuple[bool, str | None]:
+    """``(at_head, problem)``: whether ``remote``'s live branch ``name`` is at commit ``oid``.
+
+    ``problem`` is set when the live tip could not be read within what is left of the
+    guard's shared remote budget (``started`` is when its first remote read began); the
+    caller then refuses without asking the remote again. A tip that was read and differs
+    is ``(False, None)``: the ordinary proof judges it.
+    """
     if oid is None:
-        return False
-    tips, failures = live_remote_listing(directory, remote, [name], timeout=proof_listing_timeout())
-    return not failures and tips.get(name) == oid
+        return False, None
+    remaining = _REMOTE_READ_BUDGET - (time.monotonic() - started)
+    problem = f"the live tip of `{name}` on {remote} could not be read"
+    if remaining <= 0:
+        return False, f"{problem} within the time the check has"
+    tips, failures = live_remote_listing(
+        directory, remote, [name], timeout=min(proof_listing_timeout(), remaining)
+    )
+    if failures:
+        return False, f"{problem} ({'; '.join(failures)})"
+    return tips.get(name) == oid, None
+
+
+def _merges_a_pull_request(routes: Sequence[GhDeleteRoute]) -> bool:
+    """Whether any of ``routes`` is a ``gh pr merge``."""
+    return any(route.kind == PR_MERGE for route in routes)
 
 
 def _remote_delete_note(
@@ -2869,6 +2900,7 @@ def _remote_delete_note(
     problems: list[str] = []
     # Every branch ANY delete in this command makes: none may vouch for another's content.
     batch = {branch_name(ref) for deletion in deletions for ref in deletion.refs}
+    started = time.monotonic()
     for deletion in deletions:
         directory, remote = deletion.directory, deletion.remote
         if deletion.local_problem is not None:
@@ -2896,13 +2928,19 @@ def _remote_delete_note(
             problem = named_ref_problem(remote, ref, default, branches)
             if problem is not None:
                 problems.append(problem)
-            elif (
-                deletion.lands_on is not None
-                and _merge_lands_the_head(deletion.lands_on, branch_name(ref), default, branches)
-                and _remote_tip_is(directory, remote, branch_name(ref), deletion.head_oid)
-            ):
                 continue
-            elif branch_name(ref) not in judged:
+            if deletion.lands_on is not None and _merge_lands_the_head(
+                deletion.lands_on, branch_name(ref), default, branches
+            ):
+                at_head, tip_problem = _remote_tip_check(
+                    directory, remote, branch_name(ref), deletion.head_oid, started
+                )
+                if tip_problem is not None:
+                    problems.append(tip_problem)
+                    continue
+                if at_head:
+                    continue
+            if branch_name(ref) not in judged:
                 judged.append(branch_name(ref))
         if judged:
             # The same proof `branch-sweep --clean --remote` uses (Plan 00571).
@@ -2920,6 +2958,7 @@ def _remote_delete_note(
             f"`{_REJECT_REMOTE}` (an independent reviewer's verdict) or a human's approval. "
             "The default branch, an exempt or protected name and any tag are left in place "
             "(after a `git fetch` and a retry, where the reason above names a stale fetch)."
+            + (f" For a merge: {_MATCH_HEAD_HINT}." if _merges_a_pull_request(gh_routes) else "")
         )
     return (
         "Not deleted: " + "; ".join(problems) + ". A remote branch that is already merged into "
