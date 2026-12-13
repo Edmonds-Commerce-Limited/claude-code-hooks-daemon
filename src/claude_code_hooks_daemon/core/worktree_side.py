@@ -571,43 +571,73 @@ def prune_sparing_other_side(
 _PER_WORKTREE_REFS: Final[tuple[str, ...]] = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")
 _HEX: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _SHA_LENGTHS: Final[frozenset[int]] = frozenset({40, 64})
-#: The admin-dir files a prune deletes that can hold the only record of a commit.
-_HEAD_FILE: Final[str] = "HEAD"
-_HEAD_LOG: Final[str] = "logs/HEAD"
+#: Git calls made per gone detached-candidate record to learn what its prune deletes.
+_ADMIN_GIT_CALLS: Final[int] = 4
 
 
 def _is_sha(text: str) -> bool:
     return len(text) in _SHA_LENGTHS and _HEX.issuperset(text)
 
 
-def _admin_commits(admin_dir: Path) -> tuple[str, ...]:
-    """Every commit a registration's own files name: its HEAD and each HEAD-reflog entry.
+def _admin_git(repo: Path, admin_dir: Path, timeout: float, *args: str) -> str:
+    """Run git against one registration's admin dir and return stdout.
 
-    The prune deletes both files. A symbolic HEAD names no commit itself (a branch
-    keeps its own), but its reflog entries are still read. All-zero ids (an entry
-    that created or deleted a ref) name nothing.
+    Git reads the registration's HEAD, reflog and per-worktree refs itself, so
+    the answer is right on any ref backend.
 
     Raises:
-        OSError: If a file that exists cannot be read.
-        ValueError: If HEAD is neither a ``ref:`` line nor a commit id, or a reflog
-            line has no commit ids.
+        ValueError: If git fails or times out.
+    """
+    result = run_git(repo, f"--git-dir={admin_dir}", *args, timeout=timeout)
+    if result.returncode != 0:
+        raise ValueError(f"git {args[0]} failed ({result.stderr.strip()[:200]})")
+    return result.stdout
+
+
+def _admin_commits(repo: Path, admin_dir: Path, timeout: float) -> tuple[str, ...]:
+    """Every commit a registration's own record names, as git reports them.
+
+    A prune deletes the registration's HEAD, its HEAD reflog and its per-worktree
+    refs (:data:`_PER_WORKTREE_REFS`); any of them can be the only holder of a
+    commit. A symbolic HEAD names no commit itself (a branch keeps its own), but
+    its reflog is still read. All-zero ids name nothing.
+
+    Raises:
+        ValueError: If git fails, or reports something that is not a commit id.
     """
     commits: dict[str, None] = {}
-    head = (admin_dir / _HEAD_FILE).read_text(encoding="utf-8").strip()
-    if not head.startswith("ref:"):
-        if not _is_sha(head):
-            raise ValueError(f"HEAD is not a commit id: {head[:80]!r}")
-        commits[head] = None
-    try:
-        log = (admin_dir / _HEAD_LOG).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        log = ""
-    for line in log.splitlines():
-        fields = line.split("\t", 1)[0].split()
-        if len(fields) < 2 or not (_is_sha(fields[0]) and _is_sha(fields[1])):
-            raise ValueError(f"unreadable HEAD reflog line: {line[:80]!r}")
-        if fields[1].strip("0"):
-            commits[fields[1]] = None
+
+    def take(text: str) -> None:
+        for word in text.split():
+            if not _is_sha(word):
+                raise ValueError(f"not a commit id: {word[:80]!r}")
+            if word.strip("0"):
+                commits[word] = None
+
+    symbolic = run_git(
+        repo, f"--git-dir={admin_dir}", "symbolic-ref", "-q", "HEAD", timeout=timeout
+    )
+    if symbolic.returncode not in (0, 1):
+        raise ValueError(f"git symbolic-ref failed ({symbolic.stderr.strip()[:200]})")
+    # Git reads a HEAD reflog only through a HEAD that resolves to a commit.
+    head = run_git(
+        repo, f"--git-dir={admin_dir}", "rev-parse", "--verify", "-q", "HEAD", timeout=timeout
+    )
+    if head.returncode != 0:
+        raise ValueError("HEAD names no commit (a deleted branch?), so its reflog cannot be read")
+    if symbolic.returncode == 1:
+        take(head.stdout)
+    take(_admin_git(repo, admin_dir, timeout, "reflog", "show", "--format=%H", "HEAD"))
+    take(
+        _admin_git(
+            repo,
+            admin_dir,
+            timeout,
+            "for-each-ref",
+            "--format=%(objectname)",
+            *_PER_WORKTREE_REFS,
+        )
+    )
     return tuple(commits)
 
 
@@ -630,14 +660,15 @@ def _unheld_detached_heads(
     """
     unheld: dict[Path, str] = {}
     commits: dict[Path, tuple[str, ...]] = {}
-    for item in listing.classified:
-        if item.side is not WorktreeSide.TRULY_GONE:
-            continue
+    gone = [item for item in listing.classified if item.side is WorktreeSide.TRULY_GONE]
+    for index, item in enumerate(gone):
         path = item.record.path
+        left = (len(gone) - index) * _ADMIN_GIT_CALLS + _GIT_CALLS - 2
+        step = budget.share(left, "the reachability check")
         try:
-            found = _admin_commits(_admin_dir(listing.common_git_dir, item.record))
+            found = _admin_commits(repo, _admin_dir(listing.common_git_dir, item.record), step)
         except (OSError, ValueError) as exc:
-            unheld[path] = f"its HEAD files could not be read ({exc})"
+            unheld[path] = f"its HEAD, reflog or per-worktree refs could not be read ({exc})"
         else:
             if found:
                 commits[path] = found
