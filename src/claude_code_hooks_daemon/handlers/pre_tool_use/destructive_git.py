@@ -2825,7 +2825,7 @@ def _remote_delete_note(
             targets = _remote_delete_targets(run) if run.subcommand == _PUSH else None
             if targets is not None:
                 pushes.append((run, *targets))
-        gh_routes = gh_delete_routes(command)
+        gh_routes = gh_delete_routes(command, cwd)
         deletions = [
             _RemoteDeletion(_placed_directory(run, cwd), remote, refs)
             for run, remote, refs in pushes
@@ -3212,7 +3212,8 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
 
     def _rule_ids(self, command: str, hook_input: dict[str, Any]) -> list[str]:
         """Every distinct RuleID the command meets: the patterns, then the readings."""
-        gh_deletes = [RuleID.GIT_PUSH_DELETE_REMOTE] if names_a_gh_delete(command) else []
+        names_gh = names_a_gh_delete(command, self._payload_cwd(hook_input))
+        gh_deletes = [RuleID.GIT_PUSH_DELETE_REMOTE] if names_gh else []
         return list(
             dict.fromkeys(
                 [
@@ -3345,13 +3346,21 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return Path(cwd)
         return ProjectContext.project_root()
 
+    @classmethod
+    def _payload_cwd(cls, hook_input: dict[str, Any]) -> Path | None:
+        """The directory the command starts in, or None when it cannot be told."""
+        try:
+            return cls._cwd(hook_input)
+        except RuntimeError:
+            return None
+
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Check if this is a destructive git command."""
         command = get_bash_command(hook_input)
         if not command:
             return False
         # A `gh` route deletes a remote branch with no `git` in the command at all.
-        if names_a_gh_delete(command):
+        if names_a_gh_delete(command, self._payload_cwd(hook_input)):
             return True
         if "git" not in command.lower():
             return False
