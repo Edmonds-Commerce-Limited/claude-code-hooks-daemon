@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE, local_fix_routes
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
@@ -395,9 +395,18 @@ def _where(record: BranchRecord) -> str:
     return f", worktree {record.worktree}" + (f" ({note})" if note else "")
 
 
-def push_command(record: BranchRecord, config: BranchesConfig) -> str:
-    """The one command that secures a branch no remote holds."""
-    return f"git push -u {config.remote} {record.name}"
+def secure_action(record: BranchRecord, inventory: BranchInventory) -> str:
+    """How to secure a branch no remote holds: local routes only, never a push.
+
+    This report cannot read ``branch.<name>.pushRemote``, so it never offers a push (a
+    push would publish a branch the owner may have kept private); a branch that already
+    has an upstream is updated by its owner's own ``git push``.
+    """
+    return local_fix_routes(
+        record.name,
+        inventory.default_branch,
+        daemon_cli_command_for_docs("branch-reject", "request", record.name),
+    )
 
 
 def delete_action(
@@ -520,7 +529,7 @@ def _nowhere_scope(inventory: BranchInventory, config: BranchesConfig) -> str:
 def _nowhere_line(record: BranchRecord, inventory: BranchInventory, config: BranchesConfig) -> str:
     return (
         f"CONTAINED NOWHERE: {record.name} ({_age(record)}{_where(record)}): "
-        f"{_nowhere_scope(inventory, config)}. Secure it: {push_command(record, config)}"
+        f"{_nowhere_scope(inventory, config)}. Secure it locally: {secure_action(record, inventory)}"
     )
 
 
@@ -864,7 +873,7 @@ def _record_json(
     if group in {"merged", "patch-equivalent", "park-carried"}:
         action = delete_action(record, inventory, config, remote_proven)
     elif group == "contained-nowhere":
-        action = push_command(record, config)
+        action = secure_action(record, inventory)
     document: dict[str, Any] = {
         "name": record.name,
         "state": record.state.value,

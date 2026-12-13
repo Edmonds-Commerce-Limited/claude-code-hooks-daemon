@@ -17,7 +17,7 @@ from typing import Any, Final, cast
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE, local_fix_routes
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
@@ -545,8 +545,10 @@ _BRANCH_DELETE_VERBOSE: Final[str] = (
     "deletes do not count), judged in the repository the command runs in (`git -C <dir>` "
     "and a `cd` in the same command are honoured). Anything the check cannot establish is "
     "denied. With `branches.force_removal.mode: off` only remote-tracking refs count.\n\n"
-    "To proceed: push each branch named below (`git push -u origin <name>`) or merge it, "
-    "then retry. `git branch -d` (lowercase) remains the merge-checked delete."
+    "To proceed: merge each branch named below into its target branch, or file the "
+    f"no-value vote for it (`{_REJECT_REQUEST}`), then retry. Nothing is pushed: a push "
+    "would publish a branch no remote holds. `git branch -d` (lowercase) remains the "
+    "merge-checked delete."
 )
 _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "`git worktree remove` deletes the worktree directory. Even without `--force` git "
@@ -674,7 +676,8 @@ _LITERAL_BRANCH_NAME: Final[re.Pattern[str]] = LITERAL_BRANCH_NAME
 # Command and process substitution can run a git command this reading never sees.
 _SUBSTITUTION: Final[re.Pattern[str]] = re.compile(r"\$\(|`|[<>]\(")
 _UNVERIFIED_ADVICE: Final[str] = (
-    "Name each branch literally, push it first (`git push -u origin <name>`), then retry."
+    "Name each branch literally, merge it or file the no-value vote for it "
+    f"(`{_REJECT_REQUEST}`) first, then retry."
 )
 
 
@@ -914,7 +917,6 @@ class _ForceRemovalJudge:
             directory = self._place(run)
             if not names:
                 raise _Unverifiable("it names no branch")
-            where = "" if directory == self._cwd else f"-C {directory} "
             for name in names:
                 if not _LITERAL_BRANCH_NAME.fullmatch(name):
                     raise _Unverifiable(f"`{name}` is not a literal branch name")
@@ -927,7 +929,11 @@ class _ForceRemovalJudge:
                         rule_id=RuleID.GIT_BRANCH_FORCE_DELETE,
                         directory=directory,
                         tip=_commit_of(directory, branch_ref(name)),
-                        advice=f"push it: `git {where}push -u origin {name}`",
+                        advice=local_fix_routes(
+                            name,
+                            None,
+                            daemon_cli_command_for_docs("branch-reject", "request", name),
+                        ),
                     )
                 )
 
@@ -2954,8 +2960,8 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         RuleID.GIT_BRANCH_FORCE_DELETE,
         "`git branch -D` / `git update-ref -d refs/heads/<name>` of a branch no remote holds",
         "Force-deletes a branch without a merge check; a tip on no remote loses its commits",
-        "Push the branch (`git push -u origin <name>`) and retry; a branch a remote holds "
-        "is deleted freely",
+        "Merge the branch into its target branch, or file the no-value vote "
+        f"(`{_REJECT_REQUEST}`), and retry; a branch a remote holds is deleted freely",
     ),
     (
         RuleID.GIT_COMMIT_AMEND,
@@ -3973,12 +3979,12 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 dispatch_as_bash=True,
                 description=(
                     "Blocks git branch -D unless every named branch is on a remote; "
-                    "the denial says to push first"
+                    "the denial says to merge it or file the no-value vote"
                 ),
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[
                     r"remote",
-                    r"git push -u origin",
+                    r"branch-reject request",
                 ],
                 safety_notes="Uses non-existent branch - and bash -n -c only parses the command, never executes it",
                 test_type=TestType.BLOCKING,
@@ -4062,7 +4068,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[
                     r"remote",
-                    r"git push -u origin",
+                    r"branch-reject request",
                 ],
                 safety_notes="Uses non-existent branch - and bash -n -c only parses the command, never executes it",
                 test_type=TestType.BLOCKING,

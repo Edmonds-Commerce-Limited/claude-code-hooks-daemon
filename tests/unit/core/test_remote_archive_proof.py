@@ -99,12 +99,13 @@ class TestSweepRemoteProof:
         assert "CONTAINED NOWHERE: archived " not in text
         assert "CONTAINED NOWHERE: unpushed" in text
 
-    def test_checked_remote_that_holds_nothing_still_advises_push(
+    def test_checked_remote_that_holds_nothing_advises_local_routes_only(
         self, scratch: archive_remote.ArchiveRepo
     ) -> None:
         inventory = build_inventory(scratch.clone, _CONFIG, now=NOW, remote_refs=_listing(scratch))
         text = "\n".join(branch_sweep.render_report(inventory, _CONFIG, cap=5))
-        assert "git push -u origin unpushed" in text
+        assert "git merge --no-ff unpushed" in text
+        assert "git push" not in text
         assert "the remote was checked" in text
 
     def test_a_failed_listing_falls_back_and_says_so(

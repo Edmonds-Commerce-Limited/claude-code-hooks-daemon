@@ -306,7 +306,7 @@ class BranchSweepHandler(SessionStartHandlerBase):
             "## branch_sweep — branches that need attention\n\n"
             "At SessionStart the branch inventory is summarised: a branch whose commits no "
             "fetched remote-tracking ref holds is named on EVERY session start as "
-            "`CONTAINED NOWHERE`, with the `git push -u` that secures it (the summary makes no "
+            "`CONTAINED NOWHERE`, with the local routes that secure it (merge it, or the no-value vote; nothing is published) (the summary makes no "
             "network call, so a remote that holds it outside `refs/heads` is not seen; "
             "`branch-sweep` and `delete-branch` ask the remote once); on a new session it also names dormant "
             "branches, work branches more than `branches.sweep.behind_threshold` commits "

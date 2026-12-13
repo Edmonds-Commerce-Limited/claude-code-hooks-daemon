@@ -46,6 +46,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_covers_tip,
     park_expired,
     read_park_record,
+    resolve_push_target,
 )
 from claude_code_hooks_daemon.core.branch_records import (
     creator_is_agent,
@@ -1125,7 +1126,7 @@ def _branch_findings(
                 record.name,
                 StopCheck.UNPUSHED,
                 tip,
-                _unpushed_commands(record, inventory, config),
+                _unpushed_commands(repo, record, inventory, config),
                 advisory=mode == "advise",
             )
         )
@@ -1190,14 +1191,26 @@ def _filed_finding(
 
 
 def _unpushed_commands(
-    record: BranchRecord, inventory: BranchInventory, config: BranchesConfig
+    repo: Path, record: BranchRecord, inventory: BranchInventory, config: BranchesConfig
 ) -> tuple[str, ...]:
-    """Push the branch; in single-branch mode a named branch lands on the default instead."""
+    """Local routes first: merge the branch, or file the no-value vote; nothing is published.
+
+    A push line follows only for a branch that already has an upstream and whose push
+    remote resolves (no ``branch.<name>.pushRemote`` block). In single-branch mode a named
+    branch lands on the default instead.
+    """
     name = shlex.quote(record.name)
     remote = shlex.quote(config.remote)
     default = inventory.default_branch
     if not config.single_branch or default is None or record.name == default:
-        return (f"git push -u {remote} {name}",)
+        local = (
+            f"on {shlex.quote(default or 'its target branch')}: git merge --no-ff {name}",
+            daemon_cli_command_for_docs("branch-reject", "request", record.name),
+        )
+        if record.upstream is None:
+            return local
+        target, _ = resolve_push_target(repo, record.name, config.remote)
+        return local if target is None else (*local, f"git push {shlex.quote(target)} {name}")
     return (
         f"on {shlex.quote(default)}: git merge --no-ff {name} && git push {remote} "
         f"{shlex.quote(default)}",
