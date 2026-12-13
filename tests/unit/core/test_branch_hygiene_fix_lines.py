@@ -9,9 +9,11 @@ refusal gives the agent. The table is compared with the rule registry, so a new
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,17 +25,25 @@ from claude_code_hooks_daemon.config.models import (
     BranchParkedConfig,
     BranchWipConfig,
 )
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.core import branch_inventory
 from claude_code_hooks_daemon.core import branch_stop_gate as gate
 from claude_code_hooks_daemon.core.branch_creation import creation_report
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
+from claude_code_hooks_daemon.core.branch_keep import KEEP_NOTES_REF
 from claude_code_hooks_daemon.core.branch_removal_request import FiledRemoval, RemovalNotFiled
 from claude_code_hooks_daemon.core.branch_stop_gate import decide_stop
 from claude_code_hooks_daemon.core.branch_sweep import render_report, report_json, session_summary
+from claude_code_hooks_daemon.daemon.cli import apply_global_project_root, build_parser
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
 )
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
+from claude_code_hooks_daemon.handlers.stop.branch_stop_guard import BranchStopGuardHandler
+from claude_code_hooks_daemon.handlers.subagent_stop.branch_subagent_stop_guard import (
+    BranchSubagentStopGuardHandler,
+)
 from tests.unit.core.test_branch_stop_guard_removal import AGENT, SESSION, _git, _work, repo
 
 __all__ = ["repo"]
@@ -58,18 +68,35 @@ _FORBIDDEN = {
     "a ref delete": re.compile(r"\bupdate-ref\s+-d\b"),
 }
 
-#: R-BRANCH rules that are not a refusal to lose or publish an unmerged branch.
+#: Branch-hygiene rules that are not a refusal to lose or publish an unmerged branch.
 _NO_ROW_NEEDED = {
     RuleID.BRANCH_SINGLE_BRANCH_MODE: "refuses a branch creation; the fix is commit on the default",
-    RuleID.BRANCH_REJECT_DISPATCH: "gates a reviewer dispatch; it names no fix for a branch",
+    RuleID.BRANCH_REJECT_DISPATCH: "gates a reviewer dispatch, not a branch's loss or publication",
 }
+
+
+def _registry_branch_rules() -> set[str]:
+    """Every ``R-BRANCH-*`` member of the RuleID registry."""
+    return {
+        value
+        for value in vars(RuleID).values()
+        if isinstance(value, str) and value.startswith("R-BRANCH-")
+    }
+
+
+def _git_input(repo: Path, stdin: str, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, input=stdin
+    ).stdout
 
 
 def _unpublished_work(repo: Path, tmp_path: Path) -> None:
     """``work`` (unmerged, never pushed), plus a parked and a merged branch for the pools."""
     _work(repo, "work", creator=f"{SESSION}:{AGENT}")
     _work(repo, "work2", creator=f"{SESSION}:{AGENT}")
-    tree = _git(repo, "rev-parse", "main^{tree}").strip()
+    # `held` carries a file main lacks, so deleting it would lose content, not just a label.
+    blob = _git_input(repo, "held work\n", "hash-object", "-w", "--stdin").strip()
+    tree = _git_input(repo, f"100644 blob {blob}\theld.txt\n", "mktree").strip()
     main = _git(repo, "rev-parse", "main").strip()
     unique = _git(repo, "commit-tree", tree, "-p", main, "-m", "held work").strip()
     parked = _git(
@@ -202,20 +229,51 @@ ROWS: dict[str, Row] = {
 }
 
 
-def _registered_branch_rules() -> set[str]:
-    return {
-        value
-        for value in vars(RuleID).values()
-        if isinstance(value, str) and value.startswith("R-BRANCH-")
-    }
+#: The destructive_git rules that guard a branch's deletion, local or remote. They are listed
+#: by hand because destructive_git also carries rules for resets, stashes and worktrees that
+#: are not branch hygiene; the test below checks each is still a rule that handler declares.
+_DESTRUCTIVE_BRANCH_RULES = frozenset(
+    {RuleID.GIT_BRANCH_FORCE_DELETE, RuleID.GIT_PUSH_DELETE_REMOTE}
+)
+
+
+def _declared_rule_ids(handler: Any) -> set[str]:
+    return {rule.rule_id for rule in handler.get_rules()}
+
+
+#: Every rule ID of the branch-hygiene handlers. It is DERIVED from what each handler
+#: declares (``get_rules``), so a rule added to branch_creation_guard, branch_stop_guard or
+#: branch_subagent_stop_guard appears here with no edit, and fails the test until it has a row
+#: in ROWS or a reason in _NO_ROW_NEEDED. The prefix of the ID plays no part.
+BRANCH_HYGIENE_RULES: frozenset[str] = frozenset(
+    _declared_rule_ids(BranchCreationGuardHandler())
+    | _declared_rule_ids(BranchStopGuardHandler())
+    | _declared_rule_ids(BranchSubagentStopGuardHandler())
+    | _DESTRUCTIVE_BRANCH_RULES
+)
 
 
 def test_every_branch_hygiene_rule_has_a_row() -> None:
-    registered = _registered_branch_rules()
-    missing = registered - set(ROWS) - set(_NO_ROW_NEEDED)
+    rows = {rule for rule in ROWS if rule.startswith("R-")}
+    missing = BRANCH_HYGIENE_RULES - rows - set(_NO_ROW_NEEDED)
     assert not missing, f"branch-hygiene rule IDs with no A7 row: {sorted(missing)}"
-    stale = (set(_NO_ROW_NEEDED) | {r for r in ROWS if r.startswith("R-BRANCH-")}) - registered
-    assert not stale, f"rows for rule IDs that are not registered: {sorted(stale)}"
+    stale = rows - BRANCH_HYGIENE_RULES
+    assert not stale, f"rows for rule IDs no branch-hygiene handler declares: {sorted(stale)}"
+
+
+def test_every_registry_branch_rule_has_a_row_or_a_reason() -> None:
+    registry = _registry_branch_rules()
+    assert registry, "the RuleID registry holds no R-BRANCH-* rule"
+    rows = {rule for rule in ROWS if rule.startswith("R-")}
+    unaccounted = registry - rows - set(_NO_ROW_NEEDED)
+    assert not unaccounted, f"R-BRANCH-* rule IDs with no A7 row or reason: {sorted(unaccounted)}"
+    unknown = (rows | set(_NO_ROW_NEEDED)) - registry - _DESTRUCTIVE_BRANCH_RULES
+    assert not unknown, f"rows or exemptions naming no registry rule: {sorted(unknown)}"
+
+
+def test_the_destructive_branch_rules_are_declared_by_destructive_git() -> None:
+    declared = _declared_rule_ids(DestructiveGitHandler())
+    assert _DESTRUCTIVE_BRANCH_RULES <= declared
 
 
 @pytest.mark.parametrize("rule_id", sorted(ROWS))
@@ -237,3 +295,210 @@ def test_the_fix_loses_nothing_and_publishes_nothing(
         ).stdout.strip()
         == ""
     )
+
+
+# --- running the fix lines ---------------------------------------------------------------
+
+#: A daemon route in a refusal: ``[path/]hooks-daemon <verb> <arguments>``, up to the end of
+#: the line, a backtick, a semicolon or a parenthesis.
+_DAEMON_ROUTE = re.compile(
+    r"(?:\S*/)?hooks-daemon (branch-park|delete-branch|branch-reject request|branch-sweep"
+    r"|branch-keep)([^`;()\n]*)"
+)
+
+#: A git command in a refusal, up to the same terminators.
+_GIT_ROUTE = re.compile(
+    r"(?<![\w-])git ((?:merge|switch|checkout|branch|tag|fetch|rebase|update-ref|reset|push)"
+    r"\b[^`;()\n]*)"
+)
+
+#: What an elided argument (``--reason ...``) is run with.
+_REASON = "waiting-on-review"
+
+#: What the vote's ``--reasons '<why it holds no value>'`` placeholder is run with.
+_VOTE = "--reasons 'superseded by other work'"
+
+#: A printed vote line names its reason: ``branch-reject request <name> ... --reasons ...``.
+_VOTE_LINE = re.compile(r"branch-reject request (?![-`])[^`\n;)]+")
+
+#: Routes this harness skips because they need a forge or a human, with why. None does: a
+#: vote (`branch-reject request`) is admitted and stored in-process, and a human-approved
+#: remote delete (`--approval`) is never named by a refusal for an unpublished branch. The
+#: test asserts this is empty, so a skip has to be added here, with its reason, on purpose.
+SKIPPED_ROUTES: dict[str, str] = {}
+
+#: (rule, route) pairs whose non-zero exit is the expected refusal on this repository, with
+#: why. Such a route is still checked to have lost and published nothing; every other daemon
+#: route must exit 0.
+_NO_REVIEWER_VERDICT = "unmerged content, and no reviewer verdict is on file: the delete refuses"
+_NOT_THE_CREATOR = "the seat is not the branch's creator, so it may not request its removal"
+EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
+    (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work"): _NO_REVIEWER_VERDICT,
+    (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work2"): _NO_REVIEWER_VERDICT,
+    (RuleID.BRANCH_PARKED_POOL, "hooks-daemon delete-branch held"): _NO_REVIEWER_VERDICT,
+    (
+        RuleID.GIT_BRANCH_FORCE_DELETE,
+        "hooks-daemon branch-reject request work --reasons superseded by other work",
+    ): _NOT_THE_CREATOR,
+    (
+        "session-start",
+        "hooks-daemon branch-reject request held --reasons superseded by other work",
+    ): _NOT_THE_CREATOR,
+}
+
+
+@dataclass(frozen=True)
+class Route:
+    """One actionable line of a refusal: a git command or a daemon CLI route."""
+
+    kind: str  # "git" or the daemon verb, e.g. "branch-park"
+    argv: tuple[str, ...]
+
+    def __str__(self) -> str:
+        return " ".join(("git" if self.kind == "git" else "hooks-daemon", *self.argv))
+
+
+def extract_routes(texts: list[str]) -> list[Route]:
+    """The concrete, runnable routes the texts name, de-duplicated, in order of appearance."""
+    routes: list[Route] = []
+    for text in texts:
+        found: list[tuple[int, Route]] = []
+        for match in _DAEMON_ROUTE.finditer(text):
+            # The two placeholders a person fills in: the park reason and the vote's reason.
+            arguments = match.group(2).replace("...", _REASON).replace(REASONS_ARGUMENT, _VOTE)
+            if "<" in arguments:
+                continue  # a placeholder (`<name>`): a pattern, not a command
+            verb = match.group(1)
+            found.append((match.start(), Route(verb, tuple(shlex.split(f"{verb} {arguments}")))))
+        for match in _GIT_ROUTE.finditer(text):
+            git_words = tuple(shlex.split(match.group(1)))
+            if "<" in match.group(1) or git_words[-1].startswith("-"):
+                continue  # a placeholder, or a bare option with no operand
+            found.append((match.start(), Route("git", git_words)))
+        for _, route in sorted(found, key=lambda item: item[0]):
+            if route not in routes:
+                routes.append(route)
+    return routes
+
+
+def _run_order(route: Route) -> int:
+    """Votes, parks and keeps first, then deletes, then merges, so each sees its branch.
+
+    A merge makes a branch ``merged`` and a delete removes it; run first, either would
+    leave the routes after it nothing unmerged to act on.
+    """
+    if route.kind == "git":
+        return 2
+    return 1 if route.kind == "delete-branch" or "--apply" in route.argv else 0
+
+
+def _ref_tips(repo: Path) -> dict[str, str]:
+    out = _git(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+    return dict(line.split(" ", 1) for line in out.splitlines())
+
+
+def _reachable(repo: Path) -> set[str]:
+    return set(_git(repo, "rev-list", "--all").split())
+
+
+def _is_ancestor(repo: Path, old: str, new: str) -> bool:
+    return (
+        subprocess.run(
+            ["git", "-C", str(repo), "merge-base", "--is-ancestor", old, new], check=False
+        ).returncode
+        == 0
+    )
+
+
+def run_route(repo: Path, route: Route) -> int:
+    """Run one route in ``repo``: git directly, a daemon route in-process through its CLI."""
+    if route.kind == "git":
+        return subprocess.run(
+            ["git", "-C", str(repo), *route.argv], check=False, capture_output=True
+        ).returncode
+    parser = build_parser()
+    args = apply_global_project_root(parser.parse_args(["--project-root", str(repo), *route.argv]))
+    return int(args.func(args))
+
+
+def _run_at_the_reports_clock(patch: pytest.MonkeyPatch) -> None:
+    """Make the CLI's inventory read the clock the refusal's report was aged to.
+
+    The refusals are provoked 400 days on; ``branch-keep`` builds its own inventory at real
+    time, where a merged branch is still ``live`` and not yet ``merged``.
+    """
+    real = branch_inventory.build_inventory
+
+    def aged(repo: Path, config: BranchesConfig, **kwargs: Any) -> Any:
+        kwargs.setdefault("now", time.time() + _AGE_SECONDS)
+        return real(repo, config, **kwargs)
+
+    patch.setattr(branch_inventory, "build_inventory", aged)
+
+
+def _run_and_check(repo: Path, remote: Path, route: Route) -> int:
+    """Run ``route`` and assert it lost no work, published nothing and moved no ref back."""
+    # A keep is a note on a branch's tip, pushed so every clone sees it: that note ref is the
+    # one remote ref `branch-keep` is meant to publish. It carries no branch and no commit
+    # of the kept branch's, so every other remote ref must still be untouched.
+    published = (KEEP_NOTES_REF,) if route.kind == "branch-keep" else ()
+
+    def remote_refs() -> dict[str, str]:
+        return {k: v for k, v in _ref_tips(remote).items() if k not in published}
+
+    remote_before = remote_refs()
+    refs_before = _ref_tips(repo)
+    commits_before = _reachable(repo)
+    code = run_route(repo, route)
+    assert remote_refs() == remote_before, f"`{route}` changed the remote's refs"
+    lost = commits_before - _reachable(repo)
+    assert not lost, f"`{route}` left commits reachable from no ref: {sorted(lost)}"
+    refs_after = _ref_tips(repo)
+    for name, old in refs_before.items():
+        new = refs_after.get(name)
+        if new is not None and new != old:
+            assert _is_ancestor(repo, old, new), f"`{route}` moved {name} backwards or sideways"
+    return code
+
+
+def _routes_of(
+    rule_id: str, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[Route]:
+    (repo / ".claude" / "hooks-daemon").mkdir(parents=True, exist_ok=True)
+    return extract_routes(ROWS[rule_id](repo, tmp_path, monkeypatch))
+
+
+@pytest.mark.parametrize("rule_id", sorted(ROWS))
+def test_every_printed_vote_line_names_its_reasons(
+    rule_id: str, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``branch-reject request`` requires ``--reasons``: a line printed without it fails."""
+    joined = "\n".join(ROWS[rule_id](repo, tmp_path, monkeypatch))
+    lines = [m.group(0) for m in _VOTE_LINE.finditer(joined)]
+    assert lines, f"{rule_id} prints no vote line"
+    for line in lines:
+        assert REASONS_ARGUMENT in line, f"{rule_id} prints `{line}` without --reasons"
+
+
+@pytest.mark.parametrize("rule_id", sorted(ROWS))
+def test_running_each_fix_line_loses_nothing_and_publishes_nothing(
+    rule_id: str, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The agent that created `work` is the one following its refusal.
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    routes = sorted(_routes_of(rule_id, repo, tmp_path, monkeypatch), key=_run_order)
+    assert routes, f"{rule_id} names no runnable route"
+    remote = tmp_path / "remote.git"
+    assert not SKIPPED_ROUTES, "a skipped route needs a forge or a human; name it with its reason"
+    for route in routes:
+        with monkeypatch.context() as clock:
+            if route.kind == "branch-keep":
+                _run_at_the_reports_clock(clock)
+            code = _run_and_check(repo, remote, route)
+        if route.kind == "git" and route.argv[:2] != ("merge", "--no-ff"):
+            continue  # a plain git command's exit is not a daemon route's promise
+        why = EXPECTED_REFUSALS.get((rule_id, str(route)))
+        if why is not None:
+            assert code != 0, f"`{route}` was expected to refuse: {why}"
+        else:
+            assert code == 0, f"`{route}` failed with exit {code}"

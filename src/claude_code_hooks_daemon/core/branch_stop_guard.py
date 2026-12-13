@@ -26,6 +26,7 @@ from typing import Final, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
     BranchRecord,
@@ -591,7 +592,7 @@ def _expired_park_finding(record: BranchRecord, *, advisory: bool) -> StopFindin
         record.local_tip or "",
         (
             f"resume {name} and merge it when its work is done",
-            f"{daemon_cli_command_for_docs('branch-reject', 'request')} {name}",
+            f"{daemon_cli_command_for_docs('branch-reject', 'request')} {name} {REASONS_ARGUMENT}",
         ),
         advisory=advisory,
         note=f"its park clock ran out: {EXPIRED_PARK_ROUTES}",
@@ -1232,7 +1233,7 @@ def _unpushed_commands(
     if not config.single_branch or default is None or record.name == default:
         local = (
             f"on {shlex.quote(default or 'its target branch')}: git merge --no-ff {name}",
-            daemon_cli_command_for_docs("branch-reject", "request", name),
+            daemon_cli_command_for_docs("branch-reject", "request", name, REASONS_ARGUMENT),
         )
         if record.upstream is None:
             return local

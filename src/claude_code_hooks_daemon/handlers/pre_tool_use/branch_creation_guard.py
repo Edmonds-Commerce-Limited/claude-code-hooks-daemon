@@ -26,6 +26,7 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.constants.branch_guard import (
     POOL_DELETE_CONDITION,
     POOL_PARK_CLAUSE,
+    VOTE_REQUEST_LINE,
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.tools import SUBAGENT_DISPATCH_TOOL_NAMES
@@ -140,8 +141,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="A merged branch is finished work: it is deleted, or kept on purpose with a "
             "reason, so merged branches never pile up unexplained",
             fix="Run the `branch-sweep --clean` line below (it deletes only what its proof shows "
-            "loses nothing; a branch it will not delete goes through `branch-reject request "
-            "<name>`; your own assertion never counts), or keep a branch with `branch-keep <name> --reason ...`",
+            f"loses nothing; a branch it will not delete goes through `{VOTE_REQUEST_LINE}`; "
+            "your own assertion never counts), or keep a branch with `branch-keep <name> --reason ...`",
             verbose=(
                 "WHY:\n"
                 "  An unkept merged branch is stale from day 0; a keep lapses after\n"
@@ -431,7 +432,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`branches.parked.max_age_days`), MERGED branches past `branches.merged.cap` "
             "(at either cap itself it only warns; or one unkept or kept past `branches.merged.max_age_days`). Each pool "
             "has `mode: block|warn|off`. Merge an open branch, or delete it only when the guard proves "
-            "nothing is lost or the three votes agreed (`branch-reject request <name>`); "
+            f"nothing is lost or the three votes agreed (`{VOTE_REQUEST_LINE}`); "
             "parking is a short, bounded "
             "pause. Clear a park with `branch-park <name> --clear` or re-park with a NEW reason; "
             "clear merged branches with `branch-sweep --clean` or keep one with "
@@ -446,7 +447,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "duplicate warning naming it; that never blocks. Advisory only: a branch named "
             "like a recovery copy (`rescue/*`, `recovery/*`, `backup/*`, `*-rescue`, "
             "`*-backup`) is told to merge its work or file it for the no-value vote "
-            "(`branch-reject request <name>`), since no backup is kept; a worktree created inside "
+            f"(`{VOTE_REQUEST_LINE}`), since no backup is kept; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
             "nested. While the OPEN pool is over `branches.wip.cap` (block mode), starting new "
             "work is refused too: any Agent/Task dispatch and a new plan "
