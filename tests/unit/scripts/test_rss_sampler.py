@@ -120,6 +120,29 @@ class TestRun:
         assert count == 1
         assert lines == [{"utc": lines[0]["utc"], "pid": 77, "exited": True}]
 
+    def test_a_process_exiting_mid_read_ends_with_an_exited_line(
+        self, mod: ModuleType, proc: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def gone(pid: int, **kwargs: object) -> dict[str, int]:
+            raise ProcessLookupError(pid)
+
+        monkeypatch.setattr(mod, "read_io", gone)
+        out = tmp_path / "out.jsonl"
+        clock = FakeClock()
+        count = mod.run(
+            out,
+            77,
+            interval=10.0,
+            duration=100.0,
+            proc_root=proc,
+            monotonic=clock.monotonic,
+            wall=clock.wall,
+            sleep=clock.sleep,
+        )
+        lines = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
+        assert count == 1
+        assert lines[0]["exited"] is True
+
     def test_appends_to_an_existing_file(self, mod: ModuleType, proc: Path, tmp_path: Path) -> None:
         out = tmp_path / "out.jsonl"
         out.write_text('{"earlier": true}\n', encoding="utf-8")

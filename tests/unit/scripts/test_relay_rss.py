@@ -7,6 +7,7 @@ tests pin the summary and the relay-binary resolution; none starts a relay.
 from __future__ import annotations
 
 import importlib.util
+import socket
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -73,6 +74,27 @@ class TestSummariseReadings:
         del complete["VmPeak"]
         with pytest.raises(ValueError, match="VmPeak"):
             mod.summarise_readings([complete])
+
+
+class TestAcceptWithTimeout:
+    def test_a_relay_that_never_connects_fails_instead_of_hanging(
+        self, mod: ModuleType, tmp_path: Path
+    ) -> None:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(tmp_path / "stub.sock"))
+            server.listen(1)
+            with pytest.raises(RuntimeError, match="never connected"):
+                mod.accept_with_timeout(server, 0.05)
+
+    def test_a_connection_is_returned(self, mod: ModuleType, tmp_path: Path) -> None:
+        path = str(tmp_path / "stub.sock")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(path)
+            server.listen(1)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.connect(path)
+                conn = mod.accept_with_timeout(server, 1.0)
+                conn.close()
 
 
 class TestParseBashStatus:

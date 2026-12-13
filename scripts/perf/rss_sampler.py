@@ -122,7 +122,8 @@ def run(
         now = wall()
         try:
             line = sample(pid, proc_root=proc_root, now=now)
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # The process exited before or during the read: record it and stop sampling.
             line = {"utc": _utc(now), "pid": pid, "exited": True}
         with out.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(line) + "\n")

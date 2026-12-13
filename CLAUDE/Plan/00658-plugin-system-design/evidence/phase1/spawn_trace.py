@@ -265,7 +265,10 @@ def daemon(
     os.environ["HOOKS_DAEMON_EVENTS_DIR"] = str(events_dir)
     transcript = out.parent / "spawn-transcript.jsonl"
     pcb.make_transcript(transcript, project)
-    pid, start_wall = pcb.start_daemon(sys.executable, project)
+    hostname = common.default_hostname()
+    pcb.refuse_existing_daemon(project, pcb.daemon_sockets(project, os.environ, hostname))
+    started, start_wall = pcb.start_daemon(sys.executable, project)
+    pid = started.pid
     res: dict[str, Any] = {
         "mode": "daemon",
         "project": str(project),
@@ -303,7 +306,7 @@ def daemon(
                 print(json.dumps(row), flush=True)
         res["rows"] = rows
     finally:
-        res["stop"] = pcb.stop_daemon(sys.executable, project, pid)
+        res["stop"] = pcb.stop_daemon(sys.executable, project, started)
     return res
 
 

@@ -10,7 +10,8 @@ Subcommands:
 ``run`` starts its own daemon for PROJECT (a git checkout of the tree under test, such as a
 ``git archive`` of main committed into a throwaway repository) with ``--src`` first on
 ``PYTHONPATH``, waits for it to settle, measures and stops it. It never talks to any other
-daemon's socket. Use ``--runtime-dir`` (a short private directory) whenever the project path
+daemon's socket: it refuses a project that already has a pid file or a live socket, accepts
+only ``start`` output reporting a NEW daemon, and resets, stops or signals only that process. Use ``--runtime-dir`` (a short private directory) whenever the project path
 is too long for an AF_UNIX socket path: the daemon then falls back to a SHARED ``/tmp``
 directory for its per-event sockets, which other fallen-back daemons also use.
 
@@ -50,13 +51,14 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 try:
     from perf_common import (
+        PROC_ROOT,
         TICK_HZ,
         classify_response,
         default_hostname,
@@ -74,6 +76,7 @@ except ModuleNotFoundError:
     # shared sibling module resolves, then import for real.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from perf_common import (
+        PROC_ROOT,
         TICK_HZ,
         classify_response,
         default_hostname,
@@ -120,6 +123,15 @@ STOP_POLLS: Final[int] = 50
 KILL_GRACE_S: Final[float] = 2.0
 RELAY_TIMEOUT_MS: Final[str] = "30000"
 RECV_BYTES: Final[int] = 65536
+SOCKET_PROBE_TIMEOUT_S: Final[float] = 1.0
+SOCKET_PATH_ENV: Final[str] = "CLAUDE_HOOKS_SOCKET_PATH"
+EVENTS_DIR_ENV: Final[str] = "HOOKS_DAEMON_EVENTS_DIR"
+PID_FILE_GLOB: Final[str] = "daemon*.pid"
+START_SUCCESS: Final[re.Pattern[str]] = re.compile(r"Daemon started successfully \(PID: (\d+)\)")
+START_REUSE: Final[str] = "already running"
+# /proc/<pid>/stat fields after the ")" closing comm: index 0 is field 3 (state).
+_STAT_PGRP: Final[int] = 2
+_STAT_STARTTIME: Final[int] = 19
 MS: Final[float] = 1000.0
 SAMPLE_CHARS: Final[int] = 600
 
@@ -170,14 +182,21 @@ def check_response(kind: str, raw: bytes) -> Check:
 
 
 def parse_start_pid(stdout: str) -> int:
-    """The daemon PID from ``start``'s output (its pid file may live under ``/tmp``).
+    """The PID of the daemon ``start`` reports it started (its pid file may live under ``/tmp``).
+
+    Only the success line counts: ``start`` on a project whose daemon is already running
+    prints that daemon's PID and exits 0, and that PID is not ours to measure or stop.
 
     Raises:
-        RuntimeError: If the output names no PID.
+        RuntimeError: For the reuse branch, or output without the success line.
     """
-    found = re.search(r"PID: (\d+)", stdout)
+    if START_REUSE in stdout:
+        raise RuntimeError(f"a daemon is already running for this project: {stdout.strip()!r}")
+    found = START_SUCCESS.search(stdout)
     if found is None:
-        raise RuntimeError(f"no PID in start output: {stdout!r}")
+        raise RuntimeError(
+            f"start did not report 'Daemon started successfully (PID: N)': {stdout.strip()!r}"
+        )
     return int(found.group(1))
 
 
@@ -395,6 +414,9 @@ def via_process(argv: list[str], env: dict[str, str], body: bytes) -> tuple[floa
 
 
 # ---------------------------------------------------------------- daemon lifecycle
+CliRunner = Callable[[str, Path, str, float], "subprocess.CompletedProcess[str]"]
+
+
 def _cli(
     python: str, project: Path, command: str, timeout: float
 ) -> subprocess.CompletedProcess[str]:
@@ -408,31 +430,139 @@ def _cli(
     )
 
 
-def start_daemon(python: str, project: Path) -> tuple[int, float]:
-    """Start the daemon under test; returns its PID and the ``start`` wall seconds."""
+def _socket_is_live(path: Path) -> bool:
+    """Whether something accepts connections on the AF_UNIX socket at ``path``."""
+    if not path.is_socket():
+        return False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(SOCKET_PROBE_TIMEOUT_S)
+        try:
+            probe.connect(str(path))
+        except OSError:
+            return False
+    return True
+
+
+def daemon_sockets(project: Path, env: Mapping[str, str], hostname: str) -> list[Path]:
+    """Every socket a daemon for ``project`` would listen on, under the current environment."""
+    untracked = project / "untracked"
+    suffix = host_suffix(hostname)
+    sockets = [Path(find_socket(project, env=env, hostname=hostname))]
+    override = env.get(SOCKET_PATH_ENV)
+    sockets.append(Path(override) if override else untracked / f"daemon{suffix}.sock")
+    recorded = untracked / f"daemon{suffix}.socket-path"
+    if recorded.is_file():
+        sockets.append(Path(recorded.read_text(encoding="utf-8").strip()))
+    return sockets
+
+
+def refuse_existing_daemon(project: Path, sockets: list[Path]) -> None:
+    """Fail unless ``project`` has no daemon: no pid file and no socket accepting connections.
+
+    ``cli start`` on a project that already has a daemon reuses it and exits 0, so a bench
+    that went ahead would measure, reset and stop a daemon it did not start.
+
+    Raises:
+        RuntimeError: Naming the pid file or live socket found.
+    """
+    evidence = [str(p) for p in sorted((project / "untracked").glob(PID_FILE_GLOB))]
+    evidence += [str(s) for s in sockets if _socket_is_live(s)]
+    if evidence:
+        raise RuntimeError(
+            f"a daemon may already serve {project} ({', '.join(evidence)}); "
+            "benchmark a project with no daemon"
+        )
+
+
+@dataclass(frozen=True)
+class StartedDaemon:
+    """A daemon THIS run started: the only kind the bench resets, stops or signals.
+
+    ``start_ticks`` (field 22 of ``stat``) tells it apart from a later process that
+    reuses the PID.
+    """
+
+    pid: int
+    pgid: int
+    start_ticks: int
+
+
+def _stat_fields(pid: int, proc_root: Path) -> list[str] | None:
+    try:
+        text = (proc_root / str(pid) / "stat").read_text(encoding="ascii")
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return text.rsplit(")", 1)[-1].split()
+
+
+def _start_ticks(pid: int, proc_root: Path) -> int | None:
+    fields = _stat_fields(pid, proc_root)
+    return None if fields is None else int(fields[_STAT_STARTTIME])
+
+
+def is_same_process(daemon: StartedDaemon, proc_root: Path = PROC_ROOT) -> bool:
+    """Whether ``daemon.pid`` still names the process this run started."""
+    return _start_ticks(daemon.pid, proc_root) == daemon.start_ticks
+
+
+def start_daemon(
+    python: str, project: Path, *, cli: CliRunner = _cli, proc_root: Path = PROC_ROOT
+) -> tuple[StartedDaemon, float]:
+    """Start the daemon under test; returns it and the ``start`` wall seconds.
+
+    Raises:
+        RuntimeError: If ``start`` did not report starting a new daemon (the reuse
+            branch included), or the new process is already gone.
+    """
     t0 = time.perf_counter()
-    done = _cli(python, project, "start", START_TIMEOUT_S)
+    done = cli(python, project, "start", START_TIMEOUT_S)
     print("START:", done.stdout.strip(), flush=True)
-    return parse_start_pid(done.stdout + done.stderr), time.perf_counter() - t0
+    pid = parse_start_pid(done.stdout + done.stderr)
+    fields = _stat_fields(pid, proc_root)
+    if fields is None:
+        raise RuntimeError(f"the daemon reported as started (PID {pid}) is not running")
+    daemon = StartedDaemon(
+        pid=pid, pgid=int(fields[_STAT_PGRP]), start_ticks=int(fields[_STAT_STARTTIME])
+    )
+    return daemon, time.perf_counter() - t0
 
 
-def stop_daemon(python: str, project: Path, pid: int) -> dict[str, Any]:
-    """Stop it with ``cli stop``; signal its own process group only if that fails."""
-    pgid = os.getpgid(pid)
-    done = _cli(python, project, "stop", STOP_TIMEOUT_S)
+def stop_daemon(
+    python: str,
+    project: Path,
+    daemon: StartedDaemon,
+    *,
+    cli: CliRunner = _cli,
+    proc_root: Path = PROC_ROOT,
+    killpg: Callable[[int, int], None] = os.killpg,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Stop the daemon this run started: ``cli stop``, then its own process group if needed.
+
+    Nothing is run or signalled once ``daemon.pid`` names any other process.
+    """
+    if not is_same_process(daemon, proc_root):
+        return {"stop_stdout": "", "needed_killpg": False, "gone": True}
+    done = cli(python, project, "stop", STOP_TIMEOUT_S)
     for _ in range(STOP_POLLS):
-        if not Path(f"/proc/{pid}").exists():
+        if not is_same_process(daemon, proc_root):
             break
-        time.sleep(POLL_S)
-    alive = Path(f"/proc/{pid}").exists()
+        sleep(POLL_S)
+    alive = is_same_process(daemon, proc_root)
     if alive:
-        os.killpg(pgid, signal.SIGTERM)
-        time.sleep(KILL_GRACE_S)
+        killpg(daemon.pgid, signal.SIGTERM)
+        sleep(KILL_GRACE_S)
     return {
         "stop_stdout": done.stdout.strip(),
         "needed_killpg": alive,
-        "gone": not Path(f"/proc/{pid}").exists(),
+        "gone": not is_same_process(daemon, proc_root),
     }
+
+
+def exit_code(res: dict[str, Any]) -> int:
+    """0 only for a valid run whose daemon is confirmed gone."""
+    stopped = bool(res.get("stop", {}).get("gone"))
+    return 0 if res.get("valid") and stopped else 1
 
 
 def settle(pid: int) -> dict[str, Any]:
@@ -449,11 +579,11 @@ def settle(pid: int) -> dict[str, Any]:
     return {"settled_after_s": time.perf_counter() - t0, "stable": stable >= SETTLE_QUIET_SAMPLES}
 
 
-def find_socket(project: Path) -> str:
+def find_socket(project: Path, *, env: Mapping[str, str], hostname: str) -> str:
     """The daemon's PreToolUse per-event socket."""
-    if os.environ.get("HOOKS_DAEMON_EVENTS_DIR"):
-        return str(Path(os.environ["HOOKS_DAEMON_EVENTS_DIR"]) / "pre-tool-use.sock")
-    suffix = host_suffix(default_hostname())
+    if env.get(EVENTS_DIR_ENV):
+        return str(Path(env[EVENTS_DIR_ENV]) / "pre-tool-use.sock")
+    suffix = host_suffix(hostname)
     events_dir = project / "untracked" / f"events{suffix}"
     location = project / "untracked" / f"events{suffix}.location"
     if not events_dir.is_dir() and location.is_file():
@@ -476,13 +606,30 @@ def wait_for_socket(sock: str) -> float:
 
 
 # ---------------------------------------------------------------- measurement
-def one_call(pid: int, send: Sender, body: bytes) -> tuple[dict[str, float], bytes]:
-    """One request with the daemon's ``/proc`` read before and after it."""
-    rss0 = read_status(pid)["VmRSS"]
-    Path(f"/proc/{pid}/clear_refs").write_text(CLEAR_REFS_RESET_HWM, encoding="ascii")
-    io0, cpu0 = read_io(pid), read_cpu(pid)
+def one_call(
+    daemon: StartedDaemon,
+    send: Sender,
+    body: bytes,
+    *,
+    proc_root: Path = PROC_ROOT,
+    tick_hz: int = TICK_HZ,
+) -> tuple[dict[str, float], bytes]:
+    """One request with the daemon's ``/proc`` read before and after it.
+
+    Raises:
+        RuntimeError: If ``daemon.pid`` no longer names the process this run started
+            (``clear_refs`` is then never written).
+    """
+    if not is_same_process(daemon, proc_root):
+        raise RuntimeError(f"PID {daemon.pid} is not the daemon this run started")
+    pid = daemon.pid
+    rss0 = read_status(pid, proc_root=proc_root)["VmRSS"]
+    (proc_root / str(pid) / "clear_refs").write_text(CLEAR_REFS_RESET_HWM, encoding="ascii")
+    io0 = read_io(pid, proc_root=proc_root)
+    cpu0 = read_cpu(pid, proc_root=proc_root, tick_hz=tick_hz)
     wall, raw = send(body)
-    cpu1, io1, status = read_cpu(pid), read_io(pid), read_status(pid)
+    cpu1 = read_cpu(pid, proc_root=proc_root, tick_hz=tick_hz)
+    io1, status = read_io(pid, proc_root=proc_root), read_status(pid, proc_root=proc_root)
     row = {
         "wall_ms": wall,
         "server_cpu_ms": (cpu1.self_s - cpu0.self_s) * MS,
@@ -496,7 +643,7 @@ def one_call(pid: int, send: Sender, body: bytes) -> tuple[dict[str, float], byt
 
 
 def measure(
-    pid: int,
+    daemon: StartedDaemon,
     senders: dict[str, Sender],
     bodies: dict[str, bytes],
     paths: list[str],
@@ -509,7 +656,7 @@ def measure(
         for kind in kinds:
             for path in paths:
                 senders[path](bodies[kind])
-    res: dict[str, Any] = {"after_warmup": {"status": read_status(pid)}}
+    res: dict[str, Any] = {"after_warmup": {"status": read_status(daemon.pid)}}
     rows: dict[str, dict[str, list[dict[str, float]]]] = {p: {k: [] for k in kinds} for p in paths}
     checks: dict[str, Any] = {
         "total": 0,
@@ -524,7 +671,7 @@ def measure(
         for kind in order:
             for j in range(len(paths)):
                 path = paths[(rnd + j) % len(paths)]
-                row, raw = one_call(pid, senders[path], bodies[kind])
+                row, raw = one_call(daemon, senders[path], bodies[kind])
                 rows[path][kind].append(row)
                 outcome = check_response(kind, raw)
                 checks["total"] += 1
@@ -571,7 +718,9 @@ def run(args: argparse.Namespace) -> int:
     transcript = out_dir / "transcript.jsonl"
     make_transcript(transcript, project)
     bodies = payloads(project, transcript)
-    sock = find_socket(project)
+    hostname = default_hostname()
+    sock = find_socket(project, env=os.environ, hostname=hostname)
+    refuse_existing_daemon(project, daemon_sockets(project, os.environ, hostname))
     senders: dict[str, Sender] = {"socket": lambda b: via_socket(sock, b)}
     if set(paths) - {"socket"}:
         relay = str(resolve_relay(args.relay, os.environ, main_checkout(Path.cwd())))
@@ -582,8 +731,8 @@ def run(args: argparse.Namespace) -> int:
         senders["relay"] = lambda b: via_process(relay_argv, relay_env, b)
         senders["forwarder"] = lambda b: via_process(["bash", forwarder], env, b)
     res: dict[str, Any] = {"argv": sys.argv, "loadavg_start": os.getloadavg(), "src": str(src)}
-    pid, res["start_cmd_wall_s"] = start_daemon(args.python, project)
-    res["daemon_pid"] = pid
+    daemon, res["start_cmd_wall_s"] = start_daemon(args.python, project)
+    pid = res["daemon_pid"] = daemon.pid
     try:
         res["socket_wait_s"] = wait_for_socket(sock)
         environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
@@ -598,7 +747,7 @@ def run(args: argparse.Namespace) -> int:
             "io": read_io(pid),
             "loadavg": os.getloadavg(),
         }
-        res.update(measure(pid, senders, bodies, paths, args.rounds, args.warmup))
+        res.update(measure(daemon, senders, bodies, paths, args.rounds, args.warmup))
         res["final"] = {
             "status": read_status(pid),
             "smaps_rollup": read_smaps_rollup(pid),
@@ -621,11 +770,13 @@ def run(args: argparse.Namespace) -> int:
             res["checks"]["failed"],
         )
     finally:
-        res["stop"] = stop_daemon(args.python, project, pid)
+        res["stop"] = stop_daemon(args.python, project, daemon)
         res["loadavg_end"] = os.getloadavg()
         (out_dir / "percall.json").write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     print("STOP:", res["stop"], flush=True)
-    return 0 if res.get("valid") else 1
+    if not res["stop"]["gone"]:
+        print(f"ERROR: the daemon this run started (PID {pid}) is still running", flush=True)
+    return exit_code(res)
 
 
 def check(result_file: Path, budget_file: Path) -> int:

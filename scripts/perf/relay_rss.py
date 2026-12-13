@@ -72,6 +72,21 @@ def parse_bash_status(text: str) -> dict[str, int]:
     return parse_keyed(text, BASH_FIELDS)
 
 
+def accept_with_timeout(server: socket.socket, timeout: float) -> socket.socket:
+    """The next connection on ``server``, waiting at most ``timeout`` seconds.
+
+    Raises:
+        RuntimeError: If nothing connected in time.
+    """
+    server.settimeout(timeout)
+    try:
+        conn, _ = server.accept()
+    except TimeoutError as exc:
+        raise RuntimeError(f"the relay never connected within {timeout} s") from exc
+    conn.settimeout(timeout)
+    return conn
+
+
 def read_relay_while_blocked(relay: Path, sock_path: str, server: socket.socket) -> dict[str, int]:
     """One relay run: its status fields read while the stub holds the reply back."""
     proc = subprocess.Popen(  # nosec B603 - argv list, no shell
@@ -80,7 +95,13 @@ def read_relay_while_blocked(relay: Path, sock_path: str, server: socket.socket)
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    conn, _ = server.accept()
+    try:
+        conn = accept_with_timeout(server, CHILD_TIMEOUT_S)
+    except RuntimeError as exc:
+        # Our own child never connected: end it so no relay is left behind, then report.
+        proc.kill()
+        _, stderr = proc.communicate(timeout=CHILD_TIMEOUT_S)
+        raise RuntimeError(f"relay {relay} never connected: {stderr[-500:]!r}") from exc
     if proc.stdin is None:
         raise RuntimeError("the relay has no stdin pipe")
     proc.stdin.write(STUB_REQUEST)
