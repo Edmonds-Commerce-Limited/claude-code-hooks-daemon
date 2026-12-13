@@ -102,13 +102,10 @@ _GQL_ROUTE: Final[str] = (
 _GQL_NOISE: Final[re.Pattern[str]] = re.compile(
     r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*', re.DOTALL
 )
-_GQL_DELETE_REF: Final[re.Pattern[str]] = re.compile(r"\bdeleteRef\b")
-_GQL_UPDATE_REFS: Final[re.Pattern[str]] = re.compile(r"\bupdateRefs\b")
-#: An `updateRefs` whose ref updates, or one of their new values, come from a variable.
-_GQL_UPDATE_BY_VARIABLE: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:afterOid|refUpdates)\s*:\s*\[?\s*\$|\bupdateRefs\s*\(\s*input\s*:\s*\$"
-)
-_ZERO_OID: Final[re.Pattern[str]] = re.compile(r"\b0{40}(?:0{24})?\b")
+_GQL_MUTATION: Final[re.Pattern[str]] = re.compile(r"\bmutation\b")
+#: A call of a mutation whose name holds `Ref` (`deleteRef`, `updateRef`, `updateRefs`),
+#: other than `createRef`, which only creates a ref and carries no `force`.
+_GQL_REF_MUTATION_CALL: Final[re.Pattern[str]] = re.compile(r"\b(?!createRef\b)[a-z]\w*Ref\w*\s*\(")
 
 _REPO_NAME: Final[str] = "--repo"
 _DELETE_BRANCH_NAME: Final[str] = "--delete-branch"
@@ -357,8 +354,8 @@ def _graphql_text(raw: str, reading: str, step: SimpleCommand, cwd: Path | None)
     return _read_regular_file(path, reading)
 
 
-def _graphql_body(path: str, step: SimpleCommand, cwd: Path | None) -> tuple[str, str]:
-    """The ``query`` and the ``variables`` (as JSON text) of a request body from ``--input``.
+def _graphql_body(path: str, step: SimpleCommand, cwd: Path | None) -> str:
+    """The ``query`` of a request body from ``--input``.
 
     Raises:
         GhDeleteUnreadable: When the body is unreadable, not JSON or has no query text.
@@ -371,37 +368,17 @@ def _graphql_body(path: str, step: SimpleCommand, cwd: Path | None) -> tuple[str
     query = body.get("query") if isinstance(body, dict) else None
     if not isinstance(query, str):
         raise _unreadable_query("the GraphQL request body has no query text")
-    return query, json.dumps(body.get("variables", {}))
+    return query
 
 
-def _without_comments(query: str) -> str:
-    """``query`` with its comments blanked and its string literals kept."""
-
-    def keep_strings(found: re.Match[str]) -> str:
-        text = found.group(0)
-        return " " if text.startswith("#") else text
-
-    return _GQL_NOISE.sub(keep_strings, query)
-
-
-def _graphql_deletes_a_ref(query: str, supplied: Callable[[], list[str]]) -> bool:
-    """Whether a GraphQL document carries a mutation that deletes a git ref.
+def _graphql_moves_a_ref(query: str) -> bool:
+    """Whether a GraphQL document carries a mutation that deletes or moves a git ref.
 
     Comments and string literals are blanked first, so a read query that only quotes
-    the mutation's name is not taken for it. ``supplied`` yields the variable values the
-    request carries, read only when the document takes its ref updates from a variable.
+    the mutation's name is not taken for it.
     """
     code = _GQL_NOISE.sub(" ", query)
-    if _GQL_DELETE_REF.search(code):
-        return True
-    if not _GQL_UPDATE_REFS.search(code):
-        return False
-    if _ZERO_OID.search(_without_comments(query)):
-        return True
-    if not _GQL_UPDATE_BY_VARIABLE.search(code):
-        return False
-    values = supplied()
-    return not values or any(_ZERO_OID.search(value) for value in values)
+    return bool(_GQL_MUTATION.search(code) and _GQL_REF_MUTATION_CALL.search(code))
 
 
 def _check_graphql(
@@ -413,28 +390,14 @@ def _check_graphql(
         GhDeleteUnreadable: When the request deletes a ref, or its query cannot be read.
     """
     documents: list[str] = []
-    variables: list[str] = []
-    other_fields: list[str] = []
     for field in fields:
         key, _, value = field.partition("=")
         if key == "query":
             documents.append(_graphql_text(value, "query", step, cwd))
-        else:
-            other_fields.append(value)
-    for path in inputs:
-        query, body_variables = _graphql_body(path, step, cwd)
-        documents.append(query)
-        variables.append(body_variables)
-
-    def supplied() -> list[str]:
-        return [
-            *(_graphql_text(value, "variable", step, cwd) for value in other_fields),
-            *variables,
-        ]
-
+    documents.extend(_graphql_body(path, step, cwd) for path in inputs)
     for query in documents:
-        if _graphql_deletes_a_ref(query, supplied):
-            raise _unreadable_query("a GraphQL mutation deletes a ref by an id, not by its name")
+        if _graphql_moves_a_ref(query):
+            raise _unreadable_query("a GraphQL mutation deletes or moves a ref by an id")
 
 
 def _check_graphql_request(step: SimpleCommand, arguments: list[str], cwd: Path | None) -> None:
@@ -484,9 +447,7 @@ _CANONICAL_ENDPOINT: Final[re.Pattern[str]] = re.compile(
 )
 _KNOWN_METHODS: Final[frozenset[str]] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
 #: A word that names a GraphQL mutation on a git ref (``deleteRef``, ``updateRefs``, ``createRef``).
-_GQL_REF_MUTATION: Final[re.Pattern[str]] = re.compile(
-    r"(?:create|update|delete)\w*ref", re.IGNORECASE
-)
+_GQL_REF_MUTATION: Final[re.Pattern[str]] = re.compile(r"(?:update|delete)\w*ref", re.IGNORECASE)
 _MOVE_REASON: Final[str] = (
     "a `gh api` PATCH of a git ref, or a POST carrying `force`, moves a branch, and the "
     "guarded route for that is `git push`"

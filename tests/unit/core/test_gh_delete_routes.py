@@ -269,8 +269,9 @@ def test_a_graphql_query_that_cannot_be_read_is_refused(command: str) -> None:
         "gh api graphql -f query='query { search(query: \"deleteRef\", type: ISSUE, first: 1) { issueCount } }'",
         "gh api graphql -f query='query { # deleteRef is not run\n viewer { login } }'",
         'gh api graphql -f query=\'query { search(query: """deleteRef""", type: ISSUE, first: 1) { issueCount } }\'',
-        'gh api graphql -f query=\'mutation { updateRefs(input: {repositoryId: "r", '
-        'refUpdates: [{name: "refs/heads/t", afterOid: "abc123"}]}) { clientMutationId } }\'',
+        'gh api graphql -f query=\'query { repository(owner: "o", name: "r") { ref(qualifiedName: "x") { id } } }\'',
+        'gh api graphql -f query=\'mutation { createRef(input: {repositoryId: "r", name: "refs/heads/n", '
+        'oid: "abc"}) { clientMutationId } }\'',
         "gh api graphql -f owner=o -f query='query { viewer { login } }'",
         "gh api graphql",
         "gh api user",
@@ -297,38 +298,28 @@ _UPDATE_LITERAL = (
 )
 
 
-@pytest.mark.parametrize("query", [_UPDATE_BY_VARIABLE, _UPDATE_BY_INPUT, _UPDATE_BY_AFTER_OID])
-def test_an_updaterefs_with_variables_that_show_no_value_is_refused(query: str) -> None:
-    with pytest.raises(GhDeleteUnreadable):
-        gh_delete_routes(f"gh api graphql -f query='{query}'")
+_UPDATE_REF = (
+    'mutation { updateRef(input: {refId: "r", oid: "abc", force: true}) { clientMutationId } }'
+)
 
 
-@pytest.mark.parametrize("query", [_UPDATE_BY_VARIABLE, _UPDATE_BY_INPUT, _UPDATE_BY_AFTER_OID])
-def test_an_updaterefs_whose_variable_holds_a_zero_oid_is_refused(query: str) -> None:
-    with pytest.raises(GhDeleteUnreadable):
-        gh_delete_routes(f"gh api graphql -f query='{query}' -F o={_ZERO}")
-
-
-def test_an_updaterefs_whose_variables_hold_no_zero_oid_is_no_route() -> None:
-    command = f"gh api graphql -f query='{_UPDATE_BY_AFTER_OID}' -F o=abc123"
-    assert gh_delete_routes(command) == []
-
-
-def test_a_zero_oid_in_a_comment_does_not_make_an_update_a_delete() -> None:
-    command = f"gh api graphql -f query='{_UPDATE_LITERAL} # {_ZERO}'"
-    assert gh_delete_routes(command) == []
-
-
-def test_a_zero_oid_after_a_hash_inside_a_string_is_still_seen() -> None:
-    query = _UPDATE_LITERAL.replace('"refs/heads/t"', '"refs/heads/a#b"').replace(
-        '"abc"', f'"{_ZERO}"'
-    )
-    with pytest.raises(GhDeleteUnreadable):
-        gh_delete_routes(f"gh api graphql -f query='{query}'")
-
-
-def test_a_zero_oid_only_in_another_field_does_not_refuse_a_literal_update() -> None:
-    assert gh_delete_routes(f"gh api graphql -f query='{_UPDATE_LITERAL}' -f note={_ZERO}") == []
+@pytest.mark.parametrize(
+    "query",
+    [
+        _UPDATE_BY_VARIABLE,
+        _UPDATE_BY_INPUT,
+        _UPDATE_BY_AFTER_OID,
+        _UPDATE_LITERAL,
+        f"{_UPDATE_LITERAL} # {_ZERO}",
+        _UPDATE_REF,
+    ],
+)
+@pytest.mark.parametrize("extra", ["", " -F o=abc123", f" -F o={_ZERO}", f" -f note={_ZERO}"])
+def test_every_updaterefs_and_updateref_is_refused_naming_git_push(query: str, extra: str) -> None:
+    command = f"gh api graphql -f query='{query}'{extra}"
+    with pytest.raises(GhDeleteUnreadable, match="git push"):
+        gh_delete_routes(command)
+    assert names_a_gh_delete(command) is True
 
 
 def test_a_non_json_request_body_is_refused(tmp_path: Path) -> None:
