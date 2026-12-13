@@ -243,6 +243,9 @@ class Timeout:
     # idle-host floors.
     GIT_WORKTREE_ADD_MAX = 120
     GIT_WORKTREE_CLEANUP_MAX = 10
+    # N922: the ignored-file listing of a worktree-removal check, GIT_CONTEXT scaled by
+    # host load up to this ceiling. A timeout still refuses the removal.
+    GIT_WORKTREE_LISTING_MAX = 120
     # Plan 00661: before the add, the handler resolves the remote default branch,
     # fetches it and verifies the ref, to seed the new branch from it rather than
     # from local HEAD. The fetch is a network call with its own bound; the whole

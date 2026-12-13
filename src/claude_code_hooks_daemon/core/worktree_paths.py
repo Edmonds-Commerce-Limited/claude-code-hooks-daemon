@@ -31,6 +31,15 @@ WORKTREE_DIR_PATTERNS: tuple[str, ...] = (
 )
 
 
+def only_names_of(directory_name: str, branch: str | None) -> tuple[str, ...]:
+    """The names ``worktree-reap --only`` accepts for one worktree, each once.
+
+    The directory name (what ``worktree-reap`` lists) and the branch name (what
+    ``branch-sweep`` lists), so a route printed by either command works in the other.
+    """
+    return tuple(dict.fromkeys(name for name in (directory_name, branch) if name))
+
+
 def _worktree_subpath_start(relative_parts: tuple[str, ...]) -> int | None:
     """Return the component index where the in-worktree path begins.
 

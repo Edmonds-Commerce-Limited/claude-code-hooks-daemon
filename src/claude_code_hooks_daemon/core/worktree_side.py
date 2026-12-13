@@ -227,7 +227,10 @@ def classify_worktree_records(
 
 
 #: What a report says of a ``foreign-side`` record: only the other side can judge it.
-JUDGE_FROM_OTHER_SIDE: Final[str] = "judge from the other side"
+JUDGE_FROM_OTHER_SIDE: Final[str] = (
+    "judge from the other side: run the reap inside the container if the container "
+    "registered it, or on the host if the host did; this side never removes it"
+)
 #: What a report says of an ``unverifiable`` record.
 COULD_NOT_VERIFY_SIDE: Final[str] = "could not verify which side made it"
 

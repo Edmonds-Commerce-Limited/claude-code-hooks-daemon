@@ -11965,6 +11965,7 @@ def cmd_worktree_reap(
         is_other_side,
         unstarted_refusal,
     )
+    from claude_code_hooks_daemon.core.worktree_paths import only_names_of
     from claude_code_hooks_daemon.core.worktree_reaping import (
         PruneOutcome,
         WorktreeState,
@@ -12088,13 +12089,15 @@ def cmd_worktree_reap(
         # Naming some narrows the TARGETS; it never overrides the predicate, so a
         # named worktree that is not reapable is still refused below. A name that
         # matches nothing is reported on its own and the others carry on.
-        listed = {state.name for state in states}
+        listed = {name for state in states for name in only_names_of(state.name, state.branch)}
         for name in only:
             if name not in listed:
                 # A typo that quietly does nothing reads exactly like success.
                 unmatched += 1
                 print(f"No agent worktree named {name!r}. Run without --only to list them.")
-        states = tuple(state for state in states if state.name in only)
+        states = tuple(
+            state for state in states if set(only_names_of(state.name, state.branch)) & set(only)
+        )
 
     # A live agent's worktree and branch are never reaped: a `running` work-queue
     # record or a git lock marks them, whatever the predicate below says.

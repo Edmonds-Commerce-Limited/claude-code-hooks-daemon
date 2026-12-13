@@ -578,9 +578,19 @@ def worktree_blocker_groups(
     if status.returncode != 0:
         return ((f"<git status failed: {status.stderr.strip()}>",), ())
     dirty = [line[_STATUS_PREFIX:] for line in status.stdout.splitlines() if line]
-    listing_allowed = git_seconds_allowed(float(Timeout.GIT_CONTEXT))
+    # A large tree under load needs longer than the short metadata bound (N922); a
+    # timeout is still a check failure that keeps the worktree, never a removal.
+    listing_allowed = git_seconds_allowed(
+        scaled_timeout(float(Timeout.GIT_CONTEXT), float(Timeout.GIT_WORKTREE_LISTING_MAX))
+    )
     ignored = run_git(
-        path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"
+        path,
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        timeout=listing_allowed,
     )
     if ignored.returncode == GIT_TIMED_OUT:
         # A listing that could not finish says nothing about the tree: a check failure
