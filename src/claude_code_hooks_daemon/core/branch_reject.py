@@ -38,6 +38,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectConfig
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_block import BranchBlockError, Lookups
 from claude_code_hooks_daemon.core.branch_keep import (
@@ -2073,8 +2074,8 @@ def dispatch_problems(call: DispatchCall, store: RejectStore) -> list[str]:
         problems = call_problems(call, call.subagent_type if known else REVIEWER_AGENT_TYPE)
         problems.append(
             "the prompt is not a daemon-composed review prompt; dispatch the reviewer only "
-            "with the exact prompt `hooks-daemon branch-reject request <branch> --reasons "
-            "'<why it holds no value>'` prints"
+            f"with the exact prompt `hooks-daemon branch-reject request <branch> "
+            f"{REASONS_ARGUMENT}` prints"
         )
         return problems
     try:

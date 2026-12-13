@@ -69,7 +69,17 @@ _FORBIDDEN = {
 #: Branch-hygiene rules that are not a refusal to lose or publish an unmerged branch.
 _NO_ROW_NEEDED = {
     RuleID.BRANCH_SINGLE_BRANCH_MODE: "refuses a branch creation; the fix is commit on the default",
+    RuleID.BRANCH_REJECT_DISPATCH: "gates a reviewer dispatch, not a branch's loss or publication",
 }
+
+
+def _registry_branch_rules() -> set[str]:
+    """Every ``R-BRANCH-*`` member of the RuleID registry."""
+    return {
+        value
+        for value in vars(RuleID).values()
+        if isinstance(value, str) and value.startswith("R-BRANCH-")
+    }
 
 
 def _git_input(repo: Path, stdin: str, *args: str) -> str:
@@ -245,8 +255,18 @@ def test_every_branch_hygiene_rule_has_a_row() -> None:
     rows = {rule for rule in ROWS if rule.startswith("R-")}
     missing = BRANCH_HYGIENE_RULES - rows - set(_NO_ROW_NEEDED)
     assert not missing, f"branch-hygiene rule IDs with no A7 row: {sorted(missing)}"
-    stale = (rows | set(_NO_ROW_NEEDED)) - BRANCH_HYGIENE_RULES
+    stale = rows - BRANCH_HYGIENE_RULES
     assert not stale, f"rows for rule IDs no branch-hygiene handler declares: {sorted(stale)}"
+
+
+def test_every_registry_branch_rule_has_a_row_or_a_reason() -> None:
+    registry = _registry_branch_rules()
+    assert registry, "the RuleID registry holds no R-BRANCH-* rule"
+    rows = {rule for rule in ROWS if rule.startswith("R-")}
+    unaccounted = registry - rows - set(_NO_ROW_NEEDED)
+    assert not unaccounted, f"R-BRANCH-* rule IDs with no A7 row or reason: {sorted(unaccounted)}"
+    unknown = (rows | set(_NO_ROW_NEEDED)) - registry - _DESTRUCTIVE_BRANCH_RULES
+    assert not unknown, f"rows or exemptions naming no registry rule: {sorted(unknown)}"
 
 
 def test_the_destructive_branch_rules_are_declared_by_destructive_git() -> None:
@@ -304,6 +324,33 @@ _VOTE_LINE = re.compile(r"branch-reject request (?![-`])[^`\n;)]+")
 #: remote delete (`--approval`) is never named by a refusal for an unpublished branch. The
 #: test asserts this is empty, so a skip has to be added here, with its reason, on purpose.
 SKIPPED_ROUTES: dict[str, str] = {}
+
+#: (rule, route) pairs whose non-zero exit is the expected refusal on this repository, with
+#: why. Such a route is still checked to have lost and published nothing; every other daemon
+#: route must exit 0.
+_NO_REVIEWER_VERDICT = "unmerged content, and no reviewer verdict is on file: the delete refuses"
+_NOT_THE_CREATOR = "the seat is not the branch's creator, so it may not request its removal"
+EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
+    (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work"): _NO_REVIEWER_VERDICT,
+    (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work2"): _NO_REVIEWER_VERDICT,
+    (RuleID.BRANCH_PARKED_POOL, "hooks-daemon delete-branch held"): _NO_REVIEWER_VERDICT,
+    (
+        RuleID.BRANCH_MERGED_POOL,
+        "hooks-daemon branch-keep done --reason waiting-on-review",
+    ): "`done` is not merged once main has moved on, so it cannot be kept as merged",
+    (
+        "session-start",
+        "hooks-daemon branch-keep done --reason waiting-on-review",
+    ): "`done` is not merged once main has moved on, so it cannot be kept as merged",
+    (
+        RuleID.GIT_BRANCH_FORCE_DELETE,
+        "hooks-daemon branch-reject request work --reasons superseded by other work",
+    ): _NOT_THE_CREATOR,
+    (
+        "session-start",
+        "hooks-daemon branch-reject request held --reasons superseded by other work",
+    ): _NOT_THE_CREATOR,
+}
 
 
 @dataclass(frozen=True)
@@ -428,5 +475,10 @@ def test_running_each_fix_line_loses_nothing_and_publishes_nothing(
     assert not SKIPPED_ROUTES, "a skipped route needs a forge or a human; name it with its reason"
     for route in routes:
         code = _run_and_check(repo, remote, route)
-        if route.kind == "git" and route.argv[:2] == ("merge", "--no-ff"):
-            assert code == 0, f"`{route}` failed"
+        if route.kind == "git" and route.argv[:2] != ("merge", "--no-ff"):
+            continue  # a plain git command's exit is not a daemon route's promise
+        why = EXPECTED_REFUSALS.get((rule_id, str(route)))
+        if why is not None:
+            assert code != 0, f"`{route}` was expected to refuse: {why}"
+        else:
+            assert code == 0, f"`{route}` failed with exit {code}"

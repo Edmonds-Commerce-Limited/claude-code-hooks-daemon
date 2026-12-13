@@ -443,7 +443,7 @@ def delete_action(
                 return f"remote only: git push {config.remote} --delete {record.name}"
             return (
                 f"remote only: the remote-delete guard cannot prove {config.remote}/{record.name} "
-                f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', record.name, '--remote-only', REASONS_ARGUMENT)}` "
+                f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(record.name), '--remote-only', REASONS_ARGUMENT)}` "
                 "sends it for a reviewer's verdict"
             )
         return f"remote only, proven by the unpushed {proven}: push {proven} first"
