@@ -839,22 +839,28 @@
       "reason": "Plan 00657: None means 'scratch config unknown', and _scratch_expired answers False for it, so scratch is kept and the worktree leftovers are never deleted (fail closed). Raising would abort branch cleanup over a config read. Logged via log_and_continue. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableProjectConfig::test_an_unreadable_config_keeps_scratch."
     },
     {
-      "file": "core/release_branch_exemption.py",
-      "function": "_read_object",
-      "rule": "return-none-on-error",
-      "reason": "None means 'no readable release state or authorisation', so no release exemption is granted (fail closed): the exemption only ever relaxes a branch guard. A missing file is the normal no-release case; an unreadable or malformed one is logged via log_and_continue. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableReleaseState and tests/unit/core/test_release_branch_exemption.py::test_unreadable_state_does_not."
-    },
-    {
       "file": "handlers/pre_tool_use/destructive_git.py",
       "function": "_payload_cwd",
       "rule": "return-none-on-error",
-      "reason": "None means 'working directory unknown' (no cwd in the event and no initialised project), and callers treat it as unknown and deny or do not spare the command, never as permission. _cwd itself raises RuntimeError for the callers that need the failure. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestPayloadCwd and tests/unit/handlers/pre_tool_use/test_destructive_git_branch_delete.py::test_unknown_working_directory_denies."
+      "reason": "None means 'working directory unknown' (no cwd in the event and no initialised project). Callers treat it as unknown and deny or do not spare the command, with one exception: _only_plain_non_agent_delete returns True on None, so a plain -d of non-agent-prefixed branch names is allowed, which git itself refuses when the branch is unmerged. _cwd still raises RuntimeError for callers that need the failure. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestPayloadCwd and tests/unit/handlers/pre_tool_use/test_destructive_git_branch_delete.py::test_unknown_working_directory_denies."
     },
     {
       "file": "utils/github_ssh_alias.py",
       "function": "ssh_config_hostname",
       "rule": "return-none-on-error",
-      "reason": "None means 'ssh config unreadable', documented in the docstring, so the host stays as written, which gh refuses (fail closed). A missing ssh binary, timeout or non-zero exit is logged via log_and_continue. Covered by tests/unit/utils/test_github_ssh_alias.py::test_a_missing_ssh_binary_reads_as_unknown, test_a_timeout_reads_as_unknown and test_a_failed_ssh_g_reads_as_unknown."
+      "reason": "None means 'ssh config unreadable', documented in the docstring, so the host stays as written, which gh refuses (fail closed). A missing ssh binary, a timeout and a non-zero exit (with its trimmed stderr) are each logged via log_and_continue before returning None. Covered by tests/unit/utils/test_github_ssh_alias.py::test_a_missing_ssh_binary_reads_as_unknown, test_a_timeout_reads_as_unknown, test_a_failed_ssh_g_reads_as_unknown and test_a_failed_ssh_g_is_logged_with_its_stderr."
+    },
+    {
+      "file": "core/worktree_side.py",
+      "function": "_admin_commits",
+      "rule": "silent-fallback",
+      "reason": "A missing HEAD reflog (FileNotFoundError only) really is the empty answer: the registration then names only its HEAD commit. Every other failure, including ENOTDIR and ELOOP on logs/HEAD, still raises OSError, which _unheld_detached_heads catches to mark the record unheld and lock it against the prune (fail closed). An exists() check would read ENOTDIR and ELOOP as 'no reflog' and let commits only the reflog names be pruned. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableHeadReflog."
+    },
+    {
+      "file": "daemon/branch_safety.py",
+      "function": "delete_branches",
+      "rule": "log-and-continue",
+      "reason": "False positive: the handler's only call is refuse(), the local closure that appends the blocker line to blocker_list and adds the name to refused_names, so the no-value route's refusal reaches the caller's blockers and the branch is not deleted. Nothing is swallowed. Covered by the branch-reject refusal tests in tests/unit/daemon/test_branch_safety*.py."
     }
   ]
 }

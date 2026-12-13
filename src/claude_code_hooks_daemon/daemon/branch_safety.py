@@ -1487,8 +1487,7 @@ def delete_branches(
                     pending=len(approvals),
                 )
             except (branch_reject.RejectError, branch_reject.RejectRefusedError) as exc:
-                blocker_list.append(f"{c.name}: {c.detail}; the no-value route refused: {exc}")
-                refused_names.add(c.name)
+                refuse(c.name, f"{c.detail}; the no-value route refused: {exc}")
         elif not c.is_safe:
             # Fail closed: only a proof tier deletes on its own, and unproven work only
             # through the votes above (Plan 00637 Task 4.9 pin), whatever tier is reported.

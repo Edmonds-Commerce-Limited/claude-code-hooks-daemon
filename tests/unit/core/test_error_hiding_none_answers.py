@@ -13,9 +13,9 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core import branch_stop_guard, merged_worktree_disposal
+from claude_code_hooks_daemon.core import branch_stop_guard, merged_worktree_disposal, worktree_side
 from claude_code_hooks_daemon.core.project_context import ProjectContext
-from claude_code_hooks_daemon.core.release_branch_exemption import _read_object
+from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 
@@ -64,11 +64,48 @@ class TestUnreadableReleaseState:
     def test_an_unreadable_state_file_is_logged_and_grants_nothing(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        path = tmp_path / "state.json"
-        path.write_text("{not json", encoding="utf-8")
+        state = tmp_path / "untracked" / "release-state.json"
+        state.parent.mkdir()
+        state.write_text("{not json", encoding="utf-8")
         with caplog.at_level(logging.WARNING):
-            assert _read_object(path) is None
-        assert "no exemption is granted" in caplog.text
+            assert authorised_release_reason(tmp_path, "release/9.9.9", 1) is None
+        assert "unreadable release state counts as present" in caplog.text
+
+
+class TestUnreadableHeadReflog:
+    def test_a_logs_path_that_is_a_file_cannot_be_read(self, tmp_path: Path) -> None:
+        admin = tmp_path / "admin"
+        admin.mkdir()
+        (admin / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
+        (admin / "logs").write_text("not a directory", encoding="utf-8")
+        with pytest.raises(OSError):
+            worktree_side._admin_commits(admin)
+
+    def test_a_missing_reflog_names_no_commits(self, tmp_path: Path) -> None:
+        admin = tmp_path / "admin"
+        admin.mkdir()
+        (admin / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
+        assert worktree_side._admin_commits(admin) == ()
+
+    def test_a_non_directory_logs_path_reports_the_record_unheld(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        admin = tmp_path / "admin"
+        admin.mkdir()
+        (admin / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
+        (admin / "logs").write_text("not a directory", encoding="utf-8")
+        monkeypatch.setattr(worktree_side, "_admin_dir", lambda _common, _record: admin)
+        gone = Path("/gone/worktree")
+        item: Any = SimpleNamespace(
+            side=worktree_side.WorktreeSide.TRULY_GONE, record=SimpleNamespace(path=gone)
+        )
+        listing: Any = SimpleNamespace(classified=(item,), common_git_dir=tmp_path)
+        budget: Any = None
+        problems: list[str] = []
+        unheld = worktree_side._unheld_detached_heads(tmp_path, listing, budget, problems)
+        assert gone in unheld
+        assert "could not be read" in unheld[gone]
+        assert problems
 
 
 class TestPayloadCwd:

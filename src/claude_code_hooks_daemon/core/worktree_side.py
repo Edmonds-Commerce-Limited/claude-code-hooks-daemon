@@ -598,8 +598,10 @@ def _admin_commits(admin_dir: Path) -> tuple[str, ...]:
         if not _is_sha(head):
             raise ValueError(f"HEAD is not a commit id: {head[:80]!r}")
         commits[head] = None
-    reflog = admin_dir / _HEAD_LOG
-    log = reflog.read_text(encoding="utf-8") if reflog.exists() else ""
+    try:
+        log = (admin_dir / _HEAD_LOG).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        log = ""
     for line in log.splitlines():
         fields = line.split("\t", 1)[0].split()
         if len(fields) < 2 or not (_is_sha(fields[0]) and _is_sha(fields[1])):
