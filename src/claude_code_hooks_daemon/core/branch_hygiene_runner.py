@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
     open_pr_branches,
     remove_handed_over,
 )
+from claude_code_hooks_daemon.core.branch_open_pr_record import record_open_prs_default
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
@@ -61,6 +62,8 @@ ScratchStep = Callable[[Path, str | None], ScratchApplyResult]
 Starter = Callable[[Callable[[], None]], None]
 #: ``repo`` -> the stale registrations it pruned.
 PruneStep = Callable[[Path], tuple[Path, ...]]
+#: ``repo`` -> records the open pull requests for the stop guard (Plan 00665 A3).
+RecordStep = Callable[[Path], None]
 
 
 def prune_stale_registrations(repo: Path) -> tuple[Path, ...]:
@@ -243,6 +246,7 @@ class HygieneRunner:
         sweep: Sweep = sweep_handed_over,
         scratch: ScratchStep = apply_expired_scratch_quietly,
         prune: PruneStep = prune_stale_registrations,
+        record: RecordStep = record_open_prs_default,
         start: Starter = _background,
         clock: Callable[[], float] = time.monotonic,
         interval: float = HYGIENE_INTERVAL_SECONDS,
@@ -250,6 +254,7 @@ class HygieneRunner:
         self._sweep = sweep
         self._scratch = scratch
         self._prune = prune
+        self._record = record
         self._start = start
         self._clock = clock
         self._interval = interval
@@ -284,6 +289,16 @@ class HygieneRunner:
                     exc,
                     reason="branch hygiene: the automatic run failed; nothing is reported and "
                     "the next interval tries again",
+                    level=logging.WARNING,
+                )
+            try:
+                self._record(repo)
+            except Exception as exc:  # the record is a courtesy to the stop guard, never fatal
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="branch hygiene: the open pull request record failed; the stop "
+                    "guard keeps every finding",
                     level=logging.WARNING,
                 )
             line = run_summary(

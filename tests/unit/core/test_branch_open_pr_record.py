@@ -1,0 +1,132 @@
+"""The open-pull-request record the hygiene runner writes and the stop guard reads (Plan 00665 A3)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
+from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner
+from claude_code_hooks_daemon.core.branch_open_pr_record import (
+    OPEN_PR_RECORD_FILENAME,
+    OPEN_PR_RECORD_MAX_AGE_SECONDS,
+    HandedPr,
+    open_pr_heads,
+    read_open_pr_record,
+    record_open_prs,
+)
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError
+
+NOW = 10_000.0
+
+
+def _gh(rows: object) -> Callable[[Sequence[str]], str]:
+    def run(args: Sequence[str]) -> str:
+        assert args[:2] == ["pr", "list"]
+        return json.dumps(rows)
+
+    return run
+
+
+class TestOpenPrHeads:
+    def test_maps_each_head_to_its_number_and_base(self, tmp_path: Path) -> None:
+        rows = [
+            {"number": 7, "headRefName": "feat", "baseRefName": "main", "isCrossRepository": False}
+        ]
+        assert open_pr_heads(tmp_path, _gh(rows)) == {"feat": HandedPr(7, "main")}
+
+    def test_a_fork_head_is_not_a_branch_of_this_repository(self, tmp_path: Path) -> None:
+        rows = [
+            {"number": 7, "headRefName": "feat", "baseRefName": "main", "isCrossRepository": True}
+        ]
+        assert open_pr_heads(tmp_path, _gh(rows)) == {}
+
+    def test_a_malformed_row_is_skipped(self, tmp_path: Path) -> None:
+        rows = [{"number": "x", "headRefName": "a", "baseRefName": "main"}, "junk"]
+        assert open_pr_heads(tmp_path, _gh(rows)) == {}
+
+    def test_an_unreadable_answer_raises(self, tmp_path: Path) -> None:
+        with pytest.raises(GhError):
+            open_pr_heads(tmp_path, lambda args: "not json")
+
+    def test_a_list_that_may_be_incomplete_raises(self, tmp_path: Path) -> None:
+        rows = [{"number": n, "headRefName": f"b{n}", "baseRefName": "main"} for n in range(1000)]
+        with pytest.raises(GhError):
+            open_pr_heads(tmp_path, _gh(rows))
+
+
+class TestRecordRoundTrip:
+    def test_a_fresh_record_reads_back(self, tmp_path: Path) -> None:
+        record_open_prs(tmp_path, {"feat": HandedPr(7, "main")}, now=NOW)
+        found = read_open_pr_record(tmp_path / OPEN_PR_RECORD_FILENAME, now=NOW + 5)
+        assert found == {"feat": HandedPr(7, "main")}
+
+    def test_a_missing_record_reads_as_nothing(self, tmp_path: Path) -> None:
+        assert read_open_pr_record(tmp_path / OPEN_PR_RECORD_FILENAME, now=NOW) == {}
+
+    def test_a_stale_record_reads_as_nothing(self, tmp_path: Path) -> None:
+        record_open_prs(tmp_path, {"feat": HandedPr(7, "main")}, now=NOW)
+        late = NOW + OPEN_PR_RECORD_MAX_AGE_SECONDS + 1
+        assert read_open_pr_record(tmp_path / OPEN_PR_RECORD_FILENAME, now=late) == {}
+
+    def test_a_record_dated_in_the_future_reads_as_nothing(self, tmp_path: Path) -> None:
+        record_open_prs(tmp_path, {"feat": HandedPr(7, "main")}, now=NOW)
+        assert read_open_pr_record(tmp_path / OPEN_PR_RECORD_FILENAME, now=NOW - 60) == {}
+
+    @pytest.mark.parametrize(
+        "text",
+        ["not json", "[]", '{"recorded_at": "x", "prs": {}}', '{"recorded_at": 10000.0}'],
+    )
+    def test_an_unreadable_record_reads_as_nothing(self, tmp_path: Path, text: str) -> None:
+        path = tmp_path / OPEN_PR_RECORD_FILENAME
+        path.write_text(text, encoding="utf-8")
+        assert read_open_pr_record(path, now=NOW) == {}
+
+    def test_a_malformed_entry_is_dropped_and_the_rest_kept(self, tmp_path: Path) -> None:
+        path = tmp_path / OPEN_PR_RECORD_FILENAME
+        doc = {
+            "recorded_at": NOW,
+            "prs": {"ok": {"number": 3, "base": "main"}, "bad": {"number": "x"}},
+        }
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        assert read_open_pr_record(path, now=NOW) == {"ok": HandedPr(3, "main")}
+
+
+class TestRunnerWritesTheRecord:
+    def _runner(self, record: Callable[[Path], None]) -> HygieneRunner:
+        return HygieneRunner(
+            sweep=lambda repo, config: HandoverRemoval(),
+            record=record,
+            start=lambda job: job(),
+            clock=lambda: 0.0,
+            interval=600.0,
+        )
+
+    def test_the_run_calls_the_record_step_with_the_repo(self, tmp_path: Path) -> None:
+        seen: list[Path] = []
+        self._runner(seen.append).kick(tmp_path, BranchesConfig())
+        assert seen == [tmp_path]
+
+    def test_a_failing_record_step_does_not_stop_the_run(self, tmp_path: Path) -> None:
+        def boom(repo: Path) -> None:
+            raise GhError("no gh")
+
+        runner = self._runner(boom)
+        runner.kick(tmp_path, BranchesConfig())
+        assert runner.take_report(tmp_path) is None
+
+    def test_an_unreadable_listing_writes_no_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_open_pr_record as module
+
+        def failing(repo: Path, run_gh: object = None) -> dict[str, HandedPr]:
+            raise GhError("down")
+
+        monkeypatch.setattr(module, "open_pr_heads", failing)
+        module.record_open_prs_for(tmp_path, tmp_path, now=NOW)
+        assert not (tmp_path / OPEN_PR_RECORD_FILENAME).exists()
