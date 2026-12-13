@@ -196,17 +196,33 @@ def _copies_remote_branch(repo: Path, name: str, start_point: str | None) -> boo
     """Whether ``name`` was made from a remote-tracking ref, or shares a name the remote holds.
 
     The second case is the DWIM forms (``git switch foo``, ``git worktree add ../foo``),
-    which pick up ``<remote>/foo`` with no start point named. A name a remote holds is
-    never recorded as this identity's, whatever else the command said: it fails safe.
+    which pick up ``<remote>/foo`` with no start point named. A remote ref this clone's
+    own push created (its oldest reflog entry is a push) is not a teammate's: a branch
+    made and pushed in one command is still recorded. A remote ref with any other or no
+    reflog origin, or an unreadable one, counts as a copy: it fails safe. Only a start
+    point that names a remote-tracking ref directly is recognised (``origin/foo~0`` or
+    ``@{u}`` is not); ``--remote-only`` judges only ``<remote>/<name>``, so a record on
+    such a copy never reaches the teammate's remote branch.
     """
     if start_point is not None:
         full = run_git(repo, "rev-parse", "--symbolic-full-name", start_point)
         if full.returncode == 0 and full.stdout.strip().startswith(_REMOTE_REFS):
             return True
     remotes = run_git(repo, "for-each-ref", "--format=%(refname)", _REMOTE_REFS)
-    return remotes.returncode == 0 and any(
-        ref.split("/", 3)[3:] == [name] for ref in remotes.stdout.splitlines()
+    if remotes.returncode != 0:
+        return True
+    return any(
+        not _pushed_from_here(repo, ref)
+        for ref in remotes.stdout.splitlines()
+        if ref.split("/", 3)[3:] == [name]
     )
+
+
+def _pushed_from_here(repo: Path, ref: str) -> bool:
+    """Whether the oldest reflog entry of the remote-tracking ``ref`` is this clone's push."""
+    log = run_git(repo, "reflog", "show", "--format=%gs", ref, "--")
+    entries = log.stdout.strip().splitlines() if log.returncode == 0 else []
+    return bool(entries) and entries[-1].startswith("update by push")
 
 
 def record_creation(

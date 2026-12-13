@@ -41,11 +41,14 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "checkout", "-q", "-b", "main")
     _git(root, "commit", "-q", "--allow-empty", "-m", "root")
     _git(root, "push", "-q", "-u", "origin", "main")
-    _git(root, "switch", "-q", "-c", "foo")
-    _git(root, "commit", "-q", "--allow-empty", "-m", "teammate")
-    _git(root, "push", "-q", "origin", "foo")
-    _git(root, "switch", "-q", "main")
-    _git(root, "branch", "-q", "-D", "foo")
+    teammate = tmp_path / "teammate"
+    _git(tmp_path, "clone", "-q", str(remote), str(teammate))
+    _git(teammate, "config", "user.email", "m@example.com")
+    _git(teammate, "config", "user.name", "m")
+    _git(teammate, "switch", "-q", "-c", "foo")
+    _git(teammate, "commit", "-q", "--allow-empty", "-m", "teammate")
+    _git(teammate, "push", "-q", "origin", "foo")
+    _git(root, "fetch", "-q", "origin")
     return root
 
 
@@ -131,3 +134,41 @@ def test_dwim_switch_and_checkout_are_no_creation_and_record_nothing(
 def test_the_start_point_is_read(command: str, start: str | None) -> None:
     (creation,) = created_branches(command)
     assert creation.start_point == start
+
+
+def _run_chain(handler: BranchTouchRecorderHandler, repo: Path, *commands: str) -> None:
+    """Run several git commands, then the hook once on their `&&` chain (one Bash call)."""
+    for command in commands:
+        _git(repo, *shlex.split(command)[1:])
+    handler.handle(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": " && ".join(commands)},
+            "cwd": str(repo),
+            "session_id": "s1",
+            "agent_id": "a1",
+        }
+    )
+
+
+def test_a_branch_created_and_pushed_in_one_command_is_still_recorded(
+    handler: BranchTouchRecorderHandler, repo: Path
+) -> None:
+    _run_chain(handler, repo, "git checkout -q -b mine", "git push -q -u origin mine")
+    assert _creator(repo, "mine") == ["s1:a1"]
+
+
+def test_a_teammates_branch_this_clone_later_pushes_is_still_a_copy(
+    handler: BranchTouchRecorderHandler, repo: Path
+) -> None:
+    _run_chain(handler, repo, "git checkout -q -b foo origin/foo", "git push -q origin foo")
+    assert _creator(repo, "foo") == []
+
+
+def test_a_name_whose_remote_ref_has_no_reflog_is_a_copy(
+    handler: BranchTouchRecorderHandler, repo: Path
+) -> None:
+    _git(repo, "config", "core.logAllRefUpdates", "false")
+    _git(repo, "reflog", "delete", "--updateref", "refs/remotes/origin/foo@{0}")
+    _run(handler, repo, "git switch -q -c foo main")
+    assert _creator(repo, "foo") == []
