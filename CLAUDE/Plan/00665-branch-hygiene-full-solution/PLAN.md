@@ -92,13 +92,13 @@ Each line is checked by a test or a measurement.
   push nothing; `pushremote` honoured; pool-warning fix lines push nothing. Merged into `release/3.80.0` (7e9d379f5).
 - [x] ✅ **Task 2.2**: M1. Tests as in A2: no ref created by a merged delete; a runner-level delete with its report line;
   the lease refusing a moved tip on the runner path. Merged into `release/3.80.0`; A1 and A13 followed (220b2ce45).
-- [ ] 🔄 **Task 2.3**: M3 (O4 ruled), on `fix/a6-approved-unmerged-delete`, in review. Tests: a verified line for exactly one branch and one tip allows the delete. A line naming
+- [x] ✅ **Task 2.3**: M3 (O4 ruled), merged into the release line at `80b311a67`. Tests: a verified line for exactly one branch and one tip allows the delete. A line naming
   another branch or tip, an unverified line, or a branch whose content exists nowhere else is refused.
 
 ### Phase 3: The remaining gaps
 
 - [ ] 🔄 **Task 3.1**: One unit per "needs building" row in the gap table, each with its failing test first. Set 1:
-  A1 and A13 merged; A2, A6 and B10 in review rounds.
+  A1, A13, A2 and A6 merged; B10 reviewed and with the release seat. Set 2: groups A and D in build.
 
 ### Phase 4: Prove it
 
