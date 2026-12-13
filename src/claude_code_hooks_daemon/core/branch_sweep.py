@@ -777,7 +777,11 @@ def render_report(
     out += _section(HANDED_OVER_TITLE, [f"  {name}: {reason}" for name, reason in handed])
     out += _section(
         "Live work:",
-        [_work_line(r) for r in groups.live if r.name not in stacked and r.name not in handed_names],
+        [
+            _work_line(r)
+            for r in groups.live
+            if r.name not in stacked and r.name not in handed_names
+        ],
     )
     out += _section(
         "Stacks (dependent branches; each counts once against branches.wip.cap):",
