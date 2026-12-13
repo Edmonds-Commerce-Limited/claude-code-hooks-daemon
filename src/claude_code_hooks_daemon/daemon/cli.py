@@ -8563,7 +8563,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     The sanctioned alternative to the force branch delete that
     ``destructive_git`` blocks. It performs strictly MORE verification than that
     flag: blocking preconditions first, then a tiered proof, then an
-    all-or-nothing deletion that prints a restore line per branch.
+    deletion of every proven name that prints a restore line per branch. A refused
+    name is reported with its reason and left alone; it does not stop the others.
 
     Returns:
         0 if the requested branches were deleted (or dry-run classified), 1 if
@@ -8629,6 +8630,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             line_targets=line_targets,
             remote=branches.remote,
             reject_route=reject_route,
+            skip_refused=True,
         )
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
