@@ -62,7 +62,7 @@ from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunn
 from claude_code_hooks_daemon.utils.github_ssh_alias import (
     GITHUB_SSH_OVER_HTTPS_HOST,
     GITHUB_SSH_OVER_HTTPS_PORT,
-    resolve_ssh_host_alias,
+    resolve_ssh_config_host,
 )
 
 #: ``gh pr list`` page size. A FULL page is unreadable: a PR past it could be open.
@@ -177,7 +177,7 @@ def repository_slug(url: str) -> str:
             "repository the pull request state is read from cannot be named"
         )
     if groups.get("scheme", _SSH_SCHEME) == _SSH_SCHEME:
-        host = resolve_ssh_host_alias(host)
+        host = resolve_ssh_config_host(host)
     repo = repo.removesuffix(_GIT_SUFFIX)
     if not _OWNER.fullmatch(owner) or not _REPO.fullmatch(repo) or repo in {".", ".."}:
         raise RejectRefusedError(
