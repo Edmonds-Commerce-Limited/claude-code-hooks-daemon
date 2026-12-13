@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.force_removal import (
 from claude_code_hooks_daemon.core.gh_delete_routes import (
     API,
     PR_MERGE,
+    PR_STATE_OPEN,
     GhDeleteRoute,
     GhDeleteUnreadable,
     PullRequestHead,
@@ -63,7 +64,9 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
     branch_name,
     live_remote_default,
+    live_remote_listing,
     named_ref_problem,
+    proof_listing_timeout,
     prove_remote_merged,
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
@@ -2708,6 +2711,9 @@ class _RemoteDeletion:
     remote: str
     refs: list[str]
     lands_on: str | None = None
+    #: With ``lands_on``: the commit the pull request's head is at, which the remote
+    #: branch must still be at for the merge's own delete to take only that head.
+    head_oid: str | None = None
     #: Why the local branch of the same name, which ``gh pr ... --delete-branch`` deletes
     #: too, may not go: it holds commits the pull request's head does not.
     local_problem: str | None = None
@@ -2793,12 +2799,15 @@ def _gh_deletion(
             f"the pull request's head branch is in `{head.owner}`'s repository, not in "
             f"`{target.remote}`'s"
         )
-    lands_on = head.base if route.kind == PR_MERGE else None
+    # Only a pull request still open is merged by this very command; any other state
+    # (or one that could not be read) leaves the head to the ordinary remote proof.
+    merges_now = route.kind == PR_MERGE and head.state == PR_STATE_OPEN
     return _RemoteDeletion(
         directory,
         target.remote,
         [head.branch],
-        lands_on=lands_on,
+        lands_on=head.base if merges_now else None,
+        head_oid=head.oid if merges_now else None,
         local_problem=_local_head_problem(directory, head),
     )
 
@@ -2818,6 +2827,14 @@ def _merge_lands_the_head(base: str, name: str, default: str, branches: Branches
     if matches_any_glob(name, branches.integration_lines):
         return False
     return base == default or matches_any_glob(base, branches.integration_lines)
+
+
+def _remote_tip_is(directory: Path, remote: str, name: str, oid: str | None) -> bool:
+    """Whether ``remote``'s live branch ``name`` is at commit ``oid``; a doubt counts as no."""
+    if oid is None:
+        return False
+    tips, failures = live_remote_listing(directory, remote, [name], timeout=proof_listing_timeout())
+    return not failures and tips.get(name) == oid
 
 
 def _remote_delete_note(
@@ -2879,8 +2896,10 @@ def _remote_delete_note(
             problem = named_ref_problem(remote, ref, default, branches)
             if problem is not None:
                 problems.append(problem)
-            elif deletion.lands_on is not None and _merge_lands_the_head(
-                deletion.lands_on, branch_name(ref), default, branches
+            elif (
+                deletion.lands_on is not None
+                and _merge_lands_the_head(deletion.lands_on, branch_name(ref), default, branches)
+                and _remote_tip_is(directory, remote, branch_name(ref), deletion.head_oid)
             ):
                 continue
             elif branch_name(ref) not in judged:
