@@ -211,6 +211,10 @@ class VerifiedLine:
     declared_human: bool
     question: str
     sent_ms: int
+    #: The line's ``body_sha256`` as ``verify`` reported it ("" when not read). A caller
+    #: that needs a line to say a specific thing compares it to the hash of that text,
+    #: so the text itself is never kept.
+    body_sha256: str = ""
 
 
 @dataclass(frozen=True)
@@ -333,6 +337,7 @@ def parse_verify_answer(text: str, cite: ApprovalCite) -> VerifiedLine | VerifyF
         declared_human=True,
         question=question,
         sent_ms=document["sent_ms"],
+        body_sha256=document["body_sha256"],
     )
 
 

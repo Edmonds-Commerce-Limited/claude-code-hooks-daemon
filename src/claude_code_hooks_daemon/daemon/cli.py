@@ -251,6 +251,7 @@ from claude_code_hooks_daemon.utils.settings_repair import repair_settings_regis
 from .init_config import generate_config
 
 if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.branch_approved_delete import Verify
     from claude_code_hooks_daemon.core.branch_cleanup import WorktreeBlockersFn
     from claude_code_hooks_daemon.core.branch_reject import (
         Digest,
@@ -8556,6 +8557,11 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if getattr(args, "approval", None) is not None:
+        if not getattr(args, "remote_only", False):
+            print("ERROR: --approval applies only with --remote-only", file=sys.stderr)
+            return 2
+        return _delete_approved_remote(repo, branches, resolved_default, args)
     if getattr(args, "remote_only", False):
         return _delete_remote_branches(repo, branches, resolved_default, args)
     protected_ref: str = resolved_default
@@ -8770,6 +8776,75 @@ def _delete_remote_branches(
             file=sys.stderr,
         )
         return 1
+    return 0
+
+
+def _approval_verifier() -> "Verify":
+    """The bus check for ``--approval``: the session's own teamchat, via ``human_approval_check``'s verifier."""
+    from claude_code_hooks_daemon.core import branch_approved_delete
+    from claude_code_hooks_daemon.utils.teamchat_seat import SessionSignals
+
+    return branch_approved_delete.bus_verifier(SessionSignals.from_environ(os.environ))
+
+
+def _delete_approved_remote(
+    repo: Path, branches: BranchesConfig, default: str, args: argparse.Namespace
+) -> int:
+    """``delete-branch --remote-only --approval``: one unmerged published branch, on a human's line.
+
+    Exactly one branch, with the approval's team and the full tip it names. The branch
+    is deleted under a lease on that tip; no ref, restore line or archive is made.
+
+    Returns:
+        0 when the branch was deleted, 1 when the approval was refused, 2 on a usage error.
+    """
+    from claude_code_hooks_daemon.core import branch_approved_delete
+    from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
+    from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+    from claude_code_hooks_daemon.utils.human_approval import parse_cite
+
+    team, tip = getattr(args, "approval_team", None), getattr(args, "approved_tip", None)
+    if (
+        len(args.branches) != 1
+        or team is None
+        or tip is None
+        or args.protected_ref is not None
+        or args.dry_run
+    ):
+        print(
+            "ERROR: --approval needs exactly one branch, --approval-team and --tip "
+            "(the full 40-hex tip the approval names); --protected-ref and --dry-run "
+            "do not apply",
+            file=sys.stderr,
+        )
+        return 2
+    cite = parse_cite(team, args.approval)
+    if cite is None:
+        print(
+            "ERROR: --approval must be a questions-room event id ($ and 43 characters) "
+            "and --approval-team a team name",
+            file=sys.stderr,
+        )
+        return 2
+    name = branch_name(args.branches[0])
+    try:
+        removal = branch_approved_delete.delete_approved_unmerged(
+            repo,
+            branches,
+            default,
+            name,
+            tip=tip,
+            cite=cite,
+            verify=_approval_verifier(),
+            ledger=branch_approved_delete.approval_ledger(get_untracked_dir(repo)),
+        )
+    except branch_approved_delete.ApprovalRefusedError as exc:
+        print(f"Skipped {branches.remote}/{name}: nothing deleted; {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Deleted remote branch {removal.remote}/{removal.name} at {removal.tip[:12]} "
+        f"(verified human approval; its tip is still held by {removal.holder})"
+    )
     return 0
 
 
@@ -15727,6 +15802,30 @@ def build_parser() -> argparse.ArgumentParser:
         "or, for a branch whose pull request closed unmerged, when a remote-scope "
         "no-value verdict (`branch-reject request <name> --remote-only`) covers exactly "
         "its remote tip",
+    )
+    parser_delete_branch.add_argument(
+        "--approval",
+        dest="approval",
+        default=None,
+        metavar="EVENT_ID",
+        help="With --remote-only: the questions-room line ($id) in which a declared human "
+        "of --approval-team wrote `approve-delete <remote> <branch> <40-hex tip>`. Deletes "
+        "that one unmerged published branch at exactly that tip, once, when another remote "
+        "branch holds the tip; no backup ref is made",
+    )
+    parser_delete_branch.add_argument(
+        "--approval-team",
+        dest="approval_team",
+        default=None,
+        metavar="TEAM",
+        help="The team whose questions room holds the --approval line",
+    )
+    parser_delete_branch.add_argument(
+        "--tip",
+        dest="approved_tip",
+        default=None,
+        metavar="SHA",
+        help="The full 40-hex tip the --approval line names",
     )
     parser_delete_branch.set_defaults(func=cmd_delete_branch)
 

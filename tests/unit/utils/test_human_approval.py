@@ -99,6 +99,7 @@ def human_line(**overrides: Any) -> VerifiedLine:
         "declared_human": True,
         "question": "Q7",
         "sent_ms": fx.SENT_MS,
+        "body_sha256": "0" * 64,
     }
     fields.update(overrides)
     return VerifiedLine(**fields)
