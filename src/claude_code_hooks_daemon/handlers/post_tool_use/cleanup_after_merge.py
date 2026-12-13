@@ -158,7 +158,8 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             return allow
         session_id = hook_input.get(HookInputField.SESSION_ID)
         if self._branches.cleanup_after_merge.mode == "act" and isinstance(session_id, str):
-            self._record_owned(repo.root, session_id, names, target)
+            # Under the MAIN checkout: the runner reads there, whichever worktree merged.
+            self._record_owned(repo.root, repo.main_worktree_root(), session_id, names, target)
         try:
             report = cleanup_after_merge(
                 repo.root,
@@ -184,7 +185,9 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
         return BlockingResult(decision=Decision.ALLOW, context=[_HEADER, *lines])
 
     @staticmethod
-    def _record_owned(root: Path, session_id: str, names: list[str], target: str) -> None:
+    def _record_owned(
+        root: Path, main_root: Path, session_id: str, names: list[str], target: str
+    ) -> None:
         """Keep the merged names for this session's own later cleanup (no network call).
 
         The tip is read before the cleanup can delete the branch. A failed write only
@@ -205,7 +208,7 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
                     )
                 )
         try:
-            record_merges(get_untracked_dir(root), session_id, merges)
+            record_merges(get_untracked_dir(main_root), session_id, merges)
         except OSError as exc:
             log_and_continue(
                 logger,

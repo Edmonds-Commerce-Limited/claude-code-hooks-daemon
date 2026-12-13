@@ -9,9 +9,11 @@ well-formed entries are honoured; anything else reads as nothing.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Final
@@ -116,11 +118,26 @@ def _store(untracked: Path, session_id: str, merges: Sequence[OwnedMerge]) -> No
     tmp.replace(path)
 
 
+@contextmanager
+def _locked(untracked: Path, session_id: str) -> Iterator[None]:
+    """Serialise one session's read-modify-write (the hook and the runner can overlap).
+
+    An ``flock`` on a sibling lock file, as the other small records here do; the file
+    is never removed, so every holder locks the same inode.
+    """
+    path = _path(untracked, session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def record_merges(untracked: Path, session_id: str, merges: Sequence[OwnedMerge]) -> None:
     """Add ``merges`` to this session's record (a name recorded again is replaced)."""
-    by_name = {m.name: m for m in _load(untracked, session_id)}
-    by_name.update({m.name: m for m in merges})
-    _store(untracked, session_id, list(by_name.values()))
+    with _locked(untracked, session_id):
+        by_name = {m.name: m for m in _load(untracked, session_id)}
+        by_name.update({m.name: m for m in merges})
+        _store(untracked, session_id, list(by_name.values()))
 
 
 def read_owned(untracked: Path, session_id: str, *, now: float) -> tuple[OwnedMerge, ...]:
@@ -130,5 +147,6 @@ def read_owned(untracked: Path, session_id: str, *, now: float) -> tuple[OwnedMe
 
 def drop_owned(untracked: Path, session_id: str, names: Collection[str]) -> None:
     """Forget the entries named ``names``."""
-    remaining = [m for m in _load(untracked, session_id) if m.name not in names]
-    _store(untracked, session_id, remaining)
+    with _locked(untracked, session_id):
+        remaining = [m for m in _load(untracked, session_id) if m.name not in names]
+        _store(untracked, session_id, remaining)

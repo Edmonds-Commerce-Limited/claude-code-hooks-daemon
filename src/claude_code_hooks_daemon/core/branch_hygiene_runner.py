@@ -275,12 +275,14 @@ def owner_cleanup_after_merge(
 
 
 def _combined(first: HandoverRemoval, second: HandoverRemoval) -> HandoverRemoval:
-    """Both runs' removals and kept lines, in order."""
+    """Both runs' removals, kept lines and structured reasons, in order."""
     return HandoverRemoval(
         local=(*first.local, *second.local),
         remote=(*first.remote, *second.remote),
         worktrees=(*first.worktrees, *second.worktrees),
         kept=(*first.kept, *second.kept),
+        judged=(*first.judged, *second.judged),
+        grace_kept=(*first.grace_kept, *second.grace_kept),
     )
 
 
@@ -297,19 +299,29 @@ def _owned_still_at_tip(repo: Path, owned: Sequence[OwnedMerge]) -> list[OwnedMe
     return [m for m in owned if _tip_of(repo, m.name) in (None, m.tip)]
 
 
-def _settled(removal: HandoverRemoval, names: Collection[str]) -> set[str]:
-    """The names the run is finished with: removed, or kept for a reason that will not pass.
+def settled_names(removal: HandoverRemoval, names: Collection[str]) -> set[str]:
+    """The names the run reached and is finished with, whatever the reason text says.
 
-    A name the run did not reach (not provable yet, for instance a merge not pushed)
-    stays recorded for a later run; a grace line never appears on the owner path.
+    Removed, or kept for any reason other than the worktree grace. A name the proof
+    did not reach (a merge not pushed yet, say) is not settled and stays recorded.
     """
-    done = set(removal.local)
-    done |= {name for name in names if f"origin/{name}" in removal.remote}
-    for line in removal.kept:
-        name, _, why = line.partition(": ")
-        if name in names and "grace" not in why:
-            done.add(name)
-    return done
+    reached = {name for name in removal.judged if name in names}
+    return reached - set(removal.grace_kept)
+
+
+def _gone_everywhere(repo: Path, config: BranchesConfig, name: str) -> bool:
+    """No local branch and no remote-tracking copy: nothing is left to clean."""
+    if _tip_of(repo, name) is not None:
+        return False
+    tracking = run_git(
+        repo,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        f"refs/remotes/{config.remote}/{name}",
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    return tracking.returncode != 0
 
 
 def run_owner_cleanup(
@@ -336,13 +348,14 @@ def run_owner_cleanup(
         return HandoverRemoval()
     current = _owned_still_at_tip(repo, owned)
     moved = {m.name for m in owned} - {m.name for m in current}
-    names = [m.name for m in current]
+    gone = {m.name for m in current if _gone_everywhere(repo, config, m.name)}
+    names = [m.name for m in current if m.name not in gone]
     removal = (
         owner_cleanup_after_merge(repo, config, names, pr_lookup, live_check=live_check)
         if names
         else HandoverRemoval()
     )
-    drop_owned(untracked, session_id, moved | _settled(removal, names))
+    drop_owned(untracked, session_id, moved | gone | settled_names(removal, names))
     return removal
 
 

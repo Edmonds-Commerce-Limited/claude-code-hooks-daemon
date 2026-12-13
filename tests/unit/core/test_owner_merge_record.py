@@ -83,3 +83,22 @@ def test_dropping_the_last_entry_leaves_nothing(tmp_path: Path) -> None:
     drop_owned(tmp_path, "s1", ["a"])
     assert read_owned(tmp_path, "s1", now=NOW) == ()
     assert not list(tmp_path.rglob("*.json"))
+
+
+def test_concurrent_recordings_lose_no_entry(tmp_path: Path) -> None:
+    """The hook and the runner can overlap: the read-modify-write is serialised."""
+    import threading
+
+    names = [f"b{i}" for i in range(16)]
+    start = threading.Barrier(len(names))
+
+    def record(name: str) -> None:
+        start.wait()
+        record_merges(tmp_path, "s1", [_merge(name)])
+
+    threads = [threading.Thread(target=record, args=(name,)) for name in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert {m.name for m in read_owned(tmp_path, "s1", now=NOW)} == set(names)

@@ -96,6 +96,10 @@ class HandoverRemoval:
     remote: tuple[str, ...] = ()
     worktrees: tuple[Path, ...] = ()
     kept: tuple[str, ...] = ()
+    #: Every branch name the proof reached (removed or kept), so a caller never parses text.
+    judged: tuple[str, ...] = ()
+    #: The names kept ONLY for the worktree grace; any other keep reason is not listed here.
+    grace_kept: tuple[str, ...] = ()
 
     def summary(self) -> str | None:
         """ONE line naming what was removed and how many were kept, or None for neither."""
@@ -572,6 +576,8 @@ def remove_handed_over(
     check = live_check or default_live_check(
         repo, config, untracked=get_untracked_dir(repo), judge_unstarted=False
     )
+    judged = tuple(each.name for each in handovers)
+    grace_kept: list[str] = []
     idle: list[Handover] = []
     for each in handovers:
         why = check(each.name, worktrees.get(each.name))
@@ -612,6 +618,7 @@ def remove_handed_over(
         if tree is not None:
             if not owner_cleanup and clock - _last_touched(tree) < WORKTREE_GRACE_SECONDS:
                 kept.append(f"{name}: its worktree {tree} was used within the grace period")
+                grace_kept.append(name)
                 continue
             blockers = worktree_blockers(tree, regenerable)
             if blockers and not _still_proven(repo, name, handover):
@@ -647,4 +654,6 @@ def remove_handed_over(
         remote=tuple(remote_gone),
         worktrees=tuple(removed_trees),
         kept=tuple(kept),
+        judged=judged,
+        grace_kept=tuple(grace_kept),
     )

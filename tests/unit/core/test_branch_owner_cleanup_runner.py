@@ -22,6 +22,7 @@ from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
 from claude_code_hooks_daemon.core.branch_hygiene_runner import (
     HygieneRunner,
     run_owner_cleanup,
+    settled_names,
     sweep_handed_over,
 )
 from claude_code_hooks_daemon.core.owner_merge_record import (
@@ -232,3 +233,86 @@ def test_an_entry_not_yet_provable_waits_for_a_later_run(repo: Path, tmp_path: P
 
 def test_the_default_owner_step_is_silent_without_a_record(tmp_path: Path) -> None:
     assert run_owner_cleanup(tmp_path, _CONFIG, SESSION) == HandoverRemoval()
+
+
+def test_a_merge_made_inside_a_linked_worktree_is_still_cleaned(repo: Path, tmp_path: Path) -> None:
+    """The record goes under the MAIN checkout, where the runner looks."""
+    feat = _worktree(repo, tmp_path, "feat")
+    _git(repo, "checkout", "-q", "-b", "parked")
+    seat = tmp_path / "seat"
+    _git(repo, "worktree", "add", "-q", str(seat), "main")
+    _git(seat, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+    _git(seat, "push", "-q", "origin", "main")
+    handler = CleanupAfterMergeHandler()
+    handler._branches = _CONFIG
+    handler.handle(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "git merge --no-ff feat"},
+            "cwd": str(seat),
+            "session_id": SESSION,
+        }
+    )
+    assert _owned(repo) == ["feat"]
+
+    _runner().kick(repo, _CONFIG, SESSION)
+
+    assert not feat.exists()
+    assert "refs/heads/feat" not in _refs(repo)
+    assert _git(repo, "ls-remote", "--heads", "origin", "feat") == ""
+    assert _owned(repo) == []
+
+
+def test_a_differently_named_remote_settles_the_entry(repo: Path, tmp_path: Path) -> None:
+    _git(repo, "worktree", "remove", "--force", str(_worktree(repo, tmp_path, "feat")))
+    _git(repo, "remote", "rename", "origin", "up")
+    config = BranchesConfig.model_validate(
+        {"default": "main", "remote": "up", "cleanup_after_merge": {"mode": "act"}}
+    )
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+    _git(repo, "push", "-q", "up", "main")
+    record_merges(
+        get_untracked_dir(repo),
+        SESSION,
+        [OwnedMerge("feat", "main", _git(repo, "rev-parse", "feat"), SESSION, time.time())],
+    )
+    _git(repo, "branch", "-q", "-D", "feat")
+
+    removal = run_owner_cleanup(repo, config, SESSION, pr_lookup=_no_prs, live_check=_idle)
+
+    assert removal.remote == ("up/feat",)
+    assert _owned(repo) == []
+
+
+def test_an_entry_whose_branch_is_gone_everywhere_settles(repo: Path) -> None:
+    record_merges(
+        get_untracked_dir(repo),
+        SESSION,
+        [OwnedMerge("ghost", "main", "a" * 40, SESSION, time.time())],
+    )
+    calls: list[Path] = []
+
+    def lookup(path: Path) -> frozenset[str]:
+        calls.append(path)
+        return frozenset()
+
+    run_owner_cleanup(repo, _CONFIG, SESSION, pr_lookup=lookup, live_check=_idle)
+    assert _owned(repo) == []
+    assert calls == []
+
+
+def test_the_word_grace_in_another_reason_still_settles_the_entry() -> None:
+    reason = HandoverRemoval(
+        kept=("feat: the worktree has a note about the grace period",), judged=("feat",)
+    )
+    assert settled_names(reason, ["feat"]) == {"feat"}
+    graced = HandoverRemoval(kept=("feat: anything",), judged=("feat",), grace_kept=("feat",))
+    assert settled_names(graced, ["feat"]) == set()
+
+
+def test_the_periodic_sweep_reports_the_grace_by_name(repo: Path, tmp_path: Path) -> None:
+    _worktree(repo, tmp_path, "feat")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+    _git(repo, "push", "-q", "origin", "main")
+    removal = sweep_handed_over(repo, _CONFIG, _no_prs, live_check=_idle)
+    assert removal.grace_kept == ("feat",)
