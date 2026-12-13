@@ -213,7 +213,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         wip = self._branches.wip
         if wip.mode != "block":
             return []
-        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        cwd = self._pool_cwd(hook_input)
         try:
             labels = read_labels(self._project_root() / LABELS_RELATIVE_PATH)
             count = open_work_charge(cwd, self._branches, labels=labels)
@@ -248,10 +248,31 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         command = get_bash_command(hook_input)
         return command is not None and bool(created_branches(command))
 
+    def _is_foreign(self, directory: Path) -> bool:
+        """True when ``directory`` belongs to another repository than the project (#614).
+
+        A nested clone of a different repository has pools of its own, never this
+        project's. Either side unreadable counts as the project, so the guard still judges.
+        """
+        ours = self._common_dir(self._project_root())
+        theirs = self._common_dir(directory)
+        return ours is not None and theirs is not None and theirs != ours
+
+    def _pool_cwd(self, hook_input: dict[str, Any]) -> Path:
+        """The directory whose pools new work is counted against: the project's own.
+
+        The session's cwd when it is in this repository (or unreadable), else the
+        project root: an agent dispatched from inside a nested clone is still this
+        project's work.
+        """
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        return self._project_root() if self._is_foreign(cwd) else cwd
+
     def _verdicts(self, hook_input: dict[str, Any]) -> list[CreationVerdict]:
         cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
         labels = read_labels(self._project_root() / LABELS_RELATIVE_PATH)
         if self._is_isolated_dispatch(hook_input):
+            cwd = self._pool_cwd(hook_input)
             tool_input = hook_input.get(HookInputField.TOOL_INPUT) or {}
             name = tool_input.get(_NAME_KEY)
             return [
@@ -266,6 +287,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         verdicts: list[CreationVerdict] = []
         for creation in created_branches(get_bash_command(hook_input) or ""):
             directory = self._creation_directory(creation.invocation, cwd)
+            if self._is_foreign(directory):
+                continue
             verdicts.append(
                 creation_verdict(directory, self._branches, creation.name, labels=labels)
             )
@@ -361,7 +384,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)
-        worst = max((verdict.decision for verdict in verdicts), key=_SEVERITY.__getitem__)
+        worst = max(
+            (verdict.decision for verdict in verdicts), key=_SEVERITY.__getitem__, default="allow"
+        )
         if worst == "deny":
             denying = next(verdict for verdict in verdicts if verdict.decision == "deny")
             rule = self._rules_by_id.get(denying.rule_id or "", self._rule)
