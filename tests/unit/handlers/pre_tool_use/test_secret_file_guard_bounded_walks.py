@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 
 from claude_code_hooks_daemon.core import Decision
@@ -76,6 +77,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Project
     (inner / "rel").symlink_to(os.path.relpath(outside / _PROTECTED, inner))
     (root / "own").mkdir()
     (root / "own" / _PROTECTED).write_bytes(_DUMMY)
+    # Crossing a deadline is a fail-closed deny, so an ALLOW here must not depend
+    # on how fast the host is.
+    lengthen_deadlines(monkeypatch)
     monkeypatch.chdir("/")
     protected_file_index.reset_index_cache()
     with (

@@ -27,6 +27,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 from tests.load_scaling import scaled_cpu_seconds
 
@@ -68,6 +69,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Project
     (kit / "bin" / "late").symlink_to(outside / _PROTECTED)
     (kit / "bin" / "notes.txt").write_bytes(b"plain\n")
     (kit / "lib" / "notes.txt").write_bytes(b"plain\n")
+    # Crossing a deadline is a fail-closed deny, so an ALLOW here must not depend
+    # on how fast the host is.
+    lengthen_deadlines(monkeypatch)
     monkeypatch.chdir("/")
     monkeypatch.setenv("TMPDIR", str(outside))
     monkeypatch.setenv("HOME", str(base / "home"))
@@ -531,21 +535,39 @@ class TestListingsAreSharedAcrossWords:
             # Spent is spent: a later word is stopped too, even one already listed.
             assert not sfm.expand_word_glob(str(project.root), "a/*/x").complete
 
-    @pytest.mark.perf_sweep
     def test_two_thousand_words_over_three_hundred_directories_are_judged_quickly(
         self, project: Project
     ) -> None:
-        for number in range(300):
+        directories = 300
+        for number in range(directories):
             (project.root / "wide" / f"d{number}").mkdir(parents=True)
-        words = " ".join(f"wide/*/x{number}*" for number in range(2000))
+        word_count = 2000
+        words = " ".join(f"wide/*/x{number}*" for number in range(word_count))
+        real_scandir = os.scandir
+        listings: dict[str, int] = {}
+
+        def scandir(path: Any = ".") -> Any:
+            if "/wide" in str(path):
+                listings[str(path)] = listings.get(str(path), 0) + 1
+            return real_scandir(path)
+
         start = time.perf_counter()
-        assert _bash(f"ls {words}", project.root) is Decision.ALLOW
-        assert time.perf_counter() - start < scaled_cpu_seconds(_MANY_WORDS_SECONDS)
+        with patch.object(os, "scandir", side_effect=scandir):
+            assert _bash(f"ls {words}", project.root) is Decision.ALLOW
+        # A hang guard only: the cost claim is the listing counts below.
+        assert time.perf_counter() - start < scaled_cpu_seconds(_MANY_WORDS_HANG_SECONDS)
+        below = {path: count for path, count in listings.items() if "/wide/" in path}
+        # Shared listings: each directory under ``wide`` once for the whole command,
+        # not once per word, so the listings grow with words plus directories, never
+        # with their product.
+        assert len(below) == directories
+        assert set(below.values()) == {1}, below
+        assert sum(listings.values()) <= directories + word_count + 1, listings
 
 
-#: The 2000-word command took 10-22 s before listings were shared and about 1.1 s after
-#: (main: 0.4-0.85 s); half the old cost leaves room for a slow runner and still fails it.
-_MANY_WORDS_SECONDS = 5.0
+#: Idle-host budget that only catches a hang: the 2000-word command took 10-22 s
+#: before listings were shared and about 1.1 s after; the listing count is the cost claim.
+_MANY_WORDS_HANG_SECONDS = 60.0
 
 
 class TestBashBracketNegation:
