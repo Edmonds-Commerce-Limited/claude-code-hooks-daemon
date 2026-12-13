@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
 )
+from claude_code_hooks_daemon.core.dispatch_write_capability import dispatch_may_create_branch
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
@@ -197,11 +198,14 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE
         )
 
-    @staticmethod
-    def _is_new_work(hook_input: dict[str, Any]) -> bool:
-        """A sub-agent dispatch, or a command that scaffolds a new plan (Plan 00656 R3)."""
+    def _is_new_work(self, hook_input: dict[str, Any]) -> bool:
+        """A sub-agent dispatch that can create a branch, or a command that scaffolds a plan.
+
+        A dispatch of a read-only agent type without worktree isolation creates no
+        branch and is not new work (Plan 00665 G9a); an unknown type still counts.
+        """
         if hook_input.get(HookInputField.TOOL_NAME) in SUBAGENT_DISPATCH_TOOL_NAMES:
-            return True
+            return dispatch_may_create_branch(hook_input, self._project_root())
         command = get_bash_command(hook_input)
         return (
             command is not None and bool(_MKPLAN.search(command)) and (_JOURNAL_FLAG not in command)

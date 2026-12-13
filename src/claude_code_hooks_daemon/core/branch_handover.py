@@ -22,7 +22,6 @@ loses nothing. Anything not proven, or a dirty worktree, is left for a person.
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from collections.abc import Callable, Collection, Sequence
@@ -41,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     policy_refusal,
     worktree_blockers,
 )
+from claude_code_hooks_daemon.core.branch_open_pr_record import open_pr_rows
 from claude_code_hooks_daemon.core.holder_refs import (
     HOLDERS_PREFIX,
     fetch_holder_refs,
@@ -53,17 +53,9 @@ from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, match
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
-from claude_code_hooks_daemon.utils.github_issue_validity import (
-    LIST_LIMIT,
-    GhError,
-    GhRunner,
-    make_gh_runner,
-)
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
 
 logger = logging.getLogger(__name__)
-
-#: The pull request fields that name the branches an open pull request needs.
-_PR_FIELDS: Final[str] = "headRefName,baseRefName"
 
 _REMOTES_PREFIX: Final[str] = "refs/remotes/"
 #: Names shown in the one-line summary before it says how many more.
@@ -96,6 +88,10 @@ class HandoverRemoval:
     remote: tuple[str, ...] = ()
     worktrees: tuple[Path, ...] = ()
     kept: tuple[str, ...] = ()
+    #: Every branch name the proof reached (removed or kept), so a caller never parses text.
+    judged: tuple[str, ...] = ()
+    #: The names kept ONLY for the worktree grace; any other keep reason is not listed here.
+    grace_kept: tuple[str, ...] = ()
 
     def summary(self) -> str | None:
         """ONE line naming what was removed and how many were kept, or None for neither."""
@@ -422,19 +418,9 @@ def open_pr_branches(repo: Path, run_gh: GhRunner | None = None) -> frozenset[st
         GhError: When gh is missing or failing, or its answer is unreadable or may
             be incomplete. The caller then keeps every branch.
     """
-    run = run_gh if run_gh is not None else make_gh_runner(cwd=repo)
-    out = run(["pr", "list", "--state", "open", "--limit", str(LIST_LIMIT), "--json", _PR_FIELDS])
-    try:
-        rows = json.loads(out)
-    except json.JSONDecodeError as exc:
-        raise GhError("gh pr list printed no JSON") from exc
-    if not isinstance(rows, list):
-        raise GhError("gh pr list printed no list")
-    if len(rows) >= LIST_LIMIT:
-        raise GhError(f"gh pr list returned {LIST_LIMIT} open pull requests; may be incomplete")
     return frozenset(
         value
-        for row in rows
+        for row in open_pr_rows(repo, run_gh).rows
         if isinstance(row, dict)
         for value in (row.get("headRefName"), row.get("baseRefName"))
         if isinstance(value, str)
@@ -542,8 +528,14 @@ def remove_handed_over(
     *,
     now: float | None = None,
     live_check: LiveCheck | None = None,
+    owner_cleanup: bool = False,
 ) -> HandoverRemoval:
     """Remove each handed-over branch: remote copy, clean linked worktree, local branch.
+
+    ``owner_cleanup`` is the owning seat's own post-merge cleanup: the worktree grace
+    is skipped for a branch the proof, the liveness check and the clean-worktree
+    check all pass. Every other check still runs and still keeps on doubt; the
+    periodic sweep of other sessions' work leaves it False and keeps the grace.
 
     A branch an agent is still working in (``live_check``, see :mod:`live_agent_work`)
     is kept whole, remote copy included, with the reason.
@@ -566,6 +558,8 @@ def remove_handed_over(
     check = live_check or default_live_check(
         repo, config, untracked=get_untracked_dir(repo), judge_unstarted=False
     )
+    judged = tuple(each.name for each in handovers)
+    grace_kept: list[str] = []
     idle: list[Handover] = []
     for each in handovers:
         why = check(each.name, worktrees.get(each.name))
@@ -604,8 +598,9 @@ def remove_handed_over(
 
         tree = worktrees.get(name)
         if tree is not None:
-            if clock - _last_touched(tree) < WORKTREE_GRACE_SECONDS:
+            if not owner_cleanup and clock - _last_touched(tree) < WORKTREE_GRACE_SECONDS:
                 kept.append(f"{name}: its worktree {tree} was used within the grace period")
+                grace_kept.append(name)
                 continue
             blockers = worktree_blockers(tree, regenerable)
             if blockers and not _still_proven(repo, name, handover):
@@ -641,4 +636,6 @@ def remove_handed_over(
         remote=tuple(remote_gone),
         worktrees=tuple(removed_trees),
         kept=tuple(kept),
+        judged=judged,
+        grace_kept=tuple(grace_kept),
     )

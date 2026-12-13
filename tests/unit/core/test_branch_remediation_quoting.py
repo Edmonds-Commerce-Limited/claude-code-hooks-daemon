@@ -61,6 +61,13 @@ def spaced(tmp_path: Path) -> tuple[Path, Path]:
     _git(repo, "branch", _NAME)
     tree = root / "work trees" / "dont retry"
     _git(repo, "worktree", "add", "-q", str(tree), _NAME)
+    # A branch with no commit of its own reads as just created and is kept, so the
+    # branch gets its own commit and is then merged.
+    (tree / "work.txt").write_text("work\n", encoding="utf-8")
+    _git(tree, "add", "work.txt")
+    _git(tree, "commit", "-q", "-m", "work")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", _NAME)
+    _git(repo, "push", "-q", "origin", "main")
     return repo, tree
 
 
@@ -107,13 +114,36 @@ class TestCleanupAfterMergeCommands:
             shlex_split(report.commands[0]), "delete-branch", _NAME, "--protected-ref", "main"
         )
 
-    def test_the_restore_line_round_trips(self, spaced: tuple[Path, Path]) -> None:
+    def test_a_merged_delete_reports_one_line_and_no_restore_command(
+        self, spaced: tuple[Path, Path]
+    ) -> None:
         repo, tree = spaced
         _git(repo, "worktree", "remove", str(tree))
         tip = _git(repo, "rev-parse", f"refs/heads/{_NAME}")
         report = cleanup_after_merge(repo, [_NAME], config=_CONFIG, target="main", mode="act")
         assert report.deleted == (_NAME,), report.skipped
-        assert ["git", "branch", _NAME, tip] in [shlex_split(c) for c in report.commands]
+        assert report.commands == (f"{_NAME} at {tip[:12]}, held by main",)
+
+    def test_the_restore_line_of_a_non_merged_delete_round_trips(
+        self, spaced: tuple[Path, Path]
+    ) -> None:
+        repo, tree = spaced
+        _git(repo, "worktree", "remove", str(tree))
+        name = "fix/don't-pe"
+        _git(repo, "switch", "-q", "-c", name, "main")
+        (repo / "pe.txt").write_text("pe\n", encoding="utf-8")
+        _git(repo, "add", "pe.txt")
+        _git(repo, "commit", "-q", "-m", "pe")
+        tip = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "switch", "-q", "main")
+        # Main moves on first, so the cherry-pick is a new commit with the same patch.
+        (repo / "b.txt").write_text("b\n", encoding="utf-8")
+        _git(repo, "add", "b.txt")
+        _git(repo, "commit", "-q", "-m", "main moves on")
+        _git(repo, "cherry-pick", tip)
+        report = delete_branches(repo, [name], protected_ref="main")
+        assert report.deleted == (name,), report.blockers
+        assert ["git", "branch", name, tip] in [shlex_split(c) for c in report.restore_commands]
 
 
 class TestStopGuardMergedCommands:

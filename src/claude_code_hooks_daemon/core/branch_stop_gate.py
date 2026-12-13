@@ -32,6 +32,10 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
 )
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
+from claude_code_hooks_daemon.core.branch_open_pr_record import (
+    OPEN_PR_RECORD_FILENAME,
+    read_open_pr_record,
+)
 from claude_code_hooks_daemon.core.branch_removal_request import RemovalNotFiled, file_removal
 from claude_code_hooks_daemon.core.branch_stop_guard import (
     FilingOutcome,
@@ -509,6 +513,7 @@ def decide_stop(
         handoff=handoff,
         agent_cwd=agent_cwd,
         file_removal=_removal_filer(repo, branches) if agent_id is not None else None,
+        handed=read_open_pr_record(untracked / OPEN_PR_RECORD_FILENAME, now=now),
     )
     state_file = state_path(untracked, session_id, STATE_KIND, agent_id or _MAIN_KEY)
     state = read_state(state_file)
@@ -541,8 +546,8 @@ def decide_stop(
     if branches.stop_guard.mode != "warn" and blocks < MAX_STOP_BLOCKS:
         blocking = _without_cited_over_cap(blocking, waiting_headlines)
     context: list[str] = [
-        f"Branch left behind (advisory): {f.branch}: {f.check.value}"
-        + (f" ({f.note})" if f.note else "")
+        f"Branch {'handed over' if f.check == StopCheck.HANDED_TO_PR else 'left behind (advisory)'}"
+        f": {f.branch}: {f.check.value}" + (f" ({f.note})" if f.note else "")
         for f in advisory
     ]
     if judgement.incomplete:

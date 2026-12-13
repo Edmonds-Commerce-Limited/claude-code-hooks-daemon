@@ -63,6 +63,9 @@ class TestDefaults:
             "untracked/",
             "secret.env",
             "untracked/qa",
+            "untracked/screen-build",
+            "untracked/screen-build-old/",
+            "untracked/contract_staleness_cache.json",
             "untracked/lsp-venv",
             "src/x.egg-info",
             ".claude/settings.local.json",
@@ -87,6 +90,9 @@ class TestSelfInstallRuntimeStores:
             "untracked/stop-events.jsonl",
             "untracked/thread-registry/",
             "untracked/thread-registry/session-1.json",
+            "untracked/contract_staleness_cache.json",
+            "untracked/screen-build/",
+            "untracked/screen-build/hooks-screen-x86_64-unknown-linux-musl",
         ],
     )
     def test_daemon_runtime_stores_are_regenerable_in_self_install(self, entry: str) -> None:
@@ -94,7 +100,12 @@ class TestSelfInstallRuntimeStores:
 
     @pytest.mark.parametrize(
         "entry",
-        ["untracked/cache-sidecar/", "untracked/stop-events.jsonl", "untracked/thread-registry/"],
+        [
+            "untracked/cache-sidecar/",
+            "untracked/stop-events.jsonl",
+            "untracked/thread-registry/",
+            "untracked/screen-build/",
+        ],
     )
     def test_they_are_not_defaults_because_a_client_keeps_them_elsewhere(self, entry: str) -> None:
         # Writers use ProjectContext.daemon_untracked_dir(): <project>/untracked/ only in

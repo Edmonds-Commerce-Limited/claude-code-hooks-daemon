@@ -682,12 +682,30 @@ class TestSeedingOnCreate:
         result = handler.handle(self._input(repo))
         assert Path(result.worktree_path or "").is_dir()
 
-    def test_an_unusable_entry_aborts_before_the_worktree_is_created(self, repo: Path) -> None:
-        """No partial state: the directory must not exist after the failure."""
+    def test_an_absent_entry_is_skipped_and_named_in_the_output(self, repo: Path) -> None:
+        """N980: one absent gitignored file must not refuse every isolated agent."""
+        (repo / ".env.local").write_text("SECRET=canonical\n", encoding="utf-8")
         handler = WorktreeCreateHandler()
-        handler._seed = {"entries": [".env.missing"]}
+        handler._seed = {"entries": [".env.missing", ".env.local"]}
 
-        assert ".env.missing" in _refused(handler.handle(self._input(repo)))
+        result = handler.handle(self._input(repo))
+
+        worktree = Path(result.worktree_path or "")
+        assert worktree.is_dir()
+        assert (worktree / ".env.local").is_symlink()
+        assert not (worktree / ".env.missing").is_symlink()
+        assert result.guidance is not None
+        assert ".env.missing" in result.guidance
+        assert ".env.local" not in result.guidance
+        assert "\n" not in result.guidance.strip()
+
+    def test_an_entry_that_exists_but_cannot_be_placed_still_refuses(self, repo: Path) -> None:
+        """No partial state: the directory must not exist after the failure."""
+        (repo / ".env.dangling").symlink_to("nowhere-at-all")
+        handler = WorktreeCreateHandler()
+        handler._seed = {"entries": [".env.dangling"]}
+
+        assert ".env.dangling" in _refused(handler.handle(self._input(repo)))
 
         worktrees = repo / ".claude" / "worktrees"
         assert not worktrees.exists() or not any(worktrees.iterdir())

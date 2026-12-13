@@ -190,8 +190,9 @@ class TestFormatReportForLlm:
         text = format_report_for_llm(build_seed_report(repo, config))
 
         assert ".env.local" in text
-        # The executor fails fast on an absent source, so this is not cosmetic.
-        assert "worktree" in text.lower()
+        # An absent source is skipped at creation, never refused (N980).
+        assert "skipped" in text.lower()
+        assert "abort" not in text.lower()
 
     def test_unconfigured_candidate_is_named_with_a_paste_ready_block(self, repo: Path) -> None:
         (repo / ".env.local").write_text("SECRET=1\n", encoding="utf-8")

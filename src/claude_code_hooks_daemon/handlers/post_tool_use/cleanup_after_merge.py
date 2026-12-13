@@ -14,6 +14,7 @@ and a patch-equivalent branch is left to ``branch-sweep --clean``.
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import Any, Final
 
@@ -34,7 +35,9 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
 )
 from claude_code_hooks_daemon.core.branch_creation import creation_report
 from claude_code_hooks_daemon.core.handler_bases import PostToolUseHandlerBase
+from claude_code_hooks_daemon.core.owner_merge_record import OwnedMerge, record_merges
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import git_invocations
@@ -153,6 +156,10 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
         names = _local_branches(repo.root, merge_operands(command))
         if not names or target is None:
             return allow
+        session_id = hook_input.get(HookInputField.SESSION_ID)
+        if self._branches.cleanup_after_merge.mode == "act" and isinstance(session_id, str):
+            # Under the MAIN checkout: the runner reads there, whichever worktree merged.
+            self._record_owned(repo.root, repo.main_worktree_root(), session_id, names, target)
         try:
             report = cleanup_after_merge(
                 repo.root,
@@ -176,6 +183,39 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
         if not lines:
             return allow
         return BlockingResult(decision=Decision.ALLOW, context=[_HEADER, *lines])
+
+    @staticmethod
+    def _record_owned(
+        root: Path, main_root: Path, session_id: str, names: list[str], target: str
+    ) -> None:
+        """Keep the merged names for this session's own later cleanup (no network call).
+
+        The tip is read before the cleanup can delete the branch. A failed write only
+        means the periodic sweep, with its grace, cleans these branches instead.
+        """
+        now = time.time()
+        merges = []
+        for name in names:
+            tip = run_git(root, "rev-parse", "--verify", "--quiet", branch_ref(name))
+            if tip.returncode == 0 and tip.stdout.strip():
+                merges.append(
+                    OwnedMerge(
+                        name=name,
+                        target=target,
+                        tip=tip.stdout.strip(),
+                        session_id=session_id,
+                        recorded_at=now,
+                    )
+                )
+        try:
+            record_merges(get_untracked_dir(main_root), session_id, merges)
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the merged branches could not be recorded; the periodic sweep "
+                "cleans them with its grace",
+            )
 
     def _pool_clear_lines(self, root: Path) -> list[str]:
         """The exact command that clears the merged pool, when the merge left it full."""
