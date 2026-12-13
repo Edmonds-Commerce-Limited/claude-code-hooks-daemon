@@ -238,7 +238,7 @@ def test_the_api_route_agrees_with_git_push_delete(clone: Path) -> None:
 @pytest.mark.parametrize("flag", ["--delete-branch", "-d"])
 @pytest.mark.parametrize("verb", ["close", "merge"])
 def test_a_pr_delete_of_a_merged_head_is_allowed(clone: Path, verb: str, flag: str) -> None:
-    fake = _FakeGh(_pr("merged"))
+    fake = _FakeGh(_pr("merged", oid=_tip(clone, "origin/merged")))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
     hook_input = _input(f"gh pr {verb} 12 {flag}", clone)
     assert handler.matches(hook_input) is True
@@ -395,6 +395,37 @@ def test_pr_merge_delete_is_refused_when_the_remote_tip_cannot_be_read_live(
     assert result.decision == "deny"
     assert "live tip" in (result.reason or "")
     proof.assert_not_called()
+
+
+def test_pr_merge_delete_with_a_moved_remote_tip_is_refused_without_the_proof(
+    clone: Path,
+) -> None:
+    fake = _FakeGh(_pr("unmerged", base="main", oid=_tip(clone, "unmerged")))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    run_git(clone, "checkout", "unmerged")
+    commit_content(clone, "pushed after the pull request head")
+    run_git(clone, "push", "origin", "unmerged")
+    run_git(clone, "checkout", "main")
+    module = "claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git"
+    with patch(f"{module}.prove_remote_merged") as proof:
+        result = handler.handle(_input("gh pr merge 12 -d", clone))
+    assert result.decision == "deny"
+    assert "the remote branch has moved past the pull request head" in (result.reason or "")
+    assert "--match-head-commit" in (result.reason or "")
+    proof.assert_not_called()
+
+
+def test_the_proof_of_a_pull_request_not_open_is_given_the_remaining_remote_budget(
+    clone: Path,
+) -> None:
+    fake = _FakeGh(_pr("unmerged", base="main", oid=_tip(clone, "unmerged"), state="MERGED"))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    module = "claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git"
+    with patch(f"{module}.prove_remote_merged") as proof:
+        proof.return_value.problems = {}
+        handler.handle(_input("gh pr merge 12 -d", clone))
+    budget = proof.call_args.kwargs["remote_budget"]
+    assert 0 < budget <= 15
 
 
 def test_pr_merge_delete_refusal_suggests_matching_the_head_commit(clone: Path) -> None:

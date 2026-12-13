@@ -2841,26 +2841,34 @@ _MATCH_HEAD_HINT: Final[str] = (
 
 def _remote_tip_check(
     directory: Path, remote: str, name: str, oid: str | None, started: float
-) -> tuple[bool, str | None]:
-    """``(at_head, problem)``: whether ``remote``'s live branch ``name`` is at commit ``oid``.
+) -> str | None:
+    """Why ``remote``'s live branch ``name`` is not at commit ``oid`` (None: it is).
 
-    ``problem`` is set when the live tip could not be read within what is left of the
-    guard's shared remote budget (``started`` is when its first remote read began); the
-    caller then refuses without asking the remote again. A tip that was read and differs
-    is ``(False, None)``: the ordinary proof judges it.
+    The read shares the guard's remote budget (``started`` is when its first remote read
+    began). A tip that cannot be read in time, or that differs from ``oid``, is a
+    refusal: the caller asks the remote nothing further.
     """
-    if oid is None:
-        return False, None
-    remaining = _REMOTE_READ_BUDGET - (time.monotonic() - started)
+    remaining = _remote_budget_left(started)
     problem = f"the live tip of `{name}` on {remote} could not be read"
-    if remaining <= 0:
-        return False, f"{problem} within the time the check has"
+    if oid is None or remaining <= 0:
+        return f"{problem} within the time the check has"
     tips, failures = live_remote_listing(
         directory, remote, [name], timeout=min(proof_listing_timeout(), remaining)
     )
     if failures:
-        return False, f"{problem} ({'; '.join(failures)})"
-    return tips.get(name) == oid, None
+        return f"{problem} ({'; '.join(failures)})"
+    if tips.get(name) != oid:
+        return (
+            f"the remote branch has moved past the pull request head (`{name}` on {remote} is "
+            f"not at `{oid}`); view the pull request again, or merge with "
+            "`--match-head-commit <head commit>`"
+        )
+    return None
+
+
+def _remote_budget_left(started: float) -> float:
+    """Seconds of the guard's shared remote budget not yet spent since ``started``."""
+    return _REMOTE_READ_BUDGET - (time.monotonic() - started)
 
 
 def _merges_a_pull_request(routes: Sequence[GhDeleteRoute]) -> bool:
@@ -2915,7 +2923,7 @@ def _remote_delete_note(
         if deletion.lands_on is not None:
             # A merge's own delete skips the ancestry proof, so where it lands is judged
             # against the remote's LIVE default, never the clone's cached one.
-            live, why = live_remote_default(directory, remote)
+            live, why = live_remote_default(directory, remote, budget=_remote_budget_left(started))
             if live is None:
                 problems.append(
                     f"where the pull request lands could not be judged: {remote}'s default "
@@ -2932,20 +2940,24 @@ def _remote_delete_note(
             if deletion.lands_on is not None and _merge_lands_the_head(
                 deletion.lands_on, branch_name(ref), default, branches
             ):
-                at_head, tip_problem = _remote_tip_check(
+                tip_problem = _remote_tip_check(
                     directory, remote, branch_name(ref), deletion.head_oid, started
                 )
                 if tip_problem is not None:
                     problems.append(tip_problem)
-                    continue
-                if at_head:
-                    continue
+                continue
             if branch_name(ref) not in judged:
                 judged.append(branch_name(ref))
         if judged:
             # The same proof `branch-sweep --clean --remote` uses (Plan 00571).
             proof = prove_remote_merged(
-                directory, remote, judged, default, branches, also_deleting=batch
+                directory,
+                remote,
+                judged,
+                default,
+                branches,
+                also_deleting=batch,
+                remote_budget=_remote_budget_left(started),
             )
             problems.extend(proof.problems.values())
     if not problems:
