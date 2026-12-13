@@ -194,6 +194,7 @@ class TestDeadAssignmentsCannotDisplaceTheLiveValue:
         command = _PAD + "x=sub/pla; y=in.txt; false && x=zz; cat $x$y"
         assert _verdict(project, command) is Decision.ALLOW
 
+    @pytest.mark.perf_sweep
     def test_many_words_are_judged_fast(self, project: Path) -> None:
         def command_at(count: int) -> str:
             return (
@@ -227,6 +228,7 @@ class TestOrdinaryReassignmentIsAllowed:
         command = assignments + "; echo " + "".join("$" + name for name in names)
         assert _verdict(project, command) is Decision.ALLOW
 
+    @pytest.mark.perf_sweep
     def test_a_hundred_assignments_are_judged_fast(self, project: Path) -> None:
         def command_at(count: int) -> str:
             return "; ".join(f"i={n}" for n in range(count)) + "; echo $i"

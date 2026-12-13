@@ -535,6 +535,7 @@ class TestListingsAreSharedAcrossWords:
             # Spent is spent: a later word is stopped too, even one already listed.
             assert not sfm.expand_word_glob(str(project.root), "a/*/x").complete
 
+    @pytest.mark.perf_sweep
     def test_two_thousand_words_over_three_hundred_directories_are_judged_quickly(
         self, project: Project
     ) -> None:

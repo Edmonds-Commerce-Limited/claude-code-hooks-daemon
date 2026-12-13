@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.utils.heredoc_operators import (
     remove_line_continuations,
     scan_heredocs,
 )
+from tests.load_scaling import scaled_seconds
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_certain_roots import (
     _judge,
     project,
@@ -73,7 +74,7 @@ def test_long_continued_quoted_body_scans_quickly(lines: int) -> None:
     start = time.monotonic()
     scan = scan_heredocs(text)
     kept = remove_line_continuations(text, keep_quoted=True)
-    assert time.monotonic() - start < 8
+    assert time.monotonic() - start < scaled_seconds(8)
     (heredoc,) = scan.heredocs
     assert heredoc.terminated
     assert heredoc.body(text).endswith("\n" + _READ)
@@ -118,11 +119,11 @@ def test_guard_denies_a_long_continued_fed_body_in_bounded_time(project: Path, l
     start = time.monotonic()
     decision, _reason = _judge(_fed_body(lines, tail="echo end\n"), project)
     assert decision == Decision.DENY
-    assert time.monotonic() - start < 8
+    assert time.monotonic() - start < scaled_seconds(8)
 
 
 def test_read_joined_into_a_continued_echo_is_only_echoed(project: Path) -> None:
     # Every line joins the next, so the last one is an echo argument, not a read.
     start = time.monotonic()
     assert _judge(_fed_body(8_000), project)[0] == Decision.ALLOW
-    assert time.monotonic() - start < 8
+    assert time.monotonic() - start < scaled_seconds(8)

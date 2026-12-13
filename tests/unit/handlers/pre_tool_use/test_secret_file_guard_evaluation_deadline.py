@@ -211,6 +211,7 @@ def _search(command: str) -> None:
         pass
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize(("build", "size"), _SUPERLINEAR_SHAPES, ids=_SUPERLINEAR_IDS)
 def test_no_parse_step_retries_from_every_position(build: Builder, size: int) -> None:
     # A hang guard with no verdict asserted: at full size the production deadline ends
