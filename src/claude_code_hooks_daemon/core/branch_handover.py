@@ -260,6 +260,19 @@ class _Work:
         return any(not self._on_default_chain(tip) for tip in tips)
 
 
+def is_final_holder(holder: str, config: BranchesConfig, default: str) -> bool:
+    """True when a holder ends the chain: the default, an integration line or a holder copy.
+
+    The one rule for "this ref keeps the work": a tip held only by another unmerged
+    work branch is the bottom of a stack, not handed over.
+    """
+    return (
+        holder == default
+        or holder.startswith("refs/")
+        or matches_any_glob(holder, config.integration_lines)
+    )
+
+
 def handed_over(
     repo: Path, config: BranchesConfig, default: str, keep: Collection[str] = ()
 ) -> tuple[Handover, ...]:
@@ -278,13 +291,6 @@ def handed_over(
     containment = _Containment(repo, config)
     work = _Work(repo, config.remote, default)
 
-    def final(holder: str) -> bool:
-        return (
-            holder == default
-            or holder.startswith("refs/")
-            or matches_any_glob(holder, config.integration_lines)
-        )
-
     removing: set[str] = set()
     candidates: list[tuple[str, set[str]]] = []
     for name in sorted(set(local) | set(remote_tips)):
@@ -298,7 +304,11 @@ def handed_over(
             continue
         common: set[str] | None = None
         for tip in tips:
-            usable = {h for h in containment.holders(tip) if final(h)} - {name} - removing
+            usable = (
+                {h for h in containment.holders(tip) if is_final_holder(h, config, default)}
+                - {name}
+                - removing
+            )
             common = usable if common is None else common & usable
         if not common:
             continue

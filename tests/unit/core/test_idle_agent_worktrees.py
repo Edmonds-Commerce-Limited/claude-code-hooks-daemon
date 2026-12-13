@@ -1,0 +1,181 @@
+"""Idle sub-agent worktrees are reaped by the daemon's own disposal path (Plan 00665 B5)."""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_handover import WORKTREE_GRACE_SECONDS
+from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
+from claude_code_hooks_daemon.utils.work_queue import WORK_QUEUE_FILENAME, add_record
+
+LATER = time.time() + 2 * WORKTREE_GRACE_SECONDS
+CONFIG = BranchesConfig()
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _idle() -> dict[int, Path]:
+    return {1: Path("/")}
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    root = tmp_path / "repo"
+    _git(tmp_path, "clone", "-q", str(remote), str(root))
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _git(root, "config", "commit.gpgsign", "false")
+    _git(root, "checkout", "-q", "-b", "main")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "root")
+    _git(root, "push", "-q", "-u", "origin", "main")
+    _git(root, "remote", "set-head", "origin", "main")
+    return root
+
+
+def _agent_tree(repo: Path, name: str = "agent-a1") -> Path:
+    tree = repo / ".claude" / "worktrees" / name
+    _git(repo, "worktree", "add", "-q", "--detach", str(tree), "main")
+    return tree
+
+
+def _reap(
+    repo: Path,
+    *,
+    keep: frozenset[str] = frozenset(),
+    cwds: Callable[[], dict[int, Path]] = _idle,
+    now: float = LATER,
+) -> tuple[Path, ...]:
+    removal = reap_idle_agent_worktrees(repo, CONFIG, "main", keep=keep, process_cwds=cwds, now=now)
+    return removal.worktrees
+
+
+def test_removes_a_stopped_clean_merged_agent_worktree(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    assert _reap(repo) == (tree,)
+    assert not tree.exists()
+
+
+def test_removes_an_agent_named_worktree_outside_the_harness_directory(
+    repo: Path, tmp_path: Path
+) -> None:
+    tree = tmp_path / "agent-zz"
+    _git(repo, "worktree", "add", "-q", "--detach", str(tree), "main")
+    assert _reap(repo) == (tree,)
+
+
+def test_a_plain_worktree_elsewhere_is_not_a_candidate(repo: Path, tmp_path: Path) -> None:
+    tree = tmp_path / "plain"
+    _git(repo, "worktree", "add", "-q", "--detach", str(tree), "main")
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
+def test_kept_when_its_commit_is_unmerged(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    _git(tree, "config", "user.email", "t@example.com")
+    _git(tree, "config", "user.name", "t")
+    _git(tree, "commit", "-q", "--allow-empty", "-m", "agent work")
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
+def test_kept_when_its_commit_is_pushed_only_to_an_unmerged_branch(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    _git(tree, "commit", "-q", "--allow-empty", "-m", "agent work")
+    _git(tree, "push", "-q", "origin", "HEAD:refs/heads/side")
+    _git(repo, "fetch", "-q", "origin")
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
+def test_removed_when_its_commit_was_merged_into_the_default(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    _git(tree, "commit", "-q", "--allow-empty", "-m", "agent work")
+    _git(repo, "merge", "-q", "--ff-only", _git(tree, "rev-parse", "HEAD"))
+    _git(repo, "push", "-q", "origin", "main")
+    assert _reap(repo) == (tree,)
+
+
+def test_kept_when_dirty(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    (tree / "new.txt").write_text("work", encoding="utf-8")
+    assert _reap(repo) == ()
+    assert (tree / "new.txt").exists()
+
+
+def test_kept_when_a_live_process_works_inside_it(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    assert _reap(repo, cwds=lambda: {42: tree / "sub"}) == ()
+    assert tree.exists()
+
+
+def test_kept_when_the_process_table_is_unreadable(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    assert _reap(repo, cwds=dict) == ()
+    assert tree.exists()
+
+
+def test_kept_when_a_running_work_queue_agent_owns_it(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    untracked = repo / "untracked"
+    untracked.mkdir()
+    add_record(
+        untracked / WORK_QUEUE_FILENAME,
+        "agent",
+        worktree=str(tree),
+        branch="",
+        brief="b",
+        brief_file=None,
+        last_sha="",
+        now=1.0,
+    )
+    removal = reap_idle_agent_worktrees(
+        repo, CONFIG, "main", keep=frozenset(), process_cwds=_idle, now=LATER, untracked=untracked
+    )
+    assert removal.worktrees == ()
+    assert tree.exists()
+
+
+def test_kept_when_locked(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    _git(repo, "worktree", "lock", str(tree))
+    assert _reap(repo) == ()
+    assert tree.exists()
+
+
+def test_kept_within_the_grace_period(repo: Path) -> None:
+    tree = _agent_tree(repo)
+    assert _reap(repo, now=time.time()) == ()
+    assert tree.exists()
+
+
+def test_kept_when_it_holds_the_head_of_an_open_pull_request(repo: Path) -> None:
+    tree = repo / ".claude" / "worktrees" / "agent-pr"
+    _git(repo, "worktree", "add", "-q", "-b", "pr-branch", str(tree), "main")
+    assert _reap(repo, keep=frozenset({"pr-branch"})) == ()
+    assert tree.exists()
+
+
+def test_kept_when_the_live_remote_no_longer_holds_the_head(repo: Path, tmp_path: Path) -> None:
+    tree = _agent_tree(repo)
+    _git(tree, "commit", "-q", "--allow-empty", "-m", "agent work")
+    _git(repo, "merge", "-q", "--ff-only", _git(tree, "rev-parse", "HEAD"))
+    _git(repo, "push", "-q", "origin", "main")
+    # The tracking ref says merged; rewrite the remote so the live default lacks it.
+    _git(
+        tmp_path / "remote.git", "update-ref", "refs/heads/main", _git(repo, "rev-parse", "main~1")
+    )
+    assert _reap(repo) == ()
+    assert tree.exists()
