@@ -598,10 +598,8 @@ def _admin_commits(admin_dir: Path) -> tuple[str, ...]:
         if not _is_sha(head):
             raise ValueError(f"HEAD is not a commit id: {head[:80]!r}")
         commits[head] = None
-    try:
-        log = (admin_dir / _HEAD_LOG).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        log = ""
+    reflog = admin_dir / _HEAD_LOG
+    log = reflog.read_text(encoding="utf-8") if reflog.exists() else ""
     for line in log.splitlines():
         fields = line.split("\t", 1)[0].split()
         if len(fields) < 2 or not (_is_sha(fields[0]) and _is_sha(fields[1])):
@@ -637,6 +635,12 @@ def _unheld_detached_heads(
         try:
             found = _admin_commits(_admin_dir(listing.common_git_dir, item.record))
         except (OSError, ValueError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"worktree_side: the HEAD files of {path} are unreadable, so it is "
+                "reported unheld and locked against the prune",
+            )
             unheld[path] = f"its HEAD files could not be read ({exc})"
         else:
             if found:

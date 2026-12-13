@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.core.release_authorise import (
     USED_AUTHORISATION_FILE,
     _window_open,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,11 @@ def _read_object(path: Path) -> dict[str, Any] | None:
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
-        logger.warning("release exemption: %s is unreadable (%s); no exemption", path, exc)
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"release_branch_exemption: {path} is unreadable, so no exemption is granted",
+        )
         return None
     return document if isinstance(document, dict) else None
 
