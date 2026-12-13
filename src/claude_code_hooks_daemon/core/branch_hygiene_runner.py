@@ -18,8 +18,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -34,6 +35,11 @@ from claude_code_hooks_daemon.core.branch_handover import (
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
+from claude_code_hooks_daemon.core.owner_merge_record import (
+    OwnedMerge,
+    drop_owned,
+    read_owned,
+)
 from claude_code_hooks_daemon.core.scratch_apply import (
     SCRATCH_AUTO_APPLY_MAX_INODES,
     SCRATCH_AUTO_APPLY_SECONDS,
@@ -46,6 +52,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     classify_worktrees,
     prune_sparing_other_side,
 )
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
@@ -59,6 +66,8 @@ Sweep = Callable[[Path, BranchesConfig], HandoverRemoval]
 #: ``(repo, prompting session id or None)``.
 ScratchStep = Callable[[Path, str | None], ScratchApplyResult]
 Starter = Callable[[Callable[[], None]], None]
+#: ``(repo, config, session id or None)`` -> what the seat's own merges let it remove.
+OwnerStep = Callable[[Path, BranchesConfig, str | None], HandoverRemoval]
 #: ``repo`` -> the stale registrations it pruned.
 PruneStep = Callable[[Path], tuple[Path, ...]]
 
@@ -265,6 +274,78 @@ def owner_cleanup_after_merge(
     )
 
 
+def _combined(first: HandoverRemoval, second: HandoverRemoval) -> HandoverRemoval:
+    """Both runs' removals and kept lines, in order."""
+    return HandoverRemoval(
+        local=(*first.local, *second.local),
+        remote=(*first.remote, *second.remote),
+        worktrees=(*first.worktrees, *second.worktrees),
+        kept=(*first.kept, *second.kept),
+    )
+
+
+def _tip_of(repo: Path, name: str) -> str | None:
+    """The local tip of ``name``, or None when there is no such local branch."""
+    found = run_git(
+        repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", timeout=Timeout.GIT_CONTEXT
+    )
+    return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else None
+
+
+def _owned_still_at_tip(repo: Path, owned: Sequence[OwnedMerge]) -> list[OwnedMerge]:
+    """The entries whose local branch has not moved since the merge (or is already gone)."""
+    return [m for m in owned if _tip_of(repo, m.name) in (None, m.tip)]
+
+
+def _settled(removal: HandoverRemoval, names: Collection[str]) -> set[str]:
+    """The names the run is finished with: removed, or kept for a reason that will not pass.
+
+    A name the run did not reach (not provable yet, for instance a merge not pushed)
+    stays recorded for a later run; a grace line never appears on the owner path.
+    """
+    done = set(removal.local)
+    done |= {name for name in names if f"origin/{name}" in removal.remote}
+    for line in removal.kept:
+        name, _, why = line.partition(": ")
+        if name in names and "grace" not in why:
+            done.add(name)
+    return done
+
+
+def run_owner_cleanup(
+    repo: Path,
+    config: BranchesConfig,
+    session_id: str | None,
+    *,
+    pr_lookup: Callable[[Path], frozenset[str]] = open_pr_branches,
+    live_check: LiveCheck | None = None,
+    now: float | None = None,
+) -> HandoverRemoval:
+    """Clean the branches THIS session recorded as merged, without the worktree grace.
+
+    Only fresh entries the session itself recorded count; one whose branch has moved
+    since the merge is dropped and left to the periodic sweep. An entry is dropped once
+    it is removed or kept for a reason other than the grace; one not provable yet (the
+    merge is not pushed) stays for a later run until it goes stale.
+    """
+    if session_id is None:
+        return HandoverRemoval()
+    untracked = get_untracked_dir(repo)
+    owned = read_owned(untracked, session_id, now=time.time() if now is None else now)
+    if not owned:
+        return HandoverRemoval()
+    current = _owned_still_at_tip(repo, owned)
+    moved = {m.name for m in owned} - {m.name for m in current}
+    names = [m.name for m in current]
+    removal = (
+        owner_cleanup_after_merge(repo, config, names, pr_lookup, live_check=live_check)
+        if names
+        else HandoverRemoval()
+    )
+    drop_owned(untracked, session_id, moved | _settled(removal, names))
+    return removal
+
+
 def _background(job: Callable[[], None]) -> None:
     threading.Thread(target=job, name="branch-hygiene", daemon=True).start()
 
@@ -276,6 +357,7 @@ class HygieneRunner:
         self,
         *,
         sweep: Sweep = sweep_handed_over,
+        owner: OwnerStep = run_owner_cleanup,
         scratch: ScratchStep = apply_expired_scratch_quietly,
         prune: PruneStep = prune_stale_registrations,
         start: Starter = _background,
@@ -283,6 +365,7 @@ class HygieneRunner:
         interval: float = HYGIENE_INTERVAL_SECONDS,
     ) -> None:
         self._sweep = sweep
+        self._owner = owner
         self._scratch = scratch
         self._prune = prune
         self._start = start
@@ -311,16 +394,21 @@ class HygieneRunner:
 
         def job() -> None:
             removal = HandoverRemoval()
-            try:
-                removal = self._sweep(repo, config)
-            except Exception as exc:  # a background run must never escape its thread
-                log_and_continue(
-                    logger,
-                    exc,
-                    reason="branch hygiene: the automatic run failed; nothing is reported and "
-                    "the next interval tries again",
-                    level=logging.WARNING,
-                )
+            # The seat's own merges first (no grace), then the periodic sweep of the rest.
+            for step in (
+                partial(self._owner, repo, config, session_id),
+                partial(self._sweep, repo, config),
+            ):
+                try:
+                    removal = _combined(removal, step())
+                except Exception as exc:  # a background run must never escape its thread
+                    log_and_continue(
+                        logger,
+                        exc,
+                        reason="branch hygiene: the automatic run failed; nothing is reported "
+                        "and the next interval tries again",
+                        level=logging.WARNING,
+                    )
             line = run_summary(
                 removal,
                 _scratch_removed(self._scratch, repo, session_id),

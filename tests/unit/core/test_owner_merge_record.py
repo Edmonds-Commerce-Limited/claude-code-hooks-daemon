@@ -1,0 +1,85 @@
+"""The small per-session record of the merges a seat made (Plan 00665 A1).
+
+The hook path writes it with no git network call; the hygiene runner reads it later.
+Only the recording session's own, fresh, well-formed entries are ever honoured.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from claude_code_hooks_daemon.core.owner_merge_record import (
+    MAX_AGE_SECONDS,
+    MAX_ENTRIES,
+    OwnedMerge,
+    drop_owned,
+    read_owned,
+    record_merges,
+)
+
+NOW = 1_000_000.0
+
+
+def _merge(name: str, session: str = "s1", at: float = NOW) -> OwnedMerge:
+    return OwnedMerge(name=name, target="main", tip="a" * 40, session_id=session, recorded_at=at)
+
+
+def test_a_recorded_merge_is_read_back(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge("feat")])
+    assert read_owned(tmp_path, "s1", now=NOW + 5) == (_merge("feat"),)
+
+
+def test_nothing_recorded_reads_empty(tmp_path: Path) -> None:
+    assert read_owned(tmp_path, "s1", now=NOW) == ()
+
+
+def test_another_sessions_entry_is_not_honoured(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s2", [_merge("feat", session="s2")])
+    assert read_owned(tmp_path, "s1", now=NOW) == ()
+
+
+def test_an_entry_naming_another_session_inside_my_file_is_ignored(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge("mine"), _merge("forged", session="s2")])
+    assert [m.name for m in read_owned(tmp_path, "s1", now=NOW)] == ["mine"]
+
+
+def test_a_stale_entry_is_ignored(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge("old", at=NOW - MAX_AGE_SECONDS - 1)])
+    assert read_owned(tmp_path, "s1", now=NOW) == ()
+
+
+def test_a_malformed_file_reads_empty(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge("feat")])
+    (path,) = list(tmp_path.rglob("*.json"))
+    path.write_text("{not json", encoding="utf-8")
+    assert read_owned(tmp_path, "s1", now=NOW) == ()
+    path.write_text(json.dumps({"merges": [{"name": 3}]}), encoding="utf-8")
+    assert read_owned(tmp_path, "s1", now=NOW) == ()
+
+
+def test_recording_again_adds_and_replaces_by_name(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge("a")])
+    record_merges(tmp_path, "s1", [_merge("b"), _merge("a", at=NOW + 1)])
+    found = {m.name: m.recorded_at for m in read_owned(tmp_path, "s1", now=NOW + 2)}
+    assert found == {"a": NOW + 1, "b": NOW}
+
+
+def test_the_record_is_bounded(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge(f"b{i}", at=NOW + i) for i in range(MAX_ENTRIES + 10)])
+    found = read_owned(tmp_path, "s1", now=NOW + MAX_ENTRIES + 10)
+    assert len(found) == MAX_ENTRIES
+    assert "b0" not in {m.name for m in found}
+
+
+def test_dropping_removes_only_the_named_entries(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge("a"), _merge("b")])
+    drop_owned(tmp_path, "s1", ["a"])
+    assert [m.name for m in read_owned(tmp_path, "s1", now=NOW)] == ["b"]
+
+
+def test_dropping_the_last_entry_leaves_nothing(tmp_path: Path) -> None:
+    record_merges(tmp_path, "s1", [_merge("a")])
+    drop_owned(tmp_path, "s1", ["a"])
+    assert read_owned(tmp_path, "s1", now=NOW) == ()
+    assert not list(tmp_path.rglob("*.json"))
