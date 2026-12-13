@@ -98,7 +98,7 @@ Each line is checked by a test or a measurement.
 ### Phase 3: The remaining gaps
 
 - [ ] 🔄 **Task 3.1**: One unit per "needs building" row in the gap table, each with its failing test first. Set 1:
-  A1, A13, A2 and A6 merged; B10 reviewed and with the release seat. Set 2: groups A and D in build.
+  A1, A13, A2, A6 and B10 merged. Set 2: groups A and D merged; G9 and group C in build.
 
 ### Phase 4: Prove it
 
