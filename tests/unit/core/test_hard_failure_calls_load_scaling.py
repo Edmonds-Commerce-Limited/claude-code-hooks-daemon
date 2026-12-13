@@ -77,7 +77,7 @@ class TestParkAndKeepRemoteCalls:
             branch_park._park_remote_only(
                 tmp_path, "b", "origin", "refs/remotes/origin/b", "o" * 40, "why", clear=False
             )
-        assert seen["push"] == Timeout.GIT_FETCH_SESSION_MAX
+        assert seen["push"] == Timeout.GIT_PUSH_HOOK_MAX
 
 
 class TestRemoteBranchDelete:

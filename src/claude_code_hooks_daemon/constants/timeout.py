@@ -220,6 +220,11 @@ class Timeout:
     GIT_CONTEXT = 5  # 5 seconds (git context gathering)
     GIT_FETCH_BACKGROUND = 30  # 30 seconds (background git fetch in status line)
     GIT_FETCH_SESSION = 30  # 30 seconds (full fetch --all --prune on session start)
+    # 300 seconds (the park push: git runs the repository's pre-push hook, often a QA
+    # run, before sending anything, so the 30 second fetch bound killed a push whose
+    # hook was merely slow). Scaled by host load up to GIT_PUSH_HOOK_MAX.
+    GIT_PUSH_HOOK = 300
+    GIT_PUSH_HOOK_MAX = 900
     GIT_PULL_SESSION = 30  # 30 seconds (git pull --ff-only in auto-pull mode)
     GIT_WORKTREE = 30  # 30 seconds (git worktree add/remove for WorktreeCreate/Remove)
     # Plan 00646 Task 1.3: the whole side classification a `git worktree prune|remove`

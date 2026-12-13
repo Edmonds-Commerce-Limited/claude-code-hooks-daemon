@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
     CompletionKeep,
     completion_default_refs,
     completion_due,
+    keep_lapsed,
 )
 from claude_code_hooks_daemon.core.branch_park import (
     EXPIRED_PARK_ROUTES,
@@ -60,8 +61,6 @@ from claude_code_hooks_daemon.utils.git_repo import (
 )
 
 logger = logging.getLogger(__name__)
-
-_SECONDS_PER_DAY: Final[float] = 86400.0
 
 #: Printed with a merged finding made while the main worktree is unknown.
 _MAIN_UNREADABLE_NOTE: Final[str] = (
@@ -322,9 +321,7 @@ def _is_kept(record: BranchRecord, config: BranchesConfig) -> bool:
     if record.kept_at is None:
         return True
     max_age = config.effective_pool_max_age(Pool.MERGED)
-    # A keep stamped by a fast clock counts as made now: its age is never negative.
-    age_days = max(0.0, time.time() - record.kept_at) / _SECONDS_PER_DAY
-    return age_days < max_age
+    return not keep_lapsed(record.kept_at, now=time.time(), max_age_days=max_age)
 
 
 def _in_main_worktree(

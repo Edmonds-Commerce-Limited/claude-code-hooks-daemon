@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -31,7 +32,7 @@ from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
     run_git_config_write,
 )
-from claude_code_hooks_daemon.utils.git_repo import read_blobs, run_git
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, read_blobs, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
@@ -1000,6 +1001,29 @@ def resolve_push_target(repo: Path, name: str, remote: str) -> tuple[str | None,
     return target, None
 
 
+def _run_push(repo: Path, remote: str, refspec: str) -> subprocess.CompletedProcess[str]:
+    """``git push <remote> <refspec>`` with a budget that covers a slow pre-push hook."""
+    return run_git(
+        repo,
+        "push",
+        remote,
+        refspec,
+        timeout=scaled_timeout(Timeout.GIT_PUSH_HOOK, Timeout.GIT_PUSH_HOOK_MAX),
+        env=remote_git_env(),
+    )
+
+
+def _push_failure(pushed: subprocess.CompletedProcess[str]) -> str:
+    """Why a park push failed; a timeout names itself and the pre-push hook."""
+    if pushed.returncode == GIT_TIMED_OUT:
+        return (
+            f"git push timed out (limit {Timeout.GIT_PUSH_HOOK:g}s before load scaling; a "
+            "slow pre-push hook counts against it): the park commit is kept locally and "
+            "may not have been pushed (a push killed after its hook can still land)"
+        )
+    return pushed.stderr.strip() or "git push failed"
+
+
 def _keep_remote_park_locally(
     repo: Path, name: str, why: str, new: str, reason: str, clear: bool
 ) -> None:
@@ -1085,16 +1109,11 @@ def _park_remote_only(
         return ParkResult(new, False, None, None, local_only=True, note=why_not)
     remote = target
     remote_ref = f"{_REMOTES}{remote}/{name}"
-    pushed = run_git(
-        repo,
-        "push",
-        remote,
-        f"{new}:{_HEADS}{name}",
-        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
-        env=remote_git_env(),
-    )
+    pushed = _run_push(repo, remote, f"{new}:{_HEADS}{name}")
     if pushed.returncode != 0:
-        return _keep_refused_remote_park(repo, name, remote, new, reason, clear, pushed.stderr)
+        return _keep_refused_remote_park(
+            repo, name, remote, new, reason, clear, _push_failure(pushed)
+        )
     # ``git push`` already advances the tracking ref when the remote has the default
     # fetch refspec; setting it to ``new`` is idempotent and covers a remote without one.
     moved = run_git(repo, "update-ref", remote_ref, new)
@@ -1140,6 +1159,58 @@ def _park_record_only(
     return ParkResult(tip, False, None, None, local_only=True)
 
 
+_SUPERSEDED_CLAIM = re.compile(r"\bsuperseded\b", re.IGNORECASE)
+
+
+def _require_superseding_proof(
+    repo: Path, name: str, remote: str, tip: str, reason: str, superseded_by: str | None
+) -> None:
+    """Refuse a park whose reason claims supersession without a ref that contains it.
+
+    The branch is superseded only when ``superseded_by`` names an existing ref, other
+    than the branch itself or a ref in its own history, holding all of its work: every
+    commit of ``superseded_by..tip`` is a park commit, which changes nothing
+    (:func:`walk_park_range`).
+    """
+    if _SUPERSEDED_CLAIM.search(reason) is None:
+        return
+    if not superseded_by:
+        raise BranchParkError(
+            "the reason claims the branch is superseded; name the superseding ref with "
+            "--superseded-by <ref> so the claim can be proved, or give a different reason"
+        )
+    itself = {
+        name,
+        f"{remote}/{name}",
+        f"{_HEADS}{name}",
+        f"{_REMOTES}{remote}/{name}",
+    }
+    if superseded_by in itself:
+        raise BranchParkError(
+            f"--superseded-by {superseded_by} is the branch itself, which cannot supersede it"
+        )
+    found = run_git(repo, "rev-parse", "--verify", "--quiet", f"{superseded_by}^{{commit}}")
+    if found.returncode != 0:
+        raise BranchParkError(f"--superseded-by {superseded_by}: no such ref")
+    superseding = found.stdout.strip()
+    if run_git(repo, "merge-base", "--is-ancestor", superseding, tip).returncode == 0:
+        raise BranchParkError(
+            f"--superseded-by {superseded_by} is at or behind the branch tip, so it is the "
+            "branch's own history and cannot supersede it"
+        )
+    walked = walk_park_range(repo, superseding, tip, timeout=Timeout.GIT_CONTEXT)
+    if walked is None:
+        raise BranchParkError(
+            f"--superseded-by {superseded_by}: git could not prove containment; nothing changed"
+        )
+    if len(walked.commits) != len(walked.parks):
+        unique = len(walked.commits) - len(walked.parks)
+        raise BranchParkError(
+            f"the branch is not contained in {superseded_by}: it has {unique} commit(s) "
+            f"{superseded_by} lacks, so it is not superseded"
+        )
+
+
 def park_branch(
     repo: Path,
     name: str,
@@ -1150,6 +1221,7 @@ def park_branch(
     commit: bool = True,
     push: bool = True,
     max_age_days: int | None = None,
+    superseded_by: str | None = None,
 ) -> ParkResult:
     """Park (or, with ``clear``, unpark) branch ``name`` and push it.
 
@@ -1185,6 +1257,10 @@ def park_branch(
         remote_tip = run_git(repo, "rev-parse", "--verify", "--quiet", f"{remote_ref}^{{commit}}")
         if remote_tip.returncode != 0:
             raise BranchParkError(f"no local branch {name} and no {remote}/{name}")
+        if not clear:
+            _require_superseding_proof(
+                repo, name, remote, remote_tip.stdout.strip(), stripped, superseded_by
+            )
         return _park_remote_only(
             repo,
             name,
@@ -1196,6 +1272,8 @@ def park_branch(
             max_age_days=max_age_days,
         )
     old = verified.stdout.strip()
+    if not clear:
+        _require_superseding_proof(repo, name, remote, old, stripped, superseded_by)
     if clear and _is_record_only_park(repo, name, old):
         clear_park_record(repo, name)
         return ParkResult(old, False, None, None, local_only=True)
@@ -1223,14 +1301,7 @@ def park_branch(
         return ParkResult(new, False, None, None, local_only=True, note=why_not)
     remote = target
     retry = f"git push {remote} {name}"
-    pushed = run_git(
-        repo,
-        "push",
-        remote,
-        name,
-        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
-        env=remote_git_env(),
-    )
+    pushed = _run_push(repo, remote, name)
     if pushed.returncode != 0:
-        return ParkResult(new, False, pushed.stderr.strip() or "git push failed", retry)
+        return ParkResult(new, False, _push_failure(pushed), retry)
     return ParkResult(new, True, None, None)
