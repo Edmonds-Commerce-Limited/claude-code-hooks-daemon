@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -172,3 +173,18 @@ def test_a_name_whose_remote_ref_has_no_reflog_is_a_copy(
     _git(repo, "reflog", "delete", "--updateref", "refs/remotes/origin/foo@{0}")
     _run(handler, repo, "git switch -q -c foo main")
     assert _creator(repo, "foo") == []
+
+
+def test_a_teammates_push_from_another_worktree_of_this_clone_is_still_a_copy(
+    handler: BranchTouchRecorderHandler, repo: Path, tmp_path: Path
+) -> None:
+    """Worktrees share one clone's remote-tracking reflog: a push there is not this agent's."""
+    other = tmp_path / "other-wt"
+    _git(repo, "worktree", "add", "-q", "-b", "theirs", str(other), "main")
+    _git(other, "commit", "-q", "--allow-empty", "-m", "teammate work")
+    _git(other, "push", "-q", "-u", "origin", "theirs")
+    _git(repo, "worktree", "remove", str(other))
+    _git(repo, "branch", "-q", "-D", "theirs")
+    time.sleep(1.1)
+    _run(handler, repo, "git worktree add -q ../theirs")
+    assert _creator(repo, "theirs") == []

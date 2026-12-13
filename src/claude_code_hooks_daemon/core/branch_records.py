@@ -211,18 +211,34 @@ def _copies_remote_branch(repo: Path, name: str, start_point: str | None) -> boo
     remotes = run_git(repo, "for-each-ref", "--format=%(refname)", _REMOTE_REFS)
     if remotes.returncode != 0:
         return True
-    return any(
-        not _pushed_from_here(repo, ref)
-        for ref in remotes.stdout.splitlines()
-        if ref.split("/", 3)[3:] == [name]
-    )
+    matching = [ref for ref in remotes.stdout.splitlines() if ref.split("/", 3)[3:] == [name]]
+    if not matching:
+        return False
+    created = _oldest_entry(repo, branch_ref(name))
+    return created is None or any(not _pushed_since(repo, ref, created[0]) for ref in matching)
 
 
-def _pushed_from_here(repo: Path, ref: str) -> bool:
-    """Whether the oldest reflog entry of the remote-tracking ``ref`` is this clone's push."""
-    log = run_git(repo, "reflog", "show", "--format=%gs", ref, "--")
-    entries = log.stdout.strip().splitlines() if log.returncode == 0 else []
-    return bool(entries) and entries[-1].startswith("update by push")
+def _oldest_entry(repo: Path, ref: str) -> tuple[int, str] | None:
+    """The oldest reflog entry of ``ref`` as (unix time, subject); None when unreadable."""
+    log = run_git(repo, "reflog", "show", "--date=unix", "--format=%gd%x09%gs", ref, "--")
+    lines = log.stdout.strip().splitlines() if log.returncode == 0 else []
+    if not lines:
+        return None
+    selector, _, subject = lines[-1].partition("\t")
+    stamp = selector.rpartition("@{")[2].rstrip("}")
+    return (int(stamp), subject) if stamp.isdigit() else None
+
+
+def _pushed_since(repo: Path, ref: str, created: int) -> bool:
+    """Whether remote-tracking ``ref`` began with a push made no earlier than ``created``.
+
+    Worktrees share one clone's remote-tracking reflog, so a push alone may be a
+    teammate's from another worktree. Only a push at or after this branch's own creation
+    (create, then push) makes the remote copy this branch's; a ref that existed first is
+    a copy.
+    """
+    oldest = _oldest_entry(repo, ref)
+    return oldest is not None and oldest[1].startswith("update by push") and oldest[0] >= created
 
 
 def record_creation(
