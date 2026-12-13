@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,7 @@ from claude_code_hooks_daemon.core.branch_practice import (
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -289,10 +291,19 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             directory = self._creation_directory(creation.invocation, cwd)
             if self._is_foreign(directory):
                 continue
+            if self._is_authorised_release(creation.name):
+                continue
             verdicts.append(
                 creation_verdict(directory, self._branches, creation.name, labels=labels)
             )
         return verdicts
+
+    def _is_authorised_release(self, name: str | None) -> bool:
+        """True when on-disk release state authorises creating ``release/<version>`` (C3)."""
+        reason = authorised_release_reason(self._project_root(), name, int(time.time() * 1000))
+        if reason is not None:
+            logger.info("branch_creation_guard: %s is exempt: %s", name, reason)
+        return reason is not None
 
     @staticmethod
     def _creation_directory(run: GitInvocation, cwd: Path) -> Path:

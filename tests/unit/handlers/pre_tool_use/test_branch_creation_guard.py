@@ -535,3 +535,65 @@ class TestKeptAcceptanceFixture:
         assert "acceptance-kept-probe" not in _git(repo, "branch", "--list")
         completions = main_checkout(repo) / BranchesConfig().reject.state_dir / "completions"
         assert not list(completions.glob("*.json"))
+
+
+class TestAuthorisedReleaseExemption:
+    """Plan 00665 C3: a full pool never refuses an authorised release."""
+
+    def test_release_branch_passes_a_full_pool_when_state_records_it(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-state.json").write_text('{"version": "3.80.0"}')
+        result = handler.handle(_bash("git switch -c release/3.80.0", repo))
+        assert result.decision == Decision.ALLOW
+
+    def test_release_branch_is_refused_without_on_disk_state(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        result = handler.handle(_bash("git switch -c release/3.80.0", repo))
+        assert result.decision == Decision.DENY
+
+    def test_state_for_another_version_does_not_exempt(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-state.json").write_text('{"version": "3.79.0"}')
+        result = handler.handle(_bash("git switch -c release/3.80.0", repo))
+        assert result.decision == Decision.DENY
+
+    def test_open_authorisation_window_exempts_only_the_release_branch(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        now = int(time.time() * 1000)
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-authorisation.json").write_text(
+            f'{{"sent_ms": {now - 1000}, "valid_until_ms": {now + 600000}}}'
+        )
+        assert (
+            handler.handle(_bash("git switch -c release/3.80.0", repo)).decision == Decision.ALLOW
+        )
+        assert handler.handle(_bash("git switch -c ordinary", repo)).decision == Decision.DENY
+
+    def test_other_creation_in_the_same_command_is_still_judged(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-state.json").write_text('{"version": "3.80.0"}')
+        command = "git switch -c release/3.80.0 && git branch ordinary"
+        assert handler.handle(_bash(command, repo)).decision == Decision.DENY
+
+
+class TestUpgradeAndGrandfathering:
+    """Plan 00665 C3: the upgrade commit and pre-existing branches pass a full pool."""
+
+    def test_plain_commit_at_a_full_pool_is_not_matched(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        command = "git commit -m 'Upgrade hooks daemon to v3.80.0'"
+        assert handler.matches(_bash(command, repo)) is False
+
+    def test_creating_an_existing_branch_name_at_a_full_pool_is_allowed(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        assert handler.handle(_bash("git switch -c one", repo)).decision == Decision.ALLOW

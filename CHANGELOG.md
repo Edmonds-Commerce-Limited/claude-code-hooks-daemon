@@ -44,6 +44,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 
 ### Fixed
 
+- A full branch pool no longer refuses an authorised release: `release/<version>` is exempt only while `untracked/release-state.json` records that version or a `release-authorise` window is open (Plan 00665).
 - A handler disabled in this project is exempt from the CLAUDE.md coverage check.
 - The scratch-cleanup standing-authorisation text matches the no-archive sweep.
 - A leftover that a `.scratch-keep` marker holds is never disposed of.
