@@ -37,6 +37,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - `scratch-sweep` skips other users' unreadable processes (never the checkout owner's), indexes held paths once per process-table read, prints progress on stderr and resumes a cut-short walk (#617).
 - The daemon never commits CLAUDE.md: on a home branch in feature-branch mode a stale block is reported, elsewhere it is written uncommitted; `branches.home_commit` is deprecated and has no effect (Plan 00660, #648).
 - A new agent worktree branch starts at the freshly fetched remote default branch with `--no-track`, falling back to the last-fetched ref, and to local HEAD only when there is none (Plan 00661, #655).
+- A seed entry whose source is absent from the main checkout no longer refuses worktree creation: it is skipped and named in the WorktreeCreate output, and `check-worktree-seed` lists it as missing; an entry that exists but cannot be placed is still refused (Plan 00665 G5).
 - A teamchat `/release` line counts on any line of its own; the authorisation is consumed only when Stage 0 passes (#646).
 - A merged worktree holding only untracked scratch past its TTL (no `.scratch-keep` marker, nothing untracked outside the scratch root, no tracked change) is removed with it, nothing evacuated or archived (Plan 00665 B12).
 - The destructive-git deny path caches the meta-worktree spec: a deny costs about 1 ms instead of about 140 ms (Plan 00652).
