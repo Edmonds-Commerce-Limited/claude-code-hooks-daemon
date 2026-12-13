@@ -94,14 +94,19 @@ def _describe_problem(root: Path, entry: SeedEntry) -> str | None:
         return f"{entry.path!r}: must not traverse upwards with {_PARENT_TRAVERSAL!r}"
 
     source = root / candidate
+    try:
+        source.lstat()
+    except FileNotFoundError:
+        # A source that is definitely not there is skipped, never refused: one
+        # absent git-ignored file must not stop every isolated agent. The
+        # safety checks above are ahead of this return, so absence never skips
+        # validation of an unsafe path.
+        return None
+    except OSError as exc:
+        # Unreadable is not absent: an unreadable fact keeps, so creation refuses.
+        return f"{entry.path!r}: cannot be inspected at the repository root ({exc.strerror})"
     if not source.exists():
-        # An OPTIONAL entry says "seed this if it exists", which is a different
-        # intention from "seed this" and the only one that tolerates absence.
-        # The safety checks above are deliberately ahead of this return, so
-        # optional never becomes a way to skip validation — see SeedEntry.
-        if entry.optional:
-            return None
-        return f"{entry.path!r}: no such file or directory at the repository root"
+        return f"{entry.path!r}: is a link whose target does not exist"
 
     # The checks above bound where a link is WRITTEN. This bounds where it
     # POINTS: a path traversing a symlinked directory component inside the repo
@@ -114,6 +119,33 @@ def _describe_problem(root: Path, entry: SeedEntry) -> str | None:
         return f"{entry.path!r}: is neither a regular file nor a directory"
 
     return None
+
+
+def is_source_absent(root: Path, entry: SeedEntry) -> bool:
+    """Whether the source of ``entry`` is definitely not in ``root`` (path only, never read).
+
+    Only a definite not-found counts. A dangling link, an unreadable path or a
+    path that cannot be inspected is NOT absent: it is judged (and refused) by
+    :func:`validate_seed_sources`.
+    """
+    candidate = Path(entry.path)
+    if candidate.is_absolute() or _PARENT_TRAVERSAL in candidate.parts:
+        return False
+    try:
+        (root / candidate).lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def absent_seed_entries(root: Path, entries: Iterable[SeedEntry]) -> list[SeedEntry]:
+    """The entries whose source is definitely absent from ``root``, in configured order.
+
+    These are the entries creation skips; the caller reports them by path.
+    """
+    return [entry for entry in entries if is_source_absent(root, entry)]
 
 
 #: Most paths one copy-mode directory may hold before it is refused unjudged.
@@ -539,9 +571,9 @@ def _place_one(
         logger.debug("worktree seed: %s already exists in the worktree; left untouched", entry.path)
         return None
 
-    if entry.optional and not source.exists():
+    if is_source_absent(root, entry):
         logger.debug(
-            "worktree seed: optional entry %s is absent from the main checkout; skipped",
+            "worktree seed: entry %s is absent from the main checkout; skipped",
             entry.path,
         )
         return None
@@ -559,7 +591,7 @@ def seed_worktree(
 
     Call :func:`validate_seed_sources` first — this function assumes its
     entries are already known to be safe. "Present" is the one thing it does
-    NOT assume: validation passes an absent ``optional`` entry, so placement
+    NOT assume: validation passes an absent entry, so placement
     has to skip the same entry rather than dying on it. Splitting that
     judgement across the two functions is how the pair would fall out of step.
 

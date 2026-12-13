@@ -88,16 +88,14 @@ class SeedEntry:
             that is a content concern the executor fails fast on, with the repo
             root in hand. This type only guarantees a non-empty path string.
         mode: One of :data:`VALID_SEED_MODES`.
-        optional: Whether an ABSENT source is acceptable. ``False`` — the
-            default, and what an unmarked entry gets — keeps the fail-fast
-            contract: a named path that is not there is a typo, and seeding
-            nothing silently is the failure this feature exists to prevent.
-            ``True`` states the different intention "seed this if it exists",
-            which a project needs for a git-ignored file that its own tooling
-            treats as legitimately absent. It excuses ABSENCE ONLY; an
-            optional entry that is absolute, traverses upwards, or resolves
-            outside the repository is still a misconfiguration and still
-            fatal.
+        optional: States the intention "seed this if it exists" for a
+            git-ignored file that the project's tooling treats as legitimately
+            absent. An ABSENT source is skipped either way (creation names the
+            skipped entry in its output and the health check lists it as
+            missing when not optional); ``optional`` only keeps the health
+            check quiet about it. An entry that is absolute, traverses
+            upwards, resolves outside the repository, or exists but cannot be
+            placed is a misconfiguration and still refuses creation.
 
     Raises:
         ValueError: if a field fails validation. This is FAIL FAST defence for

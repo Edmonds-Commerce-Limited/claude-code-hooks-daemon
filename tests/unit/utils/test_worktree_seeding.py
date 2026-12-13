@@ -17,6 +17,7 @@ instead of treating it as absent.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from claude_code_hooks_daemon.core.worktree_seed import (
 from claude_code_hooks_daemon.utils.worktree_seeding import (
     LinkAudit,
     WorktreeSeedError,
+    absent_seed_entries,
     seed_link_audit_path,
 )
 from claude_code_hooks_daemon.utils.worktree_seeding import (
@@ -102,9 +104,37 @@ class TestValidateSeedSources:
     def test_no_entries_passes(self, root: Path) -> None:
         validate_seed_sources(root, [])
 
-    def test_absent_source_raises(self, root: Path) -> None:
-        with pytest.raises(WorktreeSeedError, match=r"\.env\.missing"):
-            validate_seed_sources(root, [SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK)])
+    def test_absent_source_is_skipped_not_refused(self, root: Path) -> None:
+        validate_seed_sources(root, [SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK)])
+
+    def test_dangling_symlink_source_is_still_refused(self, root: Path) -> None:
+        """A source that EXISTS as a link but resolves nowhere is not absent."""
+        (root / ".env.dangling").symlink_to("nowhere-at-all")
+        with pytest.raises(WorktreeSeedError, match=r"\.env\.dangling"):
+            validate_seed_sources(root, [SeedEntry(path=".env.dangling", mode=SEED_MODE_SYMLINK)])
+
+    def test_unreadable_source_is_refused_not_skipped(self, root: Path) -> None:
+        """An unreadable fact keeps: only a definite not-found counts as absent."""
+        (root / "denied").mkdir()
+        (root / "denied" / "f.env").write_text("x\n", encoding="utf-8")
+        (root / "denied").chmod(0)
+        try:
+            if os.access(root / "denied", os.X_OK):
+                pytest.skip("running with privileges that ignore directory modes")
+            with pytest.raises(WorktreeSeedError, match=r"denied"):
+                validate_seed_sources(
+                    root, [SeedEntry(path="denied/f.env", mode=SEED_MODE_SYMLINK)]
+                )
+        finally:
+            (root / "denied").chmod(0o755)
+
+    def test_absent_seed_entries_names_each_absent_entry(self, root: Path) -> None:
+        entries = [
+            SeedEntry(path=".env.local", mode=SEED_MODE_SYMLINK),
+            SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK),
+            SeedEntry(path=".env.gone", mode=SEED_MODE_COPY, optional=True),
+        ]
+        assert absent_seed_entries(root, entries) == [entries[1], entries[2]]
 
     def test_absolute_path_raises(self, root: Path) -> None:
         with pytest.raises(WorktreeSeedError, match="absolute"):
@@ -136,13 +166,13 @@ class TestValidateSeedSources:
             validate_seed_sources(
                 root,
                 [
-                    SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK),
+                    SeedEntry(path="../outside.env", mode=SEED_MODE_SYMLINK),
                     SeedEntry(path=".env.local", mode=SEED_MODE_SYMLINK),
                     SeedEntry(path="/etc/passwd", mode=SEED_MODE_COPY),
                 ],
             )
         message = str(excinfo.value)
-        assert ".env.missing" in message
+        assert "../outside.env" in message
         assert "/etc/passwd" in message
 
 
@@ -168,12 +198,11 @@ class TestAnOptionalEntryMayBeAbsent:
             root, [SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK, optional=True)]
         )
 
-    def test_an_absent_required_entry_still_raises(self, root: Path) -> None:
-        """The matched pair. Without this, the fix is just "stop checking"."""
-        with pytest.raises(WorktreeSeedError, match=r"\.env\.missing"):
-            validate_seed_sources(
-                root, [SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK, optional=False)]
-            )
+    def test_an_absent_required_entry_is_skipped_too(self, root: Path) -> None:
+        """Absence never refuses creation, whether or not the entry is marked optional."""
+        validate_seed_sources(
+            root, [SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK, optional=False)]
+        )
 
     def test_entries_default_to_required(self, root: Path) -> None:
         """An unmarked entry keeps today's fail-fast behaviour."""
@@ -223,6 +252,16 @@ class TestAnOptionalEntryMayBeAbsent:
 
         assert placed == []
         assert not (worktree / ".env.missing").exists()
+
+    def test_an_absent_required_entry_places_nothing_and_does_not_raise(
+        self, root: Path, worktree: Path
+    ) -> None:
+        placed = seed_worktree(
+            root, worktree, [SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK)]
+        )
+
+        assert placed == []
+        assert not (worktree / ".env.missing").is_symlink()
 
     def test_a_good_neighbour_is_still_seeded(self, root: Path, worktree: Path) -> None:
         """An absent optional entry must not cost the entries around it."""

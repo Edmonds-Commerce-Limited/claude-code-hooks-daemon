@@ -76,6 +76,7 @@ from claude_code_hooks_daemon.utils.worktree_seed_apply import refuse_uncommitte
 from claude_code_hooks_daemon.utils.worktree_seeding import (
     LinkAudit,
     WorktreeSeedError,
+    absent_seed_entries,
     seed_link_audit_path,
     seed_worktree,
     validate_seed_sources,
@@ -327,11 +328,19 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 # Verbatim: `seed-worktree` must give the same words for the same entry.
                 raise SeedRefusal(str(exc)) from exc
 
+            notes: list[str] = []
+            absent = absent_seed_entries(Path(root), entries)
+            if absent:
+                skipped = ", ".join(entry.path for entry in absent)
+                logger.warning("worktree_create: skipped absent seed entry: %s", skipped)
+                notes.append(f"worktree_create: skipped absent seed entry: {skipped}")
+
             path.parent.mkdir(parents=True, exist_ok=True)
             seed_base = self._seed_base(Path(root))
             if seed_base.warning is not None:
                 logger.warning("worktree_create: %s", seed_base.warning)
-                guidance = f"worktree_create: {seed_base.warning}"
+                notes.append(f"worktree_create: {seed_base.warning}")
+            guidance = "; ".join(notes) or None
             self._git_worktree_add(
                 cwd,
                 path,
