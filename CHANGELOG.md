@@ -55,6 +55,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - Merged-worktree disposal keeps a leftover that holds a git repository, whose commits may exist nowhere else (#680, #679).
 - Tighten recursive-read root resolution in the secret-file guard (#676).
 - `branch_creation_guard` no longer judges a branch created inside a nested clone, a separate repository, against the project's branch pool; an unreadable directory still counts as the project's (#614).
+- The secret-file guard refuses a recursive read whose roots it cannot place with certainty, and a command too large to judge in time, instead of allowing it (Plan 00664).
 
 ### Removed
 

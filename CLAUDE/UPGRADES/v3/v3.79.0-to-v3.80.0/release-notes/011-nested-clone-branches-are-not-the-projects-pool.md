@@ -12,6 +12,5 @@ project's own branch pool, so a full pool refused branch work in an unrelated re
   one counts against the project's pool from the project root.
 - It fails closed: a directory whose repository cannot be read still counts as the project's, and nothing in the
   change makes the daemon act on the other repository.
-- To keep long-lived archive branches out of the pool in the project itself, list them in
-  `branches.exempt` (for example `branches.exempt: ["archive/*"]`, available since v3.72.0), or keep them as
-  non-branch refs under `refs/archive/*`, which `branches.holder_namespaces` already reads as a holder.
+- A team that chooses to keep long-lived archive branches in the project itself can list them in
+  `branches.exempt` (for example `branches.exempt: ["archive/*"]`, available since v3.72.0).
