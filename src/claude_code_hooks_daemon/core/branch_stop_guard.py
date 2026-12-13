@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.branch_records import (
 )
 from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
+from claude_code_hooks_daemon.core.claude_md_injector import outside_generated_block
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -62,10 +63,15 @@ from claude_code_hooks_daemon.utils.git_repo import (
     SEE_SUBMODULES,
     load_meta_worktree_spec,
     parse_worktree_porcelain,
+    read_blobs,
     run_git,
 )
 
 logger = logging.getLogger(__name__)
+
+#: The file holding the daemon's generated block, and the porcelain codes of an edit to it.
+_GENERATED_FILE: Final[str] = "CLAUDE.md"
+_TRACKED_EDITS: Final[frozenset[str]] = frozenset({" M", "M ", "MM"})
 
 #: Printed with a merged finding made while the main worktree is unknown.
 _MAIN_UNREADABLE_NOTE: Final[str] = (
@@ -381,7 +387,40 @@ def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
     result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES)
     if result is None or result.returncode != 0:
         return None
-    return bool(result.stdout.strip())
+    lines = result.stdout.splitlines()
+    if not any(line.strip() for line in lines):
+        return False
+    return not _only_generated_block_changed(record.worktree, lines, budget)
+
+
+def _only_generated_block_changed(worktree: Path, lines: list[str], budget: _Budget) -> bool:
+    """Whether the whole change is inside CLAUDE.md's generated block (ruling O8).
+
+    The daemon rewrites that block identically, so a diff confined to it is not work.
+    Anything else is dirty: another path, a block added or removed, one character
+    outside the markers, or a side that cannot be read.
+    """
+    if any(line[:2] not in _TRACKED_EDITS or line[3:] != _GENERATED_FILE for line in lines):
+        return False
+    # Committed, staged and working copies are compared as raw bytes: git's text mode and
+    # `read_text` fold CRLF and bare CR into LF, which would hide a line-ending change.
+    names = (f"HEAD:{_GENERATED_FILE}", f":{_GENERATED_FILE}")
+    listing = budget.git(worktree, "rev-parse", *names)
+    if listing is None or listing.returncode != 0:
+        return False
+    shas = listing.stdout.split()
+    if len(shas) != len(names) or budget.spent():
+        return False
+    blobs = read_blobs(worktree, shas)
+    if blobs is None or any(sha not in blobs for sha in shas):
+        return False
+    try:
+        copies = [blobs[sha].decode("utf-8") for sha in shas]
+        copies.append((worktree / _GENERATED_FILE).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return False
+    outside = {outside_generated_block(copy) for copy in copies}
+    return None not in outside and len(outside) == 1
 
 
 def _held_by_remote(repo: Path, tip: str, budget: _Budget) -> bool | None:

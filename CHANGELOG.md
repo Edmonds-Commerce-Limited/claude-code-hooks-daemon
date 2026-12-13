@@ -71,6 +71,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - `branch_creation_guard` no longer judges a branch created inside a nested clone, a separate repository, against the project's branch pool; an unreadable directory still counts as the project's (#614).
 - The secret-file guard refuses a recursive read whose roots it cannot place with certainty, and a command too large to judge in time, instead of allowing it (Plan 00664).
 - `branch-park` and `branch-park --clear` never publish a branch that was never pushed: they follow git's push target (`pushRemote`, `remote.pushDefault`, then `branches.remote`) and push nothing when the branch has no remote-tracking counterpart there (Plan 00665).
+- A pushed branch level with its remote and carrying a live keep is never reported abandoned by the stop guard (regression-tested, #340), and a working tree whose only change lies inside CLAUDE.md's generated `<hooksdaemon>` block is not dirty for the stop guard, while any change outside the markers, an added or removed block, or an unreadable diff still is (Plan 00665 E23).
 
 ### Removed
 
