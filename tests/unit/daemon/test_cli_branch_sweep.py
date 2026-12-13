@@ -269,6 +269,24 @@ class TestReport:
         assert names == {"main", "done", "users/me", "work"}
         assert all(tuple(record) == JSON_RECORD_KEYS for record in document["branches"])
 
+    def test_other_remotes_are_reported_in_text_and_json(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _git(project, "remote", "add", "upstream", str(project / "up.git"))
+        _git(project, "update-ref", "refs/remotes/upstream/their-work", "work")
+        assert cmd_branch_sweep(_args(project)) == 0
+        out = capsys.readouterr().out
+        assert "On other remotes" in out
+        assert "upstream/their-work:" in out
+        assert "not merged into" in out
+        assert cmd_branch_sweep(_args(project, as_json=True)) == 0
+        document = json.loads(capsys.readouterr().out)
+        rows = document["other_remotes"]["branches"]
+        assert [(r["remote"], r["name"], r["merged"]) for r in rows] == [
+            ("upstream", "their-work", False)
+        ]
+        assert document["pools"]["open"]["count"] == 1
+
     def test_explicit_cap(self, project: Path, capsys: pytest.CaptureFixture[str]) -> None:
         _config(project, "branches:\n  wip:\n    cap: 2\n")
         cmd_branch_sweep(_args(project))

@@ -43,6 +43,11 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     stack_line,
 )
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
+from claude_code_hooks_daemon.core.other_remotes import (
+    OTHER_REMOTES_LIST_LIMIT,
+    OtherRemoteBranch,
+    OtherRemotes,
+)
 from claude_code_hooks_daemon.core.ownership import HINT_TEXT, OwnershipHint
 from claude_code_hooks_daemon.core.worktree_side import WorktreeSide, other_side_note
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -539,6 +544,56 @@ def _foreign_line(record: BranchRecord) -> str:
     return f"  {record.name}: {_age(record)}, by {who}{proof}"
 
 
+def _other_remote_line(branch: OtherRemoteBranch, default: str) -> str:
+    age = "age unknown" if branch.age_days is None else f"{branch.age_days} days old"
+    if branch.merged is None:
+        state = f"merge state into {default} unknown"
+    elif branch.merged:
+        state = f"merged into {default}"
+    else:
+        state = f"not merged into {default}"
+    return f"  {branch.remote}/{branch.name}: {age}, {state}"
+
+
+def _other_remote_summary(remote: str, branches: Sequence[OtherRemoteBranch]) -> str:
+    merged = sum(1 for b in branches if b.merged is True)
+    unmerged = sum(1 for b in branches if b.merged is False)
+    unknown = len(branches) - merged - unmerged
+    ages = [b.age_days for b in branches if b.age_days is not None]
+    parts = [f"{len(branches)} branches", f"{merged} merged", f"{unmerged} not merged"]
+    if unknown:
+        parts.append(f"{unknown} merge state unknown")
+    if ages:
+        parts.append(f"oldest {max(ages)} days old")
+    return f"  {remote}: {', '.join(parts)}"
+
+
+def _other_remotes_section(
+    other: OtherRemotes, inventory: BranchInventory, *, show_all: bool
+) -> list[str]:
+    if other.failure is not None:
+        return [f"WARNING: branches on other remotes could not be listed: {other.failure}", ""]
+    default = inventory.default_ref or inventory.default_branch or "the default branch"
+    by_remote: dict[str, list[OtherRemoteBranch]] = {}
+    for branch in other.branches:
+        by_remote.setdefault(branch.remote, []).append(branch)
+    lines: list[str] = []
+    for remote, branches in by_remote.items():
+        lines.append(_other_remote_summary(remote, branches))
+        # A merged branch is done; the rest (unmerged, or unjudged: kept on doubt) are listed.
+        shown = branches if show_all else [b for b in branches if b.merged is not True]
+        limit = None if show_all else OTHER_REMOTES_LIST_LIMIT
+        lines += [_other_remote_line(b, default) for b in shown[:limit]]
+        if not show_all and len(shown) > OTHER_REMOTES_LIST_LIMIT:
+            hidden = len(shown) - OTHER_REMOTES_LIST_LIMIT
+            lines.append(f"    and {hidden} more ({sweep_command()} --all lists every one)")
+    return _section(
+        "On other remotes (not branches.remote: in no pool, never cleaned or fetched; "
+        "listed so they are not forgotten; land or retire them there):",
+        lines,
+    )
+
+
 def _section(title: str, lines: list[str]) -> list[str]:
     return [title, *lines, ""] if lines else []
 
@@ -556,6 +611,7 @@ def render_report(
     show_all: bool = False,
     remote_proven: frozenset[str] = frozenset(),
     ownership_hints: bool = False,
+    other_remotes: OtherRemotes | None = None,
 ) -> list[str]:
     """The ``branch-sweep`` text: actionable groups first, then the count against the cap.
 
@@ -668,6 +724,8 @@ def render_report(
             "Not work (default, integration lines, protected, exempt):",
             [f"  {r.name}: {r.state.value}" for r in groups.never_work],
         )
+    if other_remotes is not None:
+        out += _other_remotes_section(other_remotes, inventory, show_all=show_all)
     out += pool_count_lines(inventory, config, cap=cap)
     return out
 
@@ -758,10 +816,11 @@ def report_json(
     cap: int,
     config: BranchesConfig | None = None,
     remote_proven: frozenset[str] = frozenset(),
+    other_remotes: OtherRemotes | None = None,
 ) -> dict[str, Any]:
     """The ``--json`` document: every record, never-work ones included."""
     branches = config or BranchesConfig()
-    return {
+    document: dict[str, Any] = {
         "default_branch": inventory.default_branch,
         "default_ref": inventory.default_ref,
         "worktrees_known": inventory.worktrees_known,
@@ -777,6 +836,22 @@ def report_json(
             for name in sorted(inventory.records)
         ],
     }
+    if other_remotes is not None:
+        document["other_remotes"] = {
+            "failure": other_remotes.failure,
+            "branches": [
+                {
+                    "remote": b.remote,
+                    "name": b.name,
+                    "tip": b.tip,
+                    "committed_at": b.committed_at,
+                    "age_days": b.age_days,
+                    "merged": b.merged,
+                }
+                for b in other_remotes.branches
+            ],
+        }
+    return document
 
 
 # --- the SessionStart summary ----------------------------------------------------------

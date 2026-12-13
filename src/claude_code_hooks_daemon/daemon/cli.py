@@ -7022,6 +7022,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
     )
     from claude_code_hooks_daemon.core.branch_block import announce_ended_blocks, default_lookups
     from claude_code_hooks_daemon.core.branch_park import announce_ended_parks
+    from claude_code_hooks_daemon.core.other_remotes import collect_other_remotes
     from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
     repo = get_project_path(getattr(args, "project_root", None))
@@ -7067,7 +7068,11 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
     proven = branch_cleanup.proven_remote_only(repo, branches, inventory)
     if args.json:
         document = branch_sweep.report_json(
-            inventory, cap=cap, config=branches, remote_proven=proven
+            inventory,
+            cap=cap,
+            config=branches,
+            remote_proven=proven,
+            other_remotes=collect_other_remotes(repo, branches, inventory.default_ref),
         )
         print(json.dumps(document, indent=2))
         return 0
@@ -7078,6 +7083,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         show_all=args.all,
         remote_proven=proven,
         ownership_hints=ownership.config_hints_enabled(config.claude_md),
+        other_remotes=collect_other_remotes(repo, branches, inventory.default_ref),
     ):
         print(line)
     notice = branch_sweep.deprecation_line(branches, legacy)
