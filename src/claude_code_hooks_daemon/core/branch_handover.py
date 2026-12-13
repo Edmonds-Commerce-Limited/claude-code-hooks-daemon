@@ -542,8 +542,14 @@ def remove_handed_over(
     *,
     now: float | None = None,
     live_check: LiveCheck | None = None,
+    owner_cleanup: bool = False,
 ) -> HandoverRemoval:
     """Remove each handed-over branch: remote copy, clean linked worktree, local branch.
+
+    ``owner_cleanup`` is the owning seat's own post-merge cleanup: the worktree grace
+    is skipped for a branch the proof, the liveness check and the clean-worktree
+    check all pass. Every other check still runs and still keeps on doubt; the
+    periodic sweep of other sessions' work leaves it False and keeps the grace.
 
     A branch an agent is still working in (``live_check``, see :mod:`live_agent_work`)
     is kept whole, remote copy included, with the reason.
@@ -604,7 +610,7 @@ def remove_handed_over(
 
         tree = worktrees.get(name)
         if tree is not None:
-            if clock - _last_touched(tree) < WORKTREE_GRACE_SECONDS:
+            if not owner_cleanup and clock - _last_touched(tree) < WORKTREE_GRACE_SECONDS:
                 kept.append(f"{name}: its worktree {tree} was used within the grace period")
                 continue
             blockers = worktree_blockers(tree, regenerable)

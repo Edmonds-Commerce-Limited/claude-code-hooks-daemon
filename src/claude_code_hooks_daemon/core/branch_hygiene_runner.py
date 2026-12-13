@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -227,6 +227,41 @@ def sweep_handed_over(
         removal,
         worktrees=(*idle.worktrees, *removal.worktrees),
         kept=(*idle.kept, *removal.kept),
+    )
+
+
+def owner_cleanup_after_merge(
+    repo: Path,
+    config: BranchesConfig,
+    names: Collection[str],
+    pr_lookup: Callable[[Path], frozenset[str]] = open_pr_branches,
+    *,
+    live_check: LiveCheck | None = None,
+) -> HandoverRemoval:
+    """The owning seat's cleanup of the branches it just merged, without the worktree grace.
+
+    Only ``names`` are judged. The same proofs as :func:`sweep_handed_over` apply (merged
+    into a live remote holder, no open pull request, not live, worktree clean); only
+    the one-hour grace of the periodic sweep is skipped. Any unreadable check keeps.
+    """
+    default = resolve_remote_default_branch(config, repo, remote=config.remote)
+    if not default or not names:
+        return HandoverRemoval()
+    try:
+        open_prs = pr_lookup(repo)
+    except GhError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="owner cleanup: the open pull requests could not be read; every branch is kept",
+            level=logging.WARNING,
+        )
+        return HandoverRemoval()
+    fetch_holder_refs(repo, config)
+    wanted = set(names)
+    found = [h for h in handed_over(repo, config, default, keep=open_prs) if h.name in wanted]
+    return remove_handed_over(
+        repo, config, default, found, live_check=live_check, owner_cleanup=True
     )
 
 
