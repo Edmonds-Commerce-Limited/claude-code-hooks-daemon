@@ -11174,4 +11174,18 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Severity**: LOW. The workaround is to reword the message.
 
+**Second instance, same session**: destructive_git denied a teamchat reply (quoted heredoc) whose prose named the lowercase and uppercase branch delete flags, with R-GIT-BRANCH-FORCE-DELETE. The guard said a substitution might hide a delete, but a quoted heredoc's backticks are literal. So the gap is shared across command-judging guards, not specific to gh_pr_comments.
+
 **Status**: ⬜ Open. Wanted: share the pipe blocker's quoted-heredoc exemption for data-consuming receivers with the gh view guards, tested with the teamchat reply shape and a `bash <<'EOF'` negative case.
+
+### N987 — the agent-branch plain-delete check reads the session's directory, not a `-C` target
+
+**Source**: independent review of the Plan 00665 A3(b) unit, 13 December 2026.
+
+**Evidence**: when destructive_git decides whether a plain `git branch -d` of an agent branch could strand a remote copy, it probes for a remote in the payload's working directory. A `git -C <other repo>` target is ignored. If the session's directory has no remote but the `-C` target does, the delete is allowed.
+
+**Severity**: LOW. It needs an agent-named branch, a `-C` into a different repository, and a session directory with no remote.
+
+**Related**: Plan 00665 A3(b); N984.
+
+**Status**: ⬜ Open. Wanted: resolve the repository the command acts on (honouring `-C` the way the other destructive_git judges do), and test it.
