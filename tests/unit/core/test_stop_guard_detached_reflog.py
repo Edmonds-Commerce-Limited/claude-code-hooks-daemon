@@ -8,12 +8,15 @@ the command that gives the commit a ref.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_stop_guard
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
 from tests.support.git_fixtures import git_setup_timeout
@@ -31,12 +34,14 @@ def git(cwd: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-def _findings(repo: Path, agent_id: str | None = None) -> list[StopFinding]:
+def _findings(
+    repo: Path, agent_id: str | None = None, check: StopCheck = StopCheck.DETACHED_REFLOG_ONLY
+) -> list[StopFinding]:
     cfg = BranchesConfig()
     judgement = judge_stop(
         repo, build_inventory(repo, cfg), cfg, session_id="s-detached", agent_id=agent_id
     )
-    return [f for f in judgement.findings if f.check == StopCheck.DETACHED_REFLOG_ONLY]
+    return [f for f in judgement.findings if f.check == check]
 
 
 @pytest.fixture
@@ -104,3 +109,67 @@ class TestNothingElseIsNamed:
 
     def test_no_worktrees_at_all(self, tmp_git_repo: Path) -> None:
         assert _findings(tmp_git_repo) == []
+
+
+class TestAPrunableWorktreeIsChecked:
+    """A worktree whose directory is gone keeps its HEAD in git's record until a prune."""
+
+    def test_its_unheld_head_is_named_with_a_command_run_from_the_repository(
+        self, tmp_git_repo: Path, tmp_path: Path
+    ) -> None:
+        tree = tmp_path / "gone"
+        git(tmp_git_repo, "worktree", "add", "-q", "--detach", str(tree), "HEAD")
+        (tree / "work.txt").write_text("work\n")
+        git(tree, "add", "work.txt")
+        git(tree, "commit", "-q", "-m", "work only the worktree record holds")
+        lost = git(tree, "rev-parse", "HEAD")
+        shutil.rmtree(tree)
+        found = _findings(tmp_git_repo)
+        assert len(found) == 1
+        assert found[0].advisory is True
+        assert found[0].tip == lost
+        assert found[0].commands == (f"git -C {tmp_git_repo.resolve()} branch <name> {lost[:12]}",)
+        assert "worktree prune" in found[0].note
+
+    def test_a_prunable_worktree_whose_head_a_branch_holds_is_not_named(
+        self, tmp_git_repo: Path, tmp_path: Path
+    ) -> None:
+        tree = tmp_path / "gone-clean"
+        git(tmp_git_repo, "worktree", "add", "-q", "--detach", str(tree), "HEAD")
+        shutil.rmtree(tree)
+        assert _findings(tmp_git_repo) == []
+
+
+class TestWhatCannotBeCheckedIsSaid:
+    """An unreadable reflog or a spent budget lets the stop through, but says so once."""
+
+    def test_an_unreadable_reflog_gives_one_advisory_naming_the_worktree(
+        self, detached: tuple[Path, Path, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo, tree, _lost = detached
+        monkeypatch.setattr(branch_stop_guard, "unheld_reflog_commit", lambda _run: None)
+        assert _findings(repo) == []
+        unchecked = _findings(repo, check=StopCheck.DETACHED_UNCHECKED)
+        assert len(unchecked) == 1
+        assert unchecked[0].advisory is True
+        assert "could not be checked" in unchecked[0].note
+        assert str(tree.resolve()) in unchecked[0].note
+
+    def test_a_spent_budget_leaves_the_judgement_incomplete(self, tmp_git_repo: Path) -> None:
+        class Spent:
+            def git(self, _cwd: Path, *_args: str) -> None:
+                return None
+
+            def spent(self) -> bool:
+                return True
+
+        spent = cast("branch_stop_guard._Budget", Spent())
+        found, finished = branch_stop_guard._detached_reflog_findings(tmp_git_repo, spent)
+        assert found == ()
+        assert finished is False
+
+    def test_a_readable_repository_adds_no_such_advisory(
+        self, detached: tuple[Path, Path, str]
+    ) -> None:
+        repo, _tree, _lost = detached
+        assert _findings(repo, check=StopCheck.DETACHED_UNCHECKED) == []

@@ -106,6 +106,7 @@ class StopCheck(StrEnum):
     OVERDUE_KEEP = "kept for completion and overdue"
     EPHEMERAL_UNLANDED = "sub-agent branch past its TTL and not landed"
     DETACHED_REFLOG_ONLY = "commits only a detached worktree's HEAD reflog holds"
+    DETACHED_UNCHECKED = "detached worktrees that could not be checked"
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,10 @@ class _Budget:
                 if records:
                     self._main = records[0].path.resolve()
         return self._main
+
+    def spent(self) -> bool:
+        """True once the deadline has passed: no further git call will run."""
+        return self._deadline - time.monotonic() <= 0
 
     def git(self, cwd: Path, *args: str) -> _GitResult | None:
         """Run git, or None when the budget is spent."""
@@ -623,7 +628,9 @@ def judge_stop(
     )
     findings.extend(_meta_findings(repo, clock))
     if agent_id is None:
-        findings.extend(_detached_reflog_findings(repo, clock))
+        detached, finished = _detached_reflog_findings(repo, clock)
+        findings.extend(detached)
+        incomplete = incomplete or not finished
     return StopJudgement(
         tuple(findings),
         tips,
@@ -673,44 +680,100 @@ def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
     return tuple(findings)
 
 
-def _detached_reflog_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
+def _detached_reflog_findings(repo: Path, budget: _Budget) -> tuple[tuple[StopFinding, ...], bool]:
     """Each linked detached worktree whose HEAD reflog alone holds a commit (#677).
 
     ``git worktree remove`` deletes that reflog, so the commit is one removal from
     lost. No touch record names a detached worktree, so whose it is cannot be read:
     the finding is advisory. The question is the scratch sweep's own
-    (:func:`unheld_reflog_commit`); an unreadable reflog or a spent budget names nothing.
+    (:func:`unheld_reflog_commit`). A prunable worktree (its directory gone) is asked
+    about the HEAD git's record still names, which ``git worktree prune`` deletes.
+    A spent budget leaves the judgement incomplete (the second value is False), as
+    everywhere in this module; a reflog git could not read is said once, as one
+    advisory, so a stop that let it through does not read as a clean check.
     The main worktree is never removed with its reflog, so it is not asked.
     """
     listing = budget.git(repo, "worktree", "list", "--porcelain")
-    if listing is None or listing.returncode != 0:
-        return ()
+    if listing is None or budget.spent():
+        return (), False
+    if listing.returncode != 0:
+        return (_unchecked_finding(repo, ("the worktree list",)),), True
     findings: list[StopFinding] = []
+    unchecked: list[str] = []
     for record in parse_worktree_porcelain(listing.stdout)[1:]:
-        if record.branch is not None or record.bare or record.prunable:
+        if record.branch is not None or record.bare:
             continue
-        if not record.path.is_dir():
+        if record.prunable:
+            lost = _recorded_head_commit(repo, record.head, budget)
+            where = repo.resolve()
+        elif record.path.is_dir():
+            lost = unheld_reflog_commit(
+                lambda *argv, at=record.path: budget.git(at, *argv) or _Unanswered()
+            )
+            where = record.path.resolve()
+        else:
             continue
-        lost = unheld_reflog_commit(
-            lambda *argv, at=record.path: budget.git(at, *argv) or _Unanswered()
-        )
+        if lost is None:
+            if budget.spent():
+                return tuple(findings), False
+            unchecked.append(str(record.path))
+            continue
         if not lost:
             continue
-        tree = record.path.resolve()
-        keep = f"git -C {shlex.quote(str(tree))} branch <name> {lost[:12]}"
+        keep = f"git -C {shlex.quote(str(where))} branch <name> {lost[:12]}"
+        held_by = (
+            "git's record of the removed worktree, which `git worktree prune` deletes"
+            if record.prunable
+            else "its HEAD reflog, which is deleted with the worktree"
+        )
         findings.append(
             StopFinding(
-                branch=f"detached worktree {tree}",
+                branch=f"detached worktree {record.path}",
                 check=StopCheck.DETACHED_REFLOG_ONLY,
                 tip=lost,
                 commands=(keep,),
                 advisory=True,
-                worktree=tree,
-                note=f"commit {lost[:12]} is held only by its HEAD reflog, which is deleted "
-                f"with the worktree: run `{keep}` so a ref holds it",
+                worktree=where,
+                note=f"commit {lost[:12]} is held only by {held_by}: run `{keep}` so a ref holds it",
             )
         )
-    return tuple(findings)
+    if unchecked:
+        findings.append(_unchecked_finding(repo, tuple(unchecked)))
+    return tuple(findings), True
+
+
+def _recorded_head_commit(repo: Path, head: str | None, budget: _Budget) -> str | None:
+    """The prunable worktree's recorded HEAD when no shared ref holds it; None if unreadable.
+
+    The worktree's directory is gone, so git cannot be run inside it, and its HEAD
+    still counts in ``--all``: the question is asked of the refs alone, from the
+    repository. A per-worktree ref (bisect, rewritten) holds nothing past a prune.
+    """
+    if not head:
+        return None
+    result = budget.git(repo, "for-each-ref", "--contains", head, "--format=%(refname)")
+    if result is None or result.returncode != 0:
+        return None
+    shared = [
+        ref
+        for ref in result.stdout.split()
+        if not ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/"))
+    ]
+    return "" if shared else head
+
+
+def _unchecked_finding(repo: Path, what: tuple[str, ...]) -> StopFinding:
+    """One advisory naming the detached worktrees the reflog check could not read."""
+    listing = f"git -C {shlex.quote(str(repo.resolve()))} worktree list --porcelain"
+    return StopFinding(
+        branch="detached worktrees",
+        check=StopCheck.DETACHED_UNCHECKED,
+        tip="",
+        commands=(listing,),
+        advisory=True,
+        note="detached worktrees could not be checked for commits only a HEAD reflog "
+        f"holds (git did not answer in time, or a reflog was unreadable): {', '.join(what)}",
+    )
 
 
 def _meta_unpushed(worktree: Path, budget: _Budget) -> bool:
