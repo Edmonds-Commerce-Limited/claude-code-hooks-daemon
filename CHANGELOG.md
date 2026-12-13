@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.80.0] - 2026-12-11
+## [3.80.0] - 2026-12-13
 
-_Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (Plan 00655, #629), merged branches handed over and removed automatically (Plan 00656), due scratch deleted outright with the archive store retired (Plan 00657, #632), a multi-user-safe scratch sweep (#617), `human_approval_check` disabled by default (Plan 00634), a daemon that never commits CLAUDE.md (Plan 00660, #648), single-branch repository mode (Plan 00654, #616), agent worktrees seeded from the fetched remote default (Plan 00661, #655) and release authorisation consumed only at Stage 0 with standing grants (#646). No config change breaks an existing config; no handlers removed or renamed._
+_Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (Plan 00655, #629), merged branches handed over and removed automatically (Plan 00656), due scratch deleted outright with the archive store retired (Plan 00657, #632), a multi-user-safe scratch sweep (#617), `human_approval_check` disabled by default (Plan 00634), a daemon that never commits CLAUDE.md (Plan 00660, #648), single-branch repository mode (Plan 00654, #616), agent worktrees seeded from the fetched remote default (Plan 00661, #655) release authorisation consumed only at Stage 0 with standing grants (#646), and worktree disposal that keeps reflog-only commits and nested repositories (#678, #680). No config change breaks an existing config; no handlers removed or renamed._
 
 ### Added
 
@@ -40,6 +40,7 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - The destructive-git deny path caches the meta-worktree spec: a deny costs about 1 ms instead of about 140 ms (Plan 00652).
 - The scratch sweep asks git each question once per run; a dry sweep here fell from 64 s to 24 s (Plan 00656).
 - Release process: `invoke.sh` records the release route and Step 13 checks it (#657); Step 13 refuses a stale config surface snapshot (#672).
+- The full CI tier runs every code-tier QA tool, not only the targeted set (N957, #675).
 
 ### Fixed
 
@@ -48,6 +49,10 @@ _Merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (P
 - A leftover that a `.scratch-keep` marker holds is never disposed of.
 - A branch-reject verdict ignores Claude Code's synthetic transcript records when judging the reviewer's model (#661).
 - The scratch keep-marker walk stops at the swept root, a keep wins over every other verdict, and the empty-session pass never removes the calling session's directory (#654).
+- Deleting a scratch worktree also prunes its git worktree record (#673, #651).
+- `worktree-reap` keeps a detached worktree whose commits only its HEAD reflog holds (#678, #677).
+- Merged-worktree disposal keeps a leftover that holds a git repository, whose commits may exist nowhere else (#680, #679).
+- Tighten recursive-read root resolution in the secret-file guard (#676).
 
 ### Removed
 
