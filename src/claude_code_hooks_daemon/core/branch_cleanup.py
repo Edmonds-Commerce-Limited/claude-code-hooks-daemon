@@ -90,7 +90,7 @@ from claude_code_hooks_daemon.utils.regenerable_paths import (
     lock_regenerated_dirs,
     under_any,
 )
-from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
+from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs, remote_git_env
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.core.worktree_side import ClassifiedWorktree, MetaBranch
@@ -1153,7 +1153,13 @@ def clean_sweep(
     unhurried = config.model_copy(
         update={"sweep": config.sweep.model_copy(update={"budget_ms": BULK_SWEEP_BUDGET_MS})}
     )
-    inventory = branch_inventory.build_inventory(repo, unhurried, prove_content=True)
+    # Only the remote half asks the remote: a stale tracking ref is then known for what it is.
+    inventory = branch_inventory.build_inventory(
+        repo,
+        unhurried,
+        prove_content=True,
+        remote_refs=LazyRemoteRefs(repo, config.remote) if remote else None,
+    )
     _lift_stale_marks_of_kept_branches(repo, inventory.records)
     default = inventory.default_branch
     if default is None:
@@ -1260,6 +1266,11 @@ def clean_sweep(
             repo, config, default, inventory.records, spared=frozenset({*owned, *spared})
         )
         skipped += [f"{config.remote}/{name}: {why}" for name, why in problems.items()]
+        skipped += [
+            f"{config.remote}/{name}: already gone from {config.remote} (stale remote-tracking "
+            f"ref; `git fetch --prune {config.remote}` removes it), so nothing is pushed"
+            for name in inventory.stale_tracking
+        ]
         skipped += [
             f"{config.remote}/{name}: {spared[name]}"
             for name in sorted(spared)

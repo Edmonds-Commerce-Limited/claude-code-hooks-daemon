@@ -765,6 +765,7 @@ def report_json(
         "default_branch": inventory.default_branch,
         "default_ref": inventory.default_ref,
         "worktrees_known": inventory.worktrees_known,
+        "stale_tracking": list(inventory.stale_tracking),
         "open_work": open_work_count(inventory),
         "cap": cap,
         "pools": {

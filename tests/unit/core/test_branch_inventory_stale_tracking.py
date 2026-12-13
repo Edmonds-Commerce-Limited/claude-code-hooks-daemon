@@ -73,6 +73,19 @@ def test_a_failed_listing_leaves_every_record_in_place(clone: Path) -> None:
     assert inventory.stale_tracking == ()
 
 
+def test_the_json_report_names_the_stale_tracking_refs(clone: Path) -> None:
+    listing = remote_refs.list_remote_refs(clone, "origin")
+    inventory = build_inventory(clone, _CONFIG, remote_refs=listing)
+    document = branch_sweep.report_json(inventory, cap=5, config=_CONFIG)
+    assert document["stale_tracking"] == ["gone"]
+    assert "gone" not in [entry["name"] for entry in document["branches"]]
+
+
+def test_the_json_report_has_an_empty_stale_tracking_list_offline(clone: Path) -> None:
+    document = branch_sweep.report_json(build_inventory(clone, _CONFIG), cap=5, config=_CONFIG)
+    assert document["stale_tracking"] == []
+
+
 def test_the_sweep_report_says_the_stale_name_is_already_gone(clone: Path) -> None:
     listing = remote_refs.list_remote_refs(clone, "origin")
     inventory = build_inventory(clone, _CONFIG, remote_refs=listing)
