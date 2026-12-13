@@ -11083,3 +11083,25 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A routine cleanup outlives the usual command timeout, and its output gives no sign of which entry is slow.
 
 **Status**: ⬜ Open. Wanted: progress output that names any entry whose judgement runs long; then a fix for the slow judgement, likely a walk over a large tree with no deadline of its own.
+
+### N979 — the hostile-input linearity test reads the live repository's branch pools
+
+**Source**: fold QA for v3.80.0, 13 December 2026 (Plan 00665).
+
+**Evidence**: `test_no_handler_grows_superlinearly[quote_run]` failed identically before and after the fold: "BranchPoolPressureAdvisorHandler takes another path at 32000 than at 4000 (matched, decision, logged a warning): (False, None, False) vs (True, 'allow', False)". The advisor reads the real repository's branch pools, which were near their cap, so its answer changed between the two calls. That had nothing to do with input size.
+
+**Severity**: LOW. The test fails on a crowded working repository and passes on a clean CI checkout, so a local run reports a performance regression that does not exist.
+
+**Status**: ⬜ Open. Wanted: the advisor takes an injected pool reader, and the linearity test passes one with a fixed answer (Plan 00665 Set 2).
+
+### N980 — no agent worktree can be created while a seed entry is missing
+
+**Source**: Plan 00665 Phase 2 dispatch, 13 December 2026.
+
+**Evidence**: Every sub-agent dispatched with worktree isolation was refused: "Cannot seed worktree — 1 configured entry is unusable: '.claude/hooks-daemon.env': no such file or directory at the repository root". The file was absent from the main checkout as well, so dispatching from the main checkout did not help. The seed entry has been configured since Plan 00267; the file is written by install and by the self-install bootstrap.
+
+**Severity**: MEDIUM. One missing gitignored file stops all isolated sub-agent work, which forces units to run one at a time.
+
+**Related**: Plan 00665 gaps G5 and G6.
+
+**Status**: ⬜ Open. Wanted: a missing seed entry is skipped with a note, or regenerated, instead of refusing the worktree; and the health check names the missing env file.
