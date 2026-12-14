@@ -106,8 +106,10 @@ def _input(command: str, cwd: Path) -> dict[str, Any]:
     return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
 
 
-_API_SPELLINGS = [
-    "gh api -X DELETE repos/acme/widgets/git/refs/heads/{b}",
+_API_SPELLINGS = ["gh api -X DELETE repos/acme/widgets/git/refs/heads/{b}"]
+
+#: Forms of a ref delete that are not the canonical command; each is refused, whatever it deletes.
+_NON_CANONICAL_API = [
     "gh api --method DELETE repos/acme/widgets/git/refs/heads/{b}",
     "gh api --method=DELETE repos/acme/widgets/git/refs/heads/{b}",
     "gh api -XDELETE repos/acme/widgets/git/refs/heads/{b}",
@@ -121,6 +123,29 @@ _API_SPELLINGS = [
     "gh api -X DELETE repos/acme/widgets/git/refs/heads/{b} --silent",
     "GH_TOKEN=x gh api -X DELETE repos/acme/widgets/git/refs/heads/{b}",
 ]
+
+
+def test_a_patch_of_a_ref_is_refused_naming_git_push(clone: Path) -> None:
+    handler = DestructiveGitHandler()
+    command = "gh api -X PATCH repos/acme/widgets/git/refs/heads/merged -F force=true"
+    hook_input = _input(command, clone)
+    assert handler.matches(hook_input) is True
+    result = handler.handle(hook_input)
+    assert result.decision == "deny"
+    assert "git push" in (result.reason or "")
+
+
+@pytest.mark.parametrize("template", _NON_CANONICAL_API)
+def test_a_non_canonical_ref_delete_is_refused_with_the_canonical_command(
+    clone: Path, template: str
+) -> None:
+    handler = DestructiveGitHandler()
+    hook_input = _input(template.format(b="merged"), clone)
+    assert handler.matches(hook_input) is True
+    result = handler.handle(hook_input)
+    assert result.decision == "deny"
+    assert result.rule == RuleID.GIT_PUSH_DELETE_REMOTE
+    assert "gh api -X DELETE repos/acme/widgets/git/refs/heads/<branch>" in (result.reason or "")
 
 
 @pytest.mark.parametrize("template", _API_SPELLINGS)
@@ -175,10 +200,11 @@ def test_api_delete_that_cannot_be_proven_is_refused(clone: Path, command: str) 
 @pytest.mark.parametrize(
     "command",
     [
+        "gh api repos/acme/widgets/pulls",
         "gh api repos/acme/widgets/git/refs/heads/unmerged",
         "gh api -X GET repos/acme/widgets/git/refs/heads/unmerged",
         "gh api -X DELETE repos/acme/widgets/issues/1/labels/bug",
-        "gh api repos/acme/widgets/git/refs -X POST -f ref=refs/heads/x",
+        "gh pr create -d",
         "echo gh api -X DELETE repos/acme/widgets/git/refs/heads/unmerged",
         "gh pr close 12",
         "gh pr merge 12 --squash",
@@ -235,12 +261,14 @@ def test_the_api_route_agrees_with_git_push_delete(clone: Path) -> None:
         assert push == api == expected
 
 
-@pytest.mark.parametrize("flag", ["--delete-branch", "-d"])
+_R = "--delete-branch -R acme/widgets"
+
+
 @pytest.mark.parametrize("verb", ["close", "merge"])
-def test_a_pr_delete_of_a_merged_head_is_allowed(clone: Path, verb: str, flag: str) -> None:
+def test_a_pr_delete_of_a_merged_head_is_allowed(clone: Path, verb: str) -> None:
     fake = _FakeGh(_pr("merged", oid=_tip(clone, "origin/merged")))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    hook_input = _input(f"gh pr {verb} 12 {flag}", clone)
+    hook_input = _input(f"gh pr {verb} 12 {_R}", clone)
     assert handler.matches(hook_input) is True
     assert handler.handle(hook_input).decision == "allow"
     assert fake.calls[0][:3] == ["pr", "view", "12"]
@@ -251,16 +279,10 @@ def test_a_pr_delete_of_a_merged_head_is_allowed(clone: Path, verb: str, flag: s
 @pytest.mark.parametrize(
     "command",
     [
-        "gh pr close 12 --delete-branch",
-        "gh pr close 12 -d",
-        "gh pr close -d 12",
-        "gh pr close 12 --comment done --delete-branch",
-        "gh pr close 12 -c done -d",
-        "gh pr close https://github.com/acme/widgets/pull/12 -d",
-        "gh pr close feature-x -d",
-        "gh pr close 12 --repo acme/widgets -d",
-        "gh pr close 12 -R acme/widgets -d",
-        "GH_TOKEN=x gh pr close 12 -d",
+        "gh pr close 12 --delete-branch -R acme/widgets",
+        "gh pr close feature-x --delete-branch -R acme/widgets",
+        "gh pr close 12 --repo acme/widgets --delete-branch",
+        "gh pr close 12 --repo=acme/widgets --delete-branch",
     ],
 )
 def test_pr_close_of_an_unmerged_head_is_refused_with_the_two_routes(
@@ -297,45 +319,80 @@ def test_a_head_that_cannot_be_resolved_or_placed_is_refused(
     clone: Path, verb: str, fake: _FakeGh
 ) -> None:
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    assert handler.handle(_input(f"gh pr {verb} 12 -d", clone)).decision == "deny"
+    assert handler.handle(_input(f"gh pr {verb} 12 {_R}", clone)).decision == "deny"
 
 
 def test_a_failed_lookup_is_refused_and_says_why(clone: Path) -> None:
     fake = _FakeGh(error="gh: not found")
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    result = handler.handle(_input("gh pr close 12 --delete-branch", clone))
+    result = handler.handle(_input(f"gh pr close 12 {_R}", clone))
     assert result.decision == "deny"
     assert "not found" in (result.reason or "")
-
-
-def test_pr_with_no_selector_is_resolved_for_the_current_branch(clone: Path) -> None:
-    fake = _FakeGh(_pr("merged"))
-    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    assert handler.handle(_input("gh pr close --delete-branch", clone)).decision == "allow"
-    assert fake.calls[0][:2] == ["pr", "view"]
-    assert "--json" in fake.calls[0]
-
-
-def test_pr_repo_flag_is_passed_to_the_lookup_and_picks_the_remote(clone: Path) -> None:
-    fake = _FakeGh(_pr("merged"))
-    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    assert handler.handle(_input("gh pr close 12 -R acme/widgets -d", clone)).decision == "allow"
-    assert "-R" in fake.calls[0]
-    assert "acme/widgets" in fake.calls[0]
-    other = _FakeGh(_pr("merged", owner="other"))
-    refused = DestructiveGitHandler(gh_runner_factory=other.factory())
-    assert refused.handle(_input("gh pr close 12 -R other/elsewhere -d", clone)).decision == "deny"
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "gh pr merge 12 --delete-branch",
-        "gh pr merge 12 -d",
-        "gh pr merge 12 --squash --delete-branch",
-        "gh pr merge 12 -sd",
-        "gh pr merge 12 --merge -d --auto",
-        "gh pr merge 12 -t subject -b body -d",
+        "gh pr close --delete-branch -R acme/widgets",
+        "gh pr close 12 --delete-branch",
+        "gh pr close 12 -d",
+        "gh pr close -d 12",
+        "gh pr close 12 --comment done --delete-branch -R acme/widgets",
+        "gh pr close 12 -c done -d",
+        "gh pr close https://github.com/acme/widgets/pull/12 --delete-branch -R acme/widgets",
+        "gh pr close feature-x -d",
+        "gh pr close 12 --repo acme/widgets -d",
+        "gh pr close 12 -R acme/widgets -d",
+        "gh -R acme/widgets pr close 12 -d",
+        "gh pr -R acme/widgets close 12 --delete-branch",
+        "gh pr close 12 --delete-branch=true -R acme/widgets",
+        "GH_TOKEN=x gh pr close 12 --delete-branch -R acme/widgets",
+        "GH_REPO=other/elsewhere gh pr close 12 --delete-branch -R acme/widgets",
+        "env -C /tmp gh pr close 12 --delete-branch -R acme/widgets",
+        "gh pr close 12 --delete-branch -R acme/widgets --hostname example.invalid",
+        "gh pr merge 12 --merge -d --auto -R acme/widgets",
+        "gh pr merge 12 -sd -R acme/widgets",
+        "gh pr merge 12 -t subject -b body -d -R acme/widgets",
+    ],
+)
+def test_a_pr_command_that_is_not_canonical_is_refused_without_asking_gh(
+    clone: Path, command: str
+) -> None:
+    fake = _FakeGh(_pr("merged", oid=_tip(clone, "origin/merged")))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    hook_input = _input(command, clone)
+    assert handler.matches(hook_input) is True
+    result = handler.handle(hook_input)
+    assert result.decision == "deny"
+    assert "--delete-branch -R acme/widgets" in (result.reason or "")
+    assert fake.calls == []
+
+
+def test_a_pr_repository_other_than_the_judged_remote_is_refused(clone: Path) -> None:
+    fake = _FakeGh(_pr("merged", owner="other"))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    result = handler.handle(_input("gh pr close 12 --delete-branch -R other/elsewhere", clone))
+    assert result.decision == "deny"
+    assert "other/elsewhere" in (result.reason or "")
+    assert fake.calls == []
+
+
+def test_pr_repo_flag_is_passed_to_the_lookup(clone: Path) -> None:
+    fake = _FakeGh(_pr("merged"))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    assert handler.handle(_input(f"gh pr close 12 {_R}", clone)).decision == "allow"
+    assert "-R" in fake.calls[0]
+    assert "acme/widgets" in fake.calls[0]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 12 --delete-branch -R acme/widgets",
+        "gh pr merge 12 --squash --delete-branch -R acme/widgets",
+        "gh pr merge 12 --rebase --delete-branch -R acme/widgets",
+        "gh pr merge 12 --merge --delete-branch -R acme/widgets",
+        "gh pr merge 12 -t subject -b body --delete-branch -R acme/widgets",
     ],
 )
 def test_pr_merge_into_the_default_branch_deletes_its_own_merged_head(
@@ -352,7 +409,7 @@ def test_pr_merge_delete_of_a_pull_request_not_open_goes_through_the_remote_proo
 ) -> None:
     fake = _FakeGh(_pr("unmerged", base="main", oid=_tip(clone, "unmerged"), state=state))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    result = handler.handle(_input("gh pr merge 12 -d", clone))
+    result = handler.handle(_input(f"gh pr merge 12 {_R}", clone))
     assert result.decision == "deny"
     assert "branch-reject request" in (result.reason or "")
 
@@ -362,7 +419,7 @@ def test_pr_merge_delete_of_a_closed_pull_request_with_a_merged_head_is_allowed(
 ) -> None:
     fake = _FakeGh(_pr("merged", state="MERGED", oid=_tip(clone, "origin/merged")))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    assert handler.handle(_input("gh pr merge 12 -d", clone)).decision == "allow"
+    assert handler.handle(_input(f"gh pr merge 12 {_R}", clone)).decision == "allow"
 
 
 def test_pr_merge_delete_is_refused_when_the_remote_tip_is_past_the_pull_request_head(
@@ -376,7 +433,7 @@ def test_pr_merge_delete_is_refused_when_the_remote_tip_is_past_the_pull_request
     run_git(clone, "branch", "-D", "unmerged")
     fake = _FakeGh(_pr("unmerged", base="main", oid=head))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    result = handler.handle(_input("gh pr merge 12 -d", clone))
+    result = handler.handle(_input(f"gh pr merge 12 {_R}", clone))
     assert result.decision == "deny"
     assert "branch-reject request" in (result.reason or "")
 
@@ -391,7 +448,7 @@ def test_pr_merge_delete_is_refused_when_the_remote_tip_cannot_be_read_live(
         patch(f"{module}.live_remote_listing", return_value=({}, ["unreachable"])),
         patch(f"{module}.prove_remote_merged") as proof,
     ):
-        result = handler.handle(_input("gh pr merge 12 -d", clone))
+        result = handler.handle(_input(f"gh pr merge 12 {_R}", clone))
     assert result.decision == "deny"
     assert "live tip" in (result.reason or "")
     proof.assert_not_called()
@@ -408,7 +465,7 @@ def test_pr_merge_delete_with_a_moved_remote_tip_is_refused_without_the_proof(
     run_git(clone, "checkout", "main")
     module = "claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git"
     with patch(f"{module}.prove_remote_merged") as proof:
-        result = handler.handle(_input("gh pr merge 12 -d", clone))
+        result = handler.handle(_input(f"gh pr merge 12 {_R}", clone))
     assert result.decision == "deny"
     assert "the remote branch has moved past the pull request head" in (result.reason or "")
     assert "--match-head-commit" in (result.reason or "")
@@ -423,7 +480,7 @@ def test_the_proof_of_a_pull_request_not_open_is_given_the_remaining_remote_budg
     module = "claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git"
     with patch(f"{module}.prove_remote_merged") as proof:
         proof.return_value.problems = {}
-        handler.handle(_input("gh pr merge 12 -d", clone))
+        handler.handle(_input(f"gh pr merge 12 {_R}", clone))
     budget = proof.call_args.kwargs["remote_budget"]
     assert 0 < budget <= 15
 
@@ -431,7 +488,7 @@ def test_the_proof_of_a_pull_request_not_open_is_given_the_remaining_remote_budg
 def test_pr_merge_delete_refusal_suggests_matching_the_head_commit(clone: Path) -> None:
     fake = _FakeGh(_pr("unmerged", base="feature-x"))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    result = handler.handle(_input("gh pr merge 12 -d", clone))
+    result = handler.handle(_input(f"gh pr merge 12 {_R}", clone))
     assert "--match-head-commit" in (result.reason or "")
 
 
@@ -448,7 +505,7 @@ def test_pr_merge_delete_refusal_suggests_matching_the_head_commit(clone: Path) 
 def test_api_delete_with_a_repository_override_is_refused(clone: Path, command: str) -> None:
     result = DestructiveGitHandler().handle(_input(command, clone))
     assert result.decision == "deny"
-    assert "GH_REPO" in (result.reason or "")
+    assert "gh api -X DELETE repos/acme/widgets/git/refs/heads/<branch>" in (result.reason or "")
 
 
 def _move_remote_default(clone: Path) -> None:
@@ -464,20 +521,20 @@ def test_pr_merge_is_judged_against_the_live_default_not_the_cached_one(clone: P
     old = DestructiveGitHandler(
         gh_runner_factory=_FakeGh(_pr("unmerged", base="main", oid=oid)).factory()
     )
-    refused = old.handle(_input("gh pr merge 12 -d", clone))
+    refused = old.handle(_input(f"gh pr merge 12 {_R}", clone))
     assert refused.decision == "deny"
     assert "branch-reject request" in (refused.reason or "")
     live = DestructiveGitHandler(
         gh_runner_factory=_FakeGh(_pr("unmerged", base="newmain", oid=oid)).factory()
     )
-    assert live.handle(_input("gh pr merge 12 -d", clone)).decision == "allow"
+    assert live.handle(_input(f"gh pr merge 12 {_R}", clone)).decision == "allow"
 
 
 def test_pr_merge_is_refused_when_the_live_default_cannot_be_read(clone: Path) -> None:
     shutil.rmtree(clone.parent / "origin.git")
     fake = _FakeGh(_pr("unmerged", base="main", oid=_tip(clone, "unmerged")))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    result = handler.handle(_input("gh pr merge 12 -d", clone))
+    result = handler.handle(_input(f"gh pr merge 12 {_R}", clone))
     assert result.decision == "deny"
     assert "live" in (result.reason or "")
 
@@ -490,7 +547,7 @@ def test_a_local_branch_with_commits_the_head_lacks_is_refused(clone: Path) -> N
     for verb in ("merge", "close"):
         fake = _FakeGh(_pr("unmerged", base="main", oid=head))
         handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-        result = handler.handle(_input(f"gh pr {verb} 12 -d", clone))
+        result = handler.handle(_input(f"gh pr {verb} 12 {_R}", clone))
         assert result.decision == "deny"
         assert "local branch `unmerged`" in (result.reason or "")
 
@@ -502,7 +559,7 @@ def test_a_merged_remote_head_with_extra_local_commits_is_refused(clone: Path) -
     run_git(clone, "checkout", "main")
     fake = _FakeGh(_pr("merged", oid=head))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    result = handler.handle(_input("gh pr close 12 -d", clone))
+    result = handler.handle(_input(f"gh pr close 12 {_R}", clone))
     assert result.decision == "deny"
     assert "holds commits the pull request's head does not" in (result.reason or "")
 
@@ -515,14 +572,14 @@ def test_a_local_branch_behind_the_head_is_deleted_with_it(clone: Path) -> None:
     run_git(clone, "checkout", "main")
     fake = _FakeGh(_pr("unmerged", base="main", oid=head))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    assert handler.handle(_input("gh pr merge 12 -d", clone)).decision == "allow"
+    assert handler.handle(_input(f"gh pr merge 12 {_R}", clone)).decision == "allow"
 
 
 @pytest.mark.parametrize("oid", ["not-a-commit", "--all", "2" * 40])
 def test_a_local_branch_that_cannot_be_compared_is_refused(clone: Path, oid: str) -> None:
     fake = _FakeGh(_pr("unmerged", base="main", oid=oid))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    assert handler.handle(_input("gh pr merge 12 -d", clone)).decision == "deny"
+    assert handler.handle(_input(f"gh pr merge 12 {_R}", clone)).decision == "deny"
 
 
 def test_the_merge_exception_says_a_squash_lands_the_content_not_by_ancestry(
@@ -541,7 +598,7 @@ def test_the_merge_exception_says_a_squash_lands_the_content_not_by_ancestry(
 def test_pr_merge_into_another_base_is_judged_by_the_proof(clone: Path) -> None:
     fake = _FakeGh(_pr("unmerged", base="feature-x"))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    result = handler.handle(_input("gh pr merge 12 -d", clone))
+    result = handler.handle(_input(f"gh pr merge 12 {_R}", clone))
     assert result.decision == "deny"
     assert "branch-reject request" in (result.reason or "")
 
@@ -550,7 +607,7 @@ def test_pr_merge_into_an_integration_line_deletes_its_own_head(clone: Path) -> 
     fake = _FakeGh(_pr("unmerged", base="release/1.0", oid=_tip(clone, "unmerged")))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
     handler._branches = BranchesConfig(integration_lines=["release/*"])
-    assert handler.handle(_input("gh pr merge 12 -d", clone)).decision == "allow"
+    assert handler.handle(_input(f"gh pr merge 12 {_R}", clone)).decision == "allow"
 
 
 @pytest.mark.parametrize("head", ["main", "release/1.0"])
@@ -558,7 +615,7 @@ def test_pr_merge_never_deletes_the_default_or_a_protected_head(clone: Path, hea
     fake = _FakeGh(_pr(head, base="main"))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
     handler._branches = BranchesConfig(protected_names=["release/1.0"])
-    assert handler.handle(_input("gh pr merge 12 -d", clone)).decision == "deny"
+    assert handler.handle(_input(f"gh pr merge 12 {_R}", clone)).decision == "deny"
 
 
 def test_a_pr_command_without_the_delete_flag_never_asks_gh(clone: Path) -> None:

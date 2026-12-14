@@ -51,10 +51,11 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
     API,
     PR_MERGE,
     PR_STATE_OPEN,
+    GhDeleteNotCanonical,
     GhDeleteRoute,
     GhDeleteUnreadable,
     PullRequestHead,
-    check_route_origin,
+    check_canonical_origin,
     gh_delete_routes,
     names_a_gh_delete,
     pull_request_head,
@@ -2956,8 +2957,8 @@ def _gh_deletion(
         position=route.step.position,
     )
     directory = _placed_directory(run, cwd)
-    target = remote_for_repository(directory, route.repository, branches.remote)
-    check_route_origin(route, target)
+    target = remote_for_repository(directory, None, branches.remote)
+    check_canonical_origin(route, target)
     if route.kind == API and route.ref is not None:
         return _RemoteDeletion(directory, target.remote, [route.ref])
     head = pull_request_head(gh_runner_factory(directory), route.selector, route.repository)
@@ -3038,6 +3039,15 @@ def _remote_budget_left(started: float) -> float:
     return _REMOTE_READ_BUDGET - (time.monotonic() - started)
 
 
+def _judged_repository(cwd: Path, branches: BranchesConfig) -> str | None:
+    """``owner/name`` of the remote the guard judges against, or None when it cannot be read."""
+    try:
+        target = remote_for_repository(cwd, None, branches.remote)
+    except GhDeleteUnreadable:
+        return None
+    return f"{target.owner}/{target.name}"
+
+
 def _merges_a_pull_request(routes: Sequence[GhDeleteRoute]) -> bool:
     """Whether any of ``routes`` is a ``gh pr merge``."""
     return any(route.kind == PR_MERGE for route in routes)
@@ -3068,6 +3078,8 @@ def _remote_delete_note(
         )
     except _Unverifiable as exc:
         return _unverified(str(exc))
+    except GhDeleteNotCanonical as exc:
+        return _unverified(exc.message(_judged_repository(cwd, branches)))
     except GhDeleteUnreadable as exc:
         return _unverified(str(exc))
     if not deletions:
