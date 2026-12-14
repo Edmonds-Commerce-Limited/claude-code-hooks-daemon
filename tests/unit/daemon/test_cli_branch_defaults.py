@@ -138,7 +138,13 @@ class TestDeleteBranch:
         )
         cmd_delete_branch(_delete_args(repo, None))
         assert captured_delete["protected_ref"] == "main"
-        assert set(captured_delete["protected_names"]) == {"main", "master", "develop", "trunk"}
+        assert set(captured_delete["protected_names"]) == {
+            "main",
+            "master",
+            "develop",
+            "trunk",
+            "release/*",
+        }
 
     def test_unresolvable_default_is_a_usage_error(
         self,
