@@ -113,6 +113,37 @@ class TestFirstParentTipIsNotMerged:
         assert "feat" in stale_ledger_reasons(repo, ["feat"], remote="origin")
 
 
+def _merge_feat_on_origin(repo: Path) -> None:
+    _hold(repo)
+    _git(repo, "checkout", "-q", "feat")
+    _commit(repo, "feat")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+    _git(repo, "push", "-q", "origin", "main")
+
+
+class TestPreflightJudgesMergedOnTheLiveDefault:
+    def test_merged_on_the_live_default_is_reported_with_no_tracking_head(
+        self, repo: Path
+    ) -> None:
+        _merge_feat_on_origin(repo)
+        _git(repo, "remote", "set-head", "origin", "--delete")
+        _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+
+        assert "merged" in stale_ledger_reasons(repo, ["feat"], remote="origin")["feat"]
+
+    def test_merged_only_per_a_stale_tracking_ref_is_not_reported(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        base = _git(repo, "rev-parse", "main").strip()
+        _merge_feat_on_origin(repo)
+        # The remote's default goes back; this clone's tracking ref still holds the merge.
+        _git(tmp_path / "origin.git", "update-ref", "refs/heads/main", base)
+        assert _git(repo, "rev-parse", "refs/remotes/origin/main").strip() != base
+
+        assert stale_ledger_reasons(repo, ["feat"], remote="origin") == {}
+
+
 class TestClearChecksTheEntryItRead:
     def test_an_entry_changed_since_the_read_is_not_deleted(self, repo: Path) -> None:
         _hold(repo)

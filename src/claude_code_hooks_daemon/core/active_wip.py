@@ -37,7 +37,11 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BRANCH_DEFAULT_AUTO
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run, read_live_remote
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    LiveRemote,
+    live_read_run,
+    read_live_remote,
+)
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
@@ -774,23 +778,59 @@ def stale_ledger_reasons(
     remote: str | None = None,
     default_ref: str | None = None,
 ) -> dict[str, str]:
-    """Why each of ``names`` no longer needs its entry: the branch is gone, or merged.
+    """Why each of ``names`` no longer needs its entry: the branch is absent, or merged.
 
-    Read-only. A branch with no local branch and no remote-tracking copy is gone; one
-    whose every tip is contained in ``default_ref`` (default: the remote's HEAD tracking
-    ref) is merged. When the default is unknown nothing is judged merged. A name that
-    is neither is absent from the result.
+    Read-only, and judged on the LIVE remote (one shared read per run), never on this
+    clone's tracking refs. A branch with no local branch, no tracking copy and none on the
+    live remote is reported absent: a report only, since another clone may still hold it,
+    and the entry keeps counting until someone runs ``active-wip clear``. One whose every
+    tip (local and live remote) is merged into ``default_ref`` (default: the live default
+    branch's tip) is merged. When the remote cannot be read, or the default is unknown,
+    nothing is judged. A name that is neither is absent from the result.
     """
     remote_name = _resolve_remote(repo, remote)
-    ref = default_ref or f"refs/remotes/{remote_name}/HEAD"
-    merged = _ancestry_proof(repo, remote_name, ref) if _commit_of(repo, ref) else None
     reasons: dict[str, str] = {}
-    for name in names:
-        if not _tips_of(repo, remote_name, name):
-            reasons[name] = "the branch is gone"
-        elif merged is not None and merged(name):
-            reasons[name] = "the branch is merged into the default"
+    with live_read_run():
+        has_remote = _has_remote(repo, remote_name)
+        live = read_live_remote(repo, remote_name) if has_remote else None
+        if has_remote and live is None:
+            return reasons
+        default_tip = _stale_default_tip(repo, live, default_ref)
+        for name in names:
+            tips = _tips_of(repo, remote_name, name)
+            live_tip = live.heads.get(name) if live is not None else None
+            if not tips and live_tip is None:
+                reasons[name] = _ABSENT_REASON
+                continue
+            held = [tip for tip in (_commit_of(repo, f"refs/heads/{name}"), live_tip) if tip]
+            if default_tip is not None and _all_merged(repo, held, default_tip):
+                reasons[name] = "the branch is merged into the default"
     return reasons
+
+
+_ABSENT_REASON: Final[str] = (
+    "the branch is absent here and on the remote (another clone may still hold it)"
+)
+
+
+def _stale_default_tip(repo: Path, live: LiveRemote | None, default_ref: str | None) -> str | None:
+    """The commit a stale-entry check measures merges against, or None when it is unknown."""
+    if default_ref:
+        return _commit_of(repo, default_ref)
+    if live is None or live.default is None:
+        return None
+    return live.heads.get(live.default)
+
+
+def _all_merged(repo: Path, tips: Sequence[str], default_tip: str) -> bool:
+    """True when there are tips and each is held locally and merged by a merge into the default."""
+    try:
+        return bool(tips) and all(
+            _commit_of(repo, tip) is not None and _merged_by_merge(repo, tip, default_tip)
+            for tip in tips
+        )
+    except ActiveWipError:
+        return False
 
 
 def clear_ledger_on_merge(
