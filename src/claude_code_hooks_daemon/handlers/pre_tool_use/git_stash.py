@@ -18,8 +18,7 @@ _RULE_VERBOSE = (
     "Stashes get forgotten, lost, and block git pull. "
     "Use git commit instead — WIP commits are fine.\n\n"
     "DO THIS INSTEAD:\n"
-    "  git commit -m 'WIP: description'\n"
-    "  git pull --rebase\n\n"
+    "  git commit -m 'WIP: description'\n\n"
     "A stash is work outside every branch, so there is no override: "
     "commit the work to a branch instead."
 )
@@ -153,8 +152,7 @@ class GitStashHandler(PreToolUseHandlerBase):
                     "Stashes get forgotten, lost, and block git pull. "
                     "Use git commit instead — WIP commits are fine.\n\n"
                     "DO THIS INSTEAD:\n"
-                    "  git commit -m 'WIP: description'\n"
-                    "  git pull --rebase"
+                    "  git commit -m 'WIP: description'"
                 ),
             )
 

@@ -216,7 +216,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
         if status.ahead > 0:
             lines.append(
                 "A `git pull` is strongly recommended, but history has diverged: review "
-                "before merging, or use `git pull --rebase` once you understand the changes."
+                "before merging once you understand the changes."
             )
         else:
             lines.append(
@@ -234,7 +234,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
         )
         if status.ahead > 0:
             lines.append(
-                "History has diverged — resolve conflicts (or `git pull --rebase`) carefully, "
+                "History has diverged — resolve conflicts carefully, "
                 "then verify the daemon still restarts before continuing."
             )
         else:
@@ -247,8 +247,8 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             lines = self._behind_lines(status)
             lines.append("")
             lines.append(
-                f"auto-pull skipped: the working tree has uncommitted changes. Commit or "
-                f"stash them, then run `git pull`. (mode: {_MODE_AUTO_PULL})"
+                f"auto-pull skipped: the working tree has uncommitted changes. Commit "
+                f"them (a WIP commit is fine), then run `git pull`. (mode: {_MODE_AUTO_PULL})"
             )
             return lines
 
@@ -257,7 +257,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             lines.append("")
             lines.append(
                 "auto-pull skipped: history has diverged, so a fast-forward-only pull is not "
-                "possible. Run `git pull` (merge) or `git pull --rebase` manually. "
+                "possible. Run `git pull` (a merge) manually. "
                 f"(mode: {_MODE_AUTO_PULL})"
             )
             return lines

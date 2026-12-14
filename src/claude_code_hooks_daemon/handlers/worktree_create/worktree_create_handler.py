@@ -249,6 +249,9 @@ class _SeedBase:
 class WorktreeCreateHandler(WorktreeCreateHandlerBase):
     """Create a git worktree at a semantic path and return its absolute path."""
 
+    #: A branch-family refusal names no way to switch the guard off.
+    advertises_disable = False
+
     def __init__(self) -> None:
         super().__init__(
             HandlerID.WORKTREE_CREATE,

@@ -8124,7 +8124,7 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
         print(f"ERROR: branch-sweep --clean could not run for {repo}: {e}", file=sys.stderr)
         return 1
     lines = branch_cleanup.render(report)
-    for line in lines or ["Nothing to clean: no merged or patch-equivalent local branch."]:
+    for line in lines or ["Nothing to clean: no merged local branch."]:
         print(line)
     return 0
 
@@ -15947,7 +15947,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_delete_branch = subparsers.add_parser(
         "delete-branch",
         help="Delete local branches only when their safety can be proven "
-        "(try 'git branch -d' first — this is the fallback for when it refuses)",
+        "(the one supported way to delete a branch; a typed `git branch -d` is refused)",
     )
     parser_delete_branch.add_argument(
         "branches",
@@ -15978,7 +15978,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Delete the named REMOTE branch(es) instead of local ones, each only when "
         "the remote-delete proof accepts it (merged into the default or an integration "
-        "line, or holding no file found nowhere else), under a lease on the proven tip; "
+        "line), under a lease on the proven tip; "
         "or, for a branch whose pull request closed unmerged, when a remote-scope "
         f"no-value verdict (`branch-reject request <name> --remote-only {REASONS_ARGUMENT}`) covers exactly "
         "its remote tip",
@@ -15992,7 +15992,7 @@ def build_parser() -> argparse.ArgumentParser:
         "of --approval-team replied `delete <branch>` to a thread whose headline names the "
         "remote, the branch and the full 40-hex tip (or posted `approve-delete <remote> "
         "<branch> <40-hex tip>`). Deletes that one unmerged published "
-        "branch at exactly that tip, once, when another remote branch holds the tip; no "
+        "branch at exactly that tip, once, under a lease on that tip; no "
         "backup ref is made",
     )
     parser_delete_branch.add_argument(
@@ -16156,7 +16156,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_branch_sweep.add_argument(
         "--clean",
         action="store_true",
-        help="Plan the removal of every merged and patch-equivalent branch: prints each one "
+        help="Plan the removal of every merged branch: prints each one "
         "with its proof and deletes nothing. Add --apply to delete",
     )
     parser_branch_sweep.add_argument(

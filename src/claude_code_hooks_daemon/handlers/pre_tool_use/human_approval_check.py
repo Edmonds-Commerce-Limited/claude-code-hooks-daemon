@@ -521,6 +521,8 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
     """
 
     default_enabled = False
+    #: A branch-family refusal names no way to switch the guard off.
+    advertises_disable = False
     _mode: str | None = MODE_ADVISE
     _coordinator_seats_only: bool | None = True
     _require_question: bool | None = False

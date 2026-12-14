@@ -567,10 +567,9 @@ _SAFE_ALTERNATIVES_BLOCK = (
     "This command PERMANENTLY DESTROYS data with NO recovery possible.\n\n"
     "If this operation is truly necessary, you must ask the human user to run it manually.\n\n"
     "SAFE alternatives:\n"
-    "  - git stash        (save changes, can recover later)\n"
     "  - git diff         (review changes first)\n"
     "  - git status       (see what would be affected)\n"
-    "  - git commit       (save changes permanently first)\n\n"
+    "  - git commit       (save changes on a branch first, a WIP commit is fine)\n\n"
     "The LLM is NOT ALLOWED to run destructive git commands. Ask the user to do it."
 )
 
@@ -622,9 +621,10 @@ _PUSH_DELETE_VERBOSE: Final[str] = (
     "against the live remote, holds a lease on the proven tip, deletes only that tip and "
     "prints the restore line.\n\n"
     "A branch it refuses goes through "
-    f"`{_REJECT_REMOTE}` (an independent reviewer's verdict), or, when another remote "
-    "branch holds its tip, `delete-branch --remote-only <name> --approval <id> "
-    "--approval-team <team>` (a declared human's approval); a tag, the default branch or "
+    f"`{_REJECT_REMOTE}` (an independent reviewer's verdict), or "
+    "`delete-branch --remote-only <name> --approval <id> "
+    "--approval-team <team>` (a declared human's approval of that exact branch and full "
+    "tip, deleted under a lease on that tip); a tag, the default branch or "
     "a protected name is left in place. Do not look for another spelling of the delete.\n\n"
     "`git tag -d <tag>` only touches this checkout and is allowed. A typed local branch "
     "delete is not run either: use `hooks-daemon delete-branch <name>`."
@@ -3019,13 +3019,13 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         RuleID.GIT_CHECKOUT_FORCE,
         "`git checkout -f` / `git checkout --force`",
         "Discards every uncommitted change in the working tree, naming no file",
-        "Commit or stash first; ask the user if the discard is genuinely wanted",
+        "Commit first (a WIP commit is fine); ask the user if the discard is genuinely wanted",
     ),
     (
         RuleID.GIT_SWITCH_FORCE,
         "`git switch -f` / `git switch --discard-changes`",
         "Discards every uncommitted change — the `switch` spelling of `checkout -f`",
-        "Commit or stash first; `git switch <branch>` alone is never blocked",
+        "Commit first (a WIP commit is fine); `git switch <branch>` alone is never blocked",
     ),
     (
         RuleID.GIT_REFLOG_EXPIRE,
@@ -3884,8 +3884,8 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "the branch holds the only copy of real work, and nothing you declare "
             "changes that. Finish the work (merge it), or report the named files to "
             "the user and let the human decide — do not hunt for a way around it.\n\n"
-            "**Safe alternatives**: `git stash` (recoverable), `git diff` / `git status` "
-            "(inspect first), `git commit` (save changes permanently first)."
+            "**Safe alternatives**: `git diff` / `git status` (inspect first), "
+            "`git commit` (save changes on a branch first, a WIP commit is fine)."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

@@ -1536,7 +1536,7 @@ gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,url \
   --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, url: .url}'
 # Expected: draft=false, prerelease=false
 bin/hooks-daemon delete-branch --remote-only release/X.Y.Z   # leased: proves the branch, deletes only that tip
-git -C /workspace branch -d release/X.Y.Z
+bin/hooks-daemon delete-branch release/X.Y.Z   # a typed `git branch -d` is refused
 ```
 
 Then delete `untracked/release-state.json`: the release is finished, and the
@@ -1604,13 +1604,13 @@ gate judge the result.
 An abort is reported to the human with the gate that failed; the actions below
 only undo what was done.
 
-| State                            | Action                                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Before Step 8a (branch is local) | `git switch main`; delete the state file; the local `release/X.Y.Z` branch may stay for inspection (`git branch -d` needs the human if unmerged) |
-| Pull request open, not merged    | `gh pr close <N> --comment "Release vX.Y.Z aborted: <gate>"`, then delete the state file (this lifts the merge freeze). `main` never moved       |
-| Merged, not tagged               | Do not tag. Tell the human: `main` now carries the release commit; the next release supersedes it, or they revert the merge                      |
-| Tag created                      | `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z && gh release delete vX.Y.Z --yes` (ONLY on explicit human instruction)                  |
-| Published                        | Create an immediate patch release (NEVER force-push tags)                                                                                        |
+| State                            | Action                                                                                                                                                                                                                           |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before Step 8a (branch is local) | `git switch main`; delete the state file; the local `release/X.Y.Z` branch may stay for inspection (`bin/hooks-daemon delete-branch release/X.Y.Z` deletes it only once it is proven merged; a typed `git branch -d` is refused) |
+| Pull request open, not merged    | `gh pr close <N> --comment "Release vX.Y.Z aborted: <gate>"`, then delete the state file (this lifts the merge freeze). `main` never moved                                                                                       |
+| Merged, not tagged               | Do not tag. Tell the human: `main` now carries the release commit; the next release supersedes it, or they revert the merge                                                                                                      |
+| Tag created                      | `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z && gh release delete vX.Y.Z --yes` (ONLY on explicit human instruction)                                                                                                  |
+| Published                        | Create an immediate patch release (NEVER force-push tags)                                                                                                                                                                        |
 
 ## Manual Release (Bypass Skill)
 

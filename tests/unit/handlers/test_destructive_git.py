@@ -538,7 +538,7 @@ class TestDestructiveGitHandler:
         """First fire (verbose) should provide safe alternatives."""
         result = handler.handle(self._hook_input("git clean -fd"))
         assert "SAFE alternatives" in result.reason
-        assert "git stash" in result.reason
+        assert "git stash" not in result.reason
         assert "git diff" in result.reason
         assert "git status" in result.reason
         assert "git commit" in result.reason
