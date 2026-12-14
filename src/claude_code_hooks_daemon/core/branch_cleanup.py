@@ -35,7 +35,6 @@ from claude_code_hooks_daemon.core import branch_inventory, branch_keep
 from claude_code_hooks_daemon.core.active_wip import (
     ActiveWipError,
     ActiveWipNotLedgered,
-    WriteResult,
     clear_active_wip,
     clear_ledger_on_merge,
     clear_orphaned_ledger_entries,
@@ -1080,11 +1079,12 @@ def clear_release_ledger(repo: Path, config: BranchesConfig, name: str) -> str |
 
     The entry names a branch that is gone, so it is released with it. A ledger that
     cannot be read or written is logged and returned for the report; it never blocks
-    the delete (already done) and never pretends the entry was cleared.
+    the delete (already done) and never pretends the entry was cleared. None means there
+    is nothing to report: not a release branch, no entry to clear (logged), or cleared and
+    pushed; every caller appends the note only when it is not None.
     """
     if not matches_any_glob(name, [RELEASE_GLOB]):
         return None
-    written: WriteResult | None
     try:
         written = clear_active_wip(repo, name, "branch-cleanup", remote=config.remote)
     except ActiveWipNotLedgered as exc:
@@ -1092,13 +1092,12 @@ def clear_release_ledger(repo: Path, config: BranchesConfig, name: str) -> str |
             logger,
             exc,
             reason=f"{name} has no active-wip entry, so there is nothing to clear for it",
-            level=logging.DEBUG,
         )
-        written = None
+        return None
     except ActiveWipError as exc:
         logger.warning("branch cleanup: the active-wip entry of %s was not cleared: %s", name, exc)
         return f"{name} was deleted but its active-wip ledger entry was not cleared: {exc}"
-    if written is None or written.pushed:
+    if written.pushed:
         return None
     logger.warning("branch cleanup: the active-wip clear of %s was not pushed", name)
     return (

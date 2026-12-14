@@ -405,7 +405,6 @@ def _expired_scratch(
     if scratch is None:
         _LOG.warning("%s: no scratch config given, scratch kept", worktree)
         return None
-    ttl_hours: int | None
     try:
         ttl_hours = scratch.ttl_hours_for(_SCRATCH_TTL_KEY)
     except ValueError as exc:
@@ -415,7 +414,7 @@ def _expired_scratch(
             reason=f"merged_worktree_disposal: the scratch TTL of {worktree} is unusable, so "
             "scratch is kept",
         )
-        ttl_hours = None  # the check below keeps the scratch, as for a TTL of "never"
+        return None
     if ttl_hours is None or root.is_symlink():
         return None
     moment = now if now is not None else _now()
@@ -443,7 +442,6 @@ def _expired_scratch(
         if not age.due:
             return None
         for node in stats.nodes:
-            info: os.stat_result | None
             try:
                 info = os.lstat(root / node.path)
             except OSError as exc:
@@ -453,8 +451,6 @@ def _expired_scratch(
                     reason=f"merged_worktree_disposal: {root / node.path} could not be read, so "
                     "scratch is kept",
                 )
-                info = None
-            if info is None:
                 return None
             planned.append(
                 _Planned(node.path, node.kind == NodeKind.DIRECTORY, info.st_mtime_ns, info.st_size)

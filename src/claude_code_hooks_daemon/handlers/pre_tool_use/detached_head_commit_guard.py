@@ -45,9 +45,6 @@ from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 
 logger = logging.getLogger(__name__)
 
-#: What an option prefix that fits several options reads as: equal to no option name.
-_AMBIGUOUS_OPTION: Final[str] = ""
-
 #: Entries of the git dir that mark an operation, mapped to the authoring subcommands that
 #: operation legitimately runs on a detached HEAD. A marker exempts only these, so a fresh
 #: ``merge`` is still refused while a cherry-pick is in progress.
@@ -161,8 +158,8 @@ def _update_ref_moves_head(run: GitInvocation) -> bool:
 def _long_option(command: str, word: str) -> str | None:
     """The full long option of git ``command`` that ``word`` names, None when it names none.
 
-    An ambiguous prefix names no option either (git rejects the command), so it reads as
-    :data:`_AMBIGUOUS_OPTION`, which no option set holds.
+    An ambiguous prefix names no option either (git rejects the command), so it is None
+    too; every caller reads None as "not that option".
     """
     try:
         return resolve_long_option(command, word)
@@ -172,9 +169,8 @@ def _long_option(command: str, word: str) -> str | None:
             exc,
             reason=f"git rejects the ambiguous option {word} of `git {command}`, so it names "
             "no option here",
-            level=logging.DEBUG,
         )
-        return _AMBIGUOUS_OPTION
+        return None
 
 
 def _rebase_checks_out_a_branch(run: GitInvocation, directory: Path) -> bool:

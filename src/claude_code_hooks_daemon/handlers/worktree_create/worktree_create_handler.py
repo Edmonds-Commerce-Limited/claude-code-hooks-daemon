@@ -930,7 +930,6 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         if common.returncode != 0 or not common.stdout.strip():
             return None
         wanted = (path.resolve() / ".git").as_posix()
-        entries: list[Path]
         try:
             entries = sorted((Path(common.stdout.strip()) / "worktrees").iterdir())
         except OSError as exc:
@@ -939,7 +938,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 exc,
                 reason="the admin directory of the registration could not be read, so none is owned",
             )
-            entries = []  # nothing to scan: no registration is found, so none is owned
+            return None
         for admin in entries:
             try:
                 recorded = (admin / "gitdir").read_text(encoding="utf-8").strip()
