@@ -53,7 +53,6 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
 from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.branch_inventory import BranchRecord, BranchState
 from claude_code_hooks_daemon.core.branch_park import (
-    BranchParkError,
     ParkRecord,
     clear_park_history,
     clear_park_record,
@@ -1480,8 +1479,8 @@ def clean_sweep(
     first, and only when :func:`worktree_blockers` finds nothing it would lose and a
     fresh worktree listing at apply time shows it still holds the planned branch.
 
-    A parked branch that is only content-preserved (never merged) is skipped on
-    both sides with its park reason; a merged tier ends a park instead.
+    Only an ancestor of the live default (or of an integration line) is a candidate;
+    a squash-merged or park-carried branch is open work and is never cleaned.
 
     A branch and worktree a live agent owns (:mod:`agent_ownership`: a ``running``
     work-queue record in ``untracked``, the harness's ``.claude/worktrees/``
@@ -1507,7 +1506,6 @@ def clean_sweep(
     inventory = branch_inventory.build_inventory(
         repo,
         unhurried,
-        prove_content=True,
         remote_refs=LazyRemoteRefs(repo, config.remote) if remote else None,
     )
     _lift_stale_marks_of_kept_branches(repo, inventory.records)
@@ -1531,7 +1529,7 @@ def clean_sweep(
         for name in {*inventory.records, *worktree_records}
         if (why := check(name, worktrees.get(name))) is not None
     }
-    spared = _spared(config, inventory.records, repo)
+    spared = _spared(config, inventory.records)
     candidates = sorted(
         name
         for name, record in inventory.records.items()
@@ -2007,60 +2005,19 @@ def _worktree_changed_line(name: str, planned: Path, now_held: Mapping[str, Path
     return f"{name}: the worktree {planned} {now} (changed since the plan); rerun the sweep"
 
 
-def _spared(
-    config: BranchesConfig, records: Mapping[str, BranchRecord], repo: Path
-) -> dict[str, str]:
+def _spared(config: BranchesConfig, records: Mapping[str, BranchRecord]) -> dict[str, str]:
     """``name -> reason`` for every branch ``--clean`` must leave alone on both sides.
 
-    A keep inside its age, any ``bot_owned`` name (defence in depth: the inventory
-    already gives those a state outside CLEAN_STATES), and a parked content-preserved
-    branch: it was never merged, so its park is a standing decision the sweep must
-    not erase. A merged tier still ends a park, as a merge does.
+    A keep inside its age, and any ``bot_owned`` name (defence in depth: the inventory
+    already gives those a state outside CLEAN_STATES).
     """
-    parks: Mapping[str, ParkRecord] | None
-    try:
-        parks = read_park_records(repo)
-    except BranchParkError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="branch cleanup: park records unreadable, so every content-preserved "
-            "branch counts as parked and is spared (fail closed)",
-        )
-        parks = None
     spared: dict[str, str] = {}
     for name, record in records.items():
         if matches_any_glob(name, config.bot_owned):
             spared[name] = "bot-owned (branches.bot_owned)"
         elif record.kept_reason is not None and not record.stale:
             spared[name] = f"kept: {record.kept_reason}"
-        elif record.cleanup_state == BranchState.CONTENT_PRESERVED:
-            why = _park_reason(name, record, parks)
-            if why is not None:
-                spared[name] = (
-                    f"parked ({why}), only content-preserved; clear the park with "
-                    f"{daemon_cli_command_for_docs('branch-park', shlex.quote(name), '--clear')} "
-                    "to clean it"
-                )
     return spared
-
-
-def _park_reason(
-    name: str, record: BranchRecord, parks: Mapping[str, ParkRecord] | None
-) -> str | None:
-    """Why a branch is parked: its tip's trailer, or a record on that tip; else None.
-
-    Unreadable park records (``parks`` None) count as parked: the sweep cannot rule
-    a park out, so it keeps the branch.
-    """
-    if record.parked_reason is not None:
-        return record.parked_reason
-    if parks is None:
-        return "park records unreadable"
-    standing = parks.get(name)
-    if standing is not None and standing.sha in (record.local_tip, record.remote_tip):
-        return standing.reason
-    return None
 
 
 def _proven_remote(

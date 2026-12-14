@@ -838,12 +838,14 @@ def render_report(
         ],
     )
     out += _section(
-        "Park-carried (a park marker over work the default already holds; in no pool, "
-        "and the delete below loses only the marker):",
-        _with_clean_line(
-            [_done_line(r, inventory, config, remote_proven) for r in groups.park_carried],
-            remote=any(r.remote_tip is not None for r in groups.park_carried),
-        ),
+        "Park-carried (not merged: a park marker over work the default already holds, "
+        "never deleted by the sweep):",
+        [
+            f"  {r.name}: only the empty park marker is ahead of {r.merged_into}, but it is "
+            f"not an ancestor, {_age(r)}{_where(r)}"
+            + (f", park reason: {r.parked_reason}" if r.parked_reason else "")
+            for r in groups.park_carried
+        ],
     )
     out += _section(
         "Remote-only agent branches with no local copy or creator record (orphans):",
