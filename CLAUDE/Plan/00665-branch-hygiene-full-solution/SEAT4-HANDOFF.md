@@ -1,61 +1,64 @@
-# Seat .4 handoff — Plan 00665 delete-proof rework and active-wip ledger
+# Seat .4 handoff — Plan 00665 branch hygiene, batch 2 for v3.80.0
 
 This is a restart handoff for the worker seat `claude-code-hooks-daemon.4`. Keep it current until v3.80.0 publishes. Private detail stays in the evidence store; this file stays neutral.
 
-## Branches
+The owner's rulings for the night (2026-12-14): branch hygiene must be fully solved in this release, and correctness comes before the deadline. The seat runs unattended. Nobody asks the owner anything live; anything that needs a human goes on the morning list. On a failure, fix it and re-check; never ship around a failed check. Every stage is reported to the coordinator.
 
-| Branch                                  | Role                                                                   | State                                                         |
-| --------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `fix/s2-create-undo-ssh-proof`          | the ONE hand-over branch for .2 (contains release tip `bb840f142`)     | pushed; worktree `untracked/worktrees/s2-g9`                  |
-| `agent-a72d0f3f9c673d11f-df7f5e19`      | ledger step 1 (store, CLI), reviewed three times                       | merged into the hand-over branch (`6a3fb462f`)                |
-| `agent-ae1334f5944d7e90e-2a17d65b`      | ledger step 2 (pool count, preflight line, release add) at `805e2a8c2` | merged into the hand-over branch                              |
-| `refs/hooks-daemon/handover/guard-unit` | .2's secret-guard unit `73cdbe189`, not a branch                       | merged as `cbcd42093`; the ref stays until v3.80.0 is on main |
+## Branches and SHAs
 
-Interim rule until v3.80.0 is installed: no typed remote branch delete unless the tip is proven an ancestor of `origin/main`. So the two `agent-*` branches and the guard-unit ref stay on the remote until the release lands.
+| Ref                            | Role                                                                  | State                                                                         |
+| ------------------------------ | --------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `fix/s2-create-undo-ssh-proof` | the ONE hand-over branch for .2                                       | pushed; worktree `untracked/worktrees/s2-g9`                                  |
+| `2df7c1dfc`                    | batch-1 hand-over SHA                                                 | re-checked: re-check 1 FAIL (loss), re-check 2 FAIL, audit pass 3 NOT READY   |
+| `6679bd763`                    | an empty probe commit from a reviewer incident                        | left in history by ruling; no rewrite                                         |
+| `e92c290be` .. `5d1ffa989`     | batch 2 (every finding from the three checks above, plus .2's review) | pushed                                                                        |
+| `origin/feat`                  | the incident branch at `6679bd763`                                    | owner approval Q25; deleted through the approved route after v3.80.0 installs |
 
-## Design in force (owner and coordinator rulings 2026-12-14, after audit pass 1)
+Batch 2's commits so far: `e92c290be` (one cached live read per run), `dba4740a1` (reaper judges against the live tip; hook-time single read), `07df749bc` (park-carried counts as open; more force-reset shapes; detached rebase and pull), `61c722766` (release notes 166-168 and the contradictions), `a913fbafc` (ledger and config rulings, notes 162 and 165), `2c61f944d` (no advice names a refused command), `e7d6f4c85` (one read per CLI run), `5d1ffa989` (teamchat verify names the team).
 
-- **Merged means ancestry only.** Squash merges are banned outright; squash-merged or patch-equivalent branches are never treated as merged.
-- **When a branch is deletable:** it is an ancestor of the remote default, OR of a holder. A holder is another remote branch whose live tip (`ls-remote`) equals its tracking ref. Typed routes always use the live tip.
-- **No remote at all:** only when `git remote` is empty, the local default proves, if it resolves unambiguously and is never the candidate. A remote with a missing tracking ref refuses.
-- **One decision, one executor:** every route uses `core/branch_delete_decision.decide_deletions` with `standard_refusals(repo)`, and deletes through `core/branch_delete_exec.py` (a conditional ref delete on the proven commit, or a leased push), so a moved tip keeps the branch. `tests/unit/core/test_branch_delete_call_sites.py` enforces this.
-- **R1, checked-out branches:**
-  - Default-proven and checked out in an idle, clean worktree: detach at the same commit, re-verify, then delete.
-  - Holder-proven and checked out anywhere: refuse.
-  - Live or dirty: refuse.
-- **R2, batch evaluation:** the whole batch is judged together. No candidate vouches for another; iterate until stable.
-- **R3, never a candidate:** protected, exempt, the default, an UNMERGED integration line or `release/*`, or a ledgered branch. Merged release and integration lines are deletable.
-- **Remote deletes:** the holder must be the default, an integration line or `release/*`.
-- **Worktree removal:**
-  - Deletes only past-TTL scratch, plus the regenerable top-level dirs (`.venv`, `venv`, `node_modules`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `build`, `dist`) when the branch is default-proven, the worktree is not live, and the scan finds no nested repo, `.git` file, symlink or mount inside. Only the exact paths, each re-checked.
-  - Removal never uses force, and always passes `-c status.showUntrackedFiles=all`. Git's own refusal keeps the worktree.
-- **Active-wip ledger:**
-  - The ref `refs/hooks-daemon/active-wip` is shared, pushed, and written by compare-and-swap with a lease. Any unreadable state fails closed.
-  - Ledgered branches count once under `branches.wip.cap` only, and are never cleaned up.
-  - Entries clear on merge into the default by every route and at release publish. The preflight lists stale entries and every other ref under `refs/hooks-daemon/`.
-- **Guards:** the squash-merge guard only blocks (no warn mode, no disable line in its refusal). A commit on a detached HEAD is refused outside a rebase, cherry-pick, revert, bisect or merge. Detached checkouts are for read-only use.
-- **Secret guard stdin rule:** stdin to any shell, ssh or interpreter is judged by default; only the five reviewer-passed data shapes are let through.
-- **Testing:** .2 runs the one shard set on the hand-over SHA. This seat's re-checks and the coordinator's audit pass 2 run on the same SHA. Builders run only the tests for what they edit.
+## In flight
 
-## Units left
+1. A builder is fixing the independent review of `2df7c1dfc..e7d6f4c85` (CHANGES-REQUIRED):
+   - two loss bypasses of the force-reset refusal (`worktree add -fB`, a forced fetch into `heads/<x>`). The coordinator ruled to fix the class: one shared git-style ref resolver at every guard, and grouped short flags read as letter sets;
+   - the ledger hygiene "merged" check moves to the live read. A gone entry stays report-only and keeps counting, per ruling C2-a;
+   - under `branches.default: auto`, the live HEAD wins;
+   - nits, and two doc and naming nits on `5d1ffa989`.
+2. The unit suite on `e7d6f4c85`, in chunks: green so far, apart from the known environmental `test_project_containment` polluter pair.
 
-1. The whole-tree code review on `d4b81c30a`, in two parts (delete routes; ledger, gate, guards and release notes), then a delta review of the later commits.
-2. The secret-guard `many_link_directories` case: build to the rule .2's reviewer gives for an unplaceable remote `cd` followed by a relative name.
-3. The reviewer's check of the allowlist commit `203db1de0`.
-4. Fix whatever the reviews find, then hand over to .2 (target about 16:30Z, outer limit 17:00Z).
-5. After hand-over: fresh re-checks of automatic loss and of remote delete (M1 to M3) on the hand-over SHA.
+## Next
 
-The detailed builder handoff is `untracked/scratch/261214-a3835e3d4b6a9cbef-handoff.md` in s2-g9. The audit report is `untracked/scratch/audit-pass1.md` there.
+1. When the builder lands: re-run the touched areas, then have an independent reviewer check the new delta.
+2. Then send ONE SHA with a change map since `2df7c1dfc` to the coordinator and .2. List `6679bd763` as "empty probe commit, left in history by ruling".
+3. On that SHA: re-checks 1 (work loss) and 2 (rulings compliance), audit pass 4, and .2's shard run.
 
-## Evidence and follow-ups
+## Reviewer probe rules (binding after the 16:30Z incident)
 
-- **Private evidence:** repo `untracked/coord-evidence`, branch `evidence/secreview-664-r5`, file `evidence/guard-probes-261212/corpus-00665/recheck-d1d3-cbf93fe45.md`. It holds the incident at 04:50Z, every re-check through the seventh, and the sub-agent guard evasion.
-- **Niggles:** N989 (a quoted heredoc to teamchat is scanned as a command by several guards) and N990 (an integration-line proof ignores a same-batch deletion). Both are in `00474-niggles-ledger-seventeen/NIGGLES.md`.
-- **Issue #686:** known limits of the D1 gh judge, assigned to this seat.
-- **Post-release follow-ups:**
-  - the secret guard's value-taking interpreter and ssh flags (to be filed as an issue);
-  - keep-notes and ledger-history pruning;
-  - O10 worktree-content rules on main;
-  - N990;
-  - the WorktreeCreate undo, which still forces only after a plain remove fails on its own registration;
-  - the agent-typed worktree-removal guard, which still judges against the wide regenerable list (class 3).
+- No `cd` at all. Use absolute paths and `git -C`.
+- Put `GIT_CEILING_DIRECTORIES=<probe root>` on every git call.
+- Run `git init` first. Before each block, check that `rev-parse --show-toplevel` prints the probe path.
+- No `git config`; set identity with `-c`. No network URL and no `gh`. Use `&&` chains only.
+- Never touch `/workspace` or any of its worktrees.
+
+## Commit tip
+
+`git -C <dir> commit -- <paths>` is refused (R-SECRET-BASH-MENTION, false positive). Commit from the worktree root with plain `git commit -m ... -- <relative paths>`.
+
+## Follow-up issues filed today
+
+- #694, #695, #696, #697 and #698: audit items 3-4, 3-5, 3-6, 3-8 and 3-11.
+- #699: the safe-mode handler accepts a `set -e` prelude on a `cd` chain.
+- #700: a reference-transaction hook as the structural answer to command-spelling guards.
+- #690, #691 and #692: secret-guard known limits, with detail in the evidence store.
+- The Known Limits line for #694 to #698 goes in .2's docs-only merge.
+
+## Niggles to record
+
+- A quoted-heredoc teamchat body naming the stash command was refused by the installed stash guard.
+- A teamchat body naming the release line plus `merge --no-ff` was refused as a write to a protected file.
+- R-GIT-CHECKOUT-DISCARD over-refuses a `checkout -b` chain.
+- `git -C <dir> commit -- <paths>` is refused as unplaceable.
+- The installed v3.79 cleanup_after_merge deleted a branch in a probe repo while origin was rewound. Nothing was lost, and v3.80 refuses it.
+
+## Evidence
+
+Private evidence: repo `untracked/coord-evidence`, branch `evidence/secreview-664-r5`. Audit reports: `untracked/scratch/s-20261213T221121Z-437aabf5/audit-pass2.md` and `audit-pass3.md` in s2-g9. Reviewer reports are auto-saved under `/workspace/untracked/agent-reports/auto/`.
