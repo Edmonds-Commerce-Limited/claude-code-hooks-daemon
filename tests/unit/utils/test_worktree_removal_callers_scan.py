@@ -51,6 +51,15 @@ EXEMPT: dict[str, str] = {
         "before it (the caller passes nothing else) and git no longer lists it"
     ),
 }
+#: Removal functions that may pass a force flag, with why. Empty for every automatic route.
+FORCE_EXEMPT: dict[str, str] = {
+    "handlers/worktree_create/worktree_create_handler.py::_undo_failed_add": (
+        "not an automatic removal of finished work: it undoes the half-made worktree of this very "
+        "add, forced only after a plain removal was refused and only for a registration that "
+        "carries the token this run wrote; a killed add leaves seeded, untracked files a plain "
+        "removal always refuses, so dropping the force would leave the debris registered"
+    ),
+}
 #: The only files that read the wide regenerable list or the runtime list, with why.
 ADVICE_READS: dict[str, str] = {
     "core/worktree_judging.py": (
@@ -103,13 +112,12 @@ def _calls_gate(owner: ast.AST) -> bool:
     return any(isinstance(node, ast.Call) and _call_name(node) in _GATE for node in ast.walk(owner))
 
 
-def ungated_removals(source: str, module: str) -> list[str]:
-    """``<module>::<function>`` of each removal site in a function that never calls the gate.
+#: The flags that force a ``git worktree remove`` past git's own refusal.
+_FORCE_FLAGS = frozenset({"--force", "-f", "-ff"})
 
-    The OUTERMOST enclosing function is the unit (a nested helper shares its owner's gate);
-    a site outside any function is ``<module>::<module>``.
-    """
-    tree = ast.parse(source)
+
+def _units(tree: ast.Module) -> list[tuple[str, ast.AST | None, ast.AST]]:
+    """``(name, function or None, root)`` for each function and each module-level statement."""
     units: list[tuple[str, ast.AST | None, ast.AST]] = [
         (node.name, node, node)
         for node in tree.body
@@ -126,6 +134,35 @@ def ungated_removals(source: str, module: str) -> list[str]:
         for statement in tree.body
         if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
     )
+    return units
+
+
+def _forces(root: ast.AST) -> bool:
+    """Whether ``root`` names a force flag as a string, or passes ``force=...`` to a call."""
+    for node in ast.walk(root):
+        if isinstance(node, ast.Constant) and node.value in _FORCE_FLAGS:
+            return True
+        if isinstance(node, ast.keyword) and node.arg == "force":
+            return True
+    return False
+
+
+def forced_removals(source: str, module: str) -> list[str]:
+    """``<module>::<function>`` of each function that removes a worktree and can force it."""
+    return sorted(
+        f"{module}::{name}"
+        for name, _owner, root in _units(ast.parse(source))
+        if _forces(root) and any(_site_kind(node, root) in ("argv", "helper") for node in ast.walk(root))
+    )
+
+
+def ungated_removals(source: str, module: str) -> list[str]:
+    """``<module>::<function>`` of each removal site in a function that never calls the gate.
+
+    The OUTERMOST enclosing function is the unit (a nested helper shares its owner's gate);
+    a site outside any function is ``<module>::<module>``.
+    """
+    units = _units(ast.parse(source))
     found: set[str] = set()
     for name, owner, root in units:
         if owner is not None and _calls_gate(owner):
@@ -226,6 +263,33 @@ class TestTheScannerSeesAPlantedBypass:
         assert ungated_removals(source, "m.py") == ["m.py::purge"]
 
 
+class TestTheScannerSeesAForcedRemoval:
+    def test_a_force_flag_appended_to_the_argv(self) -> None:
+        source = (
+            "def purge(repo, p):\n"
+            "    args = ['worktree', 'remove']\n"
+            "    args.append('--force')\n"
+            "    run_git(repo, *args, str(p))\n"
+        )
+        assert forced_removals(source, "m.py") == ["m.py::purge"]
+
+    def test_a_force_flag_inside_the_argv(self) -> None:
+        for flag in ("--force", "-f", "-ff"):
+            source = f"def f(r, p):\n    run_git(r, 'worktree', 'remove', '{flag}', str(p))\n"
+            assert forced_removals(source, "m.py") == ["m.py::f"]
+
+    def test_a_force_keyword_to_a_removal_helper(self) -> None:
+        source = "def f(r, p):\n    _remove_worktree(r, p, force=True)\n"
+        assert forced_removals(source, "m.py") == ["m.py::f"]
+
+    def test_a_plain_removal_is_not_forced(self) -> None:
+        source = "def f(r, p):\n    run_git(r, 'worktree', 'remove', str(p))\n"
+        assert forced_removals(source, "m.py") == []
+
+    def test_a_force_flag_outside_a_removal_function_is_out_of_scope(self) -> None:
+        assert forced_removals("def f(r):\n    run_git(r, 'push', '--force')\n", "m.py") == []
+
+
 class TestTheScannerSeesAnAdviceListUsedAsAGate:
     def test_the_wide_list_read_through_the_config(self) -> None:
         source = "def f(config):\n    return config.cleanup_after_merge.regenerable\n"
@@ -272,6 +336,22 @@ class TestEveryRemovalRouteIsGated:
         assert all("::" in key and reason for key, reason in EXEMPT.items())
         stale = sorted(set(EXEMPT) - live)
         assert not stale, f"exempt sites that no longer remove a worktree ungated: {stale}"
+
+    def test_no_automatic_removal_can_force_git(self) -> None:
+        offenders = sorted(
+            site
+            for name, source in _modules().items()
+            for site in forced_removals(source, name)
+            if site not in FORCE_EXEMPT
+        )
+        assert not offenders, f"an automatic worktree removal that can pass --force: {offenders}"
+
+    def test_the_force_exemptions_are_still_needed(self) -> None:
+        live = {
+            site for name, source in _modules().items() for site in forced_removals(source, name)
+        }
+        assert all(reason for reason in FORCE_EXEMPT.values())
+        assert not sorted(set(FORCE_EXEMPT) - live)
 
     def test_only_advice_files_read_the_wide_or_runtime_list(self) -> None:
         offenders = sorted(

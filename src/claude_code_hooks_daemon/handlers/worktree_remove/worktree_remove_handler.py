@@ -8,8 +8,8 @@ an empty allow. What it did, and what it left, goes to the daemon log.
    A path git does not list as a linked worktree is never removed.
 2. Remove the worktree only when :func:`worktree_blockers` finds nothing a
    removal would lose: ``git worktree remove`` deletes ignored files, the
-   scratch notes among them (issue #155). ``--force`` is added only when HEAD is
-   also contained in another ref (DESIGN.md section 11). A detached worktree
+   scratch notes among them (issue #155). The removal is never forced: git itself
+   refuses a worktree with a modified or untracked file. A detached worktree
    whose HEAD no other ref holds is left too: git removes a clean one without
    complaint and would orphan those commits. A blocked worktree is left and its
    blocking paths logged.
@@ -116,7 +116,7 @@ def _linked_record(records: Sequence[WorktreeRecord], path: Path) -> WorktreeRec
 def _contained_elsewhere(record: WorktreeRecord, clock: _Clock) -> bool:
     """Whether the worktree's HEAD is reachable from a ref other than its own branch.
 
-    A git failure reads as not contained, so ``--force`` is withheld.
+    A git failure reads as not contained, so a detached worktree is then left.
     """
     listing = run_git(
         record.path,
@@ -260,12 +260,12 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
             release_spare_lock(
                 cwd, record, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
             )
-        args = ["worktree", "remove"]
-        if contained:
-            args.append("--force")
+        # Never forced: git itself refuses a worktree still holding a modified or
+        # untracked file, so it backstops a gate bug. A refusal keeps the worktree.
         removed = run_git(
             cwd,
-            *args,
+            "worktree",
+            "remove",
             str(record.path),
             timeout=clock.timeout(
                 scaled_timeout(Timeout.GIT_WORKTREE, Timeout.GIT_WORKTREE_REMOVE_EVENT_MAX),
