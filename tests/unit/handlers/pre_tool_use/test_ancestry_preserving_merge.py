@@ -281,6 +281,39 @@ class TestNoEscapeHatch:
     def test_guidance_does_not_offer_a_hatch(self, handler: AncestryPreservingMergeHandler) -> None:
         assert "MUST_SQUASH_BECAUSE" not in (handler.get_claude_md() or "")
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git merge --squash feature-branch",
+            "gh pr merge --squash 123",
+            "git rebase --autosquash main",
+        ],
+    )
+    def test_variable_in_the_environment_still_refuses(
+        self,
+        handler: AncestryPreservingMergeHandler,
+        command: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("MUST_SQUASH_BECAUSE", "reason")
+        assert handler.matches(_bash(command)) is True
+        assert handler.handle(_bash(command)).decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'MUST_SQUASH_BECAUSE="x" git merge --squash feature-branch',
+            'MUST_SQUASH_BECAUSE="x"; gh pr merge --squash 123',
+            'MUST_SQUASH_BECAUSE="x"; git rebase --autosquash main',
+        ],
+    )
+    def test_variable_in_the_command_still_denies(
+        self, handler: AncestryPreservingMergeHandler, command: str
+    ) -> None:
+        result = handler.handle(_bash(command))
+        assert result.decision == Decision.DENY
+        assert "MUST_SQUASH_BECAUSE" not in (result.reason or "")
+
 
 class TestHandleBlockMode:
     """handle() in the default 'block' mode."""

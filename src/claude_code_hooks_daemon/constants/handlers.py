@@ -503,6 +503,13 @@ class HandlerID:
         config_key="agent_dispatch_recorder",
         display_name="agent-dispatch-recorder",
     )
+    # Plan 00665: refuses `git commit` while the target worktree's HEAD is detached
+    # (unless a rebase, cherry-pick, revert, bisect or merge is in progress there).
+    DETACHED_HEAD_COMMIT_GUARD = HandlerIDMeta(
+        class_name="DetachedHeadCommitGuardHandler",
+        config_key="detached_head_commit_guard",
+        display_name="detached-head-commit-guard",
+    )
     # Plan 00620: admits a branch-reject reviewer dispatch only with the exact
     # daemon-composed prompt, and records the nonce's dispatch.
     BRANCH_REJECT_DISPATCH_GATE = HandlerIDMeta(

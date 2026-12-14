@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import (
     BRANCH_LIMIT_PRINCIPLE,
     POOL_DELETE_CONDITION,
+    POOL_DETACHED_CLAUSE,
     POOL_PARK_CLAUSE,
     VOTE_REQUEST_LINE,
 )
@@ -871,7 +872,8 @@ def _cap_lines(
         f"Open work branches: {open_count} (cap {config.effective_wip_cap()}; a stack of "
         f"dependent branches counts once up to branches.wip.stack_max_depth "
         f"{config.wip.stack_max_depth}). Finish (merge) one, {POOL_PARK_CLAUSE}, or delete "
-        f"it ({POOL_DELETE_CONDITION}), before starting another:"
+        f"it ({POOL_DELETE_CONDITION}), before starting another. Note that "
+        f"{POOL_DETACHED_CLAUSE}:"
     ]
     park = daemon_cli_command_for_docs("branch-park")
     fixes: list[str] = []

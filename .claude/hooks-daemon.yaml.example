@@ -457,6 +457,10 @@ handlers:
       enabled: true
       priority: 42
 
+    detached_head_commit_guard:  # Refuses git commit on a detached HEAD (a branch is what the pool counts)
+      enabled: true          # A rebase, cherry-pick, revert, bisect or merge in progress is not refused
+      priority: 22
+
     branch_reject_dispatch_gate:  # Admits a branch-reject reviewer only on the daemon's exact prompt
       enabled: true          # Off fails closed: no reviewer verdict can unlock a removal
       priority: 59           # After every handler that can deny an Agent call
