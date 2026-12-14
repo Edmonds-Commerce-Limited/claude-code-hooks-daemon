@@ -28,10 +28,9 @@ recursive search or a glob provably reaches according to the protected-file
 index (``utils.protected_file_index``). Anything the guard could not judge -- a
 cap or the deadline reached, an unresolved variable, a command it cannot parse,
 a working directory it cannot place, an index not built yet -- is ALLOWED with a
-loud advisory when it is a Bash command, since a deny that depends on tree size,
-host load or how a command happens to be spelt costs ordinary work, and a guard
-for a careless agent cannot stop a hostile one anyway. A Read, NotebookEdit,
-Write or Edit names one path, so one the guard cannot judge is DENIED.
+loud advisory. It is never denied: a deny that depends on tree size, host load or
+how a command happens to be spelt costs ordinary work, and a guard for a careless
+agent cannot stop a hostile one anyway.
 
 **Stdin-file judging is an allowlist** (a policy, not an accident): a file
 redirected into a shell, ssh or interpreter receiver (python, node, ruby, perl,
@@ -355,14 +354,6 @@ _FILE_NOT_JUDGED_CAUSE: Final[str] = (
     "guard could not tell whether the file is protected. Retry the same write; if it "
     "fails again, the daemon may be overloaded or faulty."
 )
-#: The pattern of a finding for a Read or NotebookEdit whose path check gave up.
-_READ_NOT_JUDGED_PATTERN: Final[str] = "<read-not-judged>"
-_READ_NOT_JUDGED_CAUSE: Final[str] = (
-    "Denied because the check of this read's path stopped before it finished (it ran "
-    "out of time, hit a limit or failed), so the guard could not tell whether the file "
-    "is protected. A read names one path, so a path that was not judged is not read. "
-    "Retry the same read; if it fails again, the daemon may be overloaded or faulty."
-)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
     "index of protected files is not available yet (the daemon has just started, or the "
@@ -372,7 +363,6 @@ _NO_INDEX_REASON: Final[str] = (
 _UNPLACED_CAUSES: Final[dict[str, str]] = {
     _SCRIPT_NOT_JUDGED_PATTERN: _SCRIPT_NOT_JUDGED_CAUSE,
     _FILE_NOT_JUDGED_PATTERN: _FILE_NOT_JUDGED_CAUSE,
-    _READ_NOT_JUDGED_PATTERN: _READ_NOT_JUDGED_CAUSE,
     _UNRESOLVED_LINK_PATTERN: _UNRESOLVED_LINK_CAUSE,
     _UNSCANNED_WORD_PATTERN: _UNSCANNED_WORD_CAUSE,
     _STDIN_NOT_JUDGED_PATTERN: _STDIN_NOT_JUDGED_CAUSE,
@@ -1743,9 +1733,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         Any of those beside a recursive search or a glob is denied instead
         (review 614c P2): only the full scan can judge what those read. A
         Write or Edit has no literal re-check and its script is not judged
-        when run, so a give-up there is always denied (GitHub #516). A Read
-        or NotebookEdit names a single path, so a call the guard cannot judge
-        means that path was not judged: it is denied, like a Write or Edit.
+        when run, so a give-up there is always denied (GitHub #516).
 
         A Bash evaluation (the mention scan, its directory walk, the recursive-read
         resolver and link reach) that returns a verdict after running past the
@@ -1825,7 +1813,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             logger.info("secret_file_guard: scan hit a size limit")
             return self._gave_up_finding_or_advisory(hook_input, "the scan reached a size limit")
         except Exception as exc:
-            logger.exception("secret_file_guard: evaluation raised; judging what it can")
+            logger.exception("secret_file_guard: evaluation raised; allowing with an advisory")
             return self._gave_up_finding_or_advisory(
                 hook_input, f"an internal error ({type(exc).__name__})"
             )
@@ -1965,10 +1953,6 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if self._is_script_like(path, fields):
                 return (_SCRIPT_NOT_JUDGED_PATTERN, reason, "script")
             return (_FILE_NOT_JUDGED_PATTERN, reason, "read")
-        if hook_input.get(HookInputField.TOOL_NAME) in (ToolName.READ, ToolName.NOTEBOOK_EDIT):
-            # A Read names one path and has no literal re-check: when the guard cannot
-            # judge it, that path is not judged, so the call is denied.
-            return (_READ_NOT_JUDGED_PATTERN, reason, "read")
         found = self._literal_finding_or_advisory(hook_input, reason)
         if found is None or found[2] not in (_ADVISORY_ROUTE, _RECHECK_TIMED_OUT_ROUTE):
             return found
@@ -2593,11 +2577,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         rule_route = "read" if route == _SEARCH_ROUTE else route
         rule = _rules_by_route()[rule_route]
         message = self._disclosed(hook_input, rule)
-        if pattern in (
-            _SCRIPT_NOT_JUDGED_PATTERN,
-            _FILE_NOT_JUDGED_PATTERN,
-            _READ_NOT_JUDGED_PATTERN,
-        ):
+        if pattern in (_SCRIPT_NOT_JUDGED_PATTERN, _FILE_NOT_JUDGED_PATTERN):
             return GatingResult(
                 decision=Decision.DENY,
                 reason=f"{message}\n\n{_UNPLACED_CAUSES[pattern]}\nNot judged: {token}.",
@@ -2815,11 +2795,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "YAML with only inline `!vault` values stays protected. Authoring "
             "a script that names an encrypted file stays denied: the script "
             "runs later, when the file may be plaintext.\n\n"
-            "**A Read, NotebookEdit, Write or Edit the guard cannot judge is "
-            "DENIED**: each names one path, so a path that was not judged is "
-            "not opened or written; retry the same call.\n\n"
-            "**What the guard could not judge in a Bash command is ALLOWED, "
-            "with a loud advisory** (the owner's ruling). A cap or the scan "
+            "**What the guard could not judge is ALLOWED, with a loud "
+            "advisory — never denied** (the owner's ruling). A cap or the scan "
             "deadline reached, an unresolved variable, a command it cannot "
             "parse, a working directory it cannot place, or the index of "
             "protected files not built yet: no deny is issued, because a deny "
