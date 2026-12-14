@@ -21,7 +21,7 @@ Work proven only by a holder stays on that holder.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from fnmatch import fnmatchcase
@@ -200,8 +200,12 @@ def decide_deletions(
     scope: Scope,
     live_tips: Mapping[str, str] | None,
     live_check: LiveCheck | None = None,
+    refusals: Sequence[Callable[[str], str | None]] = (),
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
+
+    ``refusals`` are per-branch keep rules (R3), each ``name -> reason or None``, asked
+    after the built-in never-a-candidate names; the first reason refuses the branch.
 
     ``live_tips`` is :func:`live_heads`; None (the remote was not read) refuses every
     holder proof and every REMOTE delete, and leaves a LOCAL default proof to the
@@ -240,6 +244,7 @@ def decide_deletions(
             default_fresh=default_fresh,
             checkouts=checkouts,
             live_check=check,
+            refusals=refusals,
         )
         for name in names
     }
@@ -267,10 +272,15 @@ def _decide_one(
     default_fresh: bool,
     checkouts: Mapping[str, tuple[Path, bool, bool]],
     live_check: LiveCheck,
+    refusals: Sequence[Callable[[str], str | None]],
 ) -> DeleteDecision:
     never = never_a_candidate(name, config, default)
     if never is not None:
         return _refuse(name, f"{name} {never}")
+    for refusal in refusals:
+        reason = refusal(name)
+        if reason is not None:
+            return _refuse(name, f"{name}: {reason}")
     own = tracking.get(f"{HEADS_PREFIX}{name}") if scope is Scope.LOCAL else None
     remote_tip = tracking.get(f"{prefix}{name}")
     tip = own if scope is Scope.LOCAL else remote_tip

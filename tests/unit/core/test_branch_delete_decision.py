@@ -134,6 +134,26 @@ def test_default_merged_branch_is_allowed_both_scopes(world: World) -> None:
         assert verdict.proof == "default"
 
 
+def test_a_per_branch_refusal_callable_keeps_the_branch(world: World) -> None:
+    world.branch("done", "main", "a.txt")
+    world.merge_to_main("done")
+    world.branch("kept", "main", "k.txt")
+    world.merge_to_main("kept")
+    git(world.work, "fetch", "origin")
+    out = decide_deletions(
+        world.work,
+        BranchesConfig(),
+        "main",
+        ["done", "kept"],
+        scope=Scope.LOCAL,
+        live_tips=live_heads(world.work, "origin"),
+        refusals=[lambda name: "on the keep list" if name == "kept" else None],
+    )
+    assert out["done"].allowed
+    assert not out["kept"].allowed
+    assert out["kept"].refusal == "kept: on the keep list"
+
+
 def test_unmerged_branch_is_refused(world: World) -> None:
     world.branch("wip", "main", "a.txt")
     verdict = world.decide(["wip"])["wip"]
