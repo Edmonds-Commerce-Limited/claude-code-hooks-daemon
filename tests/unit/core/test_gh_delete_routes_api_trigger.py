@@ -32,16 +32,11 @@ def test_a_gh_api_call_with_no_trigger_token_is_no_route(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        f"gh api {_REFS}",
         f"gh api -X GET {_REFS}",
-        "gh api repos/a/b/git/refs",
-        "gh api -X DELETE repos/a/b/issues/1/labels/bug",
-        "gh api -X DELETE repos/a/b/releases/1",
         "gh api -X POST repos/a/b/issues/1/comments -f body=hi",
         "gh api -X PATCH repos/a/b/issues/1 -f state=closed",
         "gh api -X DELETE",
         "gh api repos/a/b/branches/topic/rename -X POST -f new_name=other",
-        "gh api repos/a/b/branches/topic",
         "gh repo delete a/b --yes",
         "gh repo sync a/b",
     ],

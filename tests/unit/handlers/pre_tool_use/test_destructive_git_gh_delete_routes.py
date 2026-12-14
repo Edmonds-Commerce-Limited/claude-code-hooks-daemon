@@ -219,6 +219,18 @@ def test_commands_that_delete_no_remote_branch_are_not_ours(clone: Path, command
     [
         "gh api repos/acme/widgets/git/refs/heads/unmerged",
         "gh api -X DELETE repos/acme/widgets/issues/1/labels/bug",
+        "git commit -m 'refuse gh pr close 5 -d unless canonical'",
+    ],
+)
+def test_plain_api_calls_and_inert_message_text_are_not_ours(clone: Path, command: str) -> None:
+    hook_input = _input(command, clone)
+    handler = DestructiveGitHandler()
+    assert not handler.matches(hook_input) or handler.handle(hook_input).decision == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo gh api -X DELETE repos/acme/widgets/git/refs/heads/unmerged",
         "gh pr close 12 --comment 'no --delete-branch here'",
     ],

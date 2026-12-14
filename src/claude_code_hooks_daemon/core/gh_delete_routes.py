@@ -43,6 +43,10 @@ from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
 from claude_code_hooks_daemon.utils.github_ssh_alias import resolve_ssh_config_host
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    strip_message_bodies,
+    strip_unrun_heredoc_bodies,
+)
 
 API: Final[str] = "api"
 PR_CLOSE: Final[str] = "pr-close"
@@ -97,6 +101,12 @@ _API_VALUE_NAMES: Final[frozenset[str]] = frozenset(
 _DELETE_METHOD: Final[str] = "DELETE"
 _REFS_PATH: Final[str] = "git/refs"
 _GRAPHQL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"(?:https?://[^/]+)?/?graphql")
+#: Receivers, besides the shared list, that read a heredoc body as text and run nothing.
+_TEXT_RECEIVERS: Final[frozenset[str]] = frozenset({"teamchat"})
+#: A REST endpoint written out literally: no encoding, template, query or scheme.
+_LITERAL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
+#: Parts of an endpoint that make it one that could reach a ref, a branch or GraphQL.
+_REF_ENDPOINT_PARTS: Final[tuple[str, ...]] = ("ref", "branch", "graphql")
 _FIELD_OPTIONS: Final[frozenset[str]] = frozenset({"f", "F", "--field", "--raw-field"})
 _INPUT_NAME: Final[str] = "--input"
 #: The most of a query file (or request body) that is read.
@@ -954,7 +964,7 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     exactly one simple ``gh`` command, and that command is a canonical delete or one the
     triggers are explained by (a draft pull request, a GraphQL request that was read).
     """
-    text = command.strip()
+    text = _without_inert_text(command).strip()
     if not _GH_TOKEN.search(text):
         return []
     words = _command_words(text)
@@ -966,6 +976,8 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
         raise _non_canonical(reason, *_words_kind(words))
     step = simple_commands(text)[0]
     arguments = list(step.words[1:])
+    if _is_plain_api_call(arguments):
+        return []
     expanded = _expand_alias(text, arguments)
     if expanded is not None:
         arguments = expanded
@@ -991,6 +1003,60 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
             f"the command carries {names}, which could delete or move a branch", _ANY_KIND, verb
         )
     return []
+
+
+def _without_inert_text(command: str) -> str:
+    """``command`` with the text the shell cannot execute taken out of it.
+
+    That is the value of a ``git`` commit, tag or merge message that cannot substitute, and
+    the body of a quoted-delimiter heredoc whose receivers only read it as text (never one
+    that is piped on to a shell, sits in a substitution or feeds an interpreter).
+    """
+    return strip_message_bodies(
+        strip_unrun_heredoc_bodies(command, _TEXT_RECEIVERS), gh_bodies=False
+    )
+
+
+def _is_plain_api_call(arguments: Sequence[str]) -> bool:
+    """Whether the words after ``gh`` are one of the two ``gh api`` calls that delete no branch.
+
+    Either a GET (no method, no field and no input option) of any endpoint, or a DELETE
+    (``-X DELETE``) of a literal endpoint that is plainly not under ``git/refs`` or
+    ``branches`` and not GraphQL. Neither takes a field or an input option, names more than
+    one endpoint or holds a shell expansion.
+    """
+    if not arguments or arguments[0] != API or any(_unknown(word) for word in arguments):
+        return False
+    methods: list[str] = []
+    others: list[str] = []
+
+    def on_value(option: str, value: str) -> None:
+        if option in ("X", "--method"):
+            methods.append(value.lstrip("=").upper())
+        elif option in _FIELD_OPTIONS or option == _INPUT_NAME:
+            others.append(option)
+
+    def on_flag(_option: str, _value: str) -> None:
+        return None
+
+    positional, broken = _walk_options(
+        list(arguments[1:]), _API_VALUE_LETTERS, _API_VALUE_NAMES, on_value, on_flag
+    )
+    if broken or others or len(positional) != 1 or len(methods) > 1:
+        return False
+    if not methods:
+        return True
+    return methods[0] == _DELETE_METHOD and _is_plainly_not_a_ref_endpoint(positional[0])
+
+
+def _is_plainly_not_a_ref_endpoint(endpoint: str) -> bool:
+    """Whether ``endpoint`` is a literal REST path that is clearly no ref, branch or GraphQL one."""
+    lowered = endpoint.lower()
+    return (
+        _LITERAL_ENDPOINT.fullmatch(endpoint) is not None
+        and ".." not in endpoint
+        and not any(part in lowered for part in _REF_ENDPOINT_PARTS)
+    )
 
 
 def _unexplained_triggers(tokens: set[str], arguments: Sequence[str]) -> set[str]:
