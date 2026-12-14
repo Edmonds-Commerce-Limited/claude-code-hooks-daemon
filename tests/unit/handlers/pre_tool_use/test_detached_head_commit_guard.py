@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.constants import HandlerTag, Priority
+from claude_code_hooks_daemon.constants.priority import PriorityRange
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.detached_head_commit_guard import (
@@ -269,7 +271,35 @@ class TestAllowed:
         assert handler.matches(hook) is False
 
 
+class TestAcceptanceTests:
+    def test_the_deny_acceptance_test_really_is_refused_after_its_setup(
+        self, handler: DetachedHeadCommitGuardHandler, tmp_path: Path
+    ) -> None:
+        denying = [
+            test
+            for test in handler.get_acceptance_tests()
+            if test.expected_decision == Decision.DENY
+        ]
+        assert len(denying) == 1
+        test = denying[0]
+        for setup in test.setup_commands:
+            subprocess.run(["bash", "-c", setup], cwd=tmp_path, check=True, capture_output=True)
+
+        hook = _bash(test.command, tmp_path)
+        assert handler.matches(hook) is True
+        reason = handler.handle(hook).reason or ""
+        assert all(re.search(pattern, reason) for pattern in test.expected_message_patterns)
+
+
 class TestShape:
+    def test_priority_is_in_the_safety_band_after_destructive_git(self) -> None:
+        assert (
+            PriorityRange.SAFETY_MIN
+            <= Priority.DETACHED_HEAD_COMMIT_GUARD
+            <= PriorityRange.SAFETY_MAX
+        )
+        assert Priority.DESTRUCTIVE_GIT < Priority.DETACHED_HEAD_COMMIT_GUARD
+
     def test_blocking_terminal_default_on(self, handler: DetachedHeadCommitGuardHandler) -> None:
         assert handler.terminal is True
         assert handler.get_default_enabled() is True

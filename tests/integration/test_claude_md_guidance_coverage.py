@@ -77,6 +77,9 @@ _EARNS_GUIDANCE: dict[str, str] = {
     "DaemonLocationGuardHandler": "T1 denies cd into the daemon directory",
     "DangerousPermissionsHandler": "T1 denies chmod 777 and friends",
     "DestructiveGitHandler": "T1 denies irreversible git commands",
+    "DetachedHeadCommitGuardHandler": (
+        "T1 denies a commit-producing git command while the worktree's HEAD is detached"
+    ),
     "ProjectContainmentHandler": "T1 denies a write named outside the repo root",
     "PlanJournalGuardHandler": "T1 denies a journal entry written by hand",
     "SubagentCronDeleteBlockerHandler": "T1 denies CronDelete inside a subagent",

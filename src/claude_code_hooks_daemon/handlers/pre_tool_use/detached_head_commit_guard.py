@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     placement_problem,
 )
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
+from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +96,15 @@ _FIX: Final[str] = (
     "the pool is full, clean up merged or no-value branches first"
 )
 
+#: The throwaway repository the deny acceptance test commits into (HEAD detached).
+_DETACHED_REPO: Final[str] = "untracked/acceptance-detached-head"
+_GIT_ID: Final[str] = "-c user.email=acceptance@example.invalid -c user.name=acceptance"
+_DETACHED_SETUP: Final[str] = (
+    f"rm -rf {_DETACHED_REPO} && git init -q -b main {_DETACHED_REPO} "
+    f"&& git -C {_DETACHED_REPO} {_GIT_ID} commit -q --allow-empty -m root "
+    f"&& git -C {_DETACHED_REPO} switch -q --detach"
+)
+
 _RULE: Final[Rule] = Rule(
     rule_id=RuleID.GIT_COMMIT_DETACHED_HEAD,
     blocked=(
@@ -121,7 +131,7 @@ _RULE: Final[Rule] = Rule(
 
 def _head_is_detached(directory: Path) -> bool:
     """True when ``directory`` is a worktree whose HEAD names no branch."""
-    if not directory.is_dir():
+    if not path_is_dir(directory, unreadable_means=False):
         return False
     return run_git(directory, "symbolic-ref", "--quiet", "HEAD").returncode == 1
 
@@ -134,7 +144,7 @@ def _operations_in_progress(directory: Path) -> frozenset[str]:
     git_dir = Path(result.stdout.strip())
     exempt: set[str] = set()
     for marker, subcommands in _IN_PROGRESS_MARKERS.items():
-        if (git_dir / marker).exists():
+        if path_exists(git_dir / marker, unreadable_means=False):
             exempt |= subcommands
     return frozenset(exempt)
 
@@ -312,6 +322,23 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
         from claude_code_hooks_daemon.core import AcceptanceTest, RecommendedModel, TestType
 
         return [
+            AcceptanceTest(
+                title="git commit on a detached HEAD is refused",
+                command=f"bash -n -c 'git -C {_DETACHED_REPO} commit -m acceptance'",
+                dispatch_as_bash=True,
+                description="A commit made on a detached HEAD belongs to no branch and is refused",
+                expected_decision=Decision.DENY,
+                expected_message_patterns=[r"BLOCKED", r"detached", r"create a branch"],
+                setup_commands=[_DETACHED_SETUP],
+                cleanup_commands=[f"rm -rf {_DETACHED_REPO}"],
+                safety_notes=(
+                    "The setup builds a throwaway repository under untracked/ whose HEAD is "
+                    "detached; bash -n -c only parses the commit, never executes it"
+                ),
+                test_type=TestType.BLOCKING,
+                recommended_model=RecommendedModel.HAIKU,
+                requires_main_thread=False,
+            ),
             AcceptanceTest(
                 title="git commit parsed only is not refused on a branch",
                 command="bash -n -c 'git commit -m acceptance'",

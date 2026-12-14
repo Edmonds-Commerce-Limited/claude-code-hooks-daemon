@@ -98,7 +98,7 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
     resolve_project_root,
 )
-from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
+from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
     LinkUnresolvedError,
@@ -2299,7 +2299,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         for candidate in candidates:
             try:
                 target = Path(candidate)
-                if not target.is_file():
+                if not path_is_file(target, unreadable_means=False):
                     continue
                 with target.open("rb") as handle:
                     data = handle.read(_STDIN_FILE_MAX_BYTES + 1)
