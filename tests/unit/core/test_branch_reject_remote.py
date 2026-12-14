@@ -17,6 +17,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_reject_remote as remote_route
+from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_CONCEDE,
     DispatchRecord,
@@ -563,6 +564,11 @@ class TestSubject:
         self, work: Path, branches: BranchesConfig, needle: str
     ) -> None:
         with pytest.raises(RejectRefusedError, match=needle):
+            remote_route.check_subject(work, branches, "main", "novel", _closed(work))
+
+    def test_a_ledgered_branch_is_refused(self, work: Path, branches: BranchesConfig) -> None:
+        add_active_wip(work, "novel", "seat-a", "still being worked on")
+        with pytest.raises(RejectRefusedError, match="active wip"):
             remote_route.check_subject(work, branches, "main", "novel", _closed(work))
 
     @pytest.mark.parametrize("name", ["master", "develop", "trunk"])
