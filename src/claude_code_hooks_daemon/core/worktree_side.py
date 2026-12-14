@@ -357,9 +357,13 @@ SPARE_LOCK_STALE_SECONDS: Final[float] = 600.0
 #: Below this per-call share of the deadline a prune is not started.
 _MIN_STEP_SECONDS: Final[float] = 0.5
 #: Git calls a sparing prune makes, whatever the record count: two listings of
-#: two calls each, one reachability check, then the prune. Locks are files, so they
-#: cost none.
-_GIT_CALLS: Final[int] = 6
+#: two calls each, two asks of what git would prune, one reachability check, then
+#: the prune. Locks are files, so they cost none.
+_GIT_CALLS: Final[int] = 8
+#: Calls left once every record's own check is done: the one reachability check, the
+#: second listing (2), the second dry-run and the prune.
+_AFTER_RECORDS_CALLS: Final[int] = 5
+_WOULD_PRUNE_LINE: Final[re.Pattern[str]] = re.compile(r"^Removing worktrees/(?P<name>.+?): .*$")
 #: Sides a prune from here must spare: either may be live on the other side.
 _SPARED_SIDES: Final[frozenset[WorktreeSide]] = frozenset(
     {WorktreeSide.FOREIGN_SIDE, WorktreeSide.UNVERIFIABLE}
@@ -440,6 +444,33 @@ class _Listing:
     common_git_dir: Path
 
 
+def _would_prune(repo: Path, timeout: float) -> tuple[str, ...]:
+    """The admin names ``git worktree prune`` would remove right now, asked of git.
+
+    Git's own rules decide (a missing folder, a missing ``.git`` file, a missing,
+    empty or invalid ``gitdir`` file); they are not re-implemented here.
+
+    Raises:
+        RuntimeError: If git fails or prints a line that is not understood, so the
+            caller prunes nothing.
+    """
+    result = run_git(repo, "worktree", "prune", "--dry-run", "--verbose", timeout=timeout)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        raise RuntimeError(f"git worktree prune --dry-run: {detail}")
+    names: list[str] = []
+    # Git prints each "Removing ..." line on stderr; stdout is read too, so a build
+    # that prints there still parses, and any other line fails the parse.
+    for line in (*result.stdout.splitlines(), *result.stderr.splitlines()):
+        if not line.strip():
+            continue
+        found = _WOULD_PRUNE_LINE.match(line)
+        if found is None:
+            raise RuntimeError(f"unexpected line in the prune dry-run: {line[:80]!r}")
+        names.append(found.group("name"))
+    return tuple(names)
+
+
 def _lock_age(common_git_dir: Path, record: WorktreeRecord) -> float | None:
     """Seconds since ``record``'s lock was written, or None when no admin entry names it.
 
@@ -514,10 +545,17 @@ def prune_sparing_other_side(
     own = spare_lock_reason(listing.main_checkout)
     common = listing.common_git_dir
     problems: list[str] = []
-    held: list[Path] = []
+    held: list[tuple[Path, Path]] = []
     unheld: dict[Path, str] = {}
     try:
-        unheld = _unheld_detached_heads(repo, listing, budget, problems)
+        # Every registration git would prune is judged, whatever made it prunable.
+        # One the listing does not show as gone (its folder is kept but its `.git`
+        # file is not, or its `gitdir` file is unusable) is judged by admin dir.
+        extra = _unlisted_targets(
+            listing, _would_prune(repo, budget.share(_GIT_CALLS - 2, "the prune dry-run"))
+        )
+        checked = _examined_names(listing, extra)
+        unheld = _unheld_detached_heads(repo, listing, budget, problems, extra)
         spared = [
             item
             for item in listing.classified
@@ -538,10 +576,15 @@ def prune_sparing_other_side(
                 _lift_lock(_admin_dir(common, item.record), item.record.lock_reason)
         for item in spared:
             if item.record.lock_reason == own:
-                held.append(item.record.path)
+                held.append((item.record.path, _admin_dir(common, item.record)))
             elif not item.record.locked:
-                _place_lock(_admin_dir(common, item.record), own)
-                held.append(item.record.path)
+                admin = _admin_dir(common, item.record)
+                _place_lock(admin, own)
+                held.append((item.record.path, admin))
+        for key, admin in extra.items():
+            if key in unheld:
+                _place_lock(admin, own)
+                held.append((key, admin))
         again = _list_and_classify(repo, step)
         for item in again.classified:
             if item.side in _SPARED_SIDES or item.record.path in unheld:
@@ -549,12 +592,21 @@ def prune_sparing_other_side(
                 if why is not None:
                     problems.append(why)
                     return PruneOutcome(pruned=False, problems=tuple(problems))
+        unchecked = [name for name in _would_prune(repo, step) if name not in checked]
+        if unchecked:
+            problems.append(
+                f"{', '.join(unchecked)} became prunable after the commit check; "
+                "nothing was pruned this round"
+            )
+            return PruneOutcome(
+                pruned=False, spared=tuple(p for p, _ in held), problems=tuple(problems)
+            )
         failure = _git_step(repo, step, "worktree", "prune")
         if failure is not None:
             problems.append(failure)
         return PruneOutcome(
             pruned=failure is None,
-            spared=tuple(held),
+            spared=tuple(path for path, _ in held),
             problems=tuple(problems),
             unheld=tuple(unheld),
         )
@@ -565,7 +617,7 @@ def prune_sparing_other_side(
         problems.append(f"the prune was cancelled: {exc}")
         return PruneOutcome(pruned=False, problems=tuple(problems))
     finally:
-        _release_held(common, listing.classified, held, own)
+        _release_held(held, own)
 
 
 #: Ref namespaces git keeps in a worktree's own record, so they go when it is pruned.
@@ -751,7 +803,11 @@ def _reflog_ids(
 
 
 def _unheld_detached_heads(
-    repo: Path, listing: _Listing, budget: _Budget, problems: list[str]
+    repo: Path,
+    listing: _Listing,
+    budget: _Budget,
+    problems: list[str],
+    extra: dict[Path, Path] | None = None,
 ) -> dict[Path, str]:
     """The ``truly-gone`` records holding a commit no ref reaches, or that cannot be judged.
 
@@ -763,28 +819,35 @@ def _unheld_detached_heads(
     the output is returned (path -> why), as is any git cannot answer for, and all
     of them when the rev-list fails or times out. Each is named in ``problems`` with the
     ``git branch <name> <sha>`` that lets the next run prune it. The caller locks
-    them so the prune skips them.
+    them so the prune skips them. ``extra`` (admin dir -> admin dir) names further
+    registrations git would prune that are not ``truly-gone`` records, judged the
+    same way and reported under their admin dir.
 
     Raises:
         _OutOfTime: When the deadline leaves too little for the check and the prune.
     """
     unheld: dict[Path, str] = {}
     commits: dict[Path, tuple[str, ...]] = {}
-    gone = [item for item in listing.classified if item.side is WorktreeSide.TRULY_GONE]
-    for index, item in enumerate(gone):
-        path = item.record.path
+    gone: list[tuple[Path, Path | None]] = []
+    for item in listing.classified:
+        if item.side is WorktreeSide.TRULY_GONE:
+            names = _admin_names_for(item.record.path, listing.common_git_dir)
+            only = listing.common_git_dir / _WORKTREES_DIR / names[0] if len(names) == 1 else None
+            gone.append((item.record.path, only))
+    gone.extend((key, admin) for key, admin in (extra or {}).items())
+    for index, (path, admin_dir) in enumerate(gone):
         # Later records are budgeted at their expected calls; one with more reflogs
         # finds less time left when its turn comes and is refused by `share`.
-        after = (len(gone) - index - 1) * _ADMIN_GIT_CALLS + _GIT_CALLS - 2
+        after = (len(gone) - index - 1) * _ADMIN_GIT_CALLS + _AFTER_RECORDS_CALLS
         step = budget.share(_ADMIN_FIXED_CALLS + after, "the reachability check")
 
         def step_for(calls: int, after: int = after) -> float:
             return budget.share(calls + after, "the reachability check")
 
         try:
-            found = _admin_commits(
-                repo, _admin_dir(listing.common_git_dir, item.record), step, step_for
-            )
+            if admin_dir is None:
+                raise FileNotFoundError(f"no single worktree admin entry names {path}")
+            found = _admin_commits(repo, admin_dir, step, step_for)
         except (OSError, ValueError) as exc:
             log_and_continue(
                 logger,
@@ -797,7 +860,7 @@ def _unheld_detached_heads(
             if found:
                 commits[path] = found
     if commits:
-        step = budget.share(_GIT_CALLS - 2, "the reachability check")
+        step = budget.share(_AFTER_RECORDS_CALLS, "the reachability check")
         every = tuple(dict.fromkeys(sha for shas in commits.values() for sha in shas))
         result = run_git(
             repo,
@@ -887,25 +950,46 @@ def _lift_lock(admin_dir: Path, reason: str | None) -> bool:
     return True
 
 
-def _release_held(
-    common_git_dir: Path, classified: tuple[ClassifiedWorktree, ...], held: list[Path], own: str
-) -> None:
-    """Lift this side's lock from every record in ``held``; log, never raise."""
-    wanted = set(held)
-    for item in classified:
-        if item.record.path in wanted:
-            try:
-                _lift_lock(_admin_dir(common_git_dir, item.record), own)
-            except OSError as exc:
-                log_and_continue(
-                    logger,
-                    exc,
-                    reason=(
-                        f"worktree_side: this side's spare lock on {item.record.path} stays "
-                        "until its next prune or the owner's removal; a lock left in place "
-                        "only delays a prune, and every other held lock must still be lifted"
-                    ),
-                )
+def _release_held(held: list[tuple[Path, Path]], own: str) -> None:
+    """Lift this side's lock from every ``(reported path, admin dir)`` in ``held``; never raise."""
+    for path, admin in held:
+        try:
+            _lift_lock(admin, own)
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    f"worktree_side: this side's spare lock on {path} stays "
+                    "until its next prune or the owner's removal; a lock left in place "
+                    "only delays a prune, and every other held lock must still be lifted"
+                ),
+            )
+
+
+def _unlisted_targets(listing: _Listing, would_prune: tuple[str, ...]) -> dict[Path, Path]:
+    """Admin dirs git would prune that no gone record of the listing stands for.
+
+    Keyed by the admin dir, which is also what a report names. A record classed
+    live whose ``.git`` file is missing, or one the listing cannot show at all
+    (an unusable ``gitdir`` file), is only found this way. Records of the other
+    side are left out: they are locked against the prune, not judged.
+    """
+    covered: set[str] = set()
+    for item in listing.classified:
+        if item.side is not WorktreeSide.LIVE:
+            covered.update(_admin_names_for(item.record.path, listing.common_git_dir))
+    root = listing.common_git_dir / _WORKTREES_DIR
+    return {root / name: root / name for name in would_prune if name not in covered}
+
+
+def _examined_names(listing: _Listing, extra: dict[Path, Path]) -> set[str]:
+    """Admin names whose commits this run checks: gone records and the unlisted ones."""
+    names = {admin.name for admin in extra.values()}
+    for item in listing.classified:
+        if item.side is WorktreeSide.TRULY_GONE:
+            names.update(_admin_names_for(item.record.path, listing.common_git_dir))
+    return names
 
 
 def release_spare_lock(repo: Path, record: WorktreeRecord, *, timeout: float) -> bool:
