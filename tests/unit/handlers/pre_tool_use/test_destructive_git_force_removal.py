@@ -17,7 +17,12 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import Decision, branch_cleanup, force_removal
+from claude_code_hooks_daemon.core import (
+    Decision,
+    branch_cleanup,
+    branch_delete_decision,
+    force_removal,
+)
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
@@ -110,10 +115,42 @@ class TestBranchDeleteHeldElsewhere:
             "git branch -D tagged",
         ],
     )
-    def test_a_tip_another_local_ref_holds_is_allowed(
+    def test_a_tip_only_a_local_ref_holds_is_denied(
         self, handler: DestructiveGitHandler, repo: Path, command: str
     ) -> None:
+        """A local branch or tag is no holder: only the default or a live remote branch is."""
+        rule, _reason = _deny(handler, command, repo)
+        assert rule == RuleID.GIT_BRANCH_FORCE_DELETE
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git branch -D inner",
+            "git branch -d --force inner",
+            "git update-ref -d refs/heads/inner",
+        ],
+    )
+    def test_a_tip_a_live_up_to_date_remote_branch_holds_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, command: str
+    ) -> None:
+        _git(repo, "init", "--bare", "-b", "main", str(repo.parent / "origin.git"))
+        _git(repo, "remote", "add", "origin", str(repo.parent / "origin.git"))
+        _git(repo, "push", "-q", "origin", "main", "outer")
+        _git(repo, "fetch", "-q", "origin")
         assert _allowed(handler, command, repo)
+
+    def test_a_remote_branch_that_is_not_up_to_date_is_no_holder(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        """The tracking ref is stale against the live remote: it proves nothing."""
+        origin = repo.parent / "origin.git"
+        _git(repo, "init", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "-q", "origin", "main", "outer")
+        _git(repo, "fetch", "-q", "origin")
+        _git(repo, "push", "-q", "--force", "origin", "main:outer")
+        rule, _reason = _deny(handler, "git branch -D inner", repo)
+        assert rule == RuleID.GIT_BRANCH_FORCE_DELETE
 
     def test_deleting_the_holder_in_the_same_command_is_denied(
         self, handler: DestructiveGitHandler, repo: Path
@@ -129,22 +166,26 @@ class TestBranchDeleteHeldElsewhere:
         _rule, reason = _deny(handler, "git branch -D inner && git branch -D outer", repo)
         assert "`inner`" in reason
 
-    def test_the_deny_states_the_commit_count(
+    def test_the_deny_names_the_branch_and_the_decisions_refusal(
         self, handler: DestructiveGitHandler, repo: Path
     ) -> None:
         _rule, reason = _deny(handler, "git branch -D solo", repo)
-        assert "1 commit" in reason
+        assert "`solo`" in reason
+        assert "branch-reject request" in reason
         assert BRANCH_LIMIT_PRINCIPLE in reason
 
     def test_containment_failure_denies(
         self, handler: DestructiveGitHandler, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """When git cannot answer the decision's questions the delete stays refused."""
+
         def broken(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
             return subprocess.CompletedProcess(["git", *args], 128, "", "boom")
 
-        monkeypatch.setattr(force_removal, "run_git", broken)
-        _rule, reason = _deny(handler, "git branch -D inner", repo)
-        assert "boom" in reason
+        monkeypatch.setattr(branch_delete_decision, "run_git", broken)
+        rule, reason = _deny(handler, "git branch -D inner", repo)
+        assert rule == RuleID.GIT_BRANCH_FORCE_DELETE
+        assert "`inner`" in reason
 
     def test_mode_off_trusts_only_remote_tracking_refs(
         self, handler: DestructiveGitHandler, repo: Path

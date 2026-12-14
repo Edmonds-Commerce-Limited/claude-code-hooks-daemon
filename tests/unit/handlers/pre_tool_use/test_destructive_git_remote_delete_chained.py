@@ -79,6 +79,11 @@ def test_a_remote_delete_chained_after_cleanup_is_refused_naming_the_canonical_f
     result = handler.handle(hook_input)
     assert result.decision == "deny"
     assert result.reason is not None
+    if index == 2 and branch == "unmerged":
+        # The local `git branch -D` is judged first: the only holder of the tip is the
+        # same-named remote branch, which is no holder, so the delete is refused there.
+        assert RuleID.GIT_BRANCH_FORCE_DELETE in result.reason
+        return
     assert RuleID.GIT_PUSH_DELETE_REMOTE in result.reason
     assert "git push <remote> --delete <branch>" in result.reason
 

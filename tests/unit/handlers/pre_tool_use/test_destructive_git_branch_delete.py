@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core import Decision, force_removal
+from claude_code_hooks_daemon.core import Decision, branch_delete_decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import destructive_git
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
@@ -107,13 +107,20 @@ class TestPushedBranchIsAllowed:
             "git branch -d -f pushed",
             "git branch --delete --force pushed",
             "git branch -fd pushed",
-            "git branch -D pushed pushed2",
             "git update-ref -d refs/heads/pushed",
             "git --no-pager branch -D pushed",
         ],
     )
     def test_allowed(self, handler: DestructiveGitHandler, work: Path, command: str) -> None:
+        """`pushed` is an ancestor of `pushed2`, a live remote branch outside the batch."""
         assert _allowed(handler, command, work)
+
+    def test_mutual_holders_in_one_batch_are_denied(
+        self, handler: DestructiveGitHandler, work: Path
+    ) -> None:
+        """A candidate never vouches for another: `pushed2` is the only holder of `pushed`."""
+        reason = _reason(handler, "git branch -D pushed pushed2", work)
+        assert "`pushed`" in reason and "`pushed2`" in reason
 
 
 class TestUnpushedBranchIsDenied:
@@ -130,7 +137,7 @@ class TestUnpushedBranchIsDenied:
     def test_mixed_list_names_only_the_unpushed_branch(
         self, handler: DestructiveGitHandler, work: Path
     ) -> None:
-        reason = _reason(handler, "git branch -D pushed local-only pushed2", work)
+        reason = _reason(handler, "git branch -D pushed local-only", work)
         assert "git merge --no-ff local-only" in reason
         assert "git merge --no-ff pushed" not in reason
 
@@ -215,6 +222,7 @@ class TestFailClosed:
             return subprocess.CompletedProcess(["git", *args], 127, "", "git missing")
 
         monkeypatch.setattr(destructive_git, "run_git", broken)
+        monkeypatch.setattr(branch_delete_decision, "run_git", broken)
         reason = _reason(handler, "git branch -D pushed", work)
         assert "pushed" in reason
 
@@ -229,7 +237,7 @@ class TestFailClosed:
         ) -> subprocess.CompletedProcess[str]:
             return subprocess.CompletedProcess(["git", *args], 128, "", "boom")
 
-        monkeypatch.setattr(force_removal, "run_git", containment_query_fails)
+        monkeypatch.setattr(branch_delete_decision, "run_git", containment_query_fails)
         assert "pushed" in _reason(handler, "git branch -D pushed", work)
 
     def test_a_bounded_timeout_is_passed_to_git(
