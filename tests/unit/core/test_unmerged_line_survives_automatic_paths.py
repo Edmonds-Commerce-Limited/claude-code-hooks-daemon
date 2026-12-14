@@ -18,7 +18,9 @@ path adopting a holder proof, and are not evidence for this fix.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     cleanup_after_merge,
     delete_remote_branches,
 )
+from claude_code_hooks_daemon.core.branch_handover import WORKTREE_GRACE_SECONDS
 from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_handed_over
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.core.remote_branch_proof import prove_remote_merged
@@ -91,11 +94,53 @@ def world(tmp_path: Path) -> tuple[Path, Path, Path]:
     return root, origin, tree
 
 
+_MERGED = "feat/done"
+
+
+@pytest.fixture
+def merged(world: tuple[Path, Path, Path]) -> Path:
+    """A positive control in the same world: ``feat/done`` is merged into the remote default.
+
+    It is pushed, merged into ``main`` with a merge commit that is pushed too, and
+    checked out in its own clean worktree (returned). The automatic paths MUST delete
+    it, so a path that silently does nothing cannot pass the survival assertions.
+    """
+    root, _origin, _tree = world
+    _commit_on(root, _MERGED, "main", "finished work")
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge feat/done", _MERGED)
+    _git(root, "push", "-q", "origin", "main")
+    _git(root, "fetch", "-q", "origin")
+    wt = root.parent / "wt-done"
+    _git(root, "worktree", "add", "-q", str(wt), _MERGED)
+    # The periodic sweep keeps a worktree touched within the last hour; this one is old.
+    admin = Path(_git(wt, "rev-parse", "--absolute-git-dir"))
+    long_ago = time.time() - 2 * WORKTREE_GRACE_SECONDS
+    for stale in (wt, admin / "logs" / "HEAD", admin / "index", admin / "HEAD"):
+        if stale.exists():
+            os.utime(stale, (long_ago, long_ago))
+    return wt
+
+
+def _local_branches(root: Path) -> set[str]:
+    return set(_git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").split())
+
+
+def _remote_branches(origin: Path) -> set[str]:
+    return set(_git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads").split())
+
+
 def _survives(root: Path, origin: Path, tree: Path) -> None:
     assert _git(root, "rev-parse", "--verify", "refs/heads/release/x")
     assert _git(origin, "rev-parse", "--verify", "refs/heads/release/x")
     assert (tree / "notes.txt").read_text() == "keep me"
     assert (tree / "untracked-dir" / "data.txt").read_text() == "keep me too"
+
+
+def _merged_local_gone(root: Path, wt: Path) -> None:
+    """The merged branch and its worktree are gone, the release line is not."""
+    assert _MERGED not in _local_branches(root)
+    assert not wt.exists()
+    assert "release/x" in _local_branches(root)
 
 
 def _config(declared: bool) -> BranchesConfig:
@@ -109,7 +154,7 @@ def _no_open_pull_requests(_repo: Path) -> frozenset[str]:
 class TestUnmergedLineSurvivesWhenUndeclared:
     """No integration line is declared, so only the fix branch could have vouched."""
 
-    def test_the_handed_over_sweep(self, world: tuple[Path, Path, Path]) -> None:
+    def test_the_handed_over_sweep(self, world: tuple[Path, Path, Path], merged: Path) -> None:
         root, origin, tree = world
         sweep_handed_over(
             root,
@@ -118,8 +163,11 @@ class TestUnmergedLineSurvivesWhenUndeclared:
             live_check=lambda _name, _tree: None,
         )
         _survives(root, origin, tree)
+        _merged_local_gone(root, merged)
 
-    def test_the_bulk_clean_with_the_remote(self, world: tuple[Path, Path, Path]) -> None:
+    def test_the_bulk_clean_with_the_remote(
+        self, world: tuple[Path, Path, Path], merged: Path
+    ) -> None:
         root, origin, tree = world
         clean_sweep(
             root,
@@ -129,12 +177,17 @@ class TestUnmergedLineSurvivesWhenUndeclared:
             live_check=lambda _name, _tree: None,
         )
         _survives(root, origin, tree)
+        _merged_local_gone(root, merged)
+        assert _MERGED not in _remote_branches(origin)
 
-    def test_the_cleanup_after_merge(self, world: tuple[Path, Path, Path]) -> None:
+    def test_the_cleanup_after_merge(self, world: tuple[Path, Path, Path], merged: Path) -> None:
         root, origin, tree = world
+        # A branch held by a worktree is only ever advised here, so the control is
+        # first released from its worktree: then the merged branch MUST be deleted.
+        _git(root, "worktree", "remove", str(merged))
         cleanup_after_merge(
             root,
-            ["release/x", "fix/y"],
+            ["release/x", "fix/y", _MERGED],
             config=_config(False),
             target="main",
             mode="act",
@@ -142,6 +195,7 @@ class TestUnmergedLineSurvivesWhenUndeclared:
             live_check=lambda _name, _tree: None,
         )
         _survives(root, origin, tree)
+        _merged_local_gone(root, merged)
 
 
 class TestRemoteDeleteIsRefused:
@@ -149,37 +203,45 @@ class TestRemoteDeleteIsRefused:
 
     @pytest.mark.parametrize("declared", [False, True])
     def test_the_remote_proof_refuses_it(
-        self, world: tuple[Path, Path, Path], declared: bool
+        self, world: tuple[Path, Path, Path], merged: Path, declared: bool
     ) -> None:
         root, origin, _tree = world
-        proof = prove_remote_merged(root, "origin", ["release/x"], "main", _config(declared))
-        assert proof.tips == {}
+        proof = prove_remote_merged(
+            root, "origin", ["release/x", _MERGED], "main", _config(declared)
+        )
+        assert set(proof.tips) == {_MERGED}
         assert "release/x" in proof.problems
         assert _git(origin, "rev-parse", "--verify", "refs/heads/release/x")
 
     @pytest.mark.parametrize("declared", [False, True])
     def test_the_leased_remote_delete_pushes_nothing(
-        self, world: tuple[Path, Path, Path], declared: bool
+        self, world: tuple[Path, Path, Path], merged: Path, declared: bool
     ) -> None:
         root, origin, tree = world
-        report = delete_remote_branches(root, _config(declared), "main", ["release/x"])
-        assert report.deleted_remote == ()
+        report = delete_remote_branches(root, _config(declared), "main", ["release/x", _MERGED])
+        assert report.deleted_remote == (f"origin/{_MERGED}",)
         assert report.skipped
+        assert _MERGED not in _remote_branches(origin)
         _survives(root, origin, tree)
 
     @pytest.mark.parametrize("declared", [False, True])
     def test_the_hook_judged_push_delete_is_denied(
-        self, world: tuple[Path, Path, Path], declared: bool
+        self, world: tuple[Path, Path, Path], merged: Path, declared: bool
     ) -> None:
         root, origin, _tree = world
         handler = DestructiveGitHandler()
         handler._branches = _config(declared)
-        hook_input: dict[str, Any] = {
-            "tool_name": "Bash",
-            "tool_input": {"command": "git push origin --delete release/x"},
-            "cwd": str(root),
-        }
-        assert handler.handle(hook_input).decision == "deny"
+
+        def judge(branch: str) -> str:
+            hook_input: dict[str, Any] = {
+                "tool_name": "Bash",
+                "tool_input": {"command": f"git push origin --delete {branch}"},
+                "cwd": str(root),
+            }
+            return handler.handle(hook_input).decision
+
+        assert judge("release/x") == "deny"
+        assert judge(_MERGED) == "allow"
         assert _git(origin, "rev-parse", "--verify", "refs/heads/release/x")
 
 
