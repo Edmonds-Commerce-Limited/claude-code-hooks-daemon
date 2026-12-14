@@ -18,5 +18,12 @@ The ref is pushed to the hosting service, so the seat label and reason are as pu
 so, and limits the reason to one short neutral line of at most 120 characters. The seat defaults to the git
 `user.name` of the clone and can be set with `--seat`.
 
-This release adds the ledger and the command. Wiring `ledger_refusal` into the delete routes, the pool count
-against `branches.wip.cap`, and the release-branch entry follow separately.
+This release adds the ledger and the command. Wiring `ledger_refusal` into the delete routes follows separately.
+
+Ledgered branches count against `branches.wip.cap`. The creation guard counts each ledgered branch once: one already
+counted as open work is not added again, and a ledgered name with no local or remote branch still counts as held
+wip. The guard reads the last local copy of the ledger and never fails a creation because of the ledger alone.
+`branch-preflight` prints `active wip: N (of cap M)` (with `(possibly stale)` when its fetch failed) and carries the
+same figures under `active_wip` in its `--json`. The `/release` procedure ledgers `release/<version>` (seat
+`release`, reason `release in progress`) when it cuts the branch; a failed ledger write is reported, not fatal. The
+sweep's own open-pool count does not yet include the ledger.

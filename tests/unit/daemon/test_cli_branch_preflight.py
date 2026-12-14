@@ -11,6 +11,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep
 from claude_code_hooks_daemon.core.branch_creation import (
     EXIT_CREATION_REFUSED,
@@ -253,6 +254,25 @@ def test_a_keep_on_one_branch_does_not_lift_the_mark_of_an_unkept_sibling_at_its
     out = capsys.readouterr().out
     assert code == 0, out
     assert "neither deleted nor kept" in out
+
+
+def test_the_active_wip_line_names_the_count_and_cap_and_marks_a_stale_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The remote of this project cannot be fetched, so the local copy is read and marked."""
+    project = _project(tmp_path, "  wip:\n    cap: 5\n")
+    add_active_wip(project, "held-elsewhere", "seat-a", "held on purpose", remote="origin")
+    _run(project, "fresh")
+    assert "active wip: 1 (of cap 5) (possibly stale)" in capsys.readouterr().out
+
+
+def test_json_carries_the_active_wip_count(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path, "  wip:\n    cap: 5\n")
+    _run(project, "--json")
+    document = json.loads(capsys.readouterr().out)
+    assert document["active_wip"] == {"count": 0, "cap": 5, "stale": True}
 
 
 def test_a_non_git_directory_is_an_error(tmp_path: Path) -> None:
