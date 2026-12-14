@@ -82,14 +82,14 @@ class TestParkAndKeepRemoteCalls:
 
 class TestRemoteBranchDelete:
     def test_the_lease_push_scales_to_the_ceiling(self, tmp_path: Path) -> None:
-        from claude_code_hooks_daemon.core import branch_cleanup
+        from claude_code_hooks_daemon.core import branch_delete_exec
 
         seen: dict[str, float] = {}
         with (
-            patch.object(branch_cleanup, "run_git", _recorder(seen)),
+            patch.object(branch_delete_exec, "run_git", _recorder(seen)),
             patch(_LOAD_PATH, return_value=_SATURATED),
         ):
-            branch_cleanup.push_leased_deletes(tmp_path, "origin", {"b": "a" * 40})
+            branch_delete_exec.push_leased_deletes(tmp_path, "origin", {"b": "a" * 40})
         assert seen == {"push": Timeout.GIT_FETCH_SESSION_MAX}
 
 

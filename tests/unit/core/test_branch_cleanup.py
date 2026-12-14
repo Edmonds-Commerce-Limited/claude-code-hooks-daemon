@@ -800,7 +800,7 @@ class TestDeleteIfMerged:
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
         assert report.deleted == ()
         assert "release/1" in _branches(repo)
-        assert "protected" in report.skipped[0]
+        assert "integration line not yet merged" in report.skipped[0]
 
     def test_an_unmerged_work_branch_is_refused_as_not_merged(self, repo: Path) -> None:
         _unproven(repo, "feat")
