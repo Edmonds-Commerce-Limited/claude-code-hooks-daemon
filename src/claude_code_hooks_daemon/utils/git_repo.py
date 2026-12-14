@@ -414,12 +414,12 @@ def run_git(
         timeout = min(timeout, remaining)
     if args[:1] == (_FETCH,):
         guarded = (_FETCH, NO_AUTO_MAINTENANCE_FETCH_FLAG, *args[1:])
-        result = _spawn_git(_git_argv(cwd, guarded), stdin_text, timeout, child_env)
+        result = _spawn_git(cwd, guarded, stdin_text, timeout, child_env)
         # A git older than 2.29 does not know the flag; ``gc.auto=0`` still holds there.
         if result.returncode == _GIT_USAGE_ERROR and _FETCH_FLAG_NAME in result.stderr:
-            return _spawn_git(_git_argv(cwd, args), stdin_text, timeout, child_env)
+            return _spawn_git(cwd, args, stdin_text, timeout, child_env)
         return result
-    return _spawn_git(_git_argv(cwd, args), stdin_text, timeout, child_env)
+    return _spawn_git(cwd, args, stdin_text, timeout, child_env)
 
 
 def _git_argv(cwd: Path, args: Sequence[str]) -> list[str]:
@@ -428,9 +428,14 @@ def _git_argv(cwd: Path, args: Sequence[str]) -> list[str]:
 
 
 def _spawn_git(
-    argv: list[str], stdin_text: str | None, timeout: float, child_env: Mapping[str, str]
+    cwd: Path,
+    args: Sequence[str],
+    stdin_text: str | None,
+    timeout: float,
+    child_env: Mapping[str, str],
 ) -> subprocess.CompletedProcess[str]:
-    """Run one prepared git argv; a failure to run is reported, never raised."""
+    """Run ``git -C <cwd> <args>``; a failure to run is reported, never raised."""
+    argv = _git_argv(cwd, args)
     try:
         return subprocess.run(  # nosec B603 B607 — fixed argv, no shell, trusted binary
             argv,

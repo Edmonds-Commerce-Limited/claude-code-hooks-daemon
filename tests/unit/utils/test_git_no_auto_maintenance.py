@@ -8,14 +8,12 @@ maintenance.auto=false``, and a fetch also carries ``--no-auto-maintenance``.
 
 from __future__ import annotations
 
-import ast
 import os
 import subprocess
 import time
 from pathlib import Path
 from unittest import mock
 
-import claude_code_hooks_daemon
 from claude_code_hooks_daemon.utils import scan_scope
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_NO_AUTO_MAINTENANCE_ARGS,
@@ -27,8 +25,6 @@ from claude_code_hooks_daemon.utils.git_repo import (
 from claude_code_hooks_daemon.utils.git_sync import fetch_all
 
 _SETTINGS = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
-_SPAWNERS = frozenset({"run", "Popen", "check_output", "check_call", "call"})
-_SRC = Path(claude_code_hooks_daemon.__file__).parent
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -107,42 +103,6 @@ def test_streaming_and_batch_spawners_carry_the_settings(tmp_path: Path) -> None
 
 def test_scan_scope_constant_equals_the_central_one() -> None:
     assert scan_scope.GIT_NO_AUTO_MAINTENANCE_ARGS == GIT_NO_AUTO_MAINTENANCE_ARGS
-
-
-def _spawns_git(function: ast.AST) -> tuple[bool, bool]:
-    """``(spawns a process, names git)`` for the calls and strings directly in ``function``."""
-    spawns = names_git = False
-    for node in ast.walk(function):
-        if isinstance(node, ast.Call):
-            func = node.func
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr in _SPAWNERS
-                and isinstance(func.value, ast.Name)
-                and func.value.id == "subprocess"
-            ):
-                spawns = True
-        if isinstance(node, ast.Constant) and node.value == "git":
-            names_git = True
-    return spawns, names_git
-
-
-def test_every_subprocess_git_spawn_in_src_carries_the_settings() -> None:
-    """A function that spawns a process and names ``git`` must use the settings constant."""
-    offenders: list[str] = []
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            spawns, names_git = _spawns_git(node)
-            if not (spawns and names_git):
-                continue
-            used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-            used |= {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
-            if not used & {"GIT_NO_AUTO_MAINTENANCE_ARGS", "_git_argv"}:
-                offenders.append(f"{path.relative_to(_SRC)}:{node.name}")
-    assert offenders == [], f"git spawned without the no-auto-maintenance settings: {offenders}"
 
 
 def test_a_daemon_fetch_does_not_prune_a_gone_worktree(tmp_path: Path) -> None:

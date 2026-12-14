@@ -473,3 +473,45 @@ class TestBranchStepFailures:
             _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
         assert _has_branch(main_repo, _ELIGIBLE)
         assert "for-each-ref failed" in caplog.text
+
+
+class TestOwnRecordKept:
+    """A removal deletes the worktree's own refs, so a commit only they hold keeps it."""
+
+    @staticmethod
+    def _unique_commit(repo: Path, wt: Path, ref: str) -> str:
+        sha = subprocess.run(
+            ["git", "-C", str(wt), "commit-tree", "-p", "HEAD", "-m", "work", "HEAD^{tree}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        subprocess.run(["git", "-C", str(wt), "update-ref", ref, sha], check=True)
+        return sha
+
+    @pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad"])
+    def test_a_per_worktree_ref_commit_keeps_the_worktree(
+        self, repo: Path, ref: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        wt = _add_worktree(repo, "agent-own-ref")
+        sha = self._unique_commit(repo, wt, ref)
+        with caplog.at_level("WARNING"):
+            result = WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert result.to_json(EventType.WORKTREE_REMOVE.value) == {}
+        assert wt.exists()
+        assert wt.name in _worktree_list(repo)
+        assert "held only by its own record" in caplog.text
+        subprocess.run(["git", "-C", str(wt), "cat-file", "-e", f"{sha}^{{commit}}"], check=True)
+
+    def test_an_unreadable_record_keeps_the_worktree(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt = _add_worktree(repo, "agent-unreadable")
+        monkeypatch.setattr(wrh, "unique_commit_reason", lambda *_a, **_k: "it could not be read")
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert wt.exists()
+
+    def test_a_worktree_with_nothing_unique_is_still_removed(self, repo: Path) -> None:
+        wt = _add_worktree(repo, "agent-nothing-unique")
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert not wt.exists()
