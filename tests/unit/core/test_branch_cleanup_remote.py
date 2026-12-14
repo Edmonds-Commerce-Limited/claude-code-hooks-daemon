@@ -218,7 +218,7 @@ class TestRemoteRecovery:
     ) -> None:
         tip = _pushed(repo, "feat", merge=True)
         report = _sweep(repo, tmp_path)
-        assert f"feat at {tip[:12]}, held by main" in report.commands
+        assert f"feat at {tip[:12]}, held by origin/main" in report.commands
         assert f"origin/feat at {tip[:12]}, held by origin/main" in report.commands
         assert not any("git push" in line or "git branch" in line for line in report.commands)
 

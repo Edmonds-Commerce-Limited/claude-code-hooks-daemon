@@ -16,8 +16,20 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core import branch_handover
-from claude_code_hooks_daemon.core.active_wip import add_active_wip
+from claude_code_hooks_daemon.core import branch_cleanup, branch_handover
+from claude_code_hooks_daemon.core.active_wip import (
+    ActiveWipError,
+    WriteResult,
+    active_wip_entries,
+    add_active_wip,
+)
+from claude_code_hooks_daemon.core.branch_cleanup import (
+    clean_sweep,
+    cleanup_after_merge,
+    clear_release_ledger,
+    delete_if_merged,
+    release_kept_branch,
+)
 from claude_code_hooks_daemon.core.branch_delete_decision import DeleteDecision, detach_for_delete
 from claude_code_hooks_daemon.core.branch_handover import (
     WORKTREE_GRACE_SECONDS,
@@ -25,6 +37,9 @@ from claude_code_hooks_daemon.core.branch_handover import (
     handed_over,
     remove_handed_over,
 )
+from claude_code_hooks_daemon.core.branch_inventory import Pool, build_inventory
+from claude_code_hooks_daemon.core.branch_sweep import ledger_extra, pool_count
+from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
 from claude_code_hooks_daemon.core.worktree_reaping import landed_proof_fn
 
 _CONFIG = BranchesConfig()
@@ -256,3 +271,258 @@ class TestLedgerUnavailable:
 
         assert removal.local == ()
         assert _has(merged, "done")
+
+    def test_the_cleanup_deletes_nothing(self, merged: Path) -> None:
+        report = delete_if_merged(merged, "done", config=_CONFIG, default="main")
+
+        assert report.deleted == ()
+        assert "ledger" in report.skipped[0]
+        assert _has(merged, "done")
+
+    def test_the_bulk_clean_deletes_nothing(self, merged: Path) -> None:
+        report = clean_sweep(merged, _CONFIG, dry_run=False, live_check=_idle)
+
+        assert report.deleted == ()
+        assert _has(merged, "done")
+
+
+def _idle(_name: str, _tree: Path | None) -> str | None:
+    return None
+
+
+def _other_processes() -> dict[int, Path]:
+    """A readable process table with nothing inside any worktree."""
+    return {1: Path("/")}
+
+
+class TestCleanupRoutesKeepThe0450Shape:
+    @pytest.fixture
+    def shaped(self, repo: Path) -> Path:
+        _commit(repo, "release/x", "main", "release work")
+        _push(repo, "release/x")
+        _commit(repo, "fix", "release/x", "fix on the release")
+        _push(repo, "fix")
+        _tree(repo, "release/x")
+        return repo
+
+    def test_every_cleanup_route_leaves_everything_intact(self, shaped: Path) -> None:
+        for name in ("release/x", "fix"):
+            report = delete_if_merged(shaped, name, config=_CONFIG, default="main")
+            assert report.deleted == ()
+        clean_sweep(shaped, _CONFIG, dry_run=False, live_check=_idle)
+
+        assert _has(shaped, "release/x")
+        assert _has(shaped, "fix")
+        assert _on_remote(shaped, "release/x")
+        assert _on_remote(shaped, "fix")
+
+
+class TestCleanupHolderProof:
+    def _held(self, repo: Path) -> None:
+        _commit(repo, "feat", "main", "feat work")
+        _push(repo, "feat")
+        _commit(repo, "feature", "feat", "more work on top")
+        _push(repo, "feature")
+
+    def test_a_branch_held_by_an_up_to_date_remote_branch_is_deleted_locally(
+        self, repo: Path
+    ) -> None:
+        self._held(repo)
+
+        report = delete_if_merged(repo, "feat", config=_CONFIG, default="main")
+
+        assert report.deleted == ("feat",)
+        assert not _has(repo, "feat")
+        assert _has(repo, "feature")
+        assert _on_remote(repo, "feat")
+
+    def test_a_stale_holder_proves_nothing(self, repo: Path) -> None:
+        self._held(repo)
+        other = repo.parent / "other"
+        _git(repo.parent, "clone", "-q", str(repo.parent / "remote.git"), str(other))
+        _git(other, "config", "user.email", "t@example.com")
+        _git(other, "config", "user.name", "t")
+        _git(other, "checkout", "-q", "-B", "feature", "origin/main")
+        _git(other, "commit", "-q", "--allow-empty", "-m", "rewritten")
+        _git(other, "push", "-q", "--force", "origin", "feature")
+
+        report = delete_if_merged(repo, "feat", config=_CONFIG, default="main")
+
+        assert report.deleted == ()
+        assert _has(repo, "feat")
+
+    def test_a_holder_proven_branch_checked_out_in_a_worktree_is_kept(self, repo: Path) -> None:
+        self._held(repo)
+        _tree(repo, "feat")
+
+        report = delete_if_merged(repo, "feat", config=_CONFIG, default="main")
+
+        assert report.deleted == ()
+        assert _has(repo, "feat")
+
+
+class TestIdleDefaultProvenWorktree:
+    def test_the_branch_is_detached_then_deleted_and_the_worktree_stays(self, repo: Path) -> None:
+        _commit(repo, "done", "main", "done work")
+        _push(repo, "done")
+        _merge_into_main(repo, "done")
+        tree = _tree(repo, "done")
+
+        note = release_kept_branch(
+            repo, tree, config=_CONFIG, default="main", process_cwds=_other_processes
+        )
+
+        assert note is not None
+        assert not _has(repo, "done")
+        assert tree.exists()
+        assert _git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+
+    def test_a_holder_proven_branch_is_not_detached(self, repo: Path) -> None:
+        _commit(repo, "feat", "main", "feat work")
+        _push(repo, "feat")
+        _commit(repo, "feature", "feat", "more work on top")
+        _push(repo, "feature")
+        tree = _tree(repo, "feat")
+
+        note = release_kept_branch(
+            repo, tree, config=_CONFIG, default="main", process_cwds=_other_processes
+        )
+
+        assert note is None
+        assert _has(repo, "feat")
+        assert _git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "feat"
+
+
+class TestLedgeredBranchSurvivesTheCleanupRoutes:
+    @pytest.fixture
+    def ledgered(self, repo: Path) -> Path:
+        _commit(repo, "wip", "main", "wip work")
+        _push(repo, "wip")
+        _merge_into_main(repo, "wip")
+        add_active_wip(repo, "wip", "seat-a", "still being worked on")
+        return repo
+
+    def test_the_cleanup_keeps_it(self, ledgered: Path) -> None:
+        report = delete_if_merged(ledgered, "wip", config=_CONFIG, default="main")
+
+        assert report.deleted == ()
+        assert "active wip" in report.skipped[0]
+        assert _has(ledgered, "wip")
+
+    def test_the_bulk_clean_keeps_it(self, ledgered: Path) -> None:
+        report = clean_sweep(ledgered, _CONFIG, dry_run=False, live_check=_idle)
+
+        assert report.deleted == ()
+        assert _has(ledgered, "wip")
+
+    def test_the_cleanup_after_a_merge_keeps_it(self, ledgered: Path) -> None:
+        report = cleanup_after_merge(
+            ledgered, ["wip"], config=_CONFIG, target="main", mode="act", default="main"
+        )
+
+        assert report.deleted == ()
+        assert _has(ledgered, "wip")
+
+    def test_the_release_of_a_kept_worktree_keeps_it(self, ledgered: Path) -> None:
+        tree = _tree(ledgered, "wip")
+
+        note = release_kept_branch(
+            ledgered, tree, config=_CONFIG, default="main", process_cwds=_other_processes
+        )
+
+        assert note is None
+        assert _has(ledgered, "wip")
+
+    def test_the_idle_reaper_keeps_its_worktree(self, ledgered: Path) -> None:
+        tree = ledgered.parent / "agent-wip"
+        _git(ledgered, "worktree", "add", "-q", str(tree), "wip")
+
+        removal = reap_idle_agent_worktrees(
+            ledgered,
+            _CONFIG,
+            "main",
+            keep=(),
+            process_cwds=_other_processes,
+            now=_LATER,
+            untracked=ledgered.parent / "untracked",
+        )
+
+        assert removal.worktrees == ()
+        assert tree.exists()
+
+    def test_the_sweep_keeps_it(self, ledgered: Path) -> None:
+        removal = _sweep(ledgered)
+
+        assert "wip" not in removal.local
+        assert _has(ledgered, "wip")
+
+
+class TestPoolCountChargesTheLedger:
+    def test_a_ledgered_branch_outside_the_open_pool_adds_to_the_open_count(
+        self, repo: Path
+    ) -> None:
+        _commit(repo, "wip", "main", "wip work")
+        _push(repo, "wip")
+        _merge_into_main(repo, "wip")
+        add_active_wip(repo, "wip", "seat-a", "still being worked on")
+        inventory = build_inventory(repo, _CONFIG)
+
+        extra = ledger_extra(repo, inventory)
+
+        assert extra == 1
+        assert pool_count(inventory, Pool.OPEN, ledger_extra=extra) == (
+            pool_count(inventory, Pool.OPEN) + 1
+        )
+
+    def test_a_branch_already_in_the_open_pool_is_not_charged_twice(self, repo: Path) -> None:
+        _commit(repo, "open", "main", "unmerged work")
+        _push(repo, "open")
+        add_active_wip(repo, "open", "seat-a", "still being worked on")
+        inventory = build_inventory(repo, _CONFIG)
+
+        assert ledger_extra(repo, inventory) == 0
+
+    def test_without_a_ledger_nothing_is_added(self, repo: Path) -> None:
+        assert ledger_extra(repo, build_inventory(repo, _CONFIG)) == 0
+
+
+class TestReleaseLedgerEntry:
+    def test_the_entry_of_a_deleted_release_branch_is_cleared(self, repo: Path) -> None:
+        add_active_wip(repo, "release/1.0", "seat-a", "cutting the release")
+
+        note = clear_release_ledger(repo, _CONFIG, "release/1.0")
+
+        assert note is None
+        assert all(e.branch != "release/1.0" for e in active_wip_entries(repo))
+
+    def test_a_branch_that_is_not_ledgered_is_no_failure(self, repo: Path) -> None:
+        assert clear_release_ledger(repo, _CONFIG, "release/1.0") is None
+
+    def test_another_branch_is_left_alone(self, repo: Path) -> None:
+        add_active_wip(repo, "wip", "seat-a", "still being worked on")
+
+        assert clear_release_ledger(repo, _CONFIG, "wip") is None
+        assert [e.branch for e in active_wip_entries(repo)] == ["wip"]
+
+    def test_a_failing_ledger_write_is_reported_and_never_raises(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken(*_args: object, **_kwargs: object) -> object:
+            raise ActiveWipError("the ledger cannot be written")
+
+        monkeypatch.setattr(branch_cleanup, "clear_active_wip", broken)
+
+        note = clear_release_ledger(repo, _CONFIG, "release/1.0")
+
+        assert note is not None
+        assert "release/1.0" in note
+        assert "cannot be written" in note
+
+    def test_a_refused_push_is_reported(self, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        refused = WriteResult(False, "the remote refused it", "retry it")
+        monkeypatch.setattr(branch_cleanup, "clear_active_wip", lambda *_a, **_k: refused)
+
+        note = clear_release_ledger(repo, _CONFIG, "release/1.0")
+
+        assert note is not None
+        assert "the remote refused it" in note

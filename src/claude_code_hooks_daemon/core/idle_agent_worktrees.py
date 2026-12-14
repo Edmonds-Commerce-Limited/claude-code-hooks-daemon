@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     removal_blockers,
     removal_regenerable,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
 from claude_code_hooks_daemon.core.branch_handover import (
     WORKTREE_GRACE_SECONDS,
     HandoverReadError,
@@ -150,6 +151,8 @@ def reap_idle_agent_worktrees(
             logger.info("idle agent worktree kept %s", line)
         return HandoverRemoval(kept=tuple(unknown))
     containment = _Containment(repo, config)
+    # A branch on the active-wip ledger keeps its worktree too: the ledger is read once.
+    (refusals,) = standard_refusals(repo, remote=config.remote)
     live: Mapping[str, str] | None = None
     removed: list[Path] = []
     kept: list[str] = []
@@ -162,6 +165,9 @@ def reap_idle_agent_worktrees(
             record.branch is not None and record.branch in holds.branches
         ):
             kept.append(f"{path}: a running work-queue agent owns it")
+            continue
+        if record.branch is not None and (ledgered := refusals(record.branch)) is not None:
+            kept.append(f"{path}: {ledgered}")
             continue
         reason = _keep_reason(repo, config, path, record.branch, head, keep, process_cwds, clock)
         if reason is not None:

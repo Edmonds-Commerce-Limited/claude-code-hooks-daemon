@@ -57,6 +57,13 @@ def project(tmp_path: Path) -> Path:
     (path / ".gitignore").write_text("untracked/\n.claude/worktrees/\n", encoding="utf-8")
     _git(path, "add", ".gitignore")
     _git(path, "commit", "-q", "-m", "base")
+    # The remote default is the proof every delete accepts: an agent's fresh branch at its
+    # tip is proven merged there, so only the checked-out guard can keep it.
+    bare = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
+    _git(path, "remote", "add", "origin", str(bare))
+    _git(path, "push", "-q", "origin", "main")
+    _git(path, "fetch", "-q", "origin")
     return path
 
 

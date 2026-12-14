@@ -26,9 +26,8 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     render,
     worktree_blockers,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import DeleteDecision
 from claude_code_hooks_daemon.daemon.branch_safety import (
-    TIER_UNPROVEN,
-    BranchClassification,
     DeletionReport,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -79,11 +78,13 @@ def repo(tmp_path: Path) -> Path:
     return path
 
 
-def _merged(repo: Path, name: str) -> str:
+def _merged(repo: Path, name: str, *, publish: bool = True) -> str:
     _git(repo, "checkout", "-b", name)
     _commit(repo, f"{name.replace('/', '-')}.txt", f"{name}\n", f"Add {name}")
     _git(repo, "checkout", "main")
     _git(repo, "merge", "--no-ff", "-m", f"Merge {name}", name)
+    if publish:
+        _publish_default(repo)
     return _git(repo, "rev-parse", f"refs/heads/{name}").strip()
 
 
@@ -104,8 +105,9 @@ def _unproven(repo: Path, name: str) -> None:
 def _publish_default(repo: Path) -> None:
     """Give ``repo`` a bare origin holding ``main`` as it is now, with its tracking ref fetched."""
     bare = repo.parent / "origin.git"
-    _git(repo.parent, "init", "--bare", "-b", "main", str(bare))
-    _git(repo, "remote", "add", "origin", str(bare))
+    if not bare.exists():
+        _git(repo.parent, "init", "--bare", "-b", "main", str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
     _git(repo, "push", "--quiet", "origin", "main")
     _git(repo, "fetch", "--quiet", "origin")
 
@@ -123,8 +125,8 @@ class TestPolicy:
         assert policy_refusal("develop", _CONFIG, "main") is not None
         assert policy_refusal("feature", _CONFIG, "main") is None
 
-    def test_an_integration_line_is_judged_by_proof_not_refused_by_name(self) -> None:
-        assert policy_refusal("release/1.0", _CONFIG, "main") is None
+    def test_a_release_line_is_refused_by_name(self) -> None:
+        assert policy_refusal("release/1.0", _CONFIG, "main") is not None
 
     def test_merge_target_must_be_default_or_a_line(self) -> None:
         assert merge_target_qualifies("main", _CONFIG, "main") is True
@@ -438,7 +440,7 @@ class TestCleanupAfterMerge:
         report = cleanup_after_merge(repo, ["feat"], config=_CONFIG, target="main", mode="act")
         assert report.deleted == ("feat",)
         assert "feat" not in _branches(repo)
-        assert f"feat at {tip[:12]}, held by main" in report.commands
+        assert f"feat at {tip[:12]}, held by origin/main" in report.commands
         assert not any("git branch" in line or "git push" in line for line in report.commands)
 
     def test_advise_deletes_nothing_and_names_the_command(self, repo: Path) -> None:
@@ -459,11 +461,12 @@ class TestCleanupAfterMerge:
         assert path.is_dir()
         assert f"git worktree remove {path}" in report.commands
 
-    def test_patch_equivalent_points_at_the_sweep(self, repo: Path) -> None:
+    def test_a_patch_equivalent_branch_is_not_deleted(self, repo: Path) -> None:
         _patch_equivalent(repo, "picked")
+        _publish_default(repo)
         report = cleanup_after_merge(repo, ["picked"], config=_CONFIG, target="main", mode="act")
         assert report.deleted == ()
-        assert daemon_cli_command_for_docs("branch-sweep", "--clean", "--apply") in report.commands
+        assert "picked" in _branches(repo)
 
     def test_an_exempt_branch_is_skipped(self, repo: Path) -> None:
         _merged(repo, "users/alice")
@@ -474,10 +477,8 @@ class TestCleanupAfterMerge:
         assert report.skipped
 
     def test_the_remote_delete_is_pointed_at_never_run(self, repo: Path, tmp_path: Path) -> None:
-        bare = tmp_path / "remote.git"
-        _git(tmp_path, "init", "--quiet", "--bare", str(bare))
-        _git(repo, "remote", "add", "origin", str(bare))
         _merged(repo, "feat")
+        bare = tmp_path / "origin.git"
         _git(repo, "push", "--quiet", "origin", "feat")
         report = cleanup_after_merge(repo, ["feat"], config=_CONFIG, target="main", mode="act")
         assert any("origin/feat is not proven" in c for c in report.commands)
@@ -496,14 +497,11 @@ class TestCleanupAfterMerge:
         assert "release/1" in _branches(repo)
         assert any("integration line" in line for line in report.skipped)
 
-    def test_a_line_merged_into_the_default_is_deleted_with_its_report_line(
-        self, repo: Path
-    ) -> None:
-        tip = _merged(repo, "release/1")
+    def test_a_line_merged_into_the_default_is_kept(self, repo: Path) -> None:
+        _merged(repo, "release/1")
         report = cleanup_after_merge(repo, ["release/1"], config=_CONFIG, target="main", mode="act")
-        assert report.deleted == ("release/1",)
-        assert f"release/1 at {tip[:12]}, held by main" in report.commands
-        assert "release/1" not in _branches(repo)
+        assert report.deleted == ()
+        assert "release/1" in _branches(repo)
 
     def test_the_resolved_default_is_never_deleted_when_the_target_is_a_line(
         self, repo: Path
@@ -528,19 +526,18 @@ class TestCleanSweep:
         assert "feat" in _branches(repo)
         assert any("feat" in line for line in report.commands)
 
-    def test_merged_reports_a_holder_and_patch_equivalent_keeps_its_restore_line(
+    def test_merged_reports_a_holder_and_a_patch_equivalent_branch_stays(
         self, repo: Path, tmp_path: Path
     ) -> None:
         feat_tip = _merged(repo, "feat")
         _patch_equivalent(repo, "picked")
-        picked_tip = _git(repo, "rev-parse", "refs/heads/picked").strip()
+        _publish_default(repo)
         _unproven(repo, "novel")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
-        assert set(report.deleted) == {"feat", "picked"}
-        assert "novel" in _branches(repo)
-        assert f"feat at {feat_tip[:12]}, held by main" in report.commands
-        assert f"git branch picked {picked_tip}" in report.commands
-        assert not any(line.startswith("git branch feat") for line in report.commands)
+        assert report.deleted == ("feat",)
+        assert {"novel", "picked"} <= _branches(repo)
+        assert f"feat at {feat_tip[:12]}, held by origin/main" in report.commands
+        assert not any(line.startswith("git branch") for line in report.commands)
 
     def test_a_young_branch_at_an_older_main_commit_is_never_deleted(
         self, repo: Path, tmp_path: Path
@@ -606,12 +603,12 @@ class TestCleanSweep:
         self, repo: Path, tmp_path: Path
     ) -> None:
         """Removing a worktree needs the REMOTE default to hold the tip, read at the removal."""
-        _merged(repo, "feat")
+        _merged(repo, "feat", publish=False)
         path = _worktree(repo, "feat")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
         assert report.removed_worktrees == ()
         assert path.exists()
-        assert any("not merged into the default" in line for line in report.skipped)
+        assert "feat" in _branches(repo)
 
     def test_blockers_are_capped_with_a_count(self, repo: Path, tmp_path: Path) -> None:
         _merged(repo, "feat")
@@ -722,10 +719,12 @@ class TestFailuresAndEdges:
     ) -> None:
         _merged(repo, "feat")
 
-        def unproven(_repo: Path, name: str, **_kwargs: object) -> BranchClassification:
-            return BranchClassification(name=name, tier=TIER_UNPROVEN, detail="nope")
+        def unproven(
+            _repo: Path, _config: BranchesConfig, _default: str, names: list[str], **_kw: object
+        ) -> dict[str, DeleteDecision]:
+            return {n: DeleteDecision(n, False, refusal="nope", unproven=True) for n in names}
 
-        monkeypatch.setattr(branch_cleanup, "classify_branch", unproven)
+        monkeypatch.setattr(branch_cleanup, "decide_local_batch", unproven)
         report = clean_sweep(repo, _CONFIG, dry_run=False)
         assert report.deleted == ()
         assert report.skipped == ("feat: nope",)
@@ -752,7 +751,7 @@ class TestFailuresAndEdges:
         bare = tmp_path / "remote.git"
         _git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(bare))
         _git(repo, "remote", "add", "origin", str(bare))
-        _merged(repo, "feat")
+        _merged(repo, "feat", publish=False)
         _git(repo, "push", "--quiet", "origin", "feat")
         # Merged only into the LOCAL main, which the remote does not have: the remote
         # copy is the only one there, so no delete line is printed (Plan 00626).
@@ -776,10 +775,10 @@ class TestDeleteIfMerged:
         tip = _merged(repo, "feat")
         report = branch_cleanup.delete_if_merged(repo, "feat", config=_CONFIG, default="main")
         assert report.deleted == ("feat",)
-        assert report.commands == (f"feat at {tip[:12]}, held by main",)
+        assert report.commands == (f"feat at {tip[:12]}, held by origin/main",)
         assert "feat" not in _branches(repo)
 
-    def test_a_branch_merged_into_an_integration_line_is_deleted(self, repo: Path) -> None:
+    def test_a_branch_merged_only_into_an_integration_line_is_kept(self, repo: Path) -> None:
         _git(repo, "checkout", "-b", "release/1")
         _git(repo, "checkout", "main")
         _unproven(repo, "feat")
@@ -787,24 +786,28 @@ class TestDeleteIfMerged:
         _git(repo, "merge", "--no-ff", "-m", "Merge feat", "feat")
         _git(repo, "checkout", "main")
         report = branch_cleanup.delete_if_merged(repo, "feat", config=_CONFIG, default="main")
-        assert report.deleted == ("feat",)
+        assert report.deleted == ()
+        assert "feat" in _branches(repo)
 
-    def test_a_line_merged_into_the_default_is_deleted(self, repo: Path) -> None:
-        tip = _merged(repo, "release/1")
+    def test_a_line_merged_into_the_default_is_kept(self, repo: Path) -> None:
+        _merged(repo, "release/1")
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
-        assert report.deleted == ("release/1",)
-        assert report.commands == (f"release/1 at {tip[:12]}, held by main",)
-        assert "release/1" not in _branches(repo)
+        assert report.deleted == ()
+        assert "release/1" in _branches(repo)
 
-    def test_an_unmerged_line_is_refused_as_not_yet_merged_into_the_default(
-        self, repo: Path
-    ) -> None:
+    def test_an_unmerged_line_is_refused_as_protected(self, repo: Path) -> None:
         _unproven(repo, "release/1")
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
         assert report.deleted == ()
         assert "release/1" in _branches(repo)
-        assert "integration line" in report.skipped[0]
-        assert "not yet merged into" in report.skipped[0]
+        assert "protected" in report.skipped[0]
+
+    def test_an_unmerged_work_branch_is_refused_as_not_merged(self, repo: Path) -> None:
+        _unproven(repo, "feat")
+        report = branch_cleanup.delete_if_merged(repo, "feat", config=_CONFIG, default="main")
+        assert report.deleted == ()
+        assert "feat" in _branches(repo)
+        assert "not merged" in report.skipped[0]
 
     def test_a_line_merged_only_into_another_line_is_refused(self, repo: Path) -> None:
         _unproven(repo, "release/1")
@@ -814,7 +817,6 @@ class TestDeleteIfMerged:
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
         assert report.deleted == ()
         assert {"release/1", "release/2"} <= _branches(repo)
-        assert "not yet merged into" in report.skipped[0]
 
     def test_a_patch_equivalent_line_is_not_deleted(self, repo: Path) -> None:
         _patch_equivalent(repo, "release/1")

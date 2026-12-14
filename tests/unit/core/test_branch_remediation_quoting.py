@@ -122,7 +122,7 @@ class TestCleanupAfterMergeCommands:
         tip = _git(repo, "rev-parse", f"refs/heads/{_NAME}")
         report = cleanup_after_merge(repo, [_NAME], config=_CONFIG, target="main", mode="act")
         assert report.deleted == (_NAME,), report.skipped
-        assert report.commands == (f"{_NAME} at {tip[:12]}, held by main",)
+        assert report.commands == (f"{_NAME} at {tip[:12]}, held by origin/main",)
 
     def test_the_restore_line_of_a_non_merged_delete_round_trips(
         self, spaced: tuple[Path, Path]
