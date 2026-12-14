@@ -550,6 +550,18 @@ class TestSharedFooterHelper:
 
         assert result.reason is None
 
+    def test_helper_omits_footer_for_a_handler_that_cannot_be_switched_off(self) -> None:
+        from claude_code_hooks_daemon.core.router import inject_config_key_footer
+
+        class _NoDisable(_StubFooterHandler):
+            advertises_disable = False
+
+        result = HookResult.deny(reason="Blocked")
+
+        inject_config_key_footer(result, "pre_tool_use", _NoDisable("my_handler"))
+
+        assert result.reason == "Blocked"
+
     def test_helper_skips_none_handler(self) -> None:
         from claude_code_hooks_daemon.core.router import inject_config_key_footer
 

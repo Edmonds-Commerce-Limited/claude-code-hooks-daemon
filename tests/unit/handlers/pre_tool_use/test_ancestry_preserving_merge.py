@@ -20,7 +20,7 @@ from tests.support.git_fixtures import commit_content, run_git
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
-from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core import Decision, HookResult
 from claude_code_hooks_daemon.core.claude_md_injector import COMMIT_MESSAGE_GENERATED
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.core.project_layout import ProjectLayout
@@ -66,10 +66,6 @@ class TestInitialisation:
         decision seen, so a non-terminal deny still denies.
         """
         assert handler.terminal is False
-
-    def test_default_mode_is_block(self, handler: AncestryPreservingMergeHandler) -> None:
-        assert hasattr(handler, "_mode")
-        assert handler._mode == "block"
 
 
 class TestMatchesGitMergeSquash:
@@ -368,31 +364,40 @@ class TestHandleBlockMode:
         assert "rebase" in result.reason.lower()
 
 
-class TestHandleWarnMode:
-    """handle() in 'warn' mode: advisory only, never denies."""
+class TestOnlyBlocks:
+    """The handler only blocks: there is no advisory mode and no disable line."""
 
-    @pytest.fixture
-    def handler(self) -> AncestryPreservingMergeHandler:
+    def test_a_mode_option_is_refused_by_config_validation(self) -> None:
+        problems = AncestryPreservingMergeHandler.validate_options({"mode": "warn"})
+        assert set(problems) == {"mode"}
+        assert "only blocks" in problems["mode"]
+
+    def test_the_old_default_mode_value_is_still_accepted(self) -> None:
+        assert AncestryPreservingMergeHandler.validate_options({"mode": "block"}) == {}
+
+    def test_allow_direct_commits_is_still_a_valid_option(self) -> None:
+        assert (
+            AncestryPreservingMergeHandler.validate_options({"allow_direct_commits": False}) == {}
+        )
+
+    def test_registry_withholds_the_mode_option(self) -> None:
+        from claude_code_hooks_daemon.handlers.registry import _withhold_invalid_options
+
+        options: dict[str, object] = {"mode": "warn"}
+        failure = _withhold_invalid_options(AncestryPreservingMergeHandler, options)
+        assert failure is not None and "only blocks" in failure
+        assert options == {}
+
+    def test_refusal_carries_no_disable_footer(self) -> None:
+        from claude_code_hooks_daemon.core.router import inject_config_key_footer
+
         handler = AncestryPreservingMergeHandler()
-        handler._mode = "warn"
-        return handler
-
-    def test_returns_allow(self, handler: AncestryPreservingMergeHandler) -> None:
         result = handler.handle(_bash("git merge --squash feature-branch"))
-        assert result.decision == Decision.ALLOW
-
-    def test_guidance_present(self, handler: AncestryPreservingMergeHandler) -> None:
-        result = handler.handle(_bash("git merge --squash feature-branch"))
-        assert result.guidance is not None
-        assert "ancestor" in result.guidance.lower()
-
-    def test_matches_unaffected_by_mode(self) -> None:
-        block_handler = AncestryPreservingMergeHandler()
-        warn_handler = AncestryPreservingMergeHandler()
-        warn_handler._mode = "warn"
-
-        hook_input = _bash("git merge --squash feature-branch")
-        assert block_handler.matches(hook_input) == warn_handler.matches(hook_input)
+        assert result.decision == Decision.DENY
+        hook_result = HookResult.deny(reason=result.reason or "")
+        inject_config_key_footer(hook_result, "pre_tool_use", handler)
+        assert "To disable" not in (hook_result.reason or "")
+        assert "enabled: false" not in (hook_result.reason or "")
 
 
 class TestGetClaudeMd:
@@ -541,12 +546,6 @@ class TestGetAcceptanceTests:
         allow_tests = [t for t in tests if t.expected_decision == Decision.ALLOW]
         assert len(allow_tests) >= 1
 
-    def test_warn_mode_returns_allow_tests(self) -> None:
-        handler = AncestryPreservingMergeHandler()
-        handler._mode = "warn"
-        tests = handler.get_acceptance_tests()
-        assert all(t.expected_decision == Decision.ALLOW for t in tests)
-
 
 # ---------------------------------------------------------------------------
 # Issue #629: every squash route, fast-forward landings, and the push guard.
@@ -617,12 +616,6 @@ class TestSquashRoutesDeny:
         self, handler: AncestryPreservingMergeHandler, command: str
     ) -> None:
         assert handler.matches(_bash(command)) is False
-
-    def test_warn_mode_allows_a_route(self) -> None:
-        handler = AncestryPreservingMergeHandler()
-        handler._mode = "warn"
-        result = handler.handle(_bash("git rebase --autosquash main"))
-        assert result.decision == Decision.ALLOW
 
 
 class TestResetToAnotherCommit:

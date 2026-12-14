@@ -1243,8 +1243,7 @@ handlers:
       enabled: true
       priority: 19
       options:
-        mode: "block"                # default; use "warn" for advisory-only
-        allow_direct_commits: false  # owner's approval only
+        allow_direct_commits: false  # owner's approval only; the handler only blocks (no mode option)
 ```
 
 ---

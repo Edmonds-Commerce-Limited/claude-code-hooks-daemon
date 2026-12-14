@@ -204,7 +204,6 @@ handlers:
       enabled: true             # default branch, and pushes of direct commits to it. No escape hatch.
       priority: 19
       # options:
-      #   mode: block            # block (default) | warn (advisory only)
       #   allow_direct_commits: false  # switch on only with the owner's approval for this repository
 
     merge_to_main_approval: # A human approves the parent-to-main merge when
