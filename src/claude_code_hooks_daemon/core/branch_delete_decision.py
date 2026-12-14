@@ -66,6 +66,8 @@ class DeleteDecision:
         tip: The commit the delete removes the branch at (local tip, or the tracking tip).
         checkout: The linked worktree to detach first, when the branch is checked out.
         refusal: Why not, when not allowed.
+        unproven: True when the refusal is that nothing proved the branch merged (as
+            opposed to a keep rule, a moved tip or an unreadable remote).
     """
 
     name: str
@@ -76,6 +78,7 @@ class DeleteDecision:
     tip: str | None = None
     checkout: Path | None = None
     refusal: str | None = None
+    unproven: bool = False
 
 
 def _glob(name: str, patterns: Sequence[str]) -> bool:
@@ -107,14 +110,16 @@ def standard_refusals(
     return (ledger_refuser(repo, remote=remote),)
 
 
-def live_heads(repo: Path, remote: str) -> dict[str, str] | None:
+def live_heads(
+    repo: Path, remote: str, *, timeout: float = Timeout.GIT_LS_REMOTE
+) -> dict[str, str] | None:
     """Every branch of ``remote`` at its LIVE tip (one ``git ls-remote``), or None on failure."""
     listing = run_git(
         repo,
         "ls-remote",
         "--heads",
         remote,
-        timeout=Timeout.GIT_LS_REMOTE,
+        timeout=timeout,
         env=remote_git_env(),
     )
     if listing.returncode != 0:
@@ -317,7 +322,13 @@ def _decide_one(
         if found is not None:
             proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
     if proof is None:
-        return _refuse(name, _unproven_reason(name, scope, live_tips, batch), tip)
+        return DeleteDecision(
+            name=name,
+            allowed=False,
+            tip=tip,
+            refusal=_unproven_reason(name, scope, live_tips, batch),
+            unproven=True,
+        )
 
     if scope is Scope.REMOTE or name not in checkouts:
         return DeleteDecision(name, True, proof, holder, holder_tip, tip)
