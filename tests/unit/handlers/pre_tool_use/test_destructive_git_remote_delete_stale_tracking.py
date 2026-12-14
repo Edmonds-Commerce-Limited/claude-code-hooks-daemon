@@ -88,12 +88,12 @@ def test_a_branch_merged_on_the_remote_since_the_fetch_is_denied_with_the_fetch_
     assert result.decision == "deny"
     assert RuleID.GIT_PUSH_DELETE_REMOTE in (result.reason or "")
     problems = _problems(result.reason)
-    assert "`feature` is not merged into `main`" in problems
+    assert "feature is neither merged into the default" in problems
     assert "differs from your tracking ref" in problems
     assert "`git fetch origin`" in problems
 
 
-def test_a_failed_live_check_is_denied_with_the_generic_caveat(
+def test_a_failed_live_check_is_denied_without_a_staleness_claim(
     clone: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     failed = remote_refs.RemoteRefs("origin", failure="timed out")
@@ -101,8 +101,7 @@ def test_a_failed_live_check_is_denied_with_the_generic_caveat(
     result = _handler().handle(_input("git push origin --delete feature", clone))
     assert result.decision == "deny"
     problems = _problems(result.reason)
-    assert "as of the last fetch" in problems
-    assert "`git fetch origin`" in problems
+    assert "feature is neither merged into the default" in problems
     assert "differs from your tracking ref" not in problems
 
 
@@ -110,7 +109,7 @@ def test_a_genuinely_unmerged_branch_gets_no_misleading_fetch_hint(clone: Path) 
     result = _handler().handle(_input("git push origin --delete feature", clone))
     assert result.decision == "deny"
     problems = _problems(result.reason)
-    assert "`feature` is not merged into `main`" in problems
+    assert "feature is neither merged into the default" in problems
     assert "fetch" not in problems
 
 

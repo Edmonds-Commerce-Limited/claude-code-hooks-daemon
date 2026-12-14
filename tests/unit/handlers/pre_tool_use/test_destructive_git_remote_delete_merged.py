@@ -200,8 +200,8 @@ def test_a_stale_tracking_ref_is_denied_and_says_to_fetch(
     result = handler.handle(_input(command, clone))
     assert result.decision == "deny"
     assert result.reason is not None
-    assert "could not be confirmed as merged" in result.reason
-    assert "git fetch" in result.reason
+    assert "the live remote tip of merged differs from its tracking ref" in result.reason
+    assert "fetch and retry" in result.reason
 
 
 def test_a_fetched_tracking_ref_that_is_now_unmerged_is_denied(
@@ -227,7 +227,8 @@ def test_an_unreachable_remote_is_denied(handler: DestructiveGitHandler, clone: 
     result = handler.handle(_input("git push origin --delete merged", clone))
     assert result.decision == "deny"
     assert result.reason is not None
-    assert "could not be confirmed as merged" in result.reason
+    # Nothing is read from a remote that cannot be reached, so nothing is proven.
+    assert "merged cannot be shown to be free of it and is kept" in result.reason
 
 
 def test_the_rule_documentation_describes_the_merged_exception(
