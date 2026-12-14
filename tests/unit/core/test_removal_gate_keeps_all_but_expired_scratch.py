@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers, removal_regenerable
-from claude_code_hooks_daemon.core.merged_worktree_disposal import DISPOSABLE_OUTPUT
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -67,7 +66,6 @@ def _nested_repository(root: Path, git_file: bool = False) -> None:
 
 class TestTheNarrowListIsEmpty:
     def test_nothing_is_disposable_output(self) -> None:
-        assert DISPOSABLE_OUTPUT == ()
         assert removal_regenerable() == ()
 
 
@@ -101,13 +99,13 @@ class TestNestedRepositoriesKeepTheWorktree:
         (worktree / "node_modules" / "left-pad" / "i.js").write_text("x", encoding="utf-8")
         assert removal_blockers(worktree)
 
-    def test_a_symlink_alone_is_not_followed_and_does_not_keep_it(self, tmp_path: Path) -> None:
+    def test_a_symlink_alone_is_not_followed_and_keeps_it(self, tmp_path: Path) -> None:
         outside = tmp_path / "outside"
         _nested_repository(outside / "lib")
         worktree = _worktree(tmp_path)
         (worktree / "untracked").mkdir()
         (worktree / "untracked" / "link").symlink_to(outside, target_is_directory=True)
-        assert removal_blockers(worktree) == ()
+        assert removal_blockers(worktree)
 
 
 class TestSelfInstallRuntimeStoresAreNotLetThrough:

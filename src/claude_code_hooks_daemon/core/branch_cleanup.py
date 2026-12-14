@@ -352,15 +352,6 @@ def _judged_form(root: Path, entry: str) -> str:
     return bare
 
 
-def _is_symlink(root: Path, entry: str) -> bool:
-    """Whether ``entry`` is itself a symlink (never followed).
-
-    A removal unlinks the link and leaves its target, which lives outside the
-    worktree, so a symlink is never lost content whatever it points at.
-    """
-    return (root / entry.rstrip("/")).is_symlink()
-
-
 def _holds_nothing(root: Path, entry: str) -> bool:
     """Whether ``entry`` is a real directory with no file anywhere beneath it.
 
@@ -480,9 +471,7 @@ def removal_regenerable() -> tuple[str, ...]:
     commits, so any ignored or untracked path beyond past-TTL scratch keeps the worktree.
     The wide list may still be shown as advice; it must never gate a removal.
     """
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import DISPOSABLE_OUTPUT
-
-    return DISPOSABLE_OUTPUT
+    return ()
 
 
 def removal_blockers(path: Path) -> tuple[str, ...]:
@@ -620,13 +609,12 @@ def worktree_blocker_groups(
         return ((*dirty, f"<git ls-files failed: {ignored.stderr.strip()}>"), ())
     entries = [e for line in ignored.stdout.splitlines() if line for e in _expand(path, line)]
     main = _main_checkout(path)
-    # The daemon's own runtime stores (SELF_INSTALL_RUNTIME_STORES) are advice only: one
-    # of them holds evidence that is not rebuilt, so none passes this gate.
+    # The gate's own regenerable list is empty (see removal_regenerable), and the daemon's
+    # runtime directories are never on it, so they stay blockers like any other ignored path.
     undecided = [
         entry
         for entry in entries
-        if not _is_symlink(path, entry)
-        and not _only_main_links(path, entry, main)
+        if not _only_main_links(path, entry, main)
         and not is_regenerable(entry, regenerable)
         and not _holds_nothing(path, entry)
         and not _is_generated_daemon_env(path, entry)

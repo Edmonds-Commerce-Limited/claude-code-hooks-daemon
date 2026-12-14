@@ -89,9 +89,12 @@ class TestAKeptMergedWorktreeIsDetached:
         note = s.release()
         assert note is not None and "topic" in note
         assert _git(s.worktree, "rev-parse", "HEAD") == s.tip
-        assert subprocess.run(
-            ["git", "-C", str(s.worktree), "symbolic-ref", "-q", "HEAD"], capture_output=True
-        ).returncode == 1
+        assert (
+            subprocess.run(
+                ["git", "-C", str(s.worktree), "symbolic-ref", "-q", "HEAD"], capture_output=True
+            ).returncode
+            == 1
+        )
         assert s.branches() == ""
         assert (s.worktree / ".venv" / "lib" / "x.py").read_text(encoding="utf-8") == "x\n"
         assert (s.worktree / "topic.txt").exists()

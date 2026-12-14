@@ -39,5 +39,9 @@
   `git worktree remove`, and if git refuses the worktree is kept and reported. The WorktreeRemove handler used to
   add the flag when the head was held by another ref. The undo of a half-made worktree on a failed add keeps its
   token-guarded forced step, because a killed add leaves seeded files a plain removal always refuses.
+- The scratch a disposal deletes is exactly what the time-to-live check listed. Each listed path is read again just
+  before its delete and must be unchanged; a note written into scratch afterwards, even into a listed directory,
+  survives and keeps the worktree. A symlink in a worktree, or in its scratch, keeps the worktree too, except a link
+  the daemon itself seeded into the main checkout's tree.
 - If cleanup now keeps a branch it used to remove, merge it into the default branch, or delete it by hand after
   checking nothing is lost.

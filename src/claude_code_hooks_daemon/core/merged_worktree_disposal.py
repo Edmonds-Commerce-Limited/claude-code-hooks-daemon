@@ -17,8 +17,10 @@ work-queue agent owns.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
+import stat
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -28,13 +30,17 @@ from typing import TYPE_CHECKING, Any, Final
 from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
 from claude_code_hooks_daemon.core.scratch_clock import entry_age
-from claude_code_hooks_daemon.core.scratch_deletion import append_event, tally
+from claude_code_hooks_daemon.core.scratch_deletion import append_event
 from claude_code_hooks_daemon.core.scratch_verdict_types import KEEP_MARKER
-from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, list_entries, walk_entry
+from claude_code_hooks_daemon.core.scratch_walk import (
+    NodeKind,
+    WalkBudget,
+    list_entries,
+    walk_entry,
+)
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
-from claude_code_hooks_daemon.utils.regenerable_paths import is_regenerable
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import BranchesConfig, ScratchConfig
@@ -58,12 +64,6 @@ _REPO_WALK_BUDGET: Final[int] = 200_000
 _BARE_REPO_NAMES: Final[frozenset[str]] = frozenset({"HEAD", "objects", "refs"})
 #: ``git symbolic-ref --quiet`` exits 1 when HEAD is not a symbolic ref (a detached HEAD).
 _NOT_A_SYMBOLIC_REF: Final[int] = 1
-#: The ignored output disposal deletes besides expired scratch: none. An environment or
-#: cache directory can hold a nested git repository (an editable install, a vendored
-#: clone) whose commits exist nowhere else, and a walk that proves otherwise cannot be
-#: made sound under a deadline, so any ignored or untracked content beyond past-TTL
-#: scratch keeps the worktree. Dialect: :mod:`claude_code_hooks_daemon.utils.regenerable_paths`.
-DISPOSABLE_OUTPUT: Final[tuple[str, ...]] = ()
 
 
 @dataclass(frozen=True)
@@ -220,22 +220,40 @@ def _now() -> float:
     return time.time()
 
 
+@dataclass(frozen=True)
+class _Planned:
+    """One scratch inode the TTL verdict listed: what it was, to be checked again at its delete."""
+
+    path: str
+    is_dir: bool
+    mtime_ns: int
+    size: int
+
+
 def _scratch_expired(worktree: Path, scratch: ScratchConfig | None, now: float | None) -> bool:
-    """True when the scratch root is absent, or every entry in it is past the sweep's TTL.
+    """True when the scratch root is absent, or every entry in it is past the sweep's TTL."""
+    return _expired_scratch(worktree, scratch, now) is not None
+
+
+def _expired_scratch(
+    worktree: Path, scratch: ScratchConfig | None, now: float | None
+) -> tuple[_Planned, ...] | None:
+    """The exact scratch inodes past the TTL (empty when there is none), or None to keep all.
 
     Age is the sweep's own clock (:func:`entry_age`): the newer of an entry's newest
     mtime and its root's ctime, so a copy that restored old mtimes is not expired. The
     TTL is the sweep's (``ttl_hours_for("scratch")``) from the running project's
     ``scratch`` config; without one the scratch is kept. A TTL of "never", a malformed
-    TTL, an entry newer than the TTL, a keep marker anywhere inside, a symlinked root or
-    an entry the walk could not finish means keep. This never raises.
+    TTL, an entry newer than the TTL, a keep marker anywhere inside, a symlinked root, a
+    symlink or special file anywhere inside, a nested git marker or an entry the walk
+    could not finish means keep. This never raises.
     """
     root = worktree / _SCRATCH_RELATIVE
     if not os.path.lexists(root):
-        return True
+        return ()
     if scratch is None:
         _LOG.warning("%s: no scratch config given, scratch kept", worktree)
-        return False
+        return None
     try:
         ttl_hours = scratch.ttl_hours_for(_SCRATCH_TTL_KEY)
     except ValueError as exc:
@@ -245,29 +263,106 @@ def _scratch_expired(worktree: Path, scratch: ScratchConfig | None, now: float |
             reason=f"merged_worktree_disposal: the scratch TTL of {worktree} is unusable, so "
             "scratch is kept",
         )
-        return False
+        return None
     if ttl_hours is None or root.is_symlink():
-        return False
+        return None
     moment = now if now is not None else _now()
     budget = WalkBudget(seconds=_SCRATCH_WALK_SECONDS, max_inodes=_REPO_WALK_BUDGET)
     names = list_entries(root)
     if not names.complete:
-        return False
+        return None
+    planned: list[_Planned] = []
     for name in names.value:
         walk = walk_entry(root, name, now=moment, budget=budget)
-        if not walk.complete or any(
-            Path(node.path).name == KEEP_MARKER for node in walk.value.nodes
+        stats = walk.value
+        if (
+            not walk.complete
+            or stats.special_files
+            or any(Path(node.path).name == KEEP_MARKER for node in stats.nodes)
+            or any(node.kind not in (NodeKind.FILE, NodeKind.DIRECTORY) for node in stats.nodes)
         ):
-            return False
+            return None
         age = entry_age(
-            walk.value,
+            stats,
             now=moment,
             ttl_hours=ttl_hours,
             max_lifetime_hours=scratch.max_lifetime_hours,
         )
         if not age.due:
-            return False
-    return True
+            return None
+        for node in stats.nodes:
+            try:
+                info = os.lstat(root / node.path)
+            except OSError:
+                return None
+            planned.append(
+                _Planned(node.path, node.kind == NodeKind.DIRECTORY, info.st_mtime_ns, info.st_size)
+            )
+    return tuple(planned)
+
+
+def _delete_planned(
+    worktree: Path, planned: Sequence[_Planned]
+) -> tuple[int, int, tuple[str, ...]]:
+    """Delete exactly the listed scratch inodes: ``(bytes, files, kept paths)``.
+
+    Each is read again just before its delete: it must still be a file (or directory) of
+    the listed kind, not a symlink, with the mtime the verdict saw, and nothing named
+    ``.git``. A directory goes only once empty, so a note written inside it afterwards
+    keeps it. A directory is never listed afresh to delete what is new in it.
+    """
+    root = worktree / _SCRATCH_RELATIVE
+    resolved = root.resolve()
+    total_bytes = total_files = 0
+    kept: list[str] = []
+    for item in sorted(planned, key=lambda each: each.path.count("/"), reverse=True):
+        target = root / item.path
+        parent = target.parent.resolve()
+        try:
+            info = os.lstat(target)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            kept.append(item.path)
+            continue
+        same = (
+            not stat.S_ISLNK(info.st_mode)
+            and stat.S_ISDIR(info.st_mode) == item.is_dir
+            and (item.is_dir or info.st_mtime_ns == item.mtime_ns)
+            and ".git" not in Path(item.path).parts
+            and path_is_relative_to(parent, resolved)
+        )
+        if not same:
+            kept.append(item.path)
+            continue
+        fd = open_dir(parent)
+        try:
+            if item.is_dir:
+                os.rmdir(target.name, dir_fd=fd)
+            else:
+                delete_unarchived(fd, target.name)
+                total_bytes += item.size
+                total_files += 1
+        except OSError as exc:
+            if not item.is_dir or exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                _LOG.warning("%s: not deleted: %s", target, exc)
+            kept.append(item.path)
+        except (RemoveRefused, ValueError) as exc:
+            _LOG.warning("%s: not deleted: %s", target, exc)
+            kept.append(item.path)
+        finally:
+            os.close(fd)
+    return total_bytes, total_files, tuple(kept)
+
+
+def _remove_empty_parents(worktree: Path) -> None:
+    """Remove ``untracked/scratch`` and then ``untracked`` when each is empty; never otherwise."""
+    for relative in (_SCRATCH_RELATIVE, str(Path(_SCRATCH_RELATIVE).parent)):
+        try:
+            (worktree / relative).rmdir()
+        except OSError as exc:
+            _LOG.debug("%s: kept: %s", relative, exc)
+            return
 
 
 def _with_scratch(worktree: Path, leftovers: tuple[str, ...]) -> tuple[str, ...]:
@@ -410,15 +505,13 @@ def _locked(worktree: Path, run_fn: Callable[..., Any]) -> bool:
 
 
 def _stray(worktree: Path, entry: str) -> str | None:
-    """The first path under ``entry`` that is neither scratch nor :data:`DISPOSABLE_OUTPUT`.
+    """The first path under ``entry`` that is not scratch.
 
-    Git lists an ignored directory as one entry, so one that is not itself disposable is
-    opened and each child judged; an unreadable directory counts as a stray.
+    Git lists an ignored directory as one entry, so one that is not scratch is opened
+    and each child judged; an unreadable directory counts as a stray.
     """
     relative = entry.rstrip("/")
     if relative == _SCRATCH_RELATIVE or relative.startswith(f"{_SCRATCH_RELATIVE}/"):
-        return None
-    if is_regenerable(entry, DISPOSABLE_OUTPUT):
         return None
     target = worktree / relative
     if not entry.endswith("/") or target.is_symlink() or not target.is_dir():
@@ -469,7 +562,7 @@ def dispose_leftovers(
     ``prove_merged`` is read here, immediately before the first delete and after every
     read of the tree, so a plan gone stale cannot delete anything: it gives the reason
     the worktree is not merged into the default (see :func:`default_merged_proof`), or
-    None. Any ignored or untracked path that is not :data:`DISPOSABLE_OUTPUT` or scratch
+    None. Any ignored or untracked path that is not scratch
     keeps the worktree.
     """
     name = worktree.name
@@ -489,8 +582,9 @@ def dispose_leftovers(
         _marker_at(worktree) or any(_kept_leftover(worktree, each) for each in leftovers or ())
     ):
         refusal = f"a {KEEP_MARKER} marker is inside it"
-    if refusal is None and not _scratch_expired(worktree, scratch, now):
-        refusal = "scratch is inside its time-to-live, or its TTL never expires"
+    planned = _expired_scratch(worktree, scratch, now) if refusal is None else None
+    if refusal is None and planned is None:
+        refusal = "scratch is inside its time-to-live, its TTL never expires, or it holds a symlink"
     if refusal is None and leftovers is not None:
         nested = _nested_repository(worktree, leftovers)
         if nested is not None:
@@ -506,23 +600,32 @@ def dispose_leftovers(
             refusal = f"it is not proven merged into the default: {unproven}"
     if refusal is not None or leftovers is None:
         return Disposal(False, (f"KEEP    {name}: leftovers not deleted: {refusal}",))
-    root = worktree.resolve()
-    total_bytes = total_files = 0
-    for each in leftovers:
-        target = worktree / each.rstrip("/")
-        parent = target.parent.resolve()
-        if not path_is_relative_to(parent, root) or not os.path.lexists(target):
-            continue
-        found = tally(target)
-        fd = open_dir(parent)
-        try:
-            delete_unarchived(fd, target.name)
-        except (RemoveRefused, OSError, ValueError) as exc:
-            return Disposal(False, (f"KEEP    {name}: leftover {each} not deleted: {exc}",))
-        finally:
-            os.close(fd)
-        total_bytes += found.bytes
-        total_files += found.files
+    total_bytes, total_files, kept = _delete_planned(worktree, planned or ())
+    _remove_empty_parents(worktree)
+    if kept:
+        if total_files:
+            _append_deleted_event(events_path, worktree, total_bytes, total_files, now)
+        return Disposal(
+            False,
+            (
+                f"KEEP    {name}: {len(kept)} scratch path(s) changed or gained content after "
+                f"the verdict, first {kept[0]}",
+            ),
+        )
+    _append_deleted_event(events_path, worktree, total_bytes, total_files, now)
+    return Disposal(
+        True,
+        (
+            f"DELETED  {name}: {total_files} untracked leftover file(s), {total_bytes} bytes "
+            "(permanent, merged worktree)",
+        ),
+    )
+
+
+def _append_deleted_event(
+    events_path: Path, worktree: Path, total_bytes: int, total_files: int, now: float | None
+) -> None:
+    """One event line for the scratch a disposal deleted."""
     append_event(
         events_path,
         {
@@ -533,11 +636,4 @@ def dispose_leftovers(
             "reason": EVENT_REASON,
             "at": now if now is not None else time.time(),
         },
-    )
-    return Disposal(
-        True,
-        (
-            f"DELETED  {name}: {total_files} untracked leftover file(s), {total_bytes} bytes "
-            "(permanent, merged worktree)",
-        ),
     )

@@ -378,8 +378,9 @@ class TestWorktreeBlockers:
         (deep / "notes.md").write_text("x\n", encoding="utf-8")
         assert worktree_blockers(path, _REGENERABLE) == ("untracked/scratch/",)
 
-    def test_a_symlinked_store_matches_its_directory_glob(self, repo: Path, tmp_path: Path) -> None:
-        """``untracked/lsp-venv/`` covers a symlink of that name (Task 3.3)."""
+    def test_a_symlink_keeps_the_worktree_even_when_a_glob_names_it(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
@@ -388,25 +389,22 @@ class TestWorktreeBlockers:
         (store / "python").write_text("x\n", encoding="utf-8")
         (path / "untracked" / "lsp-venv").symlink_to(store)
         (path / "untracked" / "gone-venv").symlink_to(tmp_path / "missing")
-        assert worktree_blockers(path, ["untracked/lsp-venv/", "untracked/gone-venv/"]) == ()
+        found = worktree_blockers(path, [])
+        assert any("lsp-venv" in each for each in found)
+        assert any("gone-venv" in each for each in found)
 
-    def test_a_symlink_to_a_directory_the_globs_do_not_name_is_not_a_blocker(
+    def test_a_symlink_to_a_directory_outside_is_a_blocker(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        """Removal only unlinks a symlink; its target outside the worktree survives."""
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
         outside = tmp_path / "outside-dir"
         outside.mkdir()
-        (outside / "keep.txt").write_text("x\n", encoding="utf-8")
         (path / "untracked" / "notes").symlink_to(outside)
-        assert worktree_blockers(path, ["untracked/lsp-venv/"]) == ()
-        _git(repo, "worktree", "remove", str(path))
-        assert not path.exists()
-        assert (outside / "keep.txt").read_text(encoding="utf-8") == "x\n"
+        assert worktree_blockers(path, []) != ()
 
-    def test_a_seeded_symlink_to_a_file_outside_is_not_a_blocker(
+    def test_a_seeded_symlink_to_a_file_outside_is_a_blocker(
         self, repo: Path, tmp_path: Path
     ) -> None:
         (repo / ".claude").mkdir()
@@ -419,7 +417,7 @@ class TestWorktreeBlockers:
         target = tmp_path / "shared.cfg"
         target.write_text("x\n", encoding="utf-8")
         (path / ".claude" / "seeded.cfg").symlink_to(target)
-        assert worktree_blockers(path, _REGENERABLE) == ()
+        assert worktree_blockers(path, _REGENERABLE) != ()
 
     def test_a_real_ignored_file_beside_a_symlink_still_blocks(
         self, repo: Path, tmp_path: Path
@@ -429,7 +427,7 @@ class TestWorktreeBlockers:
         (path / "untracked" / "scratch").mkdir(parents=True)
         (path / "untracked" / "scratch" / "notes.md").write_text("x\n", encoding="utf-8")
         (path / "untracked" / "link").symlink_to(tmp_path)
-        assert worktree_blockers(path, _REGENERABLE) == ("untracked/scratch/",)
+        assert worktree_blockers(path, _REGENERABLE) == ("untracked/link/", "untracked/scratch/")
 
 
 class TestCleanupAfterMerge:

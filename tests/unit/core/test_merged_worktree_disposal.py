@@ -121,6 +121,57 @@ class TestDispose:
         assert lines[0]["reason"] == "merged-worktree"
         assert not (tmp_path / "scratch-archive").exists()
 
+    def test_a_note_written_after_the_verdict_survives(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        late_entry = worktree / "untracked" / "scratch" / "s-x" / "entry" / "late-note.txt"
+        late_session = worktree / "untracked" / "scratch" / "s-y" / "note.txt"
+
+        def prove(_worktree: Path) -> None:
+            late_entry.write_text("written during the merge proof")
+            late_session.parent.mkdir()
+            late_session.write_text("also written during it")
+
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "events.jsonl",
+            prove_merged=prove,
+            process_cwds=lambda: {1: Path("/elsewhere")},
+        )
+        assert result.deleted is False
+        assert late_entry.read_text() == "written during the merge proof"
+        assert late_session.read_text() == "also written during it"
+        assert not (worktree / _SCRATCH_FILE).exists()
+
+    def test_a_file_changed_after_the_verdict_is_kept(self, worktree: Path, tmp_path: Path) -> None:
+        listed = worktree / _SCRATCH_FILE
+
+        def prove(_worktree: Path) -> None:
+            listed.write_text("rewritten during the merge proof")
+
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "events.jsonl",
+            prove_merged=prove,
+            process_cwds=lambda: {1: Path("/elsewhere")},
+        )
+        assert result.deleted is False
+        assert listed.read_text() == "rewritten during the merge proof"
+
+    def test_a_symlink_in_scratch_keeps_the_worktree(self, worktree: Path, tmp_path: Path) -> None:
+        target = tmp_path / "outside.txt"
+        target.write_text("x")
+        link = worktree / "untracked" / "scratch" / "s-x" / "entry" / "link"
+        link.symlink_to(target)
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "events.jsonl",
+            process_cwds=lambda: {1: Path("/elsewhere")},
+        )
+        assert result.deleted is False
+        assert link.is_symlink()
+        assert (worktree / _SCRATCH_FILE).exists()
+
     def test_a_live_process_inside_refuses(self, worktree: Path, tmp_path: Path) -> None:
         result = dispose_leftovers(
             worktree,
@@ -461,10 +512,10 @@ class TestTheProofIsTheLastThingBeforeTheDelete:
             calls.append(args[0])
             return real_run_git(cwd, *args, **kw)
 
-        real_scratch = disposal._scratch_expired
+        real_scratch = disposal._expired_scratch
         real_nested = disposal._nested_repository
 
-        def scratch_walk(*args: Any) -> bool:
+        def scratch_walk(*args: Any) -> Any:
             calls.append("scratch-walk")
             return real_scratch(*args)
 
@@ -472,7 +523,7 @@ class TestTheProofIsTheLastThingBeforeTheDelete:
             calls.append("nested-walk")
             return real_nested(*args)
 
-        monkeypatch.setattr(disposal, "_scratch_expired", scratch_walk)
+        monkeypatch.setattr(disposal, "_expired_scratch", scratch_walk)
         monkeypatch.setattr(disposal, "_nested_repository", nested_walk)
 
         def proof(_worktree: Path) -> str | None:
