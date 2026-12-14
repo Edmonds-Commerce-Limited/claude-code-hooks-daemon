@@ -170,10 +170,6 @@ def _has_remote(repo: Path, remote: str) -> bool:
     )
 
 
-def _network_timeout() -> float:
-    return scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX)
-
-
 def _fetch(repo: Path, remote: str) -> str | None:
     """Refresh the tracking ref; the error text on failure (or timeout), else None."""
     result = run_git(
@@ -181,7 +177,7 @@ def _fetch(repo: Path, remote: str) -> str | None:
         "fetch",
         remote,
         f"+refs/hooks-daemon/*:{_TRACKING_ROOT}/{remote}/*",
-        timeout=_network_timeout(),
+        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
         env=remote_git_env(),
     )
     if result.returncode != 0:
@@ -496,7 +492,7 @@ def _push(repo: Path, remote: str, new: str, lease: str | None) -> tuple[bool, b
         f"--force-with-lease={ACTIVE_WIP_REF}:{lease or ''}",
         remote,
         f"{new}:{ACTIVE_WIP_REF}",
-        timeout=_network_timeout(),
+        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
         env=remote_git_env(),
     )
     if result.returncode == 0:
