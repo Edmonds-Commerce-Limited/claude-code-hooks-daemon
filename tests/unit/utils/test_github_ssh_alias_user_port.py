@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tests.support.git_fixtures import run_git
 
 from claude_code_hooks_daemon.core.branch_reject_remote import repository_slug
 from claude_code_hooks_daemon.core.gh_delete_routes import (
@@ -18,6 +17,7 @@ from claude_code_hooks_daemon.utils.github_ssh_alias import (
     RefusedHost,
     resolve_ssh_host_for_proof,
 )
+from tests.support.git_fixtures import run_git
 
 _CONFIG_NAME = "ssh_match_config"
 _CONFIG = "Match user git host github.com\n  HostName other.example.test\n"
