@@ -72,8 +72,30 @@ def reap_worktree(
     dry_run: bool = False,
     blockers_fn: Callable[[Path], Sequence[str]] = _no_blockers,
 ) -> ReapOutcome:
-    """The real function, with a tree that has no blockers unless a test says so."""
-    return _reap_worktree(repo_root, state, run_fn=run_fn, dry_run=dry_run, blockers_fn=blockers_fn)
+    """The real function, with a tree that has no blockers unless a test says so.
+
+    The branch delete seam is answered by the fake git's ``branch -d`` here; the real
+    decision is tested against real repositories in ``test_worktree_reap_branch_decision.py``.
+    """
+
+    def delete_via_fake(repo: Path, branch: str) -> str | None:
+        done = run_fn(
+            repo,
+            "branch",
+            "-d",
+            branch,
+            timeout=Timeout.GIT_CONTEXT,
+        )
+        return None if done.returncode == 0 else done.stderr.strip()
+
+    return _reap_worktree(
+        repo_root,
+        state,
+        run_fn=run_fn,
+        dry_run=dry_run,
+        blockers_fn=blockers_fn,
+        delete_branch_fn=delete_via_fake,
+    )
 
 
 #: Comfortably clear of Plan 00372's recency window, so `_clean_state()` stays

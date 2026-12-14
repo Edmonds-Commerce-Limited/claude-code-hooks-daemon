@@ -63,6 +63,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     decide_deletions,
     standard_refusals,
 )
+from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
@@ -100,6 +101,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     worktree_remove_argv,
     worktree_status_seconds_allowed,
 )
+from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
@@ -265,6 +267,38 @@ def proof_base_ref(
     remote_ref = f"refs/remotes/{remote}/{base_branch}"
     probe = run_fn(repo_root, "show-ref", "--verify", "--quiet", remote_ref)
     return remote_ref if probe.returncode == 0 else base_branch
+
+
+#: Deletes a branch and returns None, or returns the reason it was kept.
+DeleteBranchFn = Callable[[Path, str], "str | None"]
+
+
+def decided_branch_delete(repo_root: Path, branch: str) -> str | None:
+    """Delete ``branch`` only when the one delete decision allows it; else say why not.
+
+    The local scope, no live remote read: only an ancestor of the default's tracking
+    ref is proven. The ledger, protected names and release lines are refused by the
+    decision, and the delete is conditional on the proven tip.
+    """
+    branches = Config.load_or_default(Config.project_config_path(repo_root)).branches
+    default = resolve_default_branch(branches, repo_root)
+    if default is None:
+        return "the default branch could not be determined, so nothing proves the branch merged"
+    try:
+        decision = decide_deletions(
+            repo_root,
+            branches,
+            default,
+            [branch],
+            scope=Scope.LOCAL,
+            live_tips=None,
+            refusals=standard_refusals(repo_root, remote=branches.remote),
+        ).get(branch)
+    except GIT_COMMAND_ERRORS as exc:
+        return f"the delete decision failed ({exc})"
+    if decision is None or not decision.allowed or decision.tip is None:
+        return (decision.refusal if decision else None) or "the delete decision refused it"
+    return delete_local_branch(repo_root, branch, decision.tip)
 
 
 def landed_proof_fn(
@@ -773,8 +807,13 @@ def reap_worktree(
     run_fn: RunGit = run_git,
     dry_run: bool = False,
     proof: WorktreeProof | None = None,
+    delete_branch_fn: DeleteBranchFn | None = None,
 ) -> ReapOutcome:
     """Remove one worktree and its branch, if the predicate cleared it.
+
+    ``delete_branch_fn`` deletes the branch of a worktree with no landed proof and
+    returns None, or the reason it was kept; the default is
+    :func:`decided_branch_delete`, the one delete decision.
 
     **Git is asked to disagree, twice.** ``git worktree remove`` runs WITHOUT
     ``--force``, so git refuses a worktree carrying modified or untracked
@@ -930,21 +969,14 @@ def reap_worktree(
         )
     if state.landed is not None:
         return _delete_landed_branch(repo_root, state, state.landed, audit)
-    branch = run_fn(
-        repo_root,
-        "branch",
-        "-d",
-        state.branch,
-        timeout=scaled_timeout(Timeout.GIT_CONTEXT, Timeout.GIT_WORKTREE_CLEANUP_MAX),
-    )
-    if branch.returncode != 0:
+    refusal = (delete_branch_fn or decided_branch_delete)(repo_root, state.branch)
+    if refusal is not None:
         return ReapOutcome(
             state.name,
             removed=True,
             branch_removed=False,
             detail=(
-                f"removed {state.path}{audit}, but git kept the branch {state.branch}: "
-                f"{branch.stderr.strip()}"
+                f"removed {state.path}{audit}, but kept the branch {state.branch}: {refusal}"
             ),
         )
 
