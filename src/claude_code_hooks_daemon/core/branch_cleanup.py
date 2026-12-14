@@ -1813,11 +1813,18 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 "worktree-held branch in this batch is kept (fail closed)",
             )
             now_held = None
+    # The ledger is read now (once per batch), not taken from the plan.
+    refusals = standard_refusals(repo, remote=config.remote)
     for name in batch:
         if name not in plan.proven:
             continue
         if not _ref_exists(repo, branch_ref(name)):
             outcome.skipped.append(f"{name}: already deleted")
+            continue
+        # Ledgered since the plan was made: neither its worktree nor it is removed.
+        kept_by_ledger = next((why for why in (check(name) for check in refusals) if why), None)
+        if kept_by_ledger is not None:
+            outcome.skipped.append(_skip_line(name, kept_by_ledger))
             continue
         held_by = plan.worktrees.get(name)
         if held_by is not None:

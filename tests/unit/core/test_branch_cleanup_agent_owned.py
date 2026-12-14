@@ -16,6 +16,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
+from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep
 from claude_code_hooks_daemon.utils.work_queue import WORK_QUEUE_FILENAME, add_record
 from tests.support.git_fixtures import age_branch_reflog
@@ -169,6 +170,35 @@ class TestRunningAgentsAreLeftAlone:
         report = _sweep(repo, tmp_path)
         assert report.removed_worktrees == (path,)
         assert report.deleted == ("feat",)
+
+    def test_a_branch_ledgered_between_plan_and_apply_keeps_its_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        path = _fresh_worktree(repo, "feat", under="elsewhere")
+        bare = tmp_path / "origin.git"
+        _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
+        _git(repo, "push", "--quiet", "origin", "main")
+        _git(repo, "fetch", "--quiet", "origin")
+        plan = branch_cleanup._BulkPlan(
+            repo=repo,
+            config=_CONFIG,
+            default="main",
+            proven=frozenset({"feat"}),
+            remote_tips={},
+            worktrees={"feat": path},
+            untracked=tmp_path / "untracked",
+        )
+        # Ledgered AFTER the plan was made.
+        add_active_wip(repo, "feat", "seat-a", "started late", remote="origin")
+        outcome = branch_cleanup._Outcome()
+
+        branch_cleanup._run_batch(plan, ["feat"], outcome)
+
+        assert path.is_dir()
+        assert "feat" in _branches(repo)
+        assert outcome.removed == []
+        assert any(line.startswith("feat ") and "active wip" in line for line in outcome.skipped)
 
     def test_the_fresh_recheck_before_a_removal_keeps_on_an_unreadable_queue(
         self, repo: Path, tmp_path: Path
