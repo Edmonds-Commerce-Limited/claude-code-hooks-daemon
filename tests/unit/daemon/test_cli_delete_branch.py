@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -217,7 +218,10 @@ class TestAgentsCannotAbandonWork:
 
         stderr = capsys.readouterr().err
         assert "--allow-unproven" not in stderr
-        assert "--reason" not in stderr
+        # The removed delete-branch flag, as a whole option: the refusal does name
+        # the no-value vote, whose `branch-reject request ... --reasons` is the
+        # route through an independent verdict, not around the proof.
+        assert re.search(r"--reason(?![\w-])", stderr) is None
 
     def test_the_flags_that_declared_intent_no_longer_exist(self) -> None:
         with pytest.raises(SystemExit):
