@@ -106,6 +106,53 @@ class TestNonBranchRefs:
         assert read_ledger_hygiene(repo, "origin").non_branch_refs == ()
 
 
+class TestRemoteOnlyNonBranchRefs:
+    def test_a_ref_that_exists_only_on_the_remote_is_listed(self, repo: Path) -> None:
+        head = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "push", "-q", "origin", f"{head}:refs/hooks-daemon/only-remote")
+
+        found = read_ledger_hygiene(repo, "origin")
+
+        assert found.non_branch_refs == ("refs/hooks-daemon/only-remote",)
+        assert found.remote_only_refs == ("refs/hooks-daemon/only-remote",)
+        assert found.refs_unknown is None
+        assert any("only-remote (remote only)" in line for line in hygiene_lines(found))
+
+    def test_a_ref_held_on_both_sides_is_not_remote_only(self, repo: Path) -> None:
+        head = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "update-ref", "refs/hooks-daemon/both", head)
+        _git(repo, "push", "-q", "origin", "refs/hooks-daemon/both:refs/hooks-daemon/both")
+
+        found = read_ledger_hygiene(repo, "origin")
+
+        assert found.non_branch_refs == ("refs/hooks-daemon/both",)
+        assert found.remote_only_refs == ()
+
+    def test_the_remote_ledger_is_never_reported(self, repo: Path) -> None:
+        add_active_wip(repo, "ghost", "seat-a", "was in progress")
+
+        assert read_ledger_hygiene(repo, "origin").non_branch_refs == ()
+
+    def test_a_failed_listing_says_unknown_not_clean(self, repo: Path, tmp_path: Path) -> None:
+        _git(repo, "remote", "set-url", "origin", str(tmp_path / "no-such-remote.git"))
+
+        found = read_ledger_hygiene(repo, "origin")
+
+        assert found.refs_unknown is not None
+        assert any("unknown, not clean" in line for line in hygiene_lines(found))
+        assert hygiene_json(found)["non_branch_refs"] == {
+            "count": 0,
+            "refs": [],
+            "unknown": found.refs_unknown,
+        }
+
+    def test_a_repository_with_no_remote_is_not_unknown(self, tmp_path: Path) -> None:
+        solo = tmp_path / "solo"
+        _git(tmp_path, "init", "-q", "-b", "main", str(solo))
+
+        assert read_ledger_hygiene(solo, "origin").refs_unknown is None
+
+
 class TestRendering:
     def test_a_clean_report_prints_nothing(self) -> None:
         assert hygiene_lines(LedgerHygiene()) == []

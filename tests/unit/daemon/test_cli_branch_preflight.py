@@ -295,7 +295,10 @@ def test_json_carries_the_ledger_hygiene(
     _run(project, "--json")
     hygiene = json.loads(capsys.readouterr().out)["ledger_hygiene"]
     assert hygiene["stale_entries"] == [{"branch": "ghost", "reason": "the branch is gone"}]
-    assert hygiene["non_branch_refs"] == {"count": 0, "refs": []}
+    # The remote of this project is unreachable, so its refs are unknown, not clean.
+    assert hygiene["non_branch_refs"]["count"] == 0
+    assert hygiene["non_branch_refs"]["refs"] == []
+    assert "ls-remote" in hygiene["non_branch_refs"]["unknown"]
 
 
 def test_a_non_git_directory_is_an_error(tmp_path: Path) -> None:
