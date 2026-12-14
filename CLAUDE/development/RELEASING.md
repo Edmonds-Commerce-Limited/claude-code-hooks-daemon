@@ -606,7 +606,7 @@ The second command ledgers the release branch as active wip, so it counts agains
 `branches.wip.cap` and every cleanup route keeps it. A failure to write the ledger
 is reported (with the push retry command) and never stops the release: carry on.
 The ledger ref is pushed to the hosting service, so the seat and reason are public
-there. Clearing the entry on merge is the branch-cleanup route's job, not this step's.
+there. The entry is cleared after the merge (Step 13.4), and branch cleanup clears it too.
 
 Every commit of Steps 1H to 12 goes on this branch; `main` does not move until
 Step 13 merges the pull request. Then the release agent verifies: clean git
@@ -1384,6 +1384,15 @@ the commit CI passed. Then bring the merge commit into the local `main`
 git -C /workspace switch main
 git -C /workspace pull --ff-only origin main
 ```
+
+The release branch is merged, so release it from the ledger (Step 1b added it):
+
+```bash
+bin/hooks-daemon active-wip clear release/X.Y.Z
+```
+
+A failure to clear is reported and never stops the release: carry on. Branch cleanup
+also clears the entry of any merged branch it meets, so a missed clear is repaired.
 
 Set `last_completed_step` to 13.
 
