@@ -476,6 +476,117 @@ def _visit(source: str) -> list[str]:
     return _rules(visitor.violations)
 
 
+class TestReturnNoneAfterTheSanctionedHelper:
+    """A handler that calls the sanctioned helper then returns None has logged it.
+
+    The recognition is the one the log-and-continue check uses: the named
+    helper with a specific ``reason``. Nothing looser counts.
+    """
+
+    @staticmethod
+    def _source(handler_body: str) -> str:
+        return (
+            "def f():\n"
+            "    try:\n"
+            "        return risky()\n"
+            "    except ValueError as exc:\n"
+            f"{handler_body}"
+        )
+
+    def test_helper_then_return_none_is_not_flagged(self) -> None:
+        body = (
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as absent')\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" not in _visit(self._source(body))
+
+    def test_helper_then_bare_return_is_not_flagged(self) -> None:
+        body = (
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as absent')\n"
+            "        return\n"
+        )
+        assert "return-none-on-error" not in _visit(self._source(body))
+
+    def test_return_none_without_logging_is_flagged(self) -> None:
+        assert "return-none-on-error" in _visit(self._source("        return None\n"))
+
+    def test_pass_without_logging_is_still_flagged(self) -> None:
+        assert "silent-pass" in _visit(self._source("        pass\n"))
+
+    def test_a_plain_logger_call_then_return_none_is_flagged(self) -> None:
+        body = "        logger.debug('failed %s', exc)\n        return None\n"
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_warning_level_helper_then_return_none_is_not_flagged(self) -> None:
+        body = (
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent', level=logging.ERROR)\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" not in _visit(self._source(body))
+
+    def test_debug_level_helper_then_return_none_is_flagged(self) -> None:
+        body = (
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent', level=logging.DEBUG)\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_info_level_helper_then_return_none_is_flagged(self) -> None:
+        body = (
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent', level=logging.INFO)\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_helper_not_passed_the_caught_exception_then_return_none_is_flagged(self) -> None:
+        body = (
+            "        log_and_continue(logger, other, reason='risky failed; caller treats as "
+            "absent')\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_helper_called_after_the_return_is_flagged(self) -> None:
+        body = (
+            "        return None\n"
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent')\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_helper_called_outside_the_except_body_is_flagged(self) -> None:
+        source = (
+            "def f():\n"
+            "    try:\n"
+            "        return risky()\n"
+            "    except ValueError as exc:\n"
+            "        saved = exc\n"
+            "        return None\n"
+            "    log_and_continue(logger, saved, reason='risky failed; caller treats as absent')\n"
+        )
+        assert "return-none-on-error" in _visit(source)
+
+    def test_helper_inside_a_nested_block_is_not_credited(self) -> None:
+        body = (
+            "        if flag:\n"
+            "            log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent')\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_helper_without_a_reason_then_return_none_is_flagged(self) -> None:
+        body = "        log_and_continue(logger, exc)\n        return None\n"
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_helper_with_a_placeholder_reason_then_return_none_is_flagged(self) -> None:
+        body = "        log_and_continue(logger, exc, reason='todo')\n        return None\n"
+        assert "return-none-on-error" in _visit(self._source(body))
+
+
 def test_a_single_part_relative_path_is_audited_not_crashed() -> None:
     """``install.py`` under a relative root has one path part; indexing the
     second-to-last part raised IndexError and ended the whole audit."""

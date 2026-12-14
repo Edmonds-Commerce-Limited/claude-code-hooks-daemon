@@ -39,22 +39,10 @@
       "reason": "Plan 00389: same tolerant-read contract as utils/blockage_marker.py::read_marker directly analogous to it. A project that has never run generate-docs, one whose generated doc predates the version header, and one whose doc is unreadable are all NORMAL states, and all mean the same single thing to every caller: there is nothing to compare the running version against, so say nothing. The consumer is daemon_sync_after_merge, a PostToolUse advisory -- raising would propagate out of a hook and risk failing the user's tool call over a missing optional marker, which is a strictly worse outcome than the silence. The file-absent case is tested for before the read (is_file), so the caught OSError/UnicodeDecodeError band is genuinely the unreadable-or-undecodable one, logged at debug and covered by test_undecodable_bytes_are_none_not_an_error."
     },
     {
-      "file": "handlers/post_tool_use/model_downgrade_recorder.py",
-      "function": "publish",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00328: resolving the live project's untracked dir is the only thing this adds over write_downgrade_signal, and it is the one step that can fail before the write is even attempted. A daemon started outside a project (or a unit test) raises RuntimeError from ProjectContext; it is logged at warning and returns None, because there is simply nowhere to publish to. Nothing is concealed and nothing is lost: the downgrade record stays in the transcript, and the next PostToolUse scans again."
-    },
-    {
       "file": "utils/model_downgrade_signal.py",
       "function": "read_downgrade_signal",
       "rule": "return-none-on-error",
       "reason": "Plan 00328: fail-silent read on two hot paths — a status-line render roughly once a second, and a ccy supervisor tick. A missing file (the overwhelmingly common case: the session was never downgraded), an unreadable one (OSError) and a corrupt one (ValueError, logged at debug) all mean the same thing to both callers: no attribution, so no badge and no restore. That is the SAFE direction — the alternative to returning None is raising on the render path, which this directory's CLAUDE.md rule #2 forbids outright."
-    },
-    {
-      "file": "utils/model_downgrade_signal.py",
-      "function": "write_downgrade_signal",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00328: publishing the per-session downgrade signal is best-effort, the same contract goal_injection's signal write follows. An unwritable untracked directory (OSError) is logged at warning and swallowed — it is not a reason to fail a PostToolUse dispatch, because the signal is advisory, the record it carries is session-scoped and still in the transcript, and the very next tool call retries. The write itself is atomic (tmp + Path.replace) so a failure can never leave a half-written signal for a consumer to read."
     },
     {
       "file": "utils/model_fallback_records.py",
@@ -99,12 +87,6 @@
       "reason": "Returns early on ValueError for unknown event types. The caller continues normally — the footer injection is optional context enrichment, not a critical operation."
     },
     {
-      "file": "core/pseudo_event.py",
-      "function": "_fire",
-      "rule": "return-none-on-error",
-      "reason": "Catches Exception, logs full traceback via logger.exception(), returns None. Pseudo-event dispatch is non-critical — one failing pseudo-event must not crash the main hook processing pipeline. Already logged with full traceback."
-    },
-    {
       "file": "core/transcript_reader.py",
       "function": "load",
       "rule": "return-none-on-error",
@@ -141,34 +123,10 @@
       "reason": "Plan 00416 Task 2.3: identical contract to hook_registration_checker._get_project_root -- ProjectContext.project_root() raises RuntimeError when the root cannot be resolved, which for a SessionStart advisory means 'nothing to check', not an error. Logged at debug; the sole caller treats None as 'stand down' and writes no signal."
     },
     {
-      "file": "handlers/post_tool_use/goal_injection.py",
-      "function": "write_goal_signal",
-      "rule": "return-none-on-error",
-      "reason": "Best-effort observability signal for the PTY supervisor (Plan 00269), same contract as compaction_signal._write_signal: a PostToolUse advisory must never break the tool call that triggered it. Narrow excepts (RuntimeError for missing project context, OSError for the write) are logged at warning before returning None; callers (handler + inject-goal CLI) check for None and report/skip the latch."
-    },
-    {
-      "file": "handlers/user_prompt_submit/standing_authorisations.py",
-      "function": "write_standing_auth_signal",
-      "rule": "return-none-on-error",
-      "reason": "Best-effort supervisor-channel signal (Plan 00283), identical contract to goal_injection.write_goal_signal: a UserPromptSubmit advisory must never break the prompt that triggered it. Narrow excepts (RuntimeError for missing project context, OSError for the write) are logged at warning before returning None; the single caller (_route_reinforcement) treats None as 'fail open to folded hook-context', so a reinforcement is never lost."
-    },
-    {
-      "file": "daemon/cli.py",
-      "function": "send_daemon_request",
-      "rule": "return-none-on-error",
-      "reason": "Returns None on socket connection failure. Callers check for None and display appropriate error messages to user. Socket unavailability is a normal operational state (daemon not running). Already logged via logger.exception."
-    },
-    {
       "file": "daemon/paths.py",
       "function": "read_pid_record",
       "rule": "return-none-on-error",
       "reason": "Returns None when PID file missing or invalid. Callers check for None before using PID. This is the documented contract — a missing PID file means no daemon is running. read_pid_file is a thin wrapper over it (review 10, R10-3)."
-    },
-    {
-      "file": "daemon/paths.py",
-      "function": "read_socket_discovery_file",
-      "rule": "return-none-on-error",
-      "reason": "Returns None when the socket discovery file is missing, empty, or unreadable. Callers (the CLI's _resolve_effective_daemon, mirroring init.sh's discovery-file fallback) treat None as 'no daemon discovered' and fall back to the computed path — this IS the documented contract (Plan 00187). Narrow except catches only OSError and logs at warning before returning; raising would crash status/health on a merely unreadable file."
     },
     {
       "file": "daemon/metadata.py",
@@ -199,12 +157,6 @@
       "function": "find_all_daemon_processes",
       "rule": "silent-continue",
       "reason": "psutil process iteration: except (NoSuchProcess, AccessDenied): continue is the canonical psutil pattern. Processes can disappear mid-iteration on any OS. Skipping them silently is correct — they are already gone."
-    },
-    {
-      "file": "daemon/server.py",
-      "function": "_get_input_validator",
-      "rule": "return-none-on-error",
-      "reason": "Schema validator loading: returns None when schema not available. Callers check for None and skip validation or use strict mode. Schema validation is optional safety layer, not blocking."
     },
     {
       "file": "daemon/validation.py",
@@ -265,12 +217,6 @@
       "function": "_read_installed_version",
       "rule": "return-none-on-error",
       "reason": "Contract-staleness advisory (Plan 00271): returns None when `claude --version` cannot be run or parsed (missing binary, timeout, non-zero exit), logged at debug. The advisory then stays silent — a broken probe must not fail session start."
-    },
-    {
-      "file": "handlers/status_line/usage_indicator.py",
-      "function": "_compaction_chip",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00479 Task 9.5: the compaction-before-limit marker is an advisory chip on the status-line hot path. None means 'no chip', the same answer as 'not due'; the supervisor's own decision comes from the context sidecar, not this chip, so nothing acts on the missing marker. Status line handlers are fail-silent by contract (status_line/CLAUDE.md); a raise would blank the whole render. Logged through log_and_continue with its reason."
     },
     {
       "file": "handlers/status_line/supervisor_indicator.py",
@@ -539,18 +485,6 @@
       "reason": "Plan 00209 verdict log reporting: except json.JSONDecodeError: continue is the standard JSONL pattern -- identical shape to transcript_reader.read_incremental, background_harvester.read_tracked_commands, and hedging_language_detector._parse_transcript. One corrupted append (e.g. a crash mid-write) must not hide every other decision recorded around it."
     },
     {
-      "file": "handlers/stop/auto_continue_stop.py",
-      "function": "_goal_ledger_challenge",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00276: the goal-ledger consult is a documented fail-open enrichment of the Stop denial. RuntimeError means ProjectContext is not initialised (unit tests, degraded startup); the contract is that a missing/unreadable ledger leaves the default explain-or-continue reason unchanged -- raising here would break Stop handling, the exact hazard the fail-open design exists to prevent. Logged at debug."
-    },
-    {
-      "file": "utils/goal_ledger.py",
-      "function": "_parse_entry",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00276: standard tolerant-JSON-record pattern (same shape as read_verdict_records). One malformed ledger entry -- e.g. a hand-edited or truncated record -- is logged and skipped so it cannot hide every other recorded goal; the ledger contract is explicitly fail-open."
-    },
-    {
       "file": "utils/goal_ledger.py",
       "function": "_optional_float",
       "rule": "return-none-on-error",
@@ -635,12 +569,6 @@
       "reason": "Plan 00337 Phase 4: None is a DELIBERATE THIRD VALUE here, not a swallowed failure -- it means 'could not determine whether work is owed', and it is distinct from False ('nothing owed'). The caller treats it as owed on the undeclared path, so an unresolvable project context or an unreadable ledger produces a DELIVERED tick. Raising would abort a UserPromptSubmit handler; returning False would silently withdraw the session's recovery net, which is the failure this three-valued return exists to prevent."
     },
     {
-      "file": "utils/goal_ledger.py",
-      "function": "_candidate_folders",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00299: _candidate_folders resolves a ledgered plan number to its folder; a folder that vanished mid-read (archived/renamed by a concurrent agent) yields no candidates rather than raising, so the combined goal view renders the remaining live plans. The stale entry is retired by the ledger's displacement logic, not this read path."
-    },
-    {
       "file": "daemon/cli.py",
       "function": "_collect_secret_redaction_status_lines",
       "rule": "silent-fallback",
@@ -681,12 +609,6 @@
       "function": "render_index",
       "rule": "silent-fallback",
       "reason": "Plan 00326 Task 5.2: identical cosmetic fallback to remote_docs_staleness._describe. relative_to raises ValueError for a document not under the tree root, and the index then lists its absolute path -- more information, never less, and the document is still listed. Omitting it would be the real defect, because an index that quietly disagrees with the tree it describes becomes a second source of truth."
-    },
-    {
-      "file": "daemon/controller.py",
-      "function": "_compute_startup_source_fingerprint",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00371: hashing the code just loaded (for the staleness-detection fingerprint reported over the health socket action) is diagnostic, not load-bearing -- a rare OSError mid-read (a file vanishing between glob and read) must not abort daemon startup over a value nothing in the startup path depends on, the exact same fail-open contract this file's own _sync_agent_assets entry above documents. The failure is logged at ERROR, so nothing is concealed; get_health() simply reports source_fingerprint: null, and a caller checking freshness (bin/hooks-daemon check-source-fresh, the acceptance-test fixtures) already treats a missing fingerprint as a staleness risk rather than trusting it silently."
     },
     {
       "file": "core/worktree_reaping.py",
@@ -779,76 +701,16 @@
       "reason": "Plan 00479 review M1: a pause only ever restricts, so no project context means 'no pause'. Raising would propagate out of a SAFETY+BLOCKING handler, which the chain turns into a DENY of every tool. Logged at debug. Covered by the no-project-context tests of each gate."
     },
     {
-      "file": "utils/usage_pause_gate.py",
-      "function": "active_usage_pause",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00479 review M1: every read of the pause record fails OPEN (not paused) with a warning on OSError/ValueError/RuntimeError, because the chain turns an exception from a SAFETY+BLOCKING handler into a DENY and a broken record would then lock the session out. Covered by TestAnyReadErrorFailsOpen and each gate's read-error test."
-    },
-    {
-      "file": "utils/usage_pause_gate.py",
-      "function": "start_pause",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00479: a record that cannot be written means no pause is entered (warned), because the other gates read that record and a directive without one could not be enforced. Fail open by design; covered by TestStartPause."
-    },
-    {
-      "file": "utils/usage_pause_gate.py",
-      "function": "try_start_pause",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00479 review M1: entry runs inside a SAFETY+BLOCKING handler's matches(); any failure evaluating the ceiling means 'not pausing' (warned), never an exception the chain would turn into a DENY. Covered by TestStartPause."
-    },
-    {
       "file": "handlers/subagent_stop/subagent_report_size_blocker.py",
       "function": "_find_persisted_report",
       "rule": "return-none-on-error",
       "reason": "Plan 00460 review finding m2: reading the candidate file's content is purely to compare it against the current last_assistant_message (a match is required before the caller may cite the path) -- the read is not load-bearing on its own. An OSError here (the file vanishing between find_persisted_report's glob and this read, a concurrent prune) is exactly as harmless to treat as 'no match' as the ordinary content-mismatch case one line later, which is this same function's normal control flow, not an exception. The caller (handle()) already treats None identically to 'nothing usable was persisted' and falls back to the pre-Task-1.6 messages, so raising here would turn a benign filesystem race in a TERMINAL SubagentStop handler into a crashed dispatch over a lookup that was already best-effort."
     },
     {
-      "file": "utils/human_approval.py",
-      "function": "_resolve",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00634 P1: CiteLedger._resolve is reached only with single_use_cites ON. A ledger path that cannot be resolved (ProjectContext not initialised, or any failure computing it) returns None, which the ledger reports as UNAVAILABLE and check_approval refuses the cite (fail closed). Raising would escape into the guard's handle(); the failure is logged via log_and_continue and carries no line text. Covered by test_a_path_that_cannot_be_resolved_refuses."
-    },
-    {
-      "file": "utils/human_approval.py",
-      "function": "_load",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00634 P1: CiteLedger._load returns None for an unreadable single-use ledger (OSError other than a missing file), which becomes LedgerOutcome.UNAVAILABLE and refuses the cite: an unreadable ledger can never let a used cite pass again. Logged via log_and_continue; the ledger holds ids and act classes only, never line text. Covered by test_an_unreadable_ledger_refuses and test_an_oversized_ledger_refuses."
-    },
-    {
-      "file": "core/agent_ownership.py",
-      "function": "read_running_holds",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00665: None means 'whether an agent is running is unknown', and every caller that removes a branch or worktree keeps it on None (fail closed): an unreadable work queue cannot prove no agent holds the branch. Raising would abort a sweep over a probe. The WorkQueueError is logged via log_and_continue with a reason. Covered by tests/unit/core/test_agent_ownership.py::TestRunningHolds::test_unreadable_queue_is_unknown_not_empty."
-    },
-    {
-      "file": "core/branch_stop_guard.py",
-      "function": "_no_creator_finding",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00665 F2: None means 'no finding to raise', never 'allow a removal'. An unreadable creator record (RuntimeError) must not be named as a missing creator, and no vote is filed from it; the stop guard's other findings still hold the stop. Logged via log_and_continue. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableCreatorRecord::test_an_unreadable_record_names_no_missing_creator."
-    },
-    {
-      "file": "core/branch_stop_guard.py",
-      "function": "_filed_finding",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00665 F1: None means 'do not file this branch for the removal vote; keep the push finding'. An unreadable creator record cannot prove the branch is this agent's, so nothing is filed for removal (fail closed). Logged via log_and_continue. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableCreatorRecord::test_an_unreadable_record_files_nothing_for_removal."
-    },
-    {
-      "file": "core/merged_worktree_disposal.py",
-      "function": "project_scratch_config",
-      "rule": "return-none-on-error",
-      "reason": "Plan 00657: None means 'scratch config unknown', and _scratch_expired answers False for it, so scratch is kept and the worktree leftovers are never deleted (fail closed). Raising would abort branch cleanup over a config read. Logged via log_and_continue. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestUnreadableProjectConfig::test_an_unreadable_config_keeps_scratch."
-    },
-    {
       "file": "handlers/pre_tool_use/destructive_git.py",
       "function": "_payload_cwd",
       "rule": "return-none-on-error",
       "reason": "None means 'working directory unknown' (no cwd in the event and no initialised project). Callers treat it as unknown and deny or do not spare the command, with one exception: _only_plain_non_agent_delete returns True on None, so a plain -d of non-agent-prefixed branch names is allowed, which git itself refuses when the branch is unmerged. _cwd still raises RuntimeError for callers that need the failure. Covered by tests/unit/core/test_error_hiding_none_answers.py::TestPayloadCwd and tests/unit/handlers/pre_tool_use/test_destructive_git_branch_delete.py::test_unknown_working_directory_denies."
-    },
-    {
-      "file": "utils/github_ssh_alias.py",
-      "function": "ssh_config_hostname",
-      "rule": "return-none-on-error",
-      "reason": "None means 'ssh config unreadable', documented in the docstring, so the host stays as written, which gh refuses (fail closed). A missing ssh binary, a timeout and a non-zero exit (with its trimmed stderr) are each logged via log_and_continue before returning None. Covered by tests/unit/utils/test_github_ssh_alias.py::test_a_missing_ssh_binary_reads_as_unknown, test_a_timeout_reads_as_unknown, test_a_failed_ssh_g_reads_as_unknown and test_a_failed_ssh_g_is_logged_with_its_stderr."
     },
     {
       "file": "daemon/branch_safety.py",

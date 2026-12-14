@@ -502,6 +502,27 @@ def _is_rebound_between(scope: list[ast.AST], name: str, after: int, before: int
     )
 
 
+_WARNING_OR_ABOVE_NAMES: frozenset[str] = frozenset({"WARNING", "WARN", "ERROR", "CRITICAL"})
+
+
+def _logs_the_caught_exception_at_warning(call: ast.Call, exc_name: str | None) -> bool:
+    """The sanctioned helper, handed the caught exception, at warning or above.
+
+    A return of None after it is a logged, documented result. A debug/info
+    level, a call that does not pass the caught exception, or an unrecognisable
+    level does not count.
+    """
+    if exc_name is None or not _is_sanctioned_helper_call(call):
+        return False
+    if not any(isinstance(arg, ast.Name) and arg.id == exc_name for arg in call.args[1:2]):
+        return False
+    level = next((kw.value for kw in call.keywords if kw.arg == "level"), None)
+    if level is None:
+        return True
+    name = level.attr if isinstance(level, ast.Attribute) else getattr(level, "id", "")
+    return name in _WARNING_OR_ABOVE_NAMES
+
+
 #: Logger methods whose call makes a handler body "log-like" at any level.
 _ALL_LOG_LEVELS: frozenset[str] = _SURFACING_LOG_LEVELS | {"info", "debug"}
 
@@ -762,12 +783,27 @@ class ErrorHidingVisitor(ast.NodeVisitor):
                     # `yield`) or an empty `yield from ()` names nothing
                     # about the failure, so it does not count (review 7 n2).
                     yielded = False
+                    # The sanctioned helper, called in this body before the
+                    # return with the caught exception at warning or above,
+                    # has logged the failure.
+                    logged = False
                     for stmt in handler.body:
+                        if (
+                            isinstance(stmt, ast.Expr)
+                            and isinstance(stmt.value, ast.Call)
+                            and _logs_the_caught_exception_at_warning(stmt.value, handler.name)
+                        ):
+                            logged = True
                         if isinstance(stmt, ast.Expr) and _names_the_failure(
                             stmt.value, handler.name
                         ):
                             yielded = True
-                        if isinstance(stmt, ast.Return) and not yielded and _is_none(stmt.value):
+                        if (
+                            isinstance(stmt, ast.Return)
+                            and not yielded
+                            and not logged
+                            and _is_none(stmt.value)
+                        ):
                             self._add_violation(
                                 child,
                                 "return-none-on-error",
