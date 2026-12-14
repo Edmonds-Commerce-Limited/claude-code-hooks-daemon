@@ -104,11 +104,12 @@ def _prove(repo: Path, name: str) -> tuple[dict[str, str], dict[str, str], dict[
 
 
 def _guard(repo: Path, command: str, *, by_proof: bool = True) -> str:
-    """The guard's decision; with ``by_proof`` a deny must be the proof's, not setup's."""
+    """The guard's decision; with ``by_proof`` a deny must be the typed-delete refusal."""
     hook_input = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo)}
     result = DestructiveGitHandler().handle(hook_input)
     if result.decision == "deny" and by_proof:
-        assert "Not deleted:" in str(result.reason)
+        assert "Not run: a typed remote branch delete of" in str(result.reason)
+        assert "delete-branch" in str(result.reason)
     return str(result.decision)
 
 
