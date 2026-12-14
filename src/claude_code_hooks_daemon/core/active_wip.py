@@ -635,7 +635,7 @@ def clear_ledger_on_merge(
             problems.append(f"{name}: its ledger entry was not cleared: {exc}")
             continue
         cleared.append(name)
-        if not written.pushed:
+        if not written.pushed and written.retry_command is not None:
             problems.append(
                 f"{name}: the clearing of its ledger entry was not pushed: "
                 f"{written.push_error}; retry with `{written.retry_command}`"

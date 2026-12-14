@@ -36,6 +36,8 @@ from claude_code_hooks_daemon.core.active_wip import (
     ActiveWipError,
     ActiveWipNotLedgered,
     clear_active_wip,
+    clear_ledger_on_merge,
+    read_active_wip,
 )
 from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, read_running_holds
 from claude_code_hooks_daemon.core.branch_delete_decision import (
@@ -990,6 +992,9 @@ def cleanup_after_merge(
             park_cleared += _clear_parks(repo, [name])
             commands.append(delete_command(name))
         else:
+            commands += clear_merged_ledger_entries(
+                repo, config, [name], default=protected_default
+            )
             decision = decide_local_batch(
                 repo,
                 config,
@@ -1099,6 +1104,39 @@ def clear_release_ledger(repo: Path, config: BranchesConfig, name: str) -> str |
     )
 
 
+def clear_merged_ledger_entries(
+    repo: Path,
+    config: BranchesConfig,
+    names: Sequence[str],
+    *,
+    default: str | None = None,
+) -> list[str]:
+    """Release the ledger entry of each of ``names`` that the default holds; the problem notes.
+
+    A ledgered branch is never a delete candidate, so every cleanup route calls this
+    BEFORE it judges a branch: a branch merged into the default is no longer held open,
+    and an unmerged one stays ledgered. The proof is ancestry into the remote's default;
+    a repository with no remote at all is judged against its local ``default``. The
+    ledger is read once for the whole batch. A ledger that cannot be read or written is
+    reported, never raised: the delete route that follows fails closed on it anyway.
+    """
+    if not names:
+        return []
+    reading = read_active_wip(repo, remote=config.remote)
+    if reading.ledger_unavailable:
+        return [f"the active-wip ledger is unavailable ({reading.error}); no entry was cleared"]
+    ledgered = {entry.branch for entry in reading.entries}
+    held = [name for name in names if name in ledgered]
+    if not held:
+        return []
+    remotes = run_git(repo, "remote", timeout=Timeout.GIT_CONTEXT)
+    local_default = (
+        f"refs/heads/{default}" if default and not remotes.stdout.strip() else None
+    )
+    report = clear_ledger_on_merge(repo, held, remote=config.remote, default_ref=local_default)
+    return list(report.problems)
+
+
 def delete_decided(
     repo: Path, config: BranchesConfig, default: str, decisions: Sequence[DeleteDecision]
 ) -> DeletionReport:
@@ -1135,6 +1173,7 @@ def delete_if_merged(
     and one checked out anywhere stay (one report line is printed). Anything else is
     left for ``branch-sweep --clean``. ``probe_timeout`` bounds the live read of the remote.
     """
+    ledger_notes = clear_merged_ledger_entries(repo, config, [name], default=default)
     decision = decide_local_batch(
         repo,
         config,
@@ -1150,17 +1189,20 @@ def delete_if_merged(
             if decision.unproven
             else decision.refusal or "the delete decision refused it"
         )
-        return CleanupReport(skipped=(_skip_line(name, why),))
+        return CleanupReport(skipped=(_skip_line(name, why),), commands=tuple(ledger_notes))
     if decision.checkout is not None:
         return CleanupReport(
-            skipped=(f"{name}: checked out in {decision.checkout}; its worktree keeps it",)
+            skipped=(f"{name}: checked out in {decision.checkout}; its worktree keeps it",),
+            commands=tuple(ledger_notes),
         )
     before = _park_snapshot(repo, [name])
     report = delete_decided(repo, config, default, [decision])
     if name not in report.deleted:
-        return CleanupReport(skipped=tuple(f"{name}: {b}" for b in report.blockers))
+        return CleanupReport(
+            skipped=tuple(f"{name}: {b}" for b in report.blockers), commands=tuple(ledger_notes)
+        )
     park_cleared = _clear_parks(repo, [name], before)
-    commands = list(report.report_lines)
+    commands = [*ledger_notes, *report.report_lines]
     commands += [note for note in (clear_release_ledger(repo, config, name),) if note]
     remote = remote_delete_advice(repo, config, default, name, prove=False)
     if remote is not None:
@@ -1510,6 +1552,18 @@ def clean_sweep(
     from claude_code_hooks_daemon.core.merged_worktree_disposal import project_scratch_config
 
     scratch = project_scratch_config(repo)
+    if not dry_run:
+        # A ledgered branch is never a candidate: release the merged ones before judging.
+        commands += clear_merged_ledger_entries(
+            repo,
+            config,
+            sorted(
+                name
+                for name, record in inventory.records.items()
+                if record.state in CLEAN_STATES and record.local_tip is not None
+            ),
+            default=default,
+        )
     decisions = decide_local_batch(
         repo,
         config,
