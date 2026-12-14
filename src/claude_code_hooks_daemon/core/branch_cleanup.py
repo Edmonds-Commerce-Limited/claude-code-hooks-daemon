@@ -48,6 +48,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     decide_deletions,
     detach_for_delete,
     live_heads,
+    live_read_run,
     standard_refusals,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
@@ -1642,10 +1643,11 @@ def clean_sweep(
             f"{_proof_words(remote_evidence.get(name), default)})"
             for name, tip in remote_tips.items()
         ]
-        for name in proven:
-            advice = remote_delete_advice(repo, config, default, name)
-            if advice is not None and name not in remote_tips:
-                commands.append(advice)
+        with live_read_run():
+            for name in proven:
+                advice = remote_delete_advice(repo, config, default, name)
+                if advice is not None and name not in remote_tips:
+                    commands.append(advice)
         return CleanupReport(
             skipped=tuple(skipped),
             commands=tuple(commands),
@@ -1937,10 +1939,11 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             )
             for name in gone
         ]
-    for name in deleted:
-        advice = remote_delete_advice(repo, config, plan.default, name)
-        if advice is not None and name not in tips:
-            outcome.commands.append(advice)
+    with live_read_run():
+        for name in deleted:
+            advice = remote_delete_advice(repo, config, plan.default, name)
+            if advice is not None and name not in tips:
+                outcome.commands.append(advice)
 
 
 def _remote_tips_still_allowed(

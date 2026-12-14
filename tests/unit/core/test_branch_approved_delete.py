@@ -627,16 +627,14 @@ def test_a_consumption_from_one_worktree_is_refused_from_another(
 def test_a_moved_tip_lapses_the_approval_under_the_lease(
     clone: Path, tip: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = approved.live_remote_listing
+    real = approved.live_heads
 
-    def listing_then_move(
-        directory: Path, remote: str, names: list[str]
-    ) -> tuple[dict[str, str], list[str]]:
-        result = real(directory, remote, names)
+    def listing_then_move(directory: Path, remote: str, *, timeout: float) -> dict[str, str] | None:
+        result = real(directory, remote, timeout=timeout)
         _push_late_commit(clone)
         return result
 
-    monkeypatch.setattr(approved, "live_remote_listing", listing_then_move)
+    monkeypatch.setattr(approved, "live_heads", listing_then_move)
     with pytest.raises(ApprovalRefusedError, match="refused"):
         _run(clone, _thread_line(_headline(tip)))
     assert "refs/heads/pub" in _heads(clone)
