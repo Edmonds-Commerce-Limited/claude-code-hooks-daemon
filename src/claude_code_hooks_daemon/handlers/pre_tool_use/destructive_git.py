@@ -45,19 +45,13 @@ from claude_code_hooks_daemon.core.force_removal import (
 )
 from claude_code_hooks_daemon.core.gh_delete_routes import (
     API,
-    PR_MERGE,
-    PR_STATE_OPEN,
-    REPOSITORY_PLACEHOLDER,
     GhDeleteRoute,
     GhDeleteUnreadable,
-    PullRequestHead,
     check_canonical_origin,
     gh_delete_routes,
-    judged_host,
     names_a_gh_delete,
     pull_request_head,
     remote_for_repository,
-    single_command_problem,
 )
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.meta_worktree_raw_git import (
@@ -70,8 +64,6 @@ from claude_code_hooks_daemon.core.ref_rewrite import ref_rewrite_refusal
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
     branch_name,
-    live_remote_listing,
-    proof_listing_timeout,
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
@@ -82,7 +74,6 @@ from claude_code_hooks_daemon.core.worktree_side_guard import (
     unverified_denial,
     worktree_side_denial,
 )
-from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
 from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.command_evasion import (
@@ -2826,31 +2817,6 @@ def names_a_deletion(command: str) -> bool:
         return True
 
 
-#: The one spelling of a remote branch delete the guard allows.
-_CANONICAL_PUSH_DELETE: Final[str] = "git push <remote> --delete <branch>"
-
-
-def _require_canonical_push(command: str, runs: Sequence[GitInvocation]) -> None:
-    """Refuse a remote delete that is not exactly one plain ``git push`` command.
-
-    Configuration or environment supplied on the command line (``-c``, ``--config-env``,
-    ``--git-dir``, any ``GIT_*`` or other assignment, a wrapper) can change where the push
-    goes without the proof reading it, and a chain or redirect can hide a second command.
-    So the whole command must be the canonical form, with nothing before ``push``.
-
-    Raises:
-        _Unverifiable: When the command is anything else, naming the canonical form.
-    """
-    problem = single_command_problem(command, _GIT_WORD)
-    if problem is None and any(run.global_options or run.assignments for run in runs):
-        problem = "an option or assignment stands before `push`"
-    if problem is not None:
-        raise _Unverifiable(
-            f"{problem}; a remote delete is allowed only as exactly `{_CANONICAL_PUSH_DELETE}` "
-            "(or `-d`, or `git push <remote> :<branch>`), with nothing between `git` and `push`"
-        )
-
-
 def _gh_runner_in(directory: Path) -> GhRunner:
     """The real ``gh`` runner, run in ``directory``."""
     return make_gh_runner(cwd=directory)
@@ -2858,54 +2824,11 @@ def _gh_runner_in(directory: Path) -> GhRunner:
 
 @dataclass(frozen=True)
 class _RemoteDeletion:
-    """One remote-branch delete a command makes, whichever route it takes.
-
-    ``lands_on`` is set for ``gh pr merge --delete-branch``: the branch the pull
-    request's own merge puts its head into, which is what makes that head merged by
-    the time it is deleted.
-    """
+    """One remote-branch delete a command makes, whichever route it takes."""
 
     directory: Path
     remote: str
     refs: list[str]
-    lands_on: str | None = None
-    #: With ``lands_on``: the commit the pull request's head is at, which the remote
-    #: branch must still be at for the merge's own delete to take only that head.
-    head_oid: str | None = None
-    #: Why the local branch of the same name, which ``gh pr ... --delete-branch`` deletes
-    #: too, may not go: it holds commits the pull request's head does not.
-    local_problem: str | None = None
-
-
-_COMMIT_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
-
-
-def _local_head_problem(directory: Path, head: PullRequestHead) -> str | None:
-    """Why the local branch named like the pull request's head cannot be deleted with it.
-
-    ``gh pr close|merge --delete-branch`` removes the local branch as well. It may go when
-    it is absent or every commit on it is on the pull request's head; any commit beyond
-    that would be lost, and a doubt counts as a refusal. This is the narrow check, not
-    the full local safety proof.
-    """
-    name = head.branch
-    if not LITERAL_BRANCH_NAME.fullmatch(name):
-        return None  # the named-ref check refuses the branch itself
-    ref = f"{HEADS_PREFIX}{name}"
-    exists = run_git(directory, "rev-parse", "--verify", "--quiet", ref)
-    if exists.returncode == 1:
-        return None
-    where = f"the local branch `{name}`, which `--delete-branch` deletes too"
-    if exists.returncode != 0:
-        return f"{where}, could not be read"
-    if not _COMMIT_ID.fullmatch(head.oid):
-        return f"{where}, cannot be compared with the pull request's head `{head.oid}`"
-    contained = run_git(directory, "merge-base", "--is-ancestor", ref, head.oid)
-    if contained.returncode == 0:
-        return None
-    if contained.returncode == 1:
-        return f"{where}, holds commits the pull request's head does not"
-    return f"{where}, could not be compared with the pull request's head"
 
 
 def _placed_directory(run: GitInvocation, cwd: Path) -> Path:
@@ -2959,93 +2882,12 @@ def _gh_deletion(
             f"the pull request's head branch is in `{head.owner}`'s repository, not in "
             f"`{target.remote}`'s"
         )
-    # Only a pull request still open is merged by this very command; any other state
-    # (or one that could not be read) leaves the head to the ordinary remote proof.
-    merges_now = route.kind == PR_MERGE and head.state == PR_STATE_OPEN
-    return _RemoteDeletion(
-        directory,
-        target.remote,
-        [head.branch],
-        lands_on=head.base if merges_now else None,
-        head_oid=head.oid if merges_now else None,
-        local_problem=_local_head_problem(directory, head),
-    )
+    return _RemoteDeletion(directory, target.remote, [head.branch])
 
 
 def _gh_word_index(words: Sequence[str]) -> int:
     """The index of the first ``gh`` word (the route was found, so there is one)."""
     return next(index for index, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh")
-
-
-def _merge_lands_the_head(base: str, name: str, default: str, branches: BranchesConfig) -> bool:
-    """Whether a pull request merged into ``base`` puts branch ``name`` into a proof target.
-
-    The default branch and an integration line are the places the merged proof counts.
-    An integration line's own head is still judged by the proof: it is merged into the
-    default branch or it is not.
-    """
-    if matches_any_glob(name, branches.integration_lines):
-        return False
-    return base == default or matches_any_glob(base, branches.integration_lines)
-
-
-#: The seconds of the guard's chain deadline its remote reads may use between them.
-_REMOTE_READ_BUDGET: Final[float] = float(
-    Timeout.CHAIN_DEADLINE_DEFAULT - Timeout.CHAIN_DEADLINE_HANDLER_MARGIN_SECONDS
-)
-_MATCH_HEAD_HINT: Final[str] = (
-    "`gh pr merge --match-head-commit <head commit>` makes the merge itself refuse when the "
-    "head has moved"
-)
-
-
-def _remote_tip_check(
-    directory: Path, remote: str, name: str, oid: str | None, started: float
-) -> str | None:
-    """Why ``remote``'s live branch ``name`` is not at commit ``oid`` (None: it is).
-
-    The read shares the guard's remote budget (``started`` is when its first remote read
-    began). A tip that cannot be read in time, or that differs from ``oid``, is a
-    refusal: the caller asks the remote nothing further.
-    """
-    remaining = _remote_budget_left(started)
-    problem = f"the live tip of `{name}` on {remote} could not be read"
-    if oid is None or remaining <= 0:
-        return f"{problem} within the time the check has"
-    tips, failures = live_remote_listing(
-        directory, remote, [name], timeout=min(proof_listing_timeout(), remaining)
-    )
-    if failures:
-        return f"{problem} ({'; '.join(failures)})"
-    if tips.get(name) != oid:
-        return (
-            f"the remote branch has moved past the pull request head (`{name}` on {remote} is "
-            f"not at `{oid}`); view the pull request again, or merge with "
-            "`--match-head-commit <head commit>`"
-        )
-    return None
-
-
-def _remote_budget_left(started: float) -> float:
-    """Seconds of the guard's shared remote budget not yet spent since ``started``."""
-    return _REMOTE_READ_BUDGET - (time.monotonic() - started)
-
-
-def _judged_repository(cwd: Path, branches: BranchesConfig) -> tuple[str, str | None]:
-    """``(owner/name, host)`` of the remote the guard judges against.
-
-    The placeholder and None name them when the remote cannot be read.
-    """
-    try:
-        target = remote_for_repository(cwd, None, branches.remote)
-    except GhDeleteUnreadable:
-        return REPOSITORY_PLACEHOLDER, None
-    return f"{target.owner}/{target.name}", judged_host(target) or None
-
-
-def _merges_a_pull_request(routes: Sequence[GhDeleteRoute]) -> bool:
-    """Whether any of ``routes`` is a ``gh pr merge``."""
-    return any(route.kind == PR_MERGE for route in routes)
 
 
 def _remote_delete_note(
@@ -3272,6 +3114,9 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
 
 class DestructiveGitHandler(PreToolUseHandlerBase):
     """Block destructive git commands that permanently destroy data."""
+
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
 
     def __init__(self, gh_runner_factory: Callable[[Path], GhRunner] | None = None) -> None:
         super().__init__(

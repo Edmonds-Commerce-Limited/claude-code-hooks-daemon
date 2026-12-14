@@ -14,6 +14,8 @@ import pytest
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
+from claude_code_hooks_daemon.core.hook_result import HookResult
+from claude_code_hooks_daemon.core.router import inject_config_key_footer
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 _ROUTE = "delete-branch --remote-only"
@@ -136,6 +138,61 @@ def test_gh_pr_delete_branch_is_refused_with_the_route(repo: Path, command: str)
     decision, reason = _result(command, repo)
     assert decision == Decision.DENY
     assert _ROUTE in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin --delete nonesuch",
+        "git push origin :nonesuch",
+        "git push nowhere --delete merged-one",
+        "git push origin --delete main",
+        "git push origin --delete v1",
+        "git push origin :refs/tags/v1",
+        "git push origin --delete refs/heads/merged-one",
+        "git push -d origin merged-one",
+        "git push --force origin --delete merged-one",
+        "git push origin --delete merged-one && git push origin --delete other-two",
+        "git push origin --delete $(echo merged-one)",
+    ],
+)
+def test_no_typed_remote_delete_is_run_whatever_it_names(repo: Path, command: str) -> None:
+    """Merged, missing, tag, default-branch or substituted: the typed form is refused."""
+    decision, reason = _result(command, repo)
+    assert decision == Decision.DENY
+    assert "delete-branch" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -c remote.origin.pushurl=/elsewhere push origin --delete merged-one",
+        "git -cremote.origin.pushurl=/elsewhere push origin --delete merged-one",
+        "git --config-env=remote.origin.pushurl=PUSHURL push origin --delete merged-one",
+        "GIT_CONFIG_COUNT=1 git push origin --delete merged-one",
+        "GIT_CONFIG_PARAMETERS=x git push origin --delete merged-one",
+        "GIT_DIR=/other git push origin --delete merged-one",
+        "env GIT_DIR=/other git push origin --delete merged-one",
+        "timeout 5 git push origin --delete merged-one",
+        "git push origin --delete merged-one | cat",
+        "git push origin --delete merged-one > /dev/null",
+        "(git push origin --delete merged-one)",
+        "git push origin --delete merged-one && true",
+    ],
+)
+def test_config_or_environment_on_the_command_changes_nothing(repo: Path, command: str) -> None:
+    decision, reason = _result(command, repo)
+    assert decision == Decision.DENY
+    assert "delete-branch" in reason
+
+
+def test_the_refusal_carries_no_disable_hint(repo: Path) -> None:
+    assert DestructiveGitHandler.advertises_disable is False
+    result = HookResult(
+        decision=Decision.DENY, reason=_result("git push origin :merged-one", repo)[1]
+    )
+    inject_config_key_footer(result, "pre_tool_use", DestructiveGitHandler())
+    assert "To disable" not in (result.reason or "")
 
 
 def test_the_refusal_never_advises_a_command_the_decision_refuses(repo: Path) -> None:
