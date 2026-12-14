@@ -586,6 +586,68 @@ class TestReturnNoneAfterTheSanctionedHelper:
         body = "        log_and_continue(logger, exc, reason='todo')\n        return None\n"
         assert "return-none-on-error" in _visit(self._source(body))
 
+    def test_level_smuggled_through_a_dict_unpacking_is_flagged(self) -> None:
+        body = (
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent', **{'level': logging.DEBUG})\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_level_smuggled_through_a_named_unpacking_is_flagged(self) -> None:
+        body = (
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent', **log_opts)\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_caught_name_rebound_before_the_log_is_flagged(self) -> None:
+        body = (
+            "        exc = None\n"
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent')\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_caught_name_rebound_by_walrus_before_the_log_is_flagged(self) -> None:
+        body = (
+            "        (exc := make())\n"
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent')\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_caught_name_rebound_by_a_for_target_before_the_log_is_flagged(self) -> None:
+        body = (
+            "        for exc in items:\n"
+            "            pass\n"
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent')\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_caught_name_deleted_before_the_log_is_flagged(self) -> None:
+        body = (
+            "        del exc\n"
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent')\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" in _visit(self._source(body))
+
+    def test_another_name_bound_before_the_log_is_still_accepted(self) -> None:
+        body = (
+            "        detail = 1\n"
+            "        log_and_continue(logger, exc, reason='risky failed; caller treats as "
+            "absent')\n"
+            "        return None\n"
+        )
+        assert "return-none-on-error" not in _visit(self._source(body))
+
 
 def test_a_single_part_relative_path_is_audited_not_crashed() -> None:
     """``install.py`` under a relative root has one path part; indexing the

@@ -505,16 +505,38 @@ def _is_rebound_between(scope: list[ast.AST], name: str, after: int, before: int
 _WARNING_OR_ABOVE_NAMES: frozenset[str] = frozenset({"WARNING", "WARN", "ERROR", "CRITICAL"})
 
 
-def _logs_the_caught_exception_at_warning(call: ast.Call, exc_name: str | None) -> bool:
+def _caught_name_rebound_before(handler: ast.ExceptHandler, call: ast.Call) -> bool:
+    """Is the caught name assigned, deleted or otherwise rebound ahead of ``call``?
+
+    Unlike ``_is_rebound_between`` a fallback binding (``exc = None``) counts:
+    the log must receive the exception that was caught, not a stand-in.
+    """
+    return any(
+        isinstance(node, ast.Name)
+        and node.id == handler.name
+        and isinstance(node.ctx, ast.Store | ast.Del)
+        and node.lineno <= call.lineno
+        for stmt in handler.body
+        for node in ast.walk(stmt)
+    )
+
+
+def _logs_the_caught_exception_at_warning(call: ast.Call, handler: ast.ExceptHandler) -> bool:
     """The sanctioned helper, handed the caught exception, at warning or above.
 
     A return of None after it is a logged, documented result. A debug/info
-    level, a call that does not pass the caught exception, or an unrecognisable
-    level does not count.
+    level, a call that does not pass the caught exception, a caught name
+    rebound before the call, a ``**`` unpacking (whose level cannot be read)
+    or an unrecognisable level does not count.
     """
+    exc_name = handler.name
     if exc_name is None or not _is_sanctioned_helper_call(call):
         return False
+    if any(kw.arg is None for kw in call.keywords):
+        return False
     if not any(isinstance(arg, ast.Name) and arg.id == exc_name for arg in call.args[1:2]):
+        return False
+    if _caught_name_rebound_before(handler, call):
         return False
     level = next((kw.value for kw in call.keywords if kw.arg == "level"), None)
     if level is None:
@@ -791,7 +813,7 @@ class ErrorHidingVisitor(ast.NodeVisitor):
                         if (
                             isinstance(stmt, ast.Expr)
                             and isinstance(stmt.value, ast.Call)
-                            and _logs_the_caught_exception_at_warning(stmt.value, handler.name)
+                            and _logs_the_caught_exception_at_warning(stmt.value, handler)
                         ):
                             logged = True
                         if isinstance(stmt, ast.Expr) and _names_the_failure(
