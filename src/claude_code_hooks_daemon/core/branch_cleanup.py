@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.core.active_wip import (
     ActiveWipNotLedgered,
     clear_active_wip,
     clear_ledger_on_merge,
+    clear_orphaned_ledger_entries,
     read_active_wip,
 )
 from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, read_running_holds
@@ -1114,19 +1115,22 @@ def clear_merged_ledger_entries(
     ledger is read once for the whole batch. A ledger that cannot be read or written is
     reported, never raised: the delete route that follows fails closed on it anyway.
     """
+    # Entries whose branch is gone, or whose live remote tip the configured default holds,
+    # clear themselves on every route, so they stop charging the cap.
+    orphans = clear_orphaned_ledger_entries(repo, remote=config.remote, default=config.default)
     if not names:
-        return []
+        return list(orphans.problems)
     reading = read_active_wip(repo, remote=config.remote)
     if reading.ledger_unavailable:
         return [f"the active-wip ledger is unavailable ({reading.error}); no entry was cleared"]
     ledgered = {entry.branch for entry in reading.entries}
     held = [name for name in names if name in ledgered]
     if not held:
-        return []
+        return list(orphans.problems)
     remotes = run_git(repo, "remote", timeout=Timeout.GIT_CONTEXT)
     local_default = f"refs/heads/{default}" if default and not remotes.stdout.strip() else None
     report = clear_ledger_on_merge(repo, held, remote=config.remote, default_ref=local_default)
-    return list(report.problems)
+    return [*orphans.problems, *report.problems]
 
 
 def delete_decided(

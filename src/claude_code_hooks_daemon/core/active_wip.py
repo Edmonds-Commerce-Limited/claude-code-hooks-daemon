@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -849,6 +849,87 @@ def clear_ledger_on_merge(
         if not written.pushed and written.retry_command is not None:
             problems.append(
                 f"{name}: the clearing of its ledger entry was not pushed: "
+                f"{written.push_error}; retry with `{written.retry_command}`"
+            )
+    return LedgerClearReport(cleared=tuple(cleared), problems=tuple(problems))
+
+
+def _live_heads(repo: Path, remote: str) -> dict[str, str] | None:
+    """Every branch of ``remote`` at its live tip (one ``ls-remote``), or None when unreadable."""
+    listed = run_git(
+        repo,
+        "ls-remote",
+        "--heads",
+        remote,
+        timeout=_network_timeout(),
+        env=remote_git_env(),
+    )
+    if listed.returncode != 0:
+        return None
+    heads: dict[str, str] = {}
+    for line in listed.stdout.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref.startswith("refs/heads/") and len(sha) >= 40:
+            heads[ref.removeprefix("refs/heads/")] = sha
+    return heads
+
+
+def _orphan_reason(
+    repo: Path, name: str, heads: Mapping[str, str], default_tip: str | None
+) -> str | None:
+    """Why the entry of ``name`` is stale, judged against the live remote; None when it is not."""
+    live_tip = heads.get(name)
+    local_tip = _commit_of(repo, f"refs/heads/{name}")
+    if live_tip is None:
+        return "its branch is gone locally and on the remote" if local_tip is None else None
+    if default_tip is None or _commit_of(repo, live_tip) is None:
+        return None
+    try:
+        merged = _merged_by_merge(repo, live_tip, default_tip)
+    except ActiveWipError:
+        return None
+    return "its live remote tip is merged into the default" if merged else None
+
+
+def clear_orphaned_ledger_entries(
+    repo: Path, *, remote: str | None = None, default: str | None = None
+) -> LedgerClearReport:
+    """Clear every ledger entry whose branch is gone or whose remote tip the default holds.
+
+    Stale entries charge ``branches.wip.cap``, so they clear themselves. An entry is
+    stale when its branch is gone locally AND on the live remote, or when its live remote
+    tip is in the live ``default`` (the configured ``branches.default``, read from the
+    remote, never its ``HEAD``) through a real merge. A remote that cannot be read clears
+    nothing; a failure to read or write the ledger is returned in ``problems``.
+    """
+    remote_name = _resolve_remote(repo, remote)
+    if not _has_remote(repo, remote_name):
+        return LedgerClearReport()
+    reading = read_active_wip(repo, remote=remote_name, fetch=False)
+    if reading.ledger_unavailable or not reading.entries:
+        return LedgerClearReport()
+    heads = _live_heads(repo, remote_name)
+    if heads is None:
+        return LedgerClearReport()
+    default_tip = heads.get(default) if default else None
+    cleared: list[str] = []
+    problems: list[str] = []
+    for entry in reading.entries:
+        if _orphan_reason(repo, entry.branch, heads, default_tip) is None:
+            continue
+        try:
+            written = clear_active_wip(
+                repo, entry.branch, "orphan-clear", remote=remote_name, expected_tip=entry.tip
+            )
+        except ActiveWipNotLedgered:
+            continue
+        except ActiveWipError as exc:
+            problems.append(f"{entry.branch}: its stale ledger entry was not cleared: {exc}")
+            continue
+        cleared.append(entry.branch)
+        if not written.pushed and written.retry_command is not None:
+            problems.append(
+                f"{entry.branch}: the clearing of its ledger entry was not pushed: "
                 f"{written.push_error}; retry with `{written.retry_command}`"
             )
     return LedgerClearReport(cleared=tuple(cleared), problems=tuple(problems))
