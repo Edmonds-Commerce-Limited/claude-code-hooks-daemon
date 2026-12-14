@@ -18,7 +18,7 @@ The ref is pushed to the hosting service, so the seat label and reason are as pu
 so, and limits the reason to one short neutral line of at most 120 characters. The seat defaults to the git
 `user.name` of the clone and can be set with `--seat`.
 
-This release adds the ledger and the command. Wiring `ledger_refusal` into the delete routes follows separately.
+This release adds the ledger and the command, and wires `ledger_refusal` into the delete routes.
 
 Ledgered branches count against `branches.wip.cap`. The creation guard counts each ledgered branch once: one already
 counted as open work is not added again, and a ledgered name with no local or remote branch still counts as held

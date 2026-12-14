@@ -7,29 +7,13 @@ callers, one proof: they cannot disagree.
 
 The proof, for each named branch: a literal name that is not the default, exempt or
 protected; no tag of the same name; a remote-tracking ref that is merged by the
-cheapest offline evidence that holds (Plan 00594 DESIGN.md 2.1): ancestry of the
-REMOTE-tracking default (never the local branch, whose commits may be unpushed:
-Plan 00626) or, for an ordinary branch, of an integration line's tracking ref; else
-SOME commit on the default's first-parent line (after merge-base(default, tip), up
-to the default's tip) holding the branch's NET change: its diff against that merge
-base, renames off, where every added or modified path has the same blob and mode in
-the commit's tree and every deleted path is absent. That is what a squash merge, a
-renamed pull request or a cherry-pick leaves behind; the content is then
-permanently in the default's history. Cherry-picks the default interleaved with its
-own edits leave no single such commit; they are proven when every commit's patch is
-in the default (``git cherry``, no merges) AND every changed path is held at its
-exact blob by SOME such commit (Plan 00626). Patch-id evidence never proves a
-branch alone, and an empty change proves nothing, with TWO exceptions: a tip whose every commit beyond the default is a park commit
-(``branch_park.is_park_residue``, the one rule) is ``park-carried``, decided before the
-net-change check; and a tip whose every commit beyond the default is empty (one parent,
-that parent's tree, any message: ``branch_park.is_content_free``) is
-``empty-commits-only`` (Plan 00622). Either way the work is in the default and the delete
-loses only those commits. Last, an ordinary branch none of that proves is
-``surviving-content`` when every file it adds or changes against
-merge-base(remote default, tip) has the same mode and blob at the same path on the
-tip of a remote-tracking holder (the default, else an integration line) that the
-same command does not delete; each holder relied on is a live-tip anchor, and this
-tier is never cached (Plan 00594 Task 3.8). Every git call runs from the repository top level.
+evidence that holds, which is ANCESTRY only (``branch_delete_decision``): the tip is an
+ancestor of the REMOTE-tracking default (never the local branch, whose commits may be
+unpushed: Plan 00626) or, for an ordinary branch, of a live remote holder that is a
+declared integration line or a ``release/*`` branch. A squash merge, a cherry-pick or a
+patch-id match proves nothing: the owner bans squash, and a copy of a commit is not the
+commit. Each holder relied on is a live-tip anchor, re-read against the live listing.
+Every git call runs from the repository top level.
 Results are written to the inventory cache by algorithm version, tip and remote
 default sha, for the offline branch-creation count; only a cached ``unproven`` is
 reused here, because a positive read from a writable file could be forged. Then the
@@ -116,9 +100,8 @@ class RemoteProof:
     Attributes:
         tips: Branch name to the live remote tip, for every branch proven deletable.
         problems: Branch name to why it is not, for every other branch named.
-        evidence: Branch name to the evidence that proved it (a ``branch_safety`` tier:
-            ``merged``, ``park-carried``, ``empty-commits-only``, ``patch-equivalent``,
-            ``content-preserved`` or ``surviving-content``).
+        evidence: Branch name to the evidence that proved it (``merged``: ancestry of
+            the remote default or of a holder).
         holders: Branch name to the remote ref(s) that proved it, as ``<remote>/<branch>``
             (the default or the integration line), for every branch proven deletable.
     """
@@ -167,70 +150,6 @@ def _listed_refs(directory: Path, patterns: list[str]) -> dict[str, tuple[str, s
         if len(parts) == 3:
             refs[parts[2]] = (parts[0], parts[1])
     return refs
-
-
-def _surviving_holder(
-    directory: Path,
-    tip: str,
-    own_ref: str,
-    refs: dict[str, tuple[str, str]],
-    remote: str,
-    doomed: Collection[str],
-) -> str | None:
-    """A remote-tracking ref that still exists and contains ``tip``, else None.
-
-    NOT a merge proof: no automatic action and no remote delete accepts it. It serves
-    only a verified human's approval of an unmerged delete
-    (:func:`surviving_holder_of`). One
-    ``for-each-ref --contains`` lists the refs holding the tip; ``doomed`` (every
-    branch the same command deletes) and the branch itself never count, and the
-    ``HEAD`` alias is not a branch. The first holder by name is returned so the
-    answer is stable, and the caller anchors it so the remote's live tip is confirmed.
-    """
-    prefix = f"{REMOTES_PREFIX}{remote}/"
-    held = run_git(
-        directory,
-        "for-each-ref",
-        f"--contains={tip}",
-        "--format=%(refname)",
-        prefix,
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    if held.returncode != 0:
-        logger.warning(
-            "git for-each-ref --contains %s failed (exit %s): no surviving holder is read, so the "
-            "branch is left to the other proof tiers",
-            tip,
-            held.returncode,
-        )
-        return None
-    for ref in sorted(held.stdout.splitlines()):
-        if (
-            ref != own_ref
-            and ref not in doomed
-            and ref != f"{prefix}HEAD"
-            and refs.get(ref, ("", ""))[1] == "commit"
-        ):
-            return ref
-    return None
-
-
-def surviving_holder_of(
-    directory: Path, remote: str, name: str, tip: str
-) -> tuple[str, str] | None:
-    """Another remote branch that holds ``tip``, as ``(branch name, tracking sha)``, else None.
-
-    The tracking refs are read (a tag never counts), the branch itself and the ``HEAD``
-    alias are skipped, and the caller confirms the returned sha against the live remote.
-    """
-    refs = _listed_refs(directory, [f"{REMOTES_PREFIX}{remote}"])
-    if refs is None:
-        return None
-    prefix = f"{REMOTES_PREFIX}{remote}/"
-    holder = _surviving_holder(directory, tip, f"{prefix}{name}", refs, remote, ())
-    if holder is None:
-        return None
-    return holder.removeprefix(prefix), refs[holder][0]
 
 
 class ProofUnavailableError(RuntimeError):
@@ -904,8 +823,8 @@ def prove_remote_merged(
     proof that finds none left reads nothing and refuses. None leaves the calls bounded
     only by their own limits.
 
-    ``also_deleting`` is every other branch the same command deletes; none may vouch
-    for another's content (the surviving-content tier).
+    ``also_deleting`` is every other branch the same command deletes; none may be the
+    holder that proves another.
 
     Contacts the remote (``ls-remote``, one listing per chunk, never a fetch) for the
     names the local proof accepted and the refs that proved them, and for the default
