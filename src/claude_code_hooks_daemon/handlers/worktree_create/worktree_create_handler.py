@@ -812,7 +812,9 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         """Remove what a failed ``git worktree add`` may have left behind.
 
         A directory that existed before the add (``directory_preexisted``) is never
-        deleted here, registered or not: it is not this call's to remove.
+        deleted as unregistered debris: it is not this call's to remove. A registration
+        this call owns (see :meth:`_owns_registration`) is still removed with its
+        directory, since that directory is the worktree this very add made.
 
         Only what this call created: the worktree registered at ``path`` (see
         :meth:`_owns_registration`: none existed before the add, and its HEAD is still the

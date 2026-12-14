@@ -24,6 +24,8 @@ import claude_code_hooks_daemon
 _SRC = Path(claude_code_hooks_daemon.__file__).parent
 #: The names whose CALL a gated route makes.
 _GATE = frozenset({"removal_blockers", "removal_regenerable"})
+#: Calls that delete a path: a tree, a file, or an entry through a directory descriptor.
+_DELETERS = frozenset({"rmtree", "unlink", "delete_unarchived"})
 #: Helpers that run the removal and leave the content check to their caller.
 _HELPERS = frozenset({"_remove_worktree", "reap_worktree"})
 #: The modules that define the gate and the helper that re-reads it before the removal.
@@ -60,6 +62,27 @@ FORCE_EXEMPT: dict[str, str] = {
         "removal always refuses, so dropping the force would leave the debris registered"
     ),
 }
+EXEMPT.update(
+    {
+        "core/merged_worktree_disposal.py::_delete_planned": (
+            "deletes exactly the scratch inodes the TTL verdict listed, each read again just "
+            "before its delete; called only after the caller's gate and the merge proof"
+        ),
+        "core/scratch_deletion.py::run_scratch_deletion": (
+            "the scratch sweep deletes expired scratch entries by its own verdict; it never "
+            "removes a worktree"
+        ),
+        "core/worktree_side.py::_place_lock": (
+            "unlinks a stale spare-lock file of its own, not a worktree's content"
+        ),
+        "handlers/worktree_create/worktree_create_handler.py::_clear_token": (
+            "unlinks the undo token file this run wrote; no worktree content"
+        ),
+        "plans_meta.py::_sync_links": (
+            "unlinks stale plan-link symlinks of the plans meta tree; no worktree is removed"
+        ),
+    }
+)
 #: The only files that read the wide regenerable list or the runtime list, with why.
 ADVICE_READS: dict[str, str] = {
     "core/worktree_judging.py": (
@@ -94,7 +117,7 @@ def _is_remove_argv(node: ast.AST) -> bool:
     return any(first == "worktree" and second == "remove" for first, second in pairwise(words))
 
 
-def _site_kind(node: ast.AST, scope: ast.AST) -> str | None:
+def _site_kind(node: ast.AST, scope: ast.AST, aliases: frozenset[str] = frozenset()) -> str | None:
     """What kind of worktree removal ``node`` is, or None; ``scope`` is its function or statement."""
     if isinstance(node, ast.Call | ast.Tuple | ast.List) and _is_remove_argv(node):
         return "argv"
@@ -103,9 +126,20 @@ def _site_kind(node: ast.AST, scope: ast.AST) -> str | None:
     name = _call_name(node)
     if name in _HELPERS:
         return "helper"
-    if name == "rmtree":
+    if name in _DELETERS or name in aliases:
         return "rmtree" if "worktree" in ast.unparse(scope).lower() else None
     return None
+
+
+def _aliases(tree: ast.AST) -> frozenset[str]:
+    """Local names an ``import`` gives to a deleter (``from shutil import rmtree as drop``)."""
+    return frozenset(
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name in _DELETERS and alias.asname
+    )
 
 
 def _calls_gate(owner: ast.AST) -> bool:
@@ -116,6 +150,19 @@ def _calls_gate(owner: ast.AST) -> bool:
 _FORCE_FLAGS = frozenset({"--force", "-f", "-ff"})
 
 
+def _methods(body: list[ast.stmt]) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The methods of every class in ``body``, nested classes included."""
+    found: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for statement in body:
+        if not isinstance(statement, ast.ClassDef):
+            continue
+        for member in statement.body:
+            if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef):
+                found.append(member)
+        found.extend(_methods(statement.body))
+    return found
+
+
 def _units(tree: ast.Module) -> list[tuple[str, ast.AST | None, ast.AST]]:
     """``(name, function or None, root)`` for each function and each module-level statement."""
     units: list[tuple[str, ast.AST | None, ast.AST]] = [
@@ -123,12 +170,7 @@ def _units(tree: ast.Module) -> list[tuple[str, ast.AST | None, ast.AST]]:
         for node in tree.body
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     ]
-    for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
-        units.extend(
-            (method.name, method, method)
-            for method in cls.body
-            if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef)
-        )
+    units.extend((method.name, method, method) for method in _methods(tree.body))
     units.extend(
         ("<module>", None, statement)
         for statement in tree.body
@@ -149,10 +191,13 @@ def _forces(root: ast.AST) -> bool:
 
 def forced_removals(source: str, module: str) -> list[str]:
     """``<module>::<function>`` of each function that removes a worktree and can force it."""
+    tree = ast.parse(source)
+    aliases = _aliases(tree)
     return sorted(
         f"{module}::{name}"
-        for name, _owner, root in _units(ast.parse(source))
-        if _forces(root) and any(_site_kind(node, root) in ("argv", "helper") for node in ast.walk(root))
+        for name, _owner, root in _units(tree)
+        if _forces(root)
+        and any(_site_kind(node, root, aliases) in ("argv", "helper") for node in ast.walk(root))
     )
 
 
@@ -162,12 +207,13 @@ def ungated_removals(source: str, module: str) -> list[str]:
     The OUTERMOST enclosing function is the unit (a nested helper shares its owner's gate);
     a site outside any function is ``<module>::<module>``.
     """
-    units = _units(ast.parse(source))
+    tree = ast.parse(source)
+    aliases = _aliases(tree)
     found: set[str] = set()
-    for name, owner, root in units:
+    for name, owner, root in _units(tree):
         if owner is not None and _calls_gate(owner):
             continue
-        if any(_site_kind(node, root) for node in ast.walk(root)):
+        if any(_site_kind(node, root, aliases) for node in ast.walk(root)):
             found.add(f"{module}::{name}")
     return sorted(found)
 
@@ -263,6 +309,34 @@ class TestTheScannerSeesAPlantedBypass:
         assert ungated_removals(source, "m.py") == ["m.py::purge"]
 
 
+class TestTheScannerClosesItsHoles:
+    def test_a_method_of_a_nested_class(self) -> None:
+        source = (
+            "class Outer:\n"
+            "    class Inner:\n"
+            "        def drop(self, worktree_path):\n"
+            "            shutil.rmtree(worktree_path)\n"
+        )
+        assert ungated_removals(source, "m.py") == ["m.py::drop"]
+
+    def test_an_unlink_of_a_worktree_path(self) -> None:
+        source = "def f(worktree_file):\n    worktree_file.unlink()\n"
+        assert ungated_removals(source, "m.py") == ["m.py::f"]
+
+    def test_a_delete_through_a_directory_descriptor(self) -> None:
+        source = "def f(fd, worktree):\n    delete_unarchived(fd, worktree.name)\n"
+        assert ungated_removals(source, "m.py") == ["m.py::f"]
+
+    def test_an_aliased_rmtree(self) -> None:
+        source = "from shutil import rmtree as drop\n" "def f(worktree):\n" "    drop(worktree)\n"
+        assert ungated_removals(source, "m.py") == ["m.py::f"]
+
+    def test_a_mention_of_the_gate_is_not_a_call_of_it(self) -> None:
+        mention = "from m import removal_blockers\nx = removal_blockers\n"
+        assert not _calls_gate(ast.parse(mention))
+        assert _calls_gate(ast.parse("def f(p):\n    return removal_blockers(p)\n"))
+
+
 class TestTheScannerSeesAForcedRemoval:
     def test_a_force_flag_appended_to_the_argv(self) -> None:
         source = (
@@ -313,7 +387,7 @@ class TestEveryRemovalRouteIsGated:
         sites = {
             name
             for name, source in _modules().items()
-            if ungated_removals(source, name) or "removal_blockers" in source
+            if ungated_removals(source, name) or _calls_gate(ast.parse(source))
         }
         assert _KNOWN_ROUTES <= sites
 
