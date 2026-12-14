@@ -19,6 +19,10 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    never_a_candidate,
+    standard_refusals,
+)
 from claude_code_hooks_daemon.core.branch_records import creator_names_session
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.teamchat_seat import (
@@ -96,11 +100,15 @@ def file_removal(
     default = git_sync.resolve_default_branch(branches, repo)
     if default is None:
         raise RemovalNotFiled("the default branch cannot be determined; set branches.default")
+    never = never_a_candidate(name, branches, default)
+    if never is not None:
+        raise RemovalNotFiled(f"{name} {never}")
     verdict = branch_safety.classify_branch(
         repo,
         name,
         protected_ref=default,
         protected_names=(*branches.protected_names, *branches.exempt, default),
+        refusals=standard_refusals(repo, remote=branches.remote),
         targets=branch_cleanup.default_targets(repo, branches, default),
         ignore_worktree=True,
         line_names=branches.integration_lines,

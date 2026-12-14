@@ -36,6 +36,7 @@ from typing import Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup
+from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
 from claude_code_hooks_daemon.core.branch_reject import (
     VOTE_DECIDE,
     IssuedRequest,
@@ -463,6 +464,10 @@ def check_subject(
     problem = named_ref_problem(remote, name, default, branches)
     if problem is not None:
         raise RejectRefusedError(problem)
+    for keep_rule in standard_refusals(repo, remote=remote):
+        kept = keep_rule(name)
+        if kept is not None:
+            raise RejectRefusedError(kept)
     ref = subject_ref(name, remote)
     top = _git_top(repo)
     repository = configured_repository(top, remote)

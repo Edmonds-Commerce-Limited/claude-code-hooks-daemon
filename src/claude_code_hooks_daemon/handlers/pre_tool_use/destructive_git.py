@@ -31,6 +31,12 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     split_check_failures,
     worktree_blocker_groups,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    Scope,
+    decide_deletions,
+    live_heads,
+    standard_refusals,
+)
 from claude_code_hooks_daemon.core.branch_records import agent_remote_copy_refusal, is_agent_branch
 from claude_code_hooks_daemon.core.evacuation import (
     Evacuation,
@@ -944,6 +950,9 @@ class _ForceRemovalJudge:
         self._command = ""
         self._deletable: list[str] = []
         self._chained_rm: list[str] = []
+        #: repository -> (a directory in it, forced-deleted branch name -> fix advice).
+        self._branch_deletes: dict[str, tuple[Path, dict[str, str]]] = {}
+        self._branch_losses: list[str] = []
 
     def _delete_first_advice(self) -> str:
         """Tell the agent to delete ignored blockers on their own, since judging precedes running."""
@@ -1050,21 +1059,49 @@ class _ForceRemovalJudge:
                 repository = _common_dir(directory)
                 if repository is not None:
                     self._excluded.setdefault(repository, set()).add(branch_ref(name))
-                self._hold(
-                    _HeldTip(
-                        label=f"`{name}`",
-                        rule_id=RuleID.GIT_BRANCH_FORCE_DELETE,
-                        directory=directory,
-                        tip=_commit_of(directory, branch_ref(name)),
-                        advice=local_fix_routes(
-                            name,
-                            None,
-                            daemon_cli_command_for_docs(
-                                "branch-reject", "request", shlex.quote(name), REASONS_ARGUMENT
-                            ),
-                        ),
-                    )
+                advice = local_fix_routes(
+                    name,
+                    None,
+                    daemon_cli_command_for_docs(
+                        "branch-reject", "request", shlex.quote(name), REASONS_ARGUMENT
+                    ),
                 )
+                self._branch_deletes.setdefault(repository or str(directory), (directory, {}))[1][
+                    name
+                ] = advice
+
+    def _decide_branches(self) -> None:
+        """Judge every forced branch delete of one repository as ONE batch (local scope).
+
+        The same decision ``delete-branch`` makes: a branch goes only when the remote
+        default or a live, up-to-date holder contains it, no other name of the batch is
+        the holder, and no keep rule (the active-wip ledger) refuses it.
+        """
+        for directory, advice in self._branch_deletes.values():
+            names = sorted(advice)
+            try:
+                default = resolve_default_branch(self._branches, directory)
+            except RuntimeError:
+                default = None
+            if default is None:
+                reason = "the default branch could not be determined"
+                self._branch_losses.extend(f"`{n}` ({advice[n]}) {reason}" for n in names)
+                continue
+            live = live_heads(directory, self._branches.remote, timeout=proof_listing_timeout())
+            decisions = decide_deletions(
+                directory,
+                self._branches,
+                default,
+                names,
+                scope=Scope.LOCAL,
+                live_tips=live,
+                refusals=standard_refusals(directory, remote=self._branches.remote),
+            )
+            self._branch_losses.extend(
+                f"`{n}` ({advice[n]}) {decisions[n].refusal or 'is not proven merged'}"
+                for n in names
+                if not decisions[n].allowed
+            )
 
     def _add_removal(self, removal: _WorktreeRemoval) -> None:
         directory = self._place(removal.run)
@@ -1184,10 +1221,12 @@ class _ForceRemovalJudge:
         self._add_plain_deletions(plain)
         for removal in removals:
             self._add_removal(removal)
+        self._decide_branches()
         self._prove()
         losses = [
             *self._worktree_losses,
             *self._agent_losses,
+            *self._branch_losses,
             *(self._describe(h) for h in self._unheld),
         ]
         if not losses:
@@ -3145,10 +3184,22 @@ def _remote_delete_note(
                 continue
             default = live
         judged: list[str] = []
+        keep_rules = standard_refusals(directory, remote=remote)
         for ref in deletion.refs:
             problem = named_ref_problem(remote, ref, default, branches)
             if problem is not None:
                 problems.append(problem)
+                continue
+            kept = next(
+                (
+                    kept_why
+                    for rule in keep_rules
+                    if (kept_why := rule(branch_name(ref))) is not None
+                ),
+                None,
+            )
+            if kept is not None:
+                problems.append(kept)
                 continue
             if deletion.lands_on is not None and _merge_lands_the_head(
                 deletion.lands_on, branch_name(ref), default, branches

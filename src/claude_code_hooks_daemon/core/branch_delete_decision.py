@@ -85,16 +85,28 @@ def _glob(name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatchcase(name, pattern) for pattern in patterns)
 
 
+def _never_rules(config: BranchesConfig, default: str) -> tuple[tuple[Sequence[str], str], ...]:
+    """The never-a-candidate rules in order: the name patterns, and why they refuse."""
+    return (
+        ((default,), "is the default branch"),
+        ((*config.protected_names, *config.exempt), "is protected or exempt"),
+        (config.integration_lines, "is a declared integration line"),
+        ((RELEASE_GLOB,), "is a release line (release/*)"),
+    )
+
+
+def never_candidate_patterns(config: BranchesConfig, default: str) -> tuple[str, ...]:
+    """Every name pattern :func:`never_a_candidate` refuses, for routes that take a glob list."""
+    return tuple(
+        pattern for patterns, _why in _never_rules(config, default) for pattern in patterns
+    )
+
+
 def never_a_candidate(name: str, config: BranchesConfig, default: str) -> str | None:
     """Why ``name`` may never be deleted, whatever proves it, or None."""
-    if name == default:
-        return "is the default branch"
-    if _glob(name, config.protected_names) or _glob(name, config.exempt):
-        return "is protected or exempt"
-    if _glob(name, config.integration_lines):
-        return "is a declared integration line"
-    if _glob(name, [RELEASE_GLOB]):
-        return "is a release line (release/*)"
+    for patterns, why in _never_rules(config, default):
+        if _glob(name, patterns):
+            return why
     return None
 
 

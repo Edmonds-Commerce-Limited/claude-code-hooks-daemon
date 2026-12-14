@@ -414,8 +414,8 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
             Problem(
                 KeepReason.UNMERGED,
                 f"{state.commits_ahead_of_base} commit(s) not on the base branch, and "
-                "no delete-branch proof (ancestry, patch-id, a remote ref holding the tip) "
-                "covers them",
+                "the tip is not proven merged (not an ancestor of the remote default or of "
+                "a live, up-to-date remote holder)",
             )
         )
 
@@ -482,9 +482,10 @@ _REFUSAL_ADVICE = (
     "listed path, and remove it. It is accounted for when "
     "`git log --oneline <base>..<branch>` is empty AND every path listed "
     "above is generated output or a change already on the base. This command "
-    "accepts every proof `delete-branch` accepts (ancestry, patch-id equivalence, "
-    "a remote ref holding the tip); a rebased commit those proofs cannot match "
-    "looks exactly like one that did not land, so it will not decide that for you."
+    "accepts the one proof `delete-branch` accepts (the tip is an ancestor of the "
+    "remote default, or of a live, up-to-date remote holder); a rebased or "
+    "cherry-picked commit is not that, and looks exactly like one that did not "
+    "land, so it will not decide that for you."
 )
 
 

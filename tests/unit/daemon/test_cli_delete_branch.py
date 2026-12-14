@@ -122,16 +122,16 @@ def _line_repo(tmp_path: Path, *, merged: bool) -> Path:
 
 
 class TestIntegrationLines:
-    """An integration line merged into the default is deletable; an unmerged one is not."""
+    """A declared integration line is never a delete candidate, merged or not."""
 
-    def test_a_merged_line_is_deleted(
+    def test_a_merged_line_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO())
         repo = _line_repo(tmp_path, merged=True)
         exit_code = cmd_delete_branch(_args(repo, branches=["line/1"]))
-        assert exit_code == 0
-        assert "line/1" not in _git(repo, "branch", "--list")
+        assert exit_code == _EXIT_REFUSED
+        assert "line/1" in _git(repo, "branch", "--list")
 
     def test_a_release_branch_is_refused_even_when_merged(
         self,
@@ -158,7 +158,7 @@ class TestIntegrationLines:
         exit_code = cmd_delete_branch(_args(repo, branches=["line/1"]))
         assert exit_code == _EXIT_REFUSED
         assert "line/1" in _git(repo, "branch", "--list")
-        assert "not yet merged into" in capsys.readouterr().err
+        assert "protected" in capsys.readouterr().err
 
     def test_an_unmerged_line_is_refused_whatever_protected_ref_names_another_line(
         self,
@@ -172,7 +172,7 @@ class TestIntegrationLines:
         exit_code = cmd_delete_branch(_args(repo, branches=["line/1"], protected_ref="line/2"))
         assert exit_code == _EXIT_REFUSED
         assert "line/1" in _git(repo, "branch", "--list")
-        assert "not yet merged into" in capsys.readouterr().err
+        assert "protected" in capsys.readouterr().err
 
     def test_an_unmerged_line_is_refused_when_protected_ref_is_its_own_sha(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

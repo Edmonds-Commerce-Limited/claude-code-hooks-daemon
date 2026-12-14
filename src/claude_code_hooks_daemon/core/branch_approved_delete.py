@@ -32,6 +32,7 @@ from typing import Final
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import push_leased_deletes
+from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     REMOTES_PREFIX,
     live_remote_listing,
@@ -244,6 +245,10 @@ def delete_approved_unmerged(
     problem = named_ref_problem(remote, name, default, config)
     if problem is not None:
         raise ApprovalRefusedError(problem)
+    for keep_rule in standard_refusals(repo, remote=remote):
+        kept = keep_rule(name)
+        if kept is not None:
+            raise ApprovalRefusedError(kept)
     tip, key = approved_tip(read_line(cite), cite, remote, name, tip)
     if ledger.used(key, frozenset({ActClass.DELETE})) is not LedgerOutcome.UNUSED:
         raise ApprovalRefusedError(

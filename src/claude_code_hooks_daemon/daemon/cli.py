@@ -8147,8 +8147,14 @@ def _requester_refusal(repo: Path, name: str) -> str | None:
 def _delete_protected_names(
     branches: BranchesConfig, protected_ref: str, resolved_default: str
 ) -> tuple[str, ...]:
-    """The names ``delete-branch`` refuses outright, whatever the proof says."""
-    return (*branches.protected_names, *branches.exempt, protected_ref, resolved_default)
+    """The names ``delete-branch`` refuses outright, whatever the proof says.
+
+    The patterns of the one delete decision's never-a-candidate rules (the default,
+    protected and exempt names, integration lines, ``release/*``), plus the proof ref.
+    """
+    from claude_code_hooks_daemon.core.branch_delete_decision import never_candidate_patterns
+
+    return (*never_candidate_patterns(branches, resolved_default), protected_ref)
 
 
 def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
