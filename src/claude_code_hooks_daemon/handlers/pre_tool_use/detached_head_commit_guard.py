@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import GatingResult
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
+from claude_code_hooks_daemon.core.ref_names import short_flag_letters
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, simple_commands
@@ -34,7 +35,7 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 
 #: Entries of the git dir that mark an operation, mapped to the authoring subcommands that
 #: operation legitimately runs on a detached HEAD. A marker exempts only these, so a fresh
@@ -68,9 +69,16 @@ _UPDATE_REF_VALUE_OPTIONS: Final[frozenset[str]] = frozenset({"-m"})
 
 #: The flags that make a ``switch``/``checkout`` create a branch and move HEAD onto it.
 _CREATING_FLAGS: Final[dict[str, frozenset[str]]] = {
-    "switch": frozenset({"-c", "-C", "--create", "--force-create"}),
-    "checkout": frozenset({"-b", "-B"}),
+    "switch": frozenset({"c", "C", "--create", "--force-create"}),
+    "checkout": frozenset({"b", "B"}),
 }
+
+#: ``git rebase`` options that take a separate value word.
+_REBASE_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec", "-C"}
+)
+#: ``git rebase <upstream> <branch>`` names two operands.
+_REBASE_BRANCH_OPERANDS: Final[int] = 2
 
 _FIX: Final[str] = (
     "create a branch first (`git switch -c <name>`; it counts in the branch pool), and if "
@@ -124,7 +132,7 @@ def _operations_in_progress(directory: Path) -> frozenset[str]:
 def _update_ref_moves_head(run: GitInvocation) -> bool:
     """True for ``git update-ref [options] HEAD <new>`` (not a delete)."""
     words = list(run.arguments)
-    if "-d" in words:
+    if any("d" in short_flag_letters(word) for word in words):
         return False
     skip_next = False
     for word in words:
@@ -137,9 +145,31 @@ def _update_ref_moves_head(run: GitInvocation) -> bool:
     return False
 
 
-def _authors_on_head(run: GitInvocation, chain_moves_ref: bool) -> str | None:
+def _rebase_checks_out_a_branch(run: GitInvocation, directory: Path) -> bool:
+    """True for ``git rebase <upstream> <branch>`` with ``<branch>`` an existing local branch.
+
+    That form checks ``<branch>`` out before it replays, so the commits land on a branch.
+    """
+    operands: list[str] = []
+    skip_next = False
+    for word in run.arguments:
+        if skip_next:
+            skip_next = False
+        elif word in _REBASE_VALUE_OPTIONS:
+            skip_next = True
+        elif not word.startswith("-"):
+            operands.append(word)
+    if len(operands) < _REBASE_BRANCH_OPERANDS:
+        return False
+    found = run_git(directory, "show-ref", "--verify", "--quiet", branch_ref(operands[1]))
+    return found.returncode == 0
+
+
+def _authors_on_head(run: GitInvocation, chain_moves_ref: bool, directory: Path) -> str | None:
     """The subcommand name when ``run`` authors a commit on, or moves, HEAD; else None."""
     if run.subcommand == "rebase" and _REBASE_ENDING_OPTIONS & set(run.arguments):
+        return None
+    if run.subcommand == "rebase" and _rebase_checks_out_a_branch(run, directory):
         return None
     if run.subcommand in _AUTHORING_SUBCOMMANDS:
         return run.subcommand
@@ -156,7 +186,9 @@ def _creates_and_switches(run: GitInvocation) -> bool:
     if flags is None:
         return False
     options = run.arguments[: run.arguments.index("--")] if "--" in run.arguments else run.arguments
-    return any(word in flags for word in options)
+    letters = {letter for letter in flags if len(letter) == 1}
+    long_flags = flags - letters
+    return any(word in long_flags or short_flag_letters(word) & letters for word in options)
 
 
 class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
@@ -199,7 +231,7 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
             if _creates_and_switches(run):
                 branched.add(directory)
                 continue
-            authoring = _authors_on_head(run, chain_moves_ref)
+            authoring = _authors_on_head(run, chain_moves_ref, directory)
             if (
                 authoring is not None
                 and directory not in branched

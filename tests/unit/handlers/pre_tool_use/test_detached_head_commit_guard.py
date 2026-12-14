@@ -122,6 +122,21 @@ class TestBranchCreatedBeforeTheCommit:
     ) -> None:
         assert handler.matches(_bash(command, detached)) is True
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git checkout -fb w && git commit -m x",
+            "git checkout -bf w && git commit -m x",
+            "git checkout -fB w && git commit -m x",
+            "git switch -fc w && git commit -m x",
+            "git switch -fC w && git commit -m x",
+        ],
+    )
+    def test_a_combined_short_flag_that_creates_the_branch_is_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is False
+
     def test_a_branch_made_in_another_directory_does_not_cover_this_one(
         self, handler: DetachedHeadCommitGuardHandler, detached: Path, tmp_path: Path
     ) -> None:
@@ -129,6 +144,56 @@ class TestBranchCreatedBeforeTheCommit:
         _git(detached, "worktree", "add", "-q", "-b", "side", str(other))
         command = f"git -C {other} switch -c w && git commit -m x"
         assert handler.matches(_bash(command, detached)) is True
+
+
+class TestRebaseOntoABranchOperand:
+    """`git rebase <upstream> <branch>` checks <branch> out first, so its commits land there."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git rebase main side",
+            "git rebase --onto main main side",
+            "git rebase -q main side",
+        ],
+    )
+    def test_a_branch_operand_naming_a_local_branch_is_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        _git(detached, "branch", "side")
+        assert handler.matches(_bash(command, detached)) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git rebase main",
+            "git rebase main no-such-branch",
+            "git rebase --onto main main",
+        ],
+    )
+    def test_a_rebase_with_no_local_branch_operand_is_refused(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        _git(detached, "branch", "side")
+        assert handler.matches(_bash(command, detached)) is True
+
+
+class TestUpdateRefNoDeref:
+    def test_update_ref_head_is_refused_while_detached(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path
+    ) -> None:
+        assert handler.matches(_bash("git update-ref HEAD main", detached)) is True
+        assert handler.matches(_bash("git update-ref --no-deref HEAD main", detached)) is True
+
+    def test_update_ref_no_deref_on_an_attached_head_is_not_refused(
+        self, handler: DetachedHeadCommitGuardHandler, repo: Path
+    ) -> None:
+        assert handler.matches(_bash("git update-ref --no-deref HEAD main", repo)) is False
+
+    def test_a_combined_delete_cluster_is_not_a_head_move(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path
+    ) -> None:
+        assert handler.matches(_bash("git update-ref -d HEAD", detached)) is False
 
 
 class TestExceptions:
