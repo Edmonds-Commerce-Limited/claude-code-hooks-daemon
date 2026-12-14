@@ -84,7 +84,7 @@ def test_a_remote_delete_chained_after_cleanup_is_refused_naming_the_canonical_f
         assert RuleID.GIT_BRANCH_FORCE_DELETE in result.reason
         return
     assert RuleID.GIT_PUSH_DELETE_REMOTE in result.reason
-    assert "git push <remote> --delete <branch>" in result.reason
+    assert f"delete-branch --remote-only {branch}" in result.reason
 
 
 def test_a_denied_push_delete_chained_with_a_destructive_rule_names_its_reason(
@@ -95,7 +95,7 @@ def test_a_denied_push_delete_chained_with_a_destructive_rule_names_its_reason(
     assert result.decision == "deny"
     assert result.reason is not None
     assert RuleID.GIT_RESET_HARD in result.reason
-    assert "git push <remote> --delete <branch>" in result.reason
+    assert "delete-branch --remote-only unmerged" in result.reason
 
 
 def test_a_merged_push_delete_cannot_ride_along_with_a_destructive_rule(
