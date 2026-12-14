@@ -172,7 +172,7 @@ def test_plain_delete_deny_has_its_own_accurate_text(
         assert wrong not in reason
 
 
-def test_agent_status_is_read_before_any_merge_or_default_read(
+def test_agent_status_is_read_before_any_merge_read(
     handler: DestructiveGitHandler, work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from claude_code_hooks_daemon.handlers.pre_tool_use import destructive_git
@@ -182,6 +182,7 @@ def test_agent_status_is_read_before_any_merge_or_default_read(
     def forbidden(*_args: object, **_kwargs: object) -> bool:
         raise AssertionError("merge state read for a non-agent branch")
 
-    monkeypatch.setattr(destructive_git, "resolve_default_branch", forbidden)
+    # The default branch is read now for the keep rules; the merge proof still is not.
+    monkeypatch.setattr(destructive_git._ForceRemovalJudge, "_merged_into_protected_line", forbidden)
     decision, _ = _handle(handler, "git branch -d feature-x", work)
     assert decision == Decision.ALLOW

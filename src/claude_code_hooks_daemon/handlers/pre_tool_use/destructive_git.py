@@ -35,7 +35,9 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     Scope,
     decide_deletions,
     live_heads,
+    never_a_candidate,
     standard_refusals,
+    until_merged_reason,
 )
 from claude_code_hooks_daemon.core.branch_records import agent_remote_copy_refusal, is_agent_branch
 from claude_code_hooks_daemon.core.evacuation import (
@@ -953,6 +955,8 @@ class _ForceRemovalJudge:
         #: repository -> (a directory in it, forced-deleted branch name -> fix advice).
         self._branch_deletes: dict[str, tuple[Path, dict[str, str]]] = {}
         self._branch_losses: list[str] = []
+        #: Plain ``-d`` names a keep rule refuses (ledger, protected, unmerged release line).
+        self._keep_losses: list[str] = []
 
     def _delete_first_advice(self) -> str:
         """Tell the agent to delete ignored blockers on their own, since judging precedes running."""
@@ -1046,6 +1050,46 @@ class _ForceRemovalJudge:
                 continue
             for name in literal:
                 self._add_remote_copy_loss(directory, name)
+                self._add_keep_rule_loss(directory, name)
+
+    def _add_keep_rule_loss(self, directory: Path, name: str) -> None:
+        """Record a loss when a keep rule of the one delete decision refuses ``name``.
+
+        Git's own check (merged into HEAD) still applies after this. The rules are the
+        decision's: protected or exempt names, the active-wip ledger, and a release or
+        integration line the default does not yet hold.
+        """
+        try:
+            default = resolve_default_branch(self._branches, directory)
+        except RuntimeError:
+            default = None
+        if default is None:
+            self._keep_losses.append(
+                f"`{name}` could not be judged: the default branch could not be determined"
+            )
+            return
+        never = never_a_candidate(name, self._branches, default)
+        if never is not None:
+            self._keep_losses.append(f"`{name}` {never}")
+            return
+        ledger = standard_refusals(directory, remote=self._branches.remote)[0](name)
+        if ledger is not None:
+            self._keep_losses.append(f"`{name}`: {ledger}")
+            return
+        if until_merged_reason(name, self._branches) is None:
+            return
+        decision = decide_deletions(
+            directory,
+            self._branches,
+            default,
+            [name],
+            scope=Scope.LOCAL,
+            live_tips=None,
+        ).get(name)
+        if decision is None or not decision.allowed:
+            self._keep_losses.append(
+                f"`{name}` {(decision.refusal if decision else None) or 'is not proven merged'}"
+            )
 
     def _add_deletions(self, deletions: list[tuple[GitInvocation, list[str]]]) -> None:
         for run, names in deletions:
@@ -1227,17 +1271,29 @@ class _ForceRemovalJudge:
             *self._worktree_losses,
             *self._agent_losses,
             *self._branch_losses,
+            *self._keep_losses,
             *(self._describe(h) for h in self._unheld),
         ]
         if not losses:
             return None
-        if not deletions and not removals and len(losses) == len(self._agent_losses):
+        if (
+            not deletions
+            and not removals
+            and len(losses) == len(self._agent_losses) + len(self._keep_losses)
+        ):
             # A plain `-d` the merge check would let through: the forced-delete wording
             # does not describe it.
             self.agent_copy_only = True
+            parts: list[str] = []
+            if self._agent_losses:
+                parts.append(
+                    "an unmerged agent branch whose remote copy would be left with no "
+                    "record: " + "; ".join(self._agent_losses)
+                )
+            if self._keep_losses:
+                parts.append("a branch a keep rule refuses: " + "; ".join(self._keep_losses))
             return RuleID.GIT_BRANCH_FORCE_DELETE, _with_principle(
-                "Not removed: an unmerged agent branch whose remote copy would be left with no "
-                "record: " + "; ".join(self._agent_losses)
+                "Not removed: " + " | ".join(parts)
             )
         worktree_rule = self._worktree_losses or any(
             h.rule_id == RuleID.GIT_WORKTREE_REMOVE_FORCE for h in self._unheld
@@ -3980,8 +4036,8 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             ):
                 return GatingResult(
                     decision=Decision.DENY,
-                    reason=f"BLOCKED [{judged.rule_id}]: `git branch -d` of an unmerged agent "
-                    f"branch with a remote copy\n\n{judged.note}",
+                    reason=f"BLOCKED [{judged.rule_id}]: `git branch -d` of a branch that is "
+                    f"kept\n\n{judged.note}",
                     rule=judged.rule_id,
                 )
             if judged is not None:
