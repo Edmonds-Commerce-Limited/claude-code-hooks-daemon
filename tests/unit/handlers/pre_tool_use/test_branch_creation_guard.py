@@ -551,7 +551,24 @@ class TestKeptAcceptanceFixture:
 
 
 class TestAuthorisedReleaseExemption:
-    """Plan 00665 C3: a full pool never refuses an authorised release."""
+    """Plan 00665 C3: a full pool never refuses an authorised release.
+
+    ``release/*`` is a protected name by default, and a protected name is never
+    counted as open work, so the pool never judges it at all. These tests drop it
+    from ``protected_names`` so the on-disk release state is what decides.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _release_is_judged_as_work(self, handler: BranchCreationGuardHandler) -> None:
+        handler._branches = handler._branches.model_copy(update={"protected_names": ["main"]})
+
+    def test_release_branch_is_not_judged_while_it_is_a_protected_name(self, repo: Path) -> None:
+        guard = BranchCreationGuardHandler()
+        guard._branches = BranchesConfig(
+            default="main", wip=BranchWipConfig(cap=2, mode="block", creation_grace=0)
+        )
+        guard._project_root_override = repo
+        assert guard.handle(_bash("git switch -c release/3.80.0", repo)).decision == Decision.ALLOW
 
     def test_release_branch_passes_a_full_pool_when_state_records_it(
         self, handler: BranchCreationGuardHandler, repo: Path
