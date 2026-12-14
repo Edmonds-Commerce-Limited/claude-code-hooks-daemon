@@ -1,0 +1,389 @@
+"""The one decision every branch delete route asks: may these branches go?
+
+A candidate may be deleted when its tip is an ancestor of the remote default, or of a
+holder: another remote branch whose live tip (``git ls-remote``) equals its tracking
+ref and contains the tip. On top of that:
+
+* A branch checked out in the main checkout is refused. One checked out in a linked
+  worktree is refused when only a holder proves it, and when the default proves it only
+  while the worktree is not live and is clean apart from ignored files: it is then
+  detached at the same commit (:func:`detach_for_delete`) and judged again.
+* A holder is never a candidate of the same run, so two branches holding each other, or
+  a chain, prove nothing: the decision is made over the WHOLE batch.
+* The default, protected and exempt names, declared integration lines and ``release/*``
+  are never candidates.
+* A remote delete accepts only the default, a declared integration line or a
+  ``release/*`` branch as holder. Another work branch may prove a LOCAL delete only.
+
+Work proven only by a holder stays on that holder.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import Final
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
+from claude_code_hooks_daemon.utils.git_repo import (
+    HEADS_PREFIX,
+    parse_worktree_porcelain,
+    run_git,
+    run_worktree_status,
+)
+from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
+
+logger = logging.getLogger(__name__)
+
+#: Release lines are never a candidate, and may hold work for a remote delete.
+RELEASE_GLOB: Final[str] = "release/*"
+_TRACKING: Final[str] = "refs/remotes/"
+
+
+class Scope(Enum):
+    """Which copy of the branch the delete removes."""
+
+    LOCAL = "local"
+    REMOTE = "remote"
+
+
+@dataclass(frozen=True)
+class DeleteDecision:
+    """The verdict on one candidate.
+
+    Attributes:
+        name: The bare branch name.
+        allowed: True when it may be deleted (after any ``checkout`` is detached).
+        proof: ``default`` or ``holder`` when allowed, else None.
+        holder: The branch that proved it (the default itself for a default proof).
+        holder_tip: The holder's tracking tip the proof read.
+        tip: The commit the delete removes the branch at (local tip, or the tracking tip).
+        checkout: The linked worktree to detach first, when the branch is checked out.
+        refusal: Why not, when not allowed.
+    """
+
+    name: str
+    allowed: bool
+    proof: str | None = None
+    holder: str | None = None
+    holder_tip: str | None = None
+    tip: str | None = None
+    checkout: Path | None = None
+    refusal: str | None = None
+
+
+def _glob(name: str, patterns: Sequence[str]) -> bool:
+    return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def never_a_candidate(name: str, config: BranchesConfig, default: str) -> str | None:
+    """Why ``name`` may never be deleted, whatever proves it, or None."""
+    if name == default:
+        return "is the default branch"
+    if _glob(name, config.protected_names) or _glob(name, config.exempt):
+        return "is protected or exempt"
+    if _glob(name, config.integration_lines):
+        return "is a declared integration line"
+    if _glob(name, [RELEASE_GLOB]):
+        return "is a release line (release/*)"
+    return None
+
+
+def live_heads(repo: Path, remote: str) -> dict[str, str] | None:
+    """Every branch of ``remote`` at its LIVE tip (one ``git ls-remote``), or None on failure."""
+    listing = run_git(
+        repo,
+        "ls-remote",
+        "--heads",
+        remote,
+        timeout=Timeout.GIT_LS_REMOTE,
+        env=remote_git_env(),
+    )
+    if listing.returncode != 0:
+        logger.warning("branch delete decision: git ls-remote %s failed", remote)
+        return None
+    heads: dict[str, str] = {}
+    for line in listing.stdout.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref.startswith(HEADS_PREFIX):
+            heads[ref.removeprefix(HEADS_PREFIX)] = sha
+    return heads
+
+
+def _refs(repo: Path, *patterns: str) -> dict[str, str] | None:
+    """``refname -> commit`` for the commits under ``patterns``; None when git fails."""
+    listing = run_git(
+        repo,
+        "for-each-ref",
+        "--format=%(objectname) %(objecttype) %(refname)",
+        *patterns,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if listing.returncode != 0:
+        return None
+    found: dict[str, str] = {}
+    for line in listing.stdout.splitlines():
+        sha, _, rest = line.partition(" ")
+        kind, _, ref = rest.partition(" ")
+        if kind == "commit":
+            found[ref] = sha
+    return found
+
+
+def _is_ancestor(repo: Path, tip: str, of: str) -> bool:
+    done = run_git(repo, "merge-base", "--is-ancestor", tip, of, timeout=Timeout.GIT_CONTEXT)
+    return done.returncode == 0
+
+
+def _containing(repo: Path, tip: str, prefix: str) -> set[str] | None:
+    """The tracking refs under ``prefix`` whose tip contains ``tip``; None when git fails."""
+    found = run_git(
+        repo,
+        "for-each-ref",
+        f"--contains={tip}",
+        "--format=%(refname)",
+        prefix.rstrip("/"),
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if found.returncode != 0:
+        return None
+    return set(found.stdout.splitlines())
+
+
+def _checkouts(repo: Path) -> dict[str, tuple[Path, bool, bool]] | None:
+    """``branch -> (path, is_main_checkout, kept)`` of every worktree, None when git fails.
+
+    ``kept`` is true for a locked or prunable worktree, which is never detached.
+    """
+    listing = run_git(repo, "worktree", "list", "--porcelain", timeout=Timeout.GIT_CONTEXT)
+    if listing.returncode != 0:
+        return None
+    found: dict[str, tuple[Path, bool, bool]] = {}
+    for index, record in enumerate(parse_worktree_porcelain(listing.stdout)):
+        if record.branch is not None:
+            found[record.branch] = (record.path, index == 0, record.locked or record.prunable)
+    return found
+
+
+def _tree_is_clean(path: Path) -> bool:
+    """True when ``git status`` shows nothing: ignored files do not show."""
+    status = run_worktree_status(run_git, path)
+    return status.returncode == 0 and not status.stdout.strip()
+
+
+def _process_live_check(branch: str, tree: Path | None) -> str | None:
+    """The default liveness check: a process with its working directory inside the tree."""
+    del branch
+    if tree is None:
+        return None
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
+
+    return live_refusal(tree, None)
+
+
+def _refuse(name: str, why: str, tip: str | None = None) -> DeleteDecision:
+    return DeleteDecision(name=name, allowed=False, tip=tip, refusal=why)
+
+
+def decide_deletions(
+    repo: Path,
+    config: BranchesConfig,
+    default: str,
+    candidates: Collection[str],
+    *,
+    scope: Scope,
+    live_tips: Mapping[str, str] | None,
+    live_check: LiveCheck | None = None,
+) -> dict[str, DeleteDecision]:
+    """Decide every one of ``candidates`` as one batch; one verdict per name.
+
+    ``live_tips`` is :func:`live_heads`; None (the remote was not read) refuses every
+    holder proof and every REMOTE delete, and leaves a LOCAL default proof to the
+    tracking ref as last fetched. Every name of the batch is a candidate, so none can
+    be a holder: no pair or chain of candidates vouches for each other.
+    """
+    names = sorted(set(candidates))
+    prefix = f"{_TRACKING}{config.remote}/"
+    tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
+    if tracking is None:
+        return {name: _refuse(name, "git could not list the refs") for name in names}
+    checkouts = _checkouts(repo)
+    if checkouts is None:
+        return {name: _refuse(name, "git could not list the worktrees") for name in names}
+    default_ref = f"{prefix}{default}"
+    default_tip = tracking.get(default_ref)
+    default_fresh = default_tip is not None and (
+        live_tips is None or live_tips.get(default) == default_tip
+    )
+    if scope is Scope.REMOTE and live_tips is None:
+        return {name: _refuse(name, "the remote could not be read live") for name in names}
+    check = live_check or _process_live_check
+    batch = set(names)
+    return {
+        name: _decide_one(
+            repo,
+            config,
+            default,
+            name,
+            scope=scope,
+            tracking=tracking,
+            prefix=prefix,
+            batch=batch,
+            live_tips=live_tips,
+            default_ref=default_ref,
+            default_fresh=default_fresh,
+            checkouts=checkouts,
+            live_check=check,
+        )
+        for name in names
+    }
+
+
+def _holder_allowed(holder: str, config: BranchesConfig, scope: Scope) -> bool:
+    """Whether ``holder`` may prove a delete of this scope."""
+    if scope is Scope.LOCAL:
+        return True
+    return _glob(holder, [*config.integration_lines, RELEASE_GLOB])
+
+
+def _decide_one(
+    repo: Path,
+    config: BranchesConfig,
+    default: str,
+    name: str,
+    *,
+    scope: Scope,
+    tracking: Mapping[str, str],
+    prefix: str,
+    batch: Collection[str],
+    live_tips: Mapping[str, str] | None,
+    default_ref: str,
+    default_fresh: bool,
+    checkouts: Mapping[str, tuple[Path, bool, bool]],
+    live_check: LiveCheck,
+) -> DeleteDecision:
+    never = never_a_candidate(name, config, default)
+    if never is not None:
+        return _refuse(name, f"{name} {never}")
+    own = tracking.get(f"{HEADS_PREFIX}{name}") if scope is Scope.LOCAL else None
+    remote_tip = tracking.get(f"{prefix}{name}")
+    tip = own if scope is Scope.LOCAL else remote_tip
+    if tip is None:
+        where = "a local branch" if scope is Scope.LOCAL else "a remote-tracking branch"
+        return _refuse(name, f"{name} is not {where} here")
+    if scope is Scope.REMOTE and (live_tips is None or live_tips.get(name) != tip):
+        return _refuse(
+            name,
+            f"the live remote tip of {name} differs from its tracking ref (fetch and retry)",
+            tip,
+        )
+
+    proof: str | None = None
+    holder: str | None = None
+    holder_tip: str | None = None
+    default_tip = tracking.get(default_ref)
+    if default_fresh and default_tip is not None and _is_ancestor(repo, tip, default_ref):
+        proof, holder, holder_tip = "default", default, default_tip
+    elif live_tips is not None:
+        found = _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
+        if found is not None:
+            proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
+    if proof is None:
+        return _refuse(name, _unproven_reason(name, scope, live_tips, batch), tip)
+
+    if scope is Scope.REMOTE or name not in checkouts:
+        return DeleteDecision(name, True, proof, holder, holder_tip, tip)
+    path, is_main, kept = checkouts[name]
+    if is_main:
+        return _refuse(name, f"{name} is checked out in the main checkout", tip)
+    if proof == "holder":
+        return _refuse(
+            name, f"{name} is checked out in {path} and only a holder proves it (kept)", tip
+        )
+    if kept:
+        return _refuse(name, f"its worktree {path} is locked or prunable", tip)
+    live = live_check(name, path)
+    if live is not None:
+        return _refuse(name, f"its worktree {path} is live: {live}", tip)
+    if not _tree_is_clean(path):
+        return _refuse(name, f"its worktree {path} is not clean", tip)
+    return DeleteDecision(name, True, proof, holder, holder_tip, tip, checkout=path)
+
+
+def _holder(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    scope: Scope,
+    prefix: str,
+    batch: Collection[str],
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str],
+) -> str | None:
+    """The first holder (by name) that contains ``tip`` and is live, or None."""
+    containing = _containing(repo, tip, prefix)
+    if containing is None:
+        return None
+    for ref in sorted(containing):
+        holder = ref.removeprefix(prefix)
+        if holder in (name, "HEAD") or holder in batch:
+            continue
+        if not _holder_allowed(holder, config, scope):
+            continue
+        if live_tips.get(holder) != tracking.get(ref):
+            continue
+        return holder
+    return None
+
+
+def _unproven_reason(
+    name: str, scope: Scope, live_tips: Mapping[str, str] | None, batch: Collection[str]
+) -> str:
+    if live_tips is None:
+        return f"{name} is not an ancestor of the default and the remote was not read live"
+    if scope is Scope.REMOTE:
+        return (
+            f"{name} is neither merged into the default nor held by a declared "
+            "integration line or release/* branch"
+        )
+    others = "; the other branches of this run never hold it" if len(batch) > 1 else ""
+    return f"{name} is neither merged into the default nor held by a live remote branch{others}"
+
+
+def _read_oid(path: Path, ref: str) -> str | None:
+    found = run_git(path, "rev-parse", "--verify", "--quiet", ref, timeout=Timeout.GIT_CONTEXT)
+    text = found.stdout.strip()
+    return text if found.returncode == 0 and text else None
+
+
+def detach_for_delete(repo: Path, decision: DeleteDecision) -> str | None:
+    """Detach the worktree holding an allowed branch at the same commit; None, or why not.
+
+    Only a default-proven decision carrying a ``checkout`` is acted on. HEAD must still
+    be the branch tip and the tree still clean; no file is touched. The caller decides
+    again afterwards, so a change after the detach deletes nothing.
+    """
+    del repo
+    path = decision.checkout
+    if path is None or decision.tip is None:
+        return "nothing to detach"
+    if decision.proof != "default":
+        return "only a branch proven by the default is detached"
+    if _read_oid(path, f"{HEADS_PREFIX}{decision.name}") != decision.tip:
+        return "the branch moved since it was proven"
+    if _read_oid(path, "HEAD") != decision.tip or not _tree_is_clean(path):
+        return "the worktree changed since it was proven"
+    switched = run_git(path, "switch", "--detach", decision.tip, timeout=Timeout.GIT_CONTEXT)
+    if switched.returncode != 0:
+        return f"git refused to detach {path}: {switched.stderr.strip()}"
+    still_on = run_git(path, "symbolic-ref", "--quiet", "HEAD", timeout=Timeout.GIT_CONTEXT)
+    if still_on.returncode == 0 or _read_oid(path, "HEAD") != decision.tip:
+        return f"{path} changed after the detach"
+    return None
