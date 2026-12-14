@@ -1245,7 +1245,9 @@ class TestUndoOfALockedPartialAdd:
 
         WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", True)
 
-        assert not path.exists()
+        # No start commit is recorded for a branch this run did not create, so the
+        # registration cannot be shown to be this run's and is kept with its branch.
+        assert path.exists()
         assert "wb" in self._branches(repo)
 
     def test_a_kept_branch_is_logged(self, repo: Path, caplog: pytest.LogCaptureFixture) -> None:

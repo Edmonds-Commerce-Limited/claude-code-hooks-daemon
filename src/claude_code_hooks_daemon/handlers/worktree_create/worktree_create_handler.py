@@ -129,6 +129,14 @@ def _cleanup_budget() -> float:
     return scaled_timeout(Timeout.GIT_WORKTREE_CLEANUP, Timeout.GIT_WORKTREE_CLEANUP_MAX)
 
 
+@dataclass(frozen=True)
+class _Registration:
+    """A worktree registration at a path: ``present`` is None when git could not say."""
+
+    present: bool | None
+    head: str | None
+
+
 def _start_tip(cwd: str, start_point: str | None) -> str | None:
     """The commit id a new branch starts at (``start_point``, else HEAD), or None if unreadable."""
     result = run_git(
@@ -666,8 +674,21 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         # The commit a branch made by this run starts at: the undo deletes the branch
         # only while it still points there. None keeps the branch on any doubt.
         expected_tip = None if branch_preexisted else _start_tip(cwd, start_point)
+        # A registration already at the path (or one git could not rule out) is not this
+        # run's to remove, whatever the add does.
+        registration_preexisted = (
+            WorktreeCreateHandler._registration_at(cwd, path).present is not False
+        )
         error = WorktreeCreateHandler._add_once(
-            cwd, path, branch, branch_preexisted, base, ceiling, start_point, expected_tip
+            cwd,
+            path,
+            branch,
+            branch_preexisted,
+            base,
+            ceiling,
+            start_point,
+            expected_tip,
+            registration_preexisted,
         )
         if error is None:
             return expected_tip
@@ -677,7 +698,15 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 "on a budget scaled from a fresh load reading"
             )
             retry_error = WorktreeCreateHandler._add_once(
-                cwd, path, branch, branch_preexisted, base, ceiling, start_point, expected_tip
+                cwd,
+                path,
+                branch,
+                branch_preexisted,
+                base,
+                ceiling,
+                start_point,
+                expected_tip,
+                registration_preexisted,
             )
             if retry_error is None:
                 return expected_tip
@@ -695,6 +724,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         ceiling: float,
         start_point: str | None = None,
         expected_tip: str | None = None,
+        registration_preexisted: bool = False,
     ) -> _WorktreeAddError | None:
         """One ``git worktree add`` on a freshly load-scaled budget; undo it on failure.
 
@@ -720,7 +750,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 load,
             )
         left = WorktreeCreateHandler._undo_failed_add(
-            cwd, path, branch, branch_preexisted, expected_tip
+            cwd, path, branch, branch_preexisted, expected_tip, registration_preexisted
         )
         error = _WorktreeAddError(result.returncode, result.args, result.stdout, result.stderr)
         error.left_behind = left
@@ -759,11 +789,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         branch: str,
         branch_preexisted: bool,
         expected_tip: str | None = None,
+        registration_preexisted: bool = False,
     ) -> str:
         """Remove what a failed ``git worktree add`` may have left behind.
 
-        Only what this call created: the worktree at ``path`` (the caller proved
-        it did not exist) and ``branch`` unless it already existed (or may have:
+        Only what this call created: the worktree registered at ``path`` (see
+        :meth:`_owns_registration`: none existed before the add, and its HEAD is still the
+        commit the add started it at; never a forced removal) and ``branch`` unless it already existed (or may have:
         a probe that could not answer counts as existing), in which case it is not
         ours to delete. The branch is removed only while it still points at
         ``expected_tip``, the commit this call started it at; with no
@@ -779,9 +811,22 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         the caller to put in the error it raises.
         """
         reason = WorktreeCreateHandler._lock_reason(cwd, path)
-        if reason == _INITIALIZING_LOCK_REASON:
-            steps: list[tuple[str, ...]] = [("worktree", "unlock", str(path))]
-        elif reason is not None:
+        if not WorktreeCreateHandler._owns_registration(
+            cwd, path, registration_preexisted, expected_tip
+        ):
+            # A registration this run cannot show it made may hold someone else's commits;
+            # it is neither removed nor pruned.
+            logger.warning(
+                "worktree_create: keeping the registration at %s: this run cannot show that "
+                "it created it",
+                path,
+            )
+            if (
+                not registration_preexisted
+                and WorktreeCreateHandler._remove_unregistered_directory(cwd, path)
+            ):
+                logger.info("worktree_create: removed the partial directory at %s", path)
+        elif reason is not None and reason != _INITIALIZING_LOCK_REASON:
             logger.warning(
                 "worktree_create: leaving %s in place: it is locked (%s)",
                 path,
@@ -789,12 +834,12 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             )
             return WorktreeCreateHandler._left_behind(cwd, path, branch, branch_preexisted)
         else:
-            steps = []
-        steps.append(("worktree", "remove", "--force", str(path)))
-        WorktreeCreateHandler._run_undo_steps(cwd, steps)
-        WorktreeCreateHandler._prune(cwd)
-        if WorktreeCreateHandler._remove_unregistered_directory(cwd, path):
-            WorktreeCreateHandler._prune(cwd)
+            steps: list[tuple[str, ...]] = []
+            if reason == _INITIALIZING_LOCK_REASON:
+                steps.append(("worktree", "unlock", str(path)))
+            # A plain remove: a checkout git refuses to remove is kept and reported.
+            steps.append(("worktree", "remove", str(path)))
+            WorktreeCreateHandler._run_undo_steps(cwd, steps)
         if branch_preexisted:
             logger.info(
                 "worktree_create: keeping branch %s: it existed, or git could not say whether "
@@ -804,6 +849,34 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         else:
             WorktreeCreateHandler._delete_created_branch(cwd, branch, expected_tip)
         return WorktreeCreateHandler._left_behind(cwd, path, branch, branch_preexisted)
+
+    @staticmethod
+    def _registration_at(cwd: str, path: Path) -> _Registration:
+        """What git lists at ``path`` now: present, absent or unknown, and its HEAD."""
+        result = run_git(Path(cwd), "worktree", "list", "--porcelain", timeout=_cleanup_budget())
+        if result.returncode != 0:
+            return _Registration(present=None, head=None)
+        target = path.resolve()
+        for record in parse_worktree_porcelain(result.stdout):
+            if record.path.resolve() == target:
+                return _Registration(present=True, head=record.head)
+        return _Registration(present=False, head=None)
+
+    @staticmethod
+    def _owns_registration(
+        cwd: str, path: Path, registration_preexisted: bool, expected_tip: str | None
+    ) -> bool:
+        """Whether the registration at ``path`` is one this run's add created.
+
+        True only when none existed before the add (``registration_preexisted`` is
+        False), the add did register one, and its HEAD is still ``expected_tip``, the
+        commit the add started it at. Any doubt (unknown state, unknown tip, a moved
+        HEAD) is False.
+        """
+        if registration_preexisted or expected_tip is None:
+            return False
+        now = WorktreeCreateHandler._registration_at(cwd, path)
+        return now.present is True and now.head == expected_tip
 
     @staticmethod
     def _branch_may_exist(cwd: str, branch: str) -> bool:
