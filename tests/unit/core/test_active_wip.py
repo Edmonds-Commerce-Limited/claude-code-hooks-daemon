@@ -296,6 +296,112 @@ class TestLedgerRefusal:
         assert ledger_refusal(clone_a, "feat/x") is not None
 
 
+class TestRefThatExistsButIsNotACommit:
+    """A ledger ref that exists but is not a readable commit is unavailable, never empty."""
+
+    @pytest.mark.parametrize("kind", ["blob", "tree"])
+    @pytest.mark.parametrize("which", ["local", "tracking"])
+    def test_unreadable_ref_fails_closed(self, clone_a: Path, kind: str, which: str) -> None:
+        if kind == "blob":
+            oid = subprocess.run(
+                ["git", "-C", str(clone_a), "hash-object", "-w", "--stdin"],
+                input="not a commit",
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=git_setup_timeout(),
+            ).stdout.strip()
+        else:
+            oid = _git(clone_a, "rev-parse", "HEAD^{tree}")
+        ref = ACTIVE_WIP_REF if which == "local" else "refs/hooks-daemon-remote/origin/active-wip"
+        _git(clone_a, "update-ref", ref, oid)
+        reading = read_active_wip(clone_a, remote="origin", fetch=False)
+        assert reading.ledger_unavailable is True
+        assert ledger_refusal(clone_a, "anything", remote="origin") is not None
+        with pytest.raises(ActiveWipError):
+            add_active_wip(clone_a, "feat/x", "s", "r", remote="origin")
+
+
+class TestRemoteLookup:
+    def test_a_remote_lookup_error_is_unavailable_not_no_remote(
+        self, clone_a: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        add_active_wip(clone_a, "feat/x", "s", "r")
+        real = active_wip.run_git
+
+        def failing(repo: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:2] == ("remote", "get-url"):
+                return subprocess.CompletedProcess(args, 128, "", "timed out")
+            return real(repo, *args, **kwargs)
+
+        monkeypatch.setattr(active_wip, "run_git", failing)
+        assert read_active_wip(clone_a, remote="origin").ledger_unavailable is True
+        assert ledger_refusal(clone_a, "other", remote="origin") is not None
+        with pytest.raises(ActiveWipError):
+            add_active_wip(clone_a, "feat/y", "s", "r", remote="origin")
+
+    def test_a_remote_that_is_not_configured_among_others_is_unavailable(
+        self, clone_a: Path
+    ) -> None:
+        reading = read_active_wip(clone_a, remote="typo")
+        assert reading.ledger_unavailable is True
+        assert "typo" in (reading.error or "")
+
+
+class TestLocalWriteFailure:
+    def test_every_cas_failing_is_an_error_not_a_success(
+        self, clone_a: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(active_wip, "_cas", lambda repo, new, old: False)
+        with pytest.raises(ActiveWipError, match="not recorded"):
+            add_active_wip(clone_a, "feat/x", "s", "r", remote="origin")
+
+    def test_the_cli_exits_non_zero_and_does_not_claim_it_was_kept(
+        self, clone_a: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import io
+
+        from claude_code_hooks_daemon.daemon.active_wip_cli import run_active_wip
+
+        monkeypatch.setattr(active_wip, "_cas", lambda repo, new, old: False)
+        out, err = io.StringIO(), io.StringIO()
+        code = run_active_wip(
+            action="add",
+            repo=clone_a,
+            remote="origin",
+            branch="feat/x",
+            reason="r",
+            seat="s",
+            stdout=out,
+            stderr=err,
+        )
+        assert code != 0
+        assert "kept" not in out.getvalue()
+        assert "not recorded" in err.getvalue()
+
+
+class TestBranchNames:
+    @pytest.mark.parametrize(
+        "spelling", ["feat/x", "refs/heads/feat/x", "refs/remotes/origin/feat/x"]
+    )
+    def test_spellings_of_one_branch_are_one_entry(self, clone_a: Path, spelling: str) -> None:
+        add_active_wip(clone_a, spelling, "s", "r", remote="origin")
+        assert [e.branch for e in active_wip_entries(clone_a, remote="origin")] == ["feat/x"]
+        assert ledger_refusal(clone_a, spelling, remote="origin") is not None
+        assert active_wip_entry(clone_a, spelling, remote="origin") is not None
+
+    def test_clear_accepts_a_qualified_name(self, clone_a: Path) -> None:
+        add_active_wip(clone_a, "feat/x", "s", "r", remote="origin")
+        clear_active_wip(clone_a, "refs/heads/feat/x", "Tess", remote="origin")
+        assert active_wip_entries(clone_a, remote="origin") == []
+
+    @pytest.mark.parametrize("name", ["a..b", "-x", "x.lock", "a~b", "@{-1}", "a//b", "x/"])
+    def test_invalid_names_are_rejected_on_add(self, clone_a: Path, name: str) -> None:
+        with pytest.raises(ActiveWipError):
+            add_active_wip(clone_a, name, "s", "r", remote="origin")
+        assert _git(clone_a, "for-each-ref", ACTIVE_WIP_REF) == ""
+
+
 class TestTwoClones:
     def test_an_entry_added_in_a_is_refused_in_b_after_its_fetch(
         self, clone_a: Path, clone_b: Path

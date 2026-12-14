@@ -132,7 +132,28 @@ def _resolve_remote(repo: Path, remote: str | None) -> str:
 
 
 def _has_remote(repo: Path, remote: str) -> bool:
-    return run_git(repo, "remote", "get-url", remote, timeout=Timeout.GIT_CONTEXT).returncode == 0
+    """Whether ``remote`` is configured; False only when the repository has NO remote.
+
+    A lookup that fails (a timeout, git unable to run) or a ``remote`` that is not
+    among the configured ones (a wrong ``branches.remote``) is an error, not an
+    absence: trusting the local copy then would fail open.
+
+    Raises:
+        ActiveWipError: The lookup failed, or ``remote`` is not one of the remotes.
+    """
+    found = run_git(repo, "remote", "get-url", remote, timeout=Timeout.GIT_CONTEXT)
+    if found.returncode == 0:
+        return True
+    listed = run_git(repo, "remote", timeout=Timeout.GIT_CONTEXT)
+    if listed.returncode != 0:
+        raise ActiveWipError(f"cannot look up remote {remote!r}: {listed.stderr.strip()}")
+    names = listed.stdout.split()
+    if not names:
+        return False
+    raise ActiveWipError(
+        f"remote {remote!r} is not configured (remotes: {', '.join(names)}); "
+        "check branches.remote"
+    )
 
 
 def _network_timeout() -> float:
@@ -155,15 +176,27 @@ def _fetch(repo: Path, remote: str) -> str | None:
 
 
 def _resolve(repo: Path, ref: str) -> str | None:
-    """The commit ``ref`` names, None when it does not exist."""
+    """The commit ``ref`` names; None only when the ref does not exist at all.
+
+    A ref that exists but names a tree, a blob or an unreadable object is an error,
+    never "missing": reading it as empty would let a delete through (fail open).
+    """
     result = run_git(
-        repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", timeout=Timeout.GIT_CONTEXT
+        repo,
+        "for-each-ref",
+        "--format=%(refname) %(objecttype) %(objectname)",
+        ref,
+        timeout=Timeout.GIT_CONTEXT,
     )
-    if result.returncode == 0:
-        return result.stdout.strip()
-    if result.returncode == 1:
-        return None
-    raise ActiveWipError(f"cannot read {ref}: {result.stderr.strip()}")
+    if result.returncode != 0:
+        raise ActiveWipError(f"cannot read {ref}: {result.stderr.strip()}")
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == ref:
+            if parts[1] != "commit":
+                raise ActiveWipError(f"{ref} exists but is a {parts[1]}, not a ledger commit")
+            return parts[2]
+    return None
 
 
 def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
@@ -245,9 +278,9 @@ def read_active_wip(repo: Path, *, remote: str | None = None, fetch: bool = True
     """
     name = _resolve_remote(repo, remote)
     error: str | None = None
-    if fetch and _has_remote(repo, name):
-        error = _fetch(repo, name)
     try:
+        if fetch and _has_remote(repo, name):
+            error = _fetch(repo, name)
         base = _read_base(repo, name)
     except ActiveWipError as exc:
         return LedgerReading((), stale=True, ledger_unavailable=True, error=str(exc))
@@ -263,9 +296,11 @@ def active_wip_entries(repo: Path, *, remote: str | None = None) -> list[Entry]:
 
 
 def active_wip_entry(repo: Path, branch: str, *, remote: str | None = None) -> Entry | None:
-    """The entry of ``branch``, or None when it is not ledgered."""
-    for entry in read_active_wip(repo, remote=remote).entries:
-        if entry.branch == branch:
+    """The entry of ``branch`` (``refs/heads/`` forms too), or None when not ledgered."""
+    reading = read_active_wip(repo, remote=remote)
+    name = _short_name(branch, _resolve_remote(repo, remote))
+    for entry in reading.entries:
+        if entry.branch == name:
             return entry
     return None
 
@@ -279,11 +314,29 @@ def _single_line(text: str, what: str, limit: int) -> str:
     return stripped
 
 
-def _branch_name(branch: str) -> str:
+def _short_name(branch: str, remote: str) -> str:
+    """``branch`` without a ``refs/heads/`` or ``refs/remotes/<remote>/`` prefix."""
     stripped = branch.strip()
-    if not stripped or any(char.isspace() for char in stripped):
-        raise ActiveWipError(f"a ledger entry needs one branch name, got {branch!r}")
+    for prefix in ("refs/heads/", f"refs/remotes/{remote}/"):
+        if stripped.startswith(prefix):
+            return stripped[len(prefix) :]
     return stripped
+
+
+def _branch_name(repo: Path, branch: str, remote: str, *, validate: bool) -> str:
+    """The short branch name an entry is keyed by.
+
+    ``validate`` (a write that creates an entry) also asks git whether it is a
+    legal branch name; a lookup only normalises, so an odd name just finds nothing.
+    """
+    name = _short_name(branch, remote)
+    if not name or any(char.isspace() for char in name):
+        raise ActiveWipError(f"a ledger entry needs one branch name, got {branch!r}")
+    if validate:
+        checked = run_git(repo, "check-ref-format", "--branch", name, timeout=Timeout.GIT_CONTEXT)
+        if checked.returncode != 0 or checked.stdout.strip() != name:
+            raise ActiveWipError(f"{branch!r} is not a valid branch name")
+    return name
 
 
 def _commit(repo: Path, entries: dict[str, Entry], parent: str | None, message: str) -> str:
@@ -375,9 +428,14 @@ def _write(
 
     Retries on a lost local CAS or a lost push lease, re-applying on the newer
     ledger. ``apply`` raises to refuse (nothing is written then).
+
+    Raises:
+        ActiveWipError: The ledger could not be read, or the local ref could not be
+            updated in any attempt, so nothing was recorded.
     """
     has_remote = _has_remote(repo, remote)
     last_error = "the ledger changed under every attempt"
+    recorded = False
     for _ in range(_ATTEMPTS):
         fetch_error = _fetch(repo, remote) if has_remote else None
         base = _read_base(repo, remote)
@@ -386,6 +444,7 @@ def _write(
         new = _commit(repo, entries, base.parent, message)
         if not _cas(repo, new, base.local):
             continue
+        recorded = True
         if not has_remote:
             return WriteResult(
                 False,
@@ -401,6 +460,11 @@ def _write(
         if not rejected:
             return WriteResult(False, error, _retry_command(remote))
         last_error = error
+    if not recorded:
+        raise ActiveWipError(
+            f"the change was not recorded: the local ledger ref could not be updated "
+            f"in {_ATTEMPTS} attempts"
+        )
     return WriteResult(False, last_error, _retry_command(remote))
 
 
@@ -419,7 +483,8 @@ def add_active_wip(
         ActiveWipError: The branch, seat or reason is unusable (nothing written),
             or the ledger cannot be read or written.
     """
-    name = _branch_name(branch)
+    remote_name = _resolve_remote(repo, remote)
+    name = _branch_name(repo, branch, remote_name, validate=True)
     entry = Entry(
         name,
         _single_line(seat, "seat", MAX_SEAT_LENGTH),
@@ -430,7 +495,7 @@ def add_active_wip(
     def apply(entries: dict[str, Entry]) -> None:
         entries[name] = entry
 
-    return _write(repo, _resolve_remote(repo, remote), apply, f"active-wip: add {name}")
+    return _write(repo, remote_name, apply, f"active-wip: add {name}")
 
 
 def clear_active_wip(repo: Path, branch: str, by: str, *, remote: str | None = None) -> WriteResult:
@@ -440,7 +505,8 @@ def clear_active_wip(repo: Path, branch: str, by: str, *, remote: str | None = N
         ActiveWipNotLedgered: ``branch`` is not in the ledger.
         ActiveWipError: The ledger cannot be read or written.
     """
-    name = _branch_name(branch)
+    remote_name = _resolve_remote(repo, remote)
+    name = _branch_name(repo, branch, remote_name, validate=False)
     who = _single_line(by, "name of who clears it", MAX_SEAT_LENGTH)
 
     def apply(entries: dict[str, Entry]) -> None:
@@ -448,9 +514,7 @@ def clear_active_wip(repo: Path, branch: str, by: str, *, remote: str | None = N
             raise ActiveWipNotLedgered(f"{name} is not in the active-wip ledger")
         del entries[name]
 
-    return _write(
-        repo, _resolve_remote(repo, remote), apply, f"active-wip: clear {name} (by {who})"
-    )
+    return _write(repo, remote_name, apply, f"active-wip: clear {name} (by {who})")
 
 
 def ledger_refusal(repo: Path, branch: str, *, remote: str | None = None) -> str | None:
@@ -466,11 +530,12 @@ def ledger_refusal(repo: Path, branch: str, *, remote: str | None = None) -> str
             f"the active-wip ledger is unavailable ({reading.error}), so {branch} cannot be "
             "shown to be free of it and is kept; restore access to the remote and retry"
         )
+    name = _short_name(branch, _resolve_remote(repo, remote))
     for entry in reading.entries:
-        if entry.branch == branch:
+        if entry.branch == name:
             return (
-                f"{branch} is active wip (seat {entry.seat}, since {entry.set_at}: "
+                f"{name} is active wip (seat {entry.seat}, since {entry.set_at}: "
                 f"{entry.reason}) and is kept on every cleanup route; release it with "
-                f"`hooks-daemon active-wip clear {branch}`"
+                f"`hooks-daemon active-wip clear {name}`"
             )
     return None
