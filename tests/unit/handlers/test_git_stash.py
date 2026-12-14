@@ -218,13 +218,6 @@ class TestGitStashHandler:
         assert result.reason is not None
         assert "git commit" in result.reason
 
-    def test_handle_reason_documents_escape_hatch(self, handler):
-        """handle() reason should document the MUST_STASH_BECAUSE escape hatch."""
-        hook_input = {"tool_name": "Bash", "tool_input": {"command": "git stash"}}
-        result = handler.handle(hook_input)
-        assert result.reason is not None
-        assert "MUST_STASH_BECAUSE" in result.reason
-
     # Integration Tests
     def test_allows_recovery_workflow(self, handler):
         """Should allow complete recovery workflow."""
@@ -273,79 +266,32 @@ class TestGitStashHandler:
             hook_input = {"tool_name": "Bash", "tool_input": {"command": cmd}}
             assert handler.matches(hook_input) is True, f"Should block: {cmd}"
 
-    # === Escape Hatch Tests ===
-    def test_escape_hatch_bypasses_block(self, handler):
-        """MUST_STASH_BECAUSE with reason should bypass the block."""
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {
-                "command": 'MUST_STASH_BECAUSE="need to test stash recovery flow"; git stash'
-            },
-        }
-        assert handler.matches(hook_input) is False
-
-    def test_escape_hatch_with_push(self, handler):
-        """Escape hatch should work with git stash push."""
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {
-                "command": (
-                    'MUST_STASH_BECAUSE="switching to hotfix branch with'
-                    ' uncommittable partial changes"; git stash push -m "hotfix switch"'
-                )
-            },
-        }
-        assert handler.matches(hook_input) is False
-
-    def test_escape_hatch_requires_non_empty_reason(self, handler):
-        """Escape hatch with empty reason should NOT bypass."""
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {"command": 'MUST_STASH_BECAUSE=""; git stash'},
-        }
+    # === No override: a stash is work outside every branch ===
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'MUST_STASH_BECAUSE="need to test stash recovery flow"; git stash',
+            'MUST_STASH_BECAUSE="hotfix switch"; git stash push -m "hotfix"',
+            "MUST_STASH_BECAUSE='user asked to stash explicitly'; git stash",
+            'MUST_STASH_BECAUSE="save for later"; git stash save "temp changes"',
+            'MUST_STASH_BECAUSE=""; git stash',
+            "MUST_STASH_BECAUSE=; git stash",
+            "git stash",
+        ],
+    )
+    def test_no_comment_or_prefix_lifts_the_block(self, handler, command):
+        """An override-shaped prefix has no effect: the stash is still refused."""
+        hook_input = {"tool_name": "Bash", "tool_input": {"command": command}}
         assert handler.matches(hook_input) is True
 
-    def test_escape_hatch_without_reason_still_blocked(self, handler):
-        """MUST_STASH_BECAUSE without value should NOT bypass."""
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {"command": "MUST_STASH_BECAUSE=; git stash"},
-        }
-        assert handler.matches(hook_input) is True
-
-    @pytest.mark.parametrize("reason", ["because", "n/a", "needed", "TBD"])
-    def test_escape_hatch_generic_reason_still_blocked(self, handler, reason):
-        """A placeholder reason is not honoured (Plan 00484 G2)."""
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {"command": f'MUST_STASH_BECAUSE="{reason}"; git stash'},
-        }
-        assert handler.matches(hook_input) is True
-
-    def test_escape_hatch_missing_entirely_still_blocked(self, handler):
-        """Plain git stash without escape hatch stays blocked."""
+    def test_refusal_names_no_override_and_no_disable_hint(self, handler):
+        """The refusal text names no escape hatch, and the handler omits the disable footer."""
         hook_input = {"tool_name": "Bash", "tool_input": {"command": "git stash"}}
-        assert handler.matches(hook_input) is True
-
-    def test_escape_hatch_single_quotes(self, handler):
-        """Escape hatch should work with single quotes too."""
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {
-                "command": "MUST_STASH_BECAUSE='user asked to stash explicitly'; git stash"
-            },
-        }
-        assert handler.matches(hook_input) is False
-
-    def test_escape_hatch_with_save_subcommand(self, handler):
-        """Escape hatch should work with git stash save."""
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {
-                "command": ('MUST_STASH_BECAUSE="save for later"; git stash save "temp changes"')
-            },
-        }
-        assert handler.matches(hook_input) is False
+        result = handler.handle(hook_input)
+        assert result.reason is not None
+        assert "MUST_STASH_BECAUSE" not in result.reason
+        assert "ESCAPE HATCH" not in result.reason
+        assert handler.advertises_disable is False
 
     # Mode Configuration Tests
     def test_default_mode_is_deny(self):
@@ -459,7 +405,7 @@ class TestGitStashDisclosureLadder:
 
     def test_first_fire_is_verbose(self, handler):
         result = handler.handle(self._hook_input("git stash", "/tmp/agent-a/transcript.jsonl"))
-        assert "MUST_STASH_BECAUSE" in result.reason
+        assert "DO THIS INSTEAD" in result.reason
 
     def test_second_fire_same_agent_is_terse(self, handler):
         transcript_path = "/tmp/agent-a/transcript.jsonl"
@@ -471,14 +417,14 @@ class TestGitStashDisclosureLadder:
     def test_different_agent_is_independently_verbose(self, handler):
         handler.handle(self._hook_input("git stash", "/tmp/agent-a/transcript.jsonl"))
         result = handler.handle(self._hook_input("git stash", "/tmp/agent-b/transcript.jsonl"))
-        assert "MUST_STASH_BECAUSE" in result.reason
+        assert "DO THIS INSTEAD" in result.reason
 
     def test_missing_transcript_path_fails_toward_verbose_every_time(self, handler):
         hook_input = {"tool_name": "Bash", "tool_input": {"command": "git stash"}}
         first = handler.handle(hook_input)
         second = handler.handle(hook_input)
-        assert "MUST_STASH_BECAUSE" in first.reason
-        assert "MUST_STASH_BECAUSE" in second.reason
+        assert "DO THIS INSTEAD" in first.reason
+        assert "DO THIS INSTEAD" in second.reason
 
     def test_warn_mode_is_unaffected_by_disclosure_ladder(self, handler):
         handler._mode = "warn"

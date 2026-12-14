@@ -1157,11 +1157,7 @@ handlers:
 - **`deny`** (default) -- Blocks `git stash`, `git stash push`, `git stash save`. This is the shipped default; a stash is not a safe place to leave work.
 - **`warn`** -- Allows the command through with an advisory warning suggesting alternatives.
 
-**Escape hatch (deny mode):** prefix the command with a non-empty `MUST_STASH_BECAUSE` reason and the handler stands aside:
-
-```bash
-MUST_STASH_BECAUSE="explain why commit won't work"; git stash
-```
+**No override:** a stash is work outside every branch, so no comment or command prefix lifts the block in deny mode. Commit the work to a branch instead.
 
 **Always allowed:** `git stash pop`, `git stash apply`, `git stash list`, `git stash show` (recovery/query operations). Note that `git stash drop` and `git stash clear` are blocked by [`destructive_git`](#destructive_git), not by this handler.
 

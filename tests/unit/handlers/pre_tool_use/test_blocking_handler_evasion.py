@@ -476,7 +476,6 @@ _MUST_NOT_MATCH: dict[str, tuple[str, ...]] = {
         f"git -C {_SAFE_PATH} stash pop",
         f"git -C {_SAFE_PATH} stash apply",
         "git stash list",
-        'MUST_STASH_BECAUSE="mid-rebase, commit impossible"; git stash',
     ),
     "SensitiveContentHandler": (
         'git commit -m "an ordinary clean message"',
