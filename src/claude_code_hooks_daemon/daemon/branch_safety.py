@@ -56,12 +56,19 @@ from typing import TYPE_CHECKING, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_park import is_content_free, walk_park_range
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    DeleteDecision,
+    Scope,
+    decide_deletions,
+    standard_refusals,
+)
+from claude_code_hooks_daemon.core.branch_park import walk_park_range
 from claude_code_hooks_daemon.core.worktree_side import MetaBranch, resolve_meta_branch
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_COMMAND_ERRORS,
+    HEADS_PREFIX,
     branch_ref,
     parse_worktree_porcelain,
     run_git,
@@ -72,7 +79,7 @@ from claude_code_hooks_daemon.utils.remote_refs import (
     LazyRemoteRefs,
     RemoteRefs,
     RemoteSource,
-    holder_of,
+    made_listing,
     resolve_source,
 )
 
@@ -786,9 +793,8 @@ def content_unique_paths_of(repo: Path, tip_ref: str, reachable: set[str]) -> tu
     """Paths of ``tip_ref``'s tree whose blob is absent from ``reachable`` (sorted).
 
     Empty means every file version on the branch is byte-identical to one still
-    reachable from the protected refs. That is necessary for the ``content-preserved``
-    tier but not sufficient: a deletion or a revert to an older version adds no
-    bytes, so the tier also needs the per-path net change (:func:`_net_change_held`).
+    reachable from the protected refs. That alone proves nothing is lost only when
+    no deletion or revert to an older version is involved, which adds no bytes.
     ``reachable`` is :func:`reachable_object_shas` of every base, computed once by
     the caller so a batch of branches shares one walk.
 
@@ -843,8 +849,7 @@ def patch_equivalent(repo: Path, target: str, tip_ref: str) -> tuple[bool, int |
     history) or by the net-change proof.
 
     A patch-id cannot see a submodule pointer git is told to ignore, so this is
-    never a proof alone: the remote proof requires the net change held first, and
-    :func:`classify_branch` requires :func:`_gitlinks_held`.
+    never a proof alone, and no delete route accepts it as one.
 
     Fails CLOSED: a failed ``git cherry``, range walk or merge listing is never
     equivalent, and a range holding a merge commit is never equivalent.
@@ -862,34 +867,6 @@ def patch_equivalent(repo: Path, target: str, tip_ref: str) -> tuple[bool, int |
     return _has_merge_commits(repo, target, tip_ref) is False, 0
 
 
-def _gitlinks_held(repo: Path, target: str, tip_ref: str) -> bool:
-    """``remote_branch_proof.gitlink_change_held`` from the top level; any failure is False.
-
-    Imported here, not at module level, because that module imports this one.
-    """
-    from claude_code_hooks_daemon.core import remote_branch_proof
-
-    top = _git(repo, "rev-parse", "--show-toplevel", check=False)
-    top_level = top.stdout.strip() if top.returncode == 0 else ""
-    if not top_level:
-        return False
-    try:
-        return remote_branch_proof.gitlink_change_held(
-            Path(top_level), target, tip_ref, timeout=_safety_timeout()
-        )
-    except remote_branch_proof.ProofUnavailableError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason=(
-                f"branch_safety: submodule pointers of {tip_ref} unchecked, so the branch "
-                "is reported NOT held and stays refused; an unproven delete fails closed"
-            ),
-            level=logging.INFO,
-        )
-        return False
-
-
 def _safety_timeout() -> float:
     """The object-walk budget of :func:`_git`, scaled by host load."""
     return scaled_timeout(Timeout.GIT_BRANCH_SAFETY, Timeout.GIT_BRANCH_SAFETY_MAX)
@@ -903,66 +880,6 @@ def _remote_unchecked_note(listing: RemoteRefs | None) -> str:
         f"; the remote could not be checked (`git ls-remote {listing.remote}` failed: "
         f"{listing.failure}), so only local refs were considered"
     )
-
-
-def _net_change_held(repo: Path, bases: Sequence[str], tip_ref: str) -> tuple[bool, str]:
-    """Whether some base's history holds the branch's per-path net change, and why not.
-
-    The proof is ``remote_branch_proof.holds_net_change``, the one every remote delete
-    rests on. Imported here, not at module level, because that module imports this one.
-    It reads root-relative paths, so it runs from the repository top level, on the
-    same load-scaled git budget as :func:`_git`. Every failure (no top level, a git
-    error or timeout) is a reason, never a pass.
-    """
-    from claude_code_hooks_daemon.core import remote_branch_proof
-
-    top = _git(repo, "rev-parse", "--show-toplevel", check=False)
-    top_level = top.stdout.strip() if top.returncode == 0 else ""
-    if not top_level:
-        return False, "the repository top level could not be read, so the net change is unchecked"
-    budget = scaled_timeout(Timeout.GIT_BRANCH_SAFETY, Timeout.GIT_BRANCH_SAFETY_MAX)
-    try:
-        for base in bases:
-            if remote_branch_proof.holds_net_change(Path(top_level), base, tip_ref, timeout=budget):
-                return True, ""
-    except remote_branch_proof.ProofUnavailableError as exc:
-        return False, f"the net change could not be checked ({exc})"
-    return False, (
-        f"every byte exists in {', '.join(bases)}, but no commit there holds this "
-        "branch's net change (a deleted file, or a file set back to an older version, "
-        "exists only here)"
-    )
-
-
-#: Most empty commits stripped from a tip when looking for the commit beneath them.
-_MAX_EMPTY_COMMITS: int = 50
-
-
-def _below_empty_commits(repo: Path, tip: str) -> str | None:
-    """The commit under the run of EMPTY commits at the top of ``tip``, else None.
-
-    An empty commit has exactly one parent and its parent's tree. A merge never
-    counts (it can bring in a second history), and a tip that is not empty has
-    nothing stripped, so None. Any git failure, or a run longer than
-    ``_MAX_EMPTY_COMMITS``, is None: unproven, the safe direction.
-    """
-    current = tip
-    for _ in range(_MAX_EMPTY_COMMITS + 1):
-        shown = _git(
-            repo, "rev-list", "--parents", "--max-count=1", current, check=False
-        ).stdout.split()
-        if len(shown) != 2:  # `<sha> <parent>`: a root or a merge is not empty
-            break
-        parent = shown[1]
-        trees = _git(
-            repo, "rev-parse", f"{current}^{{tree}}", f"{parent}^{{tree}}", check=False
-        ).stdout.split()
-        if len(trees) != 2 or trees[0] != trees[1]:
-            break
-        current = parent
-    else:
-        return None
-    return current if current != tip else None
 
 
 def classify_branch(
@@ -979,10 +896,19 @@ def classify_branch(
     remote_listing: RemoteSource | None = None,
     meta_branch: MetaBranch | None = None,
     other_candidates: Collection[str] = (),
+    refusals: Sequence[Callable[[str], str | None]] | None = None,
 ) -> BranchClassification:
     """Classify one branch, returning its tier or the reason it is refused.
 
+    Only ancestry proves a branch: its tip an ancestor of a target (``merged``), or, for
+    a typed local delete with a ``remote_listing``, of a live remote holder the one
+    delete decision accepts (``remote-held``). Anything else is ``unproven``.
+
     Args:
+        refusals: Per-branch keep rules (the active-wip ledger); None builds
+            :func:`standard_refusals` for this repository. A branch one refuses is
+            ``protected-branch``, whatever proves it.
+        content_tier: Accepted for callers' sake; it no longer selects anything.
         other_candidates: The other branches judged in the same run. A remote ref
             of one never vouches for this branch (``remote-held``), so two branches
             holding each other prove neither.
@@ -1013,6 +939,7 @@ def classify_branch(
     Raises:
         ValueError: ``targets`` is given but empty.
     """
+    del content_tier  # accepted for callers' sake; no tier beyond ancestry remains
     if targets is not None and not targets:
         raise ValueError("classify_branch needs at least one target ref")
     if name not in local_branches(repo):
@@ -1035,6 +962,19 @@ def classify_branch(
             refusal=REFUSAL_PROTECTED,
             detail=_REFUSAL_DETAIL[REFUSAL_PROTECTED],
         )
+    keep_rules = (
+        refusals
+        if refusals is not None
+        else standard_refusals(repo, remote=getattr(made_listing(remote_listing), "remote", None))
+    )
+    for keep_rule in keep_rules:
+        kept = keep_rule(name)
+        if kept is not None:
+            return BranchClassification(
+                name=name,
+                refusal=REFUSAL_PROTECTED,
+                detail=f"{_REFUSAL_DETAIL[REFUSAL_PROTECTED]}: {kept}",
+            )
     held = None if ignore_worktree else checked_out_refusal(repo, name)
     if held is not None:
         return BranchClassification(
@@ -1085,130 +1025,91 @@ def classify_branch(
             detail=f"is an integration line not yet merged into the default branch ({', '.join(bases)})",
         )
 
-    # Only park commits beyond the DEFAULT (never another line, as in the inventory):
-    # the work is in the default and the delete loses nothing but the markers.
-    default_refs = (protected_ref,) if line_targets is None else line_targets
-    # Then any other empty commits (one parent, its tree, any message): the same walk
-    # answers both (Plan 00622). A failed walk is None and proves nothing here.
-    for base in (_protected_base_ref(repo, ref) for ref in default_refs):
-        walked = walk_park_range(repo, base, tip, timeout=_safety_timeout())
-        if walked is None:
-            continue
-        free_tier = (
-            TIER_PARK_CARRIED
-            if walked.is_residue
-            else TIER_EMPTY_COMMITS_ONLY if walked.is_content_free else None
-        )
-        if free_tier is not None:
-            return BranchClassification(
-                name=name,
-                tier=free_tier,
-                detail=_TIER_DETAIL[free_tier],
-                tip=tip,
-                proven_against=base,
-            )
-
-    known_counts: list[int] = []
-    for base in bases:
-        equivalent, count = patch_equivalent(repo, base, tip_ref)
-        if equivalent and _gitlinks_held(repo, base, tip_ref):
-            return BranchClassification(
-                name=name,
-                tier=TIER_PATCH_EQUIVALENT,
-                detail=_TIER_DETAIL[TIER_PATCH_EQUIVALENT],
-                tip=tip,
-                proven_against=base,
-            )
-        if count is not None:
-            known_counts.append(count)
-    unique_commits = min(known_counts) if known_counts else 0
-    # A branch checked out in a worktree is never taken by the holder path, and a
-    # branch another candidate's ref holds is not held by anything that survives.
-    holder_allowed = remote_listing is not None and checked_out_refusal(repo, name) is None
+    # Only ancestry proves a branch (the one delete decision): the default's, or a
+    # remote holder's for a typed local delete. A branch checked out in a worktree was
+    # refused above, so the holder path never takes one.
     listing = resolve_source(remote_listing) if remote_listing is not None else None
-    if listing is not None and holder_allowed:
-        skipped = {branch_ref(other) for other in other_candidates if other != name}
-        held = holder_of(repo, listing, tip, ignore=skipped)
-        if held is None:
-            # A tip that is only EMPTY commits above a commit a remote ref holds has
-            # nothing of its own to lose (the park-commit residual of ledger N751).
-            # The walk only NAMES the candidate; the hardened rule (commit-graph off,
-            # trees and parents read from the stored objects) decides it is empty.
-            below_empties = _below_empty_commits(repo, tip)
-            if below_empties is not None and is_content_free(repo, tip, below_empties) is True:
-                held = holder_of(repo, listing, below_empties, ignore=skipped)
-        if held is not None:
-            held_by = f"{listing.remote}: {held}"
-            return BranchClassification(
-                name=name,
-                tier=TIER_REMOTE_HELD,
-                detail=f"{_TIER_DETAIL[TIER_REMOTE_HELD]} ({held_by})",
-                tip=tip,
-                held_by=held_by,
-            )
-    remote_note = _remote_unchecked_note(listing)
-    patch_summary = (
-        f"{unique_commits} commit(s) not upstream by patch-id"
-        if known_counts
-        else "patch-ids could not be compared (git cherry failed)"
+    if listing is None:
+        return BranchClassification(
+            name=name,
+            tier=TIER_UNPROVEN,
+            tip=tip,
+            detail=f"is not merged into {', '.join(bases)}{_remote_unchecked_note(None)}",
+        )
+    decision = _local_decision(
+        repo,
+        name,
+        listing,
+        protected_ref=protected_ref,
+        protected_names=protected_names,
+        line_names=line_names,
+        batch={name, *other_candidates},
+        refusals=keep_rules,
     )
-
-    if not content_tier:
+    if decision.allowed and decision.proof == "holder" and decision.holder is not None:
+        held_by = f"{listing.remote}: {HEADS_PREFIX}{decision.holder}"
         return BranchClassification(
             name=name,
-            tier=TIER_UNPROVEN,
-            unique_commits=unique_commits,
+            tier=TIER_REMOTE_HELD,
+            detail=f"{_TIER_DETAIL[TIER_REMOTE_HELD]} ({held_by})",
             tip=tip,
-            detail=f"{patch_summary}; the content tier was not run{remote_note}",
+            held_by=held_by,
         )
-
-    # Two proofs, BOTH required. Blob identity says every byte on the branch
-    # survives somewhere; it cannot see a deletion or a revert to an older version,
-    # which add no bytes. The per-path net change says a target's history once held
-    # exactly the branch's result (Plan 00618 B-1). Requiring both keeps this tier
-    # strictly narrower than the blob-only proof it replaces.
-    reachable: set[str] = set()
-    for base in bases:
-        reachable |= reachable_object_shas(repo, base)
-    content_unique_paths = content_unique_paths_of(repo, tip_ref, reachable)
-    if not content_unique_paths:
-        net_held, net_note = _net_change_held(repo, bases, tip_ref)
-        if net_held:
-            return BranchClassification(
-                name=name,
-                tier=TIER_CONTENT_PRESERVED,
-                unique_commits=unique_commits,
-                detail=_TIER_DETAIL[TIER_CONTENT_PRESERVED],
-                tip=tip,
-            )
-        return BranchClassification(
-            name=name,
-            tier=TIER_UNPROVEN,
-            unique_commits=unique_commits,
-            tip=tip,
-            detail=f"{patch_summary}; {net_note}{remote_note}",
-        )
-
-    history: set[str] = set()
-    for base in bases:
-        history |= _paths_in_history(repo, base)
-    unique_paths = tuple(sorted(_paths_in_tree(repo, tip_ref) - history))
-    where = ", ".join(bases)
     return BranchClassification(
         name=name,
         tier=TIER_UNPROVEN,
-        unique_paths=unique_paths,
-        content_unique_paths=content_unique_paths,
-        unique_commits=unique_commits,
         tip=tip,
         detail=(
-            f"{patch_summary}; "
-            f"{len(content_unique_paths)} file(s) hold content found nowhere "
-            f"in {where} ({len(unique_paths)} path(s) are new, but a "
-            f"new path whose bytes already exist in {where} loses "
-            f"nothing){remote_note}"
+            f"is not merged into {', '.join(bases)}: "
+            f"{decision.refusal or 'no holder proves it'}{_remote_unchecked_note(listing)}"
         ),
     )
+
+
+def _default_name(protected_ref: str, remote: str) -> str:
+    """The bare default branch name behind a ``protected_ref`` such as ``origin/main``."""
+    bare = protected_ref.removeprefix(HEADS_PREFIX).removeprefix(f"refs/remotes/{remote}/")
+    return bare.removeprefix(f"{remote}/")
+
+
+def _local_decision(
+    repo: Path,
+    name: str,
+    listing: RemoteRefs,
+    *,
+    protected_ref: str,
+    protected_names: Sequence[str],
+    line_names: Sequence[str],
+    batch: Collection[str],
+    refusals: Sequence[Callable[[str], str | None]],
+) -> DeleteDecision:
+    """``name``'s verdict from the one delete decision over the whole batch, local scope."""
+    if listing.failure is not None:
+        return DeleteDecision(
+            name=name,
+            allowed=False,
+            refusal=f"the remote could not be read ({listing.failure})",
+        )
+    heads = {
+        ref.removeprefix(HEADS_PREFIX): sha
+        for ref, sha in listing.refs
+        if ref.startswith(HEADS_PREFIX)
+    }
+    config = BranchesConfig(
+        default=_default_name(protected_ref, listing.remote),
+        remote=listing.remote,
+        protected_names=list(protected_names),
+        integration_lines=list(line_names),
+    )
+    return decide_deletions(
+        repo,
+        config,
+        config.default,
+        batch,
+        scope=Scope.LOCAL,
+        live_tips=heads,
+        refusals=refusals,
+    )[name]
 
 
 def _rejected_voted(
@@ -1438,6 +1339,7 @@ def delete_branches(
     """
     listing = LazyRemoteRefs(repo, remote) if remote is not None else None
     meta_branch = resolve_meta_branch(repo)
+    keep_rules = standard_refusals(repo, remote=remote)
 
     def classify(name: str, *, ignore_worktree: bool = False) -> BranchClassification:
         return classify_branch(
@@ -1453,6 +1355,7 @@ def delete_branches(
             remote_listing=listing,
             meta_branch=meta_branch,
             other_candidates=names,
+            refusals=keep_rules,
         )
 
     def explained(verdict: BranchClassification) -> BranchClassification:
