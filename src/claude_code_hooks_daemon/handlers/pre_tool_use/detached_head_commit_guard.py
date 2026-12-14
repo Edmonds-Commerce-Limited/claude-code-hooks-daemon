@@ -153,6 +153,8 @@ def _creates_and_switches(run: GitInvocation) -> bool:
 class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
     """Refuse ``git commit`` on a detached HEAD, outside an operation that needs it."""
 
+    advertises_disable = False
+
     def __init__(self) -> None:
         super().__init__(
             handler_id=HandlerID.DETACHED_HEAD_COMMIT_GUARD,

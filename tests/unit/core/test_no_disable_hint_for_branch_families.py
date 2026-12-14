@@ -21,6 +21,10 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_reject_dispatch_gate import (
     BranchRejectDispatchGateHandler,
 )
+from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
+from claude_code_hooks_daemon.handlers.pre_tool_use.detached_head_commit_guard import (
+    DetachedHeadCommitGuardHandler,
+)
 from claude_code_hooks_daemon.handlers.pre_tool_use.git_stash import GitStashHandler
 from claude_code_hooks_daemon.handlers.pre_tool_use.merge_to_main_approval import (
     MergeToMainApprovalHandler,
@@ -52,6 +56,8 @@ _FAMILIES: list[type[Handler]] = [
     BranchRejectDispatchGateHandler,
     BranchStopGuardHandler,
     BranchSubagentStopGuardHandler,
+    DestructiveGitHandler,
+    DetachedHeadCommitGuardHandler,
     GitStashHandler,
     MergeToMainApprovalHandler,
     ScratchCapGuardHandler,
