@@ -115,18 +115,14 @@ logger = logging.getLogger(__name__)
 
 CleanupMode = Literal["act", "advise", "off"]
 
-#: Inventory states ``branch-sweep --clean`` considers, a park marker over work the
-#: default holds included: ``classify_branch`` proves its local delete and
-#: :func:`prove_remote_merged` its remote one (``park-carried``, Plan 00617).
-#: ``content-preserved`` comes only from the ``prove_content`` inventory ``--clean``
-#: builds, and is re-proved by ``classify_branch``'s content tier before any delete.
+#: Inventory states ``branch-sweep --clean`` considers: only a branch that is an
+#: ancestor of the live default or of an integration line can be proven, and
+#: ``classify_branch`` proves its local delete and :func:`prove_remote_merged` its
+#: remote one.
 CLEAN_STATES = frozenset(
     {
         BranchState.MERGED_DEFAULT,
         BranchState.MERGED_LINE,
-        BranchState.PATCH_EQUIVALENT,
-        BranchState.PARK_CARRIED,
-        BranchState.CONTENT_PRESERVED,
     }
 )
 
@@ -1885,7 +1881,9 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             outcome.removed.append(held_by)
             outcome.removal_proofs[held_by] = proof.describe()
         local.append(name)
-    tips = {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}
+    tips = _remote_tips_still_allowed(
+        plan, {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}, outcome
+    )
     deleted: tuple[str, ...] = ()
     if local:
         before = _park_snapshot(repo, local)
@@ -1938,6 +1936,36 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
         advice = remote_delete_advice(repo, config, plan.default, name)
         if advice is not None and name not in tips:
             outcome.commands.append(advice)
+
+
+def _remote_tips_still_allowed(
+    plan: _BulkPlan, tips: Mapping[str, str], outcome: _Outcome
+) -> dict[str, str]:
+    """``tips`` minus every remote branch the delete decision refuses now.
+
+    The plan's remote tips are as old as the plan: the ledger, the protected names and
+    the release lines are asked again, and a tip that moved since is kept.
+    """
+    if not tips:
+        return {}
+    decisions = decide_deletions(
+        plan.repo,
+        plan.config,
+        plan.default,
+        list(tips),
+        scope=Scope.REMOTE,
+        refusals=standard_refusals(plan.repo, remote=plan.config.remote),
+        live_check=_never_live,
+    )
+    kept: dict[str, str] = {}
+    for name, tip in tips.items():
+        decision = decisions.get(name)
+        if decision is not None and decision.allowed and decision.tip == tip:
+            kept[name] = tip
+        else:
+            why = (decision.refusal if decision else None) or "the delete decision refused it"
+            outcome.skipped.append(_skip_line(name, f"remote copy kept: {why}"))
+    return kept
 
 
 def _owned_now(plan: _BulkPlan, name: str) -> str | None:
@@ -2038,11 +2066,10 @@ def _proven_remote(
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
     """``(name -> live tip, name -> problem, name -> evidence tier, name -> holder)`` per merged remote branch.
 
-    Candidates are the inventory's merged and patch-equivalent records with a remote
-    copy, past the cleanup policy; each is then judged by the remote-delete guard's
-    own proof (:func:`prove_remote_merged`), so this deletes nothing the guard would
-    refuse an agent. That proof accepts ancestry, patch-id and tree containment, so a
-    patch-equivalent remote branch is deleted too.
+    Candidates are the inventory's merged records with a remote copy, past the cleanup
+    policy; each is then judged by the remote-delete guard's own proof
+    (:func:`prove_remote_merged`), so this deletes nothing the guard would refuse an
+    agent. That proof accepts ancestry only.
     """
     names: list[str] = []
     problems: dict[str, str] = {}
@@ -2138,7 +2165,7 @@ def delete_remote_branches(
     """The agent's leased route to delete remote branches, each only when the proof accepts it.
 
     Every name is judged by the remote-delete guard's own proof
-    (:func:`prove_remote_merged`, including the surviving-content tier), with the whole
+    (:func:`prove_remote_merged`, ancestry only), with the whole
     batch as ``also_deleting`` so no branch vouches for another. An accepted branch is
     deleted under a lease on its proven tip (:func:`push_leased_deletes`) and reported with
     one report line (remote branch, short tip, holder). A refused
@@ -2168,9 +2195,9 @@ def _remote_delete_line(
     """What a remote delete reports: a merged one its holder, any other proof its restore line.
 
     ``holder`` is the ref the proof rested on (the default or the integration line that
-    holds every commit), so a merged delete prints no restore command. Any other tier
-    (patch-equivalent, park-carried, surviving content, ...) keeps the
-    ``git push <remote> <sha>:refs/heads/<name>`` line, as its content is not held by ancestry.
+    holds every commit), so a merged delete prints no restore command. Any other
+    evidence keeps the ``git push <remote> <sha>:refs/heads/<name>`` line, as its
+    content is not held by ancestry.
     """
     if evidence == TIER_MERGED and holder:
         return f"{remote}/{name} at {tip[:12]}, held by {holder}"

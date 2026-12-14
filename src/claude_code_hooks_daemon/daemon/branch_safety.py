@@ -1052,7 +1052,8 @@ def _local_decision(
 ) -> DeleteDecision:
     """``name``'s verdict from the one delete decision over the whole batch, local scope.
 
-    ``listing`` None means no remote was read: only the default's tracking ref proves.
+    ``listing`` None means the caller read no remote: the decision reads the live
+    default itself and refuses when it cannot.
     """
     heads: dict[str, str] | None = None
     remote = "origin"

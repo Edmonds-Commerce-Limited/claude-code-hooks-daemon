@@ -136,7 +136,7 @@ _GROUP_ORDER: Final[tuple[str, ...]] = (
 )
 
 #: Snapshot groups ``branch-sweep --clean`` deletes, so the cap deny names it.
-CLEANABLE_GROUPS: Final[frozenset[str | None]] = frozenset({"merged", "patch-equivalent"})
+CLEANABLE_GROUPS: Final[frozenset[str | None]] = frozenset({"merged"})
 
 Decision = Literal["allow", "warn", "deny"]
 Labels = Mapping[str, Mapping[str, str | None]]

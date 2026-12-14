@@ -2475,7 +2475,7 @@ class BranchParkConfig(BaseModel):
 
 
 class BranchMergedConfig(BranchPoolConfig):
-    """``branches.merged``: merged or patch-equivalent branches not yet deleted.
+    """``branches.merged``: merged branches not yet deleted.
 
     ``max_age_days`` applies to a branch kept with ``branch-keep``; an unkept
     merged branch is cleanup debt with no age allowance.

@@ -276,7 +276,7 @@ class TestLedgerUnavailable:
         report = delete_if_merged(merged, "done", config=_CONFIG, default="main")
 
         assert report.deleted == ()
-        assert "ledger" in report.skipped[0]
+        assert "could not be read" in report.skipped[0]
         assert _has(merged, "done")
 
     def test_the_bulk_clean_deletes_nothing(self, merged: Path) -> None:

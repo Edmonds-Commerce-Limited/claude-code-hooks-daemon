@@ -603,7 +603,12 @@ class TestTheProofReadsGitHonestly:
     """Only exit 1 of ``symbolic-ref`` means detached; any other failure refuses."""
 
     def _proof(self, replies: dict[str, int]) -> Callable[[Path], str | None]:
-        return disposal.default_merged_proof(_config(), "main", run_fn=_scripted_git(replies))
+        return disposal.default_merged_proof(
+            _config(),
+            "main",
+            run_fn=_scripted_git(replies),
+            live_fn=lambda _cwd, _remote: {"main": "a" * 40},
+        )
 
     def test_a_detached_head_is_proven_by_ancestry(self) -> None:
         assert self._proof({"symbolic-ref": 1})(Path("/x")) is None
