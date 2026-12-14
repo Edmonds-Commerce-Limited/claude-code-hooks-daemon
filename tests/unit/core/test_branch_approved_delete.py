@@ -677,7 +677,14 @@ def test_a_holder_that_moved_on_the_remote_does_not_matter(clone: Path, tip: str
 def test_an_approval_that_names_no_full_tip_is_refused(clone: Path, tip: str) -> None:
     short = approval_statement("origin", "pub", tip[:12])
     line = VerifiedLine(
-        "team-a", EVENT_ID, "questions", True, "", 1, body_sha256=statement_digest(short), text=short
+        "team-a",
+        EVENT_ID,
+        "questions",
+        True,
+        "",
+        1,
+        body_sha256=statement_digest(short),
+        text=short,
     )
     with pytest.raises(ApprovalRefusedError, match="40-hex"):
         _run(clone, line, tip=tip)
