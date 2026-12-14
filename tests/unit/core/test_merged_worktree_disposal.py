@@ -452,6 +452,29 @@ class TestRegenerableTopLevelDirectories:
         assert disposal._delete_regenerable(worktree, plans) == (0, 0, (".venv",))
         assert (worktree / ".venv" / "v.py").exists()
 
+    def test_a_leftover_gained_after_the_gate_stops_the_delete(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        """The gate is read again at the delete: a new untracked path keeps every plan."""
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        plans = disposal._regenerable_plans(worktree, (".venv/",))
+        assert not isinstance(plans, str)
+        (worktree / "late-note.txt").write_text("late")
+        assert disposal._delete_regenerable(worktree, plans) == (0, 0, (".venv",))
+        assert (worktree / ".venv" / "v.py").exists()
+
+    def test_a_nested_repository_appearing_after_the_gate_stops_the_delete(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        plans = disposal._regenerable_plans(worktree, (".venv/",))
+        assert not isinstance(plans, str)
+        (worktree / ".venv" / ".git").mkdir()
+        assert disposal._delete_regenerable(worktree, plans) == (0, 0, (".venv",))
+        assert (worktree / ".venv" / "v.py").exists()
+
     def test_git_refusing_the_removal_keeps_the_worktree(
         self, worktree: Path, tmp_path: Path
     ) -> None:
@@ -603,7 +626,12 @@ class TestTheProofReadsGitHonestly:
     """Only exit 1 of ``symbolic-ref`` means detached; any other failure refuses."""
 
     def _proof(self, replies: dict[str, int]) -> Callable[[Path], str | None]:
-        return disposal.default_merged_proof(_config(), "main", run_fn=_scripted_git(replies))
+        return disposal.default_merged_proof(
+            _config(),
+            "main",
+            run_fn=_scripted_git(replies),
+            live_fn=lambda _cwd, _remote: {"main": "a" * 40},
+        )
 
     def test_a_detached_head_is_proven_by_ancestry(self) -> None:
         assert self._proof({"symbolic-ref": 1})(Path("/x")) is None

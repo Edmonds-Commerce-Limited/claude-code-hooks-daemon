@@ -194,8 +194,15 @@ class TestHandedOver:
         config = BranchesConfig.model_validate(
             {"integration_lines": ["release/*"], "protected_names": ["keep-*"]}
         )
-        assert _names(repo, config) == {}
+        # A protected name is never handed over; a line is, once the default holds it.
+        assert _names(repo, config) == {"release/1.0": "refs/remotes/origin/main"}
         assert "main" not in _names(repo)
+
+    def test_an_unmerged_line_is_never_handed_over(self, repo: Path) -> None:
+        _commit_on(repo, "release/2.0", "main", "line")
+        _push(repo, "release/2.0")
+        config = BranchesConfig.model_validate({"integration_lines": ["release/*"]})
+        assert _names(repo, config) == {}
 
 
 class TestRemoveHandedOver:

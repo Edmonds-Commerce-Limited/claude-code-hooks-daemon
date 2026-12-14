@@ -180,6 +180,9 @@ class ScratchKeepMarkerGuardHandler(PreToolUseHandlerBase):
     Terminal: True
     """
 
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
     def __init__(self) -> None:
         super().__init__(
             handler_id=HandlerID.SCRATCH_KEEP_MARKER_GUARD,

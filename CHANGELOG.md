@@ -32,7 +32,7 @@ _Branch hygiene made whole (Plans 00656, 00665): a merged branch, its remote cop
 - `housekeeping --run scratch-sweep-apply` deletes every due entry outright, with one progress and one event line each (Plan 00657, #632).
 - `worktree-reap --reap` and `branch-sweep --clean --apply` delete a proven-merged worktree's untracked leftovers with it (Plan 00657).
 - Over `branches.wip.cap`, Agent/Task dispatches, new plans and the stop are refused as well as branch creation, except that a coordinator seat's stop is let through when every over-cap branch is named in a waiting teamchat question (#663); under it, dormant and merged pools only warn; each pool warning is said once per change (Plan 00656).
-- The remote-delete proof accepts patch-equivalence on a surviving non-default integration line (Plan 00656).
+- Remote and local deletes prove a branch merged by ancestry of the live default branch only (Plan 00656).
 - `human_approval_check` ships disabled; coordinator SessionStart notes are one-line pointers to the `teamchat:coordinator` skill (Plan 00634).
 - `scratch-sweep` skips other users' unreadable processes (never the checkout owner's), indexes held paths once per process-table read, prints progress on stderr and resumes a cut-short walk (#617).
 - The daemon never commits CLAUDE.md: on a home branch in feature-branch mode a stale block is reported, elsewhere it is written uncommitted; `branches.home_commit` is deprecated and has no effect (Plan 00660, #648).

@@ -184,7 +184,7 @@ handlers:
       priority: 18
 
     git_stash:             # BLOCKS git stash creation by default (stashes get lost).
-      enabled: true        # Escape hatch: MUST_STASH_BECAUSE="reason"; git stash
+      enabled: true        # No override in the command: commit instead
       priority: 17
       # options:
       #   mode: deny       # deny (default) | warn (advisory only)

@@ -35,3 +35,19 @@ single-branch delete clear it before judging the branch, and `/release` clears `
 failure to clear is reported and never blocks anything. `branch-preflight` and `branch-sweep` list stale entries (branch
 gone, or merged) and count the refs under `refs/hooks-daemon/` other than the ledger, report only; a ledgered branch is
 counted once, in the open pool.
+
+A branch an agent is allowed to create under a protected, line or exempt name is ledgered by the creation guard with the
+fixed reason `created under a reserved name`, so it counts against the cap and is never a cleanup candidate; a
+release-authorised `release/<version>` is not ledgered twice, and a failed ledger write refuses the creation.
+
+## Owner-set opt-outs
+
+These are settings the project owner makes in `.claude/hooks-daemon.yaml`. They are not agent overrides: an agent
+does not set them to get past a refusal, and none of them is offered in a block message.
+
+- `branches.wip.mode`, `branches.parked.mode`, `branches.merged.mode`, `branches.dormancy.mode`,
+  `branches.stop_guard.mode` and `branches.evacuation.mode`: `block` (default), `warn` or `off`.
+- `branches.duplicates.mode`: `warn` (default) or `off`.
+- `branches.force_removal.mode`: `block` (default) or `off`. `off` stops the lossless-removal proof from gating
+  `worktree remove --force` and `branch -D`.
+- `branches.cleanup_after_merge.mode`: `act` (default), `advise` or `off`.

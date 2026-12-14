@@ -40,8 +40,8 @@ class TestTopLevelDefaults:
             "master",
             "develop",
             "trunk",
-            "release/*",
         ]
+        assert "release/*" not in BranchesConfig().protected_names
 
     def test_branch_safety_reads_the_model_default(self) -> None:
         """The model is the single source of the protected names."""

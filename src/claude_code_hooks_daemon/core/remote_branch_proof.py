@@ -45,6 +45,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     live_heads,
     never_a_candidate,
     standard_refusals,
+    until_merged_reason,
 )
 from claude_code_hooks_daemon.daemon.branch_safety import TIER_MERGED
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, SEE_SUBMODULES, run_git
@@ -583,6 +584,44 @@ def live_remote_listing(
             if listed.startswith(HEADS_PREFIX):
                 tips[listed.removeprefix(HEADS_PREFIX)] = tip
     return tips, failures
+
+
+def unmerged_line_problem(
+    directory: Path,
+    remote: str,
+    name: str,
+    tip: str,
+    default: str,
+    branches: BranchesConfig,
+) -> str | None:
+    """Why a release or integration line ``name`` may not be deleted yet, or None.
+
+    A ``release/*`` or declared integration line is kept until ``tip`` is an ancestor
+    of the LIVE tip of the remote default; every route that deletes on a human or
+    voted proof (not on ancestry) passes this too. Any other branch is not judged
+    here. An unreadable live default or a failed ancestry probe refuses.
+    """
+    kept = until_merged_reason(name, branches)
+    if kept is None:
+        return None
+    live, failures = live_remote_listing(directory, remote, [default])
+    default_tip = live.get(default)
+    if default_tip is None:
+        return (
+            f"`{name}` {kept}, and the live tip of `{default}` on {remote} cannot be read"
+            f"{(' (' + '; '.join(failures) + ')') if failures else ''}"
+        )
+    merged = run_git(
+        directory,
+        "merge-base",
+        "--is-ancestor",
+        tip,
+        default_tip,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if merged.returncode == 0:
+        return None
+    return f"`{name}` {kept}"
 
 
 def _listing_cause(failures: list[str]) -> str:

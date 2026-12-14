@@ -241,7 +241,9 @@ class TestRemoteDeleteIsRefused:
             return handler.handle(hook_input).decision
 
         assert judge("release/x") == "deny"
-        assert judge(_MERGED) == "allow"
+        # Every typed remote delete is refused; the merged branch goes only by the
+        # leased route (see test_the_leased_remote_delete_pushes_nothing).
+        assert judge(_MERGED) == "deny"
         assert _git(origin, "rev-parse", "--verify", "refs/heads/release/x")
 
 

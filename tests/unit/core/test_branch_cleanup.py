@@ -125,8 +125,9 @@ class TestPolicy:
         assert policy_refusal("develop", _CONFIG, "main") is not None
         assert policy_refusal("feature", _CONFIG, "main") is None
 
-    def test_a_release_line_is_refused_by_name(self) -> None:
-        assert policy_refusal("release/1.0", _CONFIG, "main") is not None
+    def test_a_release_line_is_judged_by_the_decision_not_refused_by_name(self) -> None:
+        assert policy_refusal("release/1.0", _CONFIG, "main") is None
+        assert policy_refusal("release/1.0", _CONFIG, "main", refuse_lines=True) is not None
 
     def test_merge_target_must_be_default_or_a_line(self) -> None:
         assert merge_target_qualifies("main", _CONFIG, "main") is True
@@ -497,11 +498,11 @@ class TestCleanupAfterMerge:
         assert "release/1" in _branches(repo)
         assert any("integration line" in line for line in report.skipped)
 
-    def test_a_line_merged_into_the_default_is_kept(self, repo: Path) -> None:
+    def test_a_line_merged_into_the_default_is_cleaned(self, repo: Path) -> None:
         _merged(repo, "release/1")
         report = cleanup_after_merge(repo, ["release/1"], config=_CONFIG, target="main", mode="act")
-        assert report.deleted == ()
-        assert "release/1" in _branches(repo)
+        assert report.deleted == ("release/1",)
+        assert "release/1" not in _branches(repo)
 
     def test_the_resolved_default_is_never_deleted_when_the_target_is_a_line(
         self, repo: Path
@@ -791,11 +792,11 @@ class TestDeleteIfMerged:
         assert report.deleted == ()
         assert "feat" in _branches(repo)
 
-    def test_a_line_merged_into_the_default_is_kept(self, repo: Path) -> None:
+    def test_a_line_merged_into_the_default_is_cleaned(self, repo: Path) -> None:
         _merged(repo, "release/1")
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
-        assert report.deleted == ()
-        assert "release/1" in _branches(repo)
+        assert report.deleted == ("release/1",)
+        assert "release/1" not in _branches(repo)
 
     def test_an_unmerged_line_is_refused_as_protected(self, repo: Path) -> None:
         _unproven(repo, "release/1")

@@ -185,12 +185,20 @@ def _delete_regenerable(
 
     Each is scanned again just before its delete and must match the plan (same inode, same
     paths); anything else keeps it untouched. Files go first, then directories deepest first.
+
+    The O10 gate (``removal_blockers``) is read again here: a blocker that is not one of the
+    planned directories (a tracked change, a leftover that appeared since the verdict, a git
+    failure) keeps every plan untouched.
     """
+    from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers
+
+    planned = {plan.name for plan in plans}
+    stale = [each for each in removal_blockers(worktree) if each.rstrip("/") not in planned]
     total_bytes = total_files = 0
     kept: list[str] = []
     for plan in plans:
         again = _scan_regenerable(worktree, plan.name)
-        if isinstance(again, str) or again != plan:
+        if stale or isinstance(again, str) or again != plan:
             kept.append(plan.name)
             continue
         try:
@@ -547,17 +555,25 @@ def non_scratch_blocker(blockers: Sequence[str]) -> str | None:
 
 
 def default_merged_proof(
-    config: BranchesConfig, default: str, *, run_fn: Callable[..., Any] = run_git
+    config: BranchesConfig,
+    default: str,
+    *,
+    run_fn: Callable[..., Any] = run_git,
+    live_fn: Callable[[Path, str], Mapping[str, str] | None] | None = None,
 ) -> Callable[[Path], str | None]:
     """A proof, read at the moment of deletion, that a worktree's HEAD is merged into the default.
 
     The returned callable gives the reason a worktree is NOT proven, or None. Its HEAD
-    commit must be an ancestor of ``refs/remotes/<remote>/<default>``; being merged
+    commit must be an ancestor of ``refs/remotes/<remote>/<default>``, and that ref must
+    equal the live default (one ``ls-remote``; unread means unproven); being merged
     into an integration line only is not enough. A worktree whose branch is the
     default or an integration line is never proven.
     """
+    from claude_code_hooks_daemon.core.branch_delete_decision import live_heads
     from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
 
+    if live_fn is None:
+        live_fn = live_heads
     target = f"refs/remotes/{config.remote}/{default}"
 
     def prove(worktree: Path) -> str | None:
@@ -575,11 +591,19 @@ def default_merged_proof(
         if tip.returncode != 0 or not tip.stdout.strip():
             return "its HEAD could not be read"
         ancestor = run_fn(worktree, "merge-base", "--is-ancestor", tip.stdout.strip(), target)
-        if ancestor.returncode == 0:
-            return None
         if ancestor.returncode == 1:
             return f"its HEAD is not merged into {target}"
-        return f"git could not compare its HEAD with {target}"
+        if ancestor.returncode != 0:
+            return f"git could not compare its HEAD with {target}"
+        target_tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", target)
+        if target_tip.returncode != 0 or not target_tip.stdout.strip():
+            return f"{target} could not be read"
+        live = live_fn(worktree, config.remote)
+        if live is None:
+            return "the remote could not be read live, so the live default is unknown"
+        if live.get(default) != target_tip.stdout.strip():
+            return f"{target} is not the live {default}; fetch before merged work is disposed of"
+        return None
 
     return prove
 

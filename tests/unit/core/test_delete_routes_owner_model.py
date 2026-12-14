@@ -220,8 +220,25 @@ class TestMergedIntoAReleaseLine:
         assert not _on_remote(stacked, "a")
         assert _on_remote(stacked, "release/y")
 
-    def test_the_guard_lets_the_remote_delete_through(self, stacked: Path) -> None:
-        assert _remote_delete_note("git push origin --delete a", stacked, _CONFIG) is None
+    def test_the_guard_refuses_the_typed_remote_delete_and_names_the_leased_route(
+        self, stacked: Path
+    ) -> None:
+        note = _remote_delete_note("git push origin --delete a", stacked, _CONFIG)
+
+        assert note is not None
+        assert "Not run: a typed remote branch delete of `a`" in note
+        assert "delete-branch" in note
+        assert "--remote-only" in note
+        assert _on_remote(stacked, "a")
+
+    def test_the_leased_route_allows_it_once_the_release_line_is_merged_into_the_default(
+        self, stacked: Path
+    ) -> None:
+        _merge_into_main(stacked, "release/y")
+
+        assert _typed(stacked, "a", remote=True) == 0
+
+        assert not _on_remote(stacked, "a")
 
 
 class TestStaleHolder:

@@ -2475,7 +2475,7 @@ class BranchParkConfig(BaseModel):
 
 
 class BranchMergedConfig(BranchPoolConfig):
-    """``branches.merged``: merged or patch-equivalent branches not yet deleted.
+    """``branches.merged``: merged branches not yet deleted.
 
     ``max_age_days`` applies to a branch kept with ``branch-keep``; an unkept
     merged branch is cleanup debt with no age allowance.
@@ -2714,7 +2714,7 @@ class BranchesConfig(BaseModel):
     exempt: list[str] = Field(default_factory=list)
     bot_owned: list[str] = Field(default_factory=lambda: ["dependabot/*"])
     protected_names: list[str] = Field(
-        default_factory=lambda: ["main", "master", "develop", "trunk", "release/*"]
+        default_factory=lambda: ["main", "master", "develop", "trunk"]
     )
     wip: BranchWipConfig = Field(default_factory=BranchWipConfig)
     parked: BranchParkedConfig = Field(default_factory=BranchParkedConfig)

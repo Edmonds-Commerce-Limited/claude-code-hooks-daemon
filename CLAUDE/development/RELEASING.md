@@ -1535,7 +1535,7 @@ git tag -l vX.Y.Z
 gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,url \
   --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, url: .url}'
 # Expected: draft=false, prerelease=false
-git -C /workspace push origin --delete release/X.Y.Z   # merged, so allowed
+bin/hooks-daemon delete-branch --remote-only release/X.Y.Z   # leased: proves the branch, deletes only that tip
 git -C /workspace branch -d release/X.Y.Z
 ```
 

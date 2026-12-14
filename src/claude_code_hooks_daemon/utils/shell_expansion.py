@@ -2663,6 +2663,7 @@ def is_loopback_ssh_target(target: str) -> bool:
     except ValueError:
         return False
 
+
 #: Common `ssh` short flags that take their value as the NEXT word -- a
 #: best-effort walk (an unrecognised flag simply is not skipped, so the
 #: NEXT word is misread as the target and, if it happens not to be a

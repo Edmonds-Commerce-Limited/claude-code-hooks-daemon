@@ -73,6 +73,9 @@ _FORBIDDEN = {
     "a ref delete": re.compile(r"\bupdate-ref\s+-d\b"),
 }
 
+#: The _FORBIDDEN entries about a push; destructive_git's refusals name the push they refuse.
+_PUSH_CHECKS = frozenset({"a push", "push wording"})
+
 #: Branch-hygiene rules that are not a refusal to lose or publish an unmerged branch.
 _NO_ROW_NEEDED = {
     RuleID.BRANCH_SINGLE_BRANCH_MODE: "refuses a branch creation; the fix is commit on the default",
@@ -300,6 +303,8 @@ def test_the_fix_loses_nothing_and_publishes_nothing(
     assert any(route in joined for route in _LOCAL_ROUTES), f"{rule_id} names no local route"
     for text in texts:
         for what, pattern in _FORBIDDEN.items():
+            if rule_id in _DESTRUCTIVE_BRANCH_RULES and what in _PUSH_CHECKS:
+                continue  # a refusal names the typed push it refuses; it never offers it
             assert not pattern.search(text), f"{rule_id} offers {what}:\n{text}"
     assert (
         subprocess.run(
@@ -347,7 +352,12 @@ SKIPPED_ROUTES: dict[str, str] = {}
 #: route must exit 0.
 _NO_REVIEWER_VERDICT = "unmerged content, and no reviewer verdict is on file: the delete refuses"
 _NOT_THE_CREATOR = "the seat is not the branch's creator, so it may not request its removal"
+_NEVER_PUBLISHED = "the branch was never published, so the remote has nothing to delete"
 EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
+    (
+        RuleID.GIT_PUSH_DELETE_REMOTE,
+        "hooks-daemon delete-branch --remote-only work",
+    ): _NEVER_PUBLISHED,
     (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work"): _NO_REVIEWER_VERDICT,
     (RuleID.GIT_BRANCH_FORCE_DELETE, "hooks-daemon delete-branch work"): _NO_REVIEWER_VERDICT,
     (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work2"): _NO_REVIEWER_VERDICT,

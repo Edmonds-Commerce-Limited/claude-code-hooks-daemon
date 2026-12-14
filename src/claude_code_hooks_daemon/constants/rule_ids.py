@@ -73,6 +73,10 @@ class RuleID:
     #: storage) — skips the plan gates that `plans commit` / `plans push` run.
     GIT_META_WORKTREE_RAW: str = "R-GIT-META-WORKTREE-RAW"
 
+    #: a typed `git update-ref` of a ref under `refs/hooks-daemon/`, or a force-reset of an
+    #: existing branch whose old tip the new revision does not contain.
+    GIT_REF_REWRITE: str = "R-GIT-REF-REWRITE"
+
     #: git commit --amend — rewrites the previous commit.
     GIT_COMMIT_AMEND: str = "R-GIT-COMMIT-AMEND"
 

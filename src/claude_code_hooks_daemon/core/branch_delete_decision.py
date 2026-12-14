@@ -260,7 +260,7 @@ def decide_deletions(
     candidates: Collection[str],
     *,
     scope: Scope,
-    live_tips: Mapping[str, str] | None,
+    live_tips: Mapping[str, str] | None = None,
     live_check: LiveCheck | None = None,
     refusals: Sequence[Callable[[str], str | None]] = (),
     ignore_checkouts: bool = False,
@@ -275,9 +275,11 @@ def decide_deletions(
     ``refusals`` are per-branch keep rules (R3), each ``name -> reason or None``, asked
     after the built-in never-a-candidate names; the first reason refuses the branch.
 
-    ``live_tips`` is :func:`live_heads`; None (the remote was not read) refuses every
-    holder proof and every REMOTE delete, and leaves a LOCAL default proof to the
-    tracking ref as last fetched. Every name of the batch is a candidate, so none can
+    ``live_tips`` is :func:`live_heads`, which a caller that already read it may pass.
+    When None, this function reads it once for the call; a remote that cannot be read
+    refuses every delete, because the default's tracking ref as last fetched is not the
+    live default. The one exception is a LOCAL delete in a repository with no remote
+    at all, which the local default proves. Every name of the batch is a candidate, so none can
     be a holder: no pair or chain of candidates vouches for each other.
     """
     names = sorted(set(candidates))
@@ -301,10 +303,11 @@ def decide_deletions(
     else:
         default_ref = f"{prefix}{default}"
         default_tip = tracking.get(default_ref)
-        default_fresh = default_tip is not None and (
-            live_tips is None or live_tips.get(default) == default_tip
-        )
-    if scope is Scope.REMOTE and live_tips is None:
+        live_tips = live_tips if live_tips is not None else live_heads(repo, config.remote)
+        if live_tips is None:
+            return {name: _refuse(name, "the remote could not be read live") for name in names}
+        default_fresh = default_tip is not None and live_tips.get(default) == default_tip
+    if live_tips is None and scope is Scope.REMOTE:
         return {name: _refuse(name, "the remote could not be read live") for name in names}
     check = live_check or _process_live_check
     batch = set(names)

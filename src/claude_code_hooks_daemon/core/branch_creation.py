@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.constants.branch_guard import (
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.active_wip import ActiveWipError, add_active_wip
 from claude_code_hooks_daemon.core.branch_block import (
     BranchBlockError,
     blocker_resolved,
@@ -103,6 +104,10 @@ from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
 logger = logging.getLogger(__name__)
 
+#: The ledger is public: a reserved-name creation records only these fixed neutral words.
+RESERVED_NAME_REASON = "created under a reserved name"
+RESERVED_NAME_SEAT = "agent"
+
 LABELS_RELATIVE_PATH: Final[Path] = Path("untracked/branch-inventory/labels.json")
 DENY_LIST_LIMIT: Final[int] = 20
 DUPLICATE_LIST_LIMIT: Final[int] = 5
@@ -136,7 +141,7 @@ _GROUP_ORDER: Final[tuple[str, ...]] = (
 )
 
 #: Snapshot groups ``branch-sweep --clean`` deletes, so the cap deny names it.
-CLEANABLE_GROUPS: Final[frozenset[str | None]] = frozenset({"merged", "patch-equivalent"})
+CLEANABLE_GROUPS: Final[frozenset[str | None]] = frozenset({"merged"})
 
 Decision = Literal["allow", "warn", "deny"]
 Labels = Mapping[str, Mapping[str, str | None]]
@@ -1545,10 +1550,12 @@ def creation_report(
     if name_is_branch and new_name is not None:
         if any(ref.local and ref.name == new_name for ref in refs):
             return CreationReport()
-        # The default branch and exempt/protected names are never counted as
-        # open work, so creating one (a local `main` in a detached CI checkout)
-        # cannot raise the count the cap and dormancy judge.
-        if not is_work_branch(new_name, config, default):
+        # Only the default branch is exempt (a local `main` in a detached CI checkout).
+        # Every other name an agent creates counts toward the open pool and the cap,
+        # protected, line, exempt and bot-owned names included: a name that matched
+        # a never-work glob would otherwise be a free way past `branches.wip.cap`. A
+        # release authorisation is the one exemption, applied by the creation guard.
+        if new_name == default:
             return CreationReport()
     labels = labels or {}
     moment = time.time() if now is None else now
@@ -1715,3 +1722,32 @@ def creation_verdict(
     return creation_report(
         repo, config, new_name, labels=labels, now=now, name_is_branch=name_is_branch
     ).verdict()
+
+
+def ledger_reserved_creation(repo: Path, config: BranchesConfig, name: str) -> str | None:
+    """Ledger a branch an agent is allowed to create under a reserved name.
+
+    A protected, line, exempt or bot-owned name is never counted by the inventory
+    afterwards, so the creation ledgers it in the active-wip ledger (a fixed, neutral
+    reason: the ledger is public) and it is held against ``branches.wip.cap`` like any
+    other open branch. The default branch and a name already in ``refs/heads`` (a
+    reset) are not creations of a reserved name and are left alone.
+
+    Returns:
+        None when nothing needed ledgering or the entry was written; else the reason
+        the ledger write failed (the creation then fails closed).
+    """
+    default = git_sync.resolve_default_branch(config, repo)
+    if name == default or is_work_branch(name, config, default):
+        return None
+    exists = run_git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
+    if exists.returncode == 0:
+        return None
+    try:
+        add_active_wip(repo, name, RESERVED_NAME_SEAT, RESERVED_NAME_REASON, remote=config.remote)
+    except ActiveWipError as exc:
+        return (
+            f"`{name}` is a reserved name and must be recorded in the active-wip ledger "
+            f"before it is created, but the ledger write failed: {exc}"
+        )
+    return None

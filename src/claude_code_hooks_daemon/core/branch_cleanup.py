@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.core.active_wip import (
     ActiveWipNotLedgered,
     clear_active_wip,
     clear_ledger_on_merge,
+    clear_orphaned_ledger_entries,
     read_active_wip,
 )
 from claude_code_hooks_daemon.core.agent_ownership import ownership_refusal, read_running_holds
@@ -52,7 +53,6 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
 from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.branch_inventory import BranchRecord, BranchState
 from claude_code_hooks_daemon.core.branch_park import (
-    BranchParkError,
     ParkRecord,
     clear_park_history,
     clear_park_record,
@@ -115,18 +115,14 @@ logger = logging.getLogger(__name__)
 
 CleanupMode = Literal["act", "advise", "off"]
 
-#: Inventory states ``branch-sweep --clean`` considers, a park marker over work the
-#: default holds included: ``classify_branch`` proves its local delete and
-#: :func:`prove_remote_merged` its remote one (``park-carried``, Plan 00617).
-#: ``content-preserved`` comes only from the ``prove_content`` inventory ``--clean``
-#: builds, and is re-proved by ``classify_branch``'s content tier before any delete.
+#: Inventory states ``branch-sweep --clean`` considers: only a branch that is an
+#: ancestor of the live default or of an integration line can be proven, and
+#: ``classify_branch`` proves its local delete and :func:`prove_remote_merged` its
+#: remote one.
 CLEAN_STATES = frozenset(
     {
         BranchState.MERGED_DEFAULT,
         BranchState.MERGED_LINE,
-        BranchState.PATCH_EQUIVALENT,
-        BranchState.PARK_CARRIED,
-        BranchState.CONTENT_PRESERVED,
     }
 )
 
@@ -211,7 +207,10 @@ def _never_work(
     by the proof, which accepts it only once the DEFAULT branch holds every commit.
     """
     lines = config.integration_lines if refuse_lines else []
-    return (*config.protected_names, *lines, *config.exempt, default)
+    # ``release/*`` is kept until merged by the decision, never by name: an older config
+    # that still lists it must not turn that rule into a second, permanent one.
+    protected = [p for p in config.protected_names if p != RELEASE_GLOB]
+    return (*protected, *lines, *config.exempt, default)
 
 
 def policy_refusal(
@@ -1115,19 +1114,22 @@ def clear_merged_ledger_entries(
     ledger is read once for the whole batch. A ledger that cannot be read or written is
     reported, never raised: the delete route that follows fails closed on it anyway.
     """
+    # Entries whose branch is gone, or whose live remote tip the configured default holds,
+    # clear themselves on every route, so they stop charging the cap.
+    orphans = clear_orphaned_ledger_entries(repo, remote=config.remote, default=config.default)
     if not names:
-        return []
+        return list(orphans.problems)
     reading = read_active_wip(repo, remote=config.remote)
     if reading.ledger_unavailable:
         return [f"the active-wip ledger is unavailable ({reading.error}); no entry was cleared"]
     ledgered = {entry.branch for entry in reading.entries}
     held = [name for name in names if name in ledgered]
     if not held:
-        return []
+        return list(orphans.problems)
     remotes = run_git(repo, "remote", timeout=Timeout.GIT_CONTEXT)
     local_default = f"refs/heads/{default}" if default and not remotes.stdout.strip() else None
     report = clear_ledger_on_merge(repo, held, remote=config.remote, default_ref=local_default)
-    return list(report.problems)
+    return [*orphans.problems, *report.problems]
 
 
 def delete_decided(
@@ -1142,7 +1144,7 @@ def delete_decided(
     return delete_branches(
         repo,
         [d.name for d in decisions],
-        protected_names=_never_work(config, default, refuse_lines=True),
+        protected_names=_never_work(config, default),
         targets=holders,
         content_tier=False,
         skip_refused=True,
@@ -1477,8 +1479,8 @@ def clean_sweep(
     first, and only when :func:`worktree_blockers` finds nothing it would lose and a
     fresh worktree listing at apply time shows it still holds the planned branch.
 
-    A parked branch that is only content-preserved (never merged) is skipped on
-    both sides with its park reason; a merged tier ends a park instead.
+    Only an ancestor of the live default (or of an integration line) is a candidate;
+    a squash-merged or park-carried branch is open work and is never cleaned.
 
     A branch and worktree a live agent owns (:mod:`agent_ownership`: a ``running``
     work-queue record in ``untracked``, the harness's ``.claude/worktrees/``
@@ -1504,7 +1506,6 @@ def clean_sweep(
     inventory = branch_inventory.build_inventory(
         repo,
         unhurried,
-        prove_content=True,
         remote_refs=LazyRemoteRefs(repo, config.remote) if remote else None,
     )
     _lift_stale_marks_of_kept_branches(repo, inventory.records)
@@ -1528,7 +1529,7 @@ def clean_sweep(
         for name in {*inventory.records, *worktree_records}
         if (why := check(name, worktrees.get(name))) is not None
     }
-    spared = _spared(config, inventory.records, repo)
+    spared = _spared(config, inventory.records)
     candidates = sorted(
         name
         for name, record in inventory.records.items()
@@ -1885,7 +1886,9 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             outcome.removed.append(held_by)
             outcome.removal_proofs[held_by] = proof.describe()
         local.append(name)
-    tips = {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}
+    tips = _remote_tips_still_allowed(
+        plan, {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}, outcome
+    )
     deleted: tuple[str, ...] = ()
     if local:
         before = _park_snapshot(repo, local)
@@ -1940,6 +1943,36 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             outcome.commands.append(advice)
 
 
+def _remote_tips_still_allowed(
+    plan: _BulkPlan, tips: Mapping[str, str], outcome: _Outcome
+) -> dict[str, str]:
+    """``tips`` minus every remote branch the delete decision refuses now.
+
+    The plan's remote tips are as old as the plan: the ledger, the protected names and
+    the release lines are asked again, and a tip that moved since is kept.
+    """
+    if not tips:
+        return {}
+    decisions = decide_deletions(
+        plan.repo,
+        plan.config,
+        plan.default,
+        list(tips),
+        scope=Scope.REMOTE,
+        refusals=standard_refusals(plan.repo, remote=plan.config.remote),
+        live_check=_never_live,
+    )
+    kept: dict[str, str] = {}
+    for name, tip in tips.items():
+        decision = decisions.get(name)
+        if decision is not None and decision.allowed and decision.tip == tip:
+            kept[name] = tip
+        else:
+            why = (decision.refusal if decision else None) or "the delete decision refused it"
+            outcome.skipped.append(_skip_line(name, f"remote copy kept: {why}"))
+    return kept
+
+
 def _owned_now(plan: _BulkPlan, name: str) -> str | None:
     """Why a live agent owns ``name`` now (holds and locks read afresh), or None.
 
@@ -1972,60 +2005,19 @@ def _worktree_changed_line(name: str, planned: Path, now_held: Mapping[str, Path
     return f"{name}: the worktree {planned} {now} (changed since the plan); rerun the sweep"
 
 
-def _spared(
-    config: BranchesConfig, records: Mapping[str, BranchRecord], repo: Path
-) -> dict[str, str]:
+def _spared(config: BranchesConfig, records: Mapping[str, BranchRecord]) -> dict[str, str]:
     """``name -> reason`` for every branch ``--clean`` must leave alone on both sides.
 
-    A keep inside its age, any ``bot_owned`` name (defence in depth: the inventory
-    already gives those a state outside CLEAN_STATES), and a parked content-preserved
-    branch: it was never merged, so its park is a standing decision the sweep must
-    not erase. A merged tier still ends a park, as a merge does.
+    A keep inside its age, and any ``bot_owned`` name (defence in depth: the inventory
+    already gives those a state outside CLEAN_STATES).
     """
-    parks: Mapping[str, ParkRecord] | None
-    try:
-        parks = read_park_records(repo)
-    except BranchParkError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="branch cleanup: park records unreadable, so every content-preserved "
-            "branch counts as parked and is spared (fail closed)",
-        )
-        parks = None
     spared: dict[str, str] = {}
     for name, record in records.items():
         if matches_any_glob(name, config.bot_owned):
             spared[name] = "bot-owned (branches.bot_owned)"
         elif record.kept_reason is not None and not record.stale:
             spared[name] = f"kept: {record.kept_reason}"
-        elif record.cleanup_state == BranchState.CONTENT_PRESERVED:
-            why = _park_reason(name, record, parks)
-            if why is not None:
-                spared[name] = (
-                    f"parked ({why}), only content-preserved; clear the park with "
-                    f"{daemon_cli_command_for_docs('branch-park', shlex.quote(name), '--clear')} "
-                    "to clean it"
-                )
     return spared
-
-
-def _park_reason(
-    name: str, record: BranchRecord, parks: Mapping[str, ParkRecord] | None
-) -> str | None:
-    """Why a branch is parked: its tip's trailer, or a record on that tip; else None.
-
-    Unreadable park records (``parks`` None) count as parked: the sweep cannot rule
-    a park out, so it keeps the branch.
-    """
-    if record.parked_reason is not None:
-        return record.parked_reason
-    if parks is None:
-        return "park records unreadable"
-    standing = parks.get(name)
-    if standing is not None and standing.sha in (record.local_tip, record.remote_tip):
-        return standing.reason
-    return None
 
 
 def _proven_remote(
@@ -2038,11 +2030,10 @@ def _proven_remote(
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
     """``(name -> live tip, name -> problem, name -> evidence tier, name -> holder)`` per merged remote branch.
 
-    Candidates are the inventory's merged and patch-equivalent records with a remote
-    copy, past the cleanup policy; each is then judged by the remote-delete guard's
-    own proof (:func:`prove_remote_merged`), so this deletes nothing the guard would
-    refuse an agent. That proof accepts ancestry, patch-id and tree containment, so a
-    patch-equivalent remote branch is deleted too.
+    Candidates are the inventory's merged records with a remote copy, past the cleanup
+    policy; each is then judged by the remote-delete guard's own proof
+    (:func:`prove_remote_merged`), so this deletes nothing the guard would refuse an
+    agent. That proof accepts ancestry only.
     """
     names: list[str] = []
     problems: dict[str, str] = {}
@@ -2138,7 +2129,7 @@ def delete_remote_branches(
     """The agent's leased route to delete remote branches, each only when the proof accepts it.
 
     Every name is judged by the remote-delete guard's own proof
-    (:func:`prove_remote_merged`, including the surviving-content tier), with the whole
+    (:func:`prove_remote_merged`, ancestry only), with the whole
     batch as ``also_deleting`` so no branch vouches for another. An accepted branch is
     deleted under a lease on its proven tip (:func:`push_leased_deletes`) and reported with
     one report line (remote branch, short tip, holder). A refused
@@ -2168,9 +2159,9 @@ def _remote_delete_line(
     """What a remote delete reports: a merged one its holder, any other proof its restore line.
 
     ``holder`` is the ref the proof rested on (the default or the integration line that
-    holds every commit), so a merged delete prints no restore command. Any other tier
-    (patch-equivalent, park-carried, surviving content, ...) keeps the
-    ``git push <remote> <sha>:refs/heads/<name>`` line, as its content is not held by ancestry.
+    holds every commit), so a merged delete prints no restore command. Any other
+    evidence keeps the ``git push <remote> <sha>:refs/heads/<name>`` line, as its
+    content is not held by ancestry.
     """
     if evidence == TIER_MERGED and holder:
         return f"{remote}/{name} at {tip[:12]}, held by {holder}"

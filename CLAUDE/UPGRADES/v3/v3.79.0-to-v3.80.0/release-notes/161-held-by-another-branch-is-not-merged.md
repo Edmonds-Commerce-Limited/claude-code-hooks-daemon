@@ -27,8 +27,8 @@ shared decision. A branch tip that another work branch merely contains is not a 
   time-to-live and the top-level regenerable directories (`.venv`, `venv`, `node_modules`, `__pycache__`,
   `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `build`, `dist`) of a worktree proven merged into the default, when
   no live process is inside it and the directory holds no nested git repository, no mount point and no special file.
-  A symlink inside such a directory is unlinked and never followed, so what it points at is untouched; a listed
-  directory that is itself a symlink loses only the link. It never passes a force flag, and keeps the worktree
+  Inside a listed directory, symlinks are unlinked and never followed, so what they point at is untouched. A listed
+  directory that is itself a symlink is unlinked and its target is never touched. It never passes a force flag, and keeps the worktree
   (reporting it) whenever anything else is there: other ignored or untracked paths, modified tracked files, or scratch
   that changed after it was listed. If git refuses a plain removal the worktree is kept. The undo of a half-made worktree on a failed add keeps its token-guarded forced
   step, because a killed add leaves seeded files a plain removal refuses.

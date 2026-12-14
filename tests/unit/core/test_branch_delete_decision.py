@@ -337,13 +337,19 @@ def test_stale_holder_is_refused(world: World) -> None:
     assert not out["feat"].allowed
 
 
-def test_unreadable_live_listing_refuses_holder_proof_but_not_default(world: World) -> None:
+def test_unreadable_live_listing_refuses_every_proof(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "claude_code_hooks_daemon.core.branch_delete_decision.live_heads",
+        lambda *_args, **_kwargs: None,
+    )
     world.branch("feat", "main", "f.txt")
     world.branch("other", "feat", "o.txt")
     assert not world.decide(["feat"], live=False)["feat"].allowed
     world.branch("done", "main", "d.txt")
     world.merge_to_main("done")
-    assert world.decide(["done"], live=False)["done"].allowed
+    assert not world.decide(["done"], live=False)["done"].allowed
     assert not world.decide(["done"], Scope.REMOTE, live=False)["done"].allowed
 
 

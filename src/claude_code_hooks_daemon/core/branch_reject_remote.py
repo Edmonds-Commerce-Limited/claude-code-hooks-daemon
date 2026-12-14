@@ -56,6 +56,7 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     live_refs_problem,
     named_ref_problem,
     prove_remote_merged,
+    unmerged_line_problem,
 )
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
@@ -491,6 +492,9 @@ def check_subject(
     held = _worktree_problem(top, name)
     if held is not None:
         raise RejectRefusedError(held)
+    unmerged = unmerged_line_problem(top, remote, name, tip, default, branches)
+    if unmerged is not None:
+        raise RejectRefusedError(unmerged)
     proof = prove_remote_merged(top, remote, [name], default, branches)
     if name in proof.tips:
         raise RejectRefusedError(

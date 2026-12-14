@@ -102,9 +102,8 @@ _INCOMPLETE_REASON: Final[str] = (
     "a git call failed or the judging time budget ran out before every check ran"
 )
 
-_DONE_STATES = frozenset(
-    {BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE, BranchState.PATCH_EQUIVALENT}
-)
+#: Ancestry only: a patch-equivalent or content-preserved branch is open work.
+_DONE_STATES = frozenset({BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE})
 #: Branches that are never a session's work, whatever the touch record says.
 _NEVER_JUDGED = frozenset({BranchState.EXEMPT, BranchState.BOT_OWNED, BranchState.PROTECTED})
 #: Default and integration lines: judged only with ``include_default``.
@@ -341,9 +340,7 @@ def _ephemeral_findings(
     return [finding], True
 
 
-def _merged_commands(
-    record: BranchRecord, remote: str, *, remove_worktree: bool = True
-) -> tuple[str, ...]:
+def _merged_commands(record: BranchRecord, *, remove_worktree: bool = True) -> tuple[str, ...]:
     """Pasteable commands: every path and name is shell-quoted."""
     name = shlex.quote(record.name)
     commands: list[str] = []
@@ -351,7 +348,7 @@ def _merged_commands(
         commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
     commands.append(daemon_cli_command_for_docs("delete-branch", name))
     if record.remote_tip is not None:
-        commands.append(f"git push {shlex.quote(remote)} --delete {name}")
+        commands.append(daemon_cli_command_for_docs("delete-branch", "--remote-only", name))
     return tuple(commands)
 
 
@@ -1097,7 +1094,7 @@ def _branch_findings(
                     record.name,
                     StopCheck.MERGED,
                     tip,
-                    _merged_commands(record, config.remote, remove_worktree=False),
+                    _merged_commands(record, remove_worktree=False),
                     advisory=True,
                     on_remote=record.remote_tip is not None,
                     note=_MAIN_UNREADABLE_NOTE,
@@ -1110,7 +1107,7 @@ def _branch_findings(
                     record.name,
                     StopCheck.MERGED,
                     tip,
-                    _merged_commands(record, config.remote),
+                    _merged_commands(record),
                     on_remote=record.remote_tip is not None,
                 )
             )

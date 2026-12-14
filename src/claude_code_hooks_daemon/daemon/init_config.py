@@ -74,7 +74,7 @@ _BRANCHES_BLOCK = (
     "  remote: origin             # the remote whose refs count and whose deletes are judged\n"
     "  integration_lines: []      # globs, e.g. ['release/*']: merge targets, never counted\n"
     "  exempt: []                 # globs: never counted, judged or deleted by an agent\n"
-    "  protected_names: [main, master, develop, trunk, 'release/*']\n"
+    "  protected_names: [main, master, develop, trunk]\n"
     "  wip:\n"
     "    cap: 10                  # open work branches allowed, repository-wide\n"
     "    mode: block              # block | warn | off\n"

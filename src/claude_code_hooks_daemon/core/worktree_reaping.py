@@ -241,7 +241,7 @@ class LandedProof:
     """`delete-branch`'s proof that a branch's commits are held elsewhere (#596).
 
     Attributes:
-        tier: The proof tier (``merged``, ``patch-equivalent``, ...).
+        tier: The proof tier (``merged``, ...).
         detail: The engine's description of the tier, for the report.
         tip: The branch tip the proof was made at; it clears only that tip.
         targets: The refs the proof measured against, reused for the branch delete.
@@ -278,9 +278,9 @@ DeleteBranchFn = Callable[[Path, str], "str | None"]
 def decided_branch_delete(repo_root: Path, branch: str) -> str | None:
     """Delete ``branch`` only when the one delete decision allows it; else say why not.
 
-    The local scope, no live remote read: only an ancestor of the default's tracking
-    ref is proven. The ledger, protected names and release lines are refused by the
-    decision, and the delete is conditional on the proven tip.
+    The local scope: the decision reads the live default itself and keeps the branch
+    when the remote cannot be read. The ledger, protected names and release lines are
+    refused by the decision, and the delete is conditional on the proven tip.
     """
     branches = Config.load_or_default(Config.project_config_path(repo_root)).branches
     default = resolve_default_branch(branches, repo_root)
@@ -293,7 +293,6 @@ def decided_branch_delete(repo_root: Path, branch: str) -> str | None:
             default,
             [branch],
             scope=Scope.LOCAL,
-            live_tips=None,
             refusals=standard_refusals(repo_root, remote=branches.remote),
         ).get(branch)
     except GIT_COMMAND_ERRORS as exc:
@@ -308,10 +307,10 @@ def landed_proof_fn(
 ) -> LandedFn:
     """A :data:`LandedFn` asking the one branch delete decision (:mod:`branch_delete_decision`).
 
-    The last target is the default branch. No remote is read live (the reaper may run at
-    hook time), so only an ancestor of the default's tracking ref proves a branch; a
-    branch another branch merely holds, a protected, exempt, release or active-wip one,
-    and one whose ledger cannot be read, are unproven. The reaper deletes no remote ref.
+    The last target is the default branch. The decision reads the live default; a remote
+    that cannot be read leaves every branch unproven. A protected, exempt, release or
+    active-wip branch, and one whose ledger cannot be read, are unproven. The reaper
+    deletes no remote ref.
     Any git failure is no proof (fails closed), logged with the branch it was for.
 
     Raises:
@@ -332,7 +331,6 @@ def landed_proof_fn(
                 default,
                 [branch],
                 scope=Scope.LOCAL,
-                live_tips=None,
                 refusals=refusals,
             ).get(branch)
         except GIT_COMMAND_ERRORS as exc:
@@ -819,10 +817,9 @@ def reap_worktree(
 
     **Git is asked to disagree, twice.** ``git worktree remove`` runs WITHOUT
     ``--force``, so git refuses a worktree carrying modified or untracked
-    files. An ancestor branch is deleted with ``-d``, so git refuses one that is
-    not fully merged; a patch-equivalent or remote-held branch (#596) is deleted
-    through ``delete-branch``'s engine, which re-checks the same landed proof
-    against the refs it measured before it deletes. If :func:`is_reapable` were ever wrong, two
+    files. A branch is proven only as an ancestor of the live default and is deleted
+    by a conditional ``update-ref`` on the proven tip, so a branch that moved is
+    kept. If :func:`is_reapable` were ever wrong, two
     independent checks still stand between it and lost work — a reap path whose
     only safety is the predicate has a single bug between it and a deletion.
     (``-D`` is a blocked operation in this project for the same reason.)
