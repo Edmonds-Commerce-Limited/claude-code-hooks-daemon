@@ -48,6 +48,11 @@ PR_CLOSE: Final[str] = "pr-close"
 PR_MERGE: Final[str] = "pr-merge"
 
 _GH: Final[str] = "gh"
+_GH_WORD: Final[re.Pattern[str]] = re.compile(r"\bgh\b")
+_UNSPLITTABLE_REASON: Final[str] = (
+    "the command line could not be split into words and names `gh`, so what it runs cannot "
+    "be judged"
+)
 _PR: Final[str] = "pr"
 _PR_VERBS: Final[dict[str, str]] = {"close": PR_CLOSE, "merge": PR_MERGE}
 #: Words that run the command after them, so a `gh` behind them is still run.
@@ -135,7 +140,7 @@ class GhDeleteUnreadable(Exception):
     """A command that deletes a remote branch through ``gh`` cannot be read exactly."""
 
 
-_REPOSITORY_PLACEHOLDER: Final[str] = "<owner>/<name>"
+REPOSITORY_PLACEHOLDER: Final[str] = "<owner>/<name>"
 _PR_CANONICAL: Final[str] = "gh pr {verb} <number|branch> --delete-branch -R {repository}"
 _API_CANONICAL: Final[str] = "gh api -X DELETE repos/{repository}/git/refs/heads/<branch>"
 
@@ -158,7 +163,7 @@ class GhDeleteNotCanonical(GhDeleteUnreadable):
         """The refusal text, printing the canonical command for ``repository`` when known."""
         if not self.template:
             return f"{self.reason}."
-        canonical = self.template.format(repository=repository or _REPOSITORY_PLACEHOLDER)
+        canonical = self.template.format(repository=repository or REPOSITORY_PLACEHOLDER)
         return (
             f"{self.reason}. A `gh` command that could delete a branch is exempt only in its "
             f"canonical form: `{canonical}`"
@@ -673,14 +678,24 @@ def _api_ref_action(arguments: Sequence[str]) -> str | None:
     return None
 
 
-def _command_words(command: str) -> list[str] | None:
-    """The shell words of ``command`` with its operators apart, or None when it cannot be split."""
+def _command_words(command: str) -> list[str]:
+    """The shell words of ``command`` with its operators apart.
+
+    A command that cannot be split (bash quoting such as ``$'it\\'s'`` is valid bash but not
+    valid for ``shlex``) has no words to read, which is harmless unless it names ``gh``.
+
+    Raises:
+        GhDeleteNotCanonical: When the command cannot be split and names ``gh`` as a word,
+            as what it would run cannot be judged.
+    """
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         return list(lexer)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        if _GH_WORD.search(command):
+            raise _non_canonical(_UNSPLITTABLE_REASON, _SYNC_KIND, "") from exc
+        return []
 
 
 def _grouped_gh_reason(command: str) -> tuple[str, str, str] | None:
@@ -691,7 +706,7 @@ def _grouped_gh_reason(command: str) -> tuple[str, str, str] | None:
     list operator could delete a ref.
     """
     words = _command_words(command)
-    if words is None or not any(word in _GROUPING_WORDS or "`" in word for word in words):
+    if not any(word in _GROUPING_WORDS or "`" in word for word in words):
         return None
     for index, word in enumerate(words):
         if posixpath.basename(word) != _GH:
@@ -714,8 +729,6 @@ def _command_context_reason(command: str, steps: Sequence[SimpleCommand]) -> str
     anywhere in the command can change which repository ``gh`` acts on.
     """
     words = _command_words(command)
-    if words is None:
-        return "the command line could not be split into words"
     if any(word in _GROUPING_WORDS or "`" in word for word in words):
         return _GROUPING_REASON
     for step in steps:
@@ -931,23 +944,44 @@ def _defines_an_alias(arguments: Sequence[str]) -> bool:
     return following is not None and following[1] in _ALIAS_VERBS
 
 
-def _alias_map() -> dict[str, str] | None:
-    """The ``aliases`` of ``gh``'s config file, or None when the file cannot be read.
+class _AliasConfigUnreadable(Exception):
+    """``gh``'s alias config is missing, malformed or not a mapping of aliases."""
+
+
+def _alias_map() -> dict[str, str]:
+    """The ``aliases`` of ``gh``'s config file.
 
     The file is ``$GH_CONFIG_DIR/config.yml``, else ``~/.config/gh/config.yml``.
+
+    Raises:
+        _AliasConfigUnreadable: When the file cannot be read or does not hold aliases.
     """
     directory = os.environ.get(_CONFIG_DIR_NAME)
     try:
         path = (Path(directory) if directory else Path.home() / ".config" / "gh") / "config.yml"
         data = yaml.safe_load(path.read_text())
-    except (OSError, RuntimeError, UnicodeDecodeError, yaml.YAMLError):
-        return None
+    except (OSError, RuntimeError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise _AliasConfigUnreadable(str(exc)) from exc
     if not isinstance(data, dict):
-        return None
+        raise _AliasConfigUnreadable("the config is not a mapping")
     aliases = data.get("aliases", {})
     if not isinstance(aliases, dict):
-        return None
+        raise _AliasConfigUnreadable("`aliases` is not a mapping")
     return {str(name): value for name, value in aliases.items() if isinstance(value, str)}
+
+
+def _expand_without_config(arguments: Sequence[str]) -> list[str] | None:
+    """Allow a non-built-in subcommand whose alias config cannot be read only if harmless.
+
+    Returns:
+        None: the subcommand is taken as an extension, with no expansion.
+
+    Raises:
+        GhDeleteNotCanonical: When the ``gh`` step's own words could delete a ref.
+    """
+    if any(_is_trigger_token(word) for word in arguments):
+        raise _non_canonical(_ALIAS_UNREAD_REASON, _SYNC_KIND, "")
+    return None
 
 
 def _expand_alias(command: str, arguments: Sequence[str]) -> list[str] | None:
@@ -965,11 +999,12 @@ def _expand_alias(command: str, arguments: Sequence[str]) -> list[str] | None:
     if found is None or found[1] in _BUILTINS:
         return None
     index, name = found
-    aliases = None if _CONFIG_DIR_NAME in command else _alias_map()
-    if aliases is None:
-        if any(_is_trigger_token(word) for word in arguments):
-            raise _non_canonical(_ALIAS_UNREAD_REASON, _SYNC_KIND, "")
-        return None
+    if _CONFIG_DIR_NAME in command:
+        return _expand_without_config(arguments)
+    try:
+        aliases = _alias_map()
+    except _AliasConfigUnreadable:
+        return _expand_without_config(arguments)
     value = aliases.get(name)
     if value is None:
         return None

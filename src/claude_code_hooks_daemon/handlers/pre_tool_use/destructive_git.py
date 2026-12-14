@@ -51,6 +51,7 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
     API,
     PR_MERGE,
     PR_STATE_OPEN,
+    REPOSITORY_PLACEHOLDER,
     GhDeleteNotCanonical,
     GhDeleteRoute,
     GhDeleteUnreadable,
@@ -3039,12 +3040,12 @@ def _remote_budget_left(started: float) -> float:
     return _REMOTE_READ_BUDGET - (time.monotonic() - started)
 
 
-def _judged_repository(cwd: Path, branches: BranchesConfig) -> str | None:
-    """``owner/name`` of the remote the guard judges against, or None when it cannot be read."""
+def _judged_repository(cwd: Path, branches: BranchesConfig) -> str:
+    """``owner/name`` of the remote the guard judges against, else the placeholder naming it."""
     try:
         target = remote_for_repository(cwd, None, branches.remote)
     except GhDeleteUnreadable:
-        return None
+        return REPOSITORY_PLACEHOLDER
     return f"{target.owner}/{target.name}"
 
 
