@@ -745,6 +745,12 @@ _COMMAND_ANCHORED_NOT_UNIT_TESTABLE: dict[str, str] = {
     "DocsQaCommitGateHandler": "inspects the staged git tree; needs a real repository",
     "RemoteDocsCommitGateHandler": "inspects the staged git tree; needs a real repository",
     "NpmCommandHandler": "needs ProjectContext wiring",
+    "DetachedHeadCommitGuardHandler": (
+        "locates `git commit` through simple_commands and GitInvocation (global options, "
+        "`-C <dir>` and quoting are parsed there), but denies only when the worktree the "
+        "commit runs in has a detached HEAD, so it needs a real repository; covered in "
+        "tests/unit/handlers/pre_tool_use/test_detached_head_commit_guard.py"
+    ),
     "ScratchCapGuardHandler": (
         "matches directory-creating commands (mkdir, git clone/init/worktree add, cp -r, "
         "tar -x, mktemp -d) under a scratch root, but denies only when the CACHED scratch "
