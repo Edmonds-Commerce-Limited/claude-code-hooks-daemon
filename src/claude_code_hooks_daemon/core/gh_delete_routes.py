@@ -25,7 +25,6 @@ import json
 import os
 import posixpath
 import re
-import shlex
 import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -34,6 +33,7 @@ from typing import Final, NamedTuple
 
 import yaml
 
+from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     SimpleCommand,
     is_assignment_word,
@@ -691,7 +691,7 @@ def _command_words(command: str) -> list[str]:
             as what it would run cannot be judged.
     """
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer = linear_shlex.LinearShlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         return list(lexer)
     except ValueError as exc:
@@ -792,7 +792,7 @@ def _nested_words(words: Sequence[str]) -> list[str]:
         nested.append(word)
         if any(mark in word for mark in (" ", "\t", "\n")):
             try:
-                inner = shlex.shlex(word, posix=True, punctuation_chars=True)
+                inner = linear_shlex.LinearShlex(word, posix=True, punctuation_chars=True)
                 inner.whitespace_split = True
                 nested.extend(_nested_words(list(inner)))
             except ValueError:
@@ -1224,7 +1224,7 @@ def _expand_alias(command: str, arguments: Sequence[str]) -> list[str] | None:
     if value.startswith("!"):
         raise _non_canonical(_SHELL_ALIAS_REASON.format(name=name), _SYNC_KIND, "")
     try:
-        tokens = shlex.split(value)
+        tokens = linear_shlex.split(value)
     except ValueError as exc:
         raise _non_canonical(f"the alias `{name}` cannot be read ({exc})", _SYNC_KIND, "") from exc
     rest = list(arguments[index + 1 :])
