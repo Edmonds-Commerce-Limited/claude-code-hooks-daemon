@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_delete_decision import Scope, decide_deletions
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_REMOTE_HELD,
     TIER_UNPROVEN,
@@ -54,7 +56,9 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-def _classify(repo: Path, name: str, others: tuple[str, ...] = (), **kw: bool) -> str | None:
+def _classify(
+    repo: Path, name: str, others: tuple[str, ...] = (), ignore_worktree: bool = False
+) -> str | None:
     verdict = classify_branch(
         repo,
         name,
@@ -62,7 +66,7 @@ def _classify(repo: Path, name: str, others: tuple[str, ...] = (), **kw: bool) -
         content_tier=False,
         remote_listing=LazyRemoteRefs(repo, "origin"),
         other_candidates=others,
-        **kw,
+        ignore_worktree=ignore_worktree,
     )
     return verdict.tier
 
@@ -93,3 +97,22 @@ def test_a_branch_checked_out_in_a_worktree_is_never_taken_by_the_holder_path(
 ) -> None:
     _git(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "low")
     assert _classify(repo, "low", ignore_worktree=True) == TIER_UNPROVEN
+
+
+@pytest.mark.parametrize("ignore_checkouts", [False, True])
+def test_the_decision_never_holder_proves_a_checked_out_branch(
+    repo: Path, tmp_path: Path, ignore_checkouts: bool
+) -> None:
+    _git(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "low")
+    live = {"high": _git(repo, "rev-parse", "high")}
+    decision = decide_deletions(
+        repo,
+        BranchesConfig(default="main", remote="origin"),
+        "main",
+        ["low"],
+        scope=Scope.LOCAL,
+        live_tips=live,
+        ignore_checkouts=ignore_checkouts,
+    )["low"]
+    assert not decision.allowed
+    assert decision.proof is None

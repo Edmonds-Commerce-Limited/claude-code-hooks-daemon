@@ -264,9 +264,10 @@ def decide_deletions(
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
 
-    ``ignore_checkouts`` judges the proof as if no worktree held a branch. It exists
+    ``ignore_checkouts`` skips the worktree refusals for a DEFAULT proof. It exists
     only so a refusal can say what would prove the branch once its checkout is gone;
-    no deletion may be made from such a verdict.
+    no deletion may be made from such a verdict. A checked-out branch is still never
+    proven by a holder.
 
     ``refusals`` are per-branch keep rules (R3), each ``name -> reason or None``, asked
     after the built-in never-a-candidate names; the first reason refuses the branch.
@@ -281,7 +282,7 @@ def decide_deletions(
     tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
     if tracking is None:
         return {name: _refuse(name, "git could not list the refs") for name in names}
-    checkouts = {} if ignore_checkouts else _checkouts(repo)
+    checkouts = _checkouts(repo)
     if checkouts is None:
         return {name: _refuse(name, "git could not list the worktrees") for name in names}
     if scope is Scope.LOCAL and has_no_remote(repo):
@@ -320,6 +321,7 @@ def decide_deletions(
             checkouts=checkouts,
             live_check=check,
             refusals=refusals,
+            ignore_checkouts=ignore_checkouts,
         )
         for name in names
     }
@@ -348,6 +350,7 @@ def _decide_one(
     checkouts: Mapping[str, tuple[Path, bool, bool]],
     live_check: LiveCheck,
     refusals: Sequence[Callable[[str], str | None]],
+    ignore_checkouts: bool = False,
 ) -> DeleteDecision:
     never = never_a_candidate(name, config, default)
     if never is not None:
@@ -370,13 +373,16 @@ def _decide_one(
         )
 
     until_merged = until_merged_reason(name, config)
+    # A checked-out branch is never holder-proven, even when the checkout is ignored
+    # for the default proof: only a default proof may earn a worktree branch a delete.
+    held_names = checkouts if scope is Scope.LOCAL else {}
     proof: str | None = None
     holder: str | None = None
     holder_tip: str | None = None
     default_tip = tracking.get(default_ref)
     if default_fresh and default_tip is not None and _is_ancestor(repo, tip, default_ref):
         proof, holder, holder_tip = "default", default, default_tip
-    elif until_merged is None and live_tips is not None:
+    elif until_merged is None and live_tips is not None and name not in held_names:
         found = _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
         if found is not None:
             proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
@@ -391,7 +397,7 @@ def _decide_one(
             unproven=True,
         )
 
-    if scope is Scope.REMOTE or name not in checkouts:
+    if scope is Scope.REMOTE or ignore_checkouts or name not in checkouts:
         return DeleteDecision(name, True, proof, holder, holder_tip, tip)
     path, is_main, kept = checkouts[name]
     if is_main:
