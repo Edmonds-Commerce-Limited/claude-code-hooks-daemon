@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 
 from claude_code_hooks_daemon.daemon.paths import get_socket_path
 
@@ -35,6 +36,7 @@ FIXTURE_REMOTE_URL = "https://example.invalid/playbook-fixture.git"
 
 _GIT_TIMEOUT_SECONDS = 300
 _DAEMON_CONTROL_TIMEOUT_SECONDS = 180
+_STOP_SETTLE_SECONDS = 15
 
 
 def _isolated_env(ceiling: Path) -> dict[str, str]:
@@ -87,7 +89,7 @@ def _copy_entry(source: Path, destination: Path, relative: str) -> None:
     target = destination / relative
     if origin.is_symlink():
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(os.readlink(origin))
+        target.symlink_to(origin.readlink())
     elif origin.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(origin, target)
@@ -197,7 +199,7 @@ def private_daemon(fixture: Path, source_src: Path) -> Iterator[PrivateDaemon]:
     coming up, and the daemon then does come up.
     """
     env = _daemon_env(source_src)
-    socket_path = get_socket_path(fixture)
+    socket_path = _socket_path_under(env, fixture)
     try:
         started = subprocess.run(
             _daemon_command(fixture, "start"),
@@ -218,13 +220,48 @@ def private_daemon(fixture: Path, source_src: Path) -> Iterator[PrivateDaemon]:
                 )
             time.sleep(0.5)
         yield PrivateDaemon(socket_path=socket_path)
-    finally:
-        subprocess.run(
-            _daemon_command(fixture, "stop"),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_DAEMON_CONTROL_TIMEOUT_SECONDS,
-            cwd=str(fixture),
-            env=env,
+    except BaseException as original:
+        # The body's own failure is the one to report; a stop failure rides along as a note.
+        problem = _stop_problem(fixture, env, socket_path)
+        if problem is not None:
+            original.add_note(problem)
+        raise
+    else:
+        problem = _stop_problem(fixture, env, socket_path)
+        if problem is not None:
+            raise RuntimeError(problem)
+
+
+def _socket_path_under(env: dict[str, str], fixture: Path) -> Path:
+    """The socket ``fixture``'s daemon listens on, resolved in the environment it is given.
+
+    ``get_socket_path`` reads the process environment, so an ambient
+    ``CLAUDE_HOOKS_SOCKET_PATH`` would name the checkout's daemon here while the
+    daemon, started with ``env``, listens elsewhere.
+    """
+    with patch.dict(os.environ, env, clear=True):
+        return get_socket_path(fixture)
+
+
+def _stop_problem(fixture: Path, env: dict[str, str], socket_path: Path) -> str | None:
+    """Stop the fixture's daemon; the reason it is not stopped, None when it is."""
+    stopped = subprocess.run(
+        _daemon_command(fixture, "stop"),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_DAEMON_CONTROL_TIMEOUT_SECONDS,
+        cwd=str(fixture),
+        env=env,
+    )
+    if stopped.returncode != 0:
+        return (
+            f"stopping the private daemon exited {stopped.returncode}: "
+            f"{(stopped.stdout + stopped.stderr)[-600:]}"
         )
+    deadline = time.monotonic() + _STOP_SETTLE_SECONDS
+    while _is_listening(socket_path):
+        if time.monotonic() > deadline:
+            return f"the private daemon still listens on {socket_path} after stop"
+        time.sleep(0.2)
+    return None

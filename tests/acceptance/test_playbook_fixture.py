@@ -13,17 +13,21 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.daemon.hook_probe import response_decision, response_text
 from claude_code_hooks_daemon.daemon.playbook_harness import PROBE_DISPATCH_TIMEOUT_SECONDS
+from claude_code_hooks_daemon.daemon.server import NoDaemonIdentity, daemon_socket_identity
 from claude_code_hooks_daemon.daemon.synthetic_traffic import (
     PLAYBOOK_PROBE,
     SYNTHETIC_SOURCE_FIELD,
 )
+from tests.acceptance import playbook_fixture
 from tests.acceptance.playbook_fixture import (
     FIXTURE_BRANCH,
     PrivateDaemon,
@@ -86,6 +90,12 @@ def live_fixture(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Pat
 
 def _commit_verdict(fixture: Path, daemon: PrivateDaemon, session: str) -> tuple[str, str]:
     """Send a `git commit` through the fixture's own PreToolUse wrapper."""
+    payload = _commit_payload(fixture, daemon, session)
+    return response_decision(payload), response_text(payload)
+
+
+def _commit_payload(fixture: Path, daemon: PrivateDaemon, session: str) -> dict[str, Any]:
+    """The wrapper's parsed JSON answer to a `git commit` probe ({} when it printed nothing)."""
     event = {
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
@@ -105,8 +115,9 @@ def _commit_verdict(fixture: Path, daemon: PrivateDaemon, session: str) -> tuple
         env=daemon.wrapper_env(),
     )
     raw = result.stdout.strip()
-    payload = json.loads(raw) if raw else {}
-    return response_decision(payload), response_text(payload)
+    parsed = json.loads(raw) if raw else {}
+    assert isinstance(parsed, dict), raw[:300]
+    return parsed
 
 
 class TestTheDetachedHeadGuardIsJudgedInTheFixture:
@@ -117,7 +128,11 @@ class TestTheDetachedHeadGuardIsJudgedInTheFixture:
     ) -> None:
         fixture, daemon = live_fixture
         reattach_head(fixture)
-        decision, text = _commit_verdict(fixture, daemon, "fixture-attached")
+        payload = _commit_payload(fixture, daemon, "fixture-attached")
+        decision, text = response_decision(payload), response_text(payload)
+        assert payload, "the wrapper printed no response: the daemon was not reached"
+        assert "error" not in payload, payload
+        assert decision in ("allow", ""), (decision, text[:300])
         assert "R-GIT-COMMIT-DETACHED-HEAD" not in text, (decision, text[:300])
 
     def test_a_commit_on_the_detached_fixture_is_denied_by_that_guard(
@@ -131,6 +146,50 @@ class TestTheDetachedHeadGuardIsJudgedInTheFixture:
             reattach_head(fixture)
         assert decision in ("deny", "block"), (decision, text[:300])
         assert "R-GIT-COMMIT-DETACHED-HEAD" in text
+
+
+class TestThePrivateDaemonIsControlledInItsOwnEnvironment:
+    def test_an_ambient_socket_override_does_not_move_the_fixtures_daemon(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bogus = tmp_path / "ambient.sock"
+        monkeypatch.setenv("CLAUDE_HOOKS_SOCKET_PATH", str(bogus))
+        fixture = build_fixture_repo(tmp_path / "fx", REPO_ROOT)
+        with private_daemon(fixture, REPO_ROOT / "src") as daemon:
+            assert daemon.socket_path != bogus
+            identity = daemon_socket_identity(daemon.socket_path)
+            assert not isinstance(identity, NoDaemonIdentity), identity
+            assert os.path.realpath(identity.project_root) == os.path.realpath(fixture)
+        assert not playbook_fixture._is_listening(daemon.socket_path)
+
+    def test_a_failed_stop_surfaces(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._fake_daemon_control(monkeypatch, stop_exit=3)
+        with pytest.raises(RuntimeError, match="exited 3"):
+            with private_daemon(tmp_path, REPO_ROOT / "src"):
+                pass
+
+    def test_a_failed_stop_does_not_hide_the_bodys_own_exception(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._fake_daemon_control(monkeypatch, stop_exit=3)
+        with pytest.raises(ValueError, match="body failed") as caught:
+            with private_daemon(tmp_path, REPO_ROOT / "src"):
+                raise ValueError("body failed")
+        assert any("exited 3" in note for note in caught.value.__notes__)
+
+    @staticmethod
+    def _fake_daemon_control(monkeypatch: pytest.MonkeyPatch, *, stop_exit: int) -> None:
+        """A start that does nothing, an always-listening socket, and a stop that exits ``stop_exit``."""
+        monkeypatch.setattr(playbook_fixture, "_is_listening", lambda _path: True)
+        monkeypatch.setattr(
+            playbook_fixture,
+            "_daemon_command",
+            lambda _fixture, verb: [
+                sys.executable,
+                "-c",
+                f"raise SystemExit({stop_exit if verb == 'stop' else 0})",
+            ],
+        )
 
 
 class TestTheFixtureRepoIsBuiltNotRead:
