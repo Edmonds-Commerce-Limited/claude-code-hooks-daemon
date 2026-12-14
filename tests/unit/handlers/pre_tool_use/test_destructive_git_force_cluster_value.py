@@ -67,9 +67,23 @@ class TestValueLetterSwallowsF:
             "git checkout -Bfoo",
             "git switch -cfixC",
             "git switch -c fix",
+            "git checkout -qbfoo",
+            "git checkout -Bf",
+            "git switch -Cf",
+            "git switch -qcfix",
         ],
     )
     def test_f_inside_a_branch_name_is_allowed(
         self, handler: DestructiveGitHandler, command: str
     ) -> None:
         assert not _denied(handler, command)
+
+
+class TestNoValueLetterBeforeTheValueLetter:
+    """A letter that takes no value does not end the cluster, so a later `f` still forces."""
+
+    @pytest.mark.parametrize("command", ["git checkout -mf x", "git checkout -pf"])
+    def test_force_after_a_no_value_letter_is_refused(
+        self, handler: DestructiveGitHandler, command: str
+    ) -> None:
+        assert _denied(handler, command)
