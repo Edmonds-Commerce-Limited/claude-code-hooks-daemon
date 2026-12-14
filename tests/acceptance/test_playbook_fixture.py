@@ -24,8 +24,10 @@ from claude_code_hooks_daemon.daemon.hook_probe import response_decision, respon
 from claude_code_hooks_daemon.daemon.playbook_harness import PROBE_DISPATCH_TIMEOUT_SECONDS
 from claude_code_hooks_daemon.daemon.server import NoDaemonIdentity, daemon_socket_identity
 from claude_code_hooks_daemon.daemon.synthetic_traffic import (
-    PLAYBOOK_PROBE,
+    PROBE_AS_FIELD,
     SYNTHETIC_SOURCE_FIELD,
+    TEST_PROBE,
+    ProbeThread,
 )
 from tests.acceptance import playbook_fixture
 from tests.acceptance.playbook_fixture import (
@@ -102,7 +104,8 @@ def _commit_payload(fixture: Path, daemon: PrivateDaemon, session: str) -> dict[
         "tool_input": {"command": "git commit -m probe"},
         "session_id": session,
         "cwd": str(fixture),
-        SYNTHETIC_SOURCE_FIELD: PLAYBOOK_PROBE,
+        SYNTHETIC_SOURCE_FIELD: TEST_PROBE,
+        PROBE_AS_FIELD: ProbeThread.MAIN.value,
     }
     result = subprocess.run(
         ["bash", str(fixture / ".claude" / "hooks" / "pre-tool-use")],
