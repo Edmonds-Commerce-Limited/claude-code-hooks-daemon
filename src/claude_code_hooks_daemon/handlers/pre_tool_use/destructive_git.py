@@ -566,8 +566,8 @@ def _verbose_content(why: str) -> str:
 # reaches, so clearing up such a branch needs no human. The teaching for that
 # rule therefore says how to get there, not that the LLM may not.
 _BRANCH_DELETE_VERBOSE: Final[str] = (
-    "A typed local branch delete (`git branch -d`, `-D`, `--delete`, or `git update-ref -d "
-    "refs/heads/<name>`) deletes whatever the branch holds when it runs, after any earlier "
+    "A typed local branch delete (`git branch -d`, `-D`, `--delete`, or the `update-ref` "
+    "delete of a `refs/heads/` ref) deletes whatever the branch holds when it runs, after any earlier "
     "check, so it is not run.\n\n"
     "Run `hooks-daemon delete-branch <name>` instead. It proves the branch against the live "
     "tip of the default, detaches an idle checkout of it when that proof allows, and deletes "

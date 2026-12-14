@@ -194,8 +194,13 @@ class TestMergedIntoAFeatureBranch:
 
         assert _on_remote(stacked, "a")
 
-    def test_the_guard_lets_the_local_force_delete_through(self, stacked: Path) -> None:
-        assert _force_removal_note("git branch -D a", stacked, _CONFIG, "fallback") is None
+    def test_the_guard_refuses_the_typed_local_force_delete_and_names_delete_branch(
+        self, stacked: Path
+    ) -> None:
+        verdict = _force_removal_note("git branch -D a", stacked, _CONFIG, "fallback")
+
+        assert verdict is not None
+        assert "delete-branch" in verdict.note
 
     def test_the_guard_denies_the_remote_delete(self, stacked: Path) -> None:
         assert _remote_delete_note("git push origin --delete a", stacked, _CONFIG) is not None

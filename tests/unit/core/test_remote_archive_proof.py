@@ -216,7 +216,7 @@ class TestDeleteBranchRemoteProof:
 
 
 class TestRemoteListingIsLazy:
-    def test_a_merged_branch_delete_makes_no_network_call(
+    def test_a_merged_branch_delete_reads_the_live_default_once(
         self, scratch: archive_remote.ArchiveRepo
     ) -> None:
         archive_remote.git(scratch.clone, "branch", "merged-already", "main")
@@ -226,7 +226,9 @@ class TestRemoteListingIsLazy:
                 scratch.clone, ["merged-already"], remote="origin"
             )
         assert not report.refused, report.blockers
-        assert not any(args[0] == "ls-remote" for args in seen)
+        # A typed delete proves against the LIVE default (the tracking ref may be stale),
+        # so it asks the remote, once.
+        assert [args[0] for args in seen].count("ls-remote") == 1
 
     def test_a_sweep_with_the_lazy_source_asks_the_remote_once(
         self, scratch: archive_remote.ArchiveRepo
