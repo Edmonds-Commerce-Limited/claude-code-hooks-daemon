@@ -433,7 +433,7 @@ def effective_behind_threshold(config: BranchesConfig, legacy_options: Mapping[s
 
 def _far_behind(inventory: BranchInventory, threshold: int) -> list[BranchRecord]:
     """Unmerged work branches more than ``threshold`` commits behind the default."""
-    done = _NEVER_WORK | _MERGED | {BranchState.PATCH_EQUIVALENT, BranchState.PARK_CARRIED}
+    done = _NEVER_WORK | _MERGED | {BranchState.PARK_CARRIED}
     return [
         inventory.records[name]
         for name in sorted(inventory.records)
@@ -540,9 +540,7 @@ def _done_line(
     remote_proven: frozenset[str],
 ) -> str:
     carried = record.state == BranchState.PARK_CARRIED
-    verb = "patch-equivalent to" if record.state == BranchState.PATCH_EQUIVALENT else "merged into"
-    if carried:
-        verb = "work already in"
+    verb = "work already in" if carried else "merged into"
     proof = f" (proven by {record.proven_by})" if record.proven_by else ""
     reason = f", park reason: {record.parked_reason}" if carried and record.parked_reason else ""
     marker = " (only the empty park marker is ahead)" if carried else ""
@@ -829,14 +827,15 @@ def render_report(
             remote=any(r.remote_tip is not None for r in groups.merged),
         ),
     )
-    # A patch-equivalent REMOTE branch fails the remote-delete proof, so --remote
-    # would not clear it; the local clean is the one step that applies.
+    # A patch-equivalent branch is a label only: it is not an ancestor of the default,
+    # so it is open work and no route here deletes it.
     out += _section(
-        "Patch-equivalent (every change already in the target):",
-        _with_clean_line(
-            [_done_line(r, inventory, config, remote_proven) for r in groups.patch_equivalent],
-            remote=False,
-        ),
+        "Patch-equivalent (not merged: counted as open work, never deleted by the sweep):",
+        [
+            f"  {r.name}: every change is already in {r.merged_into}, but it is not an "
+            f"ancestor, {_age(r)}{_where(r)}"
+            for r in groups.patch_equivalent
+        ],
     )
     out += _section(
         "Park-carried (a park marker over work the default already holds; in no pool, "
@@ -964,7 +963,7 @@ def _record_json(
 ) -> dict[str, Any]:
     group = _group_name(record)
     action: str | None = None
-    if group in {"merged", "patch-equivalent", "park-carried"}:
+    if group in {"merged", "park-carried"}:
         action = delete_action(record, inventory, config, remote_proven)
     elif group == "contained-nowhere":
         action = secure_action(record, inventory)

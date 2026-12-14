@@ -211,7 +211,9 @@ class TestPoolOf:
             (BranchState.PARKED, Pool.PARKED),
             (BranchState.MERGED_DEFAULT, Pool.MERGED),
             (BranchState.MERGED_LINE, Pool.MERGED),
-            (BranchState.PATCH_EQUIVALENT, Pool.MERGED),
+            # Merged means ancestry of the live default only: these are open work.
+            (BranchState.PATCH_EQUIVALENT, Pool.OPEN),
+            (BranchState.CONTENT_PRESERVED, Pool.OPEN),
             (BranchState.EXEMPT, None),
             (BranchState.DEFAULT, None),
             (BranchState.PROTECTED, None),
@@ -281,13 +283,25 @@ class TestPoolSplit:
         assert pool_count(inventory, Pool.MERGED) == 1
         assert creation_verdict(repo, _config(cap=2), "fresh", now=NOW).decision == "allow"
 
+    def test_a_cherry_picked_branch_stays_in_the_open_count(self, repo: Path) -> None:
+        """Merged is ancestry only: the same patch on main does not leave the open pool."""
+        _unique(repo, "one")
+        _unique(repo, "picked")
+        _git(repo, "cherry-pick", "--no-commit", "picked")
+        _git(repo, "commit", "-q", "-m", "same patch, another commit")
+        inventory = build_inventory(repo, _config(), now=NOW)
+        assert inventory.records["picked"].state == BranchState.PATCH_EQUIVALENT
+        assert open_work_count(inventory) == 2
+        assert pool_count(inventory, Pool.OPEN) == 2
+        assert pool_count(inventory, Pool.MERGED) == 0
+
     def test_a_remote_merged_copy_leaves_the_wip_count(self, repo: Path) -> None:
         _unique(repo, "one")
         _remote_only(repo, "main", _git(repo, "rev-parse", "main"))
         _remote_only(repo, "done", _git(repo, "rev-parse", "main"))
         assert creation_verdict(repo, _config(cap=2), "fresh", now=NOW).decision == "allow"
 
-    def test_a_patch_equivalent_label_leaves_the_wip_count(self, repo: Path) -> None:
+    def test_a_patch_equivalent_label_still_counts_as_open_work(self, repo: Path) -> None:
         _unique(repo, "one")
         tip = _unique(repo, "cherry")
         labels = {
@@ -299,7 +313,7 @@ class TestPoolSplit:
             }
         }
         verdict = creation_verdict(repo, _config(cap=2), "fresh", labels=labels, now=NOW)
-        assert verdict.decision == "allow"
+        assert verdict.decision == "deny"
 
     def test_the_wip_deny_lists_open_work_only(self, repo: Path) -> None:
         _unique(repo, "one")

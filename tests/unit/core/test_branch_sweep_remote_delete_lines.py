@@ -167,4 +167,5 @@ class TestPrintedRemoteDeletesPassTheGuard:
         inventory = branch_inventory.build_inventory(repo, _CONFIG)
         text = "\n".join(branch_sweep.render_report(inventory, _CONFIG, cap=10))
         assert _DELETE_LINE.findall(text) == []
-        assert "branch-reject request" in text
+        # Not an ancestor, so not merged: a label with no delete route at all.
+        assert "Patch-equivalent (not merged" in text

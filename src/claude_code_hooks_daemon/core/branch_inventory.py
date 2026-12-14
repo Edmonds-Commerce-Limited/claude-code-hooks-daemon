@@ -219,8 +219,11 @@ class Pool(StrEnum):
 _POOL_OF_STATE = {
     BranchState.MERGED_DEFAULT: Pool.MERGED,
     BranchState.MERGED_LINE: Pool.MERGED,
-    BranchState.PATCH_EQUIVALENT: Pool.MERGED,
-    BranchState.CONTENT_PRESERVED: Pool.MERGED,
+    # Merged means ancestry of the live default only. A patch-equivalent or
+    # content-preserved branch (a squash or a rewrite) is open work: it counts toward
+    # the open cap and no route deletes it.
+    BranchState.PATCH_EQUIVALENT: Pool.OPEN,
+    BranchState.CONTENT_PRESERVED: Pool.OPEN,
     BranchState.PARKED: Pool.PARKED,
     BranchState.LIVE: Pool.OPEN,
     BranchState.DORMANT: Pool.OPEN,

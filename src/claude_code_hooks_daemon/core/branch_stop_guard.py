@@ -102,9 +102,8 @@ _INCOMPLETE_REASON: Final[str] = (
     "a git call failed or the judging time budget ran out before every check ran"
 )
 
-_DONE_STATES = frozenset(
-    {BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE, BranchState.PATCH_EQUIVALENT}
-)
+#: Ancestry only: a patch-equivalent or content-preserved branch is open work.
+_DONE_STATES = frozenset({BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE})
 #: Branches that are never a session's work, whatever the touch record says.
 _NEVER_JUDGED = frozenset({BranchState.EXEMPT, BranchState.BOT_OWNED, BranchState.PROTECTED})
 #: Default and integration lines: judged only with ``include_default``.
