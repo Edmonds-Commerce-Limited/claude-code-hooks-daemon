@@ -1545,10 +1545,12 @@ def creation_report(
     if name_is_branch and new_name is not None:
         if any(ref.local and ref.name == new_name for ref in refs):
             return CreationReport()
-        # The default branch and exempt/protected names are never counted as
-        # open work, so creating one (a local `main` in a detached CI checkout)
-        # cannot raise the count the cap and dormancy judge.
-        if not is_work_branch(new_name, config, default):
+        # Only the default branch is exempt (a local `main` in a detached CI checkout).
+        # Every other name an agent creates counts toward the open pool and the cap,
+        # protected, line, exempt and bot-owned names included: a name that matched
+        # a never-work glob would otherwise be a free way past `branches.wip.cap`. A
+        # release authorisation is the one exemption, applied by the creation guard.
+        if new_name == default:
             return CreationReport()
     labels = labels or {}
     moment = time.time() if now is None else now
