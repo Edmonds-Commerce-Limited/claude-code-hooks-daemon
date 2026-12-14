@@ -844,6 +844,7 @@ def _clear_ledger_on_merge(
     remote_name = _resolve_remote(repo, remote)
     proof = is_merged
     if proof is None:
+        ref: str | None
         if default_ref is not None or not _has_remote(repo, remote_name):
             ref = default_ref or f"refs/remotes/{remote_name}/HEAD"
         else:

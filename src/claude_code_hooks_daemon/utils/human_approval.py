@@ -393,7 +393,14 @@ class TeamchatVerifyCli:
                 signals,
                 # --team is always named: a seat in several teams otherwise exits 64
                 # (ambiguous-team). The team is the cited one, in its cited spelling.
-                ("verify", checked.event_id, "--room", QUESTIONS_ROOM, "--team", checked.verify_team),
+                (
+                    "verify",
+                    checked.event_id,
+                    "--room",
+                    QUESTIONS_ROOM,
+                    "--team",
+                    checked.verify_team,
+                ),
                 runner=self._runner,
                 timeout=self._timeout,
             )

@@ -94,9 +94,7 @@ class TestMergedClearJudgesTheLiveDefault:
         _work(repo, "feat", push=True, merge=True)
         _move_remote_default(repo, tmp_path, "main^1")
 
-        clear_merged_ledger_entries(
-            repo, BranchesConfig(remote="origin"), ["feat"], default="main"
-        )
+        clear_merged_ledger_entries(repo, BranchesConfig(remote="origin"), ["feat"], default="main")
 
         assert _ledgered(repo) == {"feat"}
 
@@ -126,9 +124,7 @@ class TestMergedClearJudgesTheLiveDefault:
         _work(repo, "feat", push=True, merge=True)
         _git(repo, "remote", "set-url", "origin", str(tmp_path / "no-such-remote.git"))
 
-        clear_merged_ledger_entries(
-            repo, BranchesConfig(remote="origin"), ["feat"], default="main"
-        )
+        clear_merged_ledger_entries(repo, BranchesConfig(remote="origin"), ["feat"], default="main")
 
         assert _ledgered(repo) == {"feat"}
 

@@ -11,7 +11,6 @@ import pytest
 
 from claude_code_hooks_daemon.core import active_wip
 from claude_code_hooks_daemon.core.active_wip import (
-    ActiveWipError,
     ActiveWipNotLedgered,
     LedgerClearReport,
     add_active_wip,
@@ -123,9 +122,7 @@ def _merge_feat_on_origin(repo: Path) -> None:
 
 
 class TestPreflightJudgesMergedOnTheLiveDefault:
-    def test_merged_on_the_live_default_is_reported_with_no_tracking_head(
-        self, repo: Path
-    ) -> None:
+    def test_merged_on_the_live_default_is_reported_with_no_tracking_head(self, repo: Path) -> None:
         _merge_feat_on_origin(repo)
         _git(repo, "remote", "set-head", "origin", "--delete")
         _git(repo, "update-ref", "-d", "refs/remotes/origin/main")

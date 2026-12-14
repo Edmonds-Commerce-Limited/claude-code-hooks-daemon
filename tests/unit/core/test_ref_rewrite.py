@@ -188,7 +188,8 @@ def test_update_ref_head_on_a_detached_head_is_left_to_the_detached_guard(repo: 
         "git worktree add -B x ../elsewhere",
         "git worktree add -fB x ../elsewhere main",
         "git worktree add -fBx ../elsewhere main",
-        "git worktree add -f -fB x ../elsewhere main",    ],
+        "git worktree add -f -fB x ../elsewhere main",
+    ],
 )
 def test_worktree_add_force_branch_that_drops_the_old_tip_is_refused(
     repo: Path, command: str
