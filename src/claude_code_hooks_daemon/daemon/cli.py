@@ -30,6 +30,7 @@ import asyncio
 import datetime
 import difflib
 import fcntl
+import functools
 import importlib.util
 import json
 import logging
@@ -46,7 +47,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Final, Literal, TextIO, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, ParamSpec, TextIO, cast
 
 logger = logging.getLogger(__name__)
 
@@ -7005,6 +7006,25 @@ def _branches_config(repo: Path) -> BranchesConfig:
     return Config.load_or_default(Config.project_config_path(repo)).branches
 
 
+_CommandParams = ParamSpec("_CommandParams")
+
+
+def _one_live_read_run(
+    command: Callable[_CommandParams, int],
+) -> Callable[_CommandParams, int]:
+    """Run ``command`` inside one live-read run, so it asks the remote once however many
+    branches or worktrees it judges."""
+    from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run
+
+    @functools.wraps(command)
+    def run(*args: _CommandParams.args, **kwargs: _CommandParams.kwargs) -> int:
+        with live_read_run():
+            return command(*args, **kwargs)
+
+    return run
+
+
+@_one_live_read_run
 def cmd_branch_sweep(args: argparse.Namespace) -> int:
     """Report every branch by state, actionable groups first (Plan 00558 Task 2.2).
 
@@ -8617,6 +8637,7 @@ def cmd_branch_reject_report(args: argparse.Namespace) -> int:
     return 0
 
 
+@_one_live_read_run
 def cmd_delete_branch(args: argparse.Namespace) -> int:
     """Delete local branches only when their safety can be proven (Plan 00206).
 
@@ -11988,6 +12009,7 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+@_one_live_read_run
 def cmd_worktree_reap(
     args: argparse.Namespace,
     *,
