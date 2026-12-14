@@ -413,13 +413,54 @@ class TestForcedUndoRechecksOwnership:
 
         with (
             patch(f"{_HANDLER_MODULE}.run_git", side_effect=remove_refused),
-            patch.object(
-                WorktreeCreateHandler, "_owns_registration", side_effect=[True, False]
-            ),
+            patch.object(WorktreeCreateHandler, "_owns_registration", side_effect=[True, False]),
         ):
             WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
 
         assert forced == []
+
+    def test_a_re_registration_at_the_same_path_and_commit_without_the_token_is_not_forced(
+        self, repo: Path
+    ) -> None:
+        """The plain remove drops our registration then reports a failure (a timeout); another
+        add at the same path from the same commit registers a worktree this run never marked."""
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+        forced: list[tuple[str, ...]] = []
+
+        def dropped_then_replaced(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("worktree", "remove"):
+                if "--force" in args:
+                    forced.append(args)
+                    return real_run_git(cwd, *args, timeout=timeout)
+                real_run_git(cwd, *args, timeout=timeout)
+                subprocess.run(
+                    ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "other", str(path)],
+                    check=True,
+                )
+                (path / "work.txt").write_text("uncommitted", encoding="utf-8")
+                return subprocess.CompletedProcess(["git", *args], 1, "", "timed out")
+            return real_run_git(cwd, *args, timeout=timeout)
+
+        with patch(f"{_HANDLER_MODULE}.run_git", side_effect=dropped_then_replaced):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
+
+        assert forced == []
+        assert (path / "work.txt").is_file()
+
+    def test_the_token_is_gone_once_the_worktree_is_removed(self, repo: Path) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+        WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
+        assert not path.exists()
+        admin = repo / ".git" / "worktrees"
+        assert not admin.exists() or not any(admin.rglob("*undo*"))
 
     def test_a_refused_plain_remove_is_forced_while_ownership_holds(self, repo: Path) -> None:
         path = repo / ".claude" / "worktrees" / "w"

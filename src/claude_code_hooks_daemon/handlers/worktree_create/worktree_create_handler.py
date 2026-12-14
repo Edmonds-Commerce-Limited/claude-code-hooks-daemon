@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import shutil
 import subprocess  # nosec B404 — CalledProcessError typing only; run_git owns the spawn
 import time
@@ -100,6 +101,9 @@ _STATUS_COMMAND_NOT_FOUND = 127
 
 #: The lock reason git itself writes while ``worktree add`` is still running.
 _INITIALIZING_LOCK_REASON = "initializing"
+#: The file an undo writes into the admin directory of the registration it proved its own,
+#: holding a token unique to that run; only a registration still carrying it may be forced.
+_UNDO_TOKEN_FILE = "hooks-daemon-undo-token"
 #: ``git show-ref --verify --quiet`` exits with this when the ref is absent; any other
 #: non-zero status (a timeout, a spawn failure) means git could not answer.
 _REF_ABSENT_EXIT = 1
@@ -839,6 +843,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             if reason == _INITIALIZING_LOCK_REASON:
                 steps.append(("worktree", "unlock", str(path)))
             steps.append(("worktree", "remove", str(path)))
+            # Marked before the plain remove: a registration that appears at the path
+            # after git dropped ours (the remove timing out) is another process's and
+            # carries no token, however alike its path and start commit.
+            token = secrets.token_hex(16)
+            marked = WorktreeCreateHandler._mark_registration(cwd, path, token)
             plain_removed = WorktreeCreateHandler._run_undo_steps(cwd, steps)
             # A killed add can leave the checkout seeded or half written, which a plain
             # remove refuses. Force runs only after the plain remove FAILED, and only
@@ -848,7 +857,9 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             # lock that is not git's own never reaches here (it returned above).
             if (
                 not plain_removed
+                and marked
                 and WorktreeCreateHandler._is_registered(cwd, path)
+                and WorktreeCreateHandler._holds_token(cwd, path, token)
                 and WorktreeCreateHandler._owns_registration(
                     cwd, path, registration_preexisted, expected_tip
                 )
@@ -856,6 +867,8 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 WorktreeCreateHandler._run_undo_steps(
                     cwd, [("worktree", "remove", "--force", str(path))]
                 )
+            if marked:
+                WorktreeCreateHandler._clear_token(cwd, path, token)
         if branch_preexisted:
             logger.info(
                 "worktree_create: keeping branch %s: it existed, or git could not say whether "
@@ -877,6 +890,72 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             if record.path.resolve() == target:
                 return _Registration(present=True, head=record.head)
         return _Registration(present=False, head=None)
+
+    @staticmethod
+    def _admin_dir(cwd: str, path: Path) -> Path | None:
+        """The ``<git-common-dir>/worktrees/<id>/`` directory registered for ``path``, or None.
+
+        Found by the ``gitdir`` file each admin directory holds (the path of its worktree's
+        ``.git`` file), so it names the registration now at ``path`` and none other.
+        """
+        common = run_git(
+            Path(cwd),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            timeout=_cleanup_budget(),
+        )
+        if common.returncode != 0 or not common.stdout.strip():
+            return None
+        wanted = (path.resolve() / ".git").as_posix()
+        try:
+            for admin in sorted((Path(common.stdout.strip()) / "worktrees").iterdir()):
+                recorded = (admin / "gitdir").read_text(encoding="utf-8").strip()
+                if Path(recorded).as_posix() == wanted:
+                    return admin
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the admin directory of the registration could not be read, so none is owned",
+            )
+        return None
+
+    @staticmethod
+    def _mark_registration(cwd: str, path: Path, token: str) -> bool:
+        """Write ``token`` into the admin directory registered for ``path``; True when written."""
+        admin = WorktreeCreateHandler._admin_dir(cwd, path)
+        if admin is None:
+            return False
+        try:
+            (admin / _UNDO_TOKEN_FILE).write_text(token, encoding="utf-8")
+        except OSError as exc:
+            log_and_continue(
+                logger, exc, reason="the registration could not be marked, so it is never forced"
+            )
+            return False
+        return True
+
+    @staticmethod
+    def _holds_token(cwd: str, path: Path, token: str) -> bool:
+        """Whether the registration now at ``path`` carries this run's ``token``."""
+        admin = WorktreeCreateHandler._admin_dir(cwd, path)
+        if admin is None:
+            return False
+        try:
+            return (admin / _UNDO_TOKEN_FILE).read_text(encoding="utf-8") == token
+        except OSError:
+            return False
+
+    @staticmethod
+    def _clear_token(cwd: str, path: Path, token: str) -> None:
+        """Remove this run's token from a registration that outlived the undo (a no-op once gone)."""
+        admin = WorktreeCreateHandler._admin_dir(cwd, path)
+        if admin is not None and WorktreeCreateHandler._holds_token(cwd, path, token):
+            try:
+                (admin / _UNDO_TOKEN_FILE).unlink(missing_ok=True)
+            except OSError as exc:
+                log_and_continue(logger, exc, reason="the undo token could not be removed")
 
     @staticmethod
     def _owns_registration(
