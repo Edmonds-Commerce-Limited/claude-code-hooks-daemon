@@ -21,7 +21,6 @@ from claude_code_hooks_daemon.core import (
     Decision,
     branch_cleanup,
     branch_delete_decision,
-    force_removal,
 )
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 from claude_code_hooks_daemon.utils import git_repo
@@ -469,12 +468,6 @@ class TestPatchEquivalenceIsNoProofOfRemoval:
         _git(repo, "cherry-pick", picked)
         _git(repo, "checkout", "main")
         return picked
-
-    def test_a_patch_held_tip_is_never_held_by_the_removal_proof(
-        self, repo: Path, wt: Path
-    ) -> None:
-        picked = self._picked(repo, wt)
-        assert force_removal.patch_held_tips(repo, [picked], set()) == frozenset()
 
     def test_a_merge_commit_in_the_head_range_is_still_denied(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path

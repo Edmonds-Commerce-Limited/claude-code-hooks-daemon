@@ -68,22 +68,6 @@ def uncontained_tips(
     return frozenset(tip for tip in tips if tip in printed)
 
 
-def patch_held_tips(
-    repo: Path,
-    tips: Sequence[str],
-    excluded_refs: Collection[str],
-    namespaces: Sequence[str] = ALL_HOLDERS,
-) -> frozenset[str]:
-    """No tip is held by patch-equivalence: removal proof is ancestry only.
-
-    A cherry-pick or rebase copy of a commit is not the commit, so it proves nothing
-    (the project bans squash and patch-equivalence as proof). The arguments are kept only
-    so the one remaining call site compiles; that call is to be dropped with its caller.
-    """
-    del repo, tips, excluded_refs, namespaces
-    return frozenset()
-
-
 def lost_commit_count(
     repo: Path,
     tip: str,

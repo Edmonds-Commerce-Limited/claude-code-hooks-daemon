@@ -44,7 +44,6 @@ from claude_code_hooks_daemon.core.force_removal import (
     REMOTE_HOLDERS,
     ContainmentUnknown,
     lost_commit_count,
-    patch_held_tips,
     uncontained_tips,
 )
 from claude_code_hooks_daemon.core.gh_delete_routes import (
@@ -1050,25 +1049,11 @@ class _ForceRemovalJudge:
             tips = [h.tip for h in held if h.tip is not None]
             try:
                 stranded = uncontained_tips(held[0].directory, tips, excluded, self._namespaces)
-                # A worktree HEAD whose patch a surviving ref holds loses nothing (N752).
-                head_tips = [
-                    h.tip
-                    for h in held
-                    if h.tip in stranded and h.rule_id == RuleID.GIT_WORKTREE_REMOVE_FORCE
-                ]
-                patch_held = patch_held_tips(
-                    held[0].directory, head_tips, excluded, self._namespaces
-                )
             except ContainmentUnknown as exc:
                 labels = ", ".join(h.label for h in held)
                 raise _Unverifiable(f"what holds {labels} could not be read ({exc})") from exc
-            # Per entry, not per hash: a branch delete sharing the HEAD's tip keeps its own proof.
-            self._unheld.extend(
-                h
-                for h in held
-                if h.tip in stranded
-                and not (h.rule_id == RuleID.GIT_WORKTREE_REMOVE_FORCE and h.tip in patch_held)
-            )
+            # Ancestry is the only proof: a cherry-pick copy of a commit holds nothing.
+            self._unheld.extend(h for h in held if h.tip in stranded)
 
     def _describe(self, held: _HeldTip) -> str:
         if held.tip is None:
