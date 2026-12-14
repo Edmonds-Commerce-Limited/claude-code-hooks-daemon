@@ -231,4 +231,10 @@ def test_fetch_is_bounded_by_the_seed_fetch_timeout(repo: Path) -> None:
         WorktreeCreateHandler().handle(_input(repo))
     fetches = [timeout for args, timeout in seen if args and args[0] == "fetch"]
     assert fetches
-    assert all(0 < timeout <= Timeout.GIT_WORKTREE_SEED_FETCH for timeout in fetches)
+    # The fetch budget scales with host load (never below its idle base) but the seed step's
+    # deadline caps it, so on any machine it lies between the two; an unbounded fetch, or one
+    # sized past the cap, falls outside.
+    assert all(
+        Timeout.GIT_WORKTREE_SEED_FETCH <= timeout <= Timeout.GIT_WORKTREE_SEED_BASE
+        for timeout in fetches
+    )
