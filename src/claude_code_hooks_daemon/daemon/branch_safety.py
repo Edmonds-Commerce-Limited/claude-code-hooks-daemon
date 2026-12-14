@@ -51,6 +51,7 @@ import subprocess  # nosec B404 - trusted system tool (git), list form, no shell
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -60,6 +61,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     DeleteDecision,
     Scope,
     decide_deletions,
+    has_no_remote,
     standard_refusals,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
@@ -961,56 +963,53 @@ def classify_branch(
     else:
         proof_targets = targets or (protected_ref,)
     bases = [_protected_base_ref(repo, ref) for ref in proof_targets]
-    tip_ref = branch_ref(name)
 
-    for base in bases:
-        ancestor = _git(repo, "merge-base", "--is-ancestor", tip_ref, base, check=False)
-        if ancestor.returncode == 0:
-            # Ancestry to a target settles SAFETY. It does not settle which flag
-            # git will accept: `-d` measures against the branch's own upstream if
-            # one resolves and against HEAD otherwise, so a branch fully contained
-            # in a target is still refused when it is ahead of `origin/<name>`
-            # (Plan 00249) or when HEAD is on another branch (Plan 00253).
-            # Splitting the tier here keeps the dry run honest — it can say what
-            # the real run will do, and say why.
-            tier = _tier_for_merged_branch(repo, name)
-            return BranchClassification(
-                name=name, tier=tier, detail=_TIER_DETAIL[tier], tip=tip, proven_against=base
-            )
-
-    if is_line:
-        # An integration line is deletable only once the DEFAULT holds every commit.
-        # Not patch-equivalence, not content: nothing else proves a line.
-        return BranchClassification(
-            name=name,
-            refusal=REFUSAL_UNMERGED_LINE,
-            detail=f"is an integration line not yet merged into the default branch ({', '.join(bases)})",
-        )
-
-    # Only ancestry proves a branch (the one delete decision): the default's, or a
-    # remote holder's for a typed local delete. A branch checked out in a worktree was
-    # refused above, so the holder path never takes one.
-    listing = resolve_source(remote_listing) if remote_listing is not None else None
-    if listing is None:
-        return _unproven(
-            repo,
-            name,
-            tip,
-            bases,
-            f"is not merged into {', '.join(bases)}{_remote_unchecked_note(None)}",
-            with_content=content_tier,
-        )
-    decision = _local_decision(
+    # The one delete decision proves the branch: ancestry into the default (the remote
+    # default's tracking ref, or the local default when no remote is configured), or a
+    # live remote holder for a typed local delete. A branch checked out in a worktree
+    # was refused above, so the holder path never takes one.
+    # The remote is read only when the default's tracking ref does not already prove it.
+    listing: RemoteRefs | None = None
+    decide = partial(
+        _local_decision,
         repo,
         name,
-        listing,
         protected_ref=protected_ref,
         protected_names=protected_names,
         line_names=line_names,
         batch={name, *other_candidates},
         refusals=keep_rules,
     )
-    if decision.allowed and decision.proof == "holder" and decision.holder is not None:
+    decision = decide(None)
+    if not (decision.allowed and decision.proof == "default") and remote_listing is not None:
+        listing = resolve_source(remote_listing)
+        decision = decide(listing)
+    if decision.allowed and decision.proof == "default":
+        # Ancestry settles SAFETY. It does not settle which flag git will accept:
+        # `-d` measures against the branch's own upstream if one resolves and against
+        # HEAD otherwise (Plan 00249, Plan 00253), so the tier says what the real run
+        # will do.
+        tier = _tier_for_merged_branch(repo, name)
+        return BranchClassification(
+            name=name,
+            tier=tier,
+            detail=_TIER_DETAIL[tier],
+            tip=tip,
+            proven_against=bases[0] if bases else "",
+        )
+    if is_line:
+        # An integration line is deletable only once the DEFAULT holds every commit.
+        return BranchClassification(
+            name=name,
+            refusal=REFUSAL_UNMERGED_LINE,
+            detail=f"is an integration line not yet merged into the default branch ({', '.join(bases)})",
+        )
+    if (
+        decision.allowed
+        and decision.proof == "holder"
+        and decision.holder is not None
+        and listing is not None
+    ):
         held_by = f"{listing.remote}: {HEADS_PREFIX}{decision.holder}"
         return BranchClassification(
             name=name,
@@ -1026,7 +1025,8 @@ def classify_branch(
         bases,
         (
             f"is not merged into {', '.join(bases)}: "
-            f"{decision.refusal or 'no holder proves it'}{_remote_unchecked_note(listing)}"
+            f"{decision.refusal or 'no holder proves it'}"
+            f"{_remote_unchecked_note(listing)}"
         ),
         with_content=content_tier,
     )
@@ -1087,7 +1087,7 @@ def _default_name(protected_ref: str, remote: str) -> str:
 def _local_decision(
     repo: Path,
     name: str,
-    listing: RemoteRefs,
+    listing: RemoteRefs | None,
     *,
     protected_ref: str,
     protected_names: Sequence[str],
@@ -1095,21 +1095,31 @@ def _local_decision(
     batch: Collection[str],
     refusals: Sequence[Callable[[str], str | None]],
 ) -> DeleteDecision:
-    """``name``'s verdict from the one delete decision over the whole batch, local scope."""
-    if listing.failure is not None:
-        return DeleteDecision(
-            name=name,
-            allowed=False,
-            refusal=f"the remote could not be read ({listing.failure})",
-        )
-    heads = {
-        ref.removeprefix(HEADS_PREFIX): sha
-        for ref, sha in listing.refs
-        if ref.startswith(HEADS_PREFIX)
-    }
+    """``name``'s verdict from the one delete decision over the whole batch, local scope.
+
+    ``listing`` None means no remote was read: only the default's tracking ref proves.
+    """
+    heads: dict[str, str] | None = None
+    remote = "origin"
+    if listing is not None and listing.failure is not None and has_no_remote(repo):
+        # No remote exists to read: the local default proves (see decide_deletions).
+        listing = None
+    if listing is not None:
+        if listing.failure is not None:
+            return DeleteDecision(
+                name=name,
+                allowed=False,
+                refusal=f"the remote could not be read ({listing.failure})",
+            )
+        remote = listing.remote
+        heads = {
+            ref.removeprefix(HEADS_PREFIX): sha
+            for ref, sha in listing.refs
+            if ref.startswith(HEADS_PREFIX)
+        }
     config = BranchesConfig(
-        default=_default_name(protected_ref, listing.remote),
-        remote=listing.remote,
+        default=_default_name(protected_ref, remote),
+        remote=remote,
         protected_names=list(protected_names),
         integration_lines=list(line_names),
     )

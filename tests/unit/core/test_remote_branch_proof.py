@@ -159,7 +159,7 @@ class TestProveRemoteMerged:
         _git(repo, "checkout", "-q", "main")
         proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "protected or exempt" in proof.problems["release/1"]
+        assert "not yet merged into the default" in proof.problems["release/1"]
 
 
 class TestStaleTrackingDefaultIsNamed:
@@ -284,7 +284,7 @@ class TestStaleTrackingDefaultIsNamed:
         self._merge_on_the_remote(tmp_path, "release/1")
         proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "protected or exempt" in proof.problems["release/1"]
+        assert "not yet merged into the default" in proof.problems["release/1"]
 
     def test_proven_and_unproven_names_share_one_live_listing(self, repo: Path) -> None:
         tip = _pushed_branch(repo, "feat", merge=True)

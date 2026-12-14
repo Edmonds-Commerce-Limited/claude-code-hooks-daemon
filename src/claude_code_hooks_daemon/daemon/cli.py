@@ -8161,22 +8161,19 @@ def _delete_protected_names(
     """The names ``delete-branch`` refuses outright, whatever the proof says.
 
     The patterns of the one delete decision's never-a-candidate rules (the default,
-    protected and exempt names, integration lines, ``release/*``), plus the proof ref.
+    protected and exempt names), plus the proof ref. Integration lines and ``release/*``
+    are not here: they are kept only until merged into the default (:func:`_delete_line_names`).
     """
-    from claude_code_hooks_daemon.core.branch_delete_decision import (
-        RELEASE_GLOB,
-        never_candidate_patterns,
-    )
+    from claude_code_hooks_daemon.core.branch_delete_decision import never_candidate_patterns
 
-    # This route's proof is still classify_branch's own ancestry, which cannot tell a
-    # release or integration line merged into the default from one merged into a holder,
-    # so it keeps both outright until it asks the one decision.
-    return (
-        *never_candidate_patterns(branches, resolved_default),
-        *branches.integration_lines,
-        RELEASE_GLOB,
-        protected_ref,
-    )
+    return (*never_candidate_patterns(branches, resolved_default), protected_ref)
+
+
+def _delete_line_names(branches: BranchesConfig) -> list[str]:
+    """The globs the delete keeps until the default holds them: integration lines, release/*."""
+    from claude_code_hooks_daemon.core.branch_delete_decision import RELEASE_GLOB
+
+    return [*branches.integration_lines, RELEASE_GLOB]
 
 
 def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
@@ -8237,7 +8234,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         protected_ref=resolved_default,
         protected_names=_delete_protected_names(branches, resolved_default, resolved_default),
         dry_run=True,
-        line_names=branches.integration_lines,
+        line_names=_delete_line_names(branches),
         line_targets=branch_cleanup.default_targets(repo, branches, resolved_default),
         remote=branches.remote,
         reject_route=None,
@@ -8670,7 +8667,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             protected_ref=protected_ref,
             protected_names=protected_names,
             dry_run=args.dry_run,
-            line_names=branches.integration_lines,
+            line_names=_delete_line_names(branches),
             line_targets=line_targets,
             remote=branches.remote,
             reject_route=reject_route,

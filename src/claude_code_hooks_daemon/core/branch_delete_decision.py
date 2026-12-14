@@ -97,7 +97,7 @@ def _never_rules(config: BranchesConfig, default: str) -> tuple[tuple[Sequence[s
     )
 
 
-def _until_merged_reason(name: str, config: BranchesConfig) -> str | None:
+def until_merged_reason(name: str, config: BranchesConfig) -> str | None:
     """Why ``name`` is kept until the DEFAULT holds it (an integration or release line)."""
     if _glob(name, config.integration_lines):
         return "is a declared integration line not yet merged into the default"
@@ -227,6 +227,25 @@ def _process_live_check(branch: str, tree: Path | None) -> str | None:
     return live_refusal(tree, None)
 
 
+def has_no_remote(repo: Path) -> bool:
+    """True only when git reports an empty remote list; a git failure counts as a remote."""
+    done = run_git(repo, "remote", timeout=Timeout.GIT_CONTEXT)
+    return done.returncode == 0 and not done.stdout.strip()
+
+
+def _local_default(repo: Path, heads: Mapping[str, str]) -> str | None:
+    """The local default branch of a repository with no remote, or None when ambiguous.
+
+    ``init.defaultBranch`` when that branch exists, else the single one of main or master.
+    """
+    configured = run_git(repo, "config", "--get", "init.defaultBranch", timeout=Timeout.GIT_CONTEXT)
+    name = configured.stdout.strip() if configured.returncode == 0 else ""
+    if name and f"{HEADS_PREFIX}{name}" in heads:
+        return name
+    present = [n for n in ("main", "master") if f"{HEADS_PREFIX}{n}" in heads]
+    return present[0] if len(present) == 1 else None
+
+
 def _refuse(name: str, why: str, tip: str | None = None) -> DeleteDecision:
     return DeleteDecision(name=name, allowed=False, tip=tip, refusal=why)
 
@@ -260,11 +279,22 @@ def decide_deletions(
     checkouts = _checkouts(repo)
     if checkouts is None:
         return {name: _refuse(name, "git could not list the worktrees") for name in names}
-    default_ref = f"{prefix}{default}"
-    default_tip = tracking.get(default_ref)
-    default_fresh = default_tip is not None and (
-        live_tips is None or live_tips.get(default) == default_tip
-    )
+    if scope is Scope.LOCAL and has_no_remote(repo):
+        local_default = _local_default(repo, tracking)
+        if local_default is None:
+            return {
+                name: _refuse(name, "no remote is configured and the default branch is ambiguous")
+                for name in names
+            }
+        default = local_default
+        default_ref = f"{HEADS_PREFIX}{default}"
+        default_fresh = default_ref in tracking
+    else:
+        default_ref = f"{prefix}{default}"
+        default_tip = tracking.get(default_ref)
+        default_fresh = default_tip is not None and (
+            live_tips is None or live_tips.get(default) == default_tip
+        )
     if scope is Scope.REMOTE and live_tips is None:
         return {name: _refuse(name, "the remote could not be read live") for name in names}
     check = live_check or _process_live_check
@@ -334,7 +364,7 @@ def _decide_one(
             tip,
         )
 
-    until_merged = _until_merged_reason(name, config)
+    until_merged = until_merged_reason(name, config)
     proof: str | None = None
     holder: str | None = None
     holder_tip: str | None = None

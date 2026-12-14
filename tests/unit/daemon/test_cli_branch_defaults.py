@@ -91,7 +91,7 @@ class TestDeleteBranch:
         repo = _project(tmp_path, "  default: trunk\n  protected_names: [keep]\n")
         cmd_delete_branch(_delete_args(repo, None))
         assert captured_delete["protected_ref"] == "trunk"
-        assert set(captured_delete["protected_names"]) == {"keep", "trunk", "release/*"}
+        assert set(captured_delete["protected_names"]) == {"keep", "trunk"}
 
     def test_an_integration_line_may_be_named_as_the_target(
         self, tmp_path: Path, captured_delete: dict[str, Any]
@@ -143,7 +143,6 @@ class TestDeleteBranch:
             "master",
             "develop",
             "trunk",
-            "release/*",
         }
 
     def test_unresolvable_default_is_a_usage_error(
@@ -206,8 +205,9 @@ class TestDeleteBranchRefusesNeverWorkBranches:
         )
         cmd_delete_branch(_delete_args(repo, None))
         assert {"users/*", "trunk"} <= set(captured_delete["protected_names"])
-        assert "rel/*" in captured_delete["protected_names"]
-        assert list(captured_delete["line_names"]) == ["rel/*"]
+        # A line is kept only until merged into the default, so it is not a protected name.
+        assert "rel/*" not in captured_delete["protected_names"]
+        assert list(captured_delete["line_names"]) == ["rel/*", "release/*"]
 
 
 class TestClassifyBranchGlobs:

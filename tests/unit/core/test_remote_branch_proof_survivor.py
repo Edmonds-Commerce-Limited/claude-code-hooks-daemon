@@ -150,7 +150,7 @@ class TestIntegrationLinesAreUnchanged:
         _git(repo, "checkout", "-q", "main")
         proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "protected or exempt" in proof.problems["release/1"]
+        assert "not yet merged into the default" in proof.problems["release/1"]
 
 
 _LINE_CONFIG = BranchesConfig(default="main", integration_lines=["develop"])

@@ -89,14 +89,14 @@ class TestRefusedAndGitFailureTogether:
         for name in ("done-a", "done-b", "done-c"):
             _merged(repo, name)
         _unproven(repo, "risky")
-        real_git = branch_safety._git
+        real_delete = branch_safety.delete_local_branch
 
-        def failing_on_done_c(repo_path: Path, *args: str, **kwargs: Any) -> Any:
-            if args[0] == "branch" and args[-1] == "done-c":
-                return subprocess.CompletedProcess(args, 1, "", "simulated git refusal")
-            return real_git(repo_path, *args, **kwargs)
+        def failing_on_done_c(repo_path: Path, name: str, proven_oid: str) -> str | None:
+            if name == "done-c":
+                return "simulated git refusal"
+            return real_delete(repo_path, name, proven_oid)
 
-        monkeypatch.setattr(branch_safety, "_git", failing_on_done_c)
+        monkeypatch.setattr(branch_safety, "delete_local_branch", failing_on_done_c)
 
         report = branch_safety.delete_branches(
             repo, ["done-a", "done-b", "done-c", "risky"], skip_refused=True

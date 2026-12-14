@@ -173,6 +173,8 @@ def _merged_but_ahead_of_its_upstream(repo: Path, remote: Path, name: str) -> No
     _commit(repo, f"{name}.txt", f"{name}\nsecond, unpushed\n", "Second commit, never pushed")
     _git(repo, "checkout", "main")
     _git(repo, "merge", "--no-ff", "-m", f"Merge {name}", name)
+    # With a remote configured the default is proven only through its tracking ref.
+    _git(repo, "push", "--quiet", "origin", "main")
 
 
 class TestBlockingPreconditions:
@@ -506,6 +508,7 @@ class TestMergedButAheadOfItsOwnUpstream:
         _git(repo, "push", "--quiet", "--set-upstream", "origin", "level")
         _git(repo, "checkout", "main")
         _git(repo, "merge", "--ff-only", "level")
+        _git(repo, "push", "--quiet", "origin", "main")
 
         assert classify_branch(repo, "level").tier == TIER_MERGED
 
@@ -745,6 +748,7 @@ class TestMergedWhileHeadIsElsewhere:
         _git(repo, "push", "--quiet", "--set-upstream", "origin", "level")
         _git(repo, "checkout", "main")
         _git(repo, "merge", "--no-ff", "-m", "Merge level", "level")
+        _git(repo, "push", "--quiet", "origin", "main")
         _git(repo, "checkout", "-b", "elsewhere", "HEAD~1")
 
         assert classify_branch(repo, "level").tier == TIER_MERGED
@@ -1331,12 +1335,12 @@ class TestIntegrationLineTargets:
         self._line_with(repo, "feat")
         assert classify_branch(repo, "feat").tier == TIER_UNPROVEN
 
-    def test_merged_into_a_line_is_proven(self, repo: Path) -> None:
+    def test_merged_only_into_a_line_is_unproven_even_with_line_targets(self, repo: Path) -> None:
+        """Only the default (or a live remote holder) proves: a local line never does."""
         self._line_with(repo, "feat")
         result = classify_branch(repo, "feat", targets=("main", "release/x"))
-        assert result.tier in (TIER_MERGED, TIER_MERGED_NOT_IN_HEAD)
-        assert result.is_safe is True
-        assert result.proven_against == "refs/heads/release/x"
+        assert result.tier == TIER_UNPROVEN
+        assert result.is_safe is False
 
     def test_patch_equivalent_to_a_line_is_unproven(self, repo: Path) -> None:
         self._line_with(repo, "feat", cherry_pick=True)
@@ -1345,10 +1349,13 @@ class TestIntegrationLineTargets:
         assert result.is_safe is False
         assert result.proven_against == ""
 
-    def test_delete_branches_accepts_targets(self, repo: Path) -> None:
+    def test_delete_branches_with_targets_keeps_a_branch_merged_only_into_a_line(
+        self, repo: Path
+    ) -> None:
         self._line_with(repo, "feat")
         report = delete_branches(repo, ["feat"], targets=("main", "release/x"))
-        assert report.deleted == ("feat",)
+        assert report.deleted == ()
+        assert "feat" in _local_branches(repo)
 
     def test_targets_default_to_the_protected_ref(self, repo: Path) -> None:
         _merged_branch(repo, "feature")
@@ -1361,12 +1368,12 @@ class TestIntegrationLineTargets:
         with pytest.raises(ValueError, match="target"):
             classify_branch(repo, "feature", targets=())
 
-    def test_an_empty_line_target_list_refuses_the_line(self, repo: Path) -> None:
-        """No default ref to prove against means no integration line is deletable."""
-        _merged_branch(repo, "line-y")
-        result = classify_branch(
-            repo, "line-y", protected_ref="main", line_names=["line-*"], line_targets=[]
-        )
+    def test_a_line_not_merged_into_the_default_is_refused(self, repo: Path) -> None:
+        """An integration line is deletable only once the default holds it."""
+        _git(repo, "checkout", "-b", "line-y")
+        _commit(repo, "line-y.txt", "y\n", "Add line-y")
+        _git(repo, "checkout", "main")
+        result = classify_branch(repo, "line-y", protected_ref="main", line_names=["line-*"])
         assert result.refusal == REFUSAL_UNMERGED_LINE
 
     def test_absent_line_targets_fall_back_to_the_protected_ref(self, repo: Path) -> None:

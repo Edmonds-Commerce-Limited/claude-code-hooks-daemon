@@ -90,6 +90,7 @@ def test_an_unmerged_pushed_agent_branch_is_refused_and_names_the_vote(repo: Pat
 
 def test_a_merged_agent_branch_with_a_remote_copy_is_deleted(repo: Path) -> None:
     _pushed_branch(repo, AGENT, merge=True)
+    _git(repo, "push", "--quiet", "origin", "main")
     deleted, _ = _delete(repo, AGENT)
     assert deleted
     assert not _exists(repo, AGENT)

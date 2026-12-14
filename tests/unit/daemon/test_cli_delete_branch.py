@@ -121,18 +121,28 @@ def _line_repo(tmp_path: Path, *, merged: bool) -> Path:
 
 
 class TestIntegrationLines:
-    """A declared integration line is never a delete candidate, merged or not."""
+    """A declared integration line or release/* branch is kept until the default holds it."""
 
-    def test_a_merged_line_is_refused(
+    def test_a_merged_line_is_deleted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO())
         repo = _line_repo(tmp_path, merged=True)
         exit_code = cmd_delete_branch(_args(repo, branches=["line/1"]))
-        assert exit_code == _EXIT_REFUSED
-        assert "line/1" in _git(repo, "branch", "--list")
+        assert exit_code == 0
+        assert "line/1" not in _git(repo, "branch", "--list")
 
-    def test_a_release_branch_is_refused_even_when_merged(
+    def test_a_release_branch_merged_into_the_default_is_deleted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("sys.stdin", io.StringIO())
+        repo = _line_repo(tmp_path, merged=True)
+        _git(repo, "branch", "release/1", "main")
+        exit_code = cmd_delete_branch(_args(repo, branches=["release/1"]))
+        assert exit_code == 0
+        assert "release/1" not in _git(repo, "branch", "--list")
+
+    def test_an_unmerged_release_branch_is_refused(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -140,11 +150,15 @@ class TestIntegrationLines:
     ) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO())
         repo = _line_repo(tmp_path, merged=True)
-        _git(repo, "branch", "release/1", "main")
-        exit_code = cmd_delete_branch(_args(repo, branches=["release/1"]))
+        _git(repo, "checkout", "-b", "release/2")
+        (repo / "r2.txt").write_text("r2\n", encoding="utf-8")
+        _git(repo, "add", "r2.txt")
+        _git(repo, "commit", "-m", "release only")
+        _git(repo, "checkout", "main")
+        exit_code = cmd_delete_branch(_args(repo, branches=["release/2"]))
         assert exit_code == _EXIT_REFUSED
-        assert "release/1" in _git(repo, "branch", "--list")
-        assert "protected" in capsys.readouterr().err
+        assert "release/2" in _git(repo, "branch", "--list")
+        assert "not yet merged" in capsys.readouterr().err
 
     def test_an_unmerged_line_is_refused(
         self,
@@ -157,7 +171,7 @@ class TestIntegrationLines:
         exit_code = cmd_delete_branch(_args(repo, branches=["line/1"]))
         assert exit_code == _EXIT_REFUSED
         assert "line/1" in _git(repo, "branch", "--list")
-        assert "protected" in capsys.readouterr().err
+        assert "not yet merged" in capsys.readouterr().err
 
     def test_an_unmerged_line_is_refused_whatever_protected_ref_names_another_line(
         self,
@@ -171,7 +185,7 @@ class TestIntegrationLines:
         exit_code = cmd_delete_branch(_args(repo, branches=["line/1"], protected_ref="line/2"))
         assert exit_code == _EXIT_REFUSED
         assert "line/1" in _git(repo, "branch", "--list")
-        assert "protected" in capsys.readouterr().err
+        assert "not yet merged" in capsys.readouterr().err
 
     def test_an_unmerged_line_is_refused_when_protected_ref_is_its_own_sha(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -471,6 +485,8 @@ class TestAPartialBatchIsReportedHonestly:
         _commit(repo, "stuck.txt", "stuck\n", "Add stuck")
         _git(repo, "checkout", "main")
         _git(repo, "merge", "--no-ff", "-m", "Merge stuck", "stuck")
+        # With a remote configured the default is proven only through its tracking ref.
+        _git(repo, "push", "--quiet", "origin", "main")
         _git(repo, "checkout", "-b", "elsewhere", "HEAD~2")
 
         real_delete = branch_safety.delete_local_branch
