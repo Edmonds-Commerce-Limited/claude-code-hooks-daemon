@@ -2353,10 +2353,11 @@ read provably reaches. A `Grep` rooted at a directory, a Bash recursive search
 (`grep -r`, `rg`, `git grep`) and a glob are judged against a cached index of
 the protected files that exist, built from `git ls-files` at session start and
 refreshed in the background, so the size of the tree costs nothing; `rg` and
-`ag` are judged on the files git does not ignore. A call the guard cannot judge
-(a command it cannot read, a cap or the scan deadline, an unresolved variable,
-an internal error, no index yet) is ALLOWED with an advisory that says what was
-not checked. NOT covered at all: string-assembled paths, cross-invocation
+`ag` are judged on the files git does not ignore. A Bash command the guard
+cannot judge (a command it cannot read, a cap or the scan deadline, an
+unresolved variable, an internal error, no index yet) is ALLOWED with an
+advisory that says what was not checked. A Read, NotebookEdit, Write or Edit
+names one path, so one the guard cannot judge is DENIED. NOT covered at all: string-assembled paths, cross-invocation
 shell state, pre-existing hard links or copies made before the guard was
 enabled, pre-existing scripts that open the file internally, and a
 look-alike consumer created in-session (the allowlist matches the command

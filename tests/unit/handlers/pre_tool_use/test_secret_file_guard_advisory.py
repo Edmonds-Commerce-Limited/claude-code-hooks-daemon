@@ -1,9 +1,10 @@
-"""secret_file_guard denies only on a positive finding (Plan 00483 A1).
+"""secret_file_guard advises on a Bash command it cannot judge (Plan 00483 A1).
 
-A cap, the deadline, a command the reader cannot parse, a malformed payload or an
-internal error never denies: the call is judged on the literal paths in its text
-and, if none is protected, allowed with an advisory that says what was not
-checked. A defect in building the DENY message of a real finding still denies.
+For Bash, a cap, the deadline, a command the reader cannot parse, a malformed
+payload or an internal error is judged on the literal paths in its text and, if
+none is protected, allowed with an advisory that says what was not checked. A
+Read, Write or Edit it cannot judge is denied. A defect in building the DENY
+message of a real finding still denies.
 """
 
 from pathlib import Path
@@ -79,12 +80,16 @@ class TestAnErrorIsAnAdvisory:
         assert handler.matches(hook_input) is True
         assert "RuntimeError" in _advisory(handler.handle(hook_input))
 
-    def test_a_read_route_exception(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_read_route_exception_denies(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A Read names one path: one the guard cannot judge is denied, not advised."""
         monkeypatch.setattr(sfm, "protecting_pattern", _raise(ValueError))
         handler = SecretFileGuardHandler()
         hook_input = _hook_input("Read", {"file_path": "/proj/ordinary.py"})
         assert handler.matches(hook_input) is True
-        assert "ValueError" in _advisory(handler.handle(hook_input))
+        result = handler.handle(hook_input)
+        assert result.decision == Decision.DENY
+        assert "ValueError" in str(result.reason)
+        assert SECRET_MESSAGE not in str(result.reason)
 
     def test_a_script_content_exception_denies(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """GitHub #516: a script whose scan failed is denied, not advised."""
