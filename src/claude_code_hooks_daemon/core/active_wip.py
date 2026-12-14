@@ -42,6 +42,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     live_read_run,
     read_live_remote,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
@@ -880,7 +881,13 @@ def _clear_ledger_on_merge(
             written = clear_active_wip(
                 repo, name, "merge-clear", remote=remote_name, expected_tip=tips.get(name)
             )
-        except ActiveWipNotLedgered:
+        except ActiveWipNotLedgered as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"{name} has no ledger entry, so there is nothing to clear for it",
+                level=logging.DEBUG,
+            )
             continue
         except ActiveWipError as exc:
             logger.warning("active-wip: the entry of merged %s was not cleared: %s", name, exc)
@@ -895,22 +902,25 @@ def _clear_ledger_on_merge(
     return LedgerClearReport(cleared=tuple(cleared), problems=tuple(problems))
 
 
-def _orphan_reason(
-    repo: Path, name: str, heads: Mapping[str, str], default_tip: str | None
-) -> str | None:
-    """Why the entry of ``name`` is stale, judged against the live remote; None when it is not.
+def _is_orphaned(repo: Path, name: str, heads: Mapping[str, str], default_tip: str | None) -> bool:
+    """Whether the entry of ``name`` is stale, judged against the live remote.
 
     Only a live remote tip the live default holds through a merge proves it. A branch gone
-    here and on the remote is NOT stale: another clone may hold it unpushed.
+    here and on the remote is NOT stale: another clone may hold it unpushed. A merge test
+    that cannot run proves nothing, so the entry is kept (logged, never cleared on a guess).
     """
     live_tip = heads.get(name)
     if live_tip is None or default_tip is None or _commit_of(repo, live_tip) is None:
-        return None
+        return False
     try:
-        merged = _merged_by_merge(repo, live_tip, default_tip)
-    except ActiveWipError:
-        return None
-    return "its live remote tip is merged into the default" if merged else None
+        return _merged_by_merge(repo, live_tip, default_tip)
+    except ActiveWipError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"whether the live tip of {name} is merged could not be tested, so its entry stays",
+        )
+        return False
 
 
 def clear_orphaned_ledger_entries(
@@ -942,13 +952,19 @@ def clear_orphaned_ledger_entries(
     cleared: list[str] = []
     problems: list[str] = []
     for entry in reading.entries:
-        if _orphan_reason(repo, entry.branch, heads, default_tip) is None:
+        if not _is_orphaned(repo, entry.branch, heads, default_tip):
             continue
         try:
             written = clear_active_wip(
                 repo, entry.branch, "orphan-clear", remote=remote_name, expected_tip=entry.tip
             )
-        except ActiveWipNotLedgered:
+        except ActiveWipNotLedgered as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"{entry.branch} has no ledger entry any more, so there is nothing to clear",
+                level=logging.DEBUG,
+            )
             continue
         except ActiveWipError as exc:
             problems.append(f"{entry.branch}: its stale ledger entry was not cleared: {exc}")

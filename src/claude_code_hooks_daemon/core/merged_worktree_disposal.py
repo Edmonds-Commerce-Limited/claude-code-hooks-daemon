@@ -405,6 +405,7 @@ def _expired_scratch(
     if scratch is None:
         _LOG.warning("%s: no scratch config given, scratch kept", worktree)
         return None
+    ttl_hours: int | None
     try:
         ttl_hours = scratch.ttl_hours_for(_SCRATCH_TTL_KEY)
     except ValueError as exc:
@@ -414,7 +415,7 @@ def _expired_scratch(
             reason=f"merged_worktree_disposal: the scratch TTL of {worktree} is unusable, so "
             "scratch is kept",
         )
-        return None
+        ttl_hours = None  # the check below keeps the scratch, as for a TTL of "never"
     if ttl_hours is None or root.is_symlink():
         return None
     moment = now if now is not None else _now()
@@ -442,9 +443,18 @@ def _expired_scratch(
         if not age.due:
             return None
         for node in stats.nodes:
+            info: os.stat_result | None
             try:
                 info = os.lstat(root / node.path)
-            except OSError:
+            except OSError as exc:
+                log_and_continue(
+                    _LOG,
+                    exc,
+                    reason=f"merged_worktree_disposal: {root / node.path} could not be read, so "
+                    "scratch is kept",
+                )
+                info = None
+            if info is None:
                 return None
             planned.append(
                 _Planned(node.path, node.kind == NodeKind.DIRECTORY, info.st_mtime_ns, info.st_size)
@@ -471,7 +481,14 @@ def _delete_planned(
         parent = target.parent.resolve()
         try:
             info = os.lstat(target)
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            log_and_continue(
+                _LOG,
+                exc,
+                reason=f"merged_worktree_disposal: {target} is already gone, so there is "
+                "nothing to delete",
+                level=logging.DEBUG,
+            )
             continue
         except OSError:
             kept.append(item.path)
@@ -512,8 +529,14 @@ def _remove_empty_parents(worktree: Path) -> None:
         try:
             (worktree / relative).rmdir()
         except OSError as exc:
-            _LOG.debug("%s: kept: %s", relative, exc)
-            return
+            log_and_continue(
+                _LOG,
+                exc,
+                reason=f"merged_worktree_disposal: {relative} is not an empty directory, so it "
+                "and its parent stay",
+                level=logging.DEBUG,
+            )
+            break
 
 
 def _with_scratch(worktree: Path, leftovers: tuple[str, ...]) -> tuple[str, ...]:

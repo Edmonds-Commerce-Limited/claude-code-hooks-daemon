@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.core import branch_inventory, branch_keep
 from claude_code_hooks_daemon.core.active_wip import (
     ActiveWipError,
     ActiveWipNotLedgered,
+    WriteResult,
     clear_active_wip,
     clear_ledger_on_merge,
     clear_orphaned_ledger_entries,
@@ -1083,14 +1084,21 @@ def clear_release_ledger(repo: Path, config: BranchesConfig, name: str) -> str |
     """
     if not matches_any_glob(name, [RELEASE_GLOB]):
         return None
+    written: WriteResult | None
     try:
         written = clear_active_wip(repo, name, "branch-cleanup", remote=config.remote)
-    except ActiveWipNotLedgered:
-        return None
+    except ActiveWipNotLedgered as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{name} has no active-wip entry, so there is nothing to clear for it",
+            level=logging.DEBUG,
+        )
+        written = None
     except ActiveWipError as exc:
         logger.warning("branch cleanup: the active-wip entry of %s was not cleared: %s", name, exc)
         return f"{name} was deleted but its active-wip ledger entry was not cleared: {exc}"
-    if written.pushed:
+    if written is None or written.pushed:
         return None
     logger.warning("branch cleanup: the active-wip clear of %s was not pushed", name)
     return (
