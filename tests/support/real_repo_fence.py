@@ -22,6 +22,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -112,6 +113,23 @@ class RealRepoFence:
                 "(ProjectContext, or the handler's project root override). See "
                 "tests/support/real_repo_fence.py."
             )
+
+
+HYGIENE_THREAD_NAME = branch_hygiene_runner.HYGIENE_THREAD_NAME
+
+
+def join_hygiene_threads(timeout: float) -> list[str]:
+    """Wait for every background hygiene thread to finish; name those still running.
+
+    A run a test started on a tmp project must end with that test. Left running, it
+    calls ``subprocess.run`` and git while a later test has it patched, consuming that
+    test's finite ``side_effect`` list. ``timeout`` is the total wait.
+    """
+    deadline = time.monotonic() + timeout
+    for thread in threading.enumerate():
+        if thread.name == HYGIENE_THREAD_NAME:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    return [t.name for t in threading.enumerate() if t.name == HYGIENE_THREAD_NAME]
 
 
 _installed: RealRepoFence | None = None

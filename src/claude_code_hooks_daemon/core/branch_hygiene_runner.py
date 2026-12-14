@@ -366,8 +366,12 @@ def run_owner_cleanup(
     return removal
 
 
+#: The name of the thread a background run executes on.
+HYGIENE_THREAD_NAME: Final[str] = "branch-hygiene"
+
+
 def _background(job: Callable[[], None]) -> None:
-    threading.Thread(target=job, name="branch-hygiene", daemon=True).start()
+    threading.Thread(target=job, name=HYGIENE_THREAD_NAME, daemon=True).start()
 
 
 class HygieneRunner:
