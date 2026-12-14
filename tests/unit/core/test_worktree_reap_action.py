@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.core.worktree_reaping import (
 )
 from claude_code_hooks_daemon.core.worktree_reaping import reap_worktree as _reap_worktree
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
+from tests.support.git_fixtures import git_setup_timeout
 
 _Completed = subprocess.CompletedProcess[str]
 
@@ -84,7 +85,7 @@ def reap_worktree(
             "branch",
             "-d",
             branch,
-            timeout=Timeout.GIT_CONTEXT,
+            timeout=git_setup_timeout(),
         )
         return None if done.returncode == 0 else done.stderr.strip()
 
