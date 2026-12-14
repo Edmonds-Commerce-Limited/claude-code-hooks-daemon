@@ -133,6 +133,8 @@ class TestTheDetachedHeadGuardIsJudgedInTheFixture:
         assert payload, "the wrapper printed no response: the daemon was not reached"
         assert "error" not in payload, payload
         assert decision in ("allow", ""), (decision, text[:300])
+        # A fail-open wrapper reply also carries no decision; its note names the daemon as absent.
+        assert "not running" not in text and "not installed" not in text, text[:300]
         assert "R-GIT-COMMIT-DETACHED-HEAD" not in text, (decision, text[:300])
 
     def test_a_commit_on_the_detached_fixture_is_denied_by_that_guard(
