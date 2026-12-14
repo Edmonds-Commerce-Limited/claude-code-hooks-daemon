@@ -173,9 +173,31 @@ class TestEvidenceKeepsTheWorktree:
         for relative, text in _EVIDENCE.items():
             assert (wt / relative).read_text(encoding="utf-8") == text
 
-    def test_disposable_output_alone_is_still_removed(self, tmp_path: Path, route: str) -> None:
-        """The positive control: the same route removes a worktree holding only a venv."""
+    def test_environment_and_cache_output_is_kept_too(self, tmp_path: Path, route: str) -> None:
+        """No output is deleted unasked: it may hide a nested repository."""
         repo, wt = _world(tmp_path, {".venv/lib/x.py": "x", "__pycache__/m.pyc": "c"})
+        _ROUTES[route](repo, wt)
+        assert (wt / ".venv" / "lib" / "x.py").read_text(encoding="utf-8") == "x"
+
+    def test_a_nested_repository_with_an_unpushed_commit_survives(
+        self, tmp_path: Path, route: str
+    ) -> None:
+        repo, wt = _world(tmp_path, {})
+        nested = wt / ".venv" / "src" / "lib"
+        nested.mkdir(parents=True)
+        _git(nested, "init", "-q", "-b", "main")
+        (nested / "only-copy.txt").write_text("unpushed\n", encoding="utf-8")
+        _git(nested, "add", "only-copy.txt")
+        _git(nested, "commit", "-q", "-m", "unpushed work")
+        _ROUTES[route](repo, wt)
+        assert (nested / "only-copy.txt").read_text(encoding="utf-8") == "unpushed\n"
+        assert _git(nested, "log", "-1", "--format=%s") == "unpushed work"
+
+    def test_a_worktree_with_nothing_but_expired_scratch_is_still_removed(
+        self, tmp_path: Path, route: str
+    ) -> None:
+        """The positive control: a worktree holding no ignored output at all goes."""
+        repo, wt = _world(tmp_path, {})
         _ROUTES[route](repo, wt)
         assert not wt.exists()
 

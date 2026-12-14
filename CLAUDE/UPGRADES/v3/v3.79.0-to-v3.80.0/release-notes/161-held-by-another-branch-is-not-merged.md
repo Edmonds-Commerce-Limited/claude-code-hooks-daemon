@@ -18,8 +18,13 @@
   live, but only when the branch tip is an ancestor of the remote default, read again immediately before the
   removal. A branch merged only into an integration line keeps its worktree (the branch ref may still be deleted
   where the default-judged proof allows). A worktree on the default or an integration line is never disposed.
-- Disposal of a merged worktree's leftovers is narrower: only scratch past its time-to-live and known regenerable
-  output (virtual environments, caches, build directories) go with it. Any other ignored or untracked path, and any
-  modified tracked file, keeps the worktree and is reported. Reports and out files are no longer deleted.
+- Disposal of a merged worktree's leftovers is narrower: only scratch past its time-to-live goes with it. Any other
+  ignored or untracked path, and any modified tracked file, keeps the worktree and is reported. Reports and out
+  files are no longer deleted, and neither is any environment or cache directory (`.venv/`, `venv/`,
+  `node_modules/`, caches, build output): such a directory can hold a nested git repository with commits that exist
+  nowhere else, so it keeps the worktree. The daemon's own runtime directories (`untracked/cache-sidecar/`,
+  `untracked/bin/`, `untracked/relay-repair/`) also keep it. Every automatic removal route uses this one rule.
+- A failed `worktree add` no longer deletes a directory that was already at the target path before the add; only
+  debris the add itself made is cleared.
 - If cleanup now keeps a branch it used to remove, merge it into the default branch, or delete it by hand after
   checking nothing is lost.

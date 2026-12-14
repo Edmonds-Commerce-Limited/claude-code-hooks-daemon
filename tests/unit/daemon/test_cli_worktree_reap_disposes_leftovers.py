@@ -47,7 +47,7 @@ def _git_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """``main`` plus a merged linked worktree holding three kinds of untracked leftovers."""
+    """``main`` plus a merged linked worktree holding one expired scratch note."""
     path = tmp_path / "repo"
     path.mkdir()
     _git(path, "init", "-b", "main")
@@ -71,10 +71,10 @@ def repo(tmp_path: Path) -> Path:
     scratch = worktree / "untracked" / "scratch" / "s-20261101T000000Z-abcdefgh" / "notes.md"
     scratch.parent.mkdir(parents=True)
     scratch.write_text("scratch note\n", encoding="utf-8")
-    store = worktree / "untracked" / "qa" / "out.json"
-    store.parent.mkdir(parents=True)
-    store.write_text("{}\n", encoding="utf-8")
     return path
+
+
+_NOTE = Path("untracked/scratch/s-20261101T000000Z-abcdefgh/notes.md")
 
 
 def _worktree(repo: Path) -> Path:
@@ -108,7 +108,7 @@ def test_a_merged_worktree_with_leftovers_is_removed_with_its_branch_and_events(
     events = _events(repo)
     assert len(events) == 1
     assert events[0]["reason"] == "merged-worktree"
-    assert events[0]["files"] == 2
+    assert events[0]["files"] == 1
     assert "REAPED" in capsys.readouterr().out
 
 
@@ -184,7 +184,7 @@ def test_branch_sweep_clean_apply_disposes_the_same_way(repo: Path) -> None:
 def test_a_live_process_inside_the_worktree_refuses(repo: Path) -> None:
     inside = _worktree(repo) / "untracked" / "scratch"
     assert _reap(repo, {42: inside}) == 1
-    assert (_worktree(repo) / "untracked" / "qa" / "out.json").read_text() == "{}\n"
+    assert (_worktree(repo) / _NOTE).read_text() == "scratch note\n"
     assert _NAME in _git(repo, "branch", "--list", _NAME)
     assert _events(repo) == []
 
@@ -192,7 +192,7 @@ def test_a_live_process_inside_the_worktree_refuses(repo: Path) -> None:
 def test_a_git_lock_refuses(repo: Path) -> None:
     _git(repo, "worktree", "lock", str(_worktree(repo)))
     assert _reap(repo) == 1
-    assert (_worktree(repo) / "untracked" / "qa" / "out.json").exists()
+    assert (_worktree(repo) / _NOTE).exists()
     assert _events(repo) == []
 
 

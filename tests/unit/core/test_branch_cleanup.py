@@ -181,13 +181,13 @@ class TestLockRegeneratedBlockers:
         path = _lock_pair_branch(repo, "f1", "svc/api", "composer.json", "composer.lock")
         (path / "svc/api/vendor/pkg").mkdir(parents=True)
         (path / "svc/api/vendor/pkg/a.php").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ()
 
     def test_without_the_lock_it_still_blocks(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f2", "svc/api", "composer.json", None)
         (path / "svc/api/vendor").mkdir(parents=True)
         (path / "svc/api/vendor/a.php").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ("svc/api/vendor/",)
+        assert worktree_blockers(path, _REGENERABLE) == ("svc/api/vendor/",)
 
     def test_a_vendor_dir_holding_a_tracked_file_still_blocks(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f3", "svc", "composer.json", "composer.lock")
@@ -196,19 +196,19 @@ class TestLockRegeneratedBlockers:
         _git(path, "add", "-f", "svc/vendor/mine.php")
         _git(path, "commit", "-m", "track a vendor file")
         (path / "svc/vendor/extra.php").write_text("y\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ("svc/vendor/extra.php",)
+        assert worktree_blockers(path, _REGENERABLE) == ("svc/vendor/extra.php",)
 
     def test_node_modules_at_depth_three_is_regenerable(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f4", "a/b/c", "package.json", "package-lock.json")
         (path / "a/b/c/node_modules/x").mkdir(parents=True)
         (path / "a/b/c/node_modules/x/i.js").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ()
 
     def test_a_vendor_dir_holding_a_nested_git_clone_still_blocks(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f6", "svc", "composer.json", "composer.lock")
         (path / "svc/vendor/pkg/.git").mkdir(parents=True)
         (path / "svc/vendor/pkg/a.php").write_text("x\n", encoding="utf-8")
-        blockers = worktree_blockers(path, [])
+        blockers = worktree_blockers(path, _REGENERABLE)
         assert blockers
         assert all(b.startswith("svc/vendor/") for b in blockers)
 
@@ -217,14 +217,14 @@ class TestLockRegeneratedBlockers:
         gem = _track_beside_bundle(path)
         gem.mkdir(parents=True)
         (gem / "foo.rb").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ()
 
     def test_a_bundler_git_gem_clone_five_levels_down_still_blocks(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f8", "svc", "Gemfile", "Gemfile.lock", _BUNDLE_IGNORE)
         gem = _track_beside_bundle(path)
         (gem / ".git").mkdir(parents=True)
         (gem / "foo.rb").write_text("x\n", encoding="utf-8")
-        blockers = worktree_blockers(path, [])
+        blockers = worktree_blockers(path, _REGENERABLE)
         assert blockers
         assert all(b.startswith("svc/vendor/bundle/") for b in blockers)
 
@@ -259,7 +259,7 @@ class TestLockRegeneratedBlockers:
         _git(path, "commit", "-m", "ignore logs")
         (path / "notes.log").write_text("x\n", encoding="utf-8")
         with patch.object(branch_cleanup, "_lock_regenerated") as lock_regenerated:
-            blockers = worktree_blockers(path, [])
+            blockers = worktree_blockers(path, _REGENERABLE)
         lock_regenerated.assert_not_called()
         assert blockers == ("notes.log",)
 
@@ -267,7 +267,7 @@ class TestLockRegeneratedBlockers:
         path = _lock_pair_branch(repo, "f5", "svc", "composer.json", "composer.lock")
         (path / "untracked/scratch").mkdir(parents=True)
         (path / "untracked/scratch/n.md").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ("untracked/scratch/",)
+        assert worktree_blockers(path, _REGENERABLE) == ("untracked/scratch/",)
 
 
 class TestWorktreeBlockers:
@@ -286,35 +286,28 @@ class TestWorktreeBlockers:
         (build / "hooks-screen-x86_64-unknown-linux-musl").write_text("x\n", encoding="utf-8")
         return path
 
-    def test_screen_build_output_is_not_a_blocker_in_a_self_install(self, repo: Path) -> None:
+    def test_the_daemons_own_runtime_stores_are_never_let_through(self, repo: Path) -> None:
+        """The self-install runtime list is advice: it holds files that are not rebuilt."""
         path = self._feat_with_screen_build(repo)
-        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
-            assert worktree_blockers(path, _REGENERABLE) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ("untracked/screen-build/",)
 
-    def test_screen_build_output_blocks_in_a_client_project(self, repo: Path) -> None:
-        path = self._feat_with_screen_build(repo)
-        with patch.object(branch_cleanup, "is_self_install_mode", return_value=False):
-            assert worktree_blockers(path, _REGENERABLE) == ("untracked/screen-build/",)
-
-    def test_the_staleness_cache_is_not_a_blocker_in_a_self_install(self, repo: Path) -> None:
+    def test_the_staleness_cache_is_a_blocker_too(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
         (path / "untracked" / "contract_staleness_cache.json").write_text("{}\n", encoding="utf-8")
-        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
-            assert worktree_blockers(path, _REGENERABLE) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ("untracked/contract_staleness_cache.json",)
 
-    def test_a_sibling_of_the_build_output_still_blocks(self, repo: Path) -> None:
+    def test_a_sibling_of_the_build_output_blocks(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         (path / "untracked" / "screen-build-notes").mkdir(parents=True)
         (path / "untracked" / "screen-build-notes" / "n.md").write_text("x\n", encoding="utf-8")
         (path / "untracked" / "screen-build.md").write_text("x\n", encoding="utf-8")
-        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
-            assert worktree_blockers(path, _REGENERABLE) == (
-                "untracked/screen-build-notes/",
-                "untracked/screen-build.md",
-            )
+        assert worktree_blockers(path, _REGENERABLE) == (
+            "untracked/screen-build-notes/",
+            "untracked/screen-build.md",
+        )
 
     def test_scratch_notes_block(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
@@ -574,18 +567,27 @@ class TestCleanSweep:
         assert report.deleted == ()
         assert {"release/1", "release/2"} <= _branches(repo)
 
-    def test_removes_a_clean_worktree_with_only_regenerable_files(
+    def test_removes_a_clean_worktree_with_nothing_ignored(
         self, repo: Path, tmp_path: Path
     ) -> None:
+        _merged(repo, "feat")
+        _publish_default(repo)
+        path = _worktree(repo, "feat")
+        report = clean_sweep(repo, _CONFIG, dry_run=False)
+        assert report.removed_worktrees == (path,)
+        assert not path.exists()
+        assert report.deleted == ("feat",)
+
+    def test_keeps_a_worktree_holding_cache_output(self, repo: Path, tmp_path: Path) -> None:
+        """No output is deleted unasked: a cache directory may hide a nested repository."""
         _merged(repo, "feat")
         _publish_default(repo)
         path = _worktree(repo, "feat")
         (path / "__pycache__").mkdir()
         (path / "__pycache__" / "x.pyc").write_bytes(b"x")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
-        assert report.removed_worktrees == (path,)
-        assert not path.exists()
-        assert report.deleted == ("feat",)
+        assert report.removed_worktrees == ()
+        assert (path / "__pycache__" / "x.pyc").read_bytes() == b"x"
 
     def test_keeps_a_merged_worktree_holding_a_non_regenerable_ignored_file(
         self, repo: Path, tmp_path: Path

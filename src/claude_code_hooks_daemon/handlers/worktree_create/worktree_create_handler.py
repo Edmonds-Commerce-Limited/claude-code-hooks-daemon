@@ -683,6 +683,9 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         registration_preexisted = (
             WorktreeCreateHandler._registration_at(cwd, path).present is not False
         )
+        # A directory already at the path (or one that cannot be statted) is not debris of
+        # this add, whatever git does with it: the undo never deletes it.
+        directory_preexisted = path_exists(path, unreadable_means=True)
         error = WorktreeCreateHandler._add_once(
             cwd,
             path,
@@ -693,6 +696,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             start_point,
             expected_tip,
             registration_preexisted,
+            directory_preexisted,
         )
         if error is None:
             return expected_tip
@@ -711,6 +715,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 start_point,
                 expected_tip,
                 registration_preexisted,
+                directory_preexisted,
             )
             if retry_error is None:
                 return expected_tip
@@ -729,6 +734,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         start_point: str | None = None,
         expected_tip: str | None = None,
         registration_preexisted: bool = False,
+        directory_preexisted: bool = False,
     ) -> _WorktreeAddError | None:
         """One ``git worktree add`` on a freshly load-scaled budget; undo it on failure.
 
@@ -754,7 +760,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 load,
             )
         left = WorktreeCreateHandler._undo_failed_add(
-            cwd, path, branch, branch_preexisted, expected_tip, registration_preexisted
+            cwd,
+            path,
+            branch,
+            branch_preexisted,
+            expected_tip,
+            registration_preexisted,
+            directory_preexisted=directory_preexisted,
         )
         error = _WorktreeAddError(result.returncode, result.args, result.stdout, result.stderr)
         error.left_behind = left
@@ -794,8 +806,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         branch_preexisted: bool,
         expected_tip: str | None = None,
         registration_preexisted: bool = False,
+        *,
+        directory_preexisted: bool = False,
     ) -> str:
         """Remove what a failed ``git worktree add`` may have left behind.
+
+        A directory that existed before the add (``directory_preexisted``) is never
+        deleted here, registered or not: it is not this call's to remove.
 
         Only what this call created: the worktree registered at ``path`` (see
         :meth:`_owns_registration`: none existed before the add, and its HEAD is still the
@@ -828,6 +845,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             )
             if (
                 not registration_preexisted
+                and not directory_preexisted
                 and WorktreeCreateHandler._remove_unregistered_directory(cwd, path)
             ):
                 logger.info("worktree_create: removed the partial directory at %s", path)

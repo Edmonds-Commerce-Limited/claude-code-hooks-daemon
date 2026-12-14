@@ -22,6 +22,8 @@ from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
 
 #: Two days on: the scratch these fixtures build is past the 24h scratch TTL at this time.
 _TWO_DAYS = 48 * 3600
+#: The one file the ``worktree`` fixture leaves: expired scratch, the only output that goes.
+_SCRATCH_FILE = Path("untracked/scratch/s-x/entry/a.txt")
 
 
 def merged_leftovers_disposable(worktree: Path, blockers: tuple[str, ...], **kwargs: Any) -> bool:
@@ -72,8 +74,6 @@ def worktree(tmp_path: Path) -> Path:
     _git(main, "worktree", "add", "-q", "-b", "wt", str(wt))
     (wt / "untracked" / "scratch" / "s-x" / "entry").mkdir(parents=True)
     (wt / "untracked" / "scratch" / "s-x" / "entry" / "a.txt").write_text("in ttl")
-    (wt / ".venv" / "lib").mkdir(parents=True)
-    (wt / ".venv" / "lib" / "v.py").write_text("venv")
     return wt
 
 
@@ -112,13 +112,12 @@ class TestDispose:
         )
         assert result.deleted is True
         assert not (worktree / "untracked").exists()
-        assert not (worktree / ".venv").exists()
         assert (worktree / "tracked.txt").exists()
         lines = [json.loads(line) for line in events.read_text().splitlines()]
         assert len(lines) == 1
         assert lines[0]["event"] == "worktree-leftovers-delete"
         assert lines[0]["path"] == str(worktree)
-        assert lines[0]["files"] == 2
+        assert lines[0]["files"] == 1
         assert lines[0]["reason"] == "merged-worktree"
         assert not (tmp_path / "scratch-archive").exists()
 
@@ -225,7 +224,7 @@ class TestOnlyKnownOutputGoes:
         assert result.deleted is False
         assert "neither disposable output nor scratch" in result.lines[0]
         assert report.read_text() == "report"
-        assert (worktree / ".venv" / "lib" / "v.py").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
     def test_a_non_regenerable_untracked_ignored_out_file_is_not_disposable(
         self, worktree: Path
@@ -241,9 +240,7 @@ class TestOnlyKnownOutputGoes:
         assert result.deleted is False
         assert (worktree / "commit-msg.txt").exists()
 
-    def test_expired_scratch_and_a_venv_are_still_removed(
-        self, worktree: Path, tmp_path: Path
-    ) -> None:
+    def test_expired_scratch_is_still_removed(self, worktree: Path, tmp_path: Path) -> None:
         result = dispose_leftovers(
             worktree,
             events_path=tmp_path / "e.jsonl",
@@ -252,11 +249,27 @@ class TestOnlyKnownOutputGoes:
         )
         assert result.deleted is True
         assert not (worktree / "untracked" / "scratch").exists()
-        assert not (worktree / ".venv").exists()
+
+    @pytest.mark.parametrize("home", [".venv", "venv", "node_modules"])
+    def test_an_environment_directory_keeps_the_worktree(
+        self, worktree: Path, tmp_path: Path, home: str
+    ) -> None:
+        (worktree / home / "lib").mkdir(parents=True)
+        (worktree / home / "lib" / "v.py").write_text("venv")
+        exclude = Path(
+            _git_out(worktree, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+        )
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(f"{home}/\n")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert (worktree / home / "lib" / "v.py").read_text() == "venv"
 
 
 class TestBuildOutputIsOnlyTheTopLevelOne:
-    """``build/`` and ``dist/`` are disposable at the worktree top, never nested."""
+    """``build/`` and ``dist/`` keep the worktree, at the top and nested alike."""
 
     @staticmethod
     def _ignore_everywhere(worktree: Path, name: str) -> None:
@@ -267,7 +280,7 @@ class TestBuildOutputIsOnlyTheTopLevelOne:
         exclude.write_text(f"{name}/\n")
 
     @pytest.mark.parametrize("name", ["build", "dist"])
-    def test_a_top_level_directory_is_disposable(
+    def test_a_top_level_directory_keeps_the_worktree(
         self, worktree: Path, tmp_path: Path, name: str
     ) -> None:
         self._ignore_everywhere(worktree, name)
@@ -276,8 +289,8 @@ class TestBuildOutputIsOnlyTheTopLevelOne:
         result = dispose_leftovers(
             worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
         )
-        assert result.deleted is True
-        assert not (worktree / name).exists()
+        assert result.deleted is False
+        assert (worktree / name / "out.bin").read_text() == "out"
 
     @pytest.mark.parametrize("name", ["build", "dist"])
     def test_a_nested_directory_keeps_the_worktree(
@@ -292,7 +305,7 @@ class TestBuildOutputIsOnlyTheTopLevelOne:
         )
         assert result.deleted is False
         assert (nested / "file").read_text() == "hand made"
-        assert (worktree / ".venv" / "lib" / "v.py").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
 
 class TestTheMergeIsProvedAtDisposal:
@@ -306,7 +319,7 @@ class TestTheMergeIsProvedAtDisposal:
         )
         assert result.deleted is False
         assert "not merged" in result.lines[0]
-        assert (worktree / ".venv").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
     def test_a_plan_gone_stale_refuses(self, worktree: Path, tmp_path: Path) -> None:
         """Merged when planned; the remote default moved back before the deletion."""
@@ -320,7 +333,7 @@ class TestTheMergeIsProvedAtDisposal:
             prove_merged=proof,
         )
         assert result.deleted is False
-        assert (worktree / ".venv").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
     def test_merged_only_into_an_integration_line_refuses(
         self, worktree: Path, tmp_path: Path
@@ -342,7 +355,7 @@ class TestTheMergeIsProvedAtDisposal:
             prove_merged=_real_proof(worktree),
         )
         assert result.deleted is False
-        assert (worktree / ".venv").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
     def test_a_worktree_on_an_integration_line_is_never_disposed(
         self, worktree: Path, tmp_path: Path
@@ -356,7 +369,7 @@ class TestTheMergeIsProvedAtDisposal:
         )
         assert result.deleted is False
         assert "integration line" in result.lines[0]
-        assert (worktree / ".venv").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
     def test_a_worktree_on_the_default_is_never_disposed(
         self, worktree: Path, tmp_path: Path
@@ -372,7 +385,7 @@ class TestTheMergeIsProvedAtDisposal:
         )
         assert result.deleted is False
         assert "default" in result.lines[0]
-        assert (worktree / ".venv").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
 
 def _scripted_git(replies: dict[str, int]) -> Callable[..., subprocess.CompletedProcess[str]]:
@@ -434,7 +447,7 @@ class TestAProofGitFailureRefusesTheDisposal:
         )
         assert result.deleted is False
         assert "not proven merged" in result.lines[0]
-        assert (worktree / ".venv" / "lib" / "v.py").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
         assert (worktree / "untracked" / "scratch").exists()
 
 
@@ -505,9 +518,11 @@ class TestOnlyNarrowOutputGoesNotReports:
         assert result.deleted is False
         assert kept in result.lines[0]
         assert report.read_text() == "evidence"
-        assert (worktree / ".venv" / "lib" / "v.py").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
-    def test_caches_and_dependencies_still_go(self, worktree: Path, tmp_path: Path) -> None:
+    def test_caches_and_dependencies_keep_the_worktree_too(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
         (worktree / "node_modules" / "p").mkdir(parents=True)
         (worktree / "node_modules" / "p" / "i.js").write_text("x")
         (worktree / "pkg" / "__pycache__").mkdir(parents=True)
@@ -520,9 +535,9 @@ class TestOnlyNarrowOutputGoesNotReports:
         result = dispose_leftovers(
             worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
         )
-        assert result.deleted is True
-        assert not (worktree / "node_modules").exists()
-        assert not (worktree / "pkg" / "__pycache__").exists()
+        assert result.deleted is False
+        assert (worktree / "node_modules" / "p" / "i.js").read_text() == "x"
+        assert (worktree / "pkg" / "__pycache__" / "m.pyc").read_text() == "x"
 
 
 class TestALiveWorktreeIsKept:
@@ -530,12 +545,12 @@ class TestALiveWorktreeIsKept:
         result = dispose_leftovers(
             worktree,
             events_path=tmp_path / "e.jsonl",
-            process_cwds=lambda: {9: worktree / ".venv" / "lib"},
+            process_cwds=lambda: {9: worktree / "untracked" / "scratch"},
             prove_merged=_real_proof(worktree),
         )
         assert result.deleted is False
         assert "live process" in result.lines[0]
-        assert (worktree / ".venv" / "lib" / "v.py").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
 
 
 _MARKER_CASES = [

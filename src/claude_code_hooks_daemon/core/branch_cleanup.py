@@ -58,7 +58,7 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     delete_branches,
     matches_any_glob,
 )
-from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir, is_self_install_mode
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -81,7 +81,6 @@ from claude_code_hooks_daemon.utils.path_containment import (
     path_relative_to,
 )
 from claude_code_hooks_daemon.utils.regenerable_paths import (
-    SELF_INSTALL_RUNTIME_STORES,
     clone_probe_globs,
     is_loose_untracked_entry,
     is_regenerable,
@@ -472,14 +471,14 @@ WorktreeBlockersFn = Callable[[Path, Sequence[str]], tuple[str, ...]]
 
 
 def removal_regenerable() -> tuple[str, ...]:
-    """The ONLY ignored output a removal of a worktree may delete unasked (Plan 00665 O10).
+    """The ignored output a removal of a worktree may delete unasked: none (Plan 00665 O10).
 
-    Every automatic worktree removal judges the worktree's content against this narrow
-    disposal list (environments, caches, build output), never against
-    ``branches.cleanup_after_merge.regenerable``, whose wider list also covers reports
-    and evidence a merged worktree may hold the only copy of. Any other ignored or
-    untracked path keeps the worktree. The wide list may still be shown as advice; it
-    must never gate a removal.
+    Every automatic worktree removal judges the worktree's content against this list,
+    never against ``branches.cleanup_after_merge.regenerable``, whose wide list covers
+    reports and evidence a merged worktree may hold the only copy of. The list is empty:
+    an environment or cache directory can hold a nested git repository with unpushed
+    commits, so any ignored or untracked path beyond past-TTL scratch keeps the worktree.
+    The wide list may still be shown as advice; it must never gate a removal.
     """
     from claude_code_hooks_daemon.core.merged_worktree_disposal import DISPOSABLE_OUTPUT
 
@@ -621,22 +620,22 @@ def worktree_blocker_groups(
         return ((*dirty, f"<git ls-files failed: {ignored.stderr.strip()}>"), ())
     entries = [e for line in ignored.stdout.splitlines() if line for e in _expand(path, line)]
     main = _main_checkout(path)
-    # The daemon's runtime sits in <project>/untracked/ only when the checkout is
-    # the daemon itself; in a client those names are the project's own files.
-    runtime = SELF_INSTALL_RUNTIME_STORES if is_self_install_mode(path) else ()
+    # The daemon's own runtime stores (SELF_INSTALL_RUNTIME_STORES) are advice only: one
+    # of them holds evidence that is not rebuilt, so none passes this gate.
     undecided = [
         entry
         for entry in entries
         if not _is_symlink(path, entry)
         and not _only_main_links(path, entry, main)
         and not is_regenerable(entry, regenerable)
-        and not is_regenerable(entry, runtime)
         and not _holds_nothing(path, entry)
         and not _is_generated_daemon_env(path, entry)
     ]
-    # Only a directory can be a package manager's output, so the committed tree
-    # is read for the lock pairs only when one is still undecided.
-    rebuilt = _lock_regenerated(path) if any(e.endswith("/") for e in undecided) else ()
+    # Only a directory can be a package manager's output, so the committed tree is read
+    # for the lock pairs only when one is still undecided. An empty list declares nothing
+    # regenerable, so the lock pairs are not consulted either.
+    has_directory = any(e.endswith("/") for e in undecided)
+    rebuilt = _lock_regenerated(path) if regenerable and has_directory else ()
     kept = [entry for entry in undecided if not under_any(entry, rebuilt)]
     return tuple(dirty), tuple(_judge_seeded_copies(path, kept))
 

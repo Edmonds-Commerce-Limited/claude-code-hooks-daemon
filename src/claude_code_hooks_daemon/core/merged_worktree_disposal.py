@@ -58,26 +58,12 @@ _REPO_WALK_BUDGET: Final[int] = 200_000
 _BARE_REPO_NAMES: Final[frozenset[str]] = frozenset({"HEAD", "objects", "refs"})
 #: ``git symbolic-ref --quiet`` exits 1 when HEAD is not a symbolic ref (a detached HEAD).
 _NOT_A_SYMBOLIC_REF: Final[int] = 1
-#: The only ignored output disposal deletes besides expired scratch: environments, caches
-#: and build output, each rebuilt from what is committed. ``build/`` and ``dist/`` count at
-#: the worktree top only: a nested one may be hand made. Deliberately narrower than
-#: ``cleanup_after_merge.regenerable``, which also lists reports and evidence (logs,
-#: config-changes, acceptance, spend-ledger, cache-sidecar) that a merged worktree may
-#: hold the only copy of. Dialect: :mod:`claude_code_hooks_daemon.utils.regenerable_paths`.
-DISPOSABLE_OUTPUT: Final[tuple[str, ...]] = (
-    ".venv/",
-    "venv/",
-    "untracked/venv-*/",
-    "node_modules/",
-    "__pycache__/",
-    ".pytest_cache/",
-    ".mypy_cache/",
-    ".ruff_cache/",
-    "*.egg-info/",
-    "/build/",
-    "/dist/",
-    "/.coverage",
-)
+#: The ignored output disposal deletes besides expired scratch: none. An environment or
+#: cache directory can hold a nested git repository (an editable install, a vendored
+#: clone) whose commits exist nowhere else, and a walk that proves otherwise cannot be
+#: made sound under a deadline, so any ignored or untracked content beyond past-TTL
+#: scratch keeps the worktree. Dialect: :mod:`claude_code_hooks_daemon.utils.regenerable_paths`.
+DISPOSABLE_OUTPUT: Final[tuple[str, ...]] = ()
 
 
 @dataclass(frozen=True)

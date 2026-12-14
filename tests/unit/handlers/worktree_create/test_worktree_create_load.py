@@ -352,6 +352,42 @@ class TestUnregisteredPartialDirectory:
             left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
         assert str(path) in left
 
+    def test_a_directory_that_existed_before_the_add_is_never_deleted(self, repo: Path) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        path.mkdir(parents=True)
+        (path / "hand-written.txt").write_text("mine", encoding="utf-8")
+
+        left = WorktreeCreateHandler._undo_failed_add(
+            str(repo), path, "wb", False, _tip(repo), directory_preexisted=True
+        )
+
+        assert (path / "hand-written.txt").read_text(encoding="utf-8") == "mine"
+        assert str(path) in left
+
+    def test_a_failed_add_into_an_unregistered_existing_directory_keeps_it(
+        self, repo: Path
+    ) -> None:
+        """git refuses a non-empty path, and the undo of that refusal must not delete it."""
+        path = repo / ".claude" / "worktrees" / "w"
+        path.mkdir(parents=True)
+        (path / "hand-written.txt").write_text("mine", encoding="utf-8")
+
+        with pytest.raises(subprocess.CalledProcessError):
+            WorktreeCreateHandler._git_worktree_add(str(repo), path, "wb")
+
+        assert (path / "hand-written.txt").read_text(encoding="utf-8") == "mine"
+
+    def test_a_directory_made_by_the_add_itself_is_still_cleared(self, repo: Path) -> None:
+        """The control: a path that was absent before the add is debris once it fails."""
+        path = repo / ".claude" / "worktrees" / "w"
+        path.parent.mkdir(parents=True)
+        with (
+            patch(f"{_HANDLER_MODULE}.run_git", side_effect=_timed_out_add),
+            pytest.raises(subprocess.CalledProcessError),
+        ):
+            WorktreeCreateHandler._git_worktree_add(str(repo), path, "wb")
+        assert not path.exists()
+
     def test_a_missing_directory_is_not_an_error(self, repo: Path) -> None:
         path = repo / ".claude" / "worktrees" / "never-made"
         assert (
