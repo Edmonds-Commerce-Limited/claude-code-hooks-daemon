@@ -979,6 +979,7 @@ def classify_branch(
         line_names=line_names,
         batch={name, *other_candidates},
         refusals=keep_rules,
+        ignore_checkouts=ignore_worktree,
     )
     decision = decide(None)
     if not (decision.allowed and decision.proof == "default") and remote_listing is not None:
@@ -1094,6 +1095,7 @@ def _local_decision(
     line_names: Sequence[str],
     batch: Collection[str],
     refusals: Sequence[Callable[[str], str | None]],
+    ignore_checkouts: bool = False,
 ) -> DeleteDecision:
     """``name``'s verdict from the one delete decision over the whole batch, local scope.
 
@@ -1131,6 +1133,7 @@ def _local_decision(
         scope=Scope.LOCAL,
         live_tips=heads,
         refusals=refusals,
+        ignore_checkouts=ignore_checkouts,
     )[name]
 
 

@@ -260,8 +260,13 @@ def decide_deletions(
     live_tips: Mapping[str, str] | None,
     live_check: LiveCheck | None = None,
     refusals: Sequence[Callable[[str], str | None]] = (),
+    ignore_checkouts: bool = False,
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
+
+    ``ignore_checkouts`` judges the proof as if no worktree held a branch. It exists
+    only so a refusal can say what would prove the branch once its checkout is gone;
+    no deletion may be made from such a verdict.
 
     ``refusals`` are per-branch keep rules (R3), each ``name -> reason or None``, asked
     after the built-in never-a-candidate names; the first reason refuses the branch.
@@ -276,7 +281,7 @@ def decide_deletions(
     tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
     if tracking is None:
         return {name: _refuse(name, "git could not list the refs") for name in names}
-    checkouts = _checkouts(repo)
+    checkouts = {} if ignore_checkouts else _checkouts(repo)
     if checkouts is None:
         return {name: _refuse(name, "git could not list the worktrees") for name in names}
     if scope is Scope.LOCAL and has_no_remote(repo):
