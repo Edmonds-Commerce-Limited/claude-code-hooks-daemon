@@ -1747,7 +1747,7 @@ def ledger_reserved_creation(repo: Path, config: BranchesConfig, name: str) -> s
     # A local copy of a line that already lives on the remote (``develop`` tracking
     # ``origin/develop``) is not new work. An unreadable remote proves nothing: ledger it.
     with live_read_run():
-        live = read_live_remote(repo, config.remote)
+        live = read_live_remote(repo, config.remote, timeout=Timeout.GIT_HOOK_LS_REMOTE)
     if live is not None and name in live.heads:
         return None
     try:

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_creation
 from claude_code_hooks_daemon.core.active_wip import ActiveWipError, active_wip_entries
 from claude_code_hooks_daemon.core.branch_creation import (
@@ -140,6 +141,21 @@ def test_a_plain_switch_or_checkout_of_a_remote_line_is_not_a_creation() -> None
 
     assert created_branches("git switch develop") == []
     assert created_branches("git checkout develop") == []
+
+
+def test_the_pre_tool_use_remote_read_uses_the_hook_time_timeout(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[float] = []
+    real = branch_creation.read_live_remote
+
+    def recording(directory: Path, remote: str, *, timeout: float) -> object:
+        seen.append(timeout)
+        return real(directory, remote, timeout=timeout)
+
+    monkeypatch.setattr(branch_creation, "read_live_remote", recording)
+    ledger_reserved_creation(repo, _guard(repo)._branches, "epic/new")
+    assert seen == [Timeout.GIT_HOOK_LS_REMOTE]
 
 
 def test_an_existing_reserved_name_is_not_ledgered(repo: Path) -> None:
