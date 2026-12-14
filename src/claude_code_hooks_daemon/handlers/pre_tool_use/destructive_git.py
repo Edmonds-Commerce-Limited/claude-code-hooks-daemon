@@ -58,6 +58,7 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
     PullRequestHead,
     check_canonical_origin,
     gh_delete_routes,
+    judged_host,
     names_a_gh_delete,
     pull_request_head,
     remote_for_repository,
@@ -2962,7 +2963,8 @@ def _gh_deletion(
     check_canonical_origin(route, target)
     if route.kind == API and route.ref is not None:
         return _RemoteDeletion(directory, target.remote, [route.ref])
-    head = pull_request_head(gh_runner_factory(directory), route.selector, route.repository)
+    hosted = f"{route.host}/{route.repository}" if route.host and route.repository else None
+    head = pull_request_head(gh_runner_factory(directory), route.selector, hosted)
     if head.owner.lower() != target.owner.lower():
         raise GhDeleteUnreadable(
             f"the pull request's head branch is in `{head.owner}`'s repository, not in "
@@ -3040,13 +3042,16 @@ def _remote_budget_left(started: float) -> float:
     return _REMOTE_READ_BUDGET - (time.monotonic() - started)
 
 
-def _judged_repository(cwd: Path, branches: BranchesConfig) -> str:
-    """``owner/name`` of the remote the guard judges against, else the placeholder naming it."""
+def _judged_repository(cwd: Path, branches: BranchesConfig) -> tuple[str, str | None]:
+    """``(owner/name, host)`` of the remote the guard judges against.
+
+    The placeholder and None name them when the remote cannot be read.
+    """
     try:
         target = remote_for_repository(cwd, None, branches.remote)
     except GhDeleteUnreadable:
-        return REPOSITORY_PLACEHOLDER
-    return f"{target.owner}/{target.name}"
+        return REPOSITORY_PLACEHOLDER, None
+    return f"{target.owner}/{target.name}", judged_host(target) or None
 
 
 def _merges_a_pull_request(routes: Sequence[GhDeleteRoute]) -> bool:
@@ -3080,7 +3085,7 @@ def _remote_delete_note(
     except _Unverifiable as exc:
         return _unverified(str(exc))
     except GhDeleteNotCanonical as exc:
-        return _unverified(exc.message(_judged_repository(cwd, branches)))
+        return _unverified(exc.message(*_judged_repository(cwd, branches)))
     except GhDeleteUnreadable as exc:
         return _unverified(str(exc))
     if not deletions:
