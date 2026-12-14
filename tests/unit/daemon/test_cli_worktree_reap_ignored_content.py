@@ -10,6 +10,7 @@ and a real linked worktree, because the defect lives in what git does.
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
@@ -88,6 +89,26 @@ def test_the_fixture_worktree_is_otherwise_reapable(
     _reap(repo, reap=True)
     assert not _worktree(repo).exists()
     assert "REAPED" in capsys.readouterr().out
+
+
+def test_a_merged_clean_worktree_is_reaped_on_a_machine_with_no_gh(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git alone proves it: merged into the default branch, no commit only its own record holds."""
+    real_git = shutil.which("git")
+    assert real_git is not None
+    bin_dir = tmp_path / "git-only-bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(real_git)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    assert shutil.which("gh") is None
+
+    rc = _reap(repo, reap=True)
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "REAPED" in out
+    assert not _worktree(repo).exists()
 
 
 def test_an_ignored_scratch_note_of_a_merged_worktree_is_deleted_with_it(

@@ -17,7 +17,9 @@ import pytest
 from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
-pytestmark = pytest.mark.usefixtures("default_branch_is_main", "listed_paths_exist")
+pytestmark = pytest.mark.usefixtures(
+    "default_branch_is_main", "listed_paths_exist", "worktree_record_holds_no_unique_commit"
+)
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _LISTING = """worktree /repo

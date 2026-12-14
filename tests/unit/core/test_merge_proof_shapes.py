@@ -57,8 +57,9 @@ _CONFIG = BranchesConfig(default="main")
 #: them is the ``cat-file --batch`` read confirming the range walk from stored objects.
 _CALLS_PER_BRANCH = 6
 
-#: Index of the subcommand in ``git -C <dir> <subcommand> ...``.
-_SUBCOMMAND_AT = 3
+#: Global options that take one value and precede the subcommand: ``-c key=value``
+#: (the daemon's no-auto-maintenance settings) and ``-C <dir>``.
+_GLOBAL_OPTIONS_WITH_VALUE = frozenset({"-c", "-C"})
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -137,8 +138,8 @@ def _git_subcommands_during(action: Callable[[], Any]) -> list[str]:
     real_run = subprocess.run
 
     def spy(argv: list[str], *args: Any, **kwargs: Any) -> Any:
-        at = _SUBCOMMAND_AT
-        while argv[at] == "-c":  # a global ``-c key=value`` precedes the subcommand
+        at = 1
+        while argv[at] in _GLOBAL_OPTIONS_WITH_VALUE:
             at += 2
         spawned.append(argv[at])
         return real_run(argv, *args, **kwargs)

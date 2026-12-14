@@ -10,7 +10,9 @@ from tests.unit.daemon.test_cli_worktree_reap import (
     _reap,
 )
 
-pytestmark = pytest.mark.usefixtures("default_branch_is_main", "listed_paths_exist")
+pytestmark = pytest.mark.usefixtures(
+    "default_branch_is_main", "listed_paths_exist", "worktree_record_holds_no_unique_commit"
+)
 
 
 def test_only_accepts_the_branch_name_of_a_worktree() -> None:

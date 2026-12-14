@@ -44,10 +44,19 @@ from claude_code_hooks_daemon.install.upgrade_guides import (
 )
 from claude_code_hooks_daemon.install.version_parse import strip_tag_prefix
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import GIT_NO_AUTO_MAINTENANCE_ARGS
 from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 logger = logging.getLogger(__name__)
+
+#: Declared here rather than imported from ``utils.git_repo``: this module is loaded
+#: by the stdlib-only upgrade gate, which must import nothing outside its own load
+#: order. A test pins the value to ``utils.git_repo.GIT_NO_AUTO_MAINTENANCE_ARGS``.
+GIT_NO_AUTO_MAINTENANCE_ARGS: Final[tuple[str, ...]] = (
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+)
 
 
 class TaskKind(Enum):
