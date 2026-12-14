@@ -82,13 +82,13 @@ class TestHandedOver:
         _merge_into_main(repo, "feat")
         assert _names(repo) == {"feat": "refs/remotes/origin/main"}
 
-    def test_a_bottom_held_by_its_childs_remote_branch_is_handed_over(self, repo: Path) -> None:
-        """Plan 00665 C8: the child's remote branch holds the bottom's tip, so it is handed over."""
+    def test_a_bottom_held_by_its_childs_remote_branch_is_not_handed_over(self, repo: Path) -> None:
+        """Held by another work branch is not merged: the bottom of a stack stays."""
         _commit_on(repo, "inner", "main", "inner")
         _commit_on(repo, "outer", "inner", "outer")
         _push(repo, "inner")
         _push(repo, "outer")
-        assert _names(repo) == {"inner": "refs/remotes/origin/outer"}
+        assert _names(repo) == {}
 
     def test_a_held_bottom_named_by_an_open_pull_request_is_kept(self, repo: Path) -> None:
         _commit_on(repo, "inner", "main", "inner")
@@ -456,26 +456,12 @@ class TestArchiveHolders:
         _git(repo, "push", "-q", "origin", "feat:refs/archive/feat")
         return _git(repo, "rev-parse", "feat")
 
-    def test_an_archive_ref_holder_deletes_the_branch(self, repo: Path) -> None:
+    def test_an_archive_ref_holder_does_not_delete_the_branch(self, repo: Path) -> None:
+        """Held by an archive ref is not merged: only the default or a line proves it."""
         self._archived(repo)
         config = _ARCHIVE_CONFIG
         assert fetch_holder_refs(repo, config) is True
-        found = handed_over(repo, config, "main")
-        assert [h.name for h in found] == ["feat"]
-        removal = remove_handed_over(repo, config, "main", found, now=LATER)
-        assert removal.local == ("feat",)
-        assert _git(repo, "branch", "--list", "feat") == ""
-
-    def test_a_stale_archive_ref_refuses(self, repo: Path, tmp_path: Path) -> None:
-        self._archived(repo)
-        config = _ARCHIVE_CONFIG
-        fetch_holder_refs(repo, config)
-        found = handed_over(repo, config, "main")
-        other = tmp_path / "other"
-        _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
-        _git(other, "push", "-q", "origin", "--delete", "refs/archive/feat")
-        removal = remove_handed_over(repo, config, "main", found, now=LATER)
-        assert removal.local == ()
+        assert handed_over(repo, config, "main") == ()
         assert _git(repo, "branch", "--list", "feat") != ""
 
     def test_a_namespace_not_listed_holds_nothing(self, repo: Path) -> None:
@@ -543,9 +529,8 @@ class TestOpenPullRequests:
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _commit_on(repo, "inner", "main", "inner")
-        _commit_on(repo, "outer", "inner", "outer")
         _push(repo, "inner")
-        _push(repo, "outer")
+        _merge_into_main(repo, "inner")
         asked: list[str] = []
 
         def refuse(name: str, *, held_by: str | None, prs: object) -> bool:

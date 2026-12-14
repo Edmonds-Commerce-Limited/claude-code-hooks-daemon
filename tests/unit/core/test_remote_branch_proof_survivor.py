@@ -1,9 +1,8 @@
-"""A remote branch contained in another SURVIVING remote branch may be deleted (Q14).
+"""A remote branch contained in another remote branch is NOT thereby merged.
 
-The owner's ruling: a branch whose commits another branch that still exists
-already holds loses nothing when it goes. The proof stays the guard's own: the
-tip is an ancestor of a remote-tracking ref the same command does not delete,
-confirmed against the remote's live tips. A sole holder stays refused.
+Held by another branch is not merged: the remote-delete proof accepts only the
+remote default (or an integration line judged against it). A branch another
+branch builds on, a twin, or a sole holder is refused.
 """
 
 from __future__ import annotations
@@ -67,15 +66,14 @@ def _stack(repo: Path) -> None:
     _git(repo, "checkout", "-q", "main")
 
 
-class TestAContainedBranchIsAdmitted:
-    def test_a_branch_contained_in_a_surviving_branch_is_proven(self, repo: Path) -> None:
+class TestAContainedBranchIsRefused:
+    def test_a_branch_contained_only_in_another_branch_is_refused(self, repo: Path) -> None:
         _stack(repo)
-        tip = _git(repo, "rev-parse", "refs/heads/inner").strip()
         proof = prove_remote_merged(repo, "origin", ["inner"], "main", _CONFIG)
-        assert proof.tips == {"inner": tip}
-        assert proof.problems == {}
+        assert proof.tips == {}
+        assert "not merged" in proof.problems["inner"]
 
-    def test_two_branches_at_one_commit_each_survive_the_other(self, repo: Path) -> None:
+    def test_two_branches_at_one_commit_do_not_vouch_for_each_other(self, repo: Path) -> None:
         _git(repo, "checkout", "-q", "-b", "twin-a")
         _commit(repo, "twin")
         _git(repo, "push", "--quiet", "origin", "twin-a")
@@ -83,7 +81,7 @@ class TestAContainedBranchIsAdmitted:
         _git(repo, "checkout", "-q", "main")
         _git(repo, "fetch", "--quiet", "origin")
         proof = prove_remote_merged(repo, "origin", ["twin-a"], "main", _CONFIG)
-        assert "twin-a" in proof.tips
+        assert proof.tips == {}
 
 
 class TestASoleHolderIsRefused:

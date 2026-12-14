@@ -1,16 +1,15 @@
-"""Merged is handed over: find and remove branches another remote branch holds (Plan 00656).
+"""Merged is handed over: find and remove branches the remote default already holds (Plan 00656).
 
 R1: a branch is removable, local and remote, as soon as git proves its tip is an
-ancestor of some OTHER branch that exists on the remote. Any merge counts; there is
-no list of integration lines. A local-only branch never holds anything, and the
-default branch, protected and exempt names and declared integration lines are never
-removed (:func:`branch_cleanup.policy_refusal` with ``refuse_lines``).
+ancestor of the remote default (or of a declared integration line). Being held by
+some other work branch is NOT merged and proves nothing. A local-only branch never
+holds anything, and the default branch, protected and exempt names and declared
+integration lines are never removed (:func:`branch_cleanup.policy_refusal` with
+``refuse_lines``).
 
-Removal is decided greedily over the candidates in name order: a branch is handed
-over only when a holder that is not already being removed contains every tip it
-has (local and remote). Because ancestry is transitive, any subset of the result
-can be deleted and every removed tip is still contained in a branch that stays,
-which ends at the default branch.
+A holder is only ever the default or an integration line, never a candidate, so any
+subset of the result can be deleted and every removed tip stays contained in a ref
+that stays.
 
 R2: :func:`remove_handed_over` deletes what R1 proved, with no question asked: the
 remote copy through the remote-delete proof and its lease on the proven tip
@@ -41,17 +40,11 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     worktree_blockers,
 )
 from claude_code_hooks_daemon.core.branch_open_pr_record import open_pr_rows
-from claude_code_hooks_daemon.core.holder_refs import (
-    HOLDERS_PREFIX,
-    fetch_holder_refs,
-    local_patterns,
-    to_remote,
-)
+from claude_code_hooks_daemon.core.holder_refs import HOLDERS_PREFIX, local_patterns, to_remote
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
 from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_removable
 from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, matches_any_glob
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
-from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
 
@@ -262,16 +255,12 @@ class _Work:
 
 
 def is_final_holder(holder: str, config: BranchesConfig, default: str) -> bool:
-    """True when a holder ends the chain: the default, an integration line or a holder copy.
+    """True when a holder is the default or an integration line.
 
-    The one rule for "this ref keeps the work": a tip held only by another unmerged
-    work branch is the bottom of a stack, not handed over.
+    The one rule for "this ref keeps the work": a tip held only by another branch
+    (a stack's child, a holder copy) is not merged, so it proves nothing.
     """
-    return (
-        holder == default
-        or holder.startswith("refs/")
-        or matches_any_glob(holder, config.integration_lines)
-    )
+    return holder == default or matches_any_glob(holder, config.integration_lines)
 
 
 def handed_over(
@@ -281,8 +270,7 @@ def handed_over(
 
     A branch with no commits of its own is never handed over (:class:`_Work`), nor
     one named in ``keep`` (the head or base of an open pull request). A tip held only
-    by a child's remote branch is a stack bottom: it is handed over like any other
-    unless an open pull request names it (:func:`stack_bottom_verdict`, Plan 00665 C8).
+    by another work branch (a stack's child) is not merged and is never handed over.
 
     Raises:
         HandoverReadError: git could not list the refs.
@@ -292,8 +280,7 @@ def handed_over(
     work = _Work(repo, config.remote, default)
     prs = OpenPrState.known(frozenset(keep))
 
-    removing: set[str] = set()
-    candidates: list[tuple[str, set[str]]] = []
+    found: list[Handover] = []
     for name in sorted(set(local) | set(remote_tips)):
         if policy_refusal(name, config, default, refuse_lines=True) is not None:
             continue
@@ -305,98 +292,27 @@ def handed_over(
             continue
         common: set[str] | None = None
         for tip in tips:
-            # A branch at the very same tip is a twin, not a child: it holds nothing more.
-            usable = (
-                {
-                    h
-                    for h in containment.holders(tip)
-                    if is_final_holder(h, config, default) or remote_tips.get(h) != tip
-                }
-                - {name}
-                - removing
-            )
+            # Only the default or an integration line proves a tip merged; any other
+            # branch holding it (a child, a twin, a holder copy) is not a merge.
+            usable = {
+                h for h in containment.holders(tip) if is_final_holder(h, config, default)
+            } - {name}
             common = usable if common is None else common & usable
-        # A holder may be the child's remote branch: the bottom of a stack is then handed
-        # over too, unless an open pull request names it (the one shared rule).
-        held_by = min(common) if common else None
-        if not common or not stack_bottom_removable(name, held_by=held_by, prs=prs):
+        if not common or not stack_bottom_removable(name, held_by=min(common), prs=prs):
             continue
-        removing.add(name)
-        candidates.append((name, common))
-    # Name a holder that SURVIVES the whole run: never another branch this run removes
-    # (the last-holder trap). Transitivity guarantees one: the chain of holders ends at a
-    # ref outside the deletion set, and that ref contains every tip below it.
-    found: list[Handover] = []
-    for name, common in candidates:
-        survivors = common - removing
-        if not survivors:
-            continue
-        # The default first, then a branch, then a non-branch holder copy.
-        holder = min(survivors, key=lambda h: (h != default, h.startswith("refs/"), h))
-        copy = holder.startswith("refs/")
+        # The default first, then an integration line by name.
+        holder = min(common, key=lambda h: (h != default, h))
         found.append(
             Handover(
                 name,
-                holder if copy else f"{_REMOTES_PREFIX}{config.remote}/{holder}",
+                f"{_REMOTES_PREFIX}{config.remote}/{holder}",
                 local.get(name),
                 remote_tips.get(name),
-                holder_tips[holder] if copy else remote_tips[holder],
+                remote_tips[holder],
                 remote_twin=_twin(name, remote_tips, default),
             )
         )
     return tuple(found)
-
-
-#: A branch name to (local tip, holder ref) when a live remote ref holds that tip.
-HolderProofFn = Callable[[str], "tuple[str, str] | None"]
-
-
-def live_holder_proof(
-    repo: Path,
-    config: BranchesConfig,
-    default: str,
-    *,
-    pr_lookup: Callable[[Path], frozenset[str]] | None = None,
-) -> HolderProofFn:
-    """A branch-name proof that another remote ref holds its tip, read live (Plan 00656).
-
-    The same R1 proof as handed_over, plus the remote's CURRENT tip of the holder: a
-    tracking ref can be stale, so a holder that moved, is gone or cannot be reached
-    proves nothing. Read once, on the first question. Any unreadable input (git, the
-    remote, the open pull requests) means no proof for every branch.
-    """
-    state: dict[str, dict[str, tuple[str, str]]] = {}
-
-    def read() -> dict[str, tuple[str, str]]:
-        lookup = open_pr_branches if pr_lookup is None else pr_lookup
-        if not fetch_holder_refs(repo, config):
-            return {}
-        try:
-            found = handed_over(repo, config, default, keep=lookup(repo))
-        except (HandoverReadError, GhError) as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason="holder proof unavailable, so no branch is proven held",
-                level=logging.WARNING,
-            )
-            return {}
-        live = _live_holders(repo, config) if found else {}
-        if live is None:
-            return {}
-        proven: dict[str, tuple[str, str]] = {}
-        for handover in found:
-            ref = _holder_on_remote(config, handover.holder)
-            if handover.local_tip is not None and live.get(ref) == handover.holder_tip:
-                proven[handover.name] = (handover.local_tip, handover.holder)
-        return proven
-
-    def proof(branch: str) -> tuple[str, str] | None:
-        if "proven" not in state:
-            state["proven"] = read()
-        return state["proven"].get(branch)
-
-    return proof
 
 
 def _twin(name: str, remote_tips: dict[str, str], default: str) -> bool:

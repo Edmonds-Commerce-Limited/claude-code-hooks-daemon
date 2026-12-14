@@ -74,13 +74,13 @@ def test_a_branch_merged_only_into_an_integration_line_is_allowed(clone: Path) -
     assert result.decision == "allow"
 
 
-def test_without_the_line_configured_a_branch_held_by_surviving_branches_is_allowed(
+def test_without_the_line_configured_a_branch_held_by_other_branches_is_denied(
     clone: Path,
 ) -> None:
-    """Q14: `feature` sits at the tip of `release/x`, `keep/me` and `develop`, all of
-    which survive, so deleting it loses nothing whether or not a line is configured."""
+    """`feature` sits at the tip of `release/x`, `keep/me` and `develop`, but held by
+    other branches is not merged: with no line configured nothing proves it."""
     result = _handler(BranchesConfig()).handle(_input("git push origin --delete feature", clone))
-    assert result.decision == "allow"
+    assert result.decision == "deny"
 
 
 def _stack(clone: Path) -> None:
@@ -104,16 +104,16 @@ def _stack(clone: Path) -> None:
     ],
 )
 def test_a_survivor_deleted_by_the_same_command_does_not_vouch(clone: Path, command: str) -> None:
-    """Q14: `inner` is held by `outer`, but not when `outer` goes in the same command."""
+    """`inner` is held by `outer`, which never vouches, least of all when it goes too."""
     _stack(clone)
     result = _handler().handle(_input(command, clone))
     assert result.decision == "deny"
 
 
-def test_a_branch_held_by_a_surviving_branch_is_allowed_alone(clone: Path) -> None:
+def test_a_branch_held_by_another_branch_is_denied_alone(clone: Path) -> None:
     _stack(clone)
     result = _handler().handle(_input("git push origin --delete inner", clone))
-    assert result.decision == "allow"
+    assert result.decision == "deny"
 
 
 def test_a_branch_that_is_the_only_holder_of_its_commit_is_denied_as_not_merged(

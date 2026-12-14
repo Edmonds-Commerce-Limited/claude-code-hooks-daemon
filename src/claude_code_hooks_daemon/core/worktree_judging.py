@@ -315,7 +315,7 @@ def _judge_all(
         run_fn=budgeted,
         process_cwds_fn=lambda: cwds,
         age_fn=age_fn,
-        landed_fn=landed_proof_fn(repo, tuple(dict.fromkeys((proof_base, base))), remote=None),
+        landed_fn=landed_proof_fn(repo, tuple(dict.fromkeys((proof_base, base)))),
     )
     holds = agent_ownership.read_running_holds(get_untracked_dir(repo), repo)
     locked = frozenset(item.record.path for item in classified if item.record.locked)

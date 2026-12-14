@@ -246,8 +246,9 @@ def _surviving_holder(
 ) -> str | None:
     """A remote-tracking ref that still exists and contains ``tip``, else None.
 
-    The owner's rule (Q14): a branch whose every commit is an ancestor of another
-    branch that survives the command loses nothing when it goes. One
+    NOT a merge proof: no automatic action and no remote delete accepts it. It serves
+    only a verified human's approval of an unmerged delete
+    (:func:`surviving_holder_of`). One
     ``for-each-ref --contains`` lists the refs holding the tip; ``doomed`` (every
     branch the same command deletes) and the branch itself never count, and the
     ``HEAD`` alias is not a branch. The first holder by name is returned so the
@@ -855,17 +856,7 @@ def _merged_tracking_tips(
         # Every holder is a remote-tracking ref (Plan 00626); each one relied on, and the
         # default that sets the merge base, is confirmed live by `_live_tip_problems`
         # through the anchors.
-        # Contained in another branch that survives this command (Q14): every commit
-        # is held there, so the delete loses nothing. Tried after the cheaper history
-        # tiers (so their evidence is the one cached) and never for an integration line.
-        for name in sorted(feature_names):
-            if tracking[name] in proven:
-                continue
-            holder = _surviving_holder(directory, tips[name], tracking[name], refs, remote, doomed)
-            if holder is not None:
-                proven.add(tracking[name])
-                evidence[name] = TIER_MERGED
-                anchored_by[tracking[name]] = holder
+        # Being held by another branch is not being merged: no tier here accepts it.
         holders = [
             target
             for target in _proof_targets(remote, default, branches, refs)

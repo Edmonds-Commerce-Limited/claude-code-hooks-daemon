@@ -48,7 +48,7 @@ from __future__ import annotations
 import logging
 import shlex
 import subprocess  # nosec B404 - trusted system tool (git), list form, no shell
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -978,10 +978,14 @@ def classify_branch(
     line_targets: Sequence[str] | None = None,
     remote_listing: RemoteSource | None = None,
     meta_branch: MetaBranch | None = None,
+    other_candidates: Collection[str] = (),
 ) -> BranchClassification:
     """Classify one branch, returning its tier or the reason it is refused.
 
     Args:
+        other_candidates: The other branches judged in the same run. A remote ref
+            of one never vouches for this branch (``remote-held``), so two branches
+            holding each other prove neither.
         meta_branch: The plans meta branch, resolved once by a caller judging many
             branches. None resolves it for this call.
         line_names: Globs naming integration lines. A branch matching one is proved
@@ -998,8 +1002,10 @@ def classify_branch(
             it re-classifies with the worktree gone.
         remote_listing: One ``ls-remote`` of the remote, made by the caller (never by a
             hook). A ref at or descending from the tip proves ``remote-held`` after
-            ``patch-equivalent`` fails; a listing that failed is never proof and is
-            named in an ``unproven`` verdict.
+            ``patch-equivalent`` fails, for a typed local delete only: never for a
+            branch checked out in a worktree, and never through another candidate's
+            ref. A listing that failed is never proof and is named in an
+            ``unproven`` verdict.
         content_tier: When False, a branch neither merged nor patch-equivalent
             is ``unproven`` without the blob walk of every reachable object,
             which is too slow for a hook (Plan 00558 cleanup).
@@ -1116,9 +1122,13 @@ def classify_branch(
         if count is not None:
             known_counts.append(count)
     unique_commits = min(known_counts) if known_counts else 0
+    # A branch checked out in a worktree is never taken by the holder path, and a
+    # branch another candidate's ref holds is not held by anything that survives.
+    holder_allowed = remote_listing is not None and checked_out_refusal(repo, name) is None
     listing = resolve_source(remote_listing) if remote_listing is not None else None
-    if listing is not None:
-        held = holder_of(repo, listing, tip)
+    if listing is not None and holder_allowed:
+        skipped = {branch_ref(other) for other in other_candidates if other != name}
+        held = holder_of(repo, listing, tip, ignore=skipped)
         if held is None:
             # A tip that is only EMPTY commits above a commit a remote ref holds has
             # nothing of its own to lose (the park-commit residual of ledger N751).
@@ -1126,7 +1136,7 @@ def classify_branch(
             # trees and parents read from the stored objects) decides it is empty.
             below_empties = _below_empty_commits(repo, tip)
             if below_empties is not None and is_content_free(repo, tip, below_empties) is True:
-                held = holder_of(repo, listing, below_empties)
+                held = holder_of(repo, listing, below_empties, ignore=skipped)
         if held is not None:
             held_by = f"{listing.remote}: {held}"
             return BranchClassification(
@@ -1442,6 +1452,7 @@ def delete_branches(
             line_targets=line_targets,
             remote_listing=listing,
             meta_branch=meta_branch,
+            other_candidates=names,
         )
 
     def explained(verdict: BranchClassification) -> BranchClassification:

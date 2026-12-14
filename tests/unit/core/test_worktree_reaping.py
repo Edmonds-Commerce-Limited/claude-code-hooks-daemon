@@ -82,7 +82,6 @@ def _landed(tier: str, *, tip: str = _TIP) -> LandedProof:
         detail=f"{tier} detail",
         tip=tip,
         targets=("refs/remotes/origin/main",),
-        remote="origin",
     )
 
 

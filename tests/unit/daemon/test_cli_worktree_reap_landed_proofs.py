@@ -124,19 +124,18 @@ class TestPatchEquivalentBranch:
 
 
 class TestRemoteHeldBranch:
-    def test_a_tip_another_remote_branch_holds_is_archived_and_reaped(
+    def test_a_tip_another_remote_branch_holds_is_not_merged_and_is_kept(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
         git(_main(tree), "push", "-q", "origin", f"{_NAME}:refs/heads/ci/token-failover")
         git(_main(tree), "fetch", "-q", "origin")
         _write_scratch(tree)
 
-        rc = _reap(tree)
+        _reap(tree)
 
         out = capsys.readouterr().out
-        assert rc == 0, out
-        assert not _worktree(tree).exists(), out
-        assert not _branch_exists(tree), out
+        assert _worktree(tree).exists(), out
+        assert _branch_exists(tree), out
         assert "ci/token-failover" in git(_main(tree), "ls-remote", "origin")
 
 

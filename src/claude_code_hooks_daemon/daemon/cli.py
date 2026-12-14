@@ -30,7 +30,6 @@ import asyncio
 import datetime
 import difflib
 import fcntl
-import functools
 import importlib.util
 import json
 import logging
@@ -12038,36 +12037,7 @@ def cmd_worktree_reap(
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
     proof_base = proof_base_ref(repo_root, base_branch, remote=reap_config.remote)
-    from claude_code_hooks_daemon.core.branch_handover import (
-        live_holder_proof,
-        read_open_pr_state,
-    )
-    from claude_code_hooks_daemon.core.stack_bottom import OpenPrState
-    from claude_code_hooks_daemon.utils.github_issue_validity import GhError
-
-    # One read of the open pull requests per run, on the first held proof that asks;
-    # the holder proof and the stack-bottom gate both take it from here.
-    @functools.cache
-    def open_pr_state() -> OpenPrState:
-        return read_open_pr_state(repo_root)
-
-    def cached_pr_lookup(_repo: Path) -> frozenset[str]:
-        state = open_pr_state()
-        if state.names is None:
-            raise GhError(state.reason)
-        return state.names
-
-    kept_notes: list[str] = []
-    landed_fn = landed_proof_fn(
-        repo_root,
-        tuple(dict.fromkeys((proof_base, base_branch))),
-        remote=reap_config.remote,
-        holder_fn=live_holder_proof(
-            repo_root, reap_config, base_branch, pr_lookup=cached_pr_lookup
-        ),
-        pr_state_fn=open_pr_state,
-        kept_fn=lambda branch, reason: kept_notes.append(f"KEPT {branch}: {reason}"),
-    )
+    landed_fn = landed_proof_fn(repo_root, tuple(dict.fromkeys((proof_base, base_branch))))
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
@@ -12101,15 +12071,6 @@ def cmd_worktree_reap(
         )
 
     states = collect()
-    for note in dict.fromkeys(kept_notes):
-        print(note)
-    # The holder proof reads the same state first, so an unreadable state withholds the
-    # proof before the gate sees it: say so here, once, instead of a silent keep.
-    if open_pr_state.cache_info().currsize and open_pr_state().names is None:
-        print(
-            f"KEPT: pull request state unreadable ({open_pr_state().reason}); a worktree "
-            "held only by its child's remote branch stays"
-        )
     # Plan 00352: a branch whose worktree has already gone is invisible to the
     # worktree collector, so it is reported here — the moment a human needs to
     # know is the moment they finish reaping its siblings. `--only` names a

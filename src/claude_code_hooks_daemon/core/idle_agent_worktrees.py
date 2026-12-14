@@ -7,7 +7,7 @@ goes here only when nothing is lost: not locked, no running work-queue record, n
 live process inside it (an unreadable process table counts as live), untouched for
 :data:`WORKTREE_GRACE_SECONDS`, clean (no change, untracked or ignored path), not the
 head or base of an open pull request, and its HEAD held by a FINAL holder (the
-default, an integration line or a holder copy) that the live remote still confirms.
+default or an integration line) that the live remote still confirms.
 Removal is ``git worktree remove`` without ``--force``.
 """
 
@@ -68,7 +68,7 @@ def _held_live(
     for holder in containment.holders(head):
         if not is_final_holder(holder, config, default):
             continue
-        ref = holder if holder.startswith("refs/") else f"{_REMOTES_PREFIX}{config.remote}/{holder}"
+        ref = f"{_REMOTES_PREFIX}{config.remote}/{holder}"
         tip = _tip(repo, ref)
         if tip is not None and live.get(_holder_on_remote(config, ref)) == tip:
             return True

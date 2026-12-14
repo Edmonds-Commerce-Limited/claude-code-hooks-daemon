@@ -59,7 +59,6 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
-from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_verdict
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -98,7 +97,6 @@ from claude_code_hooks_daemon.utils.git_repo import (
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
-from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
 logger = logging.getLogger(__name__)
 
@@ -234,18 +232,16 @@ class LandedProof:
     """`delete-branch`'s proof that a branch's commits are held elsewhere (#596).
 
     Attributes:
-        tier: The proof tier (``patch-equivalent``, ``remote-held``, ...).
+        tier: The proof tier (``merged``, ``patch-equivalent``, ...).
         detail: The engine's description of the tier, for the report.
         tip: The branch tip the proof was made at; it clears only that tip.
         targets: The refs the proof measured against, reused for the branch delete.
-        remote: The remote asked for ``remote-held``, or None when none was asked.
     """
 
     tier: str
     detail: str
     tip: str
     targets: tuple[str, ...]
-    remote: str | None
 
 
 #: The proof for a branch name, or None when nothing proves it.
@@ -266,57 +262,20 @@ def proof_base_ref(
     return remote_ref if probe.returncode == 0 else base_branch
 
 
-#: The tier of a branch whose tip another live remote ref holds (Plan 00656's holder proof).
-HELD_BY_REMOTE_BRANCH = "held-by-remote-branch"
-
-
-def landed_proof_fn(
-    repo_root: Path,
-    targets: Sequence[str],
-    *,
-    remote: str | None,
-    holder_fn: Callable[[str], tuple[str, str] | None] | None = None,
-    pr_state_fn: Callable[[], OpenPrState] | None = None,
-    kept_fn: Callable[[str, str], None] | None = None,
-) -> LandedFn:
+def landed_proof_fn(repo_root: Path, targets: Sequence[str]) -> LandedFn:
     """A :data:`LandedFn` asking `delete-branch`'s engine, with the worktree ignored.
 
-    ``remote`` None makes no network call, so ``remote-held`` is never proven. The
-    reaper deletes no remote ref, so every ref the listing holds survives the reap.
+    The only proof is the engine's merged-into-the-targets one: no remote is asked and
+    a tip another branch merely holds proves nothing. The reaper deletes no remote ref.
     Any git failure is no proof (fails closed), logged with the branch it was for.
-
-    holder_fn (see branch_handover.live_holder_proof) is asked only when the base proves
-    nothing: a tip held by a surviving, live-verified remote ref counts as landed too, and
-    the branch is then deleted against that holder.
-
-    pr_state_fn (Plan 00665 C8) gates a stack-bottom proof (a tip held by the child's
-    remote branch) through the one stack-bottom rule: an open pull request naming the
-    branch, or an unreadable pull request state, withholds it. A ``remote-held`` proof
-    (a holder outside the fetched branches) is not a stack bottom and is not gated.
-    kept_fn is told (branch, reason) for every proof the gate withholds.
 
     Raises:
         ValueError: ``targets`` is empty.
     """
     if not targets:
         raise ValueError("landed_proof_fn needs at least one target ref")
-    listing = LazyRemoteRefs(repo_root, remote) if remote is not None else None
 
     def landed(branch: str) -> LandedProof | None:
-        proof = _prove(branch)
-        if proof is None or pr_state_fn is None:
-            return proof
-        if proof.tier != HELD_BY_REMOTE_BRANCH:
-            return proof
-        verdict = stack_bottom_verdict(branch, held_by=proof.detail, prs=pr_state_fn())
-        if verdict.removable:
-            return proof
-        logger.info("worktree-reap: %s is kept, %s", branch, verdict.reason)
-        if kept_fn is not None:
-            kept_fn(branch, verdict.reason)
-        return None
-
-    def _prove(branch: str) -> LandedProof | None:
         verdict: BranchClassification | None = None
         try:
             verdict = classify_branch(
@@ -326,7 +285,7 @@ def landed_proof_fn(
                 targets=targets,
                 ignore_worktree=True,
                 content_tier=False,
-                remote_listing=listing,
+                remote_listing=None,
             )
         except GIT_COMMAND_ERRORS as exc:
             log_and_continue(
@@ -338,23 +297,12 @@ def landed_proof_fn(
                 ),
             )
         if verdict is None or not verdict.is_safe or verdict.tier is None or not verdict.tip:
-            held = holder_fn(branch) if holder_fn is not None else None
-            if held is None:
-                return None
-            tip, holder = held
-            return LandedProof(
-                tier=HELD_BY_REMOTE_BRANCH,
-                detail=f"its tip is held by {holder}, which the remote still reports",
-                tip=tip,
-                targets=(holder,),
-                remote=None,
-            )
+            return None
         return LandedProof(
             tier=verdict.tier,
             detail=verdict.detail,
             tip=verdict.tip,
             targets=tuple(targets),
-            remote=remote,
         )
 
     return landed
@@ -1022,7 +970,6 @@ def _delete_landed_branch(
             protected_ref=landed.targets[0],
             targets=landed.targets,
             content_tier=False,
-            remote=landed.remote,
         )
     except GIT_COMMAND_ERRORS as exc:
         return ReapOutcome(
