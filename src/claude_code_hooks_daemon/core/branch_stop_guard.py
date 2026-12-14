@@ -64,6 +64,7 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     SEE_SUBMODULES,
+    SEE_UNTRACKED,
     load_meta_worktree_spec,
     parse_worktree_porcelain,
     read_blobs,
@@ -397,7 +398,7 @@ def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
     if record.worktree is None:
         # A failed worktree listing says nothing about whether one exists.
         return False if record.worktree_known else None
-    result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES)
+    result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES, SEE_UNTRACKED)
     if result is None or result.returncode != 0:
         return None
     lines = result.stdout.splitlines()
@@ -804,7 +805,7 @@ def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
     if spec is None or not spec.worktree.is_dir():
         return ()
     findings: list[StopFinding] = []
-    result = budget.git(spec.worktree, "status", "--porcelain")
+    result = budget.git(spec.worktree, "status", "--porcelain", SEE_UNTRACKED)
     if result is not None and result.returncode == 0 and result.stdout.strip():
         findings.append(
             StopFinding(

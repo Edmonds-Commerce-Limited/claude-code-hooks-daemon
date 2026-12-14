@@ -94,7 +94,7 @@ from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, matches
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import SEE_UNTRACKED, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
 logger = logging.getLogger(__name__)
@@ -1360,7 +1360,7 @@ def _worktree_clean(worktree: Path | None, timeout: float) -> bool:
     """
     if worktree is None:
         return True
-    result = run_git(worktree, "status", "--porcelain", timeout=timeout)
+    result = run_git(worktree, "status", "--porcelain", SEE_UNTRACKED, timeout=timeout)
     return result.returncode == 0 and not result.stdout.strip()
 
 
