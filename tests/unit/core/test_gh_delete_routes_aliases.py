@@ -145,9 +145,48 @@ def test_a_shell_alias_that_could_trigger_or_cannot_be_judged_is_refused(
         gh_delete_routes("gh sh topic")
 
 
-def test_a_shell_alias_that_cannot_trigger_is_no_route(config_dir: Path) -> None:
+@pytest.mark.parametrize("command", ["gh hi there", "gh hi", "gh -R a/b hi x"])
+def test_a_shell_alias_is_always_refused_naming_it_and_the_direct_command(
+    config_dir: Path, command: str
+) -> None:
     _aliases(config_dir, "aliases:\n  hi: '!echo hello $1'\n")
-    assert gh_delete_routes("gh hi there") == []
+    with pytest.raises(GhDeleteUnreadable, match="`gh hi` is a shell alias") as refusal:
+        gh_delete_routes(command)
+    assert "directly" in str(refusal.value)
+    assert names_a_gh_delete(command) is True
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh cs delete -c x",
+        "gh codespace delete -c x",
+        "gh ext remove x",
+        "gh extension list",
+        "gh rs list",
+        "gh ruleset list",
+        "gh at verify x",
+        "gh attestation verify x",
+        "gh environment",
+        "gh formatting",
+        "gh mintty",
+        "gh exit-codes",
+        "gh reference",
+        "gh actions",
+        "gh cache delete x",
+    ],
+)
+def test_every_built_in_and_its_alias_is_no_route_with_unreadable_config(command: str) -> None:
+    assert gh_delete_routes(command) == []
+
+
+def test_an_unreadable_config_does_not_judge_a_later_unrelated_statement() -> None:
+    assert gh_delete_routes("gh dash && ls -d x") == []
+
+
+def test_an_unreadable_config_still_judges_the_gh_steps_own_arguments() -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes("gh dash pr && ls")
 
 
 @pytest.mark.parametrize("subcommand", ["pr", "api", "issue", "repo", "alias"])
@@ -176,7 +215,8 @@ def test_a_name_that_is_no_alias_is_an_extension_and_no_route(config_dir: Path) 
         ("gh myext delete x", True),
         ("gh myext --delete-branch", True),
         ("gh myext refs/heads/x", True),
-        ("gh myext x && git push origin --delete t", True),
+        ("gh myext x && git push origin --delete t", False),
+        ("gh myext do-it && ls -d x", False),
     ],
 )
 def test_a_name_with_no_readable_config_is_allowed_only_without_a_trigger_token(

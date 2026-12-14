@@ -507,9 +507,11 @@ _CONFIG_DIR_NAME: Final[str] = "GH_CONFIG_DIR"
 _BUILTINS: Final[frozenset[str]] = frozenset(
     {
         "accessibility",
+        "actions",
         "agent-task",
         "alias",
         "api",
+        "at",
         "attestation",
         "auth",
         "browse",
@@ -518,25 +520,37 @@ _BUILTINS: Final[frozenset[str]] = frozenset(
         "completion",
         "config",
         "copilot",
+        "cs",
+        "discussion",
+        "environment",
+        "event",
+        "exit-codes",
+        "ext",
         "extension",
+        "formatting",
         "gist",
         "gpg-key",
         "help",
         "issue",
         "label",
         "licenses",
+        "mintty",
         "org",
         "pr",
         "preview",
         "project",
+        "reference",
         "release",
         "repo",
+        "rs",
         "ruleset",
         "run",
         "search",
         "secret",
+        "skill",
         "ssh-key",
         "status",
+        "telemetry",
         "variable",
         "version",
         "workflow",
@@ -554,7 +568,8 @@ _ALIAS_UNREAD_REASON: Final[str] = (
     "be an alias for a command that deletes or moves a ref"
 )
 _SHELL_ALIAS_REASON: Final[str] = (
-    "the subcommand is a shell alias that could delete or move a ref, or cannot be judged"
+    "`gh {name}` is a shell alias, whose body is an arbitrary shell command that cannot be "
+    "judged; run the underlying `gh` command directly"
 )
 _SYNC_REASON: Final[str] = (
     "`gh repo sync --force` can force-move a branch, and the guarded routes are `git push` "
@@ -940,11 +955,11 @@ def _expand_alias(command: str, arguments: Sequence[str]) -> list[str] | None:
 
     A built-in subcommand is never an alias. A name that is not a built-in is looked up in
     ``gh``'s alias config; one that is not there is an extension. A shell alias (``!...``)
-    is judged here and given no further reading.
+    is always refused, its body being a shell command that cannot be judged.
 
     Raises:
-        GhDeleteNotCanonical: When a shell alias could trigger or cannot be judged, or the
-            config cannot be read and the command carries a word that could delete a ref.
+        GhDeleteNotCanonical: When a shell alias is invoked, or the config cannot be read
+            and the ``gh`` step's own words could delete a ref.
     """
     found = _first_subcommand(arguments)
     if found is None or found[1] in _BUILTINS:
@@ -952,16 +967,14 @@ def _expand_alias(command: str, arguments: Sequence[str]) -> list[str] | None:
     index, name = found
     aliases = None if _CONFIG_DIR_NAME in command else _alias_map()
     if aliases is None:
-        words = _command_words(command) or command.split()
-        if any(_is_trigger_token(word) for word in words):
+        if any(_is_trigger_token(word) for word in arguments):
             raise _non_canonical(_ALIAS_UNREAD_REASON, _SYNC_KIND, "")
         return None
     value = aliases.get(name)
     if value is None:
         return None
     if value.startswith("!"):
-        _check_shell_alias(value[1:])
-        return None
+        raise _non_canonical(_SHELL_ALIAS_REASON.format(name=name), _SYNC_KIND, "")
     try:
         tokens = shlex.split(value)
     except ValueError as exc:
@@ -983,27 +996,6 @@ def _is_trigger_token(word: str) -> bool:
     """Whether a word of a command could belong to one that deletes a branch or ref."""
     lowered = word.lower()
     return lowered in _TRIGGER_WORDS or any(part in lowered for part in _TRIGGER_PARTS)
-
-
-def _check_shell_alias(text: str) -> None:
-    """Refuse a shell alias body that could delete or move a ref, or cannot be judged.
-
-    Raises:
-        GhDeleteNotCanonical: When it holds a group, subshell or ``eval``, or runs ``gh``
-            with a word that cannot be read, or with words that could trigger.
-    """
-    words = _command_words(text)
-    if words is None or any(word in _GROUPING_WORDS or "`" in word for word in words):
-        raise _non_canonical(_SHELL_ALIAS_REASON, _SYNC_KIND, "")
-    for index, word in enumerate(words):
-        if posixpath.basename(word) != _GH:
-            continue
-        end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
-        arguments = words[index + 1 : end]
-        if any(_unknown(argument) for argument in arguments[:2]) or (
-            _could_delete_a_ref(arguments) is not None
-        ):
-            raise _non_canonical(_SHELL_ALIAS_REASON, _SYNC_KIND, "")
 
 
 def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
