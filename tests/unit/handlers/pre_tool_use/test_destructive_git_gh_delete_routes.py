@@ -106,7 +106,8 @@ def _input(command: str, cwd: Path) -> dict[str, Any]:
     return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
 
 
-_API_SPELLINGS = ["gh api -X DELETE repos/acme/widgets/git/refs/heads/{b}"]
+_API_SPELLINGS = ["gh api --hostname github.com -X DELETE repos/acme/widgets/git/refs/heads/{b}"]
+_API_CANONICAL = "gh api --hostname github.com -X DELETE repos/acme/widgets/git/refs/heads/<branch>"
 
 #: Forms of a ref delete that are not the canonical command; each is refused, whatever it deletes.
 _NON_CANONICAL_API = [
@@ -145,7 +146,7 @@ def test_a_non_canonical_ref_delete_is_refused_with_the_canonical_command(
     result = handler.handle(hook_input)
     assert result.decision == "deny"
     assert result.rule == RuleID.GIT_PUSH_DELETE_REMOTE
-    assert "gh api -X DELETE repos/acme/widgets/git/refs/heads/<branch>" in (result.reason or "")
+    assert _API_CANONICAL in (result.reason or "")
 
 
 @pytest.mark.parametrize("template", _API_SPELLINGS)
@@ -201,19 +202,35 @@ def test_api_delete_that_cannot_be_proven_is_refused(clone: Path, command: str) 
     "command",
     [
         "gh api repos/acme/widgets/pulls",
-        "gh api repos/acme/widgets/git/refs/heads/unmerged",
-        "gh api -X GET repos/acme/widgets/git/refs/heads/unmerged",
-        "gh api -X DELETE repos/acme/widgets/issues/1/labels/bug",
         "gh pr create -d",
-        "echo gh api -X DELETE repos/acme/widgets/git/refs/heads/unmerged",
         "gh pr close 12",
         "gh pr merge 12 --squash",
+        "gh pr merge 12 --squash -R github.com/acme/widgets",
         "gh pr view 12 --json headRefName",
-        "gh pr close 12 --comment 'no --delete-branch here'",
+        "gh pr list",
     ],
 )
 def test_commands_that_delete_no_remote_branch_are_not_ours(clone: Path, command: str) -> None:
     assert DestructiveGitHandler().matches(_input(command, clone)) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api repos/acme/widgets/git/refs/heads/unmerged",
+        "gh api -X DELETE repos/acme/widgets/issues/1/labels/bug",
+        "echo gh api -X DELETE repos/acme/widgets/git/refs/heads/unmerged",
+        "gh pr close 12 --comment 'no --delete-branch here'",
+    ],
+)
+def test_a_gh_command_carrying_a_trigger_token_is_judged_as_a_whole(
+    clone: Path, command: str
+) -> None:
+    """Accepted over-refusal: a trigger token next to a `gh` token is judged, whatever it means."""
+    handler = DestructiveGitHandler()
+    hook_input = _input(command, clone)
+    assert handler.matches(hook_input) is True
+    assert handler.handle(hook_input).decision == "deny"
 
 
 @pytest.mark.parametrize(
@@ -240,28 +257,23 @@ def test_a_graphql_read_is_not_ours(clone: Path) -> None:
     assert DestructiveGitHandler().matches(_input(command, clone)) is False
 
 
-def test_a_chain_judges_every_delete(clone: Path) -> None:
+def test_a_chain_of_gh_deletes_is_refused_as_not_one_simple_command(clone: Path) -> None:
     handler = DestructiveGitHandler()
-    command = (
-        "gh api -X DELETE repos/acme/widgets/git/refs/heads/merged && "
-        "gh api -X DELETE repos/acme/widgets/git/refs/heads/unmerged"
-    )
+    command = f"{_API_SPELLINGS[0].format(b='merged')} && {_API_SPELLINGS[0].format(b='unmerged')}"
     result = handler.handle(_input(command, clone))
     assert result.decision == "deny"
-    assert "unmerged" in (result.reason or "")
+    assert "not exactly one simple" in (result.reason or "")
 
 
 def test_the_api_route_agrees_with_git_push_delete(clone: Path) -> None:
     handler = DestructiveGitHandler()
     for branch, expected in (("merged", "allow"), ("unmerged", "deny")):
         push = handler.handle(_input(f"git push origin --delete {branch}", clone)).decision
-        api = handler.handle(
-            _input(f"gh api -X DELETE repos/acme/widgets/git/refs/heads/{branch}", clone)
-        ).decision
+        api = handler.handle(_input(_API_SPELLINGS[0].format(b=branch), clone)).decision
         assert push == api == expected
 
 
-_R = "--delete-branch -R acme/widgets"
+_R = "--delete-branch -R github.com/acme/widgets"
 
 
 @pytest.mark.parametrize("verb", ["close", "merge"])
@@ -279,10 +291,10 @@ def test_a_pr_delete_of_a_merged_head_is_allowed(clone: Path, verb: str) -> None
 @pytest.mark.parametrize(
     "command",
     [
-        "gh pr close 12 --delete-branch -R acme/widgets",
-        "gh pr close feature-x --delete-branch -R acme/widgets",
-        "gh pr close 12 --repo acme/widgets --delete-branch",
-        "gh pr close 12 --repo=acme/widgets --delete-branch",
+        "gh pr close 12 --delete-branch -R github.com/acme/widgets",
+        "gh pr close feature-x --delete-branch -R github.com/acme/widgets",
+        "gh pr close 12 --repo github.com/acme/widgets --delete-branch",
+        "gh pr close 12 --repo=github.com/acme/widgets --delete-branch",
     ],
 )
 def test_pr_close_of_an_unmerged_head_is_refused_with_the_two_routes(
@@ -364,35 +376,58 @@ def test_a_pr_command_that_is_not_canonical_is_refused_without_asking_gh(
     assert handler.matches(hook_input) is True
     result = handler.handle(hook_input)
     assert result.decision == "deny"
-    assert "--delete-branch -R acme/widgets" in (result.reason or "")
+    assert "--delete-branch -R github.com/acme/widgets" in (result.reason or "")
     assert fake.calls == []
 
 
 def test_a_pr_repository_other_than_the_judged_remote_is_refused(clone: Path) -> None:
     fake = _FakeGh(_pr("merged", owner="other"))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
-    result = handler.handle(_input("gh pr close 12 --delete-branch -R other/elsewhere", clone))
+    result = handler.handle(
+        _input("gh pr close 12 --delete-branch -R github.com/other/elsewhere", clone)
+    )
     assert result.decision == "deny"
     assert "other/elsewhere" in (result.reason or "")
     assert fake.calls == []
 
 
-def test_pr_repo_flag_is_passed_to_the_lookup(clone: Path) -> None:
+def test_a_pr_host_other_than_the_judged_remote_is_refused(clone: Path) -> None:
+    fake = _FakeGh(_pr("merged"))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    result = handler.handle(
+        _input("gh pr close 12 --delete-branch -R git.example.test/acme/widgets", clone)
+    )
+    assert result.decision == "deny"
+    assert "git.example.test" in (result.reason or "")
+    assert fake.calls == []
+
+
+def test_a_remote_with_two_urls_is_refused_without_asking_gh(clone: Path) -> None:
+    run_git(clone, "config", "--add", "remote.origin.url", "https://github.com/other/elsewhere.git")
+    fake = _FakeGh(_pr("merged"))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    result = handler.handle(_input(f"gh pr close 12 {_R}", clone))
+    assert result.decision == "deny"
+    assert "more than one URL" in (result.reason or "")
+    assert fake.calls == []
+
+
+def test_pr_repo_flag_is_passed_to_the_lookup_with_its_host(clone: Path) -> None:
     fake = _FakeGh(_pr("merged"))
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
     assert handler.handle(_input(f"gh pr close 12 {_R}", clone)).decision == "allow"
     assert "-R" in fake.calls[0]
-    assert "acme/widgets" in fake.calls[0]
+    assert "github.com/acme/widgets" in fake.calls[0]
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "gh pr merge 12 --delete-branch -R acme/widgets",
-        "gh pr merge 12 --squash --delete-branch -R acme/widgets",
-        "gh pr merge 12 --rebase --delete-branch -R acme/widgets",
-        "gh pr merge 12 --merge --delete-branch -R acme/widgets",
-        "gh pr merge 12 -t subject -b body --delete-branch -R acme/widgets",
+        "gh pr merge 12 --delete-branch -R github.com/acme/widgets",
+        "gh pr merge 12 --squash --delete-branch -R github.com/acme/widgets",
+        "gh pr merge 12 --rebase --delete-branch -R github.com/acme/widgets",
+        "gh pr merge 12 --merge --delete-branch -R github.com/acme/widgets",
+        "gh pr merge 12 -t subject -b body --delete-branch -R github.com/acme/widgets",
     ],
 )
 def test_pr_merge_into_the_default_branch_deletes_its_own_merged_head(
@@ -505,7 +540,7 @@ def test_pr_merge_delete_refusal_suggests_matching_the_head_commit(clone: Path) 
 def test_api_delete_with_a_repository_override_is_refused(clone: Path, command: str) -> None:
     result = DestructiveGitHandler().handle(_input(command, clone))
     assert result.decision == "deny"
-    assert "gh api -X DELETE repos/acme/widgets/git/refs/heads/<branch>" in (result.reason or "")
+    assert _API_CANONICAL in (result.reason or "")
 
 
 def _move_remote_default(clone: Path) -> None:
@@ -627,9 +662,7 @@ def test_a_pr_command_without_the_delete_flag_never_asks_gh(clone: Path) -> None
 
 def test_the_refusal_is_neutral_about_other_routes(clone: Path) -> None:
     handler = DestructiveGitHandler()
-    result = handler.handle(
-        _input("gh api -X DELETE repos/acme/widgets/git/refs/heads/unmerged", clone)
-    )
+    result = handler.handle(_input(_API_SPELLINGS[0].format(b="unmerged"), clone))
     reason = (result.reason or "").lower()
     for word in ("bypass", "workaround", "instead use", "trick"):
         assert word not in reason

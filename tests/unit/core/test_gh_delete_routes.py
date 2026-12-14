@@ -30,8 +30,8 @@ def _only(command: str) -> GhDeleteRoute:
 @pytest.mark.parametrize(
     ("command", "repository", "ref"),
     [
-        ("gh api -X DELETE repos/a/b/git/refs/heads/topic", "a/b", "topic"),
-        ("gh api -X DELETE repos/a/b/git/refs/heads/feat/x", "a/b", "feat/x"),
+        ("gh api --hostname github.com -X DELETE repos/a/b/git/refs/heads/topic", "a/b", "topic"),
+        ("gh api --hostname GitHub.com -X DELETE repos/a/b/git/refs/heads/feat/x", "a/b", "feat/x"),
     ],
 )
 def test_canonical_api_deletes_are_read(command: str, repository: str, ref: str) -> None:
@@ -39,13 +39,15 @@ def test_canonical_api_deletes_are_read(command: str, repository: str, ref: str)
     assert route.kind == "api"
     assert route.repository == repository
     assert route.ref == ref
+    assert route.host == "github.com"
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "gh api -X DELETE repos/a/b/git/refs",
-        "gh api -X DELETE repos/a/b/git/refs/notes/x",
+        "gh api -X DELETE repos/a/b/git/refs/heads/topic",
+        "gh api --hostname github.com -X DELETE repos/a/b/git/refs",
+        "gh api --hostname github.com -X DELETE repos/a/b/git/refs/notes/x",
         "gh api -X DELETE repos/{owner}/b/git/refs/heads/t",
         "gh api -X DELETE $E/git/refs/heads/t",
         "gh api -X DELETE a/git/refs/heads/t",
@@ -63,7 +65,6 @@ def test_api_commands_that_could_delete_a_ref_and_are_not_canonical_are_refused(
 @pytest.mark.parametrize(
     "command",
     [
-        "echo gh api -X DELETE repos/a/b/git/refs/heads/t",
         "git push origin --delete t",
         "gh pr close 1",
         "gh pr merge 1 -s",
@@ -80,18 +81,20 @@ def test_other_commands_are_no_route(command: str) -> None:
 
 @pytest.mark.parametrize("verb", ["close", "merge"])
 def test_canonical_pr_deletes_are_read(verb: str) -> None:
-    route = _only(f"gh pr {verb} 3 --delete-branch -R a/b")
+    route = _only(f"gh pr {verb} 3 --delete-branch -R github.com/a/b")
     assert route.kind == f"pr-{verb}"
     assert route.selector == "3"
     assert route.repository == "a/b"
+    assert route.host == "github.com"
 
 
-def test_routes_are_found_in_every_statement() -> None:
-    routes = gh_delete_routes(
-        "gh api -X DELETE repos/a/b/git/refs/heads/one; "
-        "gh pr close 4 --delete-branch -R a/b || true"
+def test_a_canonical_delete_in_a_list_of_commands_is_refused() -> None:
+    command = (
+        "gh api --hostname github.com -X DELETE repos/a/b/git/refs/heads/one; "
+        "gh pr close 4 --delete-branch -R github.com/a/b || true"
     )
-    assert [route.kind for route in routes] == ["api", "pr-close"]
+    with pytest.raises(GhDeleteUnreadable, match="not exactly one simple"):
+        gh_delete_routes(command)
 
 
 class _Runner:
@@ -273,7 +276,6 @@ def test_a_graphql_query_that_cannot_be_read_is_refused(command: str) -> None:
         "gh api graphql -f owner=o -f query='query { viewer { login } }'",
         "gh api graphql",
         "gh api user",
-        "echo gh api graphql -f query='deleteRef'",
     ],
 )
 def test_a_graphql_command_that_deletes_nothing_is_no_route(command: str) -> None:
@@ -392,14 +394,11 @@ def test_a_relative_query_file_is_refused_when_the_working_directory_is_unknown(
         gh_delete_routes("gh api graphql -F query=@q.graphql")
 
 
-def test_a_relative_query_file_follows_a_directory_change(tmp_path: Path) -> None:
+def test_a_graphql_request_after_a_directory_change_is_refused(tmp_path: Path) -> None:
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "q.graphql").write_text("query { viewer { login } }")
-    command = "cd sub && gh api graphql -F query=@q.graphql"
-    assert gh_delete_routes(command, cwd=tmp_path) == []
-    (tmp_path / "sub" / "q.graphql").write_text(_DELETE_MUTATION)
-    with pytest.raises(GhDeleteUnreadable):
-        gh_delete_routes(command, cwd=tmp_path)
+    with pytest.raises(GhDeleteUnreadable, match="not exactly one simple"):
+        gh_delete_routes("cd sub && gh api graphql -F query=@q.graphql", cwd=tmp_path)
 
 
 @pytest.mark.parametrize("endpoint", ["graphql", "/graphql", "https://api.github.com/graphql"])

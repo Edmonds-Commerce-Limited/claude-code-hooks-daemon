@@ -12,7 +12,7 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
     names_a_gh_delete,
 )
 
-_CANONICAL_PR = "pr close --delete-branch -R a/b"
+_CANONICAL_PR = "pr close --delete-branch -R github.com/a/b"
 
 
 @pytest.fixture(autouse=True)
@@ -52,15 +52,22 @@ def test_a_forced_repo_sync_is_refused_naming_the_guarded_routes(command: str) -
 @pytest.mark.parametrize(
     "command",
     [
-        "gh repo sync",
-        "gh repo sync a/b -b main",
         "gh repo view a/b",
         "gh repo clone a/b -- --force",
-        "echo gh repo sync --force",
     ],
 )
-def test_an_unforced_repo_sync_is_no_route(command: str) -> None:
+def test_a_repo_command_without_a_sync_is_no_route(command: str) -> None:
     assert gh_delete_routes(command) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["gh repo sync", "gh repo sync a/b -b main", "echo gh repo sync --force"],
+)
+def test_any_repo_sync_is_refused_as_a_whole_command(command: str) -> None:
+    """Accepted over-refusal: only a forced sync moves a branch, but the token is `repo sync`."""
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(command)
 
 
 @pytest.mark.parametrize(
@@ -74,7 +81,7 @@ def test_an_unforced_repo_sync_is_no_route(command: str) -> None:
     ],
 )
 def test_a_command_that_defines_an_alias_and_runs_gh_after_it_is_refused(command: str) -> None:
-    with pytest.raises(GhDeleteUnreadable, match="alias"):
+    with pytest.raises(GhDeleteUnreadable, match="not exactly one simple"):
         gh_delete_routes(command)
     assert names_a_gh_delete(command) is True
 
@@ -83,8 +90,9 @@ def test_a_command_that_defines_an_alias_and_runs_gh_after_it_is_refused(command
     "command",
     ["gh alias set x 'pr list'", "gh alias list", "gh issue list && gh alias set x 'pr list'"],
 )
-def test_defining_an_alias_with_no_gh_after_it_is_no_route(command: str) -> None:
-    assert gh_delete_routes(command) == []
+def test_any_command_naming_the_alias_word_is_refused(command: str) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(command)
 
 
 def test_an_alias_that_expands_to_the_canonical_delete_is_a_route(config_dir: Path) -> None:
@@ -96,7 +104,10 @@ def test_an_alias_that_expands_to_the_canonical_delete_is_a_route(config_dir: Pa
 
 
 def test_an_alias_with_a_positional_placeholder_is_expanded(config_dir: Path) -> None:
-    _aliases(config_dir, "aliases:\n  del: api -X DELETE repos/a/b/git/refs/heads/$1\n")
+    _aliases(
+        config_dir,
+        "aliases:\n  del: api --hostname github.com -X DELETE repos/a/b/git/refs/heads/$1\n",
+    )
     (route,) = gh_delete_routes("gh del topic")
     assert route.kind == "api"
     assert route.ref == "topic"
@@ -180,8 +191,10 @@ def test_every_built_in_and_its_alias_is_no_route_with_unreadable_config(command
     assert gh_delete_routes(command) == []
 
 
-def test_an_unreadable_config_does_not_judge_a_later_unrelated_statement() -> None:
-    assert gh_delete_routes("gh dash && ls -d x") == []
+def test_a_trigger_token_in_a_later_statement_is_refused_as_a_whole_command() -> None:
+    """Accepted over-refusal: the `-d` of `ls` is a trigger token next to a `gh` token."""
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes("gh dash && ls -d x")
 
 
 def test_an_unreadable_config_still_judges_the_gh_steps_own_arguments() -> None:
@@ -189,7 +202,7 @@ def test_an_unreadable_config_still_judges_the_gh_steps_own_arguments() -> None:
         gh_delete_routes("gh dash pr && ls")
 
 
-@pytest.mark.parametrize("subcommand", ["pr", "api", "issue", "repo", "alias"])
+@pytest.mark.parametrize("subcommand", ["pr", "api", "issue", "repo"])
 def test_a_built_in_is_never_read_as_an_alias(config_dir: Path, subcommand: str) -> None:
     _aliases(config_dir, f"aliases:\n  {subcommand}: pr close --delete-branch -R a/b\n")
     assert gh_delete_routes(f"gh {subcommand} list") == []
@@ -215,8 +228,8 @@ def test_a_name_that_is_no_alias_is_an_extension_and_no_route(config_dir: Path) 
         ("gh myext delete x", True),
         ("gh myext --delete-branch", True),
         ("gh myext refs/heads/x", True),
-        ("gh myext x && git push origin --delete t", False),
-        ("gh myext do-it && ls -d x", False),
+        ("gh myext x && git push origin --delete t", True),
+        ("gh myext do-it && ls -d x", True),
     ],
 )
 def test_a_name_with_no_readable_config_is_allowed_only_without_a_trigger_token(

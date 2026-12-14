@@ -7,12 +7,13 @@ module only READS those commands (and resolves the remote and the pull request
 head they act on); the merged proof they are held to is the one
 ``git push --delete`` meets, applied by the destructive-git handler.
 
-A ``gh`` command that could delete a branch or ref is exempt only in its canonical
-form (see :func:`_non_canonical_reason`): one exact shape this module fully
-understands, naming the repository explicitly, with no environment assignment,
-wrapper, directory change, ``source``/``eval`` or subshell anywhere in the command.
-Any other command that could delete a ref is refused, naming what made it
-non-canonical and printing the canonical command.
+A command is judged as a WHOLE, never by where a ``gh`` word stands in it. When the
+raw text holds a ``gh`` token and any trigger token (see :data:`_TRIGGER_PATTERNS`),
+the command is refused unless it is exactly one simple ``gh`` command in a canonical
+form: one exact shape this module fully understands, naming the host and the
+repository explicitly, with no list, pipe, subshell, substitution, redirection,
+environment assignment or wrapper anywhere in the command. A refusal names what made
+the command non-canonical and prints the canonical commands.
 
 Anything that cannot be read is reported as :class:`GhDeleteUnreadable`, which a
 caller treats as a refusal (fail closed).
@@ -48,7 +49,9 @@ PR_CLOSE: Final[str] = "pr-close"
 PR_MERGE: Final[str] = "pr-merge"
 
 _GH: Final[str] = "gh"
-_GH_WORD: Final[re.Pattern[str]] = re.compile(r"\bgh\b")
+#: ``gh`` as a token of the raw command text, wherever it stands: a path ending ``/gh``,
+#: a quoted word and the word after ``=`` or ``$`` all count.
+_GH_TOKEN: Final[re.Pattern[str]] = re.compile(r"(?:^|[\s;&|()`{}<>'\"$=/])gh(?=$|[\s;&|)'\"`}])")
 _UNSPLITTABLE_REASON: Final[str] = (
     "the command line could not be split into words and names `gh`, so what it runs cannot "
     "be judged"
@@ -121,7 +124,11 @@ _REPO_NAME: Final[str] = "--repo"
 _DELETE_BRANCH_NAME: Final[str] = "--delete-branch"
 _DELETE_BRANCH_LETTER: Final[str] = "d"
 
-_REPOSITORY_FLAG: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+#: ``<host>/<owner>/<name>``, the only way a canonical pull request command names its repository.
+_HOSTED_REPOSITORY: Final[re.Pattern[str]] = re.compile(
+    r"([A-Za-z0-9.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)"
+)
+_HOSTNAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9.-]+")
 #: A remote URL that names a hosted repository: `https://host/owner/name` or `git@host:owner/name`.
 #: Groups: the URL form's host, the scp form's host, the owner and the name.
 _REMOTE_URL: Final[re.Pattern[str]] = re.compile(
@@ -134,6 +141,11 @@ _PR_FIELDS: Final[str] = "headRefName,headRepositoryOwner,baseRefName,headRefOid
 #: The state of a pull request that is still waiting for its merge.
 PR_STATE_OPEN: Final[str] = "OPEN"
 _REMOTE_URL_KEY: Final[re.Pattern[str]] = re.compile(r"remote\.(.+)\.url")
+_REMOTE_PUSH_URL_KEY: Final[re.Pattern[str]] = re.compile(r"remote\.(.+)\.pushurl")
+_AMBIGUOUS_REMOTE: Final[str] = (
+    "remote `{remote}` has more than one URL, or a push URL that differs from its URL, so it "
+    "does not name one repository"
+)
 
 
 class GhDeleteUnreadable(Exception):
@@ -141,8 +153,16 @@ class GhDeleteUnreadable(Exception):
 
 
 REPOSITORY_PLACEHOLDER: Final[str] = "<owner>/<name>"
-_PR_CANONICAL: Final[str] = "gh pr {verb} <number|branch> --delete-branch -R {repository}"
-_API_CANONICAL: Final[str] = "gh api -X DELETE repos/{repository}/git/refs/heads/<branch>"
+HOST_PLACEHOLDER: Final[str] = "<host>"
+_PR_CANONICAL: Final[str] = "gh pr {verb} <number|branch> --delete-branch -R {host}/{repository}"
+_API_CANONICAL: Final[str] = (
+    "gh api --hostname {host} -X DELETE repos/{repository}/git/refs/heads/<branch>"
+)
+#: Both canonical commands, for a refusal that cannot tell which one was meant. The
+#: refusal text wraps the whole value in backticks, so the join closes and reopens them.
+_ANY_CANONICAL: Final[str] = (
+    _PR_CANONICAL.replace("{verb}", "close|merge") + "` or `" + _API_CANONICAL
+)
 
 
 class GhDeleteNotCanonical(GhDeleteUnreadable):
@@ -150,8 +170,8 @@ class GhDeleteNotCanonical(GhDeleteUnreadable):
 
     Attributes:
         reason: What made the command non-canonical.
-        template: The canonical command, with ``{repository}`` where the judged
-            remote's ``owner/name`` goes.
+        template: The canonical command, with ``{host}`` and ``{repository}`` where the
+            judged remote's host and ``owner/name`` go.
     """
 
     def __init__(self, reason: str, template: str) -> None:
@@ -159,11 +179,13 @@ class GhDeleteNotCanonical(GhDeleteUnreadable):
         self.reason = reason
         self.template = template
 
-    def message(self, repository: str | None = None) -> str:
+    def message(self, repository: str | None = None, host: str | None = None) -> str:
         """The refusal text, printing the canonical command for ``repository`` when known."""
         if not self.template:
             return f"{self.reason}."
-        canonical = self.template.format(repository=repository or REPOSITORY_PLACEHOLDER)
+        canonical = self.template.format(
+            repository=repository or REPOSITORY_PLACEHOLDER, host=host or HOST_PLACEHOLDER
+        )
         return (
             f"{self.reason}. A `gh` command that could delete a branch is exempt only in its "
             f"canonical form: `{canonical}`"
@@ -185,6 +207,7 @@ class GhDeleteRoute:
             ``refs/tags/<name>`` for a tag.
         selector: For a pull request route, the number, URL or branch given (None: the
             pull request of the current branch).
+        host: The host the command names, lowercased (None: it names none).
     """
 
     kind: str
@@ -192,6 +215,7 @@ class GhDeleteRoute:
     repository: str | None
     ref: str | None = None
     selector: str | None = None
+    host: str | None = None
 
 
 @dataclass(frozen=True)
@@ -228,21 +252,6 @@ class _Hosted(NamedTuple):
     name: str
     host: str
     ssh_style: bool
-
-
-def _prefix_and_arguments(words: Sequence[str]) -> tuple[list[str], list[str]] | None:
-    """``(words before gh, words after gh)`` when the command runs ``gh``, else None."""
-    index = 0
-    while index < len(words) and is_assignment_word(words[index]):
-        index += 1
-    if index >= len(words):
-        return None
-    if posixpath.basename(words[index]) != _GH and words[index] not in _WRAPPERS:
-        return None
-    for position in range(index, len(words)):
-        if posixpath.basename(words[position]) == _GH:
-            return list(words[:position]), list(words[position + 1 :])
-    return None
 
 
 def _walk_options(
@@ -471,27 +480,6 @@ _MOVE_REASON: Final[str] = (
     "a `gh api` PATCH of a git ref, or a POST carrying `force`, moves a branch, and the "
     "guarded route for that is `git push`"
 )
-#: Words that, anywhere as a word of a step, change where or how the command runs.
-_CONTEXT_COMMANDS: Final[frozenset[str]] = frozenset(
-    {
-        "cd",
-        "pushd",
-        "popd",
-        "source",
-        ".",
-        "eval",
-        "export",
-        "declare",
-        "typeset",
-        "readonly",
-        "local",
-        "{",
-        "}",
-    }
-)
-#: Words of the command line itself that open a subshell, a group or a substitution.
-_GROUPING_WORDS: Final[frozenset[str]] = frozenset({"(", ")", "{", "}", "eval"})
-_GROUPING_REASON: Final[str] = "the command holds a subshell, group, substitution or `eval`"
 #: Words after which a command starts, and the operators that end one.
 _COMMAND_STARTS: Final[frozenset[str]] = frozenset(
     {";", "&&", "||", "|", "|&", "&", "(", "{", "$", "!", "then", "do", "else", "elif"}
@@ -502,10 +490,10 @@ _API_KIND: Final[str] = "api"
 #: Kinds with no canonical form: they are refused, naming the route that is guarded.
 _SYNC_KIND: Final[str] = "sync"
 _MOVE_KIND: Final[str] = "move"
+#: A refusal that cannot tell which canonical command was meant prints both.
+_ANY_KIND: Final[str] = "any"
 _REPO: Final[str] = "repo"
 _SYNC: Final[str] = "sync"
-_ALIAS: Final[str] = "alias"
-_ALIAS_VERBS: Final[frozenset[str]] = frozenset({"set", "import", "delete"})
 _ALIAS_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\$(\d+)")
 _CONFIG_DIR_NAME: Final[str] = "GH_CONFIG_DIR"
 #: The subcommands ``gh`` itself carries; any other first subcommand is an alias or an extension.
@@ -564,10 +552,6 @@ _BUILTINS: Final[frozenset[str]] = frozenset(
 #: Words, or parts of words, that make a command around an unknown subcommand suspect.
 _TRIGGER_WORDS: Final[frozenset[str]] = frozenset({"pr", "api", "repo", "-d"})
 _TRIGGER_PARTS: Final[tuple[str, ...]] = ("delete", "refs")
-_ALIAS_DEFINED_REASON: Final[str] = (
-    "the command defines a `gh` alias and runs `gh` after it, so what that later `gh` does "
-    "cannot be read"
-)
 _ALIAS_UNREAD_REASON: Final[str] = (
     "the subcommand is not a `gh` built-in and `gh`'s alias config cannot be read, so it may "
     "be an alias for a command that deletes or moves a ref"
@@ -693,63 +677,124 @@ def _command_words(command: str) -> list[str]:
         lexer.whitespace_split = True
         return list(lexer)
     except ValueError as exc:
-        if _GH_WORD.search(command):
+        if _GH_TOKEN.search(command):
             raise _non_canonical(_UNSPLITTABLE_REASON, _SYNC_KIND, "") from exc
         return []
 
 
-def _grouped_gh_reason(command: str) -> tuple[str, str, str] | None:
-    """``(reason, kind, verb)`` for a ref-deleting ``gh`` inside a group, subshell or substitution.
+def _method_flag(method: str) -> str:
+    """A pattern for ``-X``/``--method`` (also inside a short-flag cluster) given ``method``."""
+    return rf"(?i:(?:(?<![\w-])-[A-Za-z]*X|--method)\s*=?\s*['\"]?{method}\b)"
 
-    Such a ``gh`` is split across the steps of the command, so it is read from the shell
-    words instead: a ``gh`` word that starts a command and whose words up to the next
-    list operator could delete a ref.
+
+#: The tokens that, with a ``gh`` token, make a command one that could delete or move a
+#: branch. They are searched in the raw text and in the text rebuilt from its shell words
+#: (which undoes quoting), so a split spelling is seen as well.
+_TRIGGER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
+    (name, re.compile(pattern))
+    for name, pattern in (
+        ("-d", r"(?<![\w-])-[A-Za-z]*d[A-Za-z]*(?![\w-])"),
+        ("--delete-branch", r"(?i:--delete)"),
+        ("DELETE", rf"(?<![\w-])DELETE(?![\w-])|{_method_flag('delete')}"),
+        ("PATCH", rf"(?<![\w-])PATCH(?![\w-])|{_method_flag('patch')}"),
+        ("graphql", r"(?i:graphql)"),
+        ("git/refs", r"(?i:git/refs)"),
+        ("/branches/", r"/branches/"),
+        ("rename", r"(?i:rename)"),
+        ("repo delete", r"\brepo\s+delete\b"),
+        ("repo sync", r"\brepo\s+sync\b"),
+        ("alias", r"(?<![\w-])alias(?![\w-])"),
+        ("--input", r"--input\b"),
+        ("xargs", r"\bxargs\b"),
+        ("POST", _method_flag("post")),
+    )
+)
+#: The trigger name of a ``gh`` subcommand that is not a built-in (an alias or extension).
+_SUBCOMMAND_TRIGGER: Final[str] = "subcommand"
+#: The trigger name of a ``gh api`` call whose method or endpoint holds a shell expansion.
+_EXPANSION_TRIGGER: Final[str] = "api with a shell expansion"
+_PUNCTUATION: Final[frozenset[str]] = frozenset(";&|()<>")
+_SUBSTITUTION_TEXT: Final[re.Pattern[str]] = re.compile(r"\$\(|`|<\(|>\(")
+_NOT_SIMPLE_REASON: Final[str] = (
+    "the command is not exactly one simple `gh` command ({what}), so what `gh` acts on cannot "
+    "be judged"
+)
+
+
+def _starts_a_command(words: Sequence[str], index: int) -> bool:
+    """Whether the word at ``index`` is where a command starts, past any wrapper or assignment."""
+    previous = words[index - 1] if index else ""
+    return (
+        not index
+        or previous in _COMMAND_STARTS
+        or previous in _WRAPPERS
+        or is_assignment_word(previous)
+    )
+
+
+def _has_non_builtin_subcommand(words: Sequence[str]) -> bool:
+    """Whether a ``gh`` that starts a command names a subcommand that is no built-in.
+
+    Such a subcommand is an alias or an extension. It carries no trigger token of its
+    own, and an alias can expand to a command that deletes a branch.
     """
-    words = _command_words(command)
-    if not any(word in _GROUPING_WORDS or "`" in word for word in words):
-        return None
+    for index, word in enumerate(words):
+        if posixpath.basename(word) != _GH or not _starts_a_command(words, index):
+            continue
+        end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
+        found = _first_subcommand(words[index + 1 : end])
+        if found is not None and found[1] not in _BUILTINS:
+            return True
+    return False
+
+
+def _trigger_tokens(text: str, words: Sequence[str]) -> set[str]:
+    """The names of the trigger tokens in ``text`` and in the text rebuilt from ``words``."""
+    rebuilt = " ".join(words)
+    found = {
+        name
+        for name, pattern in _TRIGGER_PATTERNS
+        if pattern.search(text) or pattern.search(rebuilt)
+    }
+    if _has_non_builtin_subcommand(words):
+        found.add(_SUBCOMMAND_TRIGGER)
+    if _has_unreadable_api_call(words):
+        found.add(_EXPANSION_TRIGGER)
+    return found
+
+
+def _has_unreadable_api_call(words: Sequence[str]) -> bool:
+    """Whether a ``gh api`` call holds a shell expansion, so its method or endpoint is unknown."""
     for index, word in enumerate(words):
         if posixpath.basename(word) != _GH:
             continue
-        if index and words[index - 1] not in _COMMAND_STARTS and words[index - 1] not in _WRAPPERS:
-            continue
         end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
-        arguments = words[index + 1 : end]
-        kind = _could_delete_a_ref(arguments)
-        if kind is not None:
-            verb = next((w for w in arguments if w in _PR_VERBS), "merge")
-            return _GROUPING_REASON, kind, verb
-    return None
+        following = words[index + 1 : end]
+        if API in following and any(_unknown(argument) for argument in following):
+            return True
+    return False
 
 
-def _command_context_reason(command: str, steps: Sequence[SimpleCommand]) -> str | None:
-    """Why the command around a ``gh`` call is not plain enough, or None.
-
-    A directory change, an environment assignment, ``source``, ``eval`` or a subshell
-    anywhere in the command can change which repository ``gh`` acts on.
-    """
-    words = _command_words(command)
-    if any(word in _GROUPING_WORDS or "`" in word for word in words):
-        return _GROUPING_REASON
-    for step in steps:
-        head = step.words[0] if step.words else ""
-        if is_assignment_word(head):
-            return f"the command assigns an environment variable (`{head.split('=', 1)[0]}`)"
-        if posixpath.basename(head) in _CONTEXT_COMMANDS:
-            return f"the command runs `{head}`, which can change where or how `gh` runs"
-    return None
-
-
-def _step_reason(step: SimpleCommand, before: Sequence[str]) -> str | None:
-    """Why the way one ``gh`` step runs is not plain enough, or None."""
-    if before:
-        return f"`{before[0]}` runs before `gh`"
-    if step.words[0] != _GH:
-        return f"`gh` is run as `{step.words[0]}`"
-    if not step.moves_certain or step.directory:
-        return "a directory change comes before `gh`"
-    if any(word == "-C" or word.startswith("--chdir") for word in step.words):
-        return "a directory option is given"
+def _not_simple_reason(
+    text: str, words: Sequence[str], steps: Sequence[SimpleCommand]
+) -> str | None:
+    """Why ``text`` is not exactly one simple ``gh`` command, or None when it is."""
+    if _SUBSTITUTION_TEXT.search(text):
+        return _NOT_SIMPLE_REASON.format(what="it holds a substitution")
+    operator = next((word for word in words if word and set(word) <= _PUNCTUATION), None)
+    if operator is not None:
+        return _NOT_SIMPLE_REASON.format(
+            what=f"it holds the operator `{operator}`, a subshell or a redirection"
+        )
+    if len(steps) != 1:
+        return _NOT_SIMPLE_REASON.format(what="it holds more than one command")
+    head = words[0] if words else ""
+    if is_assignment_word(head):
+        return _NOT_SIMPLE_REASON.format(
+            what=f"it assigns an environment variable (`{head.split('=', 1)[0]}`)"
+        )
+    if head != _GH or steps[0].words[0] != _GH:
+        return _NOT_SIMPLE_REASON.format(what=f"the command it runs is `{head}`, not `gh`")
     return None
 
 
@@ -757,13 +802,26 @@ def _non_canonical(reason: str, kind: str, verb: str) -> GhDeleteNotCanonical:
     """The refusal for a ref-deleting ``gh`` command that is not in its canonical form."""
     if kind == _PR_KIND:
         template = _PR_CANONICAL.replace("{verb}", verb)
+    elif kind == _API_KIND:
+        template = _API_CANONICAL
     else:
-        template = _API_CANONICAL if kind == _API_KIND else ""
+        template = _ANY_CANONICAL if kind == _ANY_KIND else ""
     return GhDeleteNotCanonical(reason, template)
 
 
+def _words_kind(words: Sequence[str]) -> tuple[str, str]:
+    """``(kind, verb)`` the words after the first ``gh`` word suggest, for a refusal's template."""
+    index = next((i for i, word in enumerate(words) if posixpath.basename(word) == _GH), None)
+    arguments = list(words[index + 1 :]) if index is not None else []
+    kind = _could_delete_a_ref(arguments) if arguments else None
+    verb = next((word for word in arguments if word in _PR_VERBS), "merge")
+    if kind is not None and kind in (_PR_KIND, _API_KIND):
+        return kind, verb
+    return _ANY_KIND, verb
+
+
 def _canonical_pr(step: SimpleCommand, arguments: Sequence[str]) -> GhDeleteRoute:
-    """The route of ``gh pr close|merge <number|branch> --delete-branch -R <owner>/<name>``.
+    """The route of ``gh pr close|merge <number|branch> --delete-branch -R <host>/<owner>/<name>``.
 
     The options ``--merge``, ``--squash``, ``--rebase``, ``--match-head-commit <sha>``,
     ``--body``/``-b`` and ``--subject``/``-t`` may accompany a merge.
@@ -816,13 +874,17 @@ def _canonical_pr(step: SimpleCommand, arguments: Sequence[str]) -> GhDeleteRout
         raise refuse("exactly one pull request number or branch name is required")
     if strategies > 1:
         raise refuse("more than one merge strategy is given")
-    if repository is None or not _REPOSITORY_FLAG.fullmatch(repository):
-        raise refuse("the repository is not named with `-R <owner>/<name>`")
-    return GhDeleteRoute(_PR_VERBS[verb], step, repository, selector=selectors[0])
+    hosted = _HOSTED_REPOSITORY.fullmatch(repository) if repository is not None else None
+    if hosted is None:
+        raise refuse("the repository is not named with `-R <host>/<owner>/<name>`")
+    host, owner, name = hosted.groups()
+    return GhDeleteRoute(
+        _PR_VERBS[verb], step, f"{owner}/{name}", selector=selectors[0], host=host.lower()
+    )
 
 
 def _canonical_api(step: SimpleCommand, arguments: Sequence[str]) -> GhDeleteRoute:
-    """The route of ``gh api -X DELETE repos/<owner>/<name>/git/refs/heads/<branch>``.
+    """The route of ``gh api --hostname <host> -X DELETE repos/<owner>/<name>/git/refs/heads/<b>``.
 
     Raises:
         GhDeleteNotCanonical: When the words are anything else.
@@ -831,15 +893,27 @@ def _canonical_api(step: SimpleCommand, arguments: Sequence[str]) -> GhDeleteRou
     def refuse(reason: str) -> GhDeleteNotCanonical:
         return _non_canonical(reason, _API_KIND, "")
 
-    if len(arguments) != 4 or arguments[:3] != [API, "-X", _DELETE_METHOD]:
-        raise refuse("the words are not exactly `api -X DELETE <endpoint>`")
-    found = _CANONICAL_ENDPOINT.fullmatch(arguments[3])
+    if (
+        len(arguments) != 6
+        or arguments[0] != API
+        or arguments[1] != "--hostname"
+        or not _HOSTNAME.fullmatch(arguments[2])
+        or arguments[3:5] != ["-X", _DELETE_METHOD]
+    ):
+        raise refuse("the words are not exactly `api --hostname <host> -X DELETE <endpoint>`")
+    found = _CANONICAL_ENDPOINT.fullmatch(arguments[5])
     if found is None or not _CANONICAL_BRANCH.fullmatch(found.group(3)):
         raise refuse(
-            f"the endpoint `{arguments[3]}` is not a literal "
+            f"the endpoint `{arguments[5]}` is not a literal "
             "`repos/<owner>/<name>/git/refs/heads/<branch>` path"
         )
-    return GhDeleteRoute(API, step, f"{found.group(1)}/{found.group(2)}", ref=found.group(3))
+    return GhDeleteRoute(
+        API,
+        step,
+        f"{found.group(1)}/{found.group(2)}",
+        ref=found.group(3),
+        host=arguments[2].lower(),
+    )
 
 
 @request_memoised()
@@ -876,49 +950,62 @@ def gh_delete_routes(command: str, cwd: Path | None = None) -> list[GhDeleteRout
 def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     """The routes of ``command``, read without memoisation.
 
-    Every ``gh`` step that could delete a branch or ref must be in its canonical form,
-    in a command with nothing around it that could change what ``gh`` acts on.
+    A command that holds a ``gh`` token and a trigger token is refused unless it is
+    exactly one simple ``gh`` command, and that command is a canonical delete or one the
+    triggers are explained by (a draft pull request, a GraphQL request that was read).
     """
-    if _GH not in command:
+    text = command.strip()
+    if not _GH_TOKEN.search(text):
         return []
-    grouped = _grouped_gh_reason(command)
-    if grouped is not None:
-        raise _non_canonical(*grouped)
-    steps = simple_commands(command)
-    routes: list[GhDeleteRoute] = []
-    alias_defined = False
-    for original in steps:
-        parts = _prefix_and_arguments(original.words)
-        if parts is None or not parts[1]:
-            continue
-        if alias_defined:
-            raise _non_canonical(_ALIAS_DEFINED_REASON, _SYNC_KIND, "")
-        before, arguments = parts
-        alias_defined = _defines_an_alias(arguments)
-        expanded = _expand_alias(command, arguments)
-        step = original
-        if expanded is not None:
-            arguments = expanded
-            step = replace(original, words=(*before, original.words[len(before)], *arguments))
-        if arguments[0] == API:
-            # A GraphQL request that deletes a ref is refused with its own reason.
-            _check_graphql_request(step, arguments[1:], cwd)
-        kind = _could_delete_a_ref(arguments)
-        if kind is None:
-            continue
-        if kind == _SYNC_KIND:
-            raise _non_canonical(_SYNC_REASON, kind, "")
-        reason = _step_reason(step, before) or _command_context_reason(command, steps)
-        if reason:
-            verb = next((word for word in arguments if word in _PR_VERBS), "merge")
-            raise _non_canonical(reason, kind, verb)
-        if kind == _PR_KIND:
-            routes.append(_canonical_pr(step, arguments))
-        else:
-            if _api_ref_action(arguments) == "move":
-                raise _non_canonical(_MOVE_REASON, _MOVE_KIND, "")
-            routes.append(_canonical_api(step, arguments))
-    return routes
+    words = _command_words(text)
+    tokens = _trigger_tokens(text, words)
+    if not tokens:
+        return []
+    reason = _not_simple_reason(text, words, simple_commands(text))
+    if reason is not None:
+        raise _non_canonical(reason, *_words_kind(words))
+    step = simple_commands(text)[0]
+    arguments = list(step.words[1:])
+    expanded = _expand_alias(text, arguments)
+    if expanded is not None:
+        arguments = expanded
+        step = replace(step, words=(_GH, *arguments))
+        tokens |= _trigger_tokens(" ".join(arguments), arguments)
+    if arguments and arguments[0] == API:
+        # A GraphQL request that deletes a ref is refused with its own reason.
+        _check_graphql_request(step, arguments[1:], cwd)
+    kind = _could_delete_a_ref(arguments)
+    verb = next((word for word in arguments if word in _PR_VERBS), "merge")
+    if kind == _SYNC_KIND:
+        raise _non_canonical(_SYNC_REASON, kind, "")
+    if kind == _PR_KIND:
+        return [_canonical_pr(step, arguments)]
+    if kind == _API_KIND:
+        if _api_ref_action(arguments) == "move":
+            raise _non_canonical(_MOVE_REASON, _MOVE_KIND, "")
+        return [_canonical_api(step, arguments)]
+    unexplained = _unexplained_triggers(tokens, arguments)
+    if unexplained:
+        names = ", ".join(f"`{name}`" for name in sorted(unexplained))
+        raise _non_canonical(
+            f"the command carries {names}, which could delete or move a branch", _ANY_KIND, verb
+        )
+    return []
+
+
+def _unexplained_triggers(tokens: set[str], arguments: Sequence[str]) -> set[str]:
+    """The trigger tokens of a ``gh`` command that is no delete and that nothing accounts for.
+
+    ``-d`` of ``gh pr create`` is the draft flag, and a GraphQL request (whose document
+    was read, and holds no ref mutation) carries ``graphql``, a ``POST`` method, an
+    ``--input`` body or the ``$`` of a GraphQL variable. A subcommand that is no built-in was looked up as an alias.
+    """
+    remaining = tokens - {_SUBCOMMAND_TRIGGER}
+    if arguments[:2] == [_PR, "create"]:
+        remaining.discard("-d")
+    if arguments[:1] == [API] and any(_GRAPHQL_ENDPOINT.fullmatch(word) for word in arguments):
+        remaining -= {"graphql", "POST", "--input", _EXPANSION_TRIGGER}
+    return remaining
 
 
 def _first_subcommand(arguments: Sequence[str]) -> tuple[int, str] | None:
@@ -933,15 +1020,6 @@ def _first_subcommand(arguments: Sequence[str]) -> tuple[int, str] | None:
         else:
             return index, word
     return None
-
-
-def _defines_an_alias(arguments: Sequence[str]) -> bool:
-    """Whether the words after ``gh`` are ``alias set|import|delete``."""
-    found = _first_subcommand(arguments)
-    if found is None or found[1] != _ALIAS:
-        return False
-    following = _first_subcommand(arguments[found[0] + 1 :])
-    return following is not None and following[1] in _ALIAS_VERBS
 
 
 class _AliasConfigUnreadable(Exception):
@@ -1088,32 +1166,62 @@ def pull_request_head(
     )
 
 
-def _configured_remotes(directory: Path) -> dict[str, _Hosted]:
-    """Remote name to what its configured URL names, for the hosted ones."""
-    listing = run_git(directory, "config", "--get-regexp", r"^remote\..*\.url$")
-    remotes: dict[str, _Hosted] = {}
+def _configured_remotes(directory: Path) -> tuple[dict[str, _Hosted], set[str]]:
+    """``(remote to what its one configured URL names, remotes whose URL is ambiguous)``.
+
+    git transports to the FIRST of several ``remote.<r>.url`` values and to a
+    ``pushurl`` when one is set, so a remote with more than one URL, or a push URL that
+    differs from its URL, does not name one repository and cannot be used for a proof.
+    """
+    listing = run_git(directory, "config", "--get-regexp", r"^remote\..*\.(url|pushurl)$")
+    urls: dict[str, list[str]] = {}
+    push_urls: dict[str, set[str]] = {}
     for line in listing.stdout.splitlines():
-        key, _, url = line.partition(" ")
+        key, _, value = line.partition(" ")
         key_found = _REMOTE_URL_KEY.fullmatch(key)
-        url_found = _REMOTE_URL.fullmatch(url.strip())
-        if key_found is not None and url_found is not None:
-            url_host, scp_host, owner, name = url_found.groups()
-            ssh_style = scp_host is not None or url.strip().lower().startswith("ssh")
-            remotes[key_found.group(1)] = _Hosted(
-                owner, name, _claimed_host(url_host or scp_host or ""), ssh_style
+        push_found = _REMOTE_PUSH_URL_KEY.fullmatch(key)
+        if key_found is not None:
+            urls.setdefault(key_found.group(1), []).append(value.strip())
+        elif push_found is not None:
+            push_urls.setdefault(push_found.group(1), set()).add(value.strip())
+    remotes: dict[str, _Hosted] = {}
+    ambiguous: set[str] = set()
+    for name, values in urls.items():
+        if len(values) != 1 or push_urls.get(name, {values[0]}) != {values[0]}:
+            ambiguous.add(name)
+            continue
+        url = values[0]
+        url_found = _REMOTE_URL.fullmatch(url)
+        if url_found is not None:
+            url_host, scp_host, owner, repo_name = url_found.groups()
+            ssh_style = scp_host is not None or url.lower().startswith("ssh")
+            remotes[name] = _Hosted(
+                owner, repo_name, _claimed_host(url_host or scp_host or ""), ssh_style
             )
-    return remotes
+    for name in push_urls:
+        if name not in urls:
+            ambiguous.add(name)
+    return remotes, ambiguous
+
+
+def judged_host(target: RemoteTarget) -> str:
+    """The host ``target``'s URL names, lowercased, an ssh alias resolved from the ssh config."""
+    host = target.host
+    if host and target.ssh_style:
+        host = resolve_ssh_config_host(host)
+    return host.lower()
 
 
 def check_canonical_origin(route: GhDeleteRoute, target: RemoteTarget) -> None:
-    """Refuse a canonical route whose repository or host is not the judged remote's.
+    """Refuse a canonical route whose host or repository is not the judged remote's.
 
-    The canonical forms name the repository explicitly and carry no host, so ``gh`` acts
-    on github.com: the route's repository must be ``target``'s ``owner/name`` and
-    ``target``'s host (an ssh alias resolved) must be github.com.
+    The canonical forms name the host and the repository explicitly (``gh`` would
+    otherwise read the host from ``GH_HOST`` in an environment this guard cannot see):
+    the route's host must be ``target``'s host (an ssh alias resolved) and its
+    repository ``target``'s ``owner/name``.
 
     Raises:
-        GhDeleteNotCanonical: When the repository differs, or the host is not github.com.
+        GhDeleteNotCanonical: When the repository or the host differs.
     """
     template = _PR_CANONICAL if route.kind != API else _API_CANONICAL
     template = template.replace("{verb}", route.kind.removeprefix("pr-"))
@@ -1123,13 +1231,11 @@ def check_canonical_origin(route: GhDeleteRoute, target: RemoteTarget) -> None:
             f"the command names `{route.repository}`, not `{judged}` (remote `{target.remote}`)",
             template,
         )
-    judged_host = target.host
-    if judged_host and target.ssh_style:
-        judged_host = resolve_ssh_config_host(judged_host)
-    if judged_host != _GITHUB_HOST:
+    host = judged_host(target)
+    if not host or route.host != host:
         raise GhDeleteNotCanonical(
-            f"remote `{target.remote}` is on host `{judged_host or 'unknown'}`, and this "
-            f"command acts on {_GITHUB_HOST}",
+            f"the command names host `{route.host}`, but remote `{target.remote}` is on host "
+            f"`{host or 'unknown'}`",
             template,
         )
 
@@ -1143,8 +1249,10 @@ def remote_for_repository(
         GhDeleteUnreadable: When no remote's URL names it, or ``default_remote`` is not a
             hosted remote whose owner can be read.
     """
-    remotes = _configured_remotes(directory)
+    remotes, ambiguous = _configured_remotes(directory)
     if repository is None:
+        if default_remote in ambiguous:
+            raise GhDeleteUnreadable(_AMBIGUOUS_REMOTE.format(remote=default_remote))
         named = remotes.get(default_remote)
         if named is None:
             raise GhDeleteUnreadable(
@@ -1157,4 +1265,7 @@ def remote_for_repository(
         hosted = remotes[name]
         if f"{hosted.owner}/{hosted.name}".lower() == wanted:
             return RemoteTarget(name, hosted.owner, hosted.name, hosted.host, hosted.ssh_style)
-    raise GhDeleteUnreadable(f"no configured remote is the repository `{repository}`")
+    note = (
+        f" ({_AMBIGUOUS_REMOTE.format(remote=', '.join(sorted(ambiguous)))})" if ambiguous else ""
+    )
+    raise GhDeleteUnreadable(f"no configured remote is the repository `{repository}`{note}")
