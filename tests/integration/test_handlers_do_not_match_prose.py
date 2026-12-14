@@ -342,9 +342,16 @@ class TestTheGuardHasTeeth:
 
 
 @pytest.mark.parametrize("description", sorted(_NON_EXECUTING_TEXT))
-def test_no_in_scope_handler_denies_non_executing_text(description: str) -> None:
+def test_no_in_scope_handler_denies_non_executing_text(
+    description: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Text naming a guardrail must not be mistaken for a command doing the thing."""
     command = _NON_EXECUTING_TEXT[description]
+    # A payload here carries no cwd, so a git-state handler judges the PROCESS directory. A
+    # `git commit -m ...` fixture is a real commit command, which the detached-HEAD guard
+    # rightly refuses when the checkout running the suite is detached; run from a directory
+    # that is no repository so the verdict never depends on where the suite was started.
+    monkeypatch.chdir(tmp_path)
     hook_input = _bash_input(command)
 
     offenders = []
