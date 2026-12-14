@@ -6,7 +6,9 @@ a tag, the default branch and anything that cannot be read are refused.
 """
 
 import json
+import re
 import shutil
+import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,27 @@ def _reset_disclosure_tracker() -> Any:
     reset_data_layer()
     yield
     reset_data_layer()
+
+
+_LOCAL_ORIGIN = re.compile(r"\S*/origin\.git")
+
+
+@pytest.fixture(autouse=True)
+def _local_bare_repository_stands_for_the_hosted_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report the fixture's local bare repository, where git resolves a URL, as the hosted one.
+
+    The clone's `insteadOf` sends transport to a local bare repository, so `git remote
+    get-url` answers with that path. Only that answer is mapped back to the hosted URL, so
+    the identity check itself runs for real; any other rewrite is judged as it resolves.
+    """
+
+    def run(directory: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        answer = read_git(directory, *args, **kwargs)
+        if args[:2] == ("remote", "get-url"):
+            answer.stdout = _LOCAL_ORIGIN.sub(_GITHUB_URL, answer.stdout)
+        return answer
+
+    monkeypatch.setattr("claude_code_hooks_daemon.core.gh_delete_routes.run_git", run)
 
 
 class _FakeGh:
@@ -104,6 +127,18 @@ def clone(tmp_path: Path) -> Path:
 
 def _input(command: str, cwd: Path) -> dict[str, Any]:
     return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+
+
+@pytest.mark.parametrize("repository", ["acme/widgets", "other/fork"])
+def test_a_url_rewrite_to_another_repository_is_refused_for_either_name(
+    clone: Path, repository: str
+) -> None:
+    run_git(clone, "config", "--remove-section", f"url.{clone.parent / 'origin.git'}")
+    run_git(clone, "config", "url.https://github.com/other/fork.insteadOf", _GITHUB_URL)
+    command = f"gh api --hostname github.com -X DELETE repos/{repository}/git/refs/heads/merged"
+    result = DestructiveGitHandler().handle(_input(command, clone))
+    assert result.decision == "deny"
+    assert "rewrite" in (result.reason or "")
 
 
 _API_SPELLINGS = ["gh api --hostname github.com -X DELETE repos/acme/widgets/git/refs/heads/{b}"]
