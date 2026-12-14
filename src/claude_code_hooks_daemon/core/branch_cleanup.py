@@ -69,7 +69,6 @@ from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.daemon.branch_safety import (
     MERGED_TIERS,
     TIER_MERGED,
-    TIER_PATCH_EQUIVALENT,
     BranchClassification,
     DeletionReport,
     classify_branch,
@@ -487,8 +486,10 @@ def removal_regenerable() -> tuple[str, ...]:
     never against ``branches.cleanup_after_merge.regenerable``, whose wide list covers
     reports and evidence a merged worktree may hold the only copy of. The list is empty:
     an environment or cache directory can hold a nested git repository with unpushed
-    commits, so any ignored or untracked path beyond past-TTL scratch keeps the worktree.
-    The wide list may still be shown as advice; it must never gate a removal.
+    commits, so every ignored or untracked path keeps the worktree, except one that holds
+    nothing, one that only links to the main checkout, and the daemon's own generated
+    environment (see :func:`worktree_blockers`). The wide list may still be shown as
+    advice; it must never gate a removal.
     """
     return ()
 
@@ -975,10 +976,6 @@ def cleanup_after_merge(
         )
         if verdict.refusal is not None:
             skipped.append(f"{name}: {verdict.detail}")
-            continue
-        if verdict.tier == TIER_PATCH_EQUIVALENT:
-            skipped.append(f"{name}: patch-equivalent, not reachable from {target}")
-            commands.append(sweep_clean_command())
             continue
         if verdict.tier not in MERGED_TIERS:
             skipped.append(f"{name}: {verdict.detail}")
