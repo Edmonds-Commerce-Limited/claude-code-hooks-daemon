@@ -32,9 +32,17 @@ sweep, the stop guard, the census and the preflight report one open-pool number,
 
 An entry is cleared when its branch is proven merged into the default: the sweep, the cleanup after a merge and the
 single-branch delete clear it before judging the branch, and `/release` clears `release/<version>` after the merge. A
-failure to clear is reported and never blocks anything. `branch-preflight` and `branch-sweep` list stale entries (branch
-gone, or merged) and count the refs under `refs/hooks-daemon/` other than the ledger, report only; a ledgered branch is
+failure to clear is reported and never blocks anything. An entry also clears itself, and only, when its branch's live
+remote tip is contained in the live default (`branches.default`, `auto` meaning the remote's `HEAD` branch). An entry
+whose branch is gone here and on the remote is NOT cleared, because another clone may hold the branch unpushed and the
+ledger is shared by design: it is reported by `branch-preflight` and keeps counting until someone runs
+`hooks-daemon active-wip clear <branch>`. `branch-preflight` and `branch-sweep` list stale entries (branch gone, or
+merged) and count the refs under `refs/hooks-daemon/` other than the ledger, report only; a ledgered branch is
 counted once, in the open pool.
+
+On the default config an unmerged `release/<version>` counts as open work after its authorised creation, until it is
+merged into the default. A local copy of a reserved name that already exists on the remote (`develop` tracking
+`origin/develop`) is not new work and is not ledgered.
 
 A branch an agent is allowed to create under a protected, line or exempt name is ledgered by the creation guard with the
 fixed reason `created under a reserved name`, so it counts against the cap and is never a cleanup candidate; a
@@ -49,5 +57,5 @@ does not set them to get past a refusal, and none of them is offered in a block 
   `branches.stop_guard.mode` and `branches.evacuation.mode`: `block` (default), `warn` or `off`.
 - `branches.duplicates.mode`: `warn` (default) or `off`.
 - `branches.force_removal.mode`: `block` (default) or `off`. `off` stops the lossless-removal proof from gating
-  `worktree remove --force` and `branch -D`.
+  `worktree remove --force` only. A typed `branch -D` stays refused whatever this is set to.
 - `branches.cleanup_after_merge.mode`: `act` (default), `advise` or `off`.

@@ -61,6 +61,7 @@ from claude_code_hooks_daemon.core.branch_block import (
     default_lookups,
     read_block_records,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import RELEASE_GLOB
 from claude_code_hooks_daemon.core.branch_keep import (
     keep_lapsed,
     kept_branch_names,
@@ -730,7 +731,10 @@ def _never_work(name: str, config: BranchesConfig, default: str | None) -> Branc
         return BranchState.DEFAULT
     if branch_safety.matches_any_glob(name, config.integration_lines):
         return BranchState.INTEGRATION_LINE
-    if branch_safety.matches_any_glob(name, config.protected_names):
+    # ``release/*`` among the protected names means "kept until merged into the default",
+    # as the built-in rule and the delete decision read it, never "protected".
+    protected = [pattern for pattern in config.protected_names if pattern != RELEASE_GLOB]
+    if branch_safety.matches_any_glob(name, protected):
         return BranchState.PROTECTED
     return None
 

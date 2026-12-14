@@ -1115,9 +1115,12 @@ def clear_merged_ledger_entries(
     ledger is read once for the whole batch. A ledger that cannot be read or written is
     reported, never raised: the delete route that follows fails closed on it anyway.
     """
-    # Entries whose branch is gone, or whose live remote tip the configured default holds,
-    # clear themselves on every route, so they stop charging the cap.
-    orphans = clear_orphaned_ledger_entries(repo, remote=config.remote, default=config.default)
+    # Entries whose live remote tip the default holds clear themselves on every route, so
+    # they stop charging the cap. The caller's resolved default wins over the configured
+    # one, which is ``auto`` unless set and is then resolved from the live remote.
+    orphans = clear_orphaned_ledger_entries(
+        repo, remote=config.remote, default=default or config.default
+    )
     if not names:
         return list(orphans.problems)
     reading = read_active_wip(repo, remote=config.remote)

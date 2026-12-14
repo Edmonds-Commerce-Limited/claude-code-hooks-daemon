@@ -35,7 +35,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.config.models import BRANCH_DEFAULT_AUTO
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run, read_live_remote
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
@@ -805,7 +807,7 @@ def clear_ledger_on_merge(
     ``branches.wip.cap``. Only the entries of ``names`` are looked at, so a caller
     decides whose entries it may release. The proof is ``is_merged`` (the caller's
     own, such as the shared delete decision's); with none it is ancestry only (no squash
-    or patch-equivalent proof): every tip of the branch, the remote one read live, is
+    or cherry-pick proof): every tip of the branch, the remote one read live, is
     contained in ``default_ref`` (default: the remote's HEAD tracking ref) through a
     merge, not by lying on its mainline, and the branch moved after it was added, and
     the live default holds it. A fast-forwarded or synced branch is kept. A name that
@@ -854,35 +856,16 @@ def clear_ledger_on_merge(
     return LedgerClearReport(cleared=tuple(cleared), problems=tuple(problems))
 
 
-def _live_heads(repo: Path, remote: str) -> dict[str, str] | None:
-    """Every branch of ``remote`` at its live tip (one ``ls-remote``), or None when unreadable."""
-    listed = run_git(
-        repo,
-        "ls-remote",
-        "--heads",
-        remote,
-        timeout=_network_timeout(),
-        env=remote_git_env(),
-    )
-    if listed.returncode != 0:
-        return None
-    heads: dict[str, str] = {}
-    for line in listed.stdout.splitlines():
-        sha, _, ref = line.partition("\t")
-        if ref.startswith("refs/heads/") and len(sha) >= 40:
-            heads[ref.removeprefix("refs/heads/")] = sha
-    return heads
-
-
 def _orphan_reason(
     repo: Path, name: str, heads: Mapping[str, str], default_tip: str | None
 ) -> str | None:
-    """Why the entry of ``name`` is stale, judged against the live remote; None when it is not."""
+    """Why the entry of ``name`` is stale, judged against the live remote; None when it is not.
+
+    Only a live remote tip the live default holds through a merge proves it. A branch gone
+    here and on the remote is NOT stale: another clone may hold it unpushed.
+    """
     live_tip = heads.get(name)
-    local_tip = _commit_of(repo, f"refs/heads/{name}")
-    if live_tip is None:
-        return "its branch is gone locally and on the remote" if local_tip is None else None
-    if default_tip is None or _commit_of(repo, live_tip) is None:
+    if live_tip is None or default_tip is None or _commit_of(repo, live_tip) is None:
         return None
     try:
         merged = _merged_by_merge(repo, live_tip, default_tip)
@@ -894,13 +877,15 @@ def _orphan_reason(
 def clear_orphaned_ledger_entries(
     repo: Path, *, remote: str | None = None, default: str | None = None
 ) -> LedgerClearReport:
-    """Clear every ledger entry whose branch is gone or whose remote tip the default holds.
+    """Clear every ledger entry whose live remote tip the live default holds.
 
     Stale entries charge ``branches.wip.cap``, so they clear themselves. An entry is
-    stale when its branch is gone locally AND on the live remote, or when its live remote
-    tip is in the live ``default`` (the configured ``branches.default``, read from the
-    remote, never its ``HEAD``) through a real merge. A remote that cannot be read clears
-    nothing; a failure to read or write the ledger is returned in ``problems``.
+    stale only when its branch's live remote tip is in the live ``default`` through a
+    real merge. ``default`` is the configured ``branches.default``; ``auto`` (or none)
+    means the branch the remote's ``HEAD`` names right now. A branch gone here and on the
+    remote is never cleared (another clone may hold it unpushed): it stays and keeps
+    counting until ``active-wip clear``. A remote that cannot be read clears nothing; a
+    failure to read or write the ledger is returned in ``problems``.
     """
     remote_name = _resolve_remote(repo, remote)
     if not _has_remote(repo, remote_name):
@@ -908,10 +893,13 @@ def clear_orphaned_ledger_entries(
     reading = read_active_wip(repo, remote=remote_name, fetch=False)
     if reading.ledger_unavailable or not reading.entries:
         return LedgerClearReport()
-    heads = _live_heads(repo, remote_name)
-    if heads is None:
+    with live_read_run():
+        live = read_live_remote(repo, remote_name)
+    if live is None:
         return LedgerClearReport()
-    default_tip = heads.get(default) if default else None
+    resolved = live.default if default in (None, BRANCH_DEFAULT_AUTO) else default
+    default_tip = live.heads.get(resolved) if resolved else None
+    heads = live.heads
     cleared: list[str] = []
     problems: list[str] = []
     for entry in reading.entries:

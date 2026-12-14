@@ -75,13 +75,39 @@ def _ledgered(repo: Path) -> set[str]:
 
 
 class TestOrphanedEntriesClear:
-    def test_gone_locally_and_on_the_remote(self, repo: Path) -> None:
+    def test_gone_here_and_on_the_remote_is_not_cleared_and_still_counts(self, repo: Path) -> None:
+        # Another clone may hold the branch unpushed: the ledger is shared by design.
         _ledger(repo, "topic")
         _git(repo, "branch", "-D", "topic")
 
         report = clear_orphaned_ledger_entries(repo, remote="origin", default="main")
 
-        assert report == LedgerClearReport(cleared=("topic",))
+        assert report == LedgerClearReport()
+        assert _ledgered(repo) == {"topic"}
+
+    def test_the_auto_default_resolves_to_the_live_remote_default(self, repo: Path) -> None:
+        _ledger(repo, "topic")
+        _work(repo, "topic", push=True, merge=True)
+        _git(repo, "branch", "-D", "topic")
+
+        report = clear_orphaned_ledger_entries(repo, remote="origin", default="auto")
+
+        assert report.cleared == ("topic",)
+        assert _ledgered(repo) == set()
+
+    def test_the_default_config_clears_a_merged_entry_through_the_shared_route(
+        self, repo: Path
+    ) -> None:
+        from claude_code_hooks_daemon.config.models import BranchesConfig
+        from claude_code_hooks_daemon.core.branch_cleanup import clear_merged_ledger_entries
+
+        _ledger(repo, "topic")
+        _work(repo, "topic", push=True, merge=True)
+        _git(repo, "branch", "-D", "topic")
+        config = BranchesConfig(remote="origin")
+        assert config.default == "auto"
+
+        assert clear_merged_ledger_entries(repo, config, []) == []
         assert _ledgered(repo) == set()
 
     def test_remote_only_branch_merged_into_the_live_default(self, repo: Path) -> None:
@@ -107,7 +133,7 @@ class TestOrphanedEntriesClear:
 
 
 class TestTheCleanupRoutesClearThem:
-    def test_the_shared_route_clears_an_orphan_with_no_names(self, repo: Path) -> None:
+    def test_the_shared_route_keeps_a_gone_entry_with_no_names(self, repo: Path) -> None:
         from claude_code_hooks_daemon.config.models import BranchesConfig
         from claude_code_hooks_daemon.core.branch_cleanup import clear_merged_ledger_entries
 
@@ -117,7 +143,7 @@ class TestTheCleanupRoutesClearThem:
         notes = clear_merged_ledger_entries(repo, BranchesConfig(remote="origin"), [])
 
         assert notes == []
-        assert _ledgered(repo) == set()
+        assert _ledgered(repo) == {"topic"}
 
 
 class TestLiveEntriesStay:

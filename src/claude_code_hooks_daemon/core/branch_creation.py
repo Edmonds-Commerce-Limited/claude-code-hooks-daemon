@@ -43,6 +43,7 @@ from claude_code_hooks_daemon.core.branch_block import (
     read_block_records,
 )
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
+from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run, read_live_remote
 from claude_code_hooks_daemon.core.branch_inventory import (
     DormancyStage,
     OwnerRule,
@@ -1742,6 +1743,12 @@ def ledger_reserved_creation(repo: Path, config: BranchesConfig, name: str) -> s
         return None
     exists = run_git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
     if exists.returncode == 0:
+        return None
+    # A local copy of a line that already lives on the remote (``develop`` tracking
+    # ``origin/develop``) is not new work. An unreadable remote proves nothing: ledger it.
+    with live_read_run():
+        live = read_live_remote(repo, config.remote)
+    if live is not None and name in live.heads:
         return None
     try:
         add_active_wip(repo, name, RESERVED_NAME_SEAT, RESERVED_NAME_REASON, remote=config.remote)
