@@ -35,10 +35,10 @@ from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     CreationVerdict,
     creation_verdict,
+    ledger_reserved_creation,
     open_work_charge,
     read_labels,
 )
-from claude_code_hooks_daemon.core.branch_inventory import is_work_branch
 from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
@@ -91,6 +91,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         )
         self._branches: BranchesConfig = BranchesConfig()
         self._project_root_override: Path | None = None
+        #: The (directory, name) creations the current call judged, for the ledger write.
+        self._created: list[tuple[Path, str]] = []
         self._rule = Rule(
             rule_id=RuleID.BRANCH_WIP_CAP,
             blocked="creating a branch while the open work branches are past `branches.wip.cap` "
@@ -305,7 +307,17 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             verdicts.append(
                 creation_verdict(directory, self._branches, creation.name, labels=labels)
             )
+            if creation.name:
+                self._created.append((directory, creation.name))
         return verdicts
+
+    def _ledger_failure(self) -> str | None:
+        """Ledger each allowed creation under a reserved name; the first failure, else None."""
+        for directory, name in self._created:
+            failure = ledger_reserved_creation(directory, self._branches, name)
+            if failure is not None:
+                return failure
+        return None
 
     def _is_authorised_release(self, name: str | None) -> bool:
         """True when on-disk release state authorises creating ``release/<version>`` (C3)."""
@@ -348,9 +360,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
     def _single_branch_refusals(self, hook_input: dict[str, Any]) -> list[str]:
         """The new work-branch names a Bash command creates in this repository.
 
-        A creation in another repository, a name the config never counts (default,
-        exempt, protected, integration) and a name already in ``refs/heads`` (a
-        reset) are not refused. A directory git cannot read is refused: the mode
+        A creation in another repository, the default branch and a name already in
+        ``refs/heads`` (a reset) are not refused; a protected, line or exempt name
+        is judged like any other. A directory git cannot read is refused: the mode
         fails closed, as feature mode's pools do.
         """
         cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
@@ -365,7 +377,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             if name and theirs is not None:
                 exists = run_git(directory, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
                 default = resolve_default_branch(self._branches, directory)
-                if exists.returncode == 0 or not is_work_branch(name, self._branches, default):
+                if exists.returncode == 0 or name == default:
                     continue
             refused.append(name or "a new branch")
         return refused
@@ -401,6 +413,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 ]
             )
             return GatingResult(decision=Decision.DENY, reason=reason)
+        self._created = []
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)
@@ -419,6 +432,10 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     f"Re-check every blocker and its fix at any time: `{preflight}`",
                 ]
             )
+            return GatingResult(decision=Decision.DENY, reason=reason)
+        failure = self._ledger_failure()
+        if failure is not None:
+            reason = "\n".join([self._formatter.headline(self._rule), "", failure])
             return GatingResult(decision=Decision.DENY, reason=reason)
         return GatingResult(decision=Decision.ALLOW, context=list(dict.fromkeys([*lines, *advice])))
 

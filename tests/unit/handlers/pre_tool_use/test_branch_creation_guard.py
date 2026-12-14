@@ -566,13 +566,13 @@ class TestAuthorisedReleaseExemption:
     def _release_is_judged_as_work(self, handler: BranchCreationGuardHandler) -> None:
         handler._branches = handler._branches.model_copy(update={"protected_names": ["main"]})
 
-    def test_release_branch_is_not_judged_while_it_is_a_protected_name(self, repo: Path) -> None:
+    def test_release_branch_is_judged_even_while_it_is_a_protected_name(self, repo: Path) -> None:
         guard = BranchCreationGuardHandler()
         guard._branches = BranchesConfig(
             default="main", wip=BranchWipConfig(cap=2, mode="block", creation_grace=0)
         )
         guard._project_root_override = repo
-        assert guard.handle(_bash("git switch -c release/3.80.0", repo)).decision == Decision.ALLOW
+        assert guard.handle(_bash("git switch -c release/3.80.0", repo)).decision == Decision.DENY
 
     def test_release_branch_passes_a_full_pool_when_state_records_it(
         self, handler: BranchCreationGuardHandler, repo: Path

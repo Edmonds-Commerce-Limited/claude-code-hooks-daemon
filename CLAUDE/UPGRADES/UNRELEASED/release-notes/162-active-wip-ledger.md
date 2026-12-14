@@ -36,6 +36,10 @@ failure to clear is reported and never blocks anything. `branch-preflight` and `
 gone, or merged) and count the refs under `refs/hooks-daemon/` other than the ledger, report only; a ledgered branch is
 counted once, in the open pool.
 
+A branch an agent is allowed to create under a protected, line or exempt name is ledgered by the creation guard with the
+fixed reason `created under a reserved name`, so it counts against the cap and is never a cleanup candidate; a
+release-authorised `release/<version>` is not ledgered twice, and a failed ledger write refuses the creation.
+
 ## Owner-set opt-outs
 
 These are settings the project owner makes in `.claude/hooks-daemon.yaml`. They are not agent overrides: an agent

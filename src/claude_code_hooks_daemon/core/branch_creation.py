@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.constants.branch_guard import (
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.active_wip import ActiveWipError, add_active_wip
 from claude_code_hooks_daemon.core.branch_block import (
     BranchBlockError,
     blocker_resolved,
@@ -102,6 +103,10 @@ from claude_code_hooks_daemon.utils.git_repo import SEE_UNTRACKED, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
 logger = logging.getLogger(__name__)
+
+#: The ledger is public: a reserved-name creation records only these fixed neutral words.
+RESERVED_NAME_REASON = "created under a reserved name"
+RESERVED_NAME_SEAT = "agent"
 
 LABELS_RELATIVE_PATH: Final[Path] = Path("untracked/branch-inventory/labels.json")
 DENY_LIST_LIMIT: Final[int] = 20
@@ -1717,3 +1722,32 @@ def creation_verdict(
     return creation_report(
         repo, config, new_name, labels=labels, now=now, name_is_branch=name_is_branch
     ).verdict()
+
+
+def ledger_reserved_creation(repo: Path, config: BranchesConfig, name: str) -> str | None:
+    """Ledger a branch an agent is allowed to create under a reserved name.
+
+    A protected, line, exempt or bot-owned name is never counted by the inventory
+    afterwards, so the creation ledgers it in the active-wip ledger (a fixed, neutral
+    reason: the ledger is public) and it is held against ``branches.wip.cap`` like any
+    other open branch. The default branch and a name already in ``refs/heads`` (a
+    reset) are not creations of a reserved name and are left alone.
+
+    Returns:
+        None when nothing needed ledgering or the entry was written; else the reason
+        the ledger write failed (the creation then fails closed).
+    """
+    default = git_sync.resolve_default_branch(config, repo)
+    if name == default or is_work_branch(name, config, default):
+        return None
+    exists = run_git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
+    if exists.returncode == 0:
+        return None
+    try:
+        add_active_wip(repo, name, RESERVED_NAME_SEAT, RESERVED_NAME_REASON, remote=config.remote)
+    except ActiveWipError as exc:
+        return (
+            f"`{name}` is a reserved name and must be recorded in the active-wip ledger "
+            f"before it is created, but the ledger write failed: {exc}"
+        )
+    return None
