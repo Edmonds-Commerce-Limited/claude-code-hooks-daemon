@@ -198,6 +198,14 @@ class ApprovalCite:
 
     team: str
     event_id: str
+    #: The team as cited, trimmed: what ``teamchat verify --team`` is asked about. ``team`` is
+    #: the :func:`normalise_name` form and is for comparing only. Empty means ``team`` itself.
+    spelled: str = field(default="", compare=False)
+
+    @property
+    def verify_team(self) -> str:
+        """The team name to hand to ``teamchat verify``."""
+        return self.spelled or self.team
 
 
 @dataclass(frozen=True)
@@ -288,7 +296,7 @@ def parse_cite(team: object, event_id: object) -> ApprovalCite | None:
     name = normalise_name(team)
     if not name:
         return None
-    return ApprovalCite(name, event_id)
+    return ApprovalCite(name, event_id, spelled=team.strip() if isinstance(team, str) else "")
 
 
 # --- the verify answer (issue 369 contract) ----------------------------------------
@@ -377,15 +385,15 @@ class TeamchatVerifyCli:
 
     def __call__(self, signals: SessionSignals, cite: ApprovalCite) -> VerifiedLine | VerifyFailure:
         # Re-checked here: a cite built without parse_cite must still never reach argv.
-        checked = parse_cite(cite.team, cite.event_id)
+        checked = parse_cite(cite.verify_team, cite.event_id)
         if checked is None:
             return VerifyFailure(Refusal.NO_CITE)
         try:
             outcome = run_kit_command(
                 signals,
                 # --team is always named: a seat in several teams otherwise exits 64
-                # (ambiguous-team). The team is the cited one, never a default.
-                ("verify", checked.event_id, "--room", QUESTIONS_ROOM, "--team", checked.team),
+                # (ambiguous-team). The team is the cited one, in its cited spelling.
+                ("verify", checked.event_id, "--room", QUESTIONS_ROOM, "--team", checked.verify_team),
                 runner=self._runner,
                 timeout=self._timeout,
             )

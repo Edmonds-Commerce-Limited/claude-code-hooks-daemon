@@ -384,6 +384,15 @@ class TestTeamchatVerifyCli:
         answer = TeamchatVerifyCli(runner=multi_team_runner)(SIGNALS, CITE)
         assert answer == human_line()
 
+    def test_the_cited_spelling_is_what_verify_is_asked_about(self) -> None:
+        """Normalising folds case, so it is for comparing only: argv carries the cite's own."""
+        runner = answering(fx.verify_answer())
+        cite = parse_cite("  Alpha ", fx.HUMAN_ID)
+        assert cite is not None
+        assert cite.team == "alpha"
+        TeamchatVerifyCli(runner=runner)(SIGNALS, cite)
+        assert runner.calls[0][0][-2:] == ("--team", "Alpha")
+
     def test_an_exit_outside_the_contract_still_refuses(self) -> None:
         answer = TeamchatVerifyCli(runner=exiting(64))(SIGNALS, CITE)
         assert answer == VerifyFailure(Refusal.VERIFY_REFUSED)

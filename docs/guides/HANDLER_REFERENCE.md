@@ -1275,7 +1275,7 @@ handlers:
 | **Type**       | Blocking (terminal)    |
 | **Event**      | PreToolUse             |
 
-**Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions`.
+**Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions --team <team>`.
 
 **Disabled by default** (pending the owner's review of coordinator-level behaviours). Enable it with `enabled: true`; until then it never fires.
 

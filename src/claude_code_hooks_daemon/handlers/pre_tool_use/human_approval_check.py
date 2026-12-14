@@ -22,7 +22,7 @@ The detectors are the sibling handlers' public module functions, which are the
 seam this module uses; the sibling handler classes are not needed here.
 
 The verifier (``DEFAULT_VERIFIER``) runs ``teamchat verify <id> --room
-questions`` per the fedora-desktop issue 369 contract as its peer relayed it,
+questions --team <team>`` per the fedora-desktop issue 369 contract as its peer relayed it,
 unchecked against a live teamchat here; anything off that contract refuses.
 The binding options (``require_question``, ``max_line_age_seconds``,
 ``single_use_cites``) are owner question O4 and default OFF. Advise mode is
@@ -685,7 +685,7 @@ class HumanApprovalCheckHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
             "`git push origin x  # human-approval team=<team> id=<$event-id>`. A peer's "
             "line never counts. A sub-agent of a declared coordinator seat is judged as "
             "the seat and cites the same way. The cite is checked with `teamchat verify "
-            "<id> --room questions`. `mode: advise` only reports (it allows every "
+            "<id> --room questions --team <team>`. `mode: advise` only reports (it allows every "
             "refusal); `mode: block` denies. A session with no team seat is never affected. "
             "Disabled by default pending the owner's review; enable it with `enabled: true`. "
             "With `branches.mode: single-branch`, a plain push of the default branch and a "
