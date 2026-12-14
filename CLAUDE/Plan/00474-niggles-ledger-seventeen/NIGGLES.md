@@ -11213,3 +11213,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: the pipe-blocker and sed-blocker heredoc receiver allowlist. Plan 00665.
 
 **Status**: ⬜ Open. Wanted: decide whether messaging commands that take their body as data (`teamchat reply`, `gh ... --body-file -`) join the shared data-receiver allowlist, and whether destructive_git uses that same allowlist. Test it with a quoted heredoc to the messaging command, and with `bash <<'EOF'`, which must still be scanned.
+
+### N990 — a remote delete proven by an integration line ignores that line's own deletion in the same batch
+
+**Source**: the seventh fresh re-check of the Plan 00665 remote-delete proof, 14 December 2026.
+
+**Evidence**: when `branches.integration_lines` matches a line, a branch whose tip is an ancestor of that line is accepted as merged. That holds even when the line is named in the same delete batch. The line itself is refused, so nothing is lost. The ancestry check against a line does not exclude the batch's other names, unlike the patch-id check.
+
+**Severity**: LOW, class (3), config-dependent, not a regression (line targets predate this release).
+
+**Related**: Plan 00665 M1; the coordinator's ruling that a holder which is itself a candidate never vouches.
+
+**Status**: ⬜ Open. Wanted: exclude every name in the same delete batch from the integration-line targets of the ancestry proof. Test: a batch of the line plus a branch it contains refuses both.
