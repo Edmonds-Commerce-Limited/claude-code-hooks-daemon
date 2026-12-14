@@ -150,14 +150,13 @@ def _listed(
 class _Containment:
     """The remote refs holding each tip, one ``for-each-ref --contains`` per tip.
 
-    A holder is a remote branch NAME, or the full name of a local copy of a remote
-    non-branch holder ref (it starts with ``refs/``, so the two never collide).
+    A holder is a remote branch name. Only the default and an integration line prove a
+    tip merged (:func:`is_final_holder`), so copies of non-branch holder refs are not read.
     """
 
     def __init__(self, repo: Path, config: BranchesConfig) -> None:
         self._repo = repo
         self._prefix = f"{_REMOTES_PREFIX}{config.remote}/"
-        self._patterns = [self._prefix.rstrip("/"), *local_patterns(config)]
         self._held: dict[str, frozenset[str]] = {}
 
     def holders(self, tip: str) -> frozenset[str]:
@@ -168,21 +167,17 @@ class _Containment:
                 "for-each-ref",
                 f"--contains={tip}",
                 "--format=%(refname)",
-                *self._patterns,
+                self._prefix.rstrip("/"),
                 timeout=Timeout.GIT_CONTEXT,
             )
             if found.returncode != 0:
                 logger.warning("branch_handover: --contains %s failed; the tip has no holder", tip)
                 self._held[tip] = frozenset()
             else:
-                listed = found.stdout.splitlines()
                 self._held[tip] = frozenset(
-                    {
-                        ref.removeprefix(self._prefix)
-                        for ref in listed
-                        if ref.startswith(self._prefix) and ref != f"{self._prefix}HEAD"
-                    }
-                    | {ref for ref in listed if ref.startswith(HOLDERS_PREFIX)}
+                    ref.removeprefix(self._prefix)
+                    for ref in found.stdout.splitlines()
+                    if ref.startswith(self._prefix) and ref != f"{self._prefix}HEAD"
                 )
         return self._held[tip]
 

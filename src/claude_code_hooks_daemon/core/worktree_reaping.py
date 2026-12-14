@@ -956,10 +956,11 @@ def _delete_landed_branch(
 ) -> ReapOutcome:
     """Delete a reaped worktree's branch through `delete-branch`'s engine (#596).
 
-    ``git branch -d`` refuses a patch-equivalent or remote-held branch: it is not
-    merged into HEAD. The engine proves the branch again against the same targets
-    and remote, then deletes it with the flag its tier needs. A merged delete reports
-    the ref that holds the branch; any other tier prints its restore line.
+    ``git branch -d`` refuses a branch that is not merged into HEAD, a remote-held one
+    included. The engine proves the branch again against the same targets (the content
+    tier is off, so only ancestry counts) and deletes it with the flag its tier needs. A
+    merged delete reports the ref that holds the branch; any other tier prints its
+    restore line.
     """
     branch = state.branch or ""
     kept = f"removed {state.path}{audit}, but kept the branch {branch}"
