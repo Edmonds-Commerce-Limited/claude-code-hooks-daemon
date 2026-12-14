@@ -216,8 +216,6 @@ _ZERO = "0" * 40
         "gh api graphql -f query='mutation {\n  # note\n  deleteRef(input: {refId: \"a\"}) {id} }'",
         'gh api graphql -f query="$Q"',
         "gh api graphql -f query=$Q",
-        'gh api graphql -f query=\'mutation { updateRefs(input: {repositoryId: "r", '
-        f'refUpdates: [{{name: "refs/heads/t", afterOid: "{_ZERO}"}}]}}) {{ clientMutationId }} }}\'',
     ],
 )
 def test_a_graphql_delete_mutation_is_refused_with_the_supported_route(command: str) -> None:

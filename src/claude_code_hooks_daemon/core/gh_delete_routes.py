@@ -27,9 +27,11 @@ import re
 import shlex
 import stat
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, NamedTuple
+
+import yaml
 
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     SimpleCommand,
@@ -105,7 +107,10 @@ _GQL_NOISE: Final[re.Pattern[str]] = re.compile(
 _GQL_MUTATION: Final[re.Pattern[str]] = re.compile(r"\bmutation\b")
 #: A call of a mutation whose name holds `Ref` (`deleteRef`, `updateRef`, `updateRefs`),
 #: other than `createRef`, which only creates a ref and carries no `force`.
-_GQL_REF_MUTATION_CALL: Final[re.Pattern[str]] = re.compile(r"\b(?!createRef\b)[a-z]\w*Ref\w*\s*\(")
+_GQL_REF_MUTATION_CALL: Final[re.Pattern[str]] = re.compile(
+    r"\b(?!createRef\b)([a-z]\w*Ref\w*)\s*\("
+)
+_GQL_MOVE_ROUTE: Final[str] = "A branch is moved by `git push`"
 
 _REPO_NAME: Final[str] = "--repo"
 _DELETE_BRANCH_NAME: Final[str] = "--delete-branch"
@@ -151,6 +156,8 @@ class GhDeleteNotCanonical(GhDeleteUnreadable):
 
     def message(self, repository: str | None = None) -> str:
         """The refusal text, printing the canonical command for ``repository`` when known."""
+        if not self.template:
+            return f"{self.reason}."
         canonical = self.template.format(repository=repository or _REPOSITORY_PLACEHOLDER)
         return (
             f"{self.reason}. A `gh` command that could delete a branch is exempt only in its "
@@ -371,14 +378,15 @@ def _graphql_body(path: str, step: SimpleCommand, cwd: Path | None) -> str:
     return query
 
 
-def _graphql_moves_a_ref(query: str) -> bool:
-    """Whether a GraphQL document carries a mutation that deletes or moves a git ref.
+def _graphql_ref_mutation(query: str) -> str | None:
+    """The name of the mutation in a GraphQL document that deletes or moves a git ref, or None.
 
     Comments and string literals are blanked first, so a read query that only quotes
     the mutation's name is not taken for it.
     """
     code = _GQL_NOISE.sub(" ", query)
-    return bool(_GQL_MUTATION.search(code) and _GQL_REF_MUTATION_CALL.search(code))
+    found = _GQL_REF_MUTATION_CALL.search(code)
+    return found.group(1) if found and _GQL_MUTATION.search(code) else None
 
 
 def _check_graphql(
@@ -396,8 +404,14 @@ def _check_graphql(
             documents.append(_graphql_text(value, "query", step, cwd))
     documents.extend(_graphql_body(path, step, cwd) for path in inputs)
     for query in documents:
-        if _graphql_moves_a_ref(query):
-            raise _unreadable_query("a GraphQL mutation deletes or moves a ref by an id")
+        mutation = _graphql_ref_mutation(query)
+        if mutation is None:
+            continue
+        if mutation.lower().startswith("delete"):
+            raise _unreadable_query("a GraphQL mutation deletes a ref by an id, not by its name")
+        raise GhDeleteUnreadable(
+            f"a GraphQL mutation (`{mutation}`) moves a ref by an id. {_GQL_MOVE_ROUTE}"
+        )
 
 
 def _check_graphql_request(step: SimpleCommand, arguments: list[str], cwd: Path | None) -> None:
@@ -480,6 +494,72 @@ _COMMAND_STARTS: Final[frozenset[str]] = frozenset(
 _LIST_OPERATORS: Final[frozenset[str]] = frozenset({";", "&&", "||", "|", "|&", "&"})
 _PR_KIND: Final[str] = "pr"
 _API_KIND: Final[str] = "api"
+#: Kinds with no canonical form: they are refused, naming the route that is guarded.
+_SYNC_KIND: Final[str] = "sync"
+_MOVE_KIND: Final[str] = "move"
+_REPO: Final[str] = "repo"
+_SYNC: Final[str] = "sync"
+_ALIAS: Final[str] = "alias"
+_ALIAS_VERBS: Final[frozenset[str]] = frozenset({"set", "import", "delete"})
+_ALIAS_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\$(\d+)")
+_CONFIG_DIR_NAME: Final[str] = "GH_CONFIG_DIR"
+#: The subcommands ``gh`` itself carries; any other first subcommand is an alias or an extension.
+_BUILTINS: Final[frozenset[str]] = frozenset(
+    {
+        "accessibility",
+        "agent-task",
+        "alias",
+        "api",
+        "attestation",
+        "auth",
+        "browse",
+        "cache",
+        "codespace",
+        "completion",
+        "config",
+        "copilot",
+        "extension",
+        "gist",
+        "gpg-key",
+        "help",
+        "issue",
+        "label",
+        "licenses",
+        "org",
+        "pr",
+        "preview",
+        "project",
+        "release",
+        "repo",
+        "ruleset",
+        "run",
+        "search",
+        "secret",
+        "ssh-key",
+        "status",
+        "variable",
+        "version",
+        "workflow",
+    }
+)
+#: Words, or parts of words, that make a command around an unknown subcommand suspect.
+_TRIGGER_WORDS: Final[frozenset[str]] = frozenset({"pr", "api", "repo", "-d"})
+_TRIGGER_PARTS: Final[tuple[str, ...]] = ("delete", "refs")
+_ALIAS_DEFINED_REASON: Final[str] = (
+    "the command defines a `gh` alias and runs `gh` after it, so what that later `gh` does "
+    "cannot be read"
+)
+_ALIAS_UNREAD_REASON: Final[str] = (
+    "the subcommand is not a `gh` built-in and `gh`'s alias config cannot be read, so it may "
+    "be an alias for a command that deletes or moves a ref"
+)
+_SHELL_ALIAS_REASON: Final[str] = (
+    "the subcommand is a shell alias that could delete or move a ref, or cannot be judged"
+)
+_SYNC_REASON: Final[str] = (
+    "`gh repo sync --force` can force-move a branch, and the guarded routes are `git push` "
+    "and `git merge`"
+)
 
 
 def _is_delete_branch_word(word: str) -> bool:
@@ -501,6 +581,8 @@ def _could_delete_a_ref(arguments: Sequence[str]) -> str | None:
         and any(_is_delete_branch_word(word) for word in arguments)
     ):
         return _PR_KIND
+    if _forces_a_repo_sync(arguments):
+        return _SYNC_KIND
     if API in arguments:
         if _api_ref_action(arguments) is not None:
             return _API_KIND
@@ -509,6 +591,22 @@ def _could_delete_a_ref(arguments: Sequence[str]) -> str | None:
         if arguments[0] != API and any(_GQL_REF_MUTATION.search(word) for word in arguments):
             return _API_KIND
     return None
+
+
+def _forces_a_repo_sync(arguments: Sequence[str]) -> bool:
+    """Whether the words are ``repo sync`` with a ``force`` flag, in any spelling, or an unknown word.
+
+    ``--force``, ``--force=true``, a short-flag cluster holding ``f`` and a shell expansion
+    (which could be any of them) all count.
+    """
+    if _REPO not in arguments or _SYNC not in arguments:
+        return False
+    return any(
+        word.startswith("--force")
+        or _unknown(word)
+        or (word.startswith("-") and not word.startswith("--") and "f" in word[1:])
+        for word in arguments
+    )
 
 
 def _unknown(value: str) -> bool:
@@ -629,7 +727,10 @@ def _step_reason(step: SimpleCommand, before: Sequence[str]) -> str | None:
 
 def _non_canonical(reason: str, kind: str, verb: str) -> GhDeleteNotCanonical:
     """The refusal for a ref-deleting ``gh`` command that is not in its canonical form."""
-    template = _PR_CANONICAL.replace("{verb}", verb) if kind == _PR_KIND else _API_CANONICAL
+    if kind == _PR_KIND:
+        template = _PR_CANONICAL.replace("{verb}", verb)
+    else:
+        template = _API_CANONICAL if kind == _API_KIND else ""
     return GhDeleteNotCanonical(reason, template)
 
 
@@ -757,17 +858,28 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
         raise _non_canonical(*grouped)
     steps = simple_commands(command)
     routes: list[GhDeleteRoute] = []
-    for step in steps:
-        parts = _prefix_and_arguments(step.words)
+    alias_defined = False
+    for original in steps:
+        parts = _prefix_and_arguments(original.words)
         if parts is None or not parts[1]:
             continue
+        if alias_defined:
+            raise _non_canonical(_ALIAS_DEFINED_REASON, _SYNC_KIND, "")
         before, arguments = parts
+        alias_defined = _defines_an_alias(arguments)
+        expanded = _expand_alias(command, arguments)
+        step = original
+        if expanded is not None:
+            arguments = expanded
+            step = replace(original, words=(*before, original.words[len(before)], *arguments))
         if arguments[0] == API:
             # A GraphQL request that deletes a ref is refused with its own reason.
             _check_graphql_request(step, arguments[1:], cwd)
         kind = _could_delete_a_ref(arguments)
         if kind is None:
             continue
+        if kind == _SYNC_KIND:
+            raise _non_canonical(_SYNC_REASON, kind, "")
         reason = _step_reason(step, before) or _command_context_reason(command, steps)
         if reason:
             verb = next((word for word in arguments if word in _PR_VERBS), "merge")
@@ -776,9 +888,122 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
             routes.append(_canonical_pr(step, arguments))
         else:
             if _api_ref_action(arguments) == "move":
-                raise _non_canonical(_MOVE_REASON, _API_KIND, "")
+                raise _non_canonical(_MOVE_REASON, _MOVE_KIND, "")
             routes.append(_canonical_api(step, arguments))
     return routes
+
+
+def _first_subcommand(arguments: Sequence[str]) -> tuple[int, str] | None:
+    """``(index, word)`` of the first subcommand after ``gh``, past its global options."""
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word in _PR_VALUE_OPTIONS:
+            index += 2
+        elif word.startswith("-"):
+            index += 1
+        else:
+            return index, word
+    return None
+
+
+def _defines_an_alias(arguments: Sequence[str]) -> bool:
+    """Whether the words after ``gh`` are ``alias set|import|delete``."""
+    found = _first_subcommand(arguments)
+    if found is None or found[1] != _ALIAS:
+        return False
+    following = _first_subcommand(arguments[found[0] + 1 :])
+    return following is not None and following[1] in _ALIAS_VERBS
+
+
+def _alias_map() -> dict[str, str] | None:
+    """The ``aliases`` of ``gh``'s config file, or None when the file cannot be read.
+
+    The file is ``$GH_CONFIG_DIR/config.yml``, else ``~/.config/gh/config.yml``.
+    """
+    directory = os.environ.get(_CONFIG_DIR_NAME)
+    try:
+        path = (Path(directory) if directory else Path.home() / ".config" / "gh") / "config.yml"
+        data = yaml.safe_load(path.read_text())
+    except (OSError, RuntimeError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    aliases = data.get("aliases", {})
+    if not isinstance(aliases, dict):
+        return None
+    return {str(name): value for name, value in aliases.items() if isinstance(value, str)}
+
+
+def _expand_alias(command: str, arguments: Sequence[str]) -> list[str] | None:
+    """The words after ``gh`` once an alias subcommand is expanded, or None when it is not one.
+
+    A built-in subcommand is never an alias. A name that is not a built-in is looked up in
+    ``gh``'s alias config; one that is not there is an extension. A shell alias (``!...``)
+    is judged here and given no further reading.
+
+    Raises:
+        GhDeleteNotCanonical: When a shell alias could trigger or cannot be judged, or the
+            config cannot be read and the command carries a word that could delete a ref.
+    """
+    found = _first_subcommand(arguments)
+    if found is None or found[1] in _BUILTINS:
+        return None
+    index, name = found
+    aliases = None if _CONFIG_DIR_NAME in command else _alias_map()
+    if aliases is None:
+        words = _command_words(command) or command.split()
+        if any(_is_trigger_token(word) for word in words):
+            raise _non_canonical(_ALIAS_UNREAD_REASON, _SYNC_KIND, "")
+        return None
+    value = aliases.get(name)
+    if value is None:
+        return None
+    if value.startswith("!"):
+        _check_shell_alias(value[1:])
+        return None
+    try:
+        tokens = shlex.split(value)
+    except ValueError as exc:
+        raise _non_canonical(f"the alias `{name}` cannot be read ({exc})", _SYNC_KIND, "") from exc
+    rest = list(arguments[index + 1 :])
+    used: set[int] = set()
+
+    def substitute(match: re.Match[str]) -> str:
+        position = int(match.group(1)) - 1
+        used.add(position)
+        return rest[position] if position < len(rest) else ""
+
+    expanded = [_ALIAS_PLACEHOLDER.sub(substitute, token) for token in tokens]
+    extra = [word for position, word in enumerate(rest) if position not in used]
+    return [*arguments[:index], *expanded, *extra]
+
+
+def _is_trigger_token(word: str) -> bool:
+    """Whether a word of a command could belong to one that deletes a branch or ref."""
+    lowered = word.lower()
+    return lowered in _TRIGGER_WORDS or any(part in lowered for part in _TRIGGER_PARTS)
+
+
+def _check_shell_alias(text: str) -> None:
+    """Refuse a shell alias body that could delete or move a ref, or cannot be judged.
+
+    Raises:
+        GhDeleteNotCanonical: When it holds a group, subshell or ``eval``, or runs ``gh``
+            with a word that cannot be read, or with words that could trigger.
+    """
+    words = _command_words(text)
+    if words is None or any(word in _GROUPING_WORDS or "`" in word for word in words):
+        raise _non_canonical(_SHELL_ALIAS_REASON, _SYNC_KIND, "")
+    for index, word in enumerate(words):
+        if posixpath.basename(word) != _GH:
+            continue
+        end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
+        arguments = words[index + 1 : end]
+        if any(_unknown(argument) for argument in arguments[:2]) or (
+            _could_delete_a_ref(arguments) is not None
+        ):
+            raise _non_canonical(_SHELL_ALIAS_REASON, _SYNC_KIND, "")
 
 
 def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:

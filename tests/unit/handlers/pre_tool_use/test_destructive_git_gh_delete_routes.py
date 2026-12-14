@@ -122,8 +122,17 @@ _NON_CANONICAL_API = [
     "gh api -X DELETE repos/{{owner}}/{{repo}}/git/refs/heads/{b}",
     "gh api -X DELETE repos/acme/widgets/git/refs/heads/{b} --silent",
     "GH_TOKEN=x gh api -X DELETE repos/acme/widgets/git/refs/heads/{b}",
-    "gh api -X PATCH repos/acme/widgets/git/refs/heads/{b} -F force=true",
 ]
+
+
+def test_a_patch_of_a_ref_is_refused_naming_git_push(clone: Path) -> None:
+    handler = DestructiveGitHandler()
+    command = "gh api -X PATCH repos/acme/widgets/git/refs/heads/merged -F force=true"
+    hook_input = _input(command, clone)
+    assert handler.matches(hook_input) is True
+    result = handler.handle(hook_input)
+    assert result.decision == "deny"
+    assert "git push" in (result.reason or "")
 
 
 @pytest.mark.parametrize("template", _NON_CANONICAL_API)
