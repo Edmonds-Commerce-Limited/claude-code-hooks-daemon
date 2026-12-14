@@ -912,6 +912,62 @@ def _reflog_ids(
     return texts
 
 
+def _rev_list_unheld(
+    repo: Path, commits: tuple[str, ...], timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """``git rev-list`` printing each of ``commits`` that no ordinary ref reaches."""
+    return run_git(
+        repo,
+        "rev-list",
+        # `--all` would count every worktree's HEAD, the gone one's included, as
+        # holding its own commit, so only refs/* count, less the per-worktree
+        # namespaces the prune deletes. git reads --stdin after the whole command
+        # line, so the second --not turns the ids positive again.
+        "--not",
+        *(f"--exclude={prefix}*" for prefix in _PER_WORKTREE_REFS),
+        "--glob=refs/*",
+        "--not",
+        "--stdin",
+        timeout=timeout,
+        stdin_text="\n".join(commits) + "\n",
+    )
+
+
+def unique_commit_reason(repo: Path, worktree: Path, *, timeout: float) -> str | None:
+    """Why removing a linked worktree could lose a commit, or None when it cannot.
+
+    A removal deletes the registration's HEAD, HEAD reflog and per-worktree refs
+    (:data:`_PER_WORKTREE_REFS`), the same record a prune deletes, so this asks the
+    same question of the same data (:func:`_admin_commits`, then one ``rev-list``):
+    does any commit they name lack a holder among the ordinary refs. Anything git
+    cannot answer counts as a reason to keep the worktree.
+    """
+    found = run_git(worktree, "rev-parse", "--absolute-git-dir", timeout=timeout)
+    admin = found.stdout.strip()
+    if found.returncode != 0 or not admin:
+        return "its git directory could not be read"
+    try:
+        commits = _admin_commits(repo, Path(admin), timeout, lambda _calls: timeout)
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"worktree_side: the record of {worktree} could not be read, so it is kept",
+        )
+        return f"its HEAD, reflog or per-worktree refs could not be read ({exc})"
+    if not commits:
+        return None
+    listed = _rev_list_unheld(repo, commits, timeout)
+    if listed.returncode != 0:
+        return f"its commits could not be checked ({listed.stderr.strip()[:200]})"
+    unheld = [sha for sha in commits if sha in set(listed.stdout.split())]
+    if unheld:
+        return (
+            f"commit {unheld[0]} is held only by its own record (HEAD, reflog or per-worktree refs)"
+        )
+    return None
+
+
 def _unheld_detached_heads(
     repo: Path,
     listing: _Listing,
@@ -972,21 +1028,7 @@ def _unheld_detached_heads(
     if commits:
         step = budget.share(_AFTER_RECORDS_CALLS, "the reachability check")
         every = tuple(dict.fromkeys(sha for shas in commits.values() for sha in shas))
-        result = run_git(
-            repo,
-            "rev-list",
-            # `--all` would count every worktree's HEAD, the gone one's included, as
-            # holding its own commit, so only refs/* count, less the per-worktree
-            # namespaces the prune deletes. git reads --stdin after the whole command
-            # line, so the second --not turns the ids positive again.
-            "--not",
-            *(f"--exclude={prefix}*" for prefix in _PER_WORKTREE_REFS),
-            "--glob=refs/*",
-            "--not",
-            "--stdin",
-            timeout=step,
-            stdin_text="\n".join(every) + "\n",
-        )
+        result = _rev_list_unheld(repo, every, step)
         if result.returncode != 0:
             why = f"its commits could not be checked ({result.stderr.strip()})"
             unheld.update(dict.fromkeys(commits, why))

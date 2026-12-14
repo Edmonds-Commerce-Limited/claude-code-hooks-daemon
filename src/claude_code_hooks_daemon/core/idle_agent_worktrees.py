@@ -41,6 +41,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
     is_final_holder,
 )
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
+from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, parse_worktree_porcelain, run_git
 
@@ -104,7 +105,8 @@ def _keep_reason(
         return "its HEAD reflog could not be read"
     if unheld:
         return f"commit {unheld} is held only by its HEAD reflog"
-    return None
+    # Per-worktree refs and their reflogs go with the worktree too.
+    return unique_commit_reason(repo, path, timeout=Timeout.GIT_CONTEXT)
 
 
 def reap_idle_agent_worktrees(

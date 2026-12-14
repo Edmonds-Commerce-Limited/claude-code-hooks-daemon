@@ -86,6 +86,22 @@ _REAL_OBJECTS_ENV: Final[Mapping[str, str]] = {
     "GIT_GRAFT_FILE": "/dev/null/no-grafts",
 }
 
+#: Git starts its own automatic maintenance or gc after some commands, and that
+#: runs ``git worktree prune`` with none of this daemon's loss checks. No daemon
+#: git call may trigger it, so every spawned git carries these settings.
+GIT_NO_AUTO_MAINTENANCE_ARGS: Final[tuple[str, ...]] = (
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+)
+#: ``git fetch`` also takes the setting as a flag (git 2.29 and later).
+NO_AUTO_MAINTENANCE_FETCH_FLAG: Final[str] = "--no-auto-maintenance"
+_FETCH_FLAG_NAME: Final[str] = "no-auto-maintenance"
+_FETCH: Final[str] = "fetch"
+#: Exit status git gives an option it does not know.
+_GIT_USAGE_ERROR: Final[int] = 129
+
 #: Every ``git diff`` or ``git status`` that decides whether work would be lost
 #: passes this. Without it git drops a submodule's row when the TRACKED
 #: ``.gitmodules`` says ``ignore = all`` or any config level sets
@@ -387,14 +403,39 @@ def run_git(
     ``stdin_text`` is written to git's standard input (a ``--stdin`` listing, or
     a diff for ``git patch-id``); with None, git reads no input.
     """
-    argv = ["git", "-C", str(cwd), *args]
     child_env = _child_environment(env)
     active = _DEADLINE.get()
     if active is not None:
         remaining = active[0] - active[1]()
         if remaining <= 0:
-            return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", "git deadline exhausted")
+            return subprocess.CompletedProcess(
+                _git_argv(cwd, args), GIT_TIMED_OUT, "", "git deadline exhausted"
+            )
         timeout = min(timeout, remaining)
+    if args[:1] == (_FETCH,):
+        guarded = (_FETCH, NO_AUTO_MAINTENANCE_FETCH_FLAG, *args[1:])
+        result = _spawn_git(cwd, guarded, stdin_text, timeout, child_env)
+        # A git older than 2.29 does not know the flag; ``gc.auto=0`` still holds there.
+        if result.returncode == _GIT_USAGE_ERROR and _FETCH_FLAG_NAME in result.stderr:
+            return _spawn_git(cwd, args, stdin_text, timeout, child_env)
+        return result
+    return _spawn_git(cwd, args, stdin_text, timeout, child_env)
+
+
+def _git_argv(cwd: Path, args: Sequence[str]) -> list[str]:
+    """``git`` with automatic maintenance off, then ``-C <cwd>`` and ``args``."""
+    return ["git", *GIT_NO_AUTO_MAINTENANCE_ARGS, "-C", str(cwd), *args]
+
+
+def _spawn_git(
+    cwd: Path,
+    args: Sequence[str],
+    stdin_text: str | None,
+    timeout: float,
+    child_env: Mapping[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git -C <cwd> <args>``; a failure to run is reported, never raised."""
+    argv = _git_argv(cwd, args)
     try:
         return subprocess.run(  # nosec B603 B607 — fixed argv, no shell, trusted binary
             argv,
@@ -441,7 +482,7 @@ def run_git_records(
     stdout pipe cannot keep this call blocked. Setting ``cancel`` stops git and
     returns promptly with a non-zero status.
     """
-    argv = ["git", "-C", str(cwd), *args]
+    argv = _git_argv(cwd, args)
     active = _DEADLINE.get()
     if active is not None:
         timeout = min(timeout, active[0] - active[1]())
@@ -620,7 +661,7 @@ def read_blobs(
     """
     if not shas:
         return {}
-    argv = ["git", "-C", str(cwd), "cat-file", "--batch"]
+    argv = _git_argv(cwd, ("cat-file", "--batch"))
     child_env = _child_environment(env)
     request = "".join(f"{sha}\n" for sha in shas).encode("utf-8")
     try:

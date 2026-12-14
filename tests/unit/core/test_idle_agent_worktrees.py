@@ -258,3 +258,62 @@ def test_kept_when_the_head_reflog_cannot_be_read(
     monkeypatch.setattr(idle_agent_worktrees, "unheld_reflog_commit", lambda run: None)
     assert _reap(repo) == ()
     assert tree.exists()
+
+
+@pytest.fixture(params=["files", "reftable"])
+def backend_repo(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """A repository on each ref backend, with the default branch pushed to a remote."""
+    fmt = str(request.param)
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    root = tmp_path / "repo"
+    _git(tmp_path, "clone", "-q", f"--ref-format={fmt}", str(remote), str(root))
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _git(root, "config", "commit.gpgsign", "false")
+    _git(root, "checkout", "-q", "-b", "main")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "root")
+    _git(root, "push", "-q", "-u", "origin", "main")
+    _git(root, "remote", "set-head", "origin", "main")
+    return root
+
+
+def _per_worktree_commit(tree: Path, ref: str) -> str:
+    """A commit only ``ref`` (a per-worktree ref of ``tree``) names; HEAD never moves to it."""
+    sha = _git(tree, "commit-tree", "-p", "main", "-m", "agent work", "main^{tree}")
+    _git(tree, "update-ref", ref, sha)
+    return sha
+
+
+@pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad", "refs/rewritten/x"])
+def test_kept_when_only_a_per_worktree_ref_holds_a_commit(backend_repo: Path, ref: str) -> None:
+    tree = _agent_tree(backend_repo)
+    sha = _per_worktree_commit(tree, ref)
+    assert _reap(backend_repo) == ()
+    assert tree.exists()
+    assert _git(tree, "rev-parse", "--verify", ref) == sha
+    _git(backend_repo, "cat-file", "-e", f"{sha}^{{commit}}")
+
+
+def test_removed_when_the_per_worktree_commit_is_held_elsewhere(backend_repo: Path) -> None:
+    tree = _agent_tree(backend_repo)
+    sha = _per_worktree_commit(tree, "refs/worktree/keep")
+    _git(backend_repo, "branch", "saved", sha)
+    assert _reap(backend_repo) == (tree,)
+
+
+def test_removed_when_nothing_is_unique_on_either_backend(backend_repo: Path) -> None:
+    tree = _agent_tree(backend_repo)
+    assert _reap(backend_repo) == (tree,)
+    assert not tree.exists()
+
+
+def test_kept_when_the_per_worktree_record_cannot_be_read(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _agent_tree(repo)
+    monkeypatch.setattr(
+        idle_agent_worktrees, "unique_commit_reason", lambda *a, **k: "it could not be read"
+    )
+    assert _reap(repo) == ()
+    assert tree.exists()

@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     is_spare_lock,
     prune_sparing_other_side,
     release_spare_lock,
+    unique_commit_reason,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -171,9 +172,12 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         # worktrees are dropped regardless of how the directory went away,
         # sparing every record the other side of a shared checkout may own.
         if clock.left() > 0:
-            # The whole sparing prune fits the one metadata slot the bare
-            # prune had, so the event budget is unchanged.
-            slot = min(branch_metadata_timeout(), clock.left())
+            # The whole sparing prune fits the one metadata slot the bare prune had, at
+            # that slot's ceiling, so the event budget is unchanged. It makes ten or more
+            # git calls (two listings, a dry-run pair, a reachability check, the prune),
+            # each needing a share of the deadline, so the load-scaled base (5 s on an
+            # idle host) leaves too little: it would find no time and prune nothing.
+            slot = min(float(Timeout.GIT_BRANCH_METADATA_MAX), clock.left())
             outcome = prune_sparing_other_side(
                 Path(cwd), timeout=slot, deadline=time.monotonic() + slot
             )
@@ -235,6 +239,21 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                     record.path,
                     failure,
                 )
+            return
+        # The removal deletes the worktree's own HEAD, reflog and per-worktree refs,
+        # so a commit only they hold (or a record git cannot read) keeps it, lock and all.
+        # Its several git calls each carry a full timeout, so one deadline bounds the
+        # whole check to this slot; a spent deadline reads as unreadable and keeps it.
+        unique_slot = clock.timeout(branch_metadata_timeout(), "the unique-commit check")
+        with git_deadline(time.monotonic() + unique_slot):
+            unique = unique_commit_reason(record.path, record.path, timeout=unique_slot)
+        if unique is not None:
+            logger.warning(
+                "worktree_remove: %s is left in place; %s. To recover, keep the work with "
+                "`git branch <name> <commit>` from inside it, then remove it once it is held",
+                record.path,
+                unique,
+            )
             return
         if is_spare_lock(record.lock_reason):
             # Another side's prune (running or interrupted) never blocks a
