@@ -1115,6 +1115,7 @@ def delete_decided(
         targets=holders,
         content_tier=False,
         skip_refused=True,
+        remote=config.remote,
     )
 
 

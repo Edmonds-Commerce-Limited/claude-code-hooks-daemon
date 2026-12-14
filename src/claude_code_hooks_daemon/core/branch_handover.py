@@ -595,6 +595,7 @@ def remove_handed_over(
             protected_names=never_work,
             targets=[handover.holder],
             content_tier=False,
+            remote=config.remote,
         )
         if name in deleted.deleted:
             local_gone.append(name)
