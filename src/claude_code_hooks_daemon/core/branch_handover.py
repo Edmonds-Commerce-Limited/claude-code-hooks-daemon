@@ -1,29 +1,23 @@
 """Merged is handed over: find and remove branches the remote default already holds (Plan 00656).
 
-R1: a branch is removable, local and remote, as soon as git proves its tip is an
-ancestor of the remote default (or of a declared integration line). Being held by
-some other work branch is NOT merged and proves nothing. A local-only branch never
-holds anything, and the default branch, protected and exempt names and declared
-integration lines are never removed (:func:`branch_cleanup.policy_refusal` with
-``refuse_lines``).
+Every verdict is the one delete decision (:mod:`branch_delete_decision`): a local
+branch is removable when its tip is an ancestor of the remote default, or of a live,
+up-to-date remote branch that is itself not deleted in the run. The default, protected
+and exempt names, integration lines, ``release/*`` and active-wip branches are never
+removed. A remote copy is judged by the same decision, holders limited to the default,
+an integration line or ``release/*``.
 
-A holder is only ever the default or an integration line, never a candidate, so any
-subset of the result can be deleted and every removed tip stays contained in a ref
-that stays.
-
-R2: :func:`remove_handed_over` deletes what R1 proved, with no question asked: the
-remote copy through the remote-delete proof and its lease on the proven tip
-(:func:`branch_cleanup.delete_remote_branches`), the local branch through the
-safe-delete engine re-proving ancestry against the holder
-(:func:`branch_safety.delete_branches`), and a linked worktree first only when it
-loses nothing. Anything not proven, or a dirty worktree, is left for a person.
+:func:`remove_handed_over` deletes what was proven, with no question asked. A branch
+checked out in an idle, clean linked worktree and proven by the default is detached
+there first (no file is touched); one checked out anywhere and proven only by a holder
+is kept. Anything not proven is left for a person.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -40,11 +34,19 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     removal_regenerable,
     worktree_blockers,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    DeleteDecision,
+    Scope,
+    decide_deletions,
+    detach_for_delete,
+    live_heads,
+    standard_refusals,
+)
 from claude_code_hooks_daemon.core.branch_open_pr_record import open_pr_rows
 from claude_code_hooks_daemon.core.holder_refs import HOLDERS_PREFIX, local_patterns, to_remote
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck, default_live_check
 from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_removable
-from claude_code_hooks_daemon.daemon.branch_safety import delete_branches, matches_any_glob
+from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
@@ -71,7 +73,6 @@ class Handover:
     local_tip: str | None
     remote_tip: str | None
     holder_tip: str = ""
-    remote_twin: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,8 +152,7 @@ def _listed(
 class _Containment:
     """The remote refs holding each tip, one ``for-each-ref --contains`` per tip.
 
-    A holder is a remote branch name. Only the default and an integration line prove a
-    tip merged (:func:`is_final_holder`), so copies of non-branch holder refs are not read.
+    A holder is a remote branch name; copies of non-branch holder refs are not read.
     """
 
     def __init__(self, repo: Path, config: BranchesConfig) -> None:
@@ -250,15 +250,6 @@ class _Work:
         return any(not self._on_default_chain(tip) for tip in tips)
 
 
-def is_final_holder(holder: str, config: BranchesConfig, default: str) -> bool:
-    """True when a holder is the default or an integration line.
-
-    The one rule for "this ref keeps the work": a tip held only by another branch
-    (a stack's child, a holder copy) is not merged, so it proves nothing.
-    """
-    return holder == default or matches_any_glob(holder, config.integration_lines)
-
-
 def handed_over(
     repo: Path, config: BranchesConfig, default: str, keep: Collection[str] = ()
 ) -> tuple[Handover, ...]:
@@ -272,51 +263,130 @@ def handed_over(
         HandoverReadError: git could not list the refs.
     """
     local, remote_tips, holder_tips = _listed(repo, config)
-    containment = _Containment(repo, config)
     work = _Work(repo, config.remote, default)
     prs = OpenPrState.known(frozenset(keep))
+    live = live_heads(repo, config.remote)
+    refusals = standard_refusals(repo, remote=config.remote)
 
-    found: list[Handover] = []
-    for name in sorted(set(local) | set(remote_tips)):
-        if policy_refusal(name, config, default, refuse_lines=True) is not None:
-            continue
-        tips = [tip for tip in (local.get(name), remote_tips.get(name)) if tip is not None]
-        others = frozenset(
-            {sha for other, sha in remote_tips.items() if other != name} | set(holder_tips.values())
+    candidates = [
+        name
+        for name in sorted(set(local) | set(remote_tips))
+        if policy_refusal(name, config, default, refuse_lines=True) is None
+        and work.carried(
+            name,
+            local.get(name),
+            [tip for tip in (local.get(name), remote_tips.get(name)) if tip is not None],
+            frozenset(
+                {sha for other, sha in remote_tips.items() if other != name}
+                | set(holder_tips.values())
+            ),
         )
-        if not work.carried(name, local.get(name), tips, others):
+    ]
+    local_decisions = _decide_local_batch(
+        repo, config, default, [n for n in candidates if n in local], live, refusals
+    )
+    remote_decisions = (
+        decide_deletions(
+            repo,
+            config,
+            default,
+            [n for n in candidates if n in remote_tips],
+            scope=Scope.REMOTE,
+            live_tips=live,
+            refusals=refusals,
+        )
+        if live is not None
+        else {}
+    )
+    found: list[Handover] = []
+    for name in candidates:
+        local_d = local_decisions.get(name)
+        remote_d = remote_decisions.get(name)
+        if name in local and (local_d is None or not local_d.allowed):
+            # Merged but held back by its worktree: still judged, so the removal says why.
+            if name in local and _merged_but_held_back(
+                repo, name, local[name], f"{_REMOTES_PREFIX}{config.remote}/{default}", refusals
+            ):
+                found.append(
+                    Handover(
+                        name,
+                        f"{_REMOTES_PREFIX}{config.remote}/{default}",
+                        local[name],
+                        None,
+                        remote_tips.get(default, ""),
+                    )
+                )
             continue
-        common: set[str] | None = None
-        for tip in tips:
-            # Only the default or an integration line proves a tip merged; any other
-            # branch holding it (a child, a twin, a holder copy) is not a merge.
-            usable = {
-                h for h in containment.holders(tip) if is_final_holder(h, config, default)
-            } - {name}
-            common = usable if common is None else common & usable
-        if not common or not stack_bottom_removable(name, held_by=min(common), prs=prs):
+        chosen = local_d if name in local else remote_d
+        if chosen is None or not chosen.allowed or chosen.holder is None:
             continue
-        # The default first, then an integration line by name.
-        holder = min(common, key=lambda h: (h != default, h))
+        if not stack_bottom_removable(name, held_by=chosen.holder, prs=prs):
+            continue
         found.append(
             Handover(
                 name,
-                f"{_REMOTES_PREFIX}{config.remote}/{holder}",
+                f"{_REMOTES_PREFIX}{config.remote}/{chosen.holder}",
                 local.get(name),
-                remote_tips.get(name),
-                remote_tips[holder],
-                remote_twin=_twin(name, remote_tips, default),
+                remote_d.tip if remote_d is not None and remote_d.allowed else None,
+                chosen.holder_tip or "",
             )
         )
     return tuple(found)
 
 
-def _twin(name: str, remote_tips: dict[str, str], default: str) -> bool:
-    """The name's remote tip equals another non-default remote branch's tip (review I-C)."""
-    tip = remote_tips.get(name)
-    return tip is not None and any(
-        sha == tip for other, sha in remote_tips.items() if other not in (name, default)
+def _merged_but_held_back(
+    repo: Path,
+    name: str,
+    tip: str,
+    default_ref: str,
+    refusals: Sequence[Callable[[str], str | None]],
+) -> bool:
+    """True when ``tip`` is already in the default and no keep rule names the branch.
+
+    Such a branch is only held back by its worktree (locked, live, dirty): it stays in the
+    list so the removal reports why it was kept. Nothing is deleted on this basis.
+    """
+    if any(refusal(name) is not None for refusal in refusals):
+        return False
+    held = run_git(
+        repo, "merge-base", "--is-ancestor", tip, default_ref, timeout=Timeout.GIT_CONTEXT
     )
+    return held.returncode == 0
+
+
+def _decide_local_batch(
+    repo: Path,
+    config: BranchesConfig,
+    default: str,
+    names: Sequence[str],
+    live: Mapping[str, str] | None,
+    refusals: Sequence[Callable[[str], str | None]],
+) -> dict[str, DeleteDecision]:
+    """Local verdicts for the branches that WILL be deleted, as one batch.
+
+    The batch is the set to delete, not every branch asked about: a branch that cannot be
+    proven is not deleted, so it may hold another. A branch the whole listing could not
+    prove is first judged alone, and the final decision is made over exactly the branches
+    that passed, so none of them vouches for another.
+    """
+
+    def decide(batch: Sequence[str]) -> dict[str, DeleteDecision]:
+        return decide_deletions(
+            repo,
+            config,
+            default,
+            batch,
+            scope=Scope.LOCAL,
+            live_tips=live,
+            refusals=refusals,
+        )
+
+    first = decide(names)
+    batch = {name for name, verdict in first.items() if verdict.allowed}
+    batch.update(
+        name for name, verdict in first.items() if verdict.unproven and decide([name])[name].allowed
+    )
+    return decide(sorted(batch))
 
 
 def open_pr_branches(repo: Path, run_gh: GhRunner | None = None) -> frozenset[str]:
@@ -404,34 +474,6 @@ def _last_touched(tree: Path) -> float:
     return max(stamps) if stamps else time.time()
 
 
-def _still_proven(repo: Path, name: str, handover: Handover) -> bool:
-    """The local proof re-run (review I2): same tip, still an ancestor of the holder."""
-    tip = run_git(
-        repo,
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        f"{HEADS_PREFIX}{name}",
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    if tip.returncode != 0 or tip.stdout.strip() != handover.local_tip:
-        return False
-    held = run_git(
-        repo,
-        "merge-base",
-        "--is-ancestor",
-        str(handover.local_tip),
-        handover.holder_tip,
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    return held.returncode == 0
-
-
-def _current_branch(repo: Path) -> str | None:
-    head = run_git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=Timeout.GIT_CONTEXT)
-    return head.stdout.strip() or None if head.returncode == 0 else None
-
-
 def remove_handed_over(
     repo: Path,
     config: BranchesConfig,
@@ -480,56 +522,67 @@ def remove_handed_over(
         else:
             kept.append(f"{each.name}: {why}")
     handovers = idle
-    for twin in (h for h in handovers if h.remote_tip is not None and h.remote_twin):
-        kept.append(f"{twin.name}: its remote tip equals another remote branch's tip")
-    remote_names = [h.name for h in handovers if h.remote_tip is not None and not h.remote_twin]
+    remote_names = [h.name for h in handovers if h.remote_tip is not None]
     remote_gone: tuple[str, ...] = ()
     if remote_names:
         report = delete_remote_branches(repo, config, default, remote_names)
         remote_gone = report.deleted_remote
         kept.extend(report.skipped)
-    current = _current_branch(repo)
     never_work = _never_work(config, default, refuse_lines=True)
     regenerable = removal_regenerable()
     local_gone: list[str] = []
     removed_trees: list[Path] = []
     locals_ = [h for h in handovers if h.local_tip is not None]
-    live = _live_holders(repo, config) if locals_ else {}
+    live = live_heads(repo, config.remote) if locals_ else {}
+    refusals = standard_refusals(repo, remote=config.remote)
+    decisions: dict[str, DeleteDecision] = {}
+    if live is not None and locals_:
+        decisions = decide_deletions(
+            repo,
+            config,
+            default,
+            [h.name for h in locals_],
+            scope=Scope.LOCAL,
+            live_tips=live,
+            live_check=check,
+            refusals=refusals,
+        )
     for handover in locals_:
         name = handover.name
-        holder_ref = _holder_on_remote(config, handover.holder)
         if live is None:
             kept.append(f"{name}: the remote could not be reached to check its holder live")
             continue
-        if live.get(holder_ref) != handover.holder_tip:
-            kept.append(f"{name}: its holder {holder_ref} has moved or gone on the live remote")
+        decision = decisions[name]
+        if not decision.allowed:
+            kept.append(f"{name}: {decision.refusal}")
             continue
-        if name == current:
-            kept.append(f"{name}: checked out in the main checkout")
-            continue
-
-        tree = worktrees.get(name)
+        tree = decision.checkout
         if tree is not None:
-            if handover.holder != f"{_REMOTES_PREFIX}{config.remote}/{default}":
-                kept.append(
-                    f"{name}: its worktree {tree} is kept: the branch is merged only into "
-                    f"{handover.holder}, not the default {default}"
-                )
-                continue
             if not owner_cleanup and clock - _last_touched(tree) < WORKTREE_GRACE_SECONDS:
                 kept.append(f"{name}: its worktree {tree} was used within the grace period")
                 grace_kept.append(name)
                 continue
             blockers = worktree_blockers(tree, regenerable)
-            if blockers and not _still_proven(repo, name, handover):
-                kept.append(f"{name}: its tip moved or left its holder since it was proven")
-                continue
             held = dispose_proven_leftovers(repo, tree, blockers, config=config, default=default)
             if held is not None:
                 kept.append(f"{name}: its worktree {tree} is kept: {held}")
                 continue
-            if not _still_proven(repo, name, handover):
-                kept.append(f"{name}: its tip moved or left its holder since it was proven")
+            failure = detach_for_delete(repo, decision)
+            if failure is not None:
+                kept.append(f"{name}: its worktree {tree} is kept: {failure}")
+                continue
+            again = decide_deletions(
+                repo,
+                config,
+                default,
+                [name],
+                scope=Scope.LOCAL,
+                live_tips=live,
+                live_check=check,
+                refusals=refusals,
+            )[name]
+            if not again.allowed or again.checkout is not None:
+                kept.append(f"{name}: {again.refusal or 'still checked out after the detach'}")
                 continue
             refusal = _remove_worktree(repo, tree, regenerable=regenerable)
             if refusal is not None:

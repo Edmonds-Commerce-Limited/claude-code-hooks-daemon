@@ -23,10 +23,10 @@ occasionally too cautious wastes disk; one that is occasionally too eager
 destroys work that exists nowhere else.
 
 **#596: the commit rules defer to `delete-branch`'s proof.** When commits
-are ahead of the base, the collector asks the same engine `delete-branch` uses
-(:func:`branch_safety.classify_branch`, the worktree ignored, no content tier):
-ancestry of a target, patch-id equivalence with no merge commit, or a remote ref
-holding the tip. A proof for the tip the worktree is at clears the commits-ahead
+are ahead of the base, the collector asks the one branch delete decision
+(:func:`branch_delete_decision.decide_deletions`, offline): an ancestor of the
+default's remote-tracking ref, none of the keep rules (protected, exempt, release,
+active-wip) applying. A proof for the tip the worktree is at clears the commits-ahead
 and `git cherry` rules; nothing else is cleared. The base is the remote-tracking
 default (:func:`proof_base_ref`), with the local branch as a second target, so a
 stale local `main` never reads a merged branch as unmerged.
@@ -54,9 +54,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, Config
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    DeleteDecision,
+    Scope,
+    decide_deletions,
+    standard_refusals,
+)
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
@@ -78,10 +84,8 @@ from claude_code_hooks_daemon.core.worktree_verdict import (
     read_proof,
 )
 from claude_code_hooks_daemon.daemon.branch_safety import (
-    BranchClassification,
     DeletionReport,
     checked_out_refusal,
-    classify_branch,
     delete_branches,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -263,11 +267,15 @@ def proof_base_ref(
     return remote_ref if probe.returncode == 0 else base_branch
 
 
-def landed_proof_fn(repo_root: Path, targets: Sequence[str]) -> LandedFn:
-    """A :data:`LandedFn` asking `delete-branch`'s engine, with the worktree ignored.
+def landed_proof_fn(
+    repo_root: Path, targets: Sequence[str], *, config: BranchesConfig | None = None
+) -> LandedFn:
+    """A :data:`LandedFn` asking the one branch delete decision (:mod:`branch_delete_decision`).
 
-    The only proof is the engine's merged-into-the-targets one: no remote is asked and
-    a tip another branch merely holds proves nothing. The reaper deletes no remote ref.
+    The last target is the default branch. No remote is read live (the reaper may run at
+    hook time), so only an ancestor of the default's tracking ref proves a branch; a
+    branch another branch merely holds, a protected, exempt, release or active-wip one,
+    and one whose ledger cannot be read, are unproven. The reaper deletes no remote ref.
     Any git failure is no proof (fails closed), logged with the branch it was for.
 
     Raises:
@@ -275,34 +283,37 @@ def landed_proof_fn(repo_root: Path, targets: Sequence[str]) -> LandedFn:
     """
     if not targets:
         raise ValueError("landed_proof_fn needs at least one target ref")
+    branches = config or Config.load_or_default(Config.project_config_path(repo_root)).branches
+    default = targets[-1].removeprefix(f"refs/remotes/{branches.remote}/")
+    refusals = standard_refusals(repo_root, remote=branches.remote)
 
     def landed(branch: str) -> LandedProof | None:
-        verdict: BranchClassification | None = None
+        decision: DeleteDecision | None = None
         try:
-            verdict = classify_branch(
+            decision = decide_deletions(
                 repo_root,
-                branch,
-                protected_ref=targets[0],
-                targets=targets,
-                ignore_worktree=True,
-                content_tier=False,
-                remote_listing=None,
-            )
+                branches,
+                default,
+                [branch],
+                scope=Scope.LOCAL,
+                live_tips=None,
+                refusals=refusals,
+            ).get(branch)
         except GIT_COMMAND_ERRORS as exc:
             log_and_continue(
                 logger,
                 exc,
                 reason=(
-                    f"worktree-reap: the delete-branch proof for {branch} failed, so it stays "
+                    f"worktree-reap: the delete decision for {branch} failed, so it stays "
                     "unproven and the worktree is kept; an unread proof never clears a reap"
                 ),
             )
-        if verdict is None or not verdict.is_safe or verdict.tier is None or not verdict.tip:
+        if decision is None or not decision.allowed or decision.proof is None or not decision.tip:
             return None
         return LandedProof(
-            tier=verdict.tier,
-            detail=verdict.detail,
-            tip=verdict.tip,
+            tier=decision.proof,
+            detail=f"an ancestor of the remote default {decision.holder}",
+            tip=decision.tip,
             targets=tuple(targets),
         )
 

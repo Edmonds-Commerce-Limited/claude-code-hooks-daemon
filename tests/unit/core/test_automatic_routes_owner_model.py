@@ -1,0 +1,258 @@
+"""The automatic delete routes follow the one owner model (real git, bare origins).
+
+The handover sweep and the worktree reaper both ask the one delete decision: a branch
+goes only when it is an ancestor of the remote default, or of a live, up-to-date remote
+holder; a branch checked out in an idle, clean worktree is detached first when the
+default proves it, and kept when only a holder does; protected, release, default and
+active-wip branches always stay, and an unreadable ledger keeps everything.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_handover
+from claude_code_hooks_daemon.core.active_wip import add_active_wip
+from claude_code_hooks_daemon.core.branch_delete_decision import DeleteDecision, detach_for_delete
+from claude_code_hooks_daemon.core.branch_handover import (
+    WORKTREE_GRACE_SECONDS,
+    HandoverRemoval,
+    handed_over,
+    remove_handed_over,
+)
+from claude_code_hooks_daemon.core.worktree_reaping import landed_proof_fn
+
+_CONFIG = BranchesConfig()
+_LATER = time.time() + 2 * WORKTREE_GRACE_SECONDS
+_TARGETS = ("refs/remotes/origin/main", "main")
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _has(repo: Path, name: str) -> bool:
+    found = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return found.returncode == 0
+
+
+def _on_remote(repo: Path, name: str) -> bool:
+    return bool(_git(repo, "ls-remote", "--heads", "origin", name))
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    root = tmp_path / "repo"
+    _git(tmp_path, "clone", "-q", str(remote), str(root))
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _git(root, "config", "commit.gpgsign", "false")
+    _git(root, "checkout", "-q", "-b", "main")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "root")
+    _git(root, "push", "-q", "-u", "origin", "main")
+    _git(root, "remote", "set-head", "origin", "main")
+    return root
+
+
+def _commit(repo: Path, name: str, base: str, message: str) -> str:
+    tree = _git(repo, "rev-parse", f"{base}^{{tree}}")
+    tip = _git(repo, "commit-tree", tree, "-p", _git(repo, "rev-parse", base), "-m", message)
+    _git(repo, "update-ref", f"refs/heads/{name}", tip)
+    return tip
+
+
+def _push(repo: Path, name: str) -> None:
+    _git(repo, "push", "-q", "origin", f"{name}:{name}")
+
+
+def _merge_into_main(repo: Path, name: str) -> None:
+    _git(repo, "merge", "-q", "--no-ff", "-m", f"merge {name}", name)
+    _git(repo, "push", "-q", "origin", "main")
+
+
+def _tree(repo: Path, name: str) -> Path:
+    path = repo.parent / f"wt-{name.replace('/', '-')}"
+    _git(repo, "worktree", "add", "-q", str(path), name)
+    return path
+
+
+def _sweep(repo: Path) -> HandoverRemoval:
+    found = handed_over(repo, _CONFIG, "main")
+    return remove_handed_over(
+        repo, _CONFIG, "main", found, now=_LATER, live_check=lambda _name, _tree: None
+    )
+
+
+def _reap_proof(repo: Path, name: str) -> object:
+    return landed_proof_fn(repo, _TARGETS, config=_CONFIG)(name)
+
+
+class TestUnmergedReleaseLine:
+    """The shape that lost a release line: unmerged release/x, a fix on it, release/x checked out."""
+
+    @pytest.fixture
+    def shaped(self, repo: Path) -> Path:
+        _commit(repo, "release/x", "main", "release work")
+        _push(repo, "release/x")
+        _commit(repo, "fix", "release/x", "fix on the release")
+        _push(repo, "fix")
+        _tree(repo, "release/x")
+        return repo
+
+    def test_the_handover_sweep_leaves_everything_intact(self, shaped: Path) -> None:
+        _sweep(shaped)
+
+        assert _has(shaped, "release/x")
+        assert _has(shaped, "fix")
+        assert _on_remote(shaped, "release/x")
+        assert _on_remote(shaped, "fix")
+
+    def test_the_reaper_proves_neither_branch(self, shaped: Path) -> None:
+        assert _reap_proof(shaped, "release/x") is None
+        assert _reap_proof(shaped, "fix") is None
+
+
+class TestHolderProof:
+    def _held(self, repo: Path) -> None:
+        _commit(repo, "feat", "main", "feat work")
+        _push(repo, "feat")
+        _commit(repo, "feature", "feat", "more work on top")
+        _push(repo, "feature")
+
+    def test_a_branch_merged_into_an_up_to_date_remote_holder_is_deleted_locally(
+        self, repo: Path
+    ) -> None:
+        self._held(repo)
+
+        removal = _sweep(repo)
+
+        assert "feat" in removal.local
+        assert not _has(repo, "feat")
+        assert _has(repo, "feature")
+        assert _on_remote(repo, "feat"), "a holder never proves a REMOTE delete"
+
+    def test_a_stale_holder_proves_nothing(self, repo: Path) -> None:
+        self._held(repo)
+        # The remote's holder moves on without this clone fetching it.
+        other = repo.parent / "other"
+        _git(repo.parent, "clone", "-q", str(repo.parent / "remote.git"), str(other))
+        _git(other, "config", "user.email", "t@example.com")
+        _git(other, "config", "user.name", "t")
+        _git(other, "checkout", "-q", "-B", "feature", "origin/main")
+        _git(other, "commit", "-q", "--allow-empty", "-m", "rewritten")
+        _git(other, "push", "-q", "--force", "origin", "feature")
+
+        removal = _sweep(repo)
+
+        assert removal.local == ()
+        assert _has(repo, "feat")
+
+    def test_a_holder_proven_branch_checked_out_anywhere_is_refused(self, repo: Path) -> None:
+        self._held(repo)
+        tree = _tree(repo, "feat")
+
+        removal = _sweep(repo)
+
+        assert removal.local == ()
+        assert _has(repo, "feat")
+        assert tree.exists()
+
+
+class TestDefaultProofAndCheckout:
+    def test_an_idle_clean_default_proven_worktree_is_detached_then_deleted(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _commit(repo, "done", "main", "done work")
+        _push(repo, "done")
+        _merge_into_main(repo, "done")
+        _tree(repo, "done")
+        detached: list[str] = []
+        real = detach_for_delete
+
+        def spy(repo_path: Path, decision: DeleteDecision) -> str | None:
+            detached.append(decision.name)
+            return real(repo_path, decision)
+
+        monkeypatch.setattr(branch_handover, "detach_for_delete", spy)
+
+        removal = _sweep(repo)
+
+        assert detached == ["done"]
+        assert "done" in removal.local
+        assert not _has(repo, "done")
+
+    def test_a_dirty_default_proven_worktree_is_kept(self, repo: Path) -> None:
+        _commit(repo, "done", "main", "done work")
+        _push(repo, "done")
+        _merge_into_main(repo, "done")
+        tree = _tree(repo, "done")
+        (tree / "scratch.txt").write_text("unsaved\n")
+
+        removal = _sweep(repo)
+
+        assert "done" not in removal.local
+        assert _has(repo, "done")
+        assert (tree / "scratch.txt").exists()
+
+    def test_the_reaper_proves_a_default_merged_branch(self, repo: Path) -> None:
+        _commit(repo, "done", "main", "done work")
+        _push(repo, "done")
+        _merge_into_main(repo, "done")
+
+        proof = _reap_proof(repo, "done")
+
+        assert proof is not None
+
+
+class TestLedgeredBranchSurvives:
+    @pytest.fixture
+    def ledgered(self, repo: Path) -> Path:
+        _commit(repo, "wip", "main", "wip work")
+        _push(repo, "wip")
+        _merge_into_main(repo, "wip")
+        add_active_wip(repo, "wip", "seat-a", "still being worked on")
+        return repo
+
+    def test_the_handover_sweep_keeps_it(self, ledgered: Path) -> None:
+        removal = _sweep(ledgered)
+
+        assert "wip" not in removal.local
+        assert "wip" not in removal.remote
+        assert _has(ledgered, "wip")
+        assert _on_remote(ledgered, "wip")
+
+    def test_the_reaper_does_not_prove_it(self, ledgered: Path) -> None:
+        assert _reap_proof(ledgered, "wip") is None
+
+
+class TestLedgerUnavailable:
+    @pytest.fixture
+    def merged(self, repo: Path) -> Path:
+        _commit(repo, "done", "main", "done work")
+        _push(repo, "done")
+        _merge_into_main(repo, "done")
+        _git(repo, "remote", "set-url", "origin", str(repo.parent / "missing.git"))
+        return repo
+
+    def test_the_reaper_refuses_when_the_ledger_cannot_be_read(self, merged: Path) -> None:
+        assert _reap_proof(merged, "done") is None
+
+    def test_the_handover_sweep_deletes_nothing(self, merged: Path) -> None:
+        removal = _sweep(merged)
+
+        assert removal.local == ()
+        assert _has(merged, "done")
