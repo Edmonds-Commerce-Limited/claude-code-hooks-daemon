@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from claude_code_hooks_daemon.daemon.branch_safety import (
-    TIER_REMOTE_HELD,
+    TIER_UNPROVEN,
     delete_branches,
 )
 from claude_code_hooks_daemon.utils import git_repo
@@ -81,7 +81,7 @@ def _exists(repo: Path, name: str) -> bool:
 def test_an_unmerged_pushed_agent_branch_is_refused_and_names_the_vote(repo: Path) -> None:
     _pushed_branch(repo, AGENT)
     report = delete_branches(repo, [AGENT], protected_ref="main", remote="origin")
-    assert report.classifications[0].tier == TIER_REMOTE_HELD
+    assert report.classifications[0].tier == TIER_UNPROVEN
     assert AGENT not in report.deleted
     assert report.refused
     assert f"branch-reject request {AGENT}" in "\n".join(report.blockers)
@@ -95,10 +95,13 @@ def test_a_merged_agent_branch_with_a_remote_copy_is_deleted(repo: Path) -> None
     assert not _exists(repo, AGENT)
 
 
-def test_a_non_agent_branch_is_unchanged(repo: Path) -> None:
+def test_a_non_agent_branch_is_refused_without_the_vote_hint(repo: Path) -> None:
+    """Its own remote ref never vouches for it, so it is unproven; no agent vote applies."""
     _pushed_branch(repo, "feature-x")
-    deleted, _ = _delete(repo, "feature-x")
-    assert deleted
+    deleted, blockers = _delete(repo, "feature-x")
+    assert not deleted
+    assert "branch-reject request" not in blockers
+    assert _exists(repo, "feature-x")
 
 
 def test_a_creator_record_makes_any_name_an_agent_branch(repo: Path) -> None:

@@ -908,7 +908,6 @@ def classify_branch(
         refusals: Per-branch keep rules (the active-wip ledger); None builds
             :func:`standard_refusals` for this repository. A branch one refuses is
             ``protected-branch``, whatever proves it.
-        content_tier: Accepted for callers' sake; it no longer selects anything.
         other_candidates: The other branches judged in the same run. A remote ref
             of one never vouches for this branch (``remote-held``), so two branches
             holding each other prove neither.
@@ -932,14 +931,14 @@ def classify_branch(
             branch checked out in a worktree, and never through another candidate's
             ref. A listing that failed is never proof and is named in an
             ``unproven`` verdict.
-        content_tier: When False, a branch neither merged nor patch-equivalent
-            is ``unproven`` without the blob walk of every reachable object,
-            which is too slow for a hook (Plan 00558 cleanup).
+        content_tier: Selects only the EVIDENCE of an ``unproven`` verdict, never a
+            proof. When False the blob walk of every reachable object (the paths
+            holding bytes found nowhere in a target) is skipped, which is too slow
+            for a hook (Plan 00558 cleanup).
 
     Raises:
         ValueError: ``targets`` is given but empty.
     """
-    del content_tier  # accepted for callers' sake; no tier beyond ancestry remains
     if targets is not None and not targets:
         raise ValueError("classify_branch needs at least one target ref")
     if name not in local_branches(repo):
@@ -1030,11 +1029,13 @@ def classify_branch(
     # refused above, so the holder path never takes one.
     listing = resolve_source(remote_listing) if remote_listing is not None else None
     if listing is None:
-        return BranchClassification(
-            name=name,
-            tier=TIER_UNPROVEN,
-            tip=tip,
-            detail=f"is not merged into {', '.join(bases)}{_remote_unchecked_note(None)}",
+        return _unproven(
+            repo,
+            name,
+            tip,
+            bases,
+            f"is not merged into {', '.join(bases)}{_remote_unchecked_note(None)}",
+            with_content=content_tier,
         )
     decision = _local_decision(
         repo,
@@ -1055,14 +1056,62 @@ def classify_branch(
             tip=tip,
             held_by=held_by,
         )
-    return BranchClassification(
-        name=name,
-        tier=TIER_UNPROVEN,
-        tip=tip,
-        detail=(
+    return _unproven(
+        repo,
+        name,
+        tip,
+        bases,
+        (
             f"is not merged into {', '.join(bases)}: "
             f"{decision.refusal or 'no holder proves it'}{_remote_unchecked_note(listing)}"
         ),
+        with_content=content_tier,
+    )
+
+
+def _unproven(
+    repo: Path,
+    name: str,
+    tip: str,
+    bases: Sequence[str],
+    detail: str,
+    *,
+    with_content: bool,
+) -> BranchClassification:
+    """An ``unproven`` verdict carrying the evidence a reader needs to judge the branch.
+
+    The evidence proves nothing: it is the unique commit count (patch-id) and, when
+    ``with_content``, the paths holding bytes found in no base. Skipping the blob walk
+    of every reachable object keeps a hook's call cheap.
+    """
+    tip_ref = branch_ref(name)
+    counts = [
+        count
+        for count in (patch_equivalent(repo, base, tip_ref)[1] for base in bases)
+        if count is not None
+    ]
+    unique_commits = min(counts) if counts else 0
+    if not with_content:
+        return BranchClassification(
+            name=name,
+            tier=TIER_UNPROVEN,
+            unique_commits=unique_commits,
+            tip=tip,
+            detail=detail,
+        )
+    reachable: set[str] = set()
+    history: set[str] = set()
+    for base in bases:
+        reachable |= reachable_object_shas(repo, base)
+        history |= _paths_in_history(repo, base)
+    return BranchClassification(
+        name=name,
+        tier=TIER_UNPROVEN,
+        unique_paths=tuple(sorted(_paths_in_tree(repo, tip_ref) - history)),
+        content_unique_paths=content_unique_paths_of(repo, tip_ref, reachable),
+        unique_commits=unique_commits,
+        tip=tip,
+        detail=detail,
     )
 
 
@@ -1389,7 +1438,10 @@ def delete_branches(
             refuse(c.name, c.detail)
         elif c.tier == TIER_UNPROVEN:
             if reject_route is None:
-                refuse(c.name, c.detail)
+                # An unproven agent branch with a remote copy is named the vote, the
+                # one route that leaves a record (Plan 00665 A3).
+                orphaning = branch_records.agent_remote_copy_refusal(repo, c.name)
+                refuse(c.name, c.detail if orphaning is None else f"{c.detail}; {orphaning}")
                 continue
             try:
                 approvals[c.name] = branch_reject.approve_removal(

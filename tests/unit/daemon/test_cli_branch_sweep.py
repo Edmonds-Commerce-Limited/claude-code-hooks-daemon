@@ -49,10 +49,15 @@ def _git(repo: Path, *args: str) -> None:
 def project(tmp_path: Path) -> Path:
     (tmp_path / ".claude" / "hooks-daemon").mkdir(parents=True)
     _git(tmp_path, "init", "-q", "-b", "main")
-    _git(tmp_path, "remote", "add", "origin", str(tmp_path / "none.git"))
+    # A reachable remote: with none, the active-wip ledger cannot be read and every
+    # branch is kept (fail closed), which these tests are not about.
+    bare = tmp_path.parent / f"{tmp_path.name}-origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
+    _git(tmp_path, "remote", "add", "origin", str(bare))
     (tmp_path / "f").write_text("f")
     _git(tmp_path, "add", "f")
     _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "push", "-q", "origin", "main")
     for name in ("done", "users/me"):
         _git(tmp_path, "branch", name)
         age_branch_reflog(tmp_path, name)

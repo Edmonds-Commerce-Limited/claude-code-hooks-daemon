@@ -30,7 +30,6 @@ from unittest.mock import patch
 import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import remote_branch_proof
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.branch_safety import (
     REFUSAL_CURRENT_BRANCH,
@@ -48,7 +47,6 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     delete_argv_for_tier,
     delete_branches,
 )
-from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -219,8 +217,8 @@ class TestProofTiers:
         _merged_branch(repo, "feature")
         assert classify_branch(repo, "feature").tier == TIER_MERGED
 
-    def test_patch_equivalent_branch_is_proven_without_ancestry(self, repo: Path) -> None:
-        """The post-rewrite shape: same diff, different sha, not an ancestor."""
+    def test_patch_equivalent_branch_is_unproven_without_ancestry(self, repo: Path) -> None:
+        """The post-rewrite shape (same diff, different sha) is no longer a proof tier."""
         _git(repo, "checkout", "-b", "feature")
         _commit(repo, "shared.txt", "shared\n", "Add shared on branch")
         _git(repo, "checkout", "main")
@@ -228,8 +226,8 @@ class TestProofTiers:
         _git(repo, "commit", "--amend", "-m", "Add shared, reworded on main")
 
         result = classify_branch(repo, "feature")
-        assert result.tier == TIER_PATCH_EQUIVALENT
-        assert result.is_safe is True
+        assert result.tier == TIER_UNPROVEN
+        assert result.is_safe is False
 
     def test_branch_with_novel_content_is_unproven(self, repo: Path) -> None:
         _unproven_branch(repo, "novel")
@@ -308,18 +306,20 @@ class TestContentPreservedTier:
         _git(repo, "checkout", "main")
         _commit(repo, "later.txt", "later\n", "Diverge so the branch is no ancestor")
 
-    def test_a_squash_merged_branch_is_content_preserved(self, repo: Path) -> None:
+    def test_a_squash_merged_branch_is_unproven(self, repo: Path) -> None:
+        """No content tier: a squash is not an ancestor, so nothing proves it."""
         self._squash_merged_branch(repo, "sq")
         result = classify_branch(repo, "sq")
-        assert result.tier == TIER_CONTENT_PRESERVED
-        assert result.is_safe is True
+        assert result.tier == TIER_UNPROVEN
+        assert result.is_safe is False
         assert result.unique_commits > 0
 
-    def test_content_preserved_branch_deletes_without_flags(self, repo: Path) -> None:
+    def test_a_squash_merged_branch_is_not_deleted(self, repo: Path) -> None:
         self._squash_merged_branch(repo, "sq")
         report = delete_branches(repo, ["sq"])
-        assert report.refused is False
-        assert report.deleted == ("sq",)
+        assert report.refused is True
+        assert report.deleted == ()
+        assert "sq" in _local_branches(repo)
 
     def test_known_bytes_at_a_path_main_never_held_are_unproven(self, repo: Path) -> None:
         self._branch_duplicating_main_content(repo, "dup")
@@ -1314,10 +1314,10 @@ class TestPatchEquivalenceFailsClosed:
         assert report.refused is True
         assert "evil" in _local_branches(repo)
 
-    def test_a_clean_merge_falls_through_to_content_preserved(self, repo: Path) -> None:
-        """A merge is never patch-equivalent, but every byte is in main, so it is provable."""
+    def test_a_clean_merge_that_is_not_an_ancestor_is_unproven(self, repo: Path) -> None:
+        """A merge is never patch-equivalent, and no content tier proves it either."""
         _evil_merge_branch(repo, "clean", evil=False)
-        assert classify_branch(repo, "clean").tier == TIER_CONTENT_PRESERVED
+        assert classify_branch(repo, "clean").tier == TIER_UNPROVEN
 
 
 class TestIntegrationLineTargets:
@@ -1349,11 +1349,12 @@ class TestIntegrationLineTargets:
         assert result.is_safe is True
         assert result.proven_against == "refs/heads/release/x"
 
-    def test_patch_equivalent_to_a_line_is_proven(self, repo: Path) -> None:
+    def test_patch_equivalent_to_a_line_is_unproven(self, repo: Path) -> None:
         self._line_with(repo, "feat", cherry_pick=True)
         result = classify_branch(repo, "feat", targets=("main", "release/x"))
-        assert result.tier == TIER_PATCH_EQUIVALENT
-        assert result.proven_against == "refs/heads/release/x"
+        assert result.tier == TIER_UNPROVEN
+        assert result.is_safe is False
+        assert result.proven_against == ""
 
     def test_delete_branches_accepts_targets(self, repo: Path) -> None:
         self._line_with(repo, "feat")
@@ -1404,14 +1405,13 @@ class TestCleanupKeywords:
             REFUSAL_CURRENT_BRANCH
         )
 
-    def test_without_the_content_tier_a_content_preserved_branch_is_unproven(
-        self, repo: Path
-    ) -> None:
-        TestContentPreservedTier._squash_merged_branch(repo, "dup")
-        assert classify_branch(repo, "dup").tier == TIER_CONTENT_PRESERVED
-        result = classify_branch(repo, "dup", content_tier=False)
+    def test_without_the_content_tier_the_blob_walk_is_skipped(self, repo: Path) -> None:
+        """content_tier=False drops only the evidence; both runs stay unproven."""
+        _unproven_branch(repo, "novel")
+        assert "novel-only.txt" in classify_branch(repo, "novel").content_unique_paths
+        result = classify_branch(repo, "novel", content_tier=False)
         assert result.tier == TIER_UNPROVEN
-        assert "content tier was not run" in result.detail
+        assert result.content_unique_paths == ()
 
     def test_without_the_content_tier_merged_is_still_proven(self, repo: Path) -> None:
         _merged_branch(repo, "feature")
@@ -1479,77 +1479,9 @@ class TestTheContentTierNeedsTheNetChange:
         assert report.deleted == ()
         assert _git(repo, "rev-parse", "refs/heads/feat").strip() == tip
 
-    def test_a_squash_that_main_reverted_later_is_still_proven(self, repo: Path) -> None:
-        """Once a commit on main held the change, it is in main's history for good."""
+    def test_a_squash_that_main_reverted_later_is_unproven(self, repo: Path) -> None:
+        """A squash is no ancestor, however main's history has moved since."""
         TestContentPreservedTier._squash_merged_branch(repo, "sq")
         _git(repo, "rm", "-q", "sq-one.txt")
         _git(repo, "commit", "-m", "Main drops one file again")
-        assert classify_branch(repo, "sq").tier == TIER_CONTENT_PRESERVED
-
-    def test_a_failed_net_change_check_is_unproven(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        TestContentPreservedTier._squash_merged_branch(repo, "sq")
-        real = remote_branch_proof.run_git
-
-        def failing(directory: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            if "diff" in args:
-                return subprocess.CompletedProcess(list(args), 128, "", "fatal: simulated")
-            return real(directory, *args, **kwargs)
-
-        monkeypatch.setattr(remote_branch_proof, "run_git", failing)
-        result = classify_branch(repo, "sq")
-        assert result.tier == TIER_UNPROVEN
-        assert "net change" in result.detail
-        assert delete_branches(repo, ["sq"]).deleted == ()
-
-    def test_a_timed_out_net_change_check_is_unproven(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        TestContentPreservedTier._squash_merged_branch(repo, "sq")
-        real = remote_branch_proof.run_git
-
-        def slow(directory: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            if "merge-base" in args and "--is-ancestor" not in args:
-                return subprocess.CompletedProcess(list(args), GIT_TIMED_OUT, "", "timed out")
-            return real(directory, *args, **kwargs)
-
-        monkeypatch.setattr(remote_branch_proof, "run_git", slow)
         assert classify_branch(repo, "sq").tier == TIER_UNPROVEN
-
-    def test_the_net_change_never_overrides_unique_bytes(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Differential: the new proof only ever narrows the old one, never widens it."""
-        _unproven_branch(repo, "novel")
-        monkeypatch.setattr(remote_branch_proof, "holds_net_change", lambda *_a, **_k: True)
-        result = classify_branch(repo, "novel")
-        assert result.tier == TIER_UNPROVEN
-        assert "novel-only.txt" in result.content_unique_paths
-
-    def test_the_net_change_proof_runs_on_the_load_scaled_git_budget(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Every git call of the proof uses the budget the rest of branch_safety uses."""
-        TestContentPreservedTier._squash_merged_branch(repo, "sq")
-        budget = 123.5
-        monkeypatch.setattr(branch_safety, "scaled_timeout", lambda *_a, **_k: budget)
-        real = remote_branch_proof.run_git
-        seen: list[object] = []
-
-        def recording(
-            directory: Path, *args: str, **kwargs: Any
-        ) -> subprocess.CompletedProcess[str]:
-            seen.append(kwargs.get("timeout"))
-            return real(directory, *args, **kwargs)
-
-        monkeypatch.setattr(remote_branch_proof, "run_git", recording)
-        assert classify_branch(repo, "sq").tier == TIER_CONTENT_PRESERVED
-        assert seen
-        assert set(seen) == {budget}
-
-    def test_the_proof_runs_from_the_top_level_when_given_a_subdirectory(self, repo: Path) -> None:
-        TestContentPreservedTier._squash_merged_branch(repo, "sq")
-        sub = repo / "nested"
-        sub.mkdir()
-        assert classify_branch(sub, "sq").tier == TIER_CONTENT_PRESERVED
