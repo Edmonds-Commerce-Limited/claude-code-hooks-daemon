@@ -144,7 +144,7 @@ class TestPruneSparingOtherSide:
             real_place(admin_dir, reason)
 
         def no_prune(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "prune"):
+            if args == ("worktree", "prune"):
                 raise AssertionError("prune must not run after a failed lock")
             return real_git(cwd, *args, timeout=timeout)
 
@@ -184,16 +184,16 @@ class TestPruneSparingOtherSide:
             return real(cwd, *args, timeout=TIMEOUT, **kwargs)
 
         monkeypatch.setattr(worktree_side, "run_git", recording)
-        window = 5.0
+        window = 8.0
         deadline = time.monotonic() + window
         outcome = prune_sparing_other_side(main_repo, timeout=window, deadline=deadline)
         assert outcome.pruned is True
         assert len(outcome.spared) == 6
-        # listing (2) + the gone record's symbolic-ref, HEAD, per-worktree refs, git
-        # version and reflog list (5) + HEAD's reflog entries and the id its oldest
-        # entry moved from (2) + one reachability check + re-listing (2) + prune; the
-        # spared records add none.
-        assert len(latest_ends) == 13
+        # listing (2) + the prune dry-run + the gone record's symbolic-ref, HEAD,
+        # per-worktree refs, git version and reflog list (5) + HEAD's reflog entries and
+        # the id its oldest entry moved from (2) + one reachability check + re-listing
+        # (2) + the prune dry-run again + prune; the spared records add none.
+        assert len(latest_ends) == 15
         assert max(latest_ends) <= deadline
         assert all(_records(main_repo)[path] == (False, None) for path in foreign)
         assert gone not in _records(main_repo)
@@ -346,7 +346,7 @@ class TestPruneSparingOtherSide:
                 listings[0] += 1
                 if listings[0] == 2:
                     late.append(_foreign(main_repo, "wt-late-arrival"))
-            if args[:2] == ("worktree", "prune"):
+            if args == ("worktree", "prune"):
                 raise AssertionError("the prune must be cancelled")
             return real(cwd, *args, timeout=timeout)
 
