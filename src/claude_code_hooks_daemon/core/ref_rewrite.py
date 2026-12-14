@@ -21,6 +21,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.core.ref_names import (
+    branch_of_ref,
+    destination_branch,
+    short_flag_letters,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, git_invocations
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
@@ -78,6 +83,8 @@ class _Reset:
     branch: str
     revision: str | None
     head_op: str = ""
+    #: ``branch`` is a fetch destination, resolved against the repository when judged.
+    destination: bool = False
 
 
 def _long(argument: str, options: tuple[str, ...]) -> str | None:
@@ -139,10 +146,13 @@ def _create_reset(run: GitInvocation) -> _Reset | None:
             # `--force` alone is another option (discard changes): only `--force-c...` resets.
             named = argument.startswith("--force-") and _long(argument, (_RESET_LONG,)) is not None
         else:
-            named = argument.startswith("-") and bool(set(argument[1:]) & {"B", "C"})
+            named = bool(short_flag_letters(argument) & {"B", "C"})
         if not named:
             continue
-        attached = argument[2:] if argument[:2] in {"-B", "-C"} else ""
+        attached = ""
+        if not argument.startswith("--"):
+            position = min(argument.index(letter) for letter in "BC" if letter in argument[1:])
+            attached = argument[position + 1 :]
         rest = _positionals(arguments[index + 1 :])
         if attached:
             return _Reset(attached, rest[0] if rest else "HEAD")
@@ -173,13 +183,16 @@ def _update_ref_reset(run: GitInvocation) -> _Reset | str | None:
         return _ledger_refusal()
     if delete or not operands:
         return None
-    if operands[0] != _HEAD and not operands[0].startswith(_HEADS):
+    branch = branch_of_ref(operands[0], bare=False)
+    if operands[0] != _HEAD and branch is None:
         return None
     if len(operands) < 2:
         raise _Unresolved("`update-ref` names no new value")
     if operands[0] == _HEAD:
+        if "--no-deref" in arguments:
+            return None  # detaches HEAD and moves no branch: the detached-HEAD guard's to judge
         return _Reset(_HEAD, operands[1], _UPDATE_HEAD)
-    return _Reset(operands[0].removeprefix(_HEADS), operands[1])
+    return _Reset(branch or "", operands[1])
 
 
 def _worktree_reset(run: GitInvocation) -> _Reset | None:
@@ -199,15 +212,21 @@ def _worktree_reset(run: GitInvocation) -> _Reset | None:
             words.append(argument)
         elif argument == _OPTIONS_END:
             ended = True
-        elif argument in {"-b", "--reason"}:
+        elif argument == "--reason":
             skip_next = True
-        elif argument == "-B":
-            if index + 1 >= len(rest):
-                raise _Unresolved("`-B` names no branch")
-            branch = rest[index + 1]
-            skip_next = True
-        elif argument.startswith("-B"):
-            branch = argument[2:]
+        elif short_flag_letters(argument) & {"b", "B"}:
+            # The first `b`/`B` in a cluster takes the rest of the word, or the next word.
+            position = min(argument.index(letter) for letter in "bB" if letter in argument[1:])
+            attached = argument[position + 1 :]
+            if attached:
+                value = attached
+            elif index + 1 < len(rest):
+                value = rest[index + 1]
+                skip_next = True
+            else:
+                raise _Unresolved(f"`{argument}` names no branch")
+            if argument[position] == "B":
+                branch = value
     if branch is None:
         return None
     return _Reset(branch, words[1] if len(words) > 1 else _HEAD)
@@ -231,7 +250,7 @@ def _fetch_words(run: GitInvocation) -> tuple[bool, list[str]]:
         elif argument.startswith("--"):
             force = force or _long(argument.split("=", 1)[0], _FETCH_LONG) == "--force"
         else:
-            force = force or "f" in argument[1:]
+            force = force or "f" in short_flag_letters(argument)
     return force, words
 
 
@@ -251,15 +270,12 @@ def _fetch_resets(run: GitInvocation) -> list[_Reset]:
             continue
         if not (forced or refspec.startswith("+")):
             continue
-        if destination.startswith(_HEADS):
-            branch = destination.removeprefix(_HEADS)
-        elif destination.startswith("refs/"):
+        branch = branch_of_ref(destination)
+        if branch is None:
             continue
-        else:
-            branch = destination
         if "*" in branch:
             raise _Unresolved("a forced wildcard refspec writes into local branches")
-        resets.append(_Reset(branch, source if local else None))
+        resets.append(_Reset(destination, source if local else None, destination=True))
     return resets
 
 
@@ -281,9 +297,8 @@ def _symbolic_ref_reset(run: GitInvocation) -> _Reset | None:
         return None
     if operands[0] == _HEAD:
         return _Reset(_HEAD, operands[1], _SYMBOLIC_HEAD)
-    if operands[0].startswith(_HEADS):
-        return _Reset(operands[0].removeprefix(_HEADS), operands[1])
-    return None
+    branch = branch_of_ref(operands[0], bare=False)
+    return None if branch is None else _Reset(branch, operands[1])
 
 
 def _ledger_refusal() -> str:
@@ -328,6 +343,11 @@ def _advice(branch: str) -> str:
 def _judge(directory: Path, reset: _Reset) -> str | None:
     """Why ``reset`` is refused, or None when it creates the branch or fast-forwards it."""
     branch = reset.branch
+    if reset.destination:
+        resolved = destination_branch(directory, branch)
+        if resolved is None:
+            return None
+        branch = resolved
     old_ref = f"{_HEADS}{branch}"
     detached = False
     if reset.head_op:

@@ -61,6 +61,11 @@ def repo(tmp_path: Path) -> Path:
         "git update-ref refs/heads/x main",
         "git update-ref -m reset refs/heads/x main",
         "git --no-pager branch -f x main",
+        "git checkout -fB x main",
+        "git checkout -fBx main",
+        "git switch -fCx main",
+        "git branch -fM behind x",
+        "git branch -Mf behind x",
     ],
 )
 def test_a_reset_that_drops_the_old_tip_is_refused(repo: Path, command: str) -> None:
@@ -161,6 +166,13 @@ def test_update_ref_head_resolves_the_attached_branch(repo: Path) -> None:
     assert ref_rewrite_refusal("git update-ref -m why HEAD x", repo) is None
 
 
+def test_update_ref_no_deref_head_moves_no_branch(repo: Path) -> None:
+    """`--no-deref` detaches HEAD at the revision: the attached branch keeps its tip."""
+    _git(repo, "switch", "-q", "ahead")
+    assert ref_rewrite_refusal("git update-ref --no-deref HEAD behind", repo) is None
+    assert ref_rewrite_refusal("git update-ref HEAD behind", repo) is not None
+
+
 def test_update_ref_head_on_a_detached_head_is_left_to_the_detached_guard(repo: Path) -> None:
     _git(repo, "switch", "-q", "--detach", "ahead")
     assert ref_rewrite_refusal("git update-ref HEAD behind", repo) is None
@@ -174,7 +186,9 @@ def test_update_ref_head_on_a_detached_head_is_left_to_the_detached_guard(repo: 
         "git worktree add -Bx ../elsewhere main",
         "git worktree add --force -B x ../elsewhere main",
         "git worktree add -B x ../elsewhere",
-    ],
+        "git worktree add -fB x ../elsewhere main",
+        "git worktree add -fBx ../elsewhere main",
+        "git worktree add -f -fB x ../elsewhere main",    ],
 )
 def test_worktree_add_force_branch_that_drops_the_old_tip_is_refused(
     repo: Path, command: str
@@ -190,6 +204,7 @@ def test_worktree_add_force_branch_that_drops_the_old_tip_is_refused(
         "git worktree add -B behind ../elsewhere ahead",
         "git worktree add -B brand-new ../elsewhere main",
         "git worktree add -b brand-new ../elsewhere main",
+        "git worktree add -fb brand-new ../elsewhere main",
         "git worktree add ../elsewhere main",
         "git worktree list",
     ],
@@ -209,6 +224,10 @@ def test_worktree_add_that_fast_forwards_or_creates_is_allowed(repo: Path, comma
         "git fetch origin +refs/heads/*:refs/heads/*",
         "git fetch . +main:x",
         "git fetch . -f main:x",
+        "git fetch -f origin main:heads/x",
+        "git fetch origin +main:heads/x",
+        "git fetch origin +main:refs/heads/x",
+        "git fetch --force origin main:heads/x",
     ],
 )
 def test_a_forced_fetch_into_an_existing_branch_is_refused(repo: Path, command: str) -> None:
@@ -223,12 +242,33 @@ def test_a_forced_fetch_into_an_existing_branch_is_refused(repo: Path, command: 
         "git fetch origin +main:refs/heads/brand-new",
         "git fetch origin",
         "git fetch -f origin",
+        "git fetch origin +main:tags/x",
+        "git fetch -f origin main:remotes/origin/x",
+        "git fetch -f origin main:heads/brand-new",
         "git fetch . +ahead:behind",
         "git fetch --force . ahead:refs/heads/behind",
     ],
 )
 def test_a_fetch_that_cannot_drop_a_tip_is_allowed(repo: Path, command: str) -> None:
     assert ref_rewrite_refusal(command, repo) is None
+
+
+def test_a_dangling_force_branch_flag_cluster_is_refused(repo: Path) -> None:
+    assert ref_rewrite_refusal("git worktree add ../elsewhere -fB", repo) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git update-ref heads/x main",
+        "git symbolic-ref heads/x refs/heads/main",
+    ],
+)
+def test_a_heads_spelling_of_a_ref_operand_is_the_same_branch(repo: Path, command: str) -> None:
+    """`heads/x` is not a branch of its own: it is the spelling of `refs/heads/x`."""
+    refusal = ref_rewrite_refusal(command, repo)
+    assert refusal is not None
+    assert "`x`" in refusal
 
 
 @pytest.mark.parametrize(
