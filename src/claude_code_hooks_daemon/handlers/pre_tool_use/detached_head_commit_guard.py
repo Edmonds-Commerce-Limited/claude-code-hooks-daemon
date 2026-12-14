@@ -18,6 +18,7 @@ that cannot be placed or read is not judged, so the guard never blocks on a gues
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Final
 
@@ -34,12 +35,18 @@ from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.ref_names import short_flag_letters
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, simple_commands
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
+
+logger = logging.getLogger(__name__)
+
+#: What an option prefix that fits several options reads as: equal to no option name.
+_AMBIGUOUS_OPTION: Final[str] = ""
 
 #: Entries of the git dir that mark an operation, mapped to the authoring subcommands that
 #: operation legitimately runs on a detached HEAD. A marker exempts only these, so a fresh
@@ -152,11 +159,22 @@ def _update_ref_moves_head(run: GitInvocation) -> bool:
 
 
 def _long_option(command: str, word: str) -> str | None:
-    """The full long option of git ``command`` that ``word`` names, None when none or ambiguous."""
+    """The full long option of git ``command`` that ``word`` names, None when it names none.
+
+    An ambiguous prefix names no option either (git rejects the command), so it reads as
+    :data:`_AMBIGUOUS_OPTION`, which no option set holds.
+    """
     try:
         return resolve_long_option(command, word)
-    except AmbiguousOptionError:
-        return None
+    except AmbiguousOptionError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"git rejects the ambiguous option {word} of `git {command}`, so it names "
+            "no option here",
+            level=logging.DEBUG,
+        )
+        return _AMBIGUOUS_OPTION
 
 
 def _rebase_checks_out_a_branch(run: GitInvocation, directory: Path) -> bool:

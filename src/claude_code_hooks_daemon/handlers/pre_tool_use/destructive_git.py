@@ -2869,7 +2869,14 @@ def _remote_delete_note(
                 branch_name(ref)
                 for ref in _gh_deletion(route, cwd, branches, gh_runner_factory).refs
             )
-        except (_Unverifiable, GhDeleteUnreadable, RuntimeError, OSError):
+        except (_Unverifiable, GhDeleteUnreadable, RuntimeError, OSError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the branch a pull-request delete would remove could not be read, so "
+                "the refusal names <name>",
+                level=logging.INFO,
+            )
             unnamed = True
     unique = sorted(set(names))
     if unnamed or not unique:

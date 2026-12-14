@@ -2303,7 +2303,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     continue
                 with target.open("rb") as handle:
                     data = handle.read(_STDIN_FILE_MAX_BYTES + 1)
-            except OSError:
+            except OSError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="a stdin file candidate could not be read, so the next candidate is "
+                    "tried and none read leaves the stdin unjudged (denied)",
+                    level=logging.INFO,
+                )
                 continue
             if len(data) > _STDIN_FILE_MAX_BYTES:
                 return None
