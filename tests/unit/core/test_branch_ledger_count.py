@@ -11,8 +11,9 @@ from unittest.mock import patch
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
-from claude_code_hooks_daemon.core import branch_creation, branch_stacks
+from claude_code_hooks_daemon.core import branch_creation, branch_stacks, branch_sweep
 from claude_code_hooks_daemon.core.active_wip import ActiveWipError, add_active_wip
+from claude_code_hooks_daemon.core.branch_inventory import Pool, build_inventory
 from claude_code_hooks_daemon.core.branch_stacks import (
     LedgerCharge,
     WorkStack,
@@ -124,6 +125,22 @@ class TestPoolCount:
         _branch(repo, "work-a")
         with patch.object(branch_stacks, "read_active_wip", side_effect=ActiveWipError("boom")):
             assert branch_creation.open_work_charge(repo, _config()) == 1
+
+
+class TestSweepAndPreflightAgree:
+    def test_one_number_with_a_ledgered_branch_present(self, repo: Path) -> None:
+        _branch(repo, "work-a")
+        _ledger(repo, "work-a", "held-elsewhere")
+        inventory = build_inventory(repo, _config())
+        expected = branch_creation.open_work_charge(repo, _config())
+        assert expected == 2
+        assert branch_sweep.pool_count(inventory, Pool.OPEN) == expected
+        assert branch_sweep.open_work_count(inventory) == expected
+
+    def test_the_rendered_pool_line_carries_the_ledger_charge(self, repo: Path) -> None:
+        _ledger(repo, "held-elsewhere")
+        lines = branch_sweep.pool_count_lines(build_inventory(repo, _config()), _config(), cap=5)
+        assert any(": 1 of 5" in line for line in lines)
 
 
 class TestRendering:

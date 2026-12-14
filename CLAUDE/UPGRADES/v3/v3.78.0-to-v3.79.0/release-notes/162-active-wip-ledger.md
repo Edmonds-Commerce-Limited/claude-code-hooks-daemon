@@ -26,4 +26,4 @@ wip. The guard reads the last local copy of the ledger and never fails a creatio
 `branch-preflight` prints `active wip: N (of cap M)` (with `(possibly stale)` when its fetch failed) and carries the
 same figures under `active_wip` in its `--json`. The `/release` procedure ledgers `release/<version>` (seat
 `release`, reason `release in progress`) when it cuts the branch; a failed ledger write is reported, not fatal. The
-sweep's own open-pool count does not yet include the ledger.
+sweep, the stop guard, the census and the preflight report one open-pool number, which includes the ledger.

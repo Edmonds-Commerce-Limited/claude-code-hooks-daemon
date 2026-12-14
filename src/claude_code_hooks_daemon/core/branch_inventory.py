@@ -84,7 +84,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     reflogs_args,
     sits_at_a_target_tip,
 )
-from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
+from claude_code_hooks_daemon.core.branch_stacks import ledger_charge, read_tip_ancestry
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -361,6 +361,9 @@ class BranchInventory:
     #: Remote-only branch names the remote's live listing lacks: their tracking refs are
     #: stale (a fetch prune removes them) and they are left out of ``records``.
     stale_tracking: tuple[str, ...] = ()
+    #: The active-wip ledger's branch names as last fetched (no network); every open-pool
+    #: count charges those it does not already hold (:func:`branch_stacks.ledger_charge`).
+    ledgered: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1339,7 +1342,14 @@ def build_inventory(
         tip_ancestry=read_tip_ancestry(repo, open_tips, [ref for ref, _ in merged_default]),
         stack_max_depth=config.wip.stack_max_depth,
         stale_tracking=stale_tracking,
+        ledgered=ledgered_names(repo, remote),
     )
+
+
+def ledgered_names(repo: Path, remote: str) -> frozenset[str]:
+    """The ledgered branch names as last fetched; empty when the ledger cannot be read."""
+    held = ledger_charge(repo, remote, (), fetch=False)
+    return frozenset(held.names)
 
 
 def _without_stale_tracking(

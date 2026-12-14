@@ -99,6 +99,8 @@ class LedgerCharge:
     entries: int
     extra: int
     stale: bool
+    #: The ledgered branch names themselves.
+    names: frozenset[str] = frozenset()
 
 
 def ledger_charge(
@@ -116,7 +118,7 @@ def ledger_charge(
         logger.info("branch_stacks: active-wip ledger unreadable: %s", exc)
         return LedgerCharge(0, 0, True)
     held = {entry.branch for entry in reading.entries}
-    return LedgerCharge(len(held), len(held - set(counted)), reading.stale)
+    return LedgerCharge(len(held), len(held - set(counted)), reading.stale, frozenset(held))
 
 
 def active_wip_line(charge: LedgerCharge, cap: int) -> str:

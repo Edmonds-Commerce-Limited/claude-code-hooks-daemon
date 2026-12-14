@@ -467,12 +467,8 @@ class TestPoolCountChargesTheLedger:
         add_active_wip(repo, "wip", "seat-a", "still being worked on")
         inventory = build_inventory(repo, _CONFIG)
 
-        extra = ledger_extra(repo, inventory)
-
-        assert extra == 1
-        assert pool_count(inventory, Pool.OPEN, ledger_extra=extra) == (
-            pool_count(inventory, Pool.OPEN) + 1
-        )
+        assert ledger_extra(inventory) == 1
+        assert pool_count(inventory, Pool.OPEN) == 1
 
     def test_a_branch_already_in_the_open_pool_is_not_charged_twice(self, repo: Path) -> None:
         _commit(repo, "open", "main", "unmerged work")
@@ -480,10 +476,10 @@ class TestPoolCountChargesTheLedger:
         add_active_wip(repo, "open", "seat-a", "still being worked on")
         inventory = build_inventory(repo, _CONFIG)
 
-        assert ledger_extra(repo, inventory) == 0
+        assert ledger_extra(inventory) == 0
 
     def test_without_a_ledger_nothing_is_added(self, repo: Path) -> None:
-        assert ledger_extra(repo, build_inventory(repo, _CONFIG)) == 0
+        assert ledger_extra(build_inventory(repo, _CONFIG)) == 0
 
 
 class TestReleaseLedgerEntry:

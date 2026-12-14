@@ -1,47 +1,34 @@
-# Callout: a branch held by another branch is no longer treated as merged
+# Callout: one delete decision, proven by ancestry, for every cleanup route
 
 **Plan**: 00665
 **Audience**: operators
 
-- Automatic branch cleanup and every remote branch delete accept one proof of "merged": the branch tip is an
-  ancestor of the remote default (or of a declared integration line, judged only against the default). A branch
-  whose tip another work branch merely contains, such as a branch a fix was built on, is no longer removed, locally
-  or on the remote, and its worktree is left alone.
-- This covers the handed-over sweep, the idle worktree reaper, `worktree-reap`, the bulk clean with the remote half
-  and the post-merge cleanup. The remote delete proof no longer has a tier for "contained in another surviving
-  remote branch", so a `git push --delete` of such a branch is refused as not merged.
-- A typed local `delete-branch` can still use the remote-held tier, with three limits: a branch checked out in a
-  worktree is never taken by it, a remote ref that belongs to another branch in the same run never vouches, and
-  mutual holders prove neither branch.
-- Default and integration-line branches, and the target a proof is measured against, are never candidates.
-- A merged branch's worktree is still removed by the automatic merged-into-default flow when the worktree is not
-  live, but only when the branch tip is an ancestor of the remote default, read again immediately before the
-  removal. A branch merged only into an integration line keeps its worktree (the branch ref may still be deleted
-  where the default-judged proof allows). A worktree on the default or an integration line is never disposed.
-- Disposal of a merged worktree's leftovers is narrower: only scratch past its time-to-live goes with it. Any other
-  ignored or untracked path, and any modified tracked file, keeps the worktree and is reported. Reports and out
-  files are no longer deleted, and neither is any environment or cache directory (`.venv/`, `venv/`,
-  `node_modules/`, caches, build output): such a directory can hold a nested git repository with commits that exist
-  nowhere else, so it keeps the worktree. The daemon's own runtime directories (`untracked/cache-sidecar/`,
-  `untracked/bin/`, `untracked/relay-repair/`) also keep it. Every automatic removal route uses this one rule.
-- A failed `worktree add` no longer deletes a directory that was already at the target path before the add; only
-  debris the add itself made is cleared.
-- A worktree the gate keeps (it holds an environment, for example) no longer keeps its merged branch checked out. When
-  the branch tip is an ancestor of the remote default itself (never an integration line), the worktree is not live
-  and `git status --porcelain` shows nothing (ignored files such as an environment are fine), the sweep, the idle
-  reaper and the handed-over cleanup detach that worktree's HEAD at the same commit and delete the local branch by
-  the usual proofs. The worktree and every file in it stay, and the report names the one command that removes it. A
-  live or dirty worktree, a branch merged only into an integration line, or a tip that moved meanwhile is left as it
-  was; if the worktree changes after the detach nothing is deleted.
-- Every status read that decides a removal or a cleanliness check now asks for untracked files explicitly, so a
-  repository setting that hides them can no longer make a tree holding unsaved work read as clean.
-- No automatic worktree removal passes a force flag: the sequence is delete only the expired scratch, then a plain
-  `git worktree remove`, and if git refuses the worktree is kept and reported. The WorktreeRemove handler used to
-  add the flag when the head was held by another ref. The undo of a half-made worktree on a failed add keeps its
-  token-guarded forced step, because a killed add leaves seeded files a plain removal always refuses.
-- The scratch a disposal deletes is exactly what the time-to-live check listed. Each listed path is read again just
-  before its delete and must be unchanged; a note written into scratch afterwards, even into a listed directory,
-  survives and keeps the worktree. A symlink in a worktree, or in its scratch, keeps the worktree too, except a link
-  the daemon itself seeded into the main checkout's tree.
-- If cleanup now keeps a branch it used to remove, merge it into the default branch, or delete it by hand after
-  checking nothing is lost.
+Every route that deletes a branch (automatic cleanup, the handed-over sweep, the idle worktree reaper,
+`worktree-reap`, the bulk clean, the post-merge cleanup, the typed `delete-branch`, and the remote delete) asks one
+shared decision. A branch tip that another work branch merely contains is not a proof.
+
+- **Deletable** when its tip is contained in the default branch, or in a live, up-to-date remote holder. Only
+  ancestry counts as merged: a squash merge or a patch-equivalent copy is never treated as merged, and the branch
+  is kept. The holder is read from the remote at the moment of the delete, so a stale local copy of it proves
+  nothing.
+- **Checked-out rules**: a branch checked out in a worktree is never taken by the holder proof. A merged branch whose
+  worktree the gate keeps is detached at the same commit and then deleted, only when its tip is contained in the
+  remote default itself, the worktree is not live and `git status --porcelain` shows nothing.
+- **Batch rule**: a remote ref that belongs to another branch in the same run never vouches, and mutual holders prove
+  neither branch.
+- **Never candidates**: the default branch, integration lines, the target a proof is measured against, protected
+  and exempt names, a branch an agent is working in, and any branch in the active-wip ledger. `release/*` is
+  protected until it is merged into the default.
+- **Remote holders** are limited to the default branch, the declared integration lines and `release/*`. A branch
+  held only by another work branch is kept.
+- **A holder is a trade**: work proven only by a holder stays on that holder. If the holder is later force-pushed or
+  deleted outside these rules, that work is lost with it. When in doubt, merge the branch into the default instead.
+- **Worktree removal** deletes only scratch past its time-to-live, never passes a force flag, and keeps the worktree
+  (reporting it) whenever anything else is there: other ignored or untracked paths, modified tracked files,
+  environment or cache directories, a symlink, or scratch that changed after it was listed. If git refuses a plain
+  removal the worktree is kept. The undo of a half-made worktree on a failed add keeps its token-guarded forced
+  step, because a killed add leaves seeded files a plain removal refuses.
+- Status reads that decide a removal ask for untracked files explicitly, so a repository setting that hides them
+  cannot make a tree holding unsaved work read as clean.
+- If cleanup keeps a branch it once removed, merge it into the default branch, or delete it by hand after checking
+  that nothing is lost.

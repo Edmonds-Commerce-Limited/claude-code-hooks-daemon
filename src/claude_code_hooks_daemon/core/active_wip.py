@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -557,6 +557,90 @@ def clear_active_wip(repo: Path, branch: str, by: str, *, remote: str | None = N
         del entries[name]
 
     return _write(repo, remote_name, apply, f"active-wip: clear {name} (by {who})")
+
+
+@dataclass(frozen=True)
+class LedgerClearReport:
+    """What :func:`clear_ledger_on_merge` cleared, and the problems it reports."""
+
+    cleared: tuple[str, ...] = ()
+    problems: tuple[str, ...] = ()
+
+
+def _commit_of(repo: Path, ref: str) -> str | None:
+    """The commit ``ref`` names, or None when it names none."""
+    found = run_git(
+        repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", timeout=Timeout.GIT_CONTEXT
+    )
+    return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else None
+
+
+def _tips_of(repo: Path, remote: str, name: str) -> list[str]:
+    """The tips of ``name`` as a local branch and as a remote-tracking copy (those present)."""
+    refs = (f"refs/heads/{name}", f"refs/remotes/{remote}/{name}")
+    return [tip for tip in (_commit_of(repo, ref) for ref in refs) if tip is not None]
+
+
+def _ancestry_proof(repo: Path, remote: str, default_ref: str) -> Callable[[str], bool]:
+    """A proof that every tip of a branch is contained in ``default_ref`` (and one exists)."""
+
+    def merged(name: str) -> bool:
+        tips = _tips_of(repo, remote, name)
+        return bool(tips) and all(_is_ancestor(repo, tip, default_ref) for tip in tips)
+
+    return merged
+
+
+def clear_ledger_on_merge(
+    repo: Path,
+    names: Sequence[str],
+    *,
+    remote: str | None = None,
+    default_ref: str | None = None,
+    is_merged: Callable[[str], bool] | None = None,
+) -> LedgerClearReport:
+    """Clear the ledger entry of each of ``names`` that is proven merged into the default.
+
+    A merged branch is no longer held open, so its entry must not keep charging
+    ``branches.wip.cap``. Only the entries of ``names`` are looked at, so a caller
+    decides whose entries it may release. The proof is ``is_merged`` (the caller's
+    own, such as the shared delete decision's, which also counts squash and
+    patch-equivalent merges); with none it is ancestry: every tip of the branch is
+    contained in ``default_ref`` (default: the remote's HEAD tracking ref). A name that
+    is not ledgered or not proven is left alone. A failure to read or write the ledger
+    is returned in ``problems`` and never raised, and the other names are still judged.
+    """
+    if not names:
+        return LedgerClearReport()
+    remote_name = _resolve_remote(repo, remote)
+    proof = is_merged
+    if proof is None:
+        ref = default_ref or f"refs/remotes/{remote_name}/HEAD"
+        if _commit_of(repo, ref) is None:
+            return LedgerClearReport(
+                problems=(f"the default branch ({ref}) is unknown, so no ledger entry is cleared",)
+            )
+        proof = _ancestry_proof(repo, remote_name, ref)
+    cleared: list[str] = []
+    problems: list[str] = []
+    for name in dict.fromkeys(names):
+        try:
+            if not proof(name):
+                continue
+            written = clear_active_wip(repo, name, "merge-clear", remote=remote_name)
+        except ActiveWipNotLedgered:
+            continue
+        except ActiveWipError as exc:
+            logger.warning("active-wip: the entry of merged %s was not cleared: %s", name, exc)
+            problems.append(f"{name}: its ledger entry was not cleared: {exc}")
+            continue
+        cleared.append(name)
+        if not written.pushed:
+            problems.append(
+                f"{name}: the clearing of its ledger entry was not pushed: "
+                f"{written.push_error}; retry with `{written.retry_command}`"
+            )
+    return LedgerClearReport(cleared=tuple(cleared), problems=tuple(problems))
 
 
 def ledger_refuser(repo: Path, *, remote: str | None = None) -> Callable[[str], str | None]:

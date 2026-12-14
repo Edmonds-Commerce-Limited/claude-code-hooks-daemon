@@ -141,7 +141,15 @@ class TestCleanupAfterMergeCommands:
         _git(repo, "add", "b.txt")
         _git(repo, "commit", "-q", "-m", "main moves on")
         _git(repo, "cherry-pick", tip)
-        report = delete_branches(repo, [name], protected_ref="main")
+        # Only ancestry proves a delete: a patch-equivalent copy on main is not merged.
+        refused = delete_branches(repo, [name], protected_ref="main")
+        assert refused.deleted == ()
+        assert refused.blockers and name in refused.blockers[0]
+        assert _git(repo, "rev-parse", f"refs/heads/{name}") == tip
+        # A live remote holder (a release line) containing the tip does prove it, and that
+        # delete is not a merged tier, so it prints a restore command that must round-trip.
+        _git(repo, "push", "-q", "origin", f"{tip}:refs/heads/release/1.0")
+        report = delete_branches(repo, [name], protected_ref="main", remote="origin")
         assert report.deleted == (name,), report.blockers
         assert ["git", "branch", name, tip] in [shlex_split(c) for c in report.restore_commands]
 

@@ -29,7 +29,6 @@ from claude_code_hooks_daemon.constants.branch_guard import (
     REASONS_ARGUMENT,
     local_fix_routes,
 )
-from claude_code_hooks_daemon.core.active_wip import read_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
@@ -363,39 +362,41 @@ def open_stacks(inventory: BranchInventory) -> tuple[WorkStack, ...]:
     return group_stacks(_pool_units(inventory, Pool.OPEN), inventory.tip_ancestry)
 
 
-def ledger_extra(repo: Path, inventory: BranchInventory) -> int:
+def ledger_extra(inventory: BranchInventory) -> int:
     """What the active-wip ledger adds to the open count: one per ledgered branch not yet in it.
 
     A ledgered branch is open work whatever its state, so one the inventory files as
     merged, parked or gone is charged here, and one already in the open pool is not
-    charged twice. The ledger is read as last fetched (no network); an unreadable one
-    adds nothing, since a count has no safe direction to fail in.
+    charged twice. The ledger is the one the inventory read (as last fetched, no
+    network); an unreadable one adds nothing, since a count has no safe direction to
+    fail in.
     """
     open_names = {name for _unit, names in _pool_clusters(inventory, Pool.OPEN) for name in names}
-    return sum(
-        1 for entry in read_active_wip(repo, fetch=False).entries if entry.branch not in open_names
-    )
+    return len(inventory.ledgered - open_names)
 
 
-def pool_count(inventory: BranchInventory, pool: Pool, *, ledger_extra: int = 0) -> int:
+def pool_count(inventory: BranchInventory, pool: Pool) -> int:
     """Branches in ``pool``, identical tips counted once (Plan 00571 DESIGN.md section 1).
 
     Membership is the record's state (:func:`pool_of`); an unclassified
     branch is open work. Names of one pool linked by ``same_tip_as`` count as
     one. The open pool counts a stack once (:func:`branch_stacks.open_work_charge`)
-    and adds ``ledger_extra`` (:func:`ledger_extra`), the ledger's own charge.
+    and adds the ledger's own charge (:func:`ledger_extra`), so the sweep, the stop
+    guard, the census and the creation guard's preflight report one number.
     The merged pool leaves out a branch kept with a reason inside its age (N796).
     """
     if pool == Pool.OPEN:
-        return open_work_charge(open_stacks(inventory), inventory.stack_max_depth) + ledger_extra
+        return open_work_charge(
+            open_stacks(inventory), inventory.stack_max_depth, ledger_extra=ledger_extra(inventory)
+        )
     if pool == Pool.MERGED:
         return _merged_charge(inventory)
     return len(_pool_units(inventory, pool))
 
 
-def open_work_count(inventory: BranchInventory, *, ledger_extra: int = 0) -> int:
+def open_work_count(inventory: BranchInventory) -> int:
     """Open work (``branches.wip.cap``'s pool): identical tips once, a stack once."""
-    return pool_count(inventory, Pool.OPEN, ledger_extra=ledger_extra)
+    return pool_count(inventory, Pool.OPEN)
 
 
 def effective_wip_cap(config: BranchesConfig, legacy_options: Mapping[str, Any]) -> int:
