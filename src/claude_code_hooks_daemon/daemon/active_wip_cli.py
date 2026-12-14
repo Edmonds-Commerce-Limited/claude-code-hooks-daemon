@@ -5,7 +5,11 @@ A ledgered branch is kept on every cleanup route (see :mod:`core.active_wip`).
 
 The ledger ref is pushed to the hosting service, so the seat and reason are as
 public as the repository: ``add`` says so, and limits the reason to one short
-neutral line (``MAX_REASON_LENGTH`` characters).
+neutral line (``MAX_REASON_LENGTH`` characters). Every seat label and reason is
+therefore public on the hosting service, not only in this clone.
+
+Ledgered branches count against ``branches.wip.cap`` (``branch-preflight`` shows
+``active wip: N (of cap M)``).
 
 Exit codes: 0 done (a failed push is a warning with its retry command), 1 usage
 or ledger error, 2 ``clear`` of a branch that is not ledgered.

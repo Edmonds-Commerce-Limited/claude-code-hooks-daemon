@@ -599,7 +599,14 @@ pull request whose head branch starts with `release/`.
 
 ```bash
 git -C /workspace switch -c release/X.Y.Z main
+bin/hooks-daemon active-wip add release/X.Y.Z --seat release --reason "release in progress"
 ```
+
+The second command ledgers the release branch as active wip, so it counts against
+`branches.wip.cap` and every cleanup route keeps it. A failure to write the ledger
+is reported (with the push retry command) and never stops the release: carry on.
+The ledger ref is pushed to the hosting service, so the seat and reason are public
+there. Clearing the entry on merge is the branch-cleanup route's job, not this step's.
 
 Every commit of Steps 1H to 12 goes on this branch; `main` does not move until
 Step 13 merges the pull request. Then the release agent verifies: clean git

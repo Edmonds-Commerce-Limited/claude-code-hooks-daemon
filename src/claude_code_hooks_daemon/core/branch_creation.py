@@ -82,9 +82,11 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     unstarted_names,
 )
 from claude_code_hooks_daemon.core.branch_stacks import (
+    LedgerCharge,
     WorkStack,
     WorkUnit,
     group_stacks,
+    ledger_charge,
     read_tip_ancestry,
     stack_line,
 )
@@ -1405,6 +1407,12 @@ def _pool_groups(
     return _work_groups(work_refs, merged, labels, carried)
 
 
+def _ledger_of(repo: Path, config: BranchesConfig, open_groups: list[_Work]) -> LedgerCharge:
+    """What the active-wip ledger adds to the open count (the local copy; never fatal)."""
+    counted = {name for work in open_groups for name in work.names}
+    return ledger_charge(repo, config.remote, counted)
+
+
 def _open_stacks(
     repo: Path,
     config: BranchesConfig,
@@ -1460,7 +1468,10 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     counts[Pool.MERGED] = len(
         _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
     )
-    counts[Pool.OPEN] = charge_streams(stacks, config.wip.stack_max_depth)
+    ledger = _ledger_of(repo, config, groups[Pool.OPEN])
+    counts[Pool.OPEN] = charge_streams(
+        stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra
+    )
     return PoolsReading(groups, counts, stacks)
 
 
@@ -1548,7 +1559,11 @@ def creation_report(
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
-    open_count = charge_streams(stacks, config.wip.stack_max_depth)
+    open_count = charge_streams(
+        stacks,
+        config.wip.stack_max_depth,
+        ledger_extra=_ledger_of(repo, config, groups).extra,
+    )
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
     open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
     duplicates = (

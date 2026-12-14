@@ -7812,19 +7812,30 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
         read_labels,
         render_creation_report,
     )
+    from claude_code_hooks_daemon.core.branch_stacks import (
+        active_wip_json,
+        active_wip_line,
+        ledger_charge,
+    )
     from claude_code_hooks_daemon.utils.git_repo import run_git
 
     repo = get_project_path(getattr(args, "project_root", None))
     if run_git(repo, "rev-parse", "--git-dir").returncode != 0:
         print(f"ERROR: branch-preflight: {repo} is not a git repository", file=sys.stderr)
         return 1
+    config = _branches_config(repo)
     report = creation_report(
-        repo, _branches_config(repo), args.name, labels=read_labels(repo / LABELS_RELATIVE_PATH)
+        repo, config, args.name, labels=read_labels(repo / LABELS_RELATIVE_PATH)
     )
     code = 0 if report.may_create else EXIT_CREATION_REFUSED
+    held = ledger_charge(repo, config.remote, (), fetch=True)
+    cap = config.effective_wip_cap()
     if args.json:
-        print(json.dumps(creation_report_json(report), indent=2))
+        document = creation_report_json(report)
+        document["active_wip"] = active_wip_json(held, cap)
+        print(json.dumps(document, indent=2))
         return code
+    print(active_wip_line(held, cap))
     if report.may_create:
         print("A branch may be created: no pool refuses it.")
     else:
