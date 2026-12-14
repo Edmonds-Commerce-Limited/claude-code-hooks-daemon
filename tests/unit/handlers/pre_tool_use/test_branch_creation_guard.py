@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
 import time
 from pathlib import Path
@@ -32,7 +31,6 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
 )
-from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -507,55 +505,20 @@ def _acceptance_kept_test(handler: BranchCreationGuardHandler) -> Any:
     )
 
 
-def _sh(repo: Path, command: str) -> None:
-    subprocess.run(["bash", "-c", command], cwd=repo, check=True, capture_output=True, text=True)
+class TestKeptAcceptanceEntry:
+    """The kept-branch playbook entry is declared, never run (Plan 00637 D7).
 
-
-class TestKeptAcceptanceFixture:
-    """The playbook test's own setup must hold live completion work (Plan 00637 D7).
-
-    A completion record is bound to the work it was written for (its tip), so a record
-    with no tip names no work and is read as ended: the setup records the probe's tip.
+    A kept branch must hold unmerged work, which real cleanup cannot remove under the
+    ancestry-only delete rule, so no setup or cleanup exists. TestKeptBranches covers the line.
     """
 
-    def test_setup_produces_the_expected_kept_lines(
-        self, handler: BranchCreationGuardHandler, repo: Path
+    def test_entry_is_declared_unproducible_with_no_fixture(
+        self, handler: BranchCreationGuardHandler
     ) -> None:
         test = _acceptance_kept_test(handler)
-        handler._branches = BranchesConfig(
-            default="main", wip=BranchWipConfig(cap=9, mode="block", creation_grace=0)
-        )
-        for command in test.setup_commands:
-            _sh(repo, command)
-        result = handler.handle(_bash(test.command, repo))
-        assert result.decision == test.expected_decision
-        shown = "\n".join(result.context)
-        for pattern in test.expected_message_patterns:
-            assert re.search(pattern, shown), pattern
-
-    def test_cleanup_removes_both_and_passes_destructive_git(
-        self, handler: BranchCreationGuardHandler, repo: Path
-    ) -> None:
-        test = _acceptance_kept_test(handler)
-        for command in test.setup_commands:
-            _sh(repo, command)
-        guard = DestructiveGitHandler()
-        for command in test.cleanup_commands:
-            hook_input = _bash(command, repo)
-            if guard.matches(hook_input):
-                assert guard.handle(hook_input).decision != Decision.DENY, command
-            if "delete-branch" in command:
-                # The daemon command is not run in this throwaway repository. It removes a
-                # branch whose tip tree is already in the default (empty-commits-only
-                # proof); the probe is exactly that, which is asserted before removing it.
-                probe_tree = _git(repo, "rev-parse", "acceptance-kept-probe^{tree}")
-                assert probe_tree == _git(repo, "rev-parse", "main^{tree}")
-                _git(repo, "branch", "-D", "acceptance-kept-probe")
-                continue
-            _sh(repo, command)
-        assert "acceptance-kept-probe" not in _git(repo, "branch", "--list")
-        completions = main_checkout(repo) / BranchesConfig().reject.state_dir / "completions"
-        assert not list(completions.glob("*.json"))
+        assert test.harness_cannot_produce
+        assert not test.setup_commands
+        assert not test.cleanup_commands
 
 
 class TestAuthorisedReleaseExemption:

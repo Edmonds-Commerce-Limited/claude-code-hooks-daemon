@@ -496,8 +496,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             ),
             AcceptanceTest(
                 title="an uncited kept branch is named at creation",
-                command="bash -n -c 'git switch -c acceptance-kept-new'",
-                dispatch_as_bash=True,
+                command="git switch -c acceptance-kept-new",
                 description=(
                     "A branch vote 3 kept (a completion record) whose work is not yet cited "
                     "to a plan task or issue is named as 'kept, no completion work' with the "
@@ -509,32 +508,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     r"acceptance-kept-probe: kept, no completion work",
                     r"branch-reject cite acceptance-kept-probe",
                 ],
-                safety_notes=(
-                    "bash -n -c only parses the command. Setup writes one scratch branch and "
-                    "one completion record bound to its tip (a record with no tip names no work, so it is "
-                    "read as ended). The probe is one empty commit on main (main's own tree), "
-                    "unmerged so it is kept, yet lossless so cleanup needs only delete-branch"
-                ),
-                setup_commands=[
-                    "git branch acceptance-kept-probe "
-                    '"$(git commit-tree "main^{tree}" -p main -m acceptance-kept-probe)"',
-                    'd="$(git rev-parse --path-format=absolute --git-common-dir)/../'
-                    'untracked/branch-reject-state/completions" && mkdir -p "$d" && '
-                    't="$(git rev-parse refs/heads/acceptance-kept-probe)" && '
-                    'printf \'%s\' \'{"schema": 1, "verdict_id": "ace00000000000000000000000004a44", '
-                    '"branch": "acceptance-kept-probe", "tip": "\'"$t"\'", '
-                    '"commits": ["\'"$t"\'"], "remote": "", "recorded_at": '
-                    '\'"$(date +%s)"\', "citation": "", "extended_at": null, '
-                    '"extension_reason": ""}\' > "$d/ace00000000000000000000000004a44.json"',
-                ],
-                cleanup_commands=[
-                    'rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/../'
-                    'untracked/branch-reject-state/completions/ace00000000000000000000000004a44.json"',
-                    daemon_cli_command_for_docs("delete-branch", "acceptance-kept-probe"),
-                ],
+                safety_notes="Never run: the harness cannot produce it",
                 test_type=TestType.ADVISORY,
-                recommended_model=RecommendedModel.HAIKU,
-                requires_main_thread=False,
+                harness_cannot_produce=(
+                    "A kept branch must hold unmerged work, which real cleanup cannot remove "
+                    "under the ancestry-only delete rule. Covered by the TestKeptBranches "
+                    "unit tests"
+                ),
             ),
             AcceptanceTest(
                 title="a named branch is refused in a single-branch repository",
