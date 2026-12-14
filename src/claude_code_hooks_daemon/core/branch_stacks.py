@@ -25,7 +25,11 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_code_hooks_daemon.core.active_wip import ActiveWipError, read_active_wip
+from claude_code_hooks_daemon.core.active_wip import (
+    ACTIVE_WIP_REF,
+    ActiveWipError,
+    read_active_wip,
+)
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
@@ -101,6 +105,20 @@ class LedgerCharge:
     stale: bool
     #: The ledgered branch names themselves.
     names: frozenset[str] = frozenset()
+    #: The ledger could not be read at all, so the count is unknown, not zero. Creation
+    #: fails CLOSED on it (:func:`unreadable_ledger_reason`).
+    unreadable: bool = False
+    #: Why it could not be read.
+    error: str | None = None
+
+
+def unreadable_ledger_reason(charge: LedgerCharge) -> str:
+    """The deny text for a creation judged against a ledger that cannot be read."""
+    return (
+        f"the active-wip ledger cannot be read ({charge.error}), so how many branches are held "
+        "open is unknown and one more is not created; restore access to the ledger "
+        f"({ACTIVE_WIP_REF}) or the remote, then retry"
+    )
 
 
 def ledger_charge(
@@ -108,15 +126,18 @@ def ledger_charge(
 ) -> LedgerCharge:
     """The ledger's charge against the open cap; ``counted`` are the open branch names.
 
-    A ledgered name with no branch anywhere is held wip and still counts. The ledger
-    alone never fails a count: when it cannot be read the charge is empty and stale.
+    A ledgered name with no branch anywhere is held wip and still counts. A ledger that
+    cannot be read at all is marked ``unreadable`` (count unknown): a creation then fails
+    CLOSED, while a failed fetch alone counts the last local copy and marks it stale.
     ``fetch`` asks the remote first (preflight); the creation guard reads the local copy.
     """
     try:
         reading = read_active_wip(repo, remote=remote, fetch=fetch)
     except (ActiveWipError, OSError, ValueError) as exc:
         logger.info("branch_stacks: active-wip ledger unreadable: %s", exc)
-        return LedgerCharge(0, 0, True)
+        return LedgerCharge(0, 0, True, unreadable=True, error=str(exc))
+    if reading.unreadable:
+        return LedgerCharge(0, 0, True, unreadable=True, error=reading.error)
     held = {entry.branch for entry in reading.entries}
     return LedgerCharge(len(held), len(held - set(counted)), reading.stale, frozenset(held))
 

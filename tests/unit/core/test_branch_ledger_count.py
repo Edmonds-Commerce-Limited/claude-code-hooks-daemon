@@ -93,10 +93,16 @@ class TestLedgerCharge:
     def test_empty_ledger_counts_nothing(self, repo: Path) -> None:
         assert ledger_charge(repo, "origin", set()) == LedgerCharge(0, 0, False)
 
-    def test_unavailable_ledger_is_marked_stale_not_fatal(self, repo: Path) -> None:
+    def test_unreadable_ledger_is_marked_unreadable_not_empty(self, repo: Path) -> None:
         with patch.object(branch_stacks, "read_active_wip", side_effect=ActiveWipError("boom")):
             charge = ledger_charge(repo, "origin", set())
-        assert charge == LedgerCharge(0, 0, True)
+        assert charge == LedgerCharge(0, 0, True, unreadable=True, error="boom")
+
+    def test_a_corrupt_ledger_ref_is_unreadable(self, repo: Path) -> None:
+        tree = _git(repo, "rev-parse", "HEAD^{tree}").strip()
+        _git(repo, "update-ref", "refs/hooks-daemon/active-wip", tree)
+        charge = ledger_charge(repo, "origin", set())
+        assert charge.unreadable
 
     def test_failed_fetch_counts_the_last_local_copy_and_marks_it_stale(self, repo: Path) -> None:
         _ledger(repo, "held-elsewhere")
@@ -121,10 +127,18 @@ class TestPoolCount:
         report = branch_creation.creation_report(repo, _config(cap=3), "new-work")
         assert not report.may_create
 
-    def test_creation_survives_an_unreadable_ledger(self, repo: Path) -> None:
+    def test_creation_is_refused_when_the_ledger_cannot_be_read(self, repo: Path) -> None:
         _branch(repo, "work-a")
         with patch.object(branch_stacks, "read_active_wip", side_effect=ActiveWipError("boom")):
-            assert branch_creation.open_work_charge(repo, _config()) == 1
+            report = branch_creation.creation_report(repo, _config(cap=10), "new-work")
+        assert not report.may_create
+        text = "\n".join(branch_creation.render_creation_report(report))
+        assert "active-wip ledger cannot be read (boom)" in text
+
+    def test_creation_with_the_wip_mode_off_ignores_an_unreadable_ledger(self, repo: Path) -> None:
+        config = BranchesConfig(default="main", remote="origin", wip=BranchWipConfig(mode="off"))
+        with patch.object(branch_stacks, "read_active_wip", side_effect=ActiveWipError("boom")):
+            assert branch_creation.creation_report(repo, config, "new-work").may_create
 
 
 class TestSweepAndPreflightAgree:

@@ -22,7 +22,7 @@ This release adds the ledger and the command. Wiring `ledger_refusal` into the d
 
 Ledgered branches count against `branches.wip.cap`. The creation guard counts each ledgered branch once: one already
 counted as open work is not added again, and a ledgered name with no local or remote branch still counts as held
-wip. The guard reads the last local copy of the ledger and never fails a creation because of the ledger alone.
+wip. The guard reads the last local copy of the ledger; a ledger that cannot be read at all leaves the held count unknown, so the guard refuses the creation (fail closed) and names the reason.
 `branch-preflight` prints `active wip: N (of cap M)` (with `(possibly stale)` when its fetch failed) and carries the
 same figures under `active_wip` in its `--json`. The `/release` procedure ledgers `release/<version>` (seat
 `release`, reason `release in progress`) when it cuts the branch; a failed ledger write is reported, not fatal. The

@@ -90,6 +90,7 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     ledger_charge,
     read_tip_ancestry,
     stack_line,
+    unreadable_ledger_reason,
 )
 from claude_code_hooks_daemon.core.branch_stacks import open_work_charge as charge_streams
 from claude_code_hooks_daemon.core.holder_refs import local_patterns
@@ -1567,11 +1568,10 @@ def creation_report(
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
-    open_count = charge_streams(
-        stacks,
-        config.wip.stack_max_depth,
-        ledger_extra=_ledger_of(repo, config, groups).extra,
-    )
+    ledger = _ledger_of(repo, config, groups)
+    open_count = charge_streams(stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra)
+    # An unreadable ledger leaves the held count unknown: creation fails CLOSED on it.
+    ledger_blind = config.wip.mode != "off" and ledger.unreadable
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
     open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
     duplicates = (
@@ -1600,6 +1600,7 @@ def creation_report(
     )
     if not (
         over_cap
+        or ledger_blind
         or duplicates
         or blocking
         or noisy
@@ -1626,6 +1627,15 @@ def creation_report(
             for work in duplicates[:DUPLICATE_LIST_LIMIT]
         )
         sections.append(ReportSection(None, False, True, duplicate_lines))
+    if ledger_blind:
+        sections.append(
+            ReportSection(
+                RuleID.BRANCH_WIP_CAP,
+                config.wip.mode == "block",
+                True,
+                (unreadable_ledger_reason(ledger),),
+            )
+        )
     if over_cap:
         lines, fixes = _cap_lines(groups, stacks, open_count, config, moment, worktrees)
         sections.append(
