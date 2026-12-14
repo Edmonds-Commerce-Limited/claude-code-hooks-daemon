@@ -1464,13 +1464,19 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
-    counts = {pool: len(works) for pool, works in groups.items()}
+    ledger = _ledger_of(repo, config, groups[Pool.OPEN])
+    # The ledger charges a ledgered branch to the open pool, so no other pool counts it too.
+    counts = {
+        pool: sum(1 for work in works if not set(work.names) & ledger.names)
+        for pool, works in groups.items()
+    }
     # A standing keep leaves the merged COUNT only; the branch stays a member of the pool,
     # as it is in the sweep's inventory (see work_pools).
-    counts[Pool.MERGED] = len(
-        _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
+    counts[Pool.MERGED] = sum(
+        1
+        for work in _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
+        if not set(work.names) & ledger.names
     )
-    ledger = _ledger_of(repo, config, groups[Pool.OPEN])
     counts[Pool.OPEN] = charge_streams(
         stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra
     )

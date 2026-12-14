@@ -394,6 +394,11 @@ class TestIdleDefaultProvenWorktree:
 
 
 class TestLedgeredBranchSurvivesTheCleanupRoutes:
+    @pytest.fixture(autouse=True)
+    def _ledger_not_cleared(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """These tests probe the ledger refusal itself, so the clear-on-merge step is off."""
+        monkeypatch.setattr(branch_cleanup, "clear_merged_ledger_entries", lambda *_a, **_k: [])
+
     @pytest.fixture
     def ledgered(self, repo: Path) -> Path:
         _commit(repo, "wip", "main", "wip work")

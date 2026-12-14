@@ -275,6 +275,29 @@ def test_json_carries_the_active_wip_count(
     assert document["active_wip"] == {"count": 0, "cap": 5, "stale": True}
 
 
+def test_the_preflight_lists_a_stale_ledger_entry_and_the_non_branch_refs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path, "  wip:\n    cap: 5\n")
+    add_active_wip(project, "ghost", "seat-a", "was in progress", remote="origin")
+    _git(project, "update-ref", "refs/hooks-daemon/extra", _git(project, "rev-parse", "HEAD"))
+    _run(project, "fresh")
+    out = capsys.readouterr().out
+    assert "ghost: the branch is gone" in out
+    assert "1 non-branch ref under refs/hooks-daemon/" in out
+
+
+def test_json_carries_the_ledger_hygiene(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path, "  wip:\n    cap: 5\n")
+    add_active_wip(project, "ghost", "seat-a", "was in progress", remote="origin")
+    _run(project, "--json")
+    hygiene = json.loads(capsys.readouterr().out)["ledger_hygiene"]
+    assert hygiene["stale_entries"] == [{"branch": "ghost", "reason": "the branch is gone"}]
+    assert hygiene["non_branch_refs"] == {"count": 0, "refs": []}
+
+
 def test_a_non_git_directory_is_an_error(tmp_path: Path) -> None:
     (tmp_path / ".claude" / "hooks-daemon").mkdir(parents=True)
     args = build_parser().parse_args(["--project-root", str(tmp_path), "branch-preflight"])

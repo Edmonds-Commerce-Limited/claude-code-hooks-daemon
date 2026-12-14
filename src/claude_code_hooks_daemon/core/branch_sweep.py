@@ -353,7 +353,15 @@ def _merged_charge(inventory: BranchInventory) -> int:
     return sum(
         1
         for _unit, names in _pool_clusters(inventory, Pool.MERGED)
+        if not names & inventory.ledgered
         if not all(_standing_keep(inventory.records[name]) for name in names)
+    )
+
+
+def _unledgered_count(inventory: BranchInventory, pool: Pool) -> int:
+    """Units of ``pool`` holding no ledgered name: the ledger charges those to the open pool."""
+    return sum(
+        1 for _unit, names in _pool_clusters(inventory, pool) if not names & inventory.ledgered
     )
 
 
@@ -384,6 +392,8 @@ def pool_count(inventory: BranchInventory, pool: Pool) -> int:
     and adds the ledger's own charge (:func:`ledger_extra`), so the sweep, the stop
     guard, the census and the creation guard's preflight report one number.
     The merged pool leaves out a branch kept with a reason inside its age (N796).
+    Every other pool leaves out a ledgered unit too: the ledger charges it to the open
+    pool, so a ledgered branch is counted once.
     """
     if pool == Pool.OPEN:
         return open_work_charge(
@@ -391,7 +401,7 @@ def pool_count(inventory: BranchInventory, pool: Pool) -> int:
         )
     if pool == Pool.MERGED:
         return _merged_charge(inventory)
-    return len(_pool_units(inventory, pool))
+    return _unledgered_count(inventory, pool)
 
 
 def open_work_count(inventory: BranchInventory) -> int:

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core import branch_approved_delete
+from claude_code_hooks_daemon.core import branch_approved_delete, branch_cleanup
 from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep, delete_remote_branches
 from claude_code_hooks_daemon.daemon.cli import cmd_delete_branch
@@ -247,6 +247,11 @@ class TestHolderProvenAndCheckedOut:
 
 
 class TestLedgeredBranch:
+    @pytest.fixture(autouse=True)
+    def _ledger_not_cleared(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """These tests probe the ledger refusal itself, so the clear-on-merge step is off."""
+        monkeypatch.setattr(branch_cleanup, "clear_merged_ledger_entries", lambda *_a, **_k: [])
+
     @pytest.fixture
     def ledgered(self, repo: Path) -> Path:
         _commit(repo, "wip", "main", "wip work")

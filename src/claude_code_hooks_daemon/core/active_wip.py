@@ -591,6 +591,32 @@ def _ancestry_proof(repo: Path, remote: str, default_ref: str) -> Callable[[str]
     return merged
 
 
+def stale_ledger_reasons(
+    repo: Path,
+    names: Sequence[str],
+    *,
+    remote: str | None = None,
+    default_ref: str | None = None,
+) -> dict[str, str]:
+    """Why each of ``names`` no longer needs its entry: the branch is gone, or merged.
+
+    Read-only. A branch with no local branch and no remote-tracking copy is gone; one
+    whose every tip is contained in ``default_ref`` (default: the remote's HEAD tracking
+    ref) is merged. When the default is unknown nothing is judged merged. A name that
+    is neither is absent from the result.
+    """
+    remote_name = _resolve_remote(repo, remote)
+    ref = default_ref or f"refs/remotes/{remote_name}/HEAD"
+    merged = _ancestry_proof(repo, remote_name, ref) if _commit_of(repo, ref) else None
+    reasons: dict[str, str] = {}
+    for name in names:
+        if not _tips_of(repo, remote_name, name):
+            reasons[name] = "the branch is gone"
+        elif merged is not None and merged(name):
+            reasons[name] = "the branch is merged into the default"
+    return reasons
+
+
 def clear_ledger_on_merge(
     repo: Path,
     names: Sequence[str],

@@ -142,9 +142,7 @@ class TestSweepClearsMergedEntries:
 
         assert _ledgered(repo) == ["done"]
 
-    def test_an_unmerged_ledgered_branch_stays_on_the_ledger_and_on_disk(
-        self, repo: Path
-    ) -> None:
+    def test_an_unmerged_ledgered_branch_stays_on_the_ledger_and_on_disk(self, repo: Path) -> None:
         _branch(repo, "open", merged=False)
         add_active_wip(repo, "open", "seat-a", "in progress")
 

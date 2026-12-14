@@ -7068,6 +7068,13 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
     # A runnable remote delete is printed only for what the remote-delete guard's proof accepts.
     proven = branch_cleanup.proven_remote_only(repo, branches, inventory)
     orphans = branch_sweep.remote_agent_orphans(repo, inventory)
+    from claude_code_hooks_daemon.core.ledger_hygiene import (
+        hygiene_json,
+        hygiene_lines,
+        read_ledger_hygiene,
+    )
+
+    hygiene = read_ledger_hygiene(repo, branches.remote, default_ref=inventory.default_ref)
     if args.json:
         document = branch_sweep.report_json(
             inventory,
@@ -7077,6 +7084,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
             other_remotes=collect_other_remotes(repo, branches, inventory.default_ref),
             orphans=orphans,
         )
+        document["ledger_hygiene"] = hygiene_json(hygiene)
         print(json.dumps(document, indent=2))
         return 0
     from claude_code_hooks_daemon.core import branch_handover
@@ -7102,6 +7110,8 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         orphans=orphans,
     ):
         print(line)
+    for hygiene_line in hygiene_lines(hygiene):
+        print(hygiene_line)
     notice = branch_sweep.deprecation_line(branches, legacy)
     if notice is not None:
         print(notice)
@@ -7817,6 +7827,11 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
         active_wip_line,
         ledger_charge,
     )
+    from claude_code_hooks_daemon.core.ledger_hygiene import (
+        hygiene_json,
+        hygiene_lines,
+        read_ledger_hygiene,
+    )
     from claude_code_hooks_daemon.utils.git_repo import run_git
 
     repo = get_project_path(getattr(args, "project_root", None))
@@ -7830,12 +7845,16 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
     code = 0 if report.may_create else EXIT_CREATION_REFUSED
     held = ledger_charge(repo, config.remote, (), fetch=True)
     cap = config.effective_wip_cap()
+    hygiene = read_ledger_hygiene(repo, config.remote)
     if args.json:
         document = creation_report_json(report)
         document["active_wip"] = active_wip_json(held, cap)
+        document["ledger_hygiene"] = hygiene_json(hygiene)
         print(json.dumps(document, indent=2))
         return code
     print(active_wip_line(held, cap))
+    for hygiene_line in hygiene_lines(hygiene):
+        print(hygiene_line)
     if report.may_create:
         print("A branch may be created: no pool refuses it.")
     else:

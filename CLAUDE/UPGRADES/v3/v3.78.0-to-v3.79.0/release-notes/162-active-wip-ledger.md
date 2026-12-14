@@ -27,3 +27,9 @@ wip. The guard reads the last local copy of the ledger and never fails a creatio
 same figures under `active_wip` in its `--json`. The `/release` procedure ledgers `release/<version>` (seat
 `release`, reason `release in progress`) when it cuts the branch; a failed ledger write is reported, not fatal. The
 sweep, the stop guard, the census and the preflight report one open-pool number, which includes the ledger.
+
+An entry is cleared when its branch is proven merged into the default: the sweep, the cleanup after a merge and the
+single-branch delete clear it before judging the branch, and `/release` clears `release/<version>` after the merge. A
+failure to clear is reported and never blocks anything. `branch-preflight` and `branch-sweep` list stale entries (branch
+gone, or merged) and count the refs under `refs/hooks-daemon/` other than the ledger, report only; a ledgered branch is
+counted once, in the open pool.

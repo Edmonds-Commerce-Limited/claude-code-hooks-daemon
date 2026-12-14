@@ -992,9 +992,7 @@ def cleanup_after_merge(
             park_cleared += _clear_parks(repo, [name])
             commands.append(delete_command(name))
         else:
-            commands += clear_merged_ledger_entries(
-                repo, config, [name], default=protected_default
-            )
+            commands += clear_merged_ledger_entries(repo, config, [name], default=protected_default)
             decision = decide_local_batch(
                 repo,
                 config,
@@ -1130,9 +1128,7 @@ def clear_merged_ledger_entries(
     if not held:
         return []
     remotes = run_git(repo, "remote", timeout=Timeout.GIT_CONTEXT)
-    local_default = (
-        f"refs/heads/{default}" if default and not remotes.stdout.strip() else None
-    )
+    local_default = f"refs/heads/{default}" if default and not remotes.stdout.strip() else None
     report = clear_ledger_on_merge(repo, held, remote=config.remote, default_ref=local_default)
     return list(report.problems)
 
