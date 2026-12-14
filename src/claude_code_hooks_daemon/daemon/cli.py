@@ -12233,7 +12233,6 @@ def cmd_worktree_reap(
                 dispose_leftovers(
                     state.path,
                     events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
-                    regenerable=reap_config.cleanup_after_merge.regenerable,
                     prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
                     run_fn=git,
                     scratch=project_scratch(repo_root),

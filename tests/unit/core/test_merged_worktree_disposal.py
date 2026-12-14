@@ -17,12 +17,11 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, ScratchConfig
 from claude_code_hooks_daemon.core import merged_worktree_disposal as disposal
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
+from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
 
 #: Two days on: the scratch these fixtures build is past the 24h scratch TTL at this time.
 _TWO_DAYS = 48 * 3600
-
-#: The regenerable globs the disposal tests treat as known output.
-_REGENERABLE = (".venv/",)
 
 
 def merged_leftovers_disposable(worktree: Path, blockers: tuple[str, ...], **kwargs: Any) -> bool:
@@ -35,7 +34,6 @@ def merged_leftovers_disposable(worktree: Path, blockers: tuple[str, ...], **kwa
 def dispose_leftovers(worktree: Path, **kwargs: Any) -> disposal.Disposal:
     """The real disposal, two days from now, with the default scratch config and a proven merge."""
     kwargs.setdefault("scratch", ScratchConfig())
-    kwargs.setdefault("regenerable", _REGENERABLE)
     kwargs.setdefault("prove_merged", lambda _worktree: None)
     kwargs.setdefault("now", time.time() + _TWO_DAYS)
     return disposal.dispose_leftovers(worktree, **kwargs)
@@ -225,7 +223,7 @@ class TestOnlyKnownOutputGoes:
             worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
         )
         assert result.deleted is False
-        assert "neither regenerable output nor scratch" in result.lines[0]
+        assert "neither disposable output nor scratch" in result.lines[0]
         assert report.read_text() == "report"
         assert (worktree / ".venv" / "lib" / "v.py").exists()
 
@@ -335,6 +333,156 @@ class TestTheMergeIsProvedAtDisposal:
         assert result.deleted is False
         assert "default" in result.lines[0]
         assert (worktree / ".venv").exists()
+
+
+def _scripted_git(replies: dict[str, int]) -> Callable[..., subprocess.CompletedProcess[str]]:
+    """A git that answers each sub-command with its scripted exit status, a tip for rev-parse."""
+
+    def run(_cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        code = replies.get(args[0], 0)
+        out = "feature\n" if args[0] == "symbolic-ref" else "a" * 40 + "\n"
+        return subprocess.CompletedProcess(["git", *args], code, out if code == 0 else "", "x")
+
+    return run
+
+
+class TestTheProofReadsGitHonestly:
+    """Only exit 1 of ``symbolic-ref`` means detached; any other failure refuses."""
+
+    def _proof(self, replies: dict[str, int]) -> Callable[[Path], str | None]:
+        return disposal.default_merged_proof(_config(), "main", run_fn=_scripted_git(replies))
+
+    def test_a_detached_head_is_proven_by_ancestry(self) -> None:
+        assert self._proof({"symbolic-ref": 1})(Path("/x")) is None
+
+    @pytest.mark.parametrize("code", [128, GIT_TIMED_OUT, 2])
+    def test_a_symbolic_ref_failure_other_than_detached_refuses(self, code: int) -> None:
+        assert self._proof({"symbolic-ref": code})(Path("/x")) is not None
+
+    @pytest.mark.parametrize("code", [128, GIT_TIMED_OUT])
+    def test_a_rev_parse_failure_refuses(self, code: int) -> None:
+        assert self._proof({"rev-parse": code})(Path("/x")) is not None
+
+    @pytest.mark.parametrize("code", [128, GIT_TIMED_OUT])
+    def test_a_merge_base_error_or_timeout_refuses(self, code: int) -> None:
+        reason = self._proof({"merge-base": code})(Path("/x"))
+        assert reason is not None
+        assert "could not compare" in reason
+
+    def test_an_unmerged_tip_refuses(self) -> None:
+        reason = self._proof({"merge-base": 1})(Path("/x"))
+        assert reason is not None
+        assert "not merged" in reason
+
+
+class TestAProofGitFailureRefusesTheDisposal:
+    @pytest.mark.parametrize("failing", ["symbolic-ref", "rev-parse", "merge-base"])
+    @pytest.mark.parametrize("code", [128, GIT_TIMED_OUT])
+    def test_nothing_is_deleted(
+        self, worktree: Path, tmp_path: Path, failing: str, code: int
+    ) -> None:
+        def flaky(cwd: Path, *args: str, **kw: Any) -> subprocess.CompletedProcess[str]:
+            if args[0] == failing:
+                return subprocess.CompletedProcess(["git", *args], code, "", "failed")
+            return real_run_git(cwd, *args, **kw)
+
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=disposal.default_merged_proof(_config(), "main", run_fn=flaky),
+        )
+        assert result.deleted is False
+        assert "not proven merged" in result.lines[0]
+        assert (worktree / ".venv" / "lib" / "v.py").exists()
+        assert (worktree / "untracked" / "scratch").exists()
+
+
+class TestTheProofIsTheLastThingBeforeTheDelete:
+    def test_it_runs_after_every_read_of_the_tree(
+        self, worktree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+
+        def recording_git(cwd: Path, *args: str, **kw: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(args[0])
+            return real_run_git(cwd, *args, **kw)
+
+        real_scratch = disposal._scratch_expired
+        real_nested = disposal._nested_repository
+
+        def scratch_walk(*args: Any) -> bool:
+            calls.append("scratch-walk")
+            return real_scratch(*args)
+
+        def nested_walk(*args: Any) -> str | None:
+            calls.append("nested-walk")
+            return real_nested(*args)
+
+        monkeypatch.setattr(disposal, "_scratch_expired", scratch_walk)
+        monkeypatch.setattr(disposal, "_nested_repository", nested_walk)
+
+        def proof(_worktree: Path) -> str | None:
+            calls.append("proof")
+            return None
+
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            run_fn=recording_git,
+            prove_merged=proof,
+        )
+        assert result.deleted is True
+        assert calls.count("proof") == 1
+        assert calls[-1] == "proof"
+        assert {"status", "ls-files", "scratch-walk", "nested-walk"} <= set(calls[:-1])
+
+
+class TestOnlyNarrowOutputGoesNotReports:
+    """Reports and evidence a project may list as regenerable are never disposed of."""
+
+    @pytest.mark.parametrize(
+        "kept",
+        [
+            "untracked/logs/x",
+            "untracked/config-changes/x",
+            "untracked/truth-changes/x",
+            "untracked/acceptance/x",
+            "untracked/spend-ledger/x",
+            "untracked/cache-sidecar/x",
+        ],
+    )
+    def test_a_report_directory_keeps_the_worktree(
+        self, worktree: Path, tmp_path: Path, kept: str
+    ) -> None:
+        report = worktree / kept
+        report.parent.mkdir(parents=True)
+        report.write_text("evidence")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert kept in result.lines[0]
+        assert report.read_text() == "evidence"
+        assert (worktree / ".venv" / "lib" / "v.py").exists()
+
+    def test_caches_and_dependencies_still_go(self, worktree: Path, tmp_path: Path) -> None:
+        (worktree / "node_modules" / "p").mkdir(parents=True)
+        (worktree / "node_modules" / "p" / "i.js").write_text("x")
+        (worktree / "pkg" / "__pycache__").mkdir(parents=True)
+        (worktree / "pkg" / "__pycache__" / "m.pyc").write_text("x")
+        exclude = Path(
+            _git_out(worktree, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+        )
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("node_modules/\n__pycache__/\n")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is True
+        assert not (worktree / "node_modules").exists()
+        assert not (worktree / "pkg" / "__pycache__").exists()
 
 
 class TestALiveWorktreeIsKept:

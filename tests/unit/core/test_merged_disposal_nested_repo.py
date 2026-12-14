@@ -92,7 +92,6 @@ class TestNestedRepository:
         result = dispose_leftovers(
             worktree,
             events_path=tmp_path / "events.jsonl",
-            regenerable=(),
             prove_merged=lambda _worktree: None,
             process_cwds=lambda: {1: Path("/")},
             scratch=_SCRATCH,

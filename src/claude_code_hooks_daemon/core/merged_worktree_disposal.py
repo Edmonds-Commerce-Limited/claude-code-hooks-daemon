@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.core.scratch_walk import WalkBudget, list_entries,
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.regenerable_paths import is_regenerable
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import BranchesConfig, ScratchConfig
@@ -55,6 +56,27 @@ _MARKER_DEPTH: Final[int] = 5
 _REPO_WALK_BUDGET: Final[int] = 200_000
 #: What a bare repository holds at its top (``git init --bare``).
 _BARE_REPO_NAMES: Final[frozenset[str]] = frozenset({"HEAD", "objects", "refs"})
+#: ``git symbolic-ref --quiet`` exits 1 when HEAD is not a symbolic ref (a detached HEAD).
+_NOT_A_SYMBOLIC_REF: Final[int] = 1
+#: The only ignored output disposal deletes besides expired scratch: environments, caches
+#: and build output, each rebuilt from what is committed. Deliberately narrower than
+#: ``cleanup_after_merge.regenerable``, which also lists reports and evidence (logs,
+#: config-changes, acceptance, spend-ledger, cache-sidecar) that a merged worktree may
+#: hold the only copy of. Dialect: :mod:`claude_code_hooks_daemon.utils.regenerable_paths`.
+DISPOSABLE_OUTPUT: Final[tuple[str, ...]] = (
+    ".venv/",
+    "venv/",
+    "untracked/venv-*/",
+    "node_modules/",
+    "__pycache__/",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    "*.egg-info/",
+    "build/",
+    "dist/",
+    "/.coverage",
+)
 
 
 @dataclass(frozen=True)
@@ -314,6 +336,10 @@ def default_merged_proof(
 
     def prove(worktree: Path) -> str | None:
         head = run_fn(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
+        # Exit 1 alone says HEAD is not a symbolic ref (detached); an error or a timeout
+        # says nothing about the branch, so it cannot skip the default/line refusal.
+        if head.returncode not in (0, _NOT_A_SYMBOLIC_REF):
+            return "git could not say which branch its HEAD is on"
         branch = head.stdout.strip() if head.returncode == 0 else None
         if branch is not None and (
             branch == default or matches_any_glob(branch, config.integration_lines)
@@ -396,6 +422,33 @@ def _locked(worktree: Path, run_fn: Callable[..., Any]) -> bool:
     )
 
 
+def _stray(worktree: Path, entry: str) -> str | None:
+    """The first path under ``entry`` that is neither scratch nor :data:`DISPOSABLE_OUTPUT`.
+
+    Git lists an ignored directory as one entry, so one that is not itself disposable is
+    opened and each child judged; an unreadable directory counts as a stray.
+    """
+    relative = entry.rstrip("/")
+    if relative == _SCRATCH_RELATIVE or relative.startswith(f"{_SCRATCH_RELATIVE}/"):
+        return None
+    if is_regenerable(entry, DISPOSABLE_OUTPUT):
+        return None
+    target = worktree / relative
+    if not entry.endswith("/") or target.is_symlink() or not target.is_dir():
+        return entry
+    try:
+        children = sorted(each.name for each in target.iterdir())
+    except OSError as exc:
+        _LOG.warning("%s: unreadable, kept: %s", target, exc)
+        return entry
+    for child in children:
+        suffix = "/" if (target / child).is_dir() and not (target / child).is_symlink() else ""
+        found = _stray(worktree, f"{relative}/{child}{suffix}")
+        if found is not None:
+            return found
+    return None
+
+
 def _refusal(
     worktree: Path,
     process_cwds: Callable[[], Mapping[int, Path]] | None,
@@ -418,36 +471,33 @@ def dispose_leftovers(
     worktree: Path,
     *,
     events_path: Path,
-    regenerable: Sequence[str],
     prove_merged: Callable[[Path], str | None],
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
     run_fn: Callable[..., Any] = run_git,
     now: float | None = None,
     scratch: ScratchConfig | None = None,
 ) -> Disposal:
-    """Delete ``worktree``'s regenerable output and expired scratch; one event line when it does.
+    """Delete ``worktree``'s disposable output and expired scratch; one event line when it does.
 
-    ``prove_merged`` is read here, immediately before deleting, so a plan gone stale
-    cannot delete anything: it gives the reason the worktree is not merged into the
-    default (see :func:`default_merged_proof`), or None. Any ignored or untracked path
-    that is not regenerable or scratch keeps the worktree.
+    ``prove_merged`` is read here, immediately before the first delete and after every
+    read of the tree, so a plan gone stale cannot delete anything: it gives the reason
+    the worktree is not merged into the default (see :func:`default_merged_proof`), or
+    None. Any ignored or untracked path that is not :data:`DISPOSABLE_OUTPUT` or scratch
+    keeps the worktree.
     """
-    from claude_code_hooks_daemon.core.branch_cleanup import worktree_blockers
-
     name = worktree.name
-    refusal = prove_merged(worktree)
-    if refusal is not None:
-        refusal = f"it is not proven merged into the default: {refusal}"
-    if refusal is None:
-        refusal = _refusal(worktree, process_cwds, run_fn)
-    if refusal is None:
-        stray = non_scratch_blocker(worktree_blockers(worktree, regenerable))
-        if stray is not None:
-            refusal = f"{stray} is neither regenerable output nor scratch"
+    refusal = _refusal(worktree, process_cwds, run_fn)
     listed = _leftovers(worktree, run_fn)
     leftovers = None if listed is None else _with_scratch(worktree, listed)
     if refusal is None and leftovers is None:
         refusal = "git could not list the leftovers"
+    if refusal is None:
+        stray = next(
+            (odd for each in leftovers or () if (odd := _stray(worktree, each)) is not None),
+            None,
+        )
+        if stray is not None:
+            refusal = f"{stray} is neither disposable output nor scratch"
     if refusal is None and (
         _marker_at(worktree) or any(_kept_leftover(worktree, each) for each in leftovers or ())
     ):
@@ -461,6 +511,12 @@ def dispose_leftovers(
                 f"leftover {nested} holds a git repository, whose commits may exist nowhere "
                 "else: move or push it first"
             )
+    if refusal is None:
+        # Last: the merge is proved after every read of the tree, so nothing that follows
+        # the proof but the deletes themselves can go stale.
+        unproven = prove_merged(worktree)
+        if unproven is not None:
+            refusal = f"it is not proven merged into the default: {unproven}"
     if refusal is not None or leftovers is None:
         return Disposal(False, (f"KEEP    {name}: leftovers not deleted: {refusal}",))
     root = worktree.resolve()

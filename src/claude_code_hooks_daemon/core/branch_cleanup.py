@@ -1145,7 +1145,6 @@ def dispose_proven_leftovers(
     disposal = dispose_leftovers(
         path,
         events_path=events,
-        regenerable=config.cleanup_after_merge.regenerable,
         prove_merged=default_merged_proof(config, default),
         process_cwds=process_cwds,
         scratch=scratch,
@@ -1501,7 +1500,6 @@ def _dispose_merged_leftovers(
     disposal = dispose_leftovers(
         held_by,
         events_path=untracked / EVENTS_FILE_NAME,
-        regenerable=plan.config.cleanup_after_merge.regenerable,
         prove_merged=default_merged_proof(plan.config, plan.default),
         scratch=project_scratch_config(plan.repo),
     )
