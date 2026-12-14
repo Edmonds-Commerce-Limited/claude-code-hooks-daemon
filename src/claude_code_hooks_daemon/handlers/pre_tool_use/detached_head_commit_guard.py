@@ -1,10 +1,11 @@
 """DetachedHeadCommitGuardHandler - no authoring on a detached HEAD.
 
 A commit made on a detached HEAD belongs to no branch: nothing names it, no pool
-counts it, and the next checkout leaves it unreachable. The guard refuses
-``git commit`` (any form, ``-C <dir>`` and ``-a`` included) when the worktree the
-commit would run in has a detached HEAD, except while a rebase, cherry-pick, revert,
-bisect or merge is in progress there: those legitimately commit on a detached HEAD.
+counts it, and the next checkout leaves it unreachable. The guard refuses every
+commit-producing command (``commit``, ``merge``, ``cherry-pick``, ``revert``, ``am``,
+``update-ref HEAD``, and ``commit-tree`` when the same command also moves a ref) when the
+worktree it would run in has a detached HEAD. A marker of an operation in progress exempts
+only that operation's own commands (``CHERRY_PICK_HEAD``: ``commit`` and ``cherry-pick``).
 
 A ``git switch -c`` or ``git checkout -b`` earlier in the same ``&&`` chain, in the same
 directory, moves HEAD onto a branch before the commit runs, so that commit is not refused.
@@ -33,15 +34,30 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 
-#: Entries of the git dir that mark an operation which commits on a detached HEAD.
-_IN_PROGRESS_MARKERS: Final[tuple[str, ...]] = (
-    "rebase-merge",
-    "rebase-apply",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "BISECT_LOG",
-    "MERGE_HEAD",
+#: Entries of the git dir that mark an operation, mapped to the authoring subcommands that
+#: operation legitimately runs on a detached HEAD. A marker exempts only these, so a fresh
+#: ``merge`` is still refused while a cherry-pick is in progress.
+_IN_PROGRESS_MARKERS: Final[dict[str, frozenset[str]]] = {
+    "rebase-merge": frozenset({"commit"}),
+    "rebase-apply": frozenset({"commit", "am"}),
+    "CHERRY_PICK_HEAD": frozenset({"commit", "cherry-pick"}),
+    "REVERT_HEAD": frozenset({"commit", "revert"}),
+    "BISECT_LOG": frozenset({"commit"}),
+    "MERGE_HEAD": frozenset({"commit", "merge"}),
+}
+
+#: Subcommands that author a commit on the current HEAD.
+_AUTHORING_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
+    {"commit", "merge", "cherry-pick", "revert", "am"}
 )
+
+#: Subcommands that can move a ref onto the commit ``commit-tree`` printed.
+_REF_MOVING_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
+    {"update-ref", "reset", "branch", "tag", "symbolic-ref"}
+)
+
+#: ``update-ref`` options that take a separate value word.
+_UPDATE_REF_VALUE_OPTIONS: Final[frozenset[str]] = frozenset({"-m"})
 
 #: The flags that make a ``switch``/``checkout`` create a branch and move HEAD onto it.
 _CREATING_FLAGS: Final[dict[str, frozenset[str]]] = {
@@ -56,7 +72,10 @@ _FIX: Final[str] = (
 
 _RULE: Final[Rule] = Rule(
     rule_id=RuleID.GIT_COMMIT_DETACHED_HEAD,
-    blocked="`git commit` while the worktree's HEAD is detached",
+    blocked=(
+        "a commit-producing git command (commit, merge, cherry-pick, revert, am, "
+        "update-ref HEAD, commit-tree feeding a ref) while the worktree's HEAD is detached"
+    ),
     why=(
         "A commit on a detached HEAD belongs to no branch, so nothing names it and no pool "
         "counts it; it is lost the moment the checkout moves"
@@ -69,7 +88,8 @@ _RULE: Final[Rule] = Rule(
         "DO INSTEAD:\n"
         "  - Create a branch (it counts in the branch pool).\n"
         "  - If the pool is full, clean up merged or no-value branches first.\n"
-        "  - A rebase, cherry-pick, revert, bisect or merge in progress is not refused."
+        "  - An operation in progress (rebase, cherry-pick, revert, bisect, merge) exempts only "
+        "its own commands."
     ),
 )
 
@@ -81,13 +101,44 @@ def _head_is_detached(directory: Path) -> bool:
     return run_git(directory, "symbolic-ref", "--quiet", "HEAD").returncode == 1
 
 
-def _operation_in_progress(directory: Path) -> bool:
-    """True when the worktree's own git dir carries an in-progress operation marker."""
+def _operations_in_progress(directory: Path) -> frozenset[str]:
+    """The authoring subcommands the worktree's in-progress operation markers exempt."""
     result = run_git(directory, "rev-parse", "--absolute-git-dir")
     if result.returncode != 0:
-        return False
+        return frozenset()
     git_dir = Path(result.stdout.strip())
-    return any((git_dir / marker).exists() for marker in _IN_PROGRESS_MARKERS)
+    exempt: set[str] = set()
+    for marker, subcommands in _IN_PROGRESS_MARKERS.items():
+        if (git_dir / marker).exists():
+            exempt |= subcommands
+    return frozenset(exempt)
+
+
+def _update_ref_moves_head(run: GitInvocation) -> bool:
+    """True for ``git update-ref [options] HEAD <new>`` (not a delete)."""
+    words = list(run.arguments)
+    if "-d" in words:
+        return False
+    skip_next = False
+    for word in words:
+        if skip_next:
+            skip_next = False
+        elif word in _UPDATE_REF_VALUE_OPTIONS:
+            skip_next = True
+        elif not word.startswith("-"):
+            return word == "HEAD"
+    return False
+
+
+def _authors_on_head(run: GitInvocation, chain_moves_ref: bool) -> str | None:
+    """The subcommand name when ``run`` authors a commit on, or moves, HEAD; else None."""
+    if run.subcommand in _AUTHORING_SUBCOMMANDS:
+        return run.subcommand
+    if run.subcommand == "update-ref" and _update_ref_moves_head(run):
+        return run.subcommand
+    if run.subcommand == "commit-tree" and chain_moves_ref:
+        return run.subcommand
+    return None
 
 
 def _creates_and_switches(run: GitInvocation) -> bool:
@@ -122,7 +173,12 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
         cwd = Path(str(hook_input.get(HookInputField.CWD) or Path.cwd()))
         # Directories where an earlier ``&&``-chained step created and switched to a branch.
         branched: set[Path] = set()
-        for step in simple_commands(command):
+        steps = simple_commands(command)
+        chain_moves_ref = any(
+            step.git is not None and step.git.subcommand in _REF_MOVING_SUBCOMMANDS
+            for step in steps
+        )
+        for step in steps:
             if step.operator != "&&":
                 branched.clear()
             run = step.git
@@ -131,11 +187,13 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
             directory = invocation_directory(run, cwd)
             if _creates_and_switches(run):
                 branched.add(directory)
-            elif (
-                run.subcommand == "commit"
+                continue
+            authoring = _authors_on_head(run, chain_moves_ref)
+            if (
+                authoring is not None
                 and directory not in branched
                 and _head_is_detached(directory)
-                and not _operation_in_progress(directory)
+                and authoring not in _operations_in_progress(directory)
             ):
                 return True
         return False
@@ -156,8 +214,10 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
         """Resident guidance: where a commit may be made."""
         return (
             "## detached_head_commit_guard — commit on a branch, never on a detached HEAD\n\n"
-            "`git commit` is refused while the worktree's HEAD is detached, unless a rebase, "
-            "cherry-pick, revert, bisect or merge is in progress there. Create a branch first "
+            "`git commit`, `merge`, `cherry-pick`, `revert`, `am` and `update-ref HEAD` (and "
+            "`commit-tree` feeding a ref) are refused while the worktree's HEAD is detached; "
+            "a rebase, cherry-pick, revert, bisect or merge in progress exempts only its own "
+            "commands. Create a branch first "
             "(it counts in the branch pool); if the pool is full, clean up merged or no-value "
             f"branches first. Note that {POOL_DETACHED_CLAUSE}."
         )
