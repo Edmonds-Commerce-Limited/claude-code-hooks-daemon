@@ -1184,14 +1184,14 @@ handlers:
 
 #### ancestry_preserving_merge
 
-| Property       | Value                                         |
-| -------------- | --------------------------------------------- |
-| **Config key** | `ancestry_preserving_merge`                   |
-| **Priority**   | 19                                            |
-| **Type**       | Blocking (block mode) or Advisory (warn mode) |
-| **Event**      | PreToolUse                                    |
+| Property       | Value                       |
+| -------------- | --------------------------- |
+| **Config key** | `ancestry_preserving_merge` |
+| **Priority**   | 19                          |
+| **Type**       | Blocking                    |
+| **Event**      | PreToolUse                  |
 
-**Description:** Owner rule (issue #629), on by default: history is kept as it happened, and work reaches the default branch only as a merge commit. Blocks (or, in `warn` mode, advises against):
+**Description:** Owner rule (issue #629), on by default: history is kept as it happened, and work reaches the default branch only as a merge commit. Blocks:
 
 - squash/rebase merges: `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`;
 - local squash routes: a `git rebase` that rewrites its todo list (`--autosquash`, a scripted `GIT_SEQUENCE_EDITOR` / `-c sequence.editor`, `--exec`), `git commit --fixup`/`--squash`, `git reset --soft`/`--mixed` to an older commit followed by a commit, and a bare `git reset --soft` on the default branch;
@@ -1204,7 +1204,6 @@ handlers:
 
 | Option                 | Values          | Default | Description                                                                                                                        |
 | ---------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`                 | `block`, `warn` | `block` | `block` hard-blocks; `warn` allows with an advisory                                                                                |
 | `allow_direct_commits` | `true`, `false` | `false` | `true` lets the push guard pass direct commits to the default branch. Switch on only with the owner's approval for this repository |
 
 **No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
