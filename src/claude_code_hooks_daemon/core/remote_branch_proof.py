@@ -357,8 +357,8 @@ def _net_change_state(directory: Path, target: str, tracking_ref: str, *, timeou
     base that touched a changed path) holds the whole net change. ``_HELD_PER_PATH``:
     no single commit does, but every changed path is held at the branch's exact blob
     and mode (a deletion: absent) by SOME such commit. That is what cherry-picks the
-    default interleaved with its own edits leave behind (Plan 00626); it proves a
-    branch only together with patch equivalence (:func:`_judge_offline`), never alone.
+    default interleaved with its own edits leave behind (Plan 00626); it is
+    never a proof alone.
     ``_EMPTY`` (the branch's diff against the merge base is nothing) is never a proof
     here; only the caller's empty-commit walk may prove such a branch (Plan 00622).
     No merge base at all is ``_NOT_HELD``, so ``git cherry``'s whole-history match

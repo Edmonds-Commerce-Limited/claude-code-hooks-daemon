@@ -44,15 +44,11 @@ PROOF_TIERS = frozenset(
         branch_safety.TIER_MERGED,
         branch_safety.TIER_MERGED_UNPUSHED,
         branch_safety.TIER_MERGED_NOT_IN_HEAD,
-        branch_safety.TIER_PATCH_EQUIVALENT,
-        branch_safety.TIER_PARK_CARRIED,
-        branch_safety.TIER_EMPTY_COMMITS_ONLY,
         branch_safety.TIER_REMOTE_HELD,
-        branch_safety.TIER_CONTENT_PRESERVED,
     }
 )
 #: Tiers that never delete a local branch on their own.
-NON_DELETING_TIERS = frozenset({branch_safety.TIER_UNPROVEN, branch_safety.TIER_SURVIVING_CONTENT})
+NON_DELETING_TIERS = frozenset({branch_safety.TIER_UNPROVEN})
 
 
 def _all_tiers() -> frozenset[str]:

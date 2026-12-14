@@ -29,7 +29,6 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     merge_proof_key,
 )
 from claude_code_hooks_daemon.core.remote_branch_proof import prove_remote_merged
-from claude_code_hooks_daemon.daemon.branch_safety import TIER_CONTENT_PRESERVED
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import (
     DestructiveGitHandler,
 )
@@ -353,7 +352,7 @@ class TestCacheIsNeverAProof:
         default_tip = _git(repo, "rev-parse", f"refs/remotes/origin/{_DEFAULT}")
         cache = repo / CACHE_RELATIVE_PATH
         cache.parent.mkdir(parents=True, exist_ok=True)
-        forged = {merge_proof_key(tip, [default_tip]): TIER_CONTENT_PRESERVED}
+        forged = {merge_proof_key(tip, [default_tip]): "content-preserved"}
         cache.write_text(json.dumps({"version": 5, "proofs": forged}), encoding="utf-8")
         tips, problems, _evidence = _prove(repo, "open")
         assert tips == {}

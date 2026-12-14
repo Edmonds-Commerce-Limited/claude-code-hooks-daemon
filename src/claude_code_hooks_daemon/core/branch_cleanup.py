@@ -8,13 +8,13 @@ cannot disagree about what is safe:
   (branch, short tip, the ref that holds it); no restore command. It never
   removes a worktree: ``git worktree remove`` deletes ignored files, and that loss
   is issue #155. It advises instead.
-- ``branch-sweep --clean`` deletes the merged AND patch-equivalent tiers, printing
+- ``branch-sweep --clean`` deletes the merged tier too, printing
   the same report lines, and removes a linked worktree only when it is clean and every
   ignored file in it lies under a regenerable store
   (``branches.cleanup_after_merge.regenerable``).
 
-Neither runs the content-preserved tier (a walk of every reachable object), so
-only a merged or patch-equivalent branch can ever be deleted here.
+Ancestry is the only proof either runs, so only a merged branch can ever be deleted
+here.
 """
 
 from __future__ import annotations
@@ -918,8 +918,8 @@ def cleanup_after_merge(
     A branch an agent is working in (``live_check``, :mod:`live_agent_work`) is skipped
     with that reason, in either mode.
 
-    Only the merged tiers are deleted: one report line is printed. A worktree holding the branch, and a patch-equivalent branch, are
-    only ever advised.
+    Only the merged tiers are deleted: one report line is printed. A worktree holding the
+    branch is only ever advised.
 
     ``default`` is the resolved default branch. It is never deleted, even when
     ``target`` is an integration line; it falls back to ``target`` when not given.
@@ -1464,7 +1464,7 @@ def clean_sweep(
     untracked: Path | None = None,
     live_check: LiveCheck | None = None,
 ) -> CleanupReport:
-    """Delete every merged and patch-equivalent local branch.
+    """Delete every merged local branch.
 
     A branch an agent is working in (``live_check``, :mod:`live_agent_work`: a process
     inside its worktree, a just-created branch) is skipped with that reason.

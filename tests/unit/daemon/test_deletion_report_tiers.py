@@ -16,13 +16,7 @@ _MERGED = (
     branch_safety.TIER_MERGED_UNPUSHED,
     branch_safety.TIER_MERGED_NOT_IN_HEAD,
 )
-_NOT_MERGED = (
-    branch_safety.TIER_PATCH_EQUIVALENT,
-    branch_safety.TIER_CONTENT_PRESERVED,
-    branch_safety.TIER_PARK_CARRIED,
-    branch_safety.TIER_EMPTY_COMMITS_ONLY,
-    branch_safety.TIER_REMOTE_HELD,
-)
+_NOT_MERGED = (branch_safety.TIER_REMOTE_HELD,)
 
 
 def _report(tier: str, **fields: str) -> DeletionReport:
@@ -44,18 +38,6 @@ def test_every_other_tier_keeps_its_restore_line(tier: str) -> None:
     report = _report(tier, proven_against="refs/heads/main")
     assert report.restore_commands == (f"git branch feat {_TIP}",)
     assert report.report_lines == ()
-
-
-def test_a_content_preserved_delete_never_claims_a_holder_it_does_not_have() -> None:
-    report = _report(branch_safety.TIER_CONTENT_PRESERVED)
-    assert report.restore_commands == (f"git branch feat {_TIP}",)
-    assert report.report_lines == ()
-    assert (
-        "held by the default branch"
-        not in BranchClassification(
-            name="feat", tier=branch_safety.TIER_CONTENT_PRESERVED, tip=_TIP
-        ).delete_report_line
-    )
 
 
 def test_a_remote_held_holder_keeps_the_remote_and_the_ref_apart() -> None:

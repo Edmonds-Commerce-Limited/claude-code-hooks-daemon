@@ -742,9 +742,7 @@ def _scan_branch_arguments(run: GitInvocation) -> _BranchArguments:
             remote = remote or "r" in letters
             if not letters <= _BRANCH_FLAG_LETTERS:
                 unknown.append(argument)
-    return _BranchArguments(
-        delete=delete, force=force, remote=remote, unknown=unknown, names=names
-    )
+    return _BranchArguments(delete=delete, force=force, remote=remote, unknown=unknown, names=names)
 
 
 def _forced_branch_names(run: GitInvocation) -> list[str] | None:
@@ -1052,10 +1050,10 @@ class _ForceRemovalJudge:
     def _prove(self) -> None:
         """Move every held tip no surviving ref contains onto ``_unheld``."""
         for held in self._held.values():
-            excluded: set[str] = set()
             tips = [h.tip for h in held if h.tip is not None]
             try:
-                stranded = uncontained_tips(held[0].directory, tips, excluded, self._namespaces)
+                # No ref is excluded: every typed local delete is refused before this runs.
+                stranded = uncontained_tips(held[0].directory, tips, set(), self._namespaces)
             except ContainmentUnknown as exc:
                 labels = ", ".join(h.label for h in held)
                 raise _Unverifiable(f"what holds {labels} could not be read ({exc})") from exc

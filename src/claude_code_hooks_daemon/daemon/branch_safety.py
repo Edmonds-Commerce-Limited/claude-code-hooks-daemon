@@ -10,26 +10,15 @@ This module supplies the missing route. It never relaxes the guard: it performs
 strictly MORE verification than the flag it replaces, refuses by default, and
 deletes only what it can positively prove is recoverable.
 
-Four tiers, evaluated cheapest-first and short-circuiting on the first that
-holds:
+The ancestry proof and the remote-held proof are the only ones that delete:
 
 ``merged``
     The tip is an ancestor of the protected ref. Nothing can be lost. This is
     what git's own safe delete proves.
 
-``patch-equivalent``
-    Every commit's diff is already upstream by patch-id, even though no sha
-    matches. This is the shape a history rewrite produces, and it is the tier
-    git has no built-in check for.
-
-``content-preserved``
-    Every file version on the branch is byte-identical to a blob still
-    reachable from the protected ref, AND a first-parent commit of the protected
-    ref holds the branch's per-path net change (each added or changed path at the
-    same blob and mode, each deleted path absent). This is the shape a squash
-    merge leaves, and neither of the tiers above detects it. Bytes alone are not
-    enough: a deletion, or a file set back to an older version, adds no new bytes
-    and exists only on the branch (Plan 00618 B-1).
+``remote-held``
+    The remote holds the tip, or a descendant of it, under a ref this clone does
+    not fetch.
 
 ``unproven``
     Everything else. Reported with the files whose CONTENT exists nowhere else,
@@ -95,22 +84,7 @@ logger = logging.getLogger(__name__)
 
 # Proof tiers, strongest first.
 TIER_MERGED = "merged"
-TIER_PATCH_EQUIVALENT = "patch-equivalent"
-TIER_CONTENT_PRESERVED = "content-preserved"
 TIER_UNPROVEN = "unproven"
-#: REMOTE-delete evidence only (``core/remote_branch_proof``): an unmerged branch whose
-#: every added or changed file already has the same mode and blob at the SAME path on
-#: the remote default's tip or a declared integration line's remote tip, so deleting it
-#: loses no file content. Never cached and never a local-delete tier; the deleting
-#: agent's own claim is not an input to it.
-TIER_SURVIVING_CONTENT = "surviving-content"
-#: Only park markers (empty ``Parked-*`` commits) are ahead of the default: the work is in
-#: the default and the ref holds nothing else. Decided by ``branch_park.is_park_residue``.
-TIER_PARK_CARRIED = "park-carried"
-#: Every commit ahead of the default is empty (one parent, that parent's tree), whatever
-#: its message: the tip's tree is in the default's history and a delete loses only
-#: those commits' messages (Plan 00622). Decided by ``branch_park.is_content_free``.
-TIER_EMPTY_COMMITS_ONLY = "empty-commits-only"
 #: The remote holds the tip, or a descendant of it, under a ref this clone does not
 #: fetch (an archive namespace). Proved by ONE ``ls-remote`` the explicit command
 #: makes; never reached from a hook path (issue #166).
@@ -269,23 +243,6 @@ _TIER_DETAIL = {
         "the remote holds this tip, or a commit descending from it, outside the refs "
         "this clone fetches"
     ),
-    TIER_PATCH_EQUIVALENT: (
-        "every commit is already upstream by patch-id — the shape a history rewrite produces"
-    ),
-    TIER_PARK_CARRIED: (
-        "every commit the default branch lacks is an empty park commit the park writer "
-        "made — the work is in the default, only the park markers go"
-    ),
-    TIER_EMPTY_COMMITS_ONLY: (
-        "every commit the default branch lacks changes no file (one parent, the same "
-        "tree) — the work is in the default, only those empty commits and their "
-        "messages go"
-    ),
-    TIER_CONTENT_PRESERVED: (
-        "a commit on the protected ref holds this branch's whole net change — every "
-        "added or changed file at the same bytes, every deleted file absent — the "
-        "shape a squash merge leaves"
-    ),
 }
 
 
@@ -304,7 +261,7 @@ class BranchClassification:
     #: resolve. A proof is a statement about a COMMIT, so it expires the moment
     #: the branch moves — `delete_branches` re-reads this before deleting.
     tip: str = ""
-    #: The target ref that proved a merged or patch-equivalent tier, e.g.
+    #: The target ref that proved a merged tier, e.g.
     #: ``refs/heads/main`` or ``refs/heads/release/x``; "" otherwise.
     proven_against: str = ""
     #: ``<remote>: <ref>`` that proved ``remote-held``; "" otherwise.
@@ -332,11 +289,7 @@ class BranchClassification:
             TIER_MERGED,
             TIER_MERGED_UNPUSHED,
             TIER_MERGED_NOT_IN_HEAD,
-            TIER_PATCH_EQUIVALENT,
-            TIER_PARK_CARRIED,
-            TIER_EMPTY_COMMITS_ONLY,
             TIER_REMOTE_HELD,
-            TIER_CONTENT_PRESERVED,
         )
 
 
@@ -891,8 +844,8 @@ def classify_branch(
             made before that worktree is removed. A delete never passes it, so
             it re-classifies with the worktree gone.
         remote_listing: One ``ls-remote`` of the remote, made by the caller (never by a
-            hook). A ref at or descending from the tip proves ``remote-held`` after
-            ``patch-equivalent`` fails, for a typed local delete only: never for a
+            hook). A ref at or descending from the tip proves ``remote-held`` when
+            ancestry into the default fails, for a typed local delete only: never for a
             branch checked out in a worktree, and never through another candidate's
             ref. A listing that failed is never proof and is named in an
             ``unproven`` verdict.
@@ -968,7 +921,6 @@ def classify_branch(
     # default's tracking ref, or the local default when no remote is configured), or a
     # live remote holder for a typed local delete. A branch checked out in a worktree
     # was refused above, so the holder path never takes one.
-    # The remote is read only when the default's tracking ref does not already prove it.
     listing: RemoteRefs | None = None
     decide = partial(
         _local_decision,

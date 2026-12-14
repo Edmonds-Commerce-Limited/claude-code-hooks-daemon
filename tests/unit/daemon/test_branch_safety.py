@@ -40,7 +40,6 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_MERGED,
     TIER_MERGED_NOT_IN_HEAD,
     TIER_MERGED_UNPUSHED,
-    TIER_PATCH_EQUIVALENT,
     TIER_UNPROVEN,
     classify_branch,
     delete_branches,
@@ -1283,17 +1282,6 @@ class TestPatchEquivalenceFailsClosed:
         result = classify_branch(repo, "novel")
         assert result.tier == TIER_UNPROVEN
         assert result.is_safe is False
-
-    def test_a_failed_merge_listing_is_not_patch_equivalent(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _git(repo, "checkout", "-b", "picked")
-        _commit(repo, "picked.txt", "picked\n", "Pick me")
-        _git(repo, "checkout", "main")
-        _git(repo, "cherry-pick", "picked")
-        _commit(repo, "picked.txt", "moved on\n", "Main moves the file on")
-        _fail_git_subcommand(monkeypatch, "rev-list")
-        assert classify_branch(repo, "picked").tier != TIER_PATCH_EQUIVALENT
 
     def test_an_evil_merge_is_not_patch_equivalent(self, repo: Path) -> None:
         _evil_merge_branch(repo, "evil", evil=True)
