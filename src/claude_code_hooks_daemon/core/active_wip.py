@@ -559,6 +559,36 @@ def clear_active_wip(repo: Path, branch: str, by: str, *, remote: str | None = N
     return _write(repo, remote_name, apply, f"active-wip: clear {name} (by {who})")
 
 
+def ledger_refuser(repo: Path, *, remote: str | None = None) -> Callable[[str], str | None]:
+    """A ``branch -> reason or None`` check over ONE read of the ledger.
+
+    A batch of branches asks the same ledger, so it is read (and fetched) once, on
+    the first question, and every later question answers from that reading.
+    """
+    readings: list[LedgerReading] = []
+
+    def refusal(branch: str) -> str | None:
+        if not readings:
+            readings.append(read_active_wip(repo, remote=remote))
+        reading = readings[0]
+        if reading.ledger_unavailable:
+            return (
+                f"the active-wip ledger is unavailable ({reading.error}), so {branch} cannot "
+                "be shown to be free of it and is kept; restore access to the remote and retry"
+            )
+        name = _short_name(branch, _resolve_remote(repo, remote))
+        for entry in reading.entries:
+            if entry.branch == name:
+                return (
+                    f"{name} is active wip (seat {entry.seat}, since {entry.set_at}: "
+                    f"{entry.reason}) and is kept on every cleanup route; release it with "
+                    f"`hooks-daemon active-wip clear {name}`"
+                )
+        return None
+
+    return refusal
+
+
 def ledger_refusal(repo: Path, branch: str, *, remote: str | None = None) -> str | None:
     """Why ``branch`` must be kept, or None when no cleanup route is held off by the ledger.
 
@@ -566,18 +596,4 @@ def ledger_refusal(repo: Path, branch: str, *, remote: str | None = None) -> str
     refuses when ``branch`` is ledgered, and, failing closed, when the ledger
     cannot be read: any branch might be ledgered on a ledger that cannot be seen.
     """
-    reading = read_active_wip(repo, remote=remote)
-    if reading.ledger_unavailable:
-        return (
-            f"the active-wip ledger is unavailable ({reading.error}), so {branch} cannot be "
-            "shown to be free of it and is kept; restore access to the remote and retry"
-        )
-    name = _short_name(branch, _resolve_remote(repo, remote))
-    for entry in reading.entries:
-        if entry.branch == name:
-            return (
-                f"{name} is active wip (seat {entry.seat}, since {entry.set_at}: "
-                f"{entry.reason}) and is kept on every cleanup route; release it with "
-                f"`hooks-daemon active-wip clear {name}`"
-            )
-    return None
+    return ledger_refuser(repo, remote=remote)(branch)

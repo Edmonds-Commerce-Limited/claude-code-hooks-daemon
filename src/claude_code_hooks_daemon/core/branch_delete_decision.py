@@ -95,6 +95,18 @@ def never_a_candidate(name: str, config: BranchesConfig, default: str) -> str | 
     return None
 
 
+def standard_refusals(
+    repo: Path, *, remote: str | None = None
+) -> tuple[Callable[[str], str | None], ...]:
+    """The keep rules every delete route passes as ``refusals``: the active-wip ledger.
+
+    One builder, so no route can forget one. The ledger is read once per call.
+    """
+    from claude_code_hooks_daemon.core.active_wip import ledger_refuser
+
+    return (ledger_refuser(repo, remote=remote),)
+
+
 def live_heads(repo: Path, remote: str) -> dict[str, str] | None:
     """Every branch of ``remote`` at its LIVE tip (one ``git ls-remote``), or None on failure."""
     listing = run_git(
