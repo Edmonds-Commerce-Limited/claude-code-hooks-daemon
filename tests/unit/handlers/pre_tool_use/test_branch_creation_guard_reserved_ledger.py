@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_creation
 from claude_code_hooks_daemon.core.active_wip import ActiveWipError, active_wip_entries
 from claude_code_hooks_daemon.core.branch_creation import (
@@ -90,12 +91,12 @@ def test_an_authorised_release_is_not_ledgered(repo: Path) -> None:
     assert active_wip_entries(repo, remote="origin") == []
 
 
-def test_an_unauthorised_release_name_is_ledgered(repo: Path) -> None:
+def test_a_release_name_is_open_work_not_a_ledger_entry(repo: Path) -> None:
+    # ``release/*`` in protected_names means "kept until merged", so the inventory counts
+    # the branch as ordinary open work and the ledger is not needed for it.
     guard = _guard(repo)
     assert _decision(guard, "git switch -c release/3.81.0", repo) == Decision.ALLOW
-    assert [entry.branch for entry in active_wip_entries(repo, remote="origin")] == [
-        "release/3.81.0"
-    ]
+    assert active_wip_entries(repo, remote="origin") == []
 
 
 def test_a_failed_ledger_write_refuses_the_creation(
@@ -118,6 +119,43 @@ def test_a_failed_ledger_write_refuses_the_creation(
 def test_an_ordinary_name_is_not_ledgered(repo: Path) -> None:
     assert ledger_reserved_creation(repo, _guard(repo)._branches, "feature-x") is None
     assert active_wip_entries(repo, remote="origin") == []
+
+
+def test_a_local_copy_of_an_existing_remote_line_is_not_ledgered(repo: Path) -> None:
+    _git(repo, "push", "-q", "origin", "main:develop")
+    guard = _guard(repo)
+    assert _decision(guard, "git switch -c develop --track origin/develop", repo) == Decision.ALLOW
+    assert active_wip_entries(repo, remote="origin") == []
+    assert ledger_reserved_creation(repo, guard._branches, "develop") is None
+    assert active_wip_entries(repo, remote="origin") == []
+
+
+def test_a_new_reserved_name_absent_from_the_remote_is_ledgered(repo: Path) -> None:
+    _git(repo, "push", "-q", "origin", "main:develop")
+    assert ledger_reserved_creation(repo, _guard(repo)._branches, "epic/new") is None
+    assert [entry.branch for entry in active_wip_entries(repo, remote="origin")] == ["epic/new"]
+
+
+def test_a_plain_switch_or_checkout_of_a_remote_line_is_not_a_creation() -> None:
+    from claude_code_hooks_daemon.utils.git_branch_creation import created_branches
+
+    assert created_branches("git switch develop") == []
+    assert created_branches("git checkout develop") == []
+
+
+def test_the_pre_tool_use_remote_read_uses_the_hook_time_timeout(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[float] = []
+    real = branch_creation.read_live_remote
+
+    def recording(directory: Path, remote: str, *, timeout: float) -> object:
+        seen.append(timeout)
+        return real(directory, remote, timeout=timeout)
+
+    monkeypatch.setattr(branch_creation, "read_live_remote", recording)
+    ledger_reserved_creation(repo, _guard(repo)._branches, "epic/new")
+    assert seen == [Timeout.GIT_HOOK_LS_REMOTE]
 
 
 def test_an_existing_reserved_name_is_not_ledgered(repo: Path) -> None:

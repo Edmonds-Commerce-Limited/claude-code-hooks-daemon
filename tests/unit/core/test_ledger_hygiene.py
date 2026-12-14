@@ -9,7 +9,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_creation
-from claude_code_hooks_daemon.core.active_wip import add_active_wip
+from claude_code_hooks_daemon.core.active_wip import add_active_wip, read_active_wip
 from claude_code_hooks_daemon.core.branch_inventory import Pool, build_inventory
 from claude_code_hooks_daemon.core.branch_sweep import pool_count
 from claude_code_hooks_daemon.core.ledger_hygiene import (
@@ -61,7 +61,25 @@ class TestStaleEntries:
         found = read_ledger_hygiene(repo, "origin")
 
         assert [name for name, _why in found.stale] == ["ghost"]
-        assert "gone" in found.stale[0][1]
+        reason = found.stale[0][1]
+        assert "absent here and on the remote" in reason
+        assert "another clone may still hold it" in reason
+
+    def test_a_gone_entry_is_reported_only_and_keeps_counting(self, repo: Path) -> None:
+        add_active_wip(repo, "ghost", "seat-a", "was in progress")
+
+        read_ledger_hygiene(repo, "origin")
+
+        held = read_active_wip(repo, remote="origin", fetch=False).entries
+        assert [entry.branch for entry in held] == ["ghost"]
+
+    def test_a_branch_held_only_on_the_live_remote_is_not_gone(self, repo: Path) -> None:
+        _branch(repo, "elsewhere", merged=False)
+        _git(repo, "update-ref", "-d", "refs/remotes/origin/elsewhere")
+        _git(repo, "branch", "-D", "elsewhere")
+        add_active_wip(repo, "elsewhere", "seat-a", "in progress")
+
+        assert read_ledger_hygiene(repo, "origin").stale == ()
 
     def test_a_merged_branch_is_stale(self, repo: Path) -> None:
         _branch(repo, "done", merged=True)

@@ -124,8 +124,9 @@ class TestClearMergedLedgerEntries:
 
         notes = clear_merged_ledger_entries(repo, _CONFIG, ["done"])
 
-        assert len(notes) == 1
-        assert "cannot be written" in notes[0]
+        # The stale-entry route and the named route each report the one failed write.
+        assert notes
+        assert all("cannot be written" in note and "done" in note for note in notes)
 
     def test_no_names_reads_nothing(self, repo: Path) -> None:
         assert clear_merged_ledger_entries(repo, _CONFIG, []) == []

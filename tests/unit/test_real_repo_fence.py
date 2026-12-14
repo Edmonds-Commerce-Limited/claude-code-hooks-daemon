@@ -14,15 +14,76 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_handover import HandoverRemoval
 from claude_code_hooks_daemon.core.branch_hygiene_runner import HygieneRunner
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from tests.support.real_repo_fence import (
+    HYGIENE_THREAD_NAME,
     RealRepoFence,
     acting_git,
     installed_fence,
+    join_hygiene_threads,
 )
 
 _REAL_CHECKOUT = Path(__file__).resolve().parents[2]
+
+
+def _hold(release: threading.Event) -> HandoverRemoval:
+    """A hygiene step that blocks until ``release`` is set."""
+    release.wait(timeout=30)
+    return HandoverRemoval()
+
+
+class TestJoinHygieneThreads:
+    """A hygiene thread must not outlive the test that started it."""
+
+    def test_no_thread_means_nothing_stuck(self) -> None:
+        assert join_hygiene_threads(timeout=1) == []
+
+    def test_a_thread_that_finishes_is_joined(self) -> None:
+        release = threading.Event()
+        thread = threading.Thread(target=release.wait, name=HYGIENE_THREAD_NAME, daemon=True)
+        thread.start()
+        release.set()
+        assert join_hygiene_threads(timeout=30) == []
+        assert not thread.is_alive()
+
+    def test_a_thread_that_will_not_finish_is_reported(self) -> None:
+        release = threading.Event()
+        thread = threading.Thread(target=release.wait, name=HYGIENE_THREAD_NAME, daemon=True)
+        thread.start()
+        try:
+            assert join_hygiene_threads(timeout=0.05) == [HYGIENE_THREAD_NAME]
+        finally:
+            release.set()
+            thread.join(timeout=30)
+
+    def test_a_test_that_patches_the_clock_is_not_failed_at_teardown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The join runs at teardown, while a test's own clock patch may still be live."""
+
+        def _no_clock(*_a: object, **_kw: object) -> float:
+            raise AssertionError("the clock was consulted")
+
+        monkeypatch.setattr("time.monotonic", _no_clock)
+        monkeypatch.setattr("time.time", _no_clock)
+        assert join_hygiene_threads(timeout=1) == []
+        release = threading.Event()
+        thread = threading.Thread(target=release.wait, name=HYGIENE_THREAD_NAME, daemon=True)
+        thread.start()
+        release.set()
+        assert join_hygiene_threads(timeout=30) == []
+
+    def test_other_threads_are_left_alone(self) -> None:
+        release = threading.Event()
+        thread = threading.Thread(target=release.wait, name="something-else", daemon=True)
+        thread.start()
+        try:
+            assert join_hygiene_threads(timeout=0.05) == []
+        finally:
+            release.set()
+            thread.join(timeout=30)
 
 
 class TestActingGit:
@@ -141,6 +202,19 @@ class TestInstalledFence:
         thread.start()
         thread.join(timeout=30)
         assert len(installed_fence().drain()) == 1
+
+    def test_a_background_hygiene_run_is_started_on_a_named_thread(
+        self, tmp_git_repo: Path
+    ) -> None:
+        """The default starter names its thread, which is what the teardown join looks for."""
+        release = threading.Event()
+        runner = HygieneRunner(owner=lambda *_a: _hold(release), sweep=lambda *_a: _hold(release))
+        try:
+            runner.kick(tmp_git_repo, BranchesConfig())
+            assert [t.name for t in threading.enumerate()].count(HYGIENE_THREAD_NAME) >= 1
+        finally:
+            release.set()
+            assert join_hygiene_threads(timeout=30) == []
 
     def test_an_acting_git_command_on_the_real_checkout_is_refused(self) -> None:
         """A branch delete through the daemon's git runner never runs here."""

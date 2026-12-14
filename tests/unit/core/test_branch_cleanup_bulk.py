@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
 from claude_code_hooks_daemon.core.branch_keep import keep_branch
 from claude_code_hooks_daemon.core.branch_park import park_branch
 from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_git
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -178,6 +179,19 @@ def _fail_nth_batch(
     return lambda: monkeypatch.setattr(branch_cleanup, "delete_branches", real)
 
 
+def _time_out_ref_check(monkeypatch: pytest.MonkeyPatch, names: set[str]) -> None:
+    """Make ``git show-ref`` of each named local branch time out, as a loaded host does."""
+    real = run_git
+    refs = {f"refs/heads/{name}" for name in names}
+
+    def slow(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:3] == ("show-ref", "--verify", "--quiet") and args[3] in refs:
+            return subprocess.CompletedProcess(args, GIT_TIMED_OUT, "", "timed out")
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(f"{branch_cleanup.__name__}.run_git", slow)
+
+
 class TestDryRun:
     def test_deletes_nothing_and_lists_every_branch_with_its_proof(
         self, world: tuple[Path, Path], tmp_path: Path
@@ -258,6 +272,41 @@ class TestResume:
         assert len(report.deleted) == BULK_BATCH_SIZE
         assert set(report.remaining) == _expected_deleted() - set(report.deleted)
         assert report.next_command is not None
+
+    def test_a_timed_out_existence_check_keeps_the_branch_and_reports_it(
+        self, world: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Under host load the ``git show-ref`` that asks "is it still there?" can time out.
+        # A timeout is not "already deleted": the branch stays, and the report names it.
+        repo, _ = world
+        victim = "done/001"
+        _time_out_ref_check(monkeypatch, {victim})
+        report = _sweep(repo, tmp_path)
+        assert victim in _heads(repo)
+        assert victim not in report.deleted
+        assert report.remaining == (victim,)
+        assert report.next_command is not None
+        mine = [line for line in report.skipped if line.startswith(f"{victim}:")]
+        assert len(mine) == 1 and "already deleted" not in mine[0]
+        assert "could not be checked" in mine[0]
+        assert len(report.deleted) == len(_expected_deleted()) - 1
+        monkeypatch.undo()
+        again = _sweep(repo, tmp_path)
+        assert again.deleted == (victim,) and again.remaining == ()
+
+    def test_a_timed_out_check_of_a_pending_branch_keeps_it_in_remaining(
+        self, world: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo, _ = world
+        victim = "done/070"  # in batch 2, which the failed batch 1 leaves unrun
+        _time_out_ref_check(monkeypatch, {victim})
+        _fail_nth_batch(monkeypatch, 1, subprocess.CalledProcessError(1, "git branch", "", "full"))
+        # Local only: with a remote copy the name is pending without any ref check.
+        report = clean_sweep(repo, _CONFIG, dry_run=False, remote=False)
+        assert report.stopped is not None
+        assert victim in _heads(repo)
+        assert victim in report.remaining
+        assert set(report.remaining) == _expected_deleted() - set(report.deleted)
 
     def test_an_interrupted_run_resumes_to_the_uninterrupted_final_state(
         self, world: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

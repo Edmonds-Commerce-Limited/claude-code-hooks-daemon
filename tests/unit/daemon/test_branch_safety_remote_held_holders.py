@@ -112,6 +112,7 @@ def test_the_decision_never_holder_proves_a_checked_out_branch(
         ["low"],
         scope=Scope.LOCAL,
         live_tips=live,
+        refusals=(),
         ignore_checkouts=ignore_checkouts,
     )["low"]
     assert not decision.allowed

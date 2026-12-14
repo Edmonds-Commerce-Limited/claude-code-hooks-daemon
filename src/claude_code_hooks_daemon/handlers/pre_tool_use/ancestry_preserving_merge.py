@@ -3,8 +3,7 @@
 A squash merge collapses N commits into one new commit on the target, and a
 GitHub "rebase and merge" replays them as new commits with new shas. In both
 cases the branch's original commits never become ancestors of the target, so
-`git branch -d` -- the safe, battle-tested delete -- refuses the branch
-permanently, even though its content is fully upstream (Plan 00207).
+`hooks-daemon delete-branch` cannot prove the branch merged, even though its content is fully upstream (Plan 00207).
 
 Issue #629 (owner rule, on by default for every project) widened this to every
 route that squashes or linearises history:
@@ -143,8 +142,8 @@ _SEVERING_VERBOSE = (
     "A squash merge collapses every commit into one new commit on the "
     "target, and a rebase merge replays them as new commits with new "
     "shas. Either way, this branch's commits never become ancestors of "
-    "the target -- so git branch -d (the safe, battle-tested delete) "
-    "will refuse this branch FOREVER, even though its content is fully "
+    "the target -- so `hooks-daemon delete-branch` can never prove this "
+    "branch merged, even though its content is fully "
     "upstream. Only a --no-ff merge commit preserves ancestry.\n\n"
     "USE INSTEAD:\n"
     "  git merge --no-ff <branch>      (merge commit, preserves ancestry)\n"

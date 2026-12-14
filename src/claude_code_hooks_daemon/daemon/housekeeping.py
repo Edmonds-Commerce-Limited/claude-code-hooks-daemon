@@ -186,7 +186,7 @@ HOUSEKEEPING_STEPS: Final[tuple[HousekeepingStep, ...]] = (
     ),
     _mutating(
         "branch-sweep-clean",
-        "Delete the branches branch-sweep proved merged or patch-equivalent, printing a restore line each",
+        "Delete the branches branch-sweep proved merged, printing a restore line each",
         "branch-sweep",
         "--clean",
         "--apply",

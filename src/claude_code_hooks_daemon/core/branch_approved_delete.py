@@ -31,12 +31,16 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    live_heads,
+    live_read_run,
+    standard_refusals,
+)
 from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     REMOTES_PREFIX,
-    live_remote_listing,
     named_ref_problem,
+    proof_listing_timeout,
     unmerged_line_problem,
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
@@ -260,13 +264,16 @@ def delete_approved_unmerged(
             f"`{remote}/{name}` is not at the approved tip here; run `git fetch {remote}` "
             "and ask again for the tip it holds"
         )
-    live, failures = live_remote_listing(repo, remote, [name])
-    if live.get(name) != tip:
-        raise ApprovalRefusedError(
-            f"`{name}` is not at the approved tip on {remote} now"
-            f"{(' (' + '; '.join(failures) + ')') if failures else ''}"
-        )
-    unmerged = unmerged_line_problem(repo, remote, name, tip, default, config)
+    # One live read of the remote serves both the tip check and the line's merged proof
+    # (a release or integration line is kept until the LIVE default holds it).
+    with live_read_run():
+        live = live_heads(repo, remote, timeout=proof_listing_timeout())
+        if live is None or live.get(name) != tip:
+            raise ApprovalRefusedError(
+                f"`{name}` is not at the approved tip on {remote} now"
+                f"{' (the remote could not be read live)' if live is None else ''}"
+            )
+        unmerged = unmerged_line_problem(repo, remote, name, tip, default, config)
     if unmerged is not None:
         raise ApprovalRefusedError(unmerged)
     consumed = ledger.consume(key, frozenset({ActClass.DELETE}))

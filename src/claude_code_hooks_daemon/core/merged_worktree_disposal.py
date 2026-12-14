@@ -444,7 +444,13 @@ def _expired_scratch(
         for node in stats.nodes:
             try:
                 info = os.lstat(root / node.path)
-            except OSError:
+            except OSError as exc:
+                log_and_continue(
+                    _LOG,
+                    exc,
+                    reason=f"merged_worktree_disposal: {root / node.path} could not be read, so "
+                    "scratch is kept",
+                )
                 return None
             planned.append(
                 _Planned(node.path, node.kind == NodeKind.DIRECTORY, info.st_mtime_ns, info.st_size)
@@ -471,7 +477,14 @@ def _delete_planned(
         parent = target.parent.resolve()
         try:
             info = os.lstat(target)
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            log_and_continue(
+                _LOG,
+                exc,
+                reason=f"merged_worktree_disposal: {target} is already gone, so there is "
+                "nothing to delete",
+                level=logging.DEBUG,
+            )
             continue
         except OSError:
             kept.append(item.path)
@@ -512,8 +525,14 @@ def _remove_empty_parents(worktree: Path) -> None:
         try:
             (worktree / relative).rmdir()
         except OSError as exc:
-            _LOG.debug("%s: kept: %s", relative, exc)
-            return
+            log_and_continue(
+                _LOG,
+                exc,
+                reason=f"merged_worktree_disposal: {relative} is not an empty directory, so it "
+                "and its parent stay",
+                level=logging.DEBUG,
+            )
+            break
 
 
 def _with_scratch(worktree: Path, leftovers: tuple[str, ...]) -> tuple[str, ...]:

@@ -328,7 +328,8 @@ class TestHandleBlockMode:
         result = handler.handle(_bash("git merge --squash feature-branch"))
         assert result.reason is not None
         assert "ancestor" in result.reason.lower()
-        assert "branch -d" in result.reason
+        assert "delete-branch" in result.reason
+        assert "branch -d" not in result.reason
 
     def test_reason_names_no_ff_alternative(self, handler: AncestryPreservingMergeHandler) -> None:
         result = handler.handle(_bash("git merge --squash feature-branch"))

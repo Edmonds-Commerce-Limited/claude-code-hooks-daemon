@@ -26,6 +26,9 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.detached_head_commit_guard i
     DetachedHeadCommitGuardHandler,
 )
 from claude_code_hooks_daemon.handlers.pre_tool_use.git_stash import GitStashHandler
+from claude_code_hooks_daemon.handlers.pre_tool_use.human_approval_check import (
+    HumanApprovalCheckHandler,
+)
 from claude_code_hooks_daemon.handlers.pre_tool_use.merge_to_main_approval import (
     MergeToMainApprovalHandler,
 )
@@ -49,6 +52,9 @@ from claude_code_hooks_daemon.handlers.stop.branch_stop_guard import BranchStopG
 from claude_code_hooks_daemon.handlers.subagent_stop.branch_subagent_stop_guard import (
     BranchSubagentStopGuardHandler,
 )
+from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
+    WorktreeCreateHandler,
+)
 
 _FAMILIES: list[type[Handler]] = [
     AncestryPreservingMergeHandler,
@@ -59,11 +65,13 @@ _FAMILIES: list[type[Handler]] = [
     DestructiveGitHandler,
     DetachedHeadCommitGuardHandler,
     GitStashHandler,
+    HumanApprovalCheckHandler,
     MergeToMainApprovalHandler,
     ScratchCapGuardHandler,
     ScratchKeepMarkerGuardHandler,
     ScratchUnownedEntryHandler,
     SubagentWorktreeWriteGuardHandler,
+    WorktreeCreateHandler,
     WorktreeFileCopyHandler,
 ]
 

@@ -53,6 +53,10 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
     pull_request_head,
     remote_for_repository,
 )
+from claude_code_hooks_daemon.core.git_long_options import (
+    AmbiguousOptionError,
+    resolve_long_option,
+)
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.meta_worktree_raw_git import (
     PLANS_COMMIT_COMMAND,
@@ -60,6 +64,7 @@ from claude_code_hooks_daemon.core.meta_worktree_raw_git import (
     meta_worktree_raw_git_denial,
 )
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.ref_names import literal_branch_of_ref, short_flag_letters
 from claude_code_hooks_daemon.core.ref_rewrite import ref_rewrite_refusal
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
@@ -233,37 +238,30 @@ def _long_option(name: str) -> str:
     return rf"(?<![\w-])(?:{prefixes})(?![\w-])"
 
 
-#: git takes any unambiguous prefix of a long option; this reading accepts three or more
-#: characters after the dashes, so `--de` (which could be anything) is not read as a flag.
-_MIN_LONG_PREFIX: Final[int] = 3
-
-
 def _abbreviated_long(flag: str) -> str:
-    """A regex for the whole token ``<flag>`` or an abbreviation of it of 3+ characters.
+    """A regex for the whole token ``<flag>`` or any prefix of it (``--d`` .. ``--delete``).
 
-    ``flag`` carries its dashes (``--delete``). The token ends at whitespace, so a branch
-    name that merely contains the text is untouched, and ``--delete=x`` is not read here.
+    ``flag`` carries its dashes (``--delete``). git takes any unique prefix, so the pattern
+    over-matches a prefix git rejects as ambiguous, which is the safe side. The token ends
+    at whitespace, so a branch name that merely contains the text is untouched, and
+    ``--delete=x`` is not read here.
     """
     name = flag.removeprefix("--")
-    prefixes = "|".join(
-        re.escape(f"--{name[:length]}") for length in range(len(name), _MIN_LONG_PREFIX - 1, -1)
-    )
+    prefixes = "|".join(re.escape(f"--{name[:length]}") for length in range(len(name), 0, -1))
     return rf"(?:{prefixes})"
 
 
-def _resolve_long(argument: str, options: frozenset[str]) -> str:
+def _resolve_long(command: str, argument: str) -> str:
     """The full long option git reads ``argument`` as, or ``argument`` when it is none.
 
-    git accepts an exact option name, else the one option the text is a prefix of. An
-    abbreviation of fewer than three characters, one of several options, or a text that
-    is no option is returned unchanged, so a caller sees it as the unknown flag it is.
+    Read against the whole option list of git ``command``, as git does. An ambiguous prefix
+    or a text that is no option is returned unchanged, so a caller sees it as the unknown
+    flag it is.
     """
-    if argument in options:
+    try:
+        return resolve_long_option(command, argument) or argument
+    except AmbiguousOptionError:
         return argument
-    if len(argument) - 2 < _MIN_LONG_PREFIX:
-        return argument
-    matches = [option for option in options if option.startswith(argument)]
-    return matches[0] if len(matches) == 1 else argument
 
 
 # Force-push detection, scoped to the `git push` sub-command segment.
@@ -461,9 +459,12 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
     # because git groups short options. The negated class stops at a command
     # separator so a later unrelated `-f` -- `git status && grep -f patterns
     # notes` -- is not swept in.
+    #
+    # `b`/`B` take a value, which swallows the rest of their cluster (`-bfeature` names the
+    # branch `feature`), so the `f` must come before any of them: `[^\WbB]*` stops there.
     (
         rf"{_GIT_INVOCATION}checkout[ \t]+[^{_SUBCOMMAND_SEPARATOR_CHARS}]*?"
-        rf"(?:{_long_option('force')}|(?<!\S)-(?!-)[A-Za-z0-9]*f[A-Za-z0-9]*\b)",
+        rf"(?:{_long_option('force')}|(?<!\S)-(?!-)[^\WbB]*f[A-Za-z0-9]*\b)",
         "git checkout -f discards every uncommitted change in the working tree",
     ),
     # The plumbing spelling: `git checkout-index -f` (`-a` for every path) overwrites
@@ -486,7 +487,8 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
         # Every prefix of `--force` is also one of `--force-create`, so git refuses them;
         # every prefix of `--discard-changes` is matched.
         rf"(?:(?<!\S)--force(?!\S)|{_long_option('discard-changes')}"
-        r"|(?<!\S)-(?!-)[A-Za-z0-9]*f[A-Za-z0-9]*\b)",
+        # `c`/`C` take a value that swallows the rest of the cluster (`-cfixC`).
+        r"|(?<!\S)-(?!-)[^\WcC]*f[A-Za-z0-9]*\b)",
         "git switch -f/--discard-changes discards every uncommitted change — the "
         "`switch` spelling of the same loss `git checkout -f` causes",
     ),
@@ -567,10 +569,9 @@ _SAFE_ALTERNATIVES_BLOCK = (
     "This command PERMANENTLY DESTROYS data with NO recovery possible.\n\n"
     "If this operation is truly necessary, you must ask the human user to run it manually.\n\n"
     "SAFE alternatives:\n"
-    "  - git stash        (save changes, can recover later)\n"
     "  - git diff         (review changes first)\n"
     "  - git status       (see what would be affected)\n"
-    "  - git commit       (save changes permanently first)\n\n"
+    "  - git commit       (save changes on a branch first, a WIP commit is fine)\n\n"
     "The LLM is NOT ALLOWED to run destructive git commands. Ask the user to do it."
 )
 
@@ -622,9 +623,10 @@ _PUSH_DELETE_VERBOSE: Final[str] = (
     "against the live remote, holds a lease on the proven tip, deletes only that tip and "
     "prints the restore line.\n\n"
     "A branch it refuses goes through "
-    f"`{_REJECT_REMOTE}` (an independent reviewer's verdict), or, when another remote "
-    "branch holds its tip, `delete-branch --remote-only <name> --approval <id> "
-    "--approval-team <team>` (a declared human's approval); a tag, the default branch or "
+    f"`{_REJECT_REMOTE}` (an independent reviewer's verdict), or "
+    "`delete-branch --remote-only <name> --approval <id> "
+    "--approval-team <team>` (a declared human's approval of that exact branch and full "
+    "tip, deleted under a lease on that tip); a tag, the default branch or "
     "a protected name is left in place. Do not look for another spelling of the delete.\n\n"
     "`git tag -d <tag>` only touches this checkout and is allowed. A typed local branch "
     "delete is not run either: use `hooks-daemon delete-branch <name>`."
@@ -693,43 +695,6 @@ _OPTIONS_END: Final[str] = "--"
 # remote-tracking ref, for one) changes what is deleted, so it is unverifiable.
 _BRANCH_FLAG_LETTERS: Final[frozenset[str]] = frozenset("dDfq")
 _BRANCH_LONG_FLAGS: Final[frozenset[str]] = frozenset({_DELETE_LONG, "--force", "--quiet"})
-# Every long option of `git branch`: an abbreviation is read against this whole list, as
-# git does, so `--for` (also `--format`) is ambiguous and `--forc` is `--force`.
-_BRANCH_ALL_LONG_OPTIONS: Final[frozenset[str]] = frozenset(
-    {
-        *_BRANCH_LONG_FLAGS,
-        "--abbrev",
-        "--all",
-        "--color",
-        "--column",
-        "--contains",
-        "--copy",
-        "--create-reflog",
-        "--edit-description",
-        "--format",
-        "--ignore-case",
-        "--list",
-        "--merged",
-        "--move",
-        "--no-abbrev",
-        "--no-color",
-        "--no-column",
-        "--no-contains",
-        "--no-merged",
-        "--no-track",
-        "--omit-empty",
-        "--points-at",
-        "--recurse-submodules",
-        "--remotes",
-        "--set-upstream",
-        "--set-upstream-to",
-        "--show-current",
-        "--sort",
-        "--track",
-        "--unset-upstream",
-        "--verbose",
-    }
-)
 # A branch name that is safe to hand to git as one argument (shared with the remote proof).
 _LITERAL_BRANCH_NAME: Final[re.Pattern[str]] = LITERAL_BRANCH_NAME
 # Command and process substitution can run a git command this reading never sees.
@@ -763,7 +728,7 @@ def _scan_branch_arguments(run: GitInvocation) -> _BranchArguments:
         elif argument == _OPTIONS_END:
             options_ended = True
         elif argument.startswith("--"):
-            option = _resolve_long(argument, _BRANCH_ALL_LONG_OPTIONS)
+            option = _resolve_long(_BRANCH, argument)
             delete = delete or option == _DELETE_LONG
             force = force or option == "--force"
             remote = remote or option == "--remotes"
@@ -808,14 +773,14 @@ def _plain_deleted_branches(command: str) -> list[tuple[GitInvocation, list[str]
 
 def _update_ref_branch_names(run: GitInvocation) -> list[str] | None:
     """The branches ``git update-ref -d`` deletes, or None when ``run`` deletes none."""
-    if "-d" not in run.arguments:
+    if not any(_DELETE_LETTER in short_flag_letters(argument) for argument in run.arguments):
         return None
     if "--stdin" in run.arguments:
         raise _Unverifiable("`--stdin` names its refs where this handler cannot read them")
     return [
-        argument.removeprefix(HEADS_PREFIX)
+        branch
         for argument in run.arguments
-        if argument.startswith(HEADS_PREFIX)
+        if (branch := literal_branch_of_ref(argument)) is not None
     ] or None
 
 
@@ -2682,34 +2647,6 @@ _PUSH_FLAG_LETTERS: Final[frozenset[str]] = frozenset({_DELETE_LETTER, *"qvnu"})
 _PUSH_LONG_FLAGS: Final[frozenset[str]] = frozenset(
     {_DELETE_LONG, "--quiet", "--verbose", "--dry-run", "--no-verify", "--set-upstream"}
 )
-# Every long option of `git push`, for reading an abbreviation as git does.
-_PUSH_ALL_LONG_OPTIONS: Final[frozenset[str]] = frozenset(
-    {
-        *_PUSH_LONG_FLAGS,
-        "--all",
-        "--atomic",
-        "--branches",
-        "--exec",
-        "--follow-tags",
-        "--force",
-        "--force-if-includes",
-        "--force-with-lease",
-        "--ipv4",
-        "--ipv6",
-        "--mirror",
-        "--no-thin",
-        "--porcelain",
-        "--progress",
-        "--prune",
-        "--push-option",
-        "--receive-pack",
-        "--recurse-submodules",
-        "--repo",
-        "--signed",
-        "--tags",
-        "--thin",
-    }
-)
 _REFSPEC_SEPARATOR: Final[str] = ":"
 
 
@@ -2731,7 +2668,7 @@ def _remote_delete_targets(run: GitInvocation) -> tuple[str, list[str]] | None:
         elif argument == _OPTIONS_END:
             options_ended = True
         elif argument.startswith("--"):
-            option = _resolve_long(argument, _PUSH_ALL_LONG_OPTIONS)
+            option = _resolve_long(_PUSH, argument)
             delete = delete or option == _DELETE_LONG
             if option not in _PUSH_LONG_FLAGS:
                 raise _Unverifiable(f"`{argument}` changes what `git push` does")
@@ -2778,7 +2715,7 @@ def _deletes_a_tag(command: str) -> bool:
         for word in run.arguments:
             if word == _TAG_DELETE_LONG:
                 return True
-            if word.startswith("-") and not word.startswith("--") and _DELETE_LETTER in word:
+            if _DELETE_LETTER in short_flag_letters(word):
                 return True
     return False
 
@@ -2932,7 +2869,14 @@ def _remote_delete_note(
                 branch_name(ref)
                 for ref in _gh_deletion(route, cwd, branches, gh_runner_factory).refs
             )
-        except (_Unverifiable, GhDeleteUnreadable, RuntimeError, OSError):
+        except (_Unverifiable, GhDeleteUnreadable, RuntimeError, OSError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the branch a pull-request delete would remove could not be read, so "
+                "the refusal names <name>",
+                level=logging.INFO,
+            )
             unnamed = True
     unique = sorted(set(names))
     if unnamed or not unique:
@@ -3019,13 +2963,13 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         RuleID.GIT_CHECKOUT_FORCE,
         "`git checkout -f` / `git checkout --force`",
         "Discards every uncommitted change in the working tree, naming no file",
-        "Commit or stash first; ask the user if the discard is genuinely wanted",
+        "Commit first (a WIP commit is fine); ask the user if the discard is genuinely wanted",
     ),
     (
         RuleID.GIT_SWITCH_FORCE,
         "`git switch -f` / `git switch --discard-changes`",
         "Discards every uncommitted change — the `switch` spelling of `checkout -f`",
-        "Commit or stash first; `git switch <branch>` alone is never blocked",
+        "Commit first (a WIP commit is fine); `git switch <branch>` alone is never blocked",
     ),
     (
         RuleID.GIT_REFLOG_EXPIRE,
@@ -3884,8 +3828,8 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "the branch holds the only copy of real work, and nothing you declare "
             "changes that. Finish the work (merge it), or report the named files to "
             "the user and let the human decide — do not hunt for a way around it.\n\n"
-            "**Safe alternatives**: `git stash` (recoverable), `git diff` / `git status` "
-            "(inspect first), `git commit` (save changes permanently first)."
+            "**Safe alternatives**: `git diff` / `git status` (inspect first), "
+            "`git commit` (save changes on a branch first, a WIP commit is fine)."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

@@ -1190,9 +1190,28 @@ COMMAND_WRAPPERS: Final[dict[str, CommandWrapper]] = {
     # `-D`/`--chdir` take a directory: without them `sudo -D d cmd` was read as running `d`.
     "sudo": CommandWrapper(
         value_flags=frozenset(
-            {"-u", "-g", "-p", "-D", "--chdir", "-R", "--chroot", "-C", "-T", "-U", "-r", "-t"}
+            {
+                "-u",
+                "--user",
+                "-g",
+                "--group",
+                "-p",
+                "-D",
+                "--chdir",
+                "-R",
+                "--chroot",
+                "-C",
+                "-T",
+                "-U",
+                "-r",
+                "-t",
+            }
         )
     ),
+    # A sudo equivalent: `-u` names the user and `-C` the config file.
+    "doas": CommandWrapper(value_flags=frozenset({"-u", "-C"})),
+    # `exec -a NAME cmd` runs cmd under another argv[0]; `-c` and `-l` take nothing.
+    "exec": CommandWrapper(value_flags=frozenset({"-a"})),
     "env": CommandWrapper(
         value_flags=frozenset({"-u", "--unset", "-C", "--chdir"}), lone_dash_is_flag=True
     ),

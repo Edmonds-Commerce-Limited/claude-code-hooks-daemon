@@ -11,7 +11,6 @@ import pytest
 
 from claude_code_hooks_daemon.core import active_wip
 from claude_code_hooks_daemon.core.active_wip import (
-    ActiveWipError,
     ActiveWipNotLedgered,
     LedgerClearReport,
     add_active_wip,
@@ -113,6 +112,56 @@ class TestFirstParentTipIsNotMerged:
         assert "feat" in stale_ledger_reasons(repo, ["feat"], remote="origin")
 
 
+def _merge_feat_on_origin(repo: Path) -> None:
+    _hold(repo)
+    _git(repo, "checkout", "-q", "feat")
+    _commit(repo, "feat")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
+    _git(repo, "push", "-q", "origin", "main")
+
+
+class TestPreflightJudgesMergedOnTheLiveDefault:
+    def test_merged_on_the_live_default_is_reported_with_no_tracking_head(self, repo: Path) -> None:
+        _merge_feat_on_origin(repo)
+        _git(repo, "remote", "set-head", "origin", "--delete")
+        _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+
+        assert "merged" in stale_ledger_reasons(repo, ["feat"], remote="origin")["feat"]
+
+    def test_merged_only_per_a_stale_tracking_ref_is_not_reported(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        base = _git(repo, "rev-parse", "main").strip()
+        _merge_feat_on_origin(repo)
+        # The remote's default goes back; this clone's tracking ref still holds the merge.
+        _git(tmp_path / "origin.git", "update-ref", "refs/heads/main", base)
+        assert _git(repo, "rev-parse", "refs/remotes/origin/main").strip() != base
+
+        assert stale_ledger_reasons(repo, ["feat"], remote="origin") == {}
+
+
+class TestAnUnreadableRemoteStillListsWhatIsAbsentHere:
+    def test_an_absent_entry_is_listed_with_the_unread_remote_as_the_reason(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _git(repo, "remote", "set-url", "origin", str(tmp_path / "no-such-remote.git"))
+
+        reasons = stale_ledger_reasons(repo, ["ghost"], remote="origin")
+
+        assert set(reasons) == {"ghost"}
+        assert "the remote could not be read" in reasons["ghost"]
+        assert "unknown" in reasons["ghost"]
+
+    def test_nothing_is_reported_merged_and_a_held_branch_is_not_listed(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _merge_feat_on_origin(repo)
+        _git(repo, "remote", "set-url", "origin", str(tmp_path / "no-such-remote.git"))
+
+        assert stale_ledger_reasons(repo, ["feat"], remote="origin") == {}
+
+
 class TestClearChecksTheEntryItRead:
     def test_an_entry_changed_since_the_read_is_not_deleted(self, repo: Path) -> None:
         _hold(repo)
@@ -158,7 +207,7 @@ class TestLiveRemoteBranchTip:
     def test_an_unreadable_remote_branch_tip_fails_closed(self, repo: Path) -> None:
         self._merged_locally(repo)
 
-        with patch.object(active_wip, "_live_remote_tip", side_effect=ActiveWipError("down")):
+        with patch.object(active_wip, "read_live_remote", return_value=None):
             report = clear_ledger_on_merge(repo, ["feat"], remote="origin")
 
         assert report.cleared == ()

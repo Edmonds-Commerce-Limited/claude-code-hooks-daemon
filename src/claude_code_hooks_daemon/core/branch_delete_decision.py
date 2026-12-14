@@ -21,7 +21,9 @@ Work proven only by a holder stays on that holder.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from fnmatch import fnmatchcase
@@ -133,27 +135,109 @@ def standard_refusals(
     return (ledger_refuser(repo, remote=remote),)
 
 
-def live_heads(
-    repo: Path, remote: str, *, timeout: float = Timeout.GIT_LS_REMOTE
-) -> dict[str, str] | None:
-    """Every branch of ``remote`` at its LIVE tip (one ``git ls-remote``), or None on failure."""
-    listing = run_git(
-        repo,
-        "ls-remote",
-        "--heads",
-        remote,
-        timeout=timeout,
-        env=remote_git_env(),
-    )
-    if listing.returncode != 0:
-        logger.warning("branch delete decision: git ls-remote %s failed", remote)
-        return None
+@dataclass(frozen=True)
+class LiveRemote:
+    """What one ``git ls-remote`` of a remote reported: every branch tip and its default.
+
+    ``default`` is the branch the remote's ``HEAD`` names right now, None when it names
+    none (a detached or empty remote).
+    """
+
+    heads: dict[str, str]
+    default: str | None
+
+
+#: The reads made so far in the current run, keyed by ``(repository, remote)``; None
+#: outside a run, where nothing is cached. A failed read is cached too (as None), so a
+#: run asks an unreadable remote once.
+_RUN_READS: ContextVar[dict[tuple[str, str], LiveRemote | None] | None] = ContextVar(
+    "branch_delete_decision_run_reads", default=None
+)
+
+
+@contextmanager
+def live_read_run() -> Iterator[None]:
+    """Make every live read inside the block share ONE ``git ls-remote`` per remote.
+
+    A run is one command's proof: it must see one remote state, and it must not ask for
+    the default once per branch. The cache lives only for the block (an inner block joins
+    the outer run), so a later run, or a read after a push, always asks the remote again.
+    """
+    if _RUN_READS.get() is not None:
+        yield
+        return
+    token = _RUN_READS.set({})
+    try:
+        yield
+    finally:
+        _RUN_READS.reset(token)
+
+
+def _parse_live_remote(stdout: str) -> LiveRemote:
+    """The branch tips and the ``HEAD`` symref of ``git ls-remote --symref <remote> HEAD refs/heads/*``."""
     heads: dict[str, str] = {}
-    for line in listing.stdout.splitlines():
+    default: str | None = None
+    for line in stdout.splitlines():
+        if line.startswith("ref: "):
+            target, _, subject = line.removeprefix("ref: ").partition("\t")
+            if subject == "HEAD" and target.startswith(HEADS_PREFIX):
+                default = target.removeprefix(HEADS_PREFIX)
+            continue
         sha, _, ref = line.partition("\t")
         if ref.startswith(HEADS_PREFIX):
             heads[ref.removeprefix(HEADS_PREFIX)] = sha
-    return heads
+    return LiveRemote(heads, default)
+
+
+def read_live_remote(
+    repo: Path, remote: str, *, timeout: float = Timeout.GIT_LS_REMOTE
+) -> LiveRemote | None:
+    """``remote``'s branches and default, live, or None when it cannot be read.
+
+    The one place a "merged into the default" proof reads the remote. Inside
+    :func:`live_read_run` the first read is kept and every later one (a failure too) is
+    served from it, so a run makes one ``git ls-remote`` however many branches it judges.
+    Outside a run every call reads afresh. A caller that already holds the map passes
+    it to :func:`decide_deletions` as ``live_tips`` instead.
+    """
+    reads = _RUN_READS.get()
+    key = (str(repo), remote)
+    if reads is not None and key in reads:
+        return reads[key]
+    listing = run_git(
+        repo,
+        "ls-remote",
+        "--symref",
+        remote,
+        "HEAD",
+        f"{HEADS_PREFIX}*",
+        timeout=timeout,
+        env=remote_git_env(),
+    )
+    read: LiveRemote | None = None
+    if listing.returncode == 0:
+        read = _parse_live_remote(listing.stdout)
+    else:
+        logger.warning("branch delete decision: git ls-remote %s failed", remote)
+    if reads is not None:
+        reads[key] = read
+    return read
+
+
+def live_heads(
+    repo: Path, remote: str, *, timeout: float = Timeout.GIT_LS_REMOTE
+) -> dict[str, str] | None:
+    """Every branch of ``remote`` at its LIVE tip (:func:`read_live_remote`), or None on failure."""
+    read = read_live_remote(repo, remote, timeout=timeout)
+    return None if read is None else read.heads
+
+
+def live_default_branch(
+    repo: Path, remote: str, *, timeout: float = Timeout.GIT_LS_REMOTE
+) -> str | None:
+    """The branch ``remote``'s ``HEAD`` names right now (:func:`read_live_remote`), or None."""
+    read = read_live_remote(repo, remote, timeout=timeout)
+    return None if read is None else read.default
 
 
 def _refs(repo: Path, *patterns: str) -> dict[str, str] | None:
@@ -262,7 +346,7 @@ def decide_deletions(
     scope: Scope,
     live_tips: Mapping[str, str] | None = None,
     live_check: LiveCheck | None = None,
-    refusals: Sequence[Callable[[str], str | None]] = (),
+    refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.

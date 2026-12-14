@@ -61,6 +61,7 @@ from claude_code_hooks_daemon.core.branch_block import (
     default_lookups,
     read_block_records,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import RELEASE_GLOB
 from claude_code_hooks_daemon.core.branch_keep import (
     keep_lapsed,
     kept_branch_names,
@@ -183,7 +184,8 @@ class BranchState(StrEnum):
     MERGED_LINE = "merged-into-line"
     PATCH_EQUIVALENT = "patch-equivalent"
     #: A park marker (an empty ``Parked-*`` commit) over work the default already holds:
-    #: nothing is unique but the marker, so it is in no pool and its delete is proven.
+    #: nothing is unique but the marker. It is not an ancestor of the default, so it is
+    #: open work: it counts toward the open cap and no route deletes it.
     PARK_CARRIED = "park-carried"
     #: The remote-tracking default holds the branch's whole net change (a squash, or
     #: the same bytes reaching it another way). Proved only by an inventory built with
@@ -224,6 +226,7 @@ _POOL_OF_STATE = {
     # the open cap and no route deletes it.
     BranchState.PATCH_EQUIVALENT: Pool.OPEN,
     BranchState.CONTENT_PRESERVED: Pool.OPEN,
+    BranchState.PARK_CARRIED: Pool.OPEN,
     BranchState.PARKED: Pool.PARKED,
     BranchState.LIVE: Pool.OPEN,
     BranchState.DORMANT: Pool.OPEN,
@@ -240,13 +243,13 @@ def pool_of(state: BranchState) -> Pool | None:
 def pool_for_ref(*, merged: bool, park_carried: bool, parked: bool) -> Pool | None:
     """The pool of one ref from its facts: the rule the creation guard and the sweep share.
 
-    A park marker over work the default holds is in no pool (None); a ref the
-    default holds is MERGED; a park trailer on a tip nothing else holds is PARKED;
-    anything else is open work. :func:`pool_of` is this rule applied to a state, and
-    a test pins the two together.
+    A park marker over work the default holds is open work (it is not an ancestor); a
+    ref the default holds is MERGED; a park trailer on a tip nothing else holds is
+    PARKED; anything else is open work. :func:`pool_of` is this rule applied to a
+    state, and a test pins the two together.
     """
     if park_carried:
-        return None
+        return Pool.OPEN
     if merged:
         return Pool.MERGED
     return Pool.PARKED if parked else Pool.OPEN
@@ -728,7 +731,10 @@ def _never_work(name: str, config: BranchesConfig, default: str | None) -> Branc
         return BranchState.DEFAULT
     if branch_safety.matches_any_glob(name, config.integration_lines):
         return BranchState.INTEGRATION_LINE
-    if branch_safety.matches_any_glob(name, config.protected_names):
+    # ``release/*`` among the protected names means "kept until merged into the default",
+    # as the built-in rule and the delete decision read it, never "protected".
+    protected = [pattern for pattern in config.protected_names if pattern != RELEASE_GLOB]
+    if branch_safety.matches_any_glob(name, protected):
         return BranchState.PROTECTED
     return None
 

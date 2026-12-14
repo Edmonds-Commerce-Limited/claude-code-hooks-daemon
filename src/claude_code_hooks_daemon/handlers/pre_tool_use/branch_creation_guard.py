@@ -105,8 +105,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             verbose=(
                 "WHY:\n"
                 "  Every open branch is work someone must finish, park or delete.\n"
-                "  The list below puts the cheapest to close first: merged and\n"
-                "  patch-equivalent branches carry their delete command."
+                "  The list below puts the cheapest to close first: only a branch the\n"
+                "  default holds by ancestry is merged and carries its delete command;\n"
+                "  patch-equivalent work is open and counts toward the cap."
             ),
         )
         self._dormant_rule = Rule(

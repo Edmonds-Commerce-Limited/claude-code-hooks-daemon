@@ -42,7 +42,9 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     Scope,
     decide_deletions,
+    live_default_branch,
     live_heads,
+    live_read_run,
     never_a_candidate,
     standard_refusals,
     until_merged_reason,
@@ -50,7 +52,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
 from claude_code_hooks_daemon.daemon.branch_safety import TIER_MERGED
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, SEE_SUBMODULES, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
-from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs, remote_git_env
+from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs
 
 logger = logging.getLogger(__name__)
 
@@ -528,38 +530,6 @@ def proof_listing_timeout() -> float:
     return scaled_timeout(Timeout.GIT_CONTEXT, Timeout.GIT_REMOTE_PROOF_LISTING_MAX)
 
 
-def live_remote_default(
-    directory: Path, remote: str, *, budget: float | None = None
-) -> tuple[str | None, str]:
-    """``(branch, why)``: the branch ``remote``'s HEAD names right now, read live.
-
-    One ``git ls-remote --symref <remote> HEAD``; nothing is read from the clone's
-    cached ``refs/remotes/<remote>/HEAD``, which goes stale when the remote's default
-    moves. ``branch`` is None, with the reason in ``why``, when the remote cannot be
-    reached or names no branch. ``budget`` (seconds left of a shared allowance) caps
-    the call; none left means it is not made.
-    """
-    timeout = proof_listing_timeout() if budget is None else min(proof_listing_timeout(), budget)
-    if timeout <= 0:
-        return None, "no time is left for a remote read"
-    result = run_git(
-        directory,
-        "ls-remote",
-        "--symref",
-        remote,
-        "HEAD",
-        timeout=timeout,
-        env=remote_git_env(),
-    )
-    if result.returncode != 0:
-        return None, result.stderr.strip() or f"git ls-remote exited {result.returncode}"
-    for line in result.stdout.splitlines():
-        target, _, subject = line.removeprefix("ref: ").partition("\t")
-        if line.startswith("ref: ") and subject == "HEAD" and target.startswith(HEADS_PREFIX):
-            return target.removeprefix(HEADS_PREFIX), ""
-    return None, f"{remote} reports no default branch"
-
-
 def live_remote_listing(
     directory: Path, remote: str, names: list[str], *, timeout: float = Timeout.GIT_CONTEXT
 ) -> tuple[dict[str, str], list[str]]:
@@ -604,13 +574,10 @@ def unmerged_line_problem(
     kept = until_merged_reason(name, branches)
     if kept is None:
         return None
-    live, failures = live_remote_listing(directory, remote, [default])
-    default_tip = live.get(default)
+    live = live_heads(directory, remote, timeout=proof_listing_timeout())
+    default_tip = None if live is None else live.get(default)
     if default_tip is None:
-        return (
-            f"`{name}` {kept}, and the live tip of `{default}` on {remote} cannot be read"
-            f"{(' (' + '; '.join(failures) + ')') if failures else ''}"
-        )
+        return f"`{name}` {kept}, and the live tip of `{default}` on {remote} cannot be read"
     merged = run_git(
         directory,
         "merge-base",
@@ -871,7 +838,7 @@ def prove_remote_merged(
     remote default differs from the tracking default, or that it could not be read.
     That note never changes the decision (issue #485). The listing's budget is
     :func:`proof_listing_timeout`. ``default`` must be the remote's own live default
-    (:func:`live_remote_default`, read for every delete): a caller that took a cached or
+    (``branch_delete_decision.live_default_branch``, one read per run): a caller that took a cached or
     local ``main`` is refused here, so no remote-delete path can judge against a stale
     branch (Plan 00626), and an unreachable remote refuses every name.
     Every git call of the proof runs from the repository top level, resolved once, so
@@ -887,10 +854,36 @@ def prove_remote_merged(
             },
             evidence={},
         )
-    directory = Path(top.stdout.strip())
-    # The remote's default is read from the remote for every delete, whether
-    # ``branches.default`` names a branch or is ``auto``; never from the clone's cached
-    # ``refs/remotes/<remote>/HEAD``. A named default that the remote does not have is refused.
+    # The whole proof is one run: the remote is listed once (the default and every tip).
+    with live_read_run():
+        return _prove_from_top(
+            Path(top.stdout.strip()),
+            remote,
+            names,
+            default,
+            branches,
+            also_deleting,
+            clock,
+            remote_budget,
+        )
+
+
+def _prove_from_top(
+    directory: Path,
+    remote: str,
+    names: list[str],
+    default: str,
+    branches: BranchesConfig,
+    also_deleting: Collection[str],
+    clock: Callable[[], float],
+    remote_budget: float | None,
+) -> RemoteProof:
+    """:func:`prove_remote_merged` from the repository top level, inside one live-read run.
+
+    The remote's default is read from the remote for every delete, whether
+    ``branches.default`` names a branch or is ``auto``; never from the clone's cached
+    ``refs/remotes/<remote>/HEAD``. A named default that the remote does not have is refused.
+    """
     proof_started = None if remote_budget is None else clock()
 
     def left() -> float | None:
@@ -899,28 +892,7 @@ def prove_remote_merged(
             return None
         return remote_budget - (clock() - proof_started)
 
-    remote_default, why = live_remote_default(directory, remote, budget=left())
-    if remote_default != default:
-        if remote_default:
-            reason = (
-                f"`{default}` is not confirmed as {remote}'s default branch (its live default "
-                f"is `{remote_default}`; the default is read from {remote} for every delete, "
-                f"so use that branch or set `branches.default`)"
-            )
-        else:
-            reason = (
-                f"{remote}'s default branch could not be read live ({why or 'unknown'}), so "
-                f"`{default}` is not confirmed as it"
-            )
-        return RemoteProof(
-            tips={},
-            problems={
-                name: f"the remote tip of `{name}` could not be confirmed as merged: {reason}"
-                for name in names
-            },
-            evidence={},
-        )
-    # One listing of every branch of the remote serves the decision (holders and the
+    # ONE live read of the remote serves the default, the decision (holders and the
     # branches' own tips), the anchors' live check and the staleness note.
     listing_started = clock()
     spare = left()
@@ -941,6 +913,27 @@ def prove_remote_merged(
             problems={
                 name: f"the remote tip of `{name}` could not be confirmed as merged: "
                 f"{remote} could not be read live{_listing_cause(failures)}"
+                for name in names
+            },
+            evidence={},
+        )
+    remote_default = live_default_branch(directory, remote, timeout=listing_timeout)
+    if remote_default != default:
+        if remote_default:
+            reason = (
+                f"`{default}` is not confirmed as {remote}'s default branch (its live default "
+                f"is `{remote_default}`; the default is read from {remote} for every delete, "
+                f"so use that branch or set `branches.default`)"
+            )
+        else:
+            reason = (
+                f"{remote}'s default branch could not be read live ({remote} reports no "
+                f"default branch), so `{default}` is not confirmed as it"
+            )
+        return RemoteProof(
+            tips={},
+            problems={
+                name: f"the remote tip of `{name}` could not be confirmed as merged: {reason}"
                 for name in names
             },
             evidence={},

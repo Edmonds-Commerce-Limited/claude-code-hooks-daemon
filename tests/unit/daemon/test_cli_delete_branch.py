@@ -120,6 +120,33 @@ def _line_repo(tmp_path: Path, *, merged: bool) -> Path:
     return path
 
 
+class TestTheRouteARefusedTypedDeleteNamesWorks:
+    """`git branch -d merged-feature` is refused and points here; this must delete it."""
+
+    def test_an_ordinary_merged_feature_branch_is_deleted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("sys.stdin", io.StringIO())
+        repo = tmp_path / "featurerepo"
+        repo.mkdir()
+        (repo / ".claude" / "hooks-daemon").mkdir(parents=True)
+        _git(repo, "init", "-b", "main")
+        bare = tmp_path / "featurerepo-origin.git"
+        _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
+        _commit(repo, "base.txt", "base\n", "Initial commit")
+        _git(repo, "checkout", "-b", "merged-feature")
+        _commit(repo, "feature.txt", "feature\n", "Feature work")
+        _git(repo, "checkout", "main")
+        _git(repo, "merge", "--no-ff", "-m", "Merge merged-feature", "merged-feature")
+        _git(repo, "push", "-q", "origin", "main")
+
+        exit_code = cmd_delete_branch(_args(repo, branches=["merged-feature"]))
+
+        assert exit_code == 0
+        assert "merged-feature" not in _git(repo, "branch", "--list")
+
+
 class TestIntegrationLines:
     """A declared integration line or release/* branch is kept until the default holds it."""
 

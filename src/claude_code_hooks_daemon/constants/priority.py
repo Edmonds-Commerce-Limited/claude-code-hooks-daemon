@@ -498,8 +498,11 @@ class Priority:
     # ALLOW never ends the chain).
     BRANCH_POOL_PRESSURE_ADVISOR = 20
 
-    # Plan 00665: a commit on a detached HEAD is refused (a terminal deny).
-    DETACHED_HEAD_COMMIT_GUARD = 22
+    # Plan 00665: a commit on a detached HEAD is refused (a terminal deny). A
+    # safety-band git-workflow guard, so it shares 20 with GIT_BRANCH/GIT_STASH and
+    # runs after destructive_git (10): a destructive command is refused for its own,
+    # more specific reason first.
+    DETACHED_HEAD_COMMIT_GUARD = 20
 
     # Plan 00602: judges a foreground Bash call's length by shape. Same band
     # as the other Bash workflow guards; it shares no shapes with them.

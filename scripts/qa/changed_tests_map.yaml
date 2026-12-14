@@ -29,6 +29,9 @@ rules:
   - path_glob: "src/claude_code_hooks_daemon/skills/**/*.md"
     tests: [tests/unit/scripts/test_shipped_skill_docs_no_concrete_paths.py]
     why: it checks no shipped skill doc names a concrete checkout path
+  - path_glob: "src/claude_code_hooks_daemon/**/*.md"
+    tests: [tests/unit/test_messages_suggest_no_refused_forms.py]
+    why: it checks no shipped message or guidance document suggests a refused form
   - path_glob: ".claude/skills/**/*.md"
     tests: [tests/unit/scripts/test_shipped_skill_docs_no_concrete_paths.py]
     why: it checks no deployed skill doc names a concrete checkout path

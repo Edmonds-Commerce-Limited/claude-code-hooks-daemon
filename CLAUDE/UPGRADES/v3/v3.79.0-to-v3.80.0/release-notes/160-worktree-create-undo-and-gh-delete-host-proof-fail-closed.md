@@ -14,8 +14,8 @@
   as before. A `file://` URL is no longer accepted as a hosted remote for the proof.
 - The `ssh -G` host proof is asked with the user and port the remote URL names, as git's ssh gets them, so a
   `Match user` block in the ssh config is judged as it applies to the connection git makes.
-- A remote branch delete through `git push` is allowed only as exactly one plain `git push <remote> --delete <branch>`
-  command (or `-d`, or the `:<branch>` form): a git option before `push`, an environment assignment, a wrapper, a
-  chain, a pipe or a redirect makes it refused, and the refusal prints the canonical form.
-- If a delete command that used to be accepted is now refused as unjudgeable, use the canonical `gh` form against an
-  HTTPS remote, or remove the ssh override.
+- The host proof above decides only whether a refusal can name the branch: a typed remote branch delete, through
+  `git push` or `gh`, is refused in every spelling, the plain `git push <remote> --delete <branch>` included
+  (callout 164).
+- Delete a remote branch with `hooks-daemon delete-branch --remote-only <name>`, which proves the branch against the
+  live remote and holds a lease on the proven tip.

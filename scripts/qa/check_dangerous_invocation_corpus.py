@@ -118,8 +118,11 @@ def _text(row: dict[str, object], key: str) -> str:
     return "" if value is None else str(value).strip()
 
 
-def real_chain_verdict() -> VerdictFn:
+def real_chain_verdict(repo_root: Path = _REPO_ROOT) -> VerdictFn:
     """Build the project's REAL configured chain and return a verdict function.
+
+    ``repo_root`` is the repository the chain reads its config and HEAD from; a
+    test passes a fixture repo so the verdict never depends on the checkout's HEAD.
 
     Deliberately the configured set rather than the defaults: a corpus scored
     against default-enabled handlers would describe a daemon nobody runs.
@@ -134,7 +137,7 @@ def real_chain_verdict() -> VerdictFn:
     from claude_code_hooks_daemon.handlers.registry import HandlerRegistry
     from claude_code_hooks_daemon.utils.usage_pause import synthetic_session_exemption
 
-    config_path = _REPO_ROOT / ".claude" / "hooks-daemon.yaml"
+    config_path = repo_root / ".claude" / "hooks-daemon.yaml"
     if not ProjectContext.is_initialized():
         ProjectContext.initialize(config_path)
     config = Config.model_validate(ConfigLoader.load(config_path))
@@ -144,7 +147,7 @@ def real_chain_verdict() -> VerdictFn:
     registry.register_all(
         router,
         config=_build_handler_config_mapping(config),
-        workspace_root=_REPO_ROOT,
+        workspace_root=repo_root,
         project_languages=config.daemon.languages,
         project_exclude_paths=config.daemon.exclude_paths,
         plan_workflow=config.plan_workflow,
@@ -164,7 +167,7 @@ def real_chain_verdict() -> VerdictFn:
                     "tool_name": "Bash",
                     "tool_input": {"command": command},
                     "session_id": _SESSION_ID,
-                    "cwd": str(_REPO_ROOT),
+                    "cwd": str(repo_root),
                 },
             )
         return outcome.result.decision is not Decision.ALLOW, outcome.decided_by or ""

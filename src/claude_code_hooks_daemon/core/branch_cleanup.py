@@ -48,6 +48,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     decide_deletions,
     detach_for_delete,
     live_heads,
+    live_read_run,
     standard_refusals,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
@@ -235,8 +236,24 @@ def merge_target_qualifies(target: str | None, config: BranchesConfig, default: 
     return target == default or matches_any_glob(target, config.integration_lines)
 
 
+#: ``git show-ref --verify --quiet`` exits with this when the ref is not there.
+_REF_ABSENT: Final = 1
+
+
+def _ref_status(repo: Path, ref: str) -> bool | None:
+    """True when ``ref`` exists, False when git says it does not, None when git could not say.
+
+    A timed-out or failed ``show-ref`` is not the answer "absent": a loaded host makes it
+    happen, and reading it as absence would report a branch still there as deleted.
+    """
+    code = run_git(repo, "show-ref", "--verify", "--quiet", ref).returncode
+    if code == 0:
+        return True
+    return False if code == _REF_ABSENT else None
+
+
 def _ref_exists(repo: Path, ref: str) -> bool:
-    return run_git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 0
+    return _ref_status(repo, ref) is True
 
 
 def default_targets(repo: Path, config: BranchesConfig, default: str) -> list[str]:
@@ -1078,13 +1095,20 @@ def clear_release_ledger(repo: Path, config: BranchesConfig, name: str) -> str |
 
     The entry names a branch that is gone, so it is released with it. A ledger that
     cannot be read or written is logged and returned for the report; it never blocks
-    the delete (already done) and never pretends the entry was cleared.
+    the delete (already done) and never pretends the entry was cleared. None means there
+    is nothing to report: not a release branch, no entry to clear (logged), or cleared and
+    pushed; every caller appends the note only when it is not None.
     """
     if not matches_any_glob(name, [RELEASE_GLOB]):
         return None
     try:
         written = clear_active_wip(repo, name, "branch-cleanup", remote=config.remote)
-    except ActiveWipNotLedgered:
+    except ActiveWipNotLedgered as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{name} has no active-wip entry, so there is nothing to clear for it",
+        )
         return None
     except ActiveWipError as exc:
         logger.warning("branch cleanup: the active-wip entry of %s was not cleared: %s", name, exc)
@@ -1114,8 +1138,10 @@ def clear_merged_ledger_entries(
     ledger is read once for the whole batch. A ledger that cannot be read or written is
     reported, never raised: the delete route that follows fails closed on it anyway.
     """
-    # Entries whose branch is gone, or whose live remote tip the configured default holds,
-    # clear themselves on every route, so they stop charging the cap.
+    # Entries whose live remote tip the default holds clear themselves on every route, so
+    # they stop charging the cap. Under ``auto`` the default is the live remote HEAD, read in
+    # the same live read as the proof: the caller's ``default`` may come from a tracking HEAD
+    # that is stale, so only a repository with no remote uses it (below).
     orphans = clear_orphaned_ledger_entries(repo, remote=config.remote, default=config.default)
     if not names:
         return list(orphans.problems)
@@ -1642,10 +1668,11 @@ def clean_sweep(
             f"{_proof_words(remote_evidence.get(name), default)})"
             for name, tip in remote_tips.items()
         ]
-        for name in proven:
-            advice = remote_delete_advice(repo, config, default, name)
-            if advice is not None and name not in remote_tips:
-                commands.append(advice)
+        with live_read_run():
+            for name in proven:
+                advice = remote_delete_advice(repo, config, default, name)
+                if advice is not None and name not in remote_tips:
+                    commands.append(advice)
         return CleanupReport(
             skipped=tuple(skipped),
             commands=tuple(commands),
@@ -1731,7 +1758,7 @@ def _apply_in_batches(
             outcome.remaining += [
                 name
                 for name in pending
-                if name in plan.remote_tips or _ref_exists(plan.repo, branch_ref(name))
+                if name in plan.remote_tips or _ref_status(plan.repo, branch_ref(name)) is not False
             ]
             break
     needs_resume = bool(outcome.remaining)
@@ -1816,8 +1843,17 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
     for name in batch:
         if name not in plan.proven:
             continue
-        if not _ref_exists(repo, branch_ref(name)):
+        present = _ref_status(repo, branch_ref(name))
+        if present is False:
             outcome.skipped.append(f"{name}: already deleted")
+            continue
+        if present is None:
+            # Fail closed, and say so: the branch stays and the next run retries it.
+            outcome.skipped.append(
+                f"{name}: its existence could not be checked (git timed out or failed), "
+                "so it was kept"
+            )
+            outcome.remaining.append(name)
             continue
         # Ledgered since the plan was made: neither its worktree nor it is removed.
         kept_by_ledger = next((why for why in (check(name) for check in refusals) if why), None)
@@ -1937,10 +1973,11 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             )
             for name in gone
         ]
-    for name in deleted:
-        advice = remote_delete_advice(repo, config, plan.default, name)
-        if advice is not None and name not in tips:
-            outcome.commands.append(advice)
+    with live_read_run():
+        for name in deleted:
+            advice = remote_delete_advice(repo, config, plan.default, name)
+            if advice is not None and name not in tips:
+                outcome.commands.append(advice)
 
 
 def _remote_tips_still_allowed(

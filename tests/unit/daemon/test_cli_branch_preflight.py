@@ -283,7 +283,7 @@ def test_the_preflight_lists_a_stale_ledger_entry_and_the_non_branch_refs(
     _git(project, "update-ref", "refs/hooks-daemon/extra", _git(project, "rev-parse", "HEAD"))
     _run(project, "fresh")
     out = capsys.readouterr().out
-    assert "ghost: the branch is gone" in out
+    assert "ghost: absent here; the remote could not be read" in out
     assert "1 non-branch ref under refs/hooks-daemon/" in out
 
 
@@ -294,7 +294,15 @@ def test_json_carries_the_ledger_hygiene(
     add_active_wip(project, "ghost", "seat-a", "was in progress", remote="origin")
     _run(project, "--json")
     hygiene = json.loads(capsys.readouterr().out)["ledger_hygiene"]
-    assert hygiene["stale_entries"] == [{"branch": "ghost", "reason": "the branch is gone"}]
+    assert hygiene["stale_entries"] == [
+        {
+            "branch": "ghost",
+            "reason": (
+                "absent here; the remote could not be read, "
+                "so whether another clone holds it is unknown"
+            ),
+        }
+    ]
     # The remote of this project is unreachable, so its refs are unknown, not clean.
     assert hygiene["non_branch_refs"]["count"] == 0
     assert hygiene["non_branch_refs"]["refs"] == []

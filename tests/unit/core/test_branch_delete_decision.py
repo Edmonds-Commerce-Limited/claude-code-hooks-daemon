@@ -110,6 +110,7 @@ class World:
             scope=scope,
             live_tips=heads,
             live_check=live_check,
+            refusals=(),
         )
 
     def worktree(self, name: str) -> Path:
@@ -245,6 +246,7 @@ def test_a_stale_tracking_ref_for_a_typed_holder_is_refused(world: World) -> Non
         ["small"],
         scope=Scope.LOCAL,
         live_tips=heads,
+        refusals=(),
     )["small"]
     assert not verdict.allowed
 
@@ -333,6 +335,7 @@ def test_stale_holder_is_refused(world: World) -> None:
         ["feat"],
         scope=Scope.LOCAL,
         live_tips=heads,
+        refusals=(),
     )
     assert not out["feat"].allowed
 

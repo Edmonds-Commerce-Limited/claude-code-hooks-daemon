@@ -62,6 +62,8 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     DeleteDecision,
     Scope,
     decide_deletions,
+    has_no_remote,
+    live_heads,
     standard_refusals,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
@@ -71,6 +73,7 @@ from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_nam
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_side import (
     ClassifiedWorktree,
+    LiveHeadsFn,
     WorktreeSide,
     classify_listing,
     holds_other_side_records,
@@ -129,6 +132,8 @@ class GitResult(Protocol):
 #: refusal rule below tests `!= 0`, so a collection failure can never be read
 #: as "nothing to lose" no matter which rule sees it first.
 UNKNOWN_COUNT = -1
+
+_REMOTES_PREFIX: Final[str] = "refs/remotes/"
 
 #: `git status --porcelain` prefixes each path with two status characters and a
 #: space (`A  path`, `?? path`).
@@ -271,6 +276,53 @@ def proof_base_ref(
     return remote_ref if probe.returncode == 0 else base_branch
 
 
+class LiveReads:
+    """One read of each remote's branch tips per run: the first answer is kept, a failure too.
+
+    A :data:`LiveHeadsFn`. Merged means an ancestor of the LIVE default, so the remote is
+    asked rather than trusted from the last fetch; asking once keeps a run on one view of
+    the remote and spends one network call however many worktrees it judges.
+    """
+
+    def __init__(self, repo_root: Path, *, timeout: float = Timeout.GIT_LS_REMOTE) -> None:
+        self._repo_root = repo_root
+        self._timeout = timeout
+        self._reads: dict[str, Mapping[str, str] | None] = {}
+
+    def __call__(self, remote: str) -> Mapping[str, str] | None:
+        """``remote``'s branch tips now, or None when it cannot be read."""
+        if remote not in self._reads:
+            self._reads[remote] = live_heads(self._repo_root, remote, timeout=self._timeout)
+        return self._reads[remote]
+
+    @property
+    def unread(self) -> bool:
+        """True when any remote asked about could not be read."""
+        return any(heads is None for heads in self._reads.values())
+
+
+def live_base_ref(
+    repo_root: Path, base: str, live_fn: LiveHeadsFn, *, run_fn: RunGit = run_git
+) -> str | None:
+    """The ref worktrees are counted against: the default's LIVE tip, or None when unproven.
+
+    A base that is not a remote-tracking ref (no remote, or never fetched) is returned
+    as it is. For ``refs/remotes/<remote>/<branch>`` the answer is the commit the remote
+    reports for that branch now, so a tracking ref that lags the remote, or holds a commit
+    the remote dropped, proves nothing. None when the remote cannot be read, lacks the
+    branch, or reports a commit this clone does not have (fetch first).
+    """
+    if not base.startswith(_REMOTES_PREFIX):
+        return base
+    remote, _, branch = base.removeprefix(_REMOTES_PREFIX).partition("/")
+    heads = live_fn(remote)
+    tip = None if heads is None else heads.get(branch)
+    if tip is None:
+        return None
+    known = run_fn(repo_root, "cat-file", "-e", f"{tip}^{{commit}}")
+    return tip if known.returncode == 0 else None
+
+
 #: Deletes a branch and returns None, or returns the reason it was kept.
 DeleteBranchFn = Callable[[Path, str], "str | None"]
 
@@ -303,11 +355,17 @@ def decided_branch_delete(repo_root: Path, branch: str) -> str | None:
 
 
 def landed_proof_fn(
-    repo_root: Path, targets: Sequence[str], *, config: BranchesConfig | None = None
+    repo_root: Path,
+    targets: Sequence[str],
+    *,
+    config: BranchesConfig | None = None,
+    live_heads_fn: LiveHeadsFn | None = None,
 ) -> LandedFn:
     """A :data:`LandedFn` asking the one branch delete decision (:mod:`branch_delete_decision`).
 
-    The last target is the default branch. The decision reads the live default; a remote
+    The last target is the default branch. The remote is read once through
+    ``live_heads_fn`` (a :class:`LiveReads` of this repository by default) and the map is
+    handed to every decision, so however many branches are asked it is one listing; a remote
     that cannot be read leaves every branch unproven. A protected, exempt, release or
     active-wip branch, and one whose ledger cannot be read, are unproven. The reaper
     deletes no remote ref.
@@ -321,9 +379,16 @@ def landed_proof_fn(
     branches = config or Config.load_or_default(Config.project_config_path(repo_root)).branches
     default = targets[-1].removeprefix(f"refs/remotes/{branches.remote}/")
     refusals = standard_refusals(repo_root, remote=branches.remote)
+    read_live = live_heads_fn if live_heads_fn is not None else LiveReads(repo_root)
 
     def landed(branch: str) -> LandedProof | None:
         decision: DeleteDecision | None = None
+        # A repository with no remote has no live default to read: the decision then
+        # proves against the local default itself.
+        local_only = has_no_remote(repo_root)
+        live = None if local_only else read_live(branches.remote)
+        if live is None and not local_only:
+            return None
         try:
             decision = decide_deletions(
                 repo_root,
@@ -331,6 +396,7 @@ def landed_proof_fn(
                 default,
                 [branch],
                 scope=Scope.LOCAL,
+                live_tips=live,
                 refusals=refusals,
             ).get(branch)
         except GIT_COMMAND_ERRORS as exc:
@@ -410,6 +476,9 @@ class WorktreeState:
     #: For a detached worktree, the newest commit only its HEAD reflog holds (#677): ""
     #: when none, None when the reflog could not be read. Read only when detached.
     reflog_unheld: str | None = ""
+    #: True when the default's live tip could not be read (the remote was unreadable, or
+    #: reports a commit this clone lacks): the counts are then unknown and nothing is proven.
+    base_unread: bool = False
 
     def landed_at_tip(self) -> bool:
         """Whether :attr:`landed` proves the tip this state was read at, with counts read."""
@@ -443,7 +512,15 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
     # collection failure into a deletion.
     # A delete-branch proof for this exact tip clears both commit rules (#596).
     proven = state.landed_at_tip()
-    if state.commits_ahead_of_base != 0 and not proven:
+    if state.base_unread:
+        problems.append(
+            Problem(
+                KeepReason.UNMERGED,
+                "the remote default could not be read live (remote unread), so nothing "
+                "proves its commits are merged",
+            )
+        )
+    elif state.commits_ahead_of_base != 0 and not proven:
         problems.append(
             Problem(
                 KeepReason.UNMERGED,
@@ -453,7 +530,7 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
             )
         )
 
-    if state.unlanded_patches != 0 and not proven:
+    if state.unlanded_patches != 0 and not proven and not state.base_unread:
         problems.append(
             Problem(
                 KeepReason.UNMERGED,
@@ -702,11 +779,18 @@ def collect_worktree_states(
     process_cwds_fn: ProcessCwdsFn = default_process_cwds,
     age_fn: WorktreeAgeFn = default_worktree_age,
     landed_fn: LandedFn | None = None,
+    live_heads_fn: LiveHeadsFn | None = None,
 ) -> tuple[WorktreeState, ...]:
     """Read each agent worktree's state from git, `/proc` and the filesystem.
 
     ``landed_fn`` (see :func:`landed_proof_fn`) is asked only for a branch with
     commits ahead of the base or patches git cherry cannot find; None asks nothing.
+
+    A ``base_branch`` that is a remote-tracking ref is replaced, for the counts and
+    ``git cherry``, by the commit the remote reports for that branch NOW
+    (:func:`live_base_ref`, one read through ``live_heads_fn``): the ref as last fetched
+    may hold a commit the remote has dropped. When that live tip cannot be had the counts
+    are :data:`UNKNOWN_COUNT` and ``base_unread`` is set: nothing is proven.
 
     Read-only: this asks questions and removes nothing. Pair it with
     :func:`is_reapable` to decide, and leave acting to an explicit caller.
@@ -726,8 +810,18 @@ def collect_worktree_states(
     # One /proc scan serves every worktree in this run, not one per worktree.
     process_cwds = process_cwds_fn()
 
+    entries = _worktree_entries(classified, repo_root)
+    judged_base: str | None = base_branch
+    if any(entry.side is WorktreeSide.LIVE for entry in entries):
+        judged_base = live_base_ref(
+            repo_root,
+            base_branch,
+            live_heads_fn if live_heads_fn is not None else LiveReads(repo_root),
+            run_fn=run_fn,
+        )
+
     states = []
-    for entry in _worktree_entries(classified, repo_root):
+    for entry in entries:
         path = entry.path
         if entry.side is not WorktreeSide.LIVE:
             # Its path only looks missing from here. No git call is made at it, and
@@ -751,8 +845,11 @@ def collect_worktree_states(
         allowed = worktree_status_seconds_allowed()
         status = run_worktree_status(run_fn, path)
         uncommitted = _work_paths(status, repo_root, run_fn, allowed)
-        ahead = _count(run_fn(path, "rev-list", "--count", f"{base_branch}..HEAD"))
-        unlanded = _unlanded(run_fn(path, "cherry", base_branch, "HEAD"))
+        if judged_base is None:
+            ahead = unlanded = UNKNOWN_COUNT
+        else:
+            ahead = _count(run_fn(path, "rev-list", "--count", f"{judged_base}..HEAD"))
+            unlanded = _unlanded(run_fn(path, "cherry", judged_base, "HEAD"))
         diverged = ahead != 0 or unlanded != 0
         states.append(
             WorktreeState(
@@ -775,9 +872,13 @@ def collect_worktree_states(
                 ),
                 landed=(
                     landed_fn(entry.branch)
-                    if landed_fn is not None and entry.branch is not None and diverged
+                    if landed_fn is not None
+                    and entry.branch is not None
+                    and diverged
+                    and judged_base is not None
                     else None
                 ),
+                base_unread=judged_base is None,
             )
         )
     return tuple(states)
@@ -808,8 +909,13 @@ def reap_worktree(
     dry_run: bool = False,
     proof: WorktreeProof | None = None,
     delete_branch_fn: DeleteBranchFn | None = None,
+    live_heads_fn: LiveHeadsFn | None = None,
 ) -> ReapOutcome:
     """Remove one worktree and its branch, if the predicate cleared it.
+
+    A remote-tracking ref holds a commit only while it equals its remote's live tip
+    (``live_heads_fn``, a fresh :class:`LiveReads` by default; a run passes its own so
+    the remote is read once). A commit only a stale ref holds keeps the worktree.
 
     ``delete_branch_fn`` deletes the branch of a worktree with no landed proof and
     returns None, or the reason it was kept; the default is
@@ -890,7 +996,12 @@ def reap_worktree(
             )
     # The removal deletes the worktree's own HEAD, reflog and per-worktree refs, so a
     # commit only they hold is read last, the way a prune reads it, and keeps it.
-    unique = unique_commit_reason(repo_root, state.path, timeout=removal_budget)
+    unique = unique_commit_reason(
+        repo_root,
+        state.path,
+        timeout=removal_budget,
+        live_heads_fn=live_heads_fn if live_heads_fn is not None else LiveReads(repo_root),
+    )
     if unique is not None:
         return ReapOutcome(
             state.name,

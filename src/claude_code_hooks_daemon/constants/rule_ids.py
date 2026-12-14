@@ -118,7 +118,7 @@ class RuleID:
     #: git filter-branch / filter-repo — rewrites every commit in the history.
     GIT_FILTER_HISTORY: str = "R-GIT-FILTER-HISTORY"
 
-    #: git push --delete / git push <remote> :<name> — deletes a ref on the remote; human only.
+    #: git push --delete / git push <remote> :<name> — deletes a ref on the remote; refused as typed, use delete-branch --remote-only.
     GIT_PUSH_DELETE_REMOTE: str = "R-GIT-PUSH-DELETE-REMOTE"
 
     #: A git command that may destroy changes and that no specific rule could name

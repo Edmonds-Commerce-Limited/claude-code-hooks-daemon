@@ -30,6 +30,7 @@ import asyncio
 import datetime
 import difflib
 import fcntl
+import functools
 import importlib.util
 import json
 import logging
@@ -46,7 +47,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Final, Literal, TextIO, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, ParamSpec, TextIO, cast
 
 logger = logging.getLogger(__name__)
 
@@ -7005,6 +7006,25 @@ def _branches_config(repo: Path) -> BranchesConfig:
     return Config.load_or_default(Config.project_config_path(repo)).branches
 
 
+_CommandParams = ParamSpec("_CommandParams")
+
+
+def _one_live_read_run(
+    command: Callable[_CommandParams, int],
+) -> Callable[_CommandParams, int]:
+    """Run ``command`` inside one live-read run, so it asks the remote once however many
+    branches or worktrees it judges."""
+    from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run
+
+    @functools.wraps(command)
+    def run(*args: _CommandParams.args, **kwargs: _CommandParams.kwargs) -> int:
+        with live_read_run():
+            return command(*args, **kwargs)
+
+    return run
+
+
+@_one_live_read_run
 def cmd_branch_sweep(args: argparse.Namespace) -> int:
     """Report every branch by state, actionable groups first (Plan 00558 Task 2.2).
 
@@ -8124,7 +8144,7 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
         print(f"ERROR: branch-sweep --clean could not run for {repo}: {e}", file=sys.stderr)
         return 1
     lines = branch_cleanup.render(report)
-    for line in lines or ["Nothing to clean: no merged or patch-equivalent local branch."]:
+    for line in lines or ["Nothing to clean: no merged local branch."]:
         print(line)
     return 0
 
@@ -8617,6 +8637,7 @@ def cmd_branch_reject_report(args: argparse.Namespace) -> int:
     return 0
 
 
+@_one_live_read_run
 def cmd_delete_branch(args: argparse.Namespace) -> int:
     """Delete local branches only when their safety can be proven (Plan 00206).
 
@@ -11988,6 +12009,7 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+@_one_live_read_run
 def cmd_worktree_reap(
     args: argparse.Namespace,
     *,
@@ -15947,7 +15969,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_delete_branch = subparsers.add_parser(
         "delete-branch",
         help="Delete local branches only when their safety can be proven "
-        "(try 'git branch -d' first — this is the fallback for when it refuses)",
+        "(the one supported way to delete a branch; a typed `git branch -d` is refused)",
     )
     parser_delete_branch.add_argument(
         "branches",
@@ -15978,7 +16000,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Delete the named REMOTE branch(es) instead of local ones, each only when "
         "the remote-delete proof accepts it (merged into the default or an integration "
-        "line, or holding no file found nowhere else), under a lease on the proven tip; "
+        "line), under a lease on the proven tip; "
         "or, for a branch whose pull request closed unmerged, when a remote-scope "
         f"no-value verdict (`branch-reject request <name> --remote-only {REASONS_ARGUMENT}`) covers exactly "
         "its remote tip",
@@ -15992,7 +16014,7 @@ def build_parser() -> argparse.ArgumentParser:
         "of --approval-team replied `delete <branch>` to a thread whose headline names the "
         "remote, the branch and the full 40-hex tip (or posted `approve-delete <remote> "
         "<branch> <40-hex tip>`). Deletes that one unmerged published "
-        "branch at exactly that tip, once, when another remote branch holds the tip; no "
+        "branch at exactly that tip, once, under a lease on that tip; no "
         "backup ref is made",
     )
     parser_delete_branch.add_argument(
@@ -16156,7 +16178,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_branch_sweep.add_argument(
         "--clean",
         action="store_true",
-        help="Plan the removal of every merged and patch-equivalent branch: prints each one "
+        help="Plan the removal of every merged branch: prints each one "
         "with its proof and deletes nothing. Add --apply to delete",
     )
     parser_branch_sweep.add_argument(

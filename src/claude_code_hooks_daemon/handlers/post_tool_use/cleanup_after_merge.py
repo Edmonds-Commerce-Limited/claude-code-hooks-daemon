@@ -8,7 +8,7 @@ commit the target now holds and reports one line (branch, short tip, the branch
 that holds it; no restore command); ``act`` is the default; ``advise`` prints the delete command; ``off`` is silent. A worktree is
 never removed here (a holding worktree with scratch gets the human
 ``worktree-reap --reap --only <name>`` line instead of ``git worktree remove``),
-and a patch-equivalent branch is left to ``branch-sweep --clean``.
+and a patch-equivalent branch is open work, not merged: no route deletes it.
 """
 
 from __future__ import annotations
@@ -243,9 +243,8 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             f"`{daemon_cli_command_for_docs('worktree-reap', '--reap', '--only', '<name>')}` "
             "instead, to delete the scratch permanently and remove the "
             "worktree (this handler deletes nothing). A patch-equivalent branch "
-            "is left "
-            f"to `{daemon_cli_command_for_docs('branch-sweep', '--clean')}`, which deletes only what "
-            "its proof shows loses nothing. The remote delete is never run here: the "
+            "is open work: it is never cleaned, and goes through "
+            "`branch-reject` when nobody wants it. The remote delete is never run here: the "
             f"line points at `{daemon_cli_command_for_docs('branch-sweep', '--clean', '--remote')}`, "
             "which proves it against the remote and deletes it.\n"
         )

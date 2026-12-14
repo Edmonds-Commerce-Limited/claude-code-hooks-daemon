@@ -96,6 +96,51 @@ class TestAcceptsTheFix:
         )
 
 
+class TestWrapperTrustIsKeyedByFile:
+    _CODE = """
+        def _remote_budget():
+            return 5
+
+        def sync(cwd):
+            run_git(cwd, "fetch", "x", timeout=_remote_budget())
+        """
+
+    def test_a_same_named_function_in_another_file_is_not_trusted(self, tmp_path: Path) -> None:
+        assert len(_scan(tmp_path, self._CODE)) == 1
+
+    def test_the_wrapper_in_its_real_file_is_trusted(self, tmp_path: Path) -> None:
+        module = tmp_path / "core" / "active_wip.py"
+        module.parent.mkdir()
+        module.write_text(textwrap.dedent(self._CODE), encoding="utf-8")
+        violations, _ = checker.scan_file(module, tmp_path)
+        assert violations == []
+
+    def test_a_wrapper_imported_from_its_real_file_is_trusted(self, tmp_path: Path) -> None:
+        assert not _scan(
+            tmp_path,
+            """
+            from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
+
+            def sync(cwd):
+                run_git(cwd, "fetch", "x", timeout=branch_metadata_timeout())
+            """,
+        )
+
+    def test_a_wrapper_defined_locally_under_the_wrong_file_is_not_trusted(
+        self, tmp_path: Path
+    ) -> None:
+        assert _scan(
+            tmp_path,
+            """
+            def branch_metadata_timeout():
+                return 5
+
+            def sync(cwd):
+                run_git(cwd, "fetch", "x", timeout=branch_metadata_timeout())
+            """,
+        )
+
+
 class TestSingleVerbCalls:
     @pytest.mark.parametrize("verb", ["commit", "fetch", "push"])
     def test_a_fixed_budget_on_a_hard_failing_verb_is_reported(

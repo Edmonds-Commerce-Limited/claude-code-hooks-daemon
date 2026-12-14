@@ -36,7 +36,7 @@ import shlex
 import subprocess
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePath
@@ -912,10 +912,51 @@ def _reflog_ids(
     return texts
 
 
+#: The remote's branch tips as one read of it returns them, asked by remote name;
+#: None when the remote cannot be read.
+LiveHeadsFn = Callable[[str], Mapping[str, str] | None]
+
+_REMOTES_PREFIX = "refs/remotes/"
+
+
+def _stale_tracking_refs(
+    repo: Path, timeout: float, live_heads_fn: LiveHeadsFn
+) -> tuple[str, ...] | str:
+    """The remote-tracking refs that are not at their remote's live tip, or why git failed.
+
+    A tracking ref as last fetched is a memory of the remote, not a holder: it counts
+    only while it equals what the remote reports now. A remote that cannot be read
+    leaves every one of its refs stale.
+    """
+    listing = run_git(
+        repo,
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        _REMOTES_PREFIX.rstrip("/"),
+        timeout=timeout,
+    )
+    if listing.returncode != 0:
+        return f"its remote-tracking refs could not be listed ({listing.stderr.strip()[:200]})"
+    stale: list[str] = []
+    for line in listing.stdout.splitlines():
+        sha, _, ref = line.partition(" ")
+        remote, _, branch = ref.removeprefix(_REMOTES_PREFIX).partition("/")
+        heads = live_heads_fn(remote)
+        if heads is None or heads.get(branch) != sha:
+            stale.append(ref)
+    return tuple(stale)
+
+
 def _rev_list_unheld(
-    repo: Path, commits: tuple[str, ...], timeout: float
+    repo: Path,
+    commits: tuple[str, ...],
+    timeout: float,
+    not_holders: Sequence[str] = (),
 ) -> subprocess.CompletedProcess[str]:
-    """``git rev-list`` printing each of ``commits`` that no ordinary ref reaches."""
+    """``git rev-list`` printing each of ``commits`` that no ordinary ref reaches.
+
+    ``not_holders`` are full ref names that do not count as holders.
+    """
     return run_git(
         repo,
         "rev-list",
@@ -925,6 +966,7 @@ def _rev_list_unheld(
         # line, so the second --not turns the ids positive again.
         "--not",
         *(f"--exclude={prefix}*" for prefix in _PER_WORKTREE_REFS),
+        *(f"--exclude={ref}" for ref in not_holders),
         "--glob=refs/*",
         "--not",
         "--stdin",
@@ -933,7 +975,13 @@ def _rev_list_unheld(
     )
 
 
-def unique_commit_reason(repo: Path, worktree: Path, *, timeout: float) -> str | None:
+def unique_commit_reason(
+    repo: Path,
+    worktree: Path,
+    *,
+    timeout: float,
+    live_heads_fn: LiveHeadsFn | None = None,
+) -> str | None:
     """Why removing a linked worktree could lose a commit, or None when it cannot.
 
     A removal deletes the registration's HEAD, HEAD reflog and per-worktree refs
@@ -941,6 +989,11 @@ def unique_commit_reason(repo: Path, worktree: Path, *, timeout: float) -> str |
     same question of the same data (:func:`_admin_commits`, then one ``rev-list``):
     does any commit they name lack a holder among the ordinary refs. Anything git
     cannot answer counts as a reason to keep the worktree.
+
+    With ``live_heads_fn`` a remote-tracking ref is a holder only when it equals its
+    remote's live tip; one that lags or leads the remote (a commit the remote has since
+    dropped) holds nothing, and an unread remote holds nothing. Without it every ref
+    counts, as before: a caller with no time for a network read.
     """
     found = run_git(worktree, "rev-parse", "--absolute-git-dir", timeout=timeout)
     admin = found.stdout.strip()
@@ -957,7 +1010,13 @@ def unique_commit_reason(repo: Path, worktree: Path, *, timeout: float) -> str |
         return f"its HEAD, reflog or per-worktree refs could not be read ({exc})"
     if not commits:
         return None
-    listed = _rev_list_unheld(repo, commits, timeout)
+    stale: tuple[str, ...] = ()
+    if live_heads_fn is not None:
+        found_stale = _stale_tracking_refs(repo, timeout, live_heads_fn)
+        if isinstance(found_stale, str):
+            return found_stale
+        stale = found_stale
+    listed = _rev_list_unheld(repo, commits, timeout, stale)
     if listed.returncode != 0:
         return f"its commits could not be checked ({listed.stderr.strip()[:200]})"
     unheld = [sha for sha in commits if sha in set(listed.stdout.split())]

@@ -344,7 +344,7 @@ class TestDefensivePaths:
         assert result.decision == Decision.ALLOW
         assert result.context == []
 
-    def test_agent_pull_diverged_mentions_rebase(self) -> None:
+    def test_agent_pull_diverged_suggests_no_rebase(self) -> None:
         with (
             patch(_ROOT, return_value=_FAKE_ROOT),
             patch(_FETCH, return_value=True),
@@ -353,7 +353,7 @@ class TestDefensivePaths:
             result = _make(mode="agent-pull").handle(_session_start_input())
         text = "\n".join(result.context).lower()
         assert "diverged" in text
-        assert "rebase" in text
+        assert "rebase" not in text
 
     def test_auto_pull_success_includes_nonstandard_detail(self) -> None:
         with (

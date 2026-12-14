@@ -313,7 +313,7 @@ Safety handlers protect against destructive or dangerous operations. Most are bl
 - `git push --force` / `git push <remote> +<refspec>` -- overwrites remote history (a leading `+` on a refspec forces the update exactly like `--force`)
 - `git branch -D` / `git update-ref -d refs/heads/<name>` -- force-deletes a branch without checking it is merged (a plain `-d` is refused too and points at `hooks-daemon delete-branch <name>`; `update-ref` is the plumbing equivalent, scoped to `refs/heads/` targets)
 - `git commit --amend` -- rewrites the previous commit; create a new commit instead
-- `git push --delete <name>` / `git push -d <remote> <name>` / `git push <remote> :<name>` -- deletes a branch or tag on the **remote** (`R-GIT-PUSH-DELETE-REMOTE`). **Allowed when every named branch is already merged into the default branch** (its `refs/remotes/<remote>/<name>` is an ancestor of the default branch, and `git ls-remote` shows the remote's live tip equal to it, so a stale tracking ref is denied until `git fetch`). Ancestry of the live default is the only proof: a squash-merged, rebased or patch-equivalent branch is not merged. The proof is git's alone and never the agent's claim; it is judged afresh each time, never cached. Otherwise **human only**: a branch not merged into the default, a tag, the default branch, a missing remote-tracking ref or any check failure is denied, and the denial leaves a tag, the default branch or a protected name in place and sends a branch holding unique content through the branch-reject route. Deleting a **local** ref (`git tag -d`, `git branch -d`) and `git reset --keep` are not blocked.
+- `git push --delete <name>` / `git push -d <remote> <name>` / `git push <remote> :<name>` -- deletes a branch or tag on the **remote** (`R-GIT-PUSH-DELETE-REMOTE`). **Always refused as typed**, whatever the spelling, and pointed at `bin/hooks-daemon delete-branch --remote-only <name>`, which proves the branch against the live remote (ancestry of the live default is the only proof) and deletes only the proven tip under a lease. A branch it refuses goes through the branch-reject route or a declared human's approval of the exact tip; a tag, the default branch or a protected name is left in place. A typed local branch delete (`git branch -d`) is refused too, and pointed at `bin/hooks-daemon delete-branch <name>`; `git tag -d` and `git reset --keep` are not blocked.
 
 **To delete a local branch, run `hooks-daemon delete-branch <name>...`.** A typed
 `git branch -d`, `-D` or `--delete` (and `git update-ref -d refs/heads/<name>`) is
@@ -1182,16 +1182,52 @@ handlers:
 
 ---
 
+#### detached_head_commit_guard
+
+| Property       | Value                        |
+| -------------- | ---------------------------- |
+| **Config key** | `detached_head_commit_guard` |
+| **Priority**   | 20 (Safety band)             |
+| **Type**       | Blocking (terminal)          |
+| **Event**      | PreToolUse                   |
+| **Rule ID**    | `R-GIT-COMMIT-DETACHED-HEAD` |
+
+**Description:** Blocks a commit-producing git command while the worktree it runs in has a detached HEAD: `commit`, `merge`, `cherry-pick`, `revert`, `am`, `pull`, `rebase`, `update-ref HEAD`, and `commit-tree` when the same command also moves a ref. A commit on a detached HEAD belongs to no branch, so nothing names it and no pool counts it. Create a branch first (`git switch -c <name>`; it counts in the branch pool), and if the pool is full, clean up merged or no-value branches first.
+
+Only the command shape is judged: `git` must be the command that runs (after `sudo`, `env X=1`, `command`, `nice`, `timeout N` or any other command wrapper the daemon recognises), so text that names a git command (`echo git commit`, a commit message, a grep pattern) never triggers it.
+
+**Options:** none.
+
+**Always allowed:** read-only detached use (status, log, diff, a test run), `--dry-run` and `--help`/`-h` forms that write no commit, a `git switch -c` or `git checkout -b` earlier in the same `&&` chain and directory, `rebase --abort/--quit`, `rebase <upstream> <existing-branch>`, and the commands of an operation in progress (`CHERRY_PICK_HEAD`, `REVERT_HEAD`, `MERGE_HEAD`, a rebase) which exempt only that operation's own commands. A bisect exempts nothing. A directory that cannot be placed or read is not judged.
+
+**Example trigger:**
+
+```bash
+git switch --detach && git commit -m "work"
+```
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    detached_head_commit_guard:
+      enabled: true
+      priority: 20
+```
+
+---
+
 #### ancestry_preserving_merge
 
-| Property       | Value                                         |
-| -------------- | --------------------------------------------- |
-| **Config key** | `ancestry_preserving_merge`                   |
-| **Priority**   | 19                                            |
-| **Type**       | Blocking (block mode) or Advisory (warn mode) |
-| **Event**      | PreToolUse                                    |
+| Property       | Value                       |
+| -------------- | --------------------------- |
+| **Config key** | `ancestry_preserving_merge` |
+| **Priority**   | 19                          |
+| **Type**       | Blocking                    |
+| **Event**      | PreToolUse                  |
 
-**Description:** Owner rule (issue #629), on by default: history is kept as it happened, and work reaches the default branch only as a merge commit. Blocks (or, in `warn` mode, advises against):
+**Description:** Owner rule (issue #629), on by default: history is kept as it happened, and work reaches the default branch only as a merge commit. Blocks:
 
 - squash/rebase merges: `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`;
 - local squash routes: a `git rebase` that rewrites its todo list (`--autosquash`, a scripted `GIT_SEQUENCE_EDITOR` / `-c sequence.editor`, `--exec`), `git commit --fixup`/`--squash`, `git reset --soft`/`--mixed` to an older commit followed by a commit, and a bare `git reset --soft` on the default branch;
@@ -1204,7 +1240,6 @@ handlers:
 
 | Option                 | Values          | Default | Description                                                                                                                        |
 | ---------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`                 | `block`, `warn` | `block` | `block` hard-blocks; `warn` allows with an advisory                                                                                |
 | `allow_direct_commits` | `true`, `false` | `false` | `true` lets the push guard pass direct commits to the default branch. Switch on only with the owner's approval for this repository |
 
 **No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
@@ -1275,7 +1310,7 @@ handlers:
 | **Type**       | Blocking (terminal)    |
 | **Event**      | PreToolUse             |
 
-**Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions`.
+**Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions --team <team>`.
 
 **Disabled by default** (pending the owner's review of coordinator-level behaviours). Enable it with `enabled: true`; until then it never fires.
 
@@ -5794,6 +5829,7 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `long_running_command_guard`    | PreToolUse        | 40       | A long foreground Bash call in the main thread (opt-in; use run_in_background)  |
 | `github_auto_close_keywords`    | PreToolUse        | 18       | GitHub auto-closing keyword refs (Fixes #N) in git/gh pr messages               |
 | `git_stash`                     | PreToolUse        | 20       | git stash creation (deny by default; configurable)                              |
+| `detached_head_commit_guard`    | PreToolUse        | 20       | A commit-producing git command while HEAD is detached                           |
 | `git_message_backtick`          | PreToolUse        | 20       | Backticks in a double-quoted git -m (bash executes them)                        |
 | `ancestry_preserving_merge`     | PreToolUse        | 19       | git merge --squash, gh pr merge --squash/--rebase (severs ancestry)             |
 | `merge_to_main_approval`        | PreToolUse        | 20       | git merge/pull/gh pr merge into main without a human's approval (opt-in)        |

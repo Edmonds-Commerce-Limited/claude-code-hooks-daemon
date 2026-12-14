@@ -1,16 +1,16 @@
-# Callout: a gh command that could delete a branch is exempt only in its canonical form
+# Callout: a gh command that could delete a branch is refused, and is read only in its canonical form
 
 **Plan**: 00665
 **Audience**: operators
 
 A `gh` command that could delete or move a branch is judged as a whole command, by exact shape, instead of by where the `gh` word stands in it. The judgement applies when the command text holds a `gh` token (a bare word, a path ending `/gh`, or a word that reads as `gh` once the shell splits it) and any one of these trigger tokens: `-d` (alone or inside a short-flag cluster, counted only as a flag of a `gh pr close|merge` statement), `--delete-branch` in any spelling, `DELETE`, `PATCH`, `graphql`, `git/refs`, `/branches/`, a branch rename path (`/branches/<name>/rename`), `repo delete`, `repo sync`, `alias`, `--input`, `xargs`, or a `POST` method flag. Quoted or escaped spellings are read as the words they make. A `gh` subcommand that is not a built-in is read as an alias from `gh`'s config (`$GH_CONFIG_DIR/config.yml`, else `~/.config/gh/config.yml`), and a `gh api` call whose method or endpoint holds a shell expansion counts too.
 
-A command that holds such a `gh` token and trigger token is refused unless the whole command, stripped of surrounding whitespace, is exactly one simple `gh` command in one of two canonical forms: no list, pipe, background marker, newline, subshell, substitution, redirection, here-string, environment assignment or wrapper anywhere in it.
+A command that holds such a `gh` token and trigger token is refused. A branch delete is refused in every shape, the two canonical forms below included, as every typed remote delete is (callout 164); the canonical forms are the only shapes whose branch the refusal reads and names in `hooks-daemon delete-branch --remote-only <name>`. A canonical form is the whole command, stripped of surrounding whitespace, as exactly one simple `gh` command: no list, pipe, background marker, newline, subshell, substitution, redirection, here-string, environment assignment or wrapper anywhere in it.
 
 - `gh pr close|merge <number|branch> --delete-branch -R <host>/<owner>/<name>`, optionally with `--merge`, `--squash` or `--rebase`, `--match-head-commit <sha>`, `--body`/`-b` and `--subject`/`-t` on a merge.
 - `gh api --hostname <host> -X DELETE repos/<owner>/<name>/git/refs/heads/<branch>`.
 
-The host must be written out, and must be the judged remote's host (an ssh alias resolved), because `gh` reads the host of a bare `-R <owner>/<name>` from `GH_HOST` in an environment this check cannot see. The repository must be the judged remote's `owner/name`. A pull request is named by number or branch, never by URL, and `-d` is not accepted in place of `--delete-branch`. The refusal names the cause and prints the canonical commands filled in for the judged remote.
+The host must be written out, and must be the judged remote's host (an ssh alias resolved), because `gh` reads the host of a bare `-R <owner>/<name>` from `GH_HOST` in an environment this check cannot see. The repository must be the judged remote's `owner/name`. A pull request is named by number or branch, never by URL, and `-d` is not accepted in place of `--delete-branch`. Any other shape is refused naming no branch.
 
 Other results of the whole-command rule:
 

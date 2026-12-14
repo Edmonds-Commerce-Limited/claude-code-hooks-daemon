@@ -7,9 +7,9 @@ with its stdin, and whether the file can be read, is the caller's call.
 """
 
 import re
-import shlex
 from typing import Final, NamedTuple
 
+from claude_code_hooks_daemon.utils import linear_shlex
 from claude_code_hooks_daemon.utils.shell_segmentation import command_word, peel_command_wrappers
 
 #: A leading `NAME=value` word: an assignment, not the command.
@@ -309,7 +309,7 @@ def _is_plain_command_text(text: str) -> bool:
     if _COMPOUND_TEXT.search(text):
         return False
     try:
-        words = shlex.split(text)
+        words = linear_shlex.split(text)
     except ValueError:
         return False
     return bool(words) and not any(_names_program_reader(word) for word in words)

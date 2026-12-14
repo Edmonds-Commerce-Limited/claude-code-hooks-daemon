@@ -81,7 +81,9 @@ def _with_origin(root: Path) -> Path:
 def _decide(repo: Path, names: list[str], *, live: bool = False) -> dict[str, DeleteDecision]:
     config = BranchesConfig()
     heads = live_heads(repo, config.remote) if live else None
-    return decide_deletions(repo, config, "main", names, scope=Scope.LOCAL, live_tips=heads)
+    return decide_deletions(
+        repo, config, "main", names, scope=Scope.LOCAL, live_tips=heads, refusals=()
+    )
 
 
 class TestNoRemoteConfigured:
@@ -139,6 +141,7 @@ class TestNoRemoteConfigured:
             ["done"],
             scope=Scope.LOCAL,
             live_tips=None,
+            refusals=(),
         )
 
         assert verdicts["done"].allowed is True
@@ -159,6 +162,7 @@ class TestNoRemoteConfigured:
             ["done"],
             scope=Scope.LOCAL,
             live_tips=None,
+            refusals=(),
         )
 
         assert verdicts["done"].allowed is True

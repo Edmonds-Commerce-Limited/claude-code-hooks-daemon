@@ -219,10 +219,10 @@ def _headline(pressure: PoolPressure) -> str:
 def _first_to_close(pressure: PoolPressure) -> WorkGroup:
     """The branch to finish or remove first.
 
-    From the strong level up, the oldest comes first. A branch the snapshot knows
-    as merged or patch-equivalent is already in the merged pool, so every branch of
-    the open pool is unfinished. At warn the cheapest to close comes first, as the
-    deny list orders them.
+    From the strong level up, the oldest comes first. Only a branch the live default
+    holds by ancestry is in the merged pool; a patch-equivalent, content-preserved or
+    park-carried branch is open work, so every branch of the open pool is unfinished.
+    At warn the cheapest to close comes first, as the deny list orders them.
     """
     work = pressure.work
     if pressure.level >= LadderLevel.STRONG:
