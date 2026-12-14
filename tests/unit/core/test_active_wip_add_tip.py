@@ -112,7 +112,7 @@ class TestClearNeedsProgress:
         _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat", "feat")
         _git(repo, "push", "-q", "origin", "main")
 
-        with patch.object(active_wip, "_live_default_tip", return_value=None):
+        with patch.object(active_wip, "read_live_remote", return_value=None):
             report = clear_ledger_on_merge(repo, ["feat"], remote="origin")
 
         assert report.cleared == ()

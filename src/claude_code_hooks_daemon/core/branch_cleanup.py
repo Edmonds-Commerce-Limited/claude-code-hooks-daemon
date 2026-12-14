@@ -1116,11 +1116,10 @@ def clear_merged_ledger_entries(
     reported, never raised: the delete route that follows fails closed on it anyway.
     """
     # Entries whose live remote tip the default holds clear themselves on every route, so
-    # they stop charging the cap. The caller's resolved default wins over the configured
-    # one, which is ``auto`` unless set and is then resolved from the live remote.
-    orphans = clear_orphaned_ledger_entries(
-        repo, remote=config.remote, default=default or config.default
-    )
+    # they stop charging the cap. Under ``auto`` the default is the live remote HEAD, read in
+    # the same live read as the proof: the caller's ``default`` may come from a tracking HEAD
+    # that is stale, so only a repository with no remote uses it (below).
+    orphans = clear_orphaned_ledger_entries(repo, remote=config.remote, default=config.default)
     if not names:
         return list(orphans.problems)
     reading = read_active_wip(repo, remote=config.remote)

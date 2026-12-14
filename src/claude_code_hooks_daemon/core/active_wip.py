@@ -664,26 +664,6 @@ def _merged_by_merge(repo: Path, tip: str, default_ref: str) -> bool:
     return tip not in set(mainline.stdout.split())
 
 
-def _live_remote_tip(repo: Path, remote: str, name: str) -> str | None:
-    """The tip of ``name`` on the remote read live; None when the remote has no such branch.
-
-    Raises:
-        ActiveWipError: The remote cannot be read.
-    """
-    listed = run_git(
-        repo,
-        "ls-remote",
-        remote,
-        f"refs/heads/{name}",
-        timeout=_network_timeout(),
-        env=remote_git_env(),
-    )
-    if listed.returncode != 0:
-        raise ActiveWipError(f"cannot read {name} on {remote}: {listed.stderr.strip()}")
-    words = listed.stdout.split()
-    return words[0] if words and len(words[0]) >= 40 else None
-
-
 def _ancestry_proof(
     repo: Path, remote: str, default_ref: str, *, live: bool = False
 ) -> Callable[[str], bool]:
@@ -696,10 +676,10 @@ def _ancestry_proof(
 
     def merged(name: str) -> bool:
         if use_live:
-            try:
-                remote_tip = _live_remote_tip(repo, remote, name)
-            except ActiveWipError:
+            live = read_live_remote(repo, remote)
+            if live is None:
                 return False
+            remote_tip = live.heads.get(name)
             tips = [tip for tip in (_commit_of(repo, f"refs/heads/{name}"), remote_tip) if tip]
         else:
             tips = _tips_of(repo, remote, name)
@@ -714,22 +694,6 @@ def _ancestry_proof(
             return False
 
     return merged
-
-
-def _live_default_tip(repo: Path, remote: str) -> str | None:
-    """The remote default branch's tip read live (``ls-remote``); None when it cannot be read."""
-    listed = run_git(
-        repo,
-        "ls-remote",
-        remote,
-        "HEAD",
-        timeout=_network_timeout(),
-        env=remote_git_env(),
-    )
-    if listed.returncode != 0:
-        return None
-    words = listed.stdout.split()
-    return words[0] if words and len(words[0]) >= 40 else None
 
 
 class _LiveDefault:
@@ -751,7 +715,7 @@ class _LiveDefault:
     def _default_tip(self) -> str | None:
         if not self._read:
             if _has_remote(self._repo, self._remote):
-                self._tip = _live_default_tip(self._repo, self._remote)
+                self._tip = _live_default_ref(self._repo, self._remote)
             else:
                 self._tip = _commit_of(self._repo, self._default_ref) if self._default_ref else None
             self._read = True
@@ -848,21 +812,48 @@ def clear_ledger_on_merge(
     decides whose entries it may release. The proof is ``is_merged`` (the caller's
     own, such as the shared delete decision's); with none it is ancestry only (no squash
     or cherry-pick proof): every tip of the branch, the remote one read live, is
-    contained in ``default_ref`` (default: the remote's HEAD tracking ref) through a
-    merge, not by lying on its mainline, and the branch moved after it was added, and
-    the live default holds it. A fast-forwarded or synced branch is kept. A name that
-    is not ledgered or not proven is left alone. A failure to read or write the ledger
-    is returned in ``problems`` and never raised, and the other names are still judged.
+    contained in ``default_ref`` (default: the live remote HEAD's branch tip, never the
+    tracking ref) through a merge, not by lying on its mainline, and the branch moved
+    after it was added, and the live default holds it. A fast-forwarded or synced branch
+    is kept. A name that is not ledgered or not proven is left alone. A remote whose
+    default cannot be read clears nothing. A failure to read or write the ledger is
+    returned in ``problems`` and never raised, and the other names are still judged.
     """
+    with live_read_run():
+        return _clear_ledger_on_merge(repo, names, remote, default_ref, is_merged)
+
+
+def _live_default_ref(repo: Path, remote: str) -> str | None:
+    """The tip of the branch ``remote``'s HEAD names right now; None when it cannot be read."""
+    live = read_live_remote(repo, remote)
+    if live is None or live.default is None:
+        return None
+    return live.heads.get(live.default)
+
+
+def _clear_ledger_on_merge(
+    repo: Path,
+    names: Sequence[str],
+    remote: str | None,
+    default_ref: str | None,
+    is_merged: Callable[[str], bool] | None,
+) -> LedgerClearReport:
+    """:func:`clear_ledger_on_merge` inside one shared live read."""
     if not names:
         return LedgerClearReport()
     remote_name = _resolve_remote(repo, remote)
     proof = is_merged
     if proof is None:
-        ref = default_ref or f"refs/remotes/{remote_name}/HEAD"
-        if _commit_of(repo, ref) is None:
+        if default_ref is not None or not _has_remote(repo, remote_name):
+            ref = default_ref or f"refs/remotes/{remote_name}/HEAD"
+        else:
+            ref = _live_default_ref(repo, remote_name)
+        if ref is None or _commit_of(repo, ref) is None:
             return LedgerClearReport(
-                problems=(f"the default branch ({ref}) is unknown, so no ledger entry is cleared",)
+                problems=(
+                    f"the default branch ({ref or 'the live remote HEAD'}) is unknown, so no "
+                    "ledger entry is cleared",
+                )
             )
         proof = _ancestry_proof(repo, remote_name, ref, live=True)
     reading = read_active_wip(repo, remote=remote_name, fetch=False)

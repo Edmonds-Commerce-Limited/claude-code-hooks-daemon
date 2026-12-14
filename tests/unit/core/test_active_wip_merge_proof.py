@@ -189,7 +189,7 @@ class TestLiveRemoteBranchTip:
     def test_an_unreadable_remote_branch_tip_fails_closed(self, repo: Path) -> None:
         self._merged_locally(repo)
 
-        with patch.object(active_wip, "_live_remote_tip", side_effect=ActiveWipError("down")):
+        with patch.object(active_wip, "read_live_remote", return_value=None):
             report = clear_ledger_on_merge(repo, ["feat"], remote="origin")
 
         assert report.cleared == ()
