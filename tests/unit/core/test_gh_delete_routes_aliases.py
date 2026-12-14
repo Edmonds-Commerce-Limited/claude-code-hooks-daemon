@@ -248,6 +248,25 @@ def test_a_config_dir_set_inside_the_command_is_not_trusted(config_dir: Path) ->
         gh_delete_routes("GH_CONFIG_DIR=/x gh co pr")
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "( gh pr merge 1 -d ) ; echo $'it\\'s'",
+        "gh pr merge 1 -d; echo $'it\\'s'",
+        "echo $'it\\'s'; gh issue list",
+    ],
+)
+def test_an_unsplittable_command_naming_gh_is_refused_as_not_judgeable(command: str) -> None:
+    with pytest.raises(GhDeleteUnreadable, match="could not be split"):
+        gh_delete_routes(command)
+    assert names_a_gh_delete(command) is True
+
+
+@pytest.mark.parametrize("command", ["echo $'it\\'s'", "echo it's", "ghost $'it\\'s'"])
+def test_an_unsplittable_command_without_gh_is_unaffected(command: str) -> None:
+    assert gh_delete_routes(command) == []
+
+
 _MOVE = 'mutation { updateRefs(input: {repositoryId: "r", refUpdates: []}) { clientMutationId } }'
 _DELETE = 'mutation { deleteRef(input: {refId: "a"}) { clientMutationId } }'
 
