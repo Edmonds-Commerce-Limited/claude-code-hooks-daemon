@@ -8,8 +8,10 @@ alike, and a registration that becomes prunable after the check stops the prune.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -17,9 +19,11 @@ import pytest
 
 from claude_code_hooks_daemon.core import worktree_side
 from claude_code_hooks_daemon.core.worktree_side import (
+    SPARE_LOCK_STALE_SECONDS,
     _would_prune,
     mark_origin,
     prune_sparing_other_side,
+    spare_lock_reason,
 )
 
 TIMEOUT = 30.0
@@ -164,6 +168,51 @@ class TestBecomesPrunableAfterTheCheck:
         prune_sparing_other_side(repo, timeout=TIMEOUT)
         leftovers = sorted(p.name for p in (repo / ".git" / "worktrees" / "tidy").iterdir())
         assert not any(name.endswith(".tmp") for name in leftovers)
+
+
+def _leak_lock(repo: Path, name: str, content: str, age: float) -> Path:
+    lock = repo / ".git" / "worktrees" / name / "locked"
+    lock.write_text(f"{content}\n")
+    then = time.time() - age
+    os.utime(lock, (then, then))
+    return lock
+
+
+class TestLeakedRunLocks:
+    def _marker(self, repo: Path) -> str:
+        return f"{spare_lock_reason(repo)} run {'a' * 32}"
+
+    def test_an_old_run_lock_on_a_live_record_is_lifted(self, repo: Path) -> None:
+        wt, _ = _worktree_with_unique_commit(repo, "leaked")
+        lock = _leak_lock(repo, "leaked", self._marker(repo), SPARE_LOCK_STALE_SECONDS + 60)
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        assert not lock.exists()
+        assert wt.is_dir()
+        assert (repo / ".git" / "worktrees" / "leaked").is_dir()
+
+    def test_a_fresh_run_lock_is_left(self, repo: Path) -> None:
+        _worktree_with_unique_commit(repo, "fresh")
+        marker = self._marker(repo)
+        lock = _leak_lock(repo, "fresh", marker, 1.0)
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        assert lock.read_text().strip() == marker
+
+    @pytest.mark.parametrize(
+        "content",
+        ["my own hold", "hooks-daemon: may be live on the other side of a shared checkout"],
+    )
+    def test_another_lock_is_never_lifted(self, repo: Path, content: str) -> None:
+        _worktree_with_unique_commit(repo, "other")
+        lock = _leak_lock(repo, "other", content, SPARE_LOCK_STALE_SECONDS + 60)
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        assert lock.read_text().strip() == content
+
+    def test_another_sides_run_lock_is_left(self, repo: Path) -> None:
+        _worktree_with_unique_commit(repo, "theirs")
+        marker = f"{spare_lock_reason(repo / 'elsewhere')} run {'b' * 32}"
+        lock = _leak_lock(repo, "theirs", marker, SPARE_LOCK_STALE_SECONDS + 60)
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        assert lock.read_text().strip() == marker
 
 
 class TestEveryGitCallIsLocaleIndependent:

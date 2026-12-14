@@ -528,6 +528,34 @@ def _place_run_locks(
             placed.append((entry, entry))
 
 
+def _lift_stale_run_locks(common_git_dir: Path, own: str) -> bool:
+    """Lift this side's run locks older than :data:`SPARE_LOCK_STALE_SECONDS`, on any record.
+
+    Only a lock whose whole content is this side's run-lock marker format
+    (``<own> run <32 hex digits>``) is touched; any other lock, another side's
+    run lock included, is left. Returns whether any lock was lifted.
+
+    Raises:
+        OSError: If a lock or its age cannot be read, or cannot be removed.
+    """
+    root = common_git_dir / _WORKTREES_DIR
+    if not root.is_dir():
+        return False
+    pattern = re.compile(re.escape(own) + r" run [0-9a-f]{32}")
+    lifted = False
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir():
+            continue
+        lock = entry / _LOCKED_FILE
+        if not lock.is_file():
+            continue
+        text = lock.read_text(encoding="utf-8").strip()
+        age = time.time() - lock.stat().st_mtime
+        if pattern.fullmatch(text) and age >= SPARE_LOCK_STALE_SECONDS:
+            lifted = _lift_lock(entry, text) or lifted
+    return lifted
+
+
 def _lock_age(common_git_dir: Path, record: WorktreeRecord) -> float | None:
     """Seconds since ``record``'s lock was written, or None when no admin entry names it.
 
@@ -592,6 +620,13 @@ def prune_sparing_other_side(
     not protected, and a stale spare lock of its own that this side relies on may
     be lifted by its next prune then.
 
+    A run killed before its cleanup leaves its run lock on a record, a live one
+    too. The next run lifts every run lock of this side older than
+    :data:`SPARE_LOCK_STALE_SECONDS` (by its marker format only, never another
+    lock) before it starts. During a run, an owner's remove, move or lock of a
+    registered worktree can fail briefly because the run lock is in place; that
+    is accepted, and the owner retries once the run ends.
+
     ``timeout`` bounds each git call. With a ``deadline`` (a
     ``time.monotonic()`` value) the time left is shared between the git calls
     still to make, so the whole run fits before it.
@@ -615,6 +650,10 @@ def prune_sparing_other_side(
     marker = f"{own} run {uuid.uuid4().hex}"
     unheld: dict[Path, str] = {}
     try:
+        # A run killed before its cleanup leaves its run lock on any record, live ones
+        # too; this side's old ones are lifted first and the records listed again.
+        if _lift_stale_run_locks(common, own):
+            listing = _list_and_classify(repo, budget.share(_GIT_CALLS - 2, "the classification"))
         # Every registration git would prune is judged, whatever made it prunable.
         # One the listing does not show as gone (its folder is kept but its `.git`
         # file is not, or its `gitdir` file is unusable) is judged by admin dir.
