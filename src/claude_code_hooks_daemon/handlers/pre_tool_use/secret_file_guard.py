@@ -32,6 +32,18 @@ loud advisory. It is never denied: a deny that depends on tree size, host load o
 how a command happens to be spelt costs ordinary work, and a guard for a careless
 agent cannot stop a hostile one anyway.
 
+**Stdin-file judging is a narrow check** (a policy, not an accident): a file
+redirected into a receiver that reads its PROGRAM from stdin (a shell with no
+script operand and no ``-c`` or with ``-s``; python, node, ruby, perl or php
+with no script and no code flag, or with ``-``; ``ssh`` with no remote
+command or a remote command that is itself such a reader) is judged as the
+heredoc body it stands in for. Data on stdin (``python3 script.py < f``,
+``ssh host cmd < f``, ``sort < f``) is never judged, and never fails closed on
+a missing, oversized or device file. The file-operand (``bash f``) and
+cat-pipe (``cat f | bash``) shapes stay unjudged BY DESIGN: a command-text guard
+cannot see into a program file. ``printf`` / ``echo -e`` text piped on has its
+escapes decoded for ANY pipe, whatever the receiver.
+
 Honest limits: this is DEFENCE IN DEPTH over an OS boundary (permissions,
 ownership) the project must set independently — see the plan's
 RESEARCH-read-routes.md for the class-(b)/(c)/(d) route classification.
@@ -95,6 +107,7 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     StdinFileRedirect,
     escape_interpreted_texts,
+    reads_program_from_stdin,
     stdin_file_redirects,
 )
 from claude_code_hooks_daemon.utils.word_roles import (
@@ -252,8 +265,6 @@ _STDIN_NOT_JUDGED_CAUSE: Final[str] = (
 _STDIN_FILE_MAX_BYTES: Final[int] = 1024 * 1024
 #: How many files fed to interpreters may name one another before the chain is denied.
 _STDIN_FILE_MAX_DEPTH: Final[int] = 3
-#: A shell, or a client that runs its stdin on another machine.
-_STDIN_SHELL_RECEIVER: Final[re.Pattern[str]] = re.compile(r"^(?:(?:ba|da|z|k|a|c|tc|fi)?sh|ssh)$")
 #: The device a stdin redirect reads nothing from.
 _NULL_DEVICE: Final[str] = "/dev/null"
 #: The pattern of a finding for a relative word read after a move the guard could not
@@ -2238,10 +2249,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if "<" not in without_bodies:
             return None
         for redirect in stdin_file_redirects(without_bodies):
-            if not (
-                _STDIN_SHELL_RECEIVER.match(redirect.receiver)
-                or _match_one_liner_family(redirect.receiver) is not None
-            ):
+            if not reads_program_from_stdin(redirect.argv):
                 continue
             found = self._stdin_file_finding(redirect, patterns, cwd, cwds, stdin_depth=stdin_depth)
             if found is not None:

@@ -6,6 +6,7 @@ from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     StdinFileRedirect,
     escape_interpreted_texts,
     interpret_escapes,
+    reads_program_from_stdin,
     stdin_file_redirects,
 )
 
@@ -60,7 +61,68 @@ class TestStdinFileRedirects:
         assert [i for i in stdin_file_redirects(command) if i.receiver] == []
 
     def test_redirect_is_a_named_tuple(self) -> None:
-        assert stdin_file_redirects("sh < f") == [StdinFileRedirect("sh", "f")]
+        assert stdin_file_redirects("sh < f") == [StdinFileRedirect("sh", "f", ("sh",))]
+
+    def test_the_receiver_words_are_kept(self) -> None:
+        found = stdin_file_redirects("FOO=1 env X=2 ssh -p 22 box1 'bash -s' < f")
+        assert found[0].argv == ("ssh", "-p", "22", "box1", "bash -s")
+
+
+class TestReadsProgramFromStdin:
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["bash"],
+            ["sh", "-s"],
+            ["bash", "-l"],
+            ["bash", "-s", "arg1"],
+            ["/bin/zsh"],
+            ["python3", "-"],
+            ["python3"],
+            ["python3", "-u", "-"],
+            ["node"],
+            ["node", "-"],
+            ["ruby", "-"],
+            ["perl"],
+            ["php"],
+            ["ssh", "box1"],
+            ["ssh", "-p", "22", "box1"],
+            ["ssh", "box1", "bash -s"],
+            ["ssh", "box1", "bash", "-s"],
+            ["ssh", "box1", "sh"],
+            ["ssh", "box1", "python3", "-"],
+            ["ssh", "box1", "env X=1 bash"],
+        ],
+    )
+    def test_a_program_comes_from_stdin(self, argv: list[str]) -> None:
+        assert reads_program_from_stdin(tuple(argv)) is True
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["bash", "script.sh"],
+            ["bash", "-c", "cat"],
+            ["bash", "-lc", "cat"],
+            ["python3", "script.py"],
+            ["python3", "-c", "x"],
+            ["python3", "-m", "json.tool"],
+            ["node", "app.js"],
+            ["node", "-e", "x"],
+            ["ruby", "run.rb"],
+            ["perl", "-e", "x"],
+            ["php", "-r", "x"],
+            ["ssh", "box1", "cat > /tmp/r"],
+            ["ssh", "box1", "tar", "xf", "-"],
+            ["ssh", "box1", "bash script.sh"],
+            ["ssh", "box1", "bash -c 'x'"],
+            ["ssh", "box1", "echo 'unterminated"],
+            ["sort"],
+            ["grep", "x"],
+            [],
+        ],
+    )
+    def test_stdin_is_data(self, argv: list[str]) -> None:
+        assert reads_program_from_stdin(tuple(argv)) is False
 
 
 class TestInterpretEscapes:

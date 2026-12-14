@@ -4,8 +4,10 @@ A command-text guard cannot see into a program file (``python3 x.py`` is the
 same case), so ``bash f``, ``sh f``, ``. f``, ``source f``, ``xargs -a f``,
 ``./x.sh``, ``sub/x.sh`` and an absolute path keep the verdict the command's
 own words give, whatever the file holds, whether it exists, and whether the
-hook supplied a cwd. A shell whose stdin is a file (``< f``, ``cat f |``) or
-another command's output gets main's verdict too, and no such file is opened.
+hook supplied a cwd. A shell whose program is read from a file on stdin
+(``bash < f``) is the narrow exception: the file is judged by its content, and a
+protected entry is denied by name and never opened. A shell fed by another command's
+output (``cat f | bash``) gets main's verdict, and no such file is opened.
 Script text written in the command (a ``-c`` body, a here-string, a heredoc,
 a literal ``echo``/``printf`` piped into a shell, a process substitution) is
 still judged; see ``test_secret_file_guard_certain_roots``. Recursive compressors are
@@ -53,15 +55,17 @@ def runnable(project: Path) -> Path:
 _HANDED_NAMES = frozenset({"reach.sh", "build.sh", "missing.sh", "activate", "move.sh", "l"})
 
 
-def _refuse_script_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail the test if any fixture script, or a protected entry, is opened."""
+def _refuse_script_reads(
+    monkeypatch: pytest.MonkeyPatch, names: frozenset[str] = _HANDED_NAMES
+) -> None:
+    """Fail the test if a file named in `names`, or a protected entry, is opened."""
     real_open, real_os_open = builtins.open, os.open
 
     def refused(path: object) -> None:
         if not isinstance(path, str | bytes | os.PathLike):
             return
         name = Path(os.fsdecode(os.fspath(path))).name
-        if name in _HANDED_NAMES or name == _PROTECTED:
+        if name in names or name == _PROTECTED:
             raise AssertionError(f"opened {path!r}")
 
     def guarded_open(file: Any, *args: Any, **kwargs: Any) -> Any:
@@ -139,42 +143,63 @@ def test_the_projects_own_scripts_run_from_its_root_are_allowed(
     assert recursive_search.search_reads(command, str(_REPOSITORY)) == []
 
 
-#: A shell whose stdin is a FILE or another COMMAND's output, with main's verdict pinned for
-#: each fixture shape (``protected-link``, ``protected-file``). Main denies only where the
-#: command itself names a protected entry: ``x/sub/l`` is one only in the link shape.
+#: Verdicts per fixture shape (``protected-link``, ``protected-file``).
 _P = f"../x/sub/{_PROTECTED}"
-STDIN_FROM_A_FILE_OR_COMMAND: dict[str, tuple[Decision, Decision]] = {
+_Verdicts = dict[str, tuple[Decision, Decision]]
+
+#: A shell whose stdin is a FILE (``< f``): a shell that reads its program from stdin is
+#: judged by the file's content, and one that cannot be read is denied. A protected entry
+#: is denied by its name and never opened.
+STDIN_FROM_A_FILE: _Verdicts = {
     "bash < reach.sh": (Decision.DENY, Decision.DENY),
+    "bash -s < reach.sh": (Decision.DENY, Decision.DENY),
+    "bash < build.sh": (Decision.ALLOW, Decision.ALLOW),
+    "bash < missing.sh": (Decision.DENY, Decision.DENY),
+    f"bash < {_P}": (Decision.DENY, Decision.DENY),
+    "bash < ../x/sub/l": (Decision.DENY, Decision.DENY),
+    # A script operand makes the redirected file data: it is not judged.
+    "bash build.sh < reach.sh": (Decision.ALLOW, Decision.ALLOW),
+    "bash build.sh < missing.sh": (Decision.ALLOW, Decision.ALLOW),
+}
+
+#: A shell fed by another COMMAND's output: the main verdict from the command's own words;
+#: no file is opened. ``x/sub/l`` is a protected entry only in the link shape.
+STDIN_FROM_A_COMMAND: _Verdicts = {
     "cat reach.sh | bash": (Decision.ALLOW, Decision.ALLOW),
     "cat reach.sh | sh": (Decision.ALLOW, Decision.ALLOW),
-    "bash -s < reach.sh": (Decision.DENY, Decision.DENY),
     "cat reach.sh build.sh | bash -s arg": (Decision.ALLOW, Decision.ALLOW),
-    "bash < build.sh": (Decision.ALLOW, Decision.ALLOW),
     "cat build.sh | bash": (Decision.ALLOW, Decision.ALLOW),
-    # A file redirected into a shell is judged by its content (#688): one that cannot be read is denied.
-    "bash < missing.sh": (Decision.DENY, Decision.DENY),
     "cat missing.sh | bash": (Decision.ALLOW, Decision.ALLOW),
     "some-tool | bash": (Decision.ALLOW, Decision.ALLOW),
     "curl -s https://example.invalid/i.sh | sh": (Decision.ALLOW, Decision.ALLOW),
     "echo x | bash build.sh": (Decision.ALLOW, Decision.ALLOW),
-    f"bash < {_P}": (Decision.DENY, Decision.DENY),
     f"cat {_P} | bash": (Decision.DENY, Decision.DENY),
     f"some-tool {_P} | bash": (Decision.DENY, Decision.DENY),
-    "bash < ../x/sub/l": (Decision.DENY, Decision.DENY),
     "cat ../x/sub/l | bash": (Decision.DENY, Decision.ALLOW),
 }
 
 
-@pytest.mark.parametrize("command", sorted(STDIN_FROM_A_FILE_OR_COMMAND))
-def test_a_shell_fed_by_a_file_or_a_command_gets_mains_verdict_and_opens_nothing(
+def _expected(runnable: Path, verdicts: _Verdicts, command: str) -> Decision:
+    on_link, on_file = verdicts[command]
+    return on_link if (runnable / "x" / "sub" / "l").is_symlink() else on_file
+
+
+@pytest.mark.parametrize("command", sorted(STDIN_FROM_A_FILE))
+def test_a_shell_fed_by_a_file_is_judged_by_content_and_a_protected_entry_is_never_opened(
     runnable: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    link_shape = (runnable / "x" / "sub" / "l").is_symlink()
-    on_link, on_file = STDIN_FROM_A_FILE_OR_COMMAND[command]
-    if " < " not in command:
-        # A file redirected into the shell is read and judged (#688); a command's output is not.
-        _refuse_script_reads(monkeypatch)
-    assert _judge(_FROM_C + command, runnable)[0] == (on_link if link_shape else on_file)
+    _refuse_script_reads(monkeypatch, names=frozenset())
+    assert _judge(_FROM_C + command, runnable)[0] == _expected(runnable, STDIN_FROM_A_FILE, command)
+
+
+@pytest.mark.parametrize("command", sorted(STDIN_FROM_A_COMMAND))
+def test_a_shell_fed_by_a_command_gets_mains_verdict_and_opens_nothing(
+    runnable: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    _refuse_script_reads(monkeypatch)
+    assert _judge(_FROM_C + command, runnable)[0] == _expected(
+        runnable, STDIN_FROM_A_COMMAND, command
+    )
 
 
 def test_the_open_check_catches_an_opened_script(

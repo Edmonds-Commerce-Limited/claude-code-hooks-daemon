@@ -155,6 +155,47 @@ class TestAFileFedToAnInterpreterIsJudged:
         script.write_text(f"cat {_P}\n")
         assert _decision(command.format(f=script)) == Decision.ALLOW
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "python3 script.py < {f}",
+            "python3 -c 'import sys; sys.stdin.read()' < {f}",
+            "python3 -m json.tool < {f}",
+            "node app.js < {f}",
+            "node -e 'process.stdin.pipe(process.stdout)' < {f}",
+            "ruby run.rb < {f}",
+            "perl -e 'print <STDIN>' < {f}",
+            "ssh box1 'cat > /tmp/r.json' < {f}",
+            "ssh box1 tar xf - < {f}",
+            "ssh -p 22 box1 some-cmd < {f}",
+            "bash script.sh < {f}",
+            "bash -c 'cat' < {f}",
+        ],
+    )
+    @pytest.mark.parametrize("shape", ["data", "over_cap", "missing", "device"])
+    def test_data_on_stdin_is_never_judged_as_a_program(
+        self, command: str, shape: str, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = project / "data.json"
+        if shape == "device":
+            target = Path("/dev/zero")
+        elif shape == "data":
+            target.write_text(f"cat {_P}\n")
+        elif shape == "over_cap":
+            monkeypatch.setattr(guard_module, "_STDIN_FILE_MAX_BYTES", 8)
+            target.write_text("a long line of ordinary data\n")
+        assert _decision(command.format(f=target)) == Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        "head",
+        ["ssh box1 'bash -s'", "ssh box1 sh", "ssh box1 python3 -", "node", "node -", "ruby -"],
+    )
+    def test_a_program_read_from_stdin_is_judged(self, head: str, project: Path) -> None:
+        script = project / "run.txt"
+        script.write_text(f"cat {_P}\n")
+        assert _decision(f"{head} < {script}") == Decision.DENY
+        assert _decision(f"{head} < {project / 'nope.txt'}") == Decision.DENY
+
     def test_a_heredoc_to_an_interpreter_is_still_denied(self, project: Path) -> None:
         assert _decision(f"bash <<'EOF'\ncat {_P}\nEOF") == Decision.DENY
         assert _decision(f"ssh box1 bash -s <<'EOF'\ncat {_P}\nEOF") == Decision.DENY

@@ -7,6 +7,7 @@ with its stdin, and whether the file can be read, is the caller's call.
 """
 
 import re
+import shlex
 from typing import Final, NamedTuple
 
 from claude_code_hooks_daemon.utils.shell_segmentation import command_word, peel_command_wrappers
@@ -21,10 +22,13 @@ class StdinFileRedirect(NamedTuple):
     """`receiver` (the command word's basename) reads stdin from `path`.
 
     `path` is None when the file is named by an expansion the text cannot resolve.
+    `argv` is the receiver's own words (wrappers and assignments removed), so a
+    caller can tell whether the receiver reads a program or data from stdin.
     """
 
     receiver: str
     path: str | None
+    argv: tuple[str, ...] = ()
 
 
 class CommandStage(NamedTuple):
@@ -32,6 +36,20 @@ class CommandStage(NamedTuple):
 
     argv: tuple[str, ...]
     piped: bool
+
+
+def _command_start(argv: list[str]) -> int:
+    """The index of the command word in `argv`, past assignments and wrappers."""
+    index = 0
+    while index < len(argv):
+        if _ASSIGNMENT.match(argv[index]):
+            index += 1
+            continue
+        _names, offset = peel_command_wrappers(argv[index:])
+        if offset == 0:
+            break
+        index += offset
+    return index
 
 
 class _Word:
@@ -106,18 +124,11 @@ class _Reader:
         argv = self.words
         if argv:
             self.stages.append(CommandStage(tuple(argv), piped))
-        index = 0
-        while index < len(argv):
-            if _ASSIGNMENT.match(argv[index]):
-                index += 1
-                continue
-            _names, offset = peel_command_wrappers(argv[index:])
-            if offset == 0:
-                break
-            index += offset
+        index = _command_start(argv)
         if index < len(argv):
             receiver = command_word(argv[index])
-            self.found.extend(StdinFileRedirect(receiver, path) for path in self.files)
+            own = tuple(argv[index:])
+            self.found.extend(StdinFileRedirect(receiver, path, own) for path in self.files)
         self.words, self.files = [], []
 
     def read(self) -> "_Reader":
@@ -238,6 +249,107 @@ def command_stages(command: str) -> list[CommandStage]:
     return _Reader(command).read().stages
 
 
+_SHELL_NAME: Final[re.Pattern[str]] = re.compile(r"(?:ba|da|z|k|a|c|tc|fi)?sh")
+_SHELL_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
+)
+_INTERPRETER_NAME: Final[re.Pattern[str]] = re.compile(
+    r"(?P<family>python|pypy|node|nodejs|ruby|perl|php)[0-9.]*"
+)
+#: Per interpreter family, the flags that give the program on the command line.
+_CODE_FLAGS: Final[dict[str, frozenset[str]]] = {
+    "python": frozenset({"-c", "-m"}),
+    "pypy": frozenset({"-c", "-m"}),
+    "node": frozenset({"-e", "-p", "--eval", "--print"}),
+    "nodejs": frozenset({"-e", "-p", "--eval", "--print"}),
+    "ruby": frozenset({"-e"}),
+    "perl": frozenset({"-e", "-E"}),
+    "php": frozenset({"-r", "-f"}),
+}
+#: `ssh` options that take a value in the next word.
+_SSH_VALUE_OPTIONS: Final[frozenset[str]] = frozenset("bcDEeFIiJLlmOopQRSWw")
+
+
+def _shell_reads_stdin(args: tuple[str, ...]) -> bool:
+    """A shell reads its program from stdin with no script operand and no -c, or with -s."""
+    from_stdin = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            return from_stdin or index + 1 >= len(args)
+        if arg in _SHELL_VALUE_OPTIONS:
+            index += 2
+            continue
+        if arg.startswith("--"):
+            index += 1
+            continue
+        if len(arg) > 1 and arg[0] in "-+" and arg[1:].isalpha():
+            if arg[0] == "-" and "c" in arg:
+                return False
+            from_stdin = from_stdin or "s" in arg[1:]
+            index += 1
+            continue
+        return from_stdin
+    return True
+
+
+def _interpreter_reads_stdin(family: str, args: tuple[str, ...]) -> bool:
+    """An interpreter reads its program from stdin with no code flag and no script, or with `-`."""
+    code = _CODE_FLAGS[family]
+    if any(arg in code or arg.startswith("--eval=") for arg in args):
+        return False
+    if "-" in args:
+        return True
+    return not any(not arg.startswith("-") for arg in args)
+
+
+def _ssh_reads_stdin(args: tuple[str, ...]) -> bool:
+    """`ssh` forwards stdin to a login shell (no remote command) or to a remote program reader."""
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            index += 1
+            break
+        if not arg.startswith("-") or len(arg) == 1:
+            break
+        index += 2 if len(arg) == 2 and arg[1] in _SSH_VALUE_OPTIONS else 1
+    remote = args[index + 1 :]  # args[index] is the host
+    if index >= len(args):
+        return False
+    if not remote:
+        return True
+    try:
+        words = shlex.split(" ".join(remote))
+    except ValueError:
+        return False
+    return reads_program_from_stdin(tuple(words))
+
+
+def reads_program_from_stdin(argv: tuple[str, ...]) -> bool:
+    """Whether the command `argv` reads its PROGRAM (not data) from stdin.
+
+    True for a shell with no script operand and no `-c` (or with `-s`), an
+    interpreter (python, node, ruby, perl, php) with no script and no code flag
+    (or with an explicit `-`), and `ssh` with no remote command or whose remote
+    command is itself such a reader. Everything else takes stdin as data.
+    """
+    start = _command_start(list(argv))
+    if start >= len(argv):
+        return False
+    name = command_word(argv[start])
+    args = argv[start + 1 :]
+    if name == "ssh":
+        return _ssh_reads_stdin(args)
+    if _SHELL_NAME.fullmatch(name):
+        return _shell_reads_stdin(args)
+    interpreter = _INTERPRETER_NAME.fullmatch(name)
+    if interpreter is not None:
+        return _interpreter_reads_stdin(interpreter.group("family"), args)
+    return False
+
+
 _ESCAPE: Final[re.Pattern[str]] = re.compile(
     r"\\(?:(?P<octal>0?[0-7]{1,3})|x(?P<hex>[0-9A-Fa-f]{1,2})"
     r"|u(?P<u4>[0-9A-Fa-f]{1,4})|U(?P<u8>[0-9A-Fa-f]{1,8})|(?P<char>.))",
@@ -250,13 +362,11 @@ _SIMPLE_ESCAPES: Final[dict[str, str]] = {
 
 
 def _decode_escape(match: re.Match[str]) -> str:
-    try:
-        for group, base in (("octal", 8), ("hex", 16), ("u4", 16), ("u8", 16)):
-            digits = match.group(group)
-            if digits is not None:
-                return chr(int(digits, base) % 0x110000 if base != 8 else int(digits, 8) % 256)
-    except ValueError:
-        return match.group(0)
+    # The pattern only admits valid digits, so `int` cannot fail here.
+    for group, base in (("octal", 8), ("hex", 16), ("u4", 16), ("u8", 16)):
+        digits = match.group(group)
+        if digits is not None:
+            return chr(int(digits, base) % 0x110000 if base != 8 else int(digits, 8) % 256)
     char = match.group("char")
     return _SIMPLE_ESCAPES.get(char, match.group(0))
 
@@ -273,6 +383,9 @@ def interpret_escapes(text: str) -> str:
 
 def escape_interpreted_texts(command: str) -> list[str]:
     """The text each `printf` / `echo -e` of `command` that is piped on would print.
+
+    The receiver is not looked at: the text is decoded for ANY pipe, so
+    `printf '<name escaped>\\n' | grep x` is judged like a plain mention.
 
     One entry per such command: its arguments, escapes interpreted, joined with
     spaces; and each argument alone. A name hidden behind an escape
