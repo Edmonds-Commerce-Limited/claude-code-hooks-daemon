@@ -7999,6 +7999,8 @@ def _blank_ssh_remote_commands(text: str) -> str:
                 awaiting_value = word in shell_expansion.SSH_SHORT_VALUE_FLAGS
             else:
                 ssh_options_end = True  # the target; the remote command follows
+                if shell_expansion.is_loopback_ssh_target(word.strip("'\"")):
+                    in_ssh = False  # a loopback host runs the command here: keep it walked
             continue
         if _single_quoted_spans(word) is None:
             in_ssh = False

@@ -20,9 +20,11 @@ import ast
 import bisect
 import codecs
 import io
+import ipaddress
 import itertools
 import logging
 import re
+import socket
 import time
 import tokenize
 from collections.abc import Iterator
@@ -2632,6 +2634,35 @@ _ENV_ASSIGNMENT_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z_][A-Za-z0-9_]
 #: everyday `ssh deploy@server 'systemctl restart myapp'`).
 SSH_BASENAMES: Final[frozenset[str]] = frozenset({"ssh"})
 _SSH_LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _own_host_names() -> frozenset[str]:
+    """This machine's own hostname, fully qualified and short, lower-cased."""
+    full = socket.gethostname().strip().lower().rstrip(".")
+    if not full:
+        return frozenset()
+    return frozenset({full, full.split(".", 1)[0]})
+
+
+def is_loopback_ssh_target(target: str) -> bool:
+    """Whether an `ssh` destination word names this machine (a loopback host).
+
+    The word may carry a `user@` prefix and a port (`host:22`, `[::1]:22`). The
+    loopback names are `localhost` (any case), any `127.0.0.0/8` address and `::1`.
+    A remote command sent to such a host runs on THIS machine.
+    """
+    host = target.rsplit("@", 1)[-1].strip()
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    if host.lower() in {"localhost", *_own_host_names()}:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
 #: Common `ssh` short flags that take their value as the NEXT word -- a
 #: best-effort walk (an unrecognised flag simply is not skipped, so the
 #: NEXT word is misread as the target and, if it happens not to be a

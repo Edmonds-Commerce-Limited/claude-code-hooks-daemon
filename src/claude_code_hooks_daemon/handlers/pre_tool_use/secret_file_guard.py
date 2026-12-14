@@ -41,8 +41,13 @@ operand; a shell ``-c`` body that is one plain command; an interpreter whose
 first argument is a code flag with a body, or a script file; ``ssh host`` with
 one plain remote command directly after the host. A body or remote text that
 names a shell, interpreter, su, sudo or doas is not plain. Unknown shapes are
-judged. Known limits: some ordinary commands are refused for that reason, and
-value-taking flags of interpreters and ssh are not parsed (a follow-up). The
+judged. Known limits: some ordinary commands are refused for that reason.
+
+- #690: secret_file_guard: a command shape is not yet judged; detail held privately.
+- #691: secret_file_guard: a command shape is not yet judged; detail held privately.
+- #692: secret_file_guard: a command shape is not yet judged; detail held privately.
+
+The
 file-operand (``bash f``) and
 cat-pipe (``cat f | bash``) shapes stay unjudged BY DESIGN: a command-text guard
 cannot see into a program file. ``printf`` / ``echo -e`` text piped on has its
