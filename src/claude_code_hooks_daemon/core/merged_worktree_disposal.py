@@ -59,7 +59,8 @@ _BARE_REPO_NAMES: Final[frozenset[str]] = frozenset({"HEAD", "objects", "refs"})
 #: ``git symbolic-ref --quiet`` exits 1 when HEAD is not a symbolic ref (a detached HEAD).
 _NOT_A_SYMBOLIC_REF: Final[int] = 1
 #: The only ignored output disposal deletes besides expired scratch: environments, caches
-#: and build output, each rebuilt from what is committed. Deliberately narrower than
+#: and build output, each rebuilt from what is committed. ``build/`` and ``dist/`` count at
+#: the worktree top only: a nested one may be hand made. Deliberately narrower than
 #: ``cleanup_after_merge.regenerable``, which also lists reports and evidence (logs,
 #: config-changes, acceptance, spend-ledger, cache-sidecar) that a merged worktree may
 #: hold the only copy of. Dialect: :mod:`claude_code_hooks_daemon.utils.regenerable_paths`.
@@ -73,8 +74,8 @@ DISPOSABLE_OUTPUT: Final[tuple[str, ...]] = (
     ".mypy_cache/",
     ".ruff_cache/",
     "*.egg-info/",
-    "build/",
-    "dist/",
+    "/build/",
+    "/dist/",
     "/.coverage",
 )
 

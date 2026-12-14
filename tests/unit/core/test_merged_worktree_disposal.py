@@ -255,6 +255,46 @@ class TestOnlyKnownOutputGoes:
         assert not (worktree / ".venv").exists()
 
 
+class TestBuildOutputIsOnlyTheTopLevelOne:
+    """``build/`` and ``dist/`` are disposable at the worktree top, never nested."""
+
+    @staticmethod
+    def _ignore_everywhere(worktree: Path, name: str) -> None:
+        """Ignore ``name/`` at any depth through the repository's own exclude file."""
+        common = Path(_git_out(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        exclude = common / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text(f"{name}/\n")
+
+    @pytest.mark.parametrize("name", ["build", "dist"])
+    def test_a_top_level_directory_is_disposable(
+        self, worktree: Path, tmp_path: Path, name: str
+    ) -> None:
+        self._ignore_everywhere(worktree, name)
+        (worktree / name).mkdir()
+        (worktree / name / "out.bin").write_text("out")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is True
+        assert not (worktree / name).exists()
+
+    @pytest.mark.parametrize("name", ["build", "dist"])
+    def test_a_nested_directory_keeps_the_worktree(
+        self, worktree: Path, tmp_path: Path, name: str
+    ) -> None:
+        self._ignore_everywhere(worktree, name)
+        nested = worktree / "src" / "x" / name
+        nested.mkdir(parents=True)
+        (nested / "file").write_text("hand made")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert (nested / "file").read_text() == "hand made"
+        assert (worktree / ".venv" / "lib" / "v.py").exists()
+
+
 class TestTheMergeIsProvedAtDisposal:
     def test_an_unmerged_tip_refuses(self, worktree: Path, tmp_path: Path) -> None:
         _commit_in(worktree, "new.txt")
