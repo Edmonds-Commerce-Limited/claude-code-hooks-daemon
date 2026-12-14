@@ -11189,3 +11189,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665 A3(b); N984.
 
 **Status**: ⬜ Open. Wanted: resolve the repository the command acts on (honouring `-C` the way the other destructive_git judges do), and test it.
+
+### N988 — a read-only gh line with unsplittable quoting is refused
+
+**Source**: independent review of the Plan 00665 gh deny-by-default unit (a272d9d8f), 14 December 2026.
+
+**Evidence**: when the shell splitter cannot parse a command that names `gh`, the gh delete-route judge refuses it as not judgeable. That includes a read-only line, such as a `gh pr list` alongside an argument using bash ANSI-C quoting.
+
+**Severity**: LOW, over-refusal only. Splitting the command differently is the workaround, and the refusal says why.
+
+**Related**: Plan 00665 D1/D3.
+
+**Status**: ⬜ Open. Wanted: refuse an unsplittable command only when a trigger word (pr with close or merge, api, repo sync, alias) appears in the gh step. Test it with a read-only line and with a delete line.
