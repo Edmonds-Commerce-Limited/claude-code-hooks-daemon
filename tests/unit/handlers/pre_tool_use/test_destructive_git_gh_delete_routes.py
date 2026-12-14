@@ -17,6 +17,7 @@ from tests.support.git_fixtures import commit_content, run_git
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.core import gh_delete_routes
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 from claude_code_hooks_daemon.utils.git_repo import run_git as read_git
@@ -30,6 +31,17 @@ def _reset_disclosure_tracker() -> Any:
     reset_data_layer()
     yield
     reset_data_layer()
+
+
+@pytest.fixture(autouse=True)
+def _local_bare_repository_stands_for_the_hosted_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests model transport with a local bare repository behind an `insteadOf`.
+
+    That rewrite changes the repository a real remote would name, which the identity
+    check refuses (covered in `tests/unit/core/test_gh_delete_routes_origin.py`), so the
+    check is stood down here to keep these tests about the routes.
+    """
+    monkeypatch.setattr(gh_delete_routes, "_resolves_to", lambda *_args: True)
 
 
 class _FakeGh:

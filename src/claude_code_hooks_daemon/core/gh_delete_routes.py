@@ -161,8 +161,8 @@ PR_STATE_OPEN: Final[str] = "OPEN"
 _REMOTE_URL_KEY: Final[re.Pattern[str]] = re.compile(r"remote\.(.+)\.url")
 _REMOTE_PUSH_URL_KEY: Final[re.Pattern[str]] = re.compile(r"remote\.(.+)\.pushurl")
 _AMBIGUOUS_REMOTE: Final[str] = (
-    "remote `{remote}` has more than one URL, or a push URL that differs from its URL, so it "
-    "does not name one repository"
+    "remote `{remote}` has more than one URL, a push URL that differs from its URL, or a URL "
+    "rewrite that changes the repository, so it does not name one repository"
 )
 
 
@@ -1301,6 +1301,46 @@ def pull_request_head(
     )
 
 
+def _parse_hosted(url: str) -> _Hosted | None:
+    """What ``url`` names (host, owner, name), or None when it is not a hosted repository URL."""
+    url_found = _REMOTE_URL.fullmatch(url)
+    if url_found is None:
+        return None
+    url_host, scp_host, owner, repo_name = url_found.groups()
+    ssh_style = scp_host is not None or url.lower().startswith("ssh")
+    return _Hosted(owner, repo_name, _claimed_host(url_host or scp_host or ""), ssh_style)
+
+
+def _same_repository(left: _Hosted, right: _Hosted) -> bool:
+    """Whether two URLs name the same host, owner and repository (case-insensitively)."""
+    return (left.host.lower(), left.owner.lower(), left.name.lower()) == (
+        right.host.lower(),
+        right.owner.lower(),
+        right.name.lower(),
+    )
+
+
+def _resolves_to(directory: Path, remote: str, configured: _Hosted) -> bool:
+    """Whether git's resolved fetch and push URLs of ``remote`` all name ``configured``.
+
+    ``git remote get-url`` applies ``url.<base>.insteadOf`` and ``pushInsteadOf``, so it
+    gives the URL git transports to, while ``gh`` resolves a repository without any
+    rewrite. A rewrite that changes the repository, or an answer git cannot give, means
+    the proofs made through the remote name could concern another repository than the one
+    ``gh`` acts on.
+    """
+    for flags in (("--all",), ("--push", "--all")):
+        answer = run_git(directory, "remote", "get-url", *flags, remote)
+        resolved = answer.stdout.split()
+        if answer.returncode != 0 or not resolved:
+            return False
+        for url in resolved:
+            hosted = _parse_hosted(url)
+            if hosted is None or not _same_repository(hosted, configured):
+                return False
+    return True
+
+
 def _configured_remotes(directory: Path) -> tuple[dict[str, _Hosted], set[str]]:
     """``(remote to what its one configured URL names, remotes whose URL is ambiguous)``.
 
@@ -1325,14 +1365,13 @@ def _configured_remotes(directory: Path) -> tuple[dict[str, _Hosted], set[str]]:
         if len(values) != 1 or push_urls.get(name, {values[0]}) != {values[0]}:
             ambiguous.add(name)
             continue
-        url = values[0]
-        url_found = _REMOTE_URL.fullmatch(url)
-        if url_found is not None:
-            url_host, scp_host, owner, repo_name = url_found.groups()
-            ssh_style = scp_host is not None or url.lower().startswith("ssh")
-            remotes[name] = _Hosted(
-                owner, repo_name, _claimed_host(url_host or scp_host or ""), ssh_style
-            )
+        hosted = _parse_hosted(values[0])
+        if hosted is None:
+            continue
+        if not _resolves_to(directory, name, hosted):
+            ambiguous.add(name)
+            continue
+        remotes[name] = hosted
     for name in push_urls:
         if name not in urls:
             ambiguous.add(name)
