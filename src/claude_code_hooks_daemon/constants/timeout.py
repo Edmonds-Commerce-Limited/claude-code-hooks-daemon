@@ -416,6 +416,11 @@ class Timeout:
     # would time out on ordinary latency; bounded so a dead remote cannot hang
     # the CLI. A timeout is reported and never counts as proof.
     GIT_LS_REMOTE = 30
+    # 5 seconds (the ONE `git ls-remote` a hook-time worktree check makes for every
+    # worktree it judges). A hook is bound by a time budget, so a slow or dead remote
+    # is given up on quickly: the check then proves nothing and says the remote was
+    # unread, rather than spending the budget on a listing.
+    GIT_HOOK_LS_REMOTE = 5
     # Issue #485: the remote-delete proof's one shared `git ls-remote` (branch tips,
     # the refs that proved them, and the default when a branch was judged unmerged)
     # runs on the GIT_CONTEXT base scaled by host load. This ceiling bounds each
