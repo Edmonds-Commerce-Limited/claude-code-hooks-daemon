@@ -120,6 +120,9 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
     which is why the gate sits after every other handler that can deny an Agent call.
     """
 
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
     def __init__(self) -> None:
         super().__init__(
             handler_id=HandlerID.BRANCH_REJECT_DISPATCH_GATE,

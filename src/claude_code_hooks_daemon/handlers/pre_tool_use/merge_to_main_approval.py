@@ -342,6 +342,9 @@ def merge_lands_on_main(cwd: Path, target: str) -> bool | None:
 class MergeToMainApprovalHandler(PreToolUseHandlerBase):
     """Deny a merge into the main checkout's default branch while the key is on."""
 
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
     def __init__(self) -> None:
         super().__init__(
             handler_id=HandlerID.MERGE_TO_MAIN_APPROVAL,

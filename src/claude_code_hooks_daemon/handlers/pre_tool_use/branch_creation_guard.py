@@ -80,6 +80,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
     """Hold the open work branches to ``branches.wip.cap`` (the deny starts ``wip.creation_grace``
     past it, so at a grace of 0 at the cap; below that it warns); warn on likely duplicates."""
 
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
     def __init__(self) -> None:
         super().__init__(
             handler_id=HandlerID.BRANCH_CREATION_GUARD,

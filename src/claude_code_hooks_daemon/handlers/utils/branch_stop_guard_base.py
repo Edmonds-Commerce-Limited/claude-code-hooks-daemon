@@ -79,6 +79,9 @@ def stop_guard_rule(rule_id: str, who: str) -> Rule:
 class BranchStopGuardBase(StopHandlerBase):
     """Shared Stop/SubagentStop flow; subclasses name the event, scope and agent handling."""
 
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
     def __init__(self, *, handler_id: Any, priority: int, scope: HandlerScope, rule: Rule) -> None:
         self._rule = rule
         super().__init__(
