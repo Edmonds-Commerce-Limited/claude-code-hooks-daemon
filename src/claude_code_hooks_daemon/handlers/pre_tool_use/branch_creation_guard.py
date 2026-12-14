@@ -512,11 +512,12 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 safety_notes=(
                     "bash -n -c only parses the command. Setup writes one scratch branch and "
                     "one completion record bound to its tip (a record with no tip names no work, so it is "
-                    "read as ended); cleanup points the branch at HEAD and deletes it with -d"
+                    "read as ended). The probe is one empty commit on main (main's own tree), "
+                    "unmerged so it is kept, yet lossless so cleanup needs only delete-branch"
                 ),
                 setup_commands=[
                     "git branch acceptance-kept-probe "
-                    '"$(git commit-tree "HEAD^{tree}" -p HEAD -m acceptance-kept-probe)"',
+                    '"$(git commit-tree "main^{tree}" -p main -m acceptance-kept-probe)"',
                     'd="$(git rev-parse --path-format=absolute --git-common-dir)/../'
                     'untracked/branch-reject-state/completions" && mkdir -p "$d" && '
                     't="$(git rev-parse refs/heads/acceptance-kept-probe)" && '
@@ -529,7 +530,6 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 cleanup_commands=[
                     'rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/../'
                     'untracked/branch-reject-state/completions/ace00000000000000000000000004a44.json"',
-                    "git branch -f acceptance-kept-probe HEAD",
                     daemon_cli_command_for_docs("delete-branch", "acceptance-kept-probe"),
                 ],
                 test_type=TestType.ADVISORY,

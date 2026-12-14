@@ -545,8 +545,12 @@ class TestKeptAcceptanceFixture:
             if guard.matches(hook_input):
                 assert guard.handle(hook_input).decision != Decision.DENY, command
             if "delete-branch" in command:
-                # The daemon command itself is not run in this throwaway repository.
-                _git(repo, "branch", "-d", "acceptance-kept-probe")
+                # The daemon command is not run in this throwaway repository. It removes a
+                # branch whose tip tree is already in the default (empty-commits-only
+                # proof); the probe is exactly that, which is asserted before removing it.
+                probe_tree = _git(repo, "rev-parse", "acceptance-kept-probe^{tree}")
+                assert probe_tree == _git(repo, "rev-parse", "main^{tree}")
+                _git(repo, "branch", "-D", "acceptance-kept-probe")
                 continue
             _sh(repo, command)
         assert "acceptance-kept-probe" not in _git(repo, "branch", "--list")
