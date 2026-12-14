@@ -511,6 +511,27 @@ class TestOwnRecordKept:
         WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
         assert wt.exists()
 
+    def test_a_unique_commit_check_past_its_slot_keeps_the_worktree(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The check's git calls share one slot; once spent, git answers nothing (fail closed)."""
+        wt = _add_worktree(repo, "agent-slow-check")
+        monkeypatch.setattr(wrh, "branch_metadata_timeout", lambda: 1.0)
+
+        def slow_check(path: Path, _git_dir: Path, **_kw: Any) -> str | None:
+            time.sleep(1.2)
+            probe = wrh.run_git(path, "rev-parse", "HEAD")
+            return None if probe.returncode == 0 else "it could not be read"
+
+        monkeypatch.setattr(wrh, "unique_commit_reason", slow_check)
+        started = time.monotonic()
+        with caplog.at_level("WARNING"):
+            result = WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert result.to_json(EventType.WORKTREE_REMOVE.value) == {}
+        assert time.monotonic() - started < Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_REMOVE]
+        assert wt.exists()
+        assert "it could not be read" in caplog.text
+
     def test_a_worktree_with_nothing_unique_is_still_removed(self, repo: Path) -> None:
         wt = _add_worktree(repo, "agent-nothing-unique")
         WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})

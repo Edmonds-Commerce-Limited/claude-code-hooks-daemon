@@ -242,11 +242,11 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
             return
         # The removal deletes the worktree's own HEAD, reflog and per-worktree refs,
         # so a commit only they hold (or a record git cannot read) keeps it, lock and all.
-        unique = unique_commit_reason(
-            record.path,
-            record.path,
-            timeout=clock.timeout(branch_metadata_timeout(), "the unique-commit check"),
-        )
+        # Its several git calls each carry a full timeout, so one deadline bounds the
+        # whole check to this slot; a spent deadline reads as unreadable and keeps it.
+        unique_slot = clock.timeout(branch_metadata_timeout(), "the unique-commit check")
+        with git_deadline(time.monotonic() + unique_slot):
+            unique = unique_commit_reason(record.path, record.path, timeout=unique_slot)
         if unique is not None:
             logger.warning(
                 "worktree_remove: %s is left in place; %s. To recover, keep the work with "
