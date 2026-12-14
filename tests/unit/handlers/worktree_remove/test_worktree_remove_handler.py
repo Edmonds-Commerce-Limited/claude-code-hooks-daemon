@@ -386,12 +386,15 @@ class TestLosslessRemoval:
         _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
         assert (wt / "new.txt").exists()
 
-    def test_regenerable_stores_do_not_keep_the_worktree(self, main_repo: Path) -> None:
+    def test_a_store_only_the_wide_regenerable_list_names_keeps_the_worktree(
+        self, main_repo: Path
+    ) -> None:
+        """The removal gate is the narrow disposal list, never the wide configured one."""
         wt = _work(main_repo, _ELIGIBLE, merge=True)
         (wt / "untracked" / "qa").mkdir(parents=True)
         (wt / "untracked" / "qa" / "out.json").write_text("{}\n", encoding="utf-8")
         _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
-        assert not wt.exists()
+        assert (wt / "untracked" / "qa" / "out.json").read_text(encoding="utf-8") == "{}\n"
 
     def test_an_unregistered_directory_is_never_removed(self, main_repo: Path) -> None:
         stray = main_repo / ".claude" / "worktrees" / "stray"

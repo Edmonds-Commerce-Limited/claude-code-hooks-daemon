@@ -148,17 +148,18 @@ def test_the_dry_run_reports_keep_not_a_removal(
     assert "would remove" not in out.lower()
 
 
-def test_ignored_content_that_is_all_regenerable_is_still_reaped(
+def test_a_store_only_the_wide_regenerable_list_names_keeps_the_worktree(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The removal gate is the narrow disposal list, never the wide configured one."""
     store = _worktree(repo) / "untracked" / "qa" / "report.json"
     store.parent.mkdir(parents=True)
     store.write_text("{}\n", encoding="utf-8")
 
     _reap(repo, reap=True)
 
-    assert not _worktree(repo).exists()
-    assert "REAPED" in capsys.readouterr().out
+    assert store.read_text(encoding="utf-8") == "{}\n"
+    assert "REAPED" not in capsys.readouterr().out
 
 
 def test_a_git_failure_reading_the_worktree_keeps_it(

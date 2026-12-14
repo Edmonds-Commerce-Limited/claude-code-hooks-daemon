@@ -44,9 +44,9 @@ from claude_code_hooks_daemon.core import AdvisoryResult
 from claude_code_hooks_daemon.core.branch_cleanup import (
     CleanupReport,
     delete_if_merged,
+    removal_blockers,
     render,
     split_check_failures,
-    worktree_blockers,
 )
 from claude_code_hooks_daemon.core.branch_records import worktree_branch_deletable
 from claude_code_hooks_daemon.core.handler_bases import WorktreeRemoveHandlerBase
@@ -222,9 +222,7 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         slot = clock.timeout(branch_metadata_timeout(), "the loss check")
         # The status retry (60 s) must not outrun this slot of the event's handler budget.
         with git_deadline(time.monotonic() + slot):
-            blockers = worktree_blockers(
-                record.path, self._branches.cleanup_after_merge.regenerable
-            )
+            blockers = removal_blockers(record.path)
         if blockers:
             lost, unchecked = split_check_failures(blockers)
             if lost:

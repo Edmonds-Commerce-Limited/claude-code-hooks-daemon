@@ -12150,7 +12150,7 @@ def cmd_worktree_reap(
         # `is_reapable` reads `git status`, which lists no ignored file, and git
         # deletes ignored files on a plain remove: scratch would go with it.
         return (blockers_fn or branch_cleanup.worktree_blockers)(
-            path, reap_config.cleanup_after_merge.regenerable
+            path, branch_cleanup.removal_regenerable()
         )
 
     def verdict_of(

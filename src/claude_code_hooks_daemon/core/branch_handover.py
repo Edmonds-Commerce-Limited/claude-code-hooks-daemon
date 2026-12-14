@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     dispose_proven_leftovers,
     linked_worktrees,
     policy_refusal,
+    removal_regenerable,
     worktree_blockers,
 )
 from claude_code_hooks_daemon.core.branch_open_pr_record import open_pr_rows
@@ -489,7 +490,7 @@ def remove_handed_over(
         kept.extend(report.skipped)
     current = _current_branch(repo)
     never_work = _never_work(config, default, refuse_lines=True)
-    regenerable = config.cleanup_after_merge.regenerable
+    regenerable = removal_regenerable()
     local_gone: list[str] = []
     removed_trees: list[Path] = []
     locals_ = [h for h in handovers if h.local_tip is not None]

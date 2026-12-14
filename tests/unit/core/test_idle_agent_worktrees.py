@@ -138,7 +138,7 @@ def test_kept_when_a_note_lands_after_the_check(
 
     tree = _agent_tree(repo)
     # The reaper's own check finds nothing; the removal's last read finds a note.
-    monkeypatch.setattr(idle_agent_worktrees, "worktree_blockers", lambda *_a: ())
+    monkeypatch.setattr(idle_agent_worktrees, "removal_blockers", lambda *_a: ())
     monkeypatch.setattr(branch_cleanup, "worktree_blockers", lambda *_a: ("untracked/scratch/",))
     assert _reap(repo) == ()
     assert tree.exists()

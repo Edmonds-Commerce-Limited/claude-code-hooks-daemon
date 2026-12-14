@@ -471,6 +471,26 @@ def _subdirectories(directory: Path) -> list[str]:
 WorktreeBlockersFn = Callable[[Path, Sequence[str]], tuple[str, ...]]
 
 
+def removal_regenerable() -> tuple[str, ...]:
+    """The ONLY ignored output a removal of a worktree may delete unasked (Plan 00665 O10).
+
+    Every automatic worktree removal judges the worktree's content against this narrow
+    disposal list (environments, caches, build output), never against
+    ``branches.cleanup_after_merge.regenerable``, whose wider list also covers reports
+    and evidence a merged worktree may hold the only copy of. Any other ignored or
+    untracked path keeps the worktree. The wide list may still be shown as advice; it
+    must never gate a removal.
+    """
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import DISPOSABLE_OUTPUT
+
+    return DISPOSABLE_OUTPUT
+
+
+def removal_blockers(path: Path) -> tuple[str, ...]:
+    """Paths an automatic removal of the worktree at ``path`` would lose (the O10 gate)."""
+    return worktree_blockers(path, removal_regenerable())
+
+
 def worktree_verdict_of(
     path: Path, regenerable: Sequence[str], scratch: ScratchConfig | None = None
 ) -> WorktreeVerdict:
@@ -1290,7 +1310,7 @@ def clean_sweep(
             continue
         held_by = worktrees.get(name)
         if held_by is not None:
-            worktree = worktree_verdict_of(held_by, config.cleanup_after_merge.regenerable, scratch)
+            worktree = worktree_verdict_of(held_by, removal_regenerable(), scratch)
             if worktree.blockers and not worktree.dispose_first:
                 skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
                 continue
@@ -1319,9 +1339,7 @@ def clean_sweep(
         if dry_run:
             if (
                 held_by is not None
-                and worktree_verdict_of(
-                    held_by, config.cleanup_after_merge.regenerable, scratch
-                ).dispose_first
+                and worktree_verdict_of(held_by, removal_regenerable(), scratch).dispose_first
             ):
                 commands.append(
                     f"would delete the untracked leftovers of {held_by} (permanent, "
@@ -1568,7 +1586,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 )
                 continue
             # The proof ran long ago; work may have landed in the worktree since.
-            regenerable = config.cleanup_after_merge.regenerable
+            regenerable = removal_regenerable()
             refreshed: WorktreeProof | None = None
             from claude_code_hooks_daemon.core.merged_worktree_disposal import (
                 project_scratch_config,
@@ -1976,6 +1994,8 @@ __all__ = [
     "preview_paths",
     "proven_remote_only",
     "remote_delete_advice",
+    "removal_blockers",
+    "removal_regenerable",
     "render",
     "split_check_failures",
     "sweep_clean_command",

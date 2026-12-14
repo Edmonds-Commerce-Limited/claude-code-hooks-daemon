@@ -28,7 +28,8 @@ from claude_code_hooks_daemon.core.agent_ownership import (
 from claude_code_hooks_daemon.core.branch_cleanup import (
     _remove_worktree,
     dispose_proven_leftovers,
-    worktree_blockers,
+    removal_blockers,
+    removal_regenerable,
 )
 from claude_code_hooks_daemon.core.branch_handover import (
     WORKTREE_GRACE_SECONDS,
@@ -171,7 +172,7 @@ def reap_idle_agent_worktrees(
         if not _held_live(repo, config, default, head, containment, live):
             kept.append(f"{path}: its HEAD is not held by the default on the live remote")
             continue
-        blockers = worktree_blockers(path, config.cleanup_after_merge.regenerable)
+        blockers = removal_blockers(path)
         held = dispose_proven_leftovers(
             repo,
             path,
@@ -184,7 +185,7 @@ def reap_idle_agent_worktrees(
         if held is not None:
             kept.append(f"{path}: {held}")
             continue
-        refusal = _remove_worktree(repo, path, regenerable=config.cleanup_after_merge.regenerable)
+        refusal = _remove_worktree(repo, path, regenerable=removal_regenerable())
         if refusal is not None:
             kept.append(f"{path}: git refused to remove it: {refusal}")
             continue
