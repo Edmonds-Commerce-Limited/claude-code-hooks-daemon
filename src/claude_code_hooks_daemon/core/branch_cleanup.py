@@ -1159,7 +1159,14 @@ def dispose_proven_leftovers(
         return None
     scratch = project_scratch_config(repo)
     if not merged_leftovers_disposable(path, blockers, scratch=scratch):
-        return blockers_line(path, blockers)
+        return _kept_with_release(
+            repo,
+            path,
+            blockers_line(path, blockers),
+            config=config,
+            default=default,
+            process_cwds=process_cwds,
+        )
     events = (untracked if untracked is not None else get_untracked_dir(repo)) / EVENTS_FILE_NAME
     disposal = dispose_leftovers(
         path,
@@ -1169,8 +1176,124 @@ def dispose_proven_leftovers(
         scratch=scratch,
     )
     if not disposal.deleted:
-        return "; ".join(line.strip() for line in disposal.lines)
+        return _kept_with_release(
+            repo,
+            path,
+            "; ".join(line.strip() for line in disposal.lines),
+            config=config,
+            default=default,
+            process_cwds=process_cwds,
+        )
     return None
+
+
+def _kept_with_release(
+    repo: Path,
+    path: Path,
+    reason: str,
+    *,
+    config: BranchesConfig,
+    default: str,
+    process_cwds: Callable[[], Mapping[int, Path]] | None,
+) -> str:
+    """``reason`` a worktree is kept, with what :func:`release_kept_branch` did, if anything."""
+    note = release_kept_branch(
+        repo, path, config=config, default=default, process_cwds=process_cwds
+    )
+    return reason if note is None else f"{reason}; {note}"
+
+
+def _worktree_record(repo: Path, path: Path) -> tuple[WorktreeRecord, bool] | None:
+    """``(record, is_main_checkout)`` of the worktree listed at ``path``, or None."""
+    listing = run_git(repo, "worktree", "list", "--porcelain", timeout=Timeout.GIT_CONTEXT)
+    if listing.returncode != 0:
+        return None
+    wanted = path.resolve()
+    for index, record in enumerate(parse_worktree_porcelain(listing.stdout)):
+        if record.path.resolve() == wanted:
+            return record, index == 0
+    return None
+
+
+def _read_oid(path: Path, ref: str) -> str | None:
+    """The commit ``ref`` names in the checkout at ``path``, or None when git cannot say."""
+    found = run_git(path, "rev-parse", "--verify", "--quiet", ref, timeout=Timeout.GIT_CONTEXT)
+    text = found.stdout.strip()
+    return text if found.returncode == 0 and text else None
+
+
+def _tree_is_clean(path: Path) -> bool:
+    """True when ``git status --porcelain`` shows nothing (ignored files, a venv, do not show)."""
+    status = run_worktree_status(run_git, path)
+    return status.returncode == 0 and not status.stdout.strip()
+
+
+def release_kept_branch(
+    repo: Path,
+    path: Path,
+    *,
+    config: BranchesConfig,
+    default: str,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+) -> str | None:
+    """Detach a kept worktree from its merged branch and delete the branch; the report, or None.
+
+    The removal gate keeps a worktree that holds an environment, and its merged branch would
+    stay checked out, so counted and undeletable. This is the one place that frees it. Only
+    when the worktree is a linked, unlocked, live-process-free, clean checkout (no modified,
+    staged or untracked-but-not-ignored path) whose branch tip is an ancestor of the remote
+    ``default`` itself (never an integration line): HEAD is detached at that same tip with
+    ``git switch --detach``, read again afterwards, and only then is the branch deleted by
+    :func:`delete_if_merged`, which re-proves it. No file is touched. Any doubt, or any
+    change after the detach, deletes nothing. The report names the one command that removes
+    the kept worktree.
+    """
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        default_merged_proof,
+        live_refusal,
+    )
+
+    found = _worktree_record(repo, path)
+    if found is None:
+        return None
+    record, is_main = found
+    branch = record.branch
+    if is_main or branch is None or record.locked or record.prunable:
+        return None
+    ref = branch_ref(branch)
+    oid = _read_oid(path, ref)
+    if oid is None or _read_oid(path, "HEAD") != oid:
+        return None
+    if default_merged_proof(config, default)(path) is not None:
+        return None
+    if live_refusal(path, process_cwds) is not None or not _tree_is_clean(path):
+        return None
+    # Read again just before the switch: a commit made since the proof leaves it alone.
+    if _read_oid(path, ref) != oid or _read_oid(path, "HEAD") != oid:
+        return None
+    switched = run_git(path, "switch", "--detach", oid, timeout=Timeout.GIT_CONTEXT)
+    if switched.returncode != 0:
+        logger.warning("release_kept_branch: switch --detach refused in %s", path)
+        return None
+    detached = run_git(path, "symbolic-ref", "--quiet", "HEAD", timeout=Timeout.GIT_CONTEXT)
+    if detached.returncode != 1 or _read_oid(path, "HEAD") != oid or not _tree_is_clean(path):
+        logger.warning("release_kept_branch: %s changed after the detach", path)
+        return (
+            f"{branch}: HEAD was detached in {path} but the worktree changed after it, "
+            "so nothing was deleted"
+        )
+    held = _held_worktree_advice(repo, branch, path)[1]
+    remove = held[0] if held else f"git worktree remove {shlex.quote(str(path))}"
+    deleted = delete_if_merged(repo, branch, config=config, default=default)
+    outcome = (
+        f"branch {branch} deleted"
+        if branch in deleted.deleted
+        else f"branch {branch} kept: {'; '.join(deleted.skipped)}"
+    )
+    return (
+        f"detached {path} at {oid[:12]} (the {branch} tip), {outcome}; the worktree is kept, "
+        f"remove it with `{remove}`"
+    )
 
 
 def _lift_stale_marks_of_kept_branches(repo: Path, records: Mapping[str, BranchRecord]) -> None:

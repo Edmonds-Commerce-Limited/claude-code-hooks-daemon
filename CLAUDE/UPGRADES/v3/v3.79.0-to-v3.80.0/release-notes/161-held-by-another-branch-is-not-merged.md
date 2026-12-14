@@ -26,5 +26,18 @@
   `untracked/bin/`, `untracked/relay-repair/`) also keep it. Every automatic removal route uses this one rule.
 - A failed `worktree add` no longer deletes a directory that was already at the target path before the add; only
   debris the add itself made is cleared.
+- A worktree the gate keeps (it holds an environment, for example) no longer keeps its merged branch checked out. When
+  the branch tip is an ancestor of the remote default itself (never an integration line), the worktree is not live
+  and `git status --porcelain` shows nothing (ignored files such as an environment are fine), the sweep, the idle
+  reaper and the handed-over cleanup detach that worktree's HEAD at the same commit and delete the local branch by
+  the usual proofs. The worktree and every file in it stay, and the report names the one command that removes it. A
+  live or dirty worktree, a branch merged only into an integration line, or a tip that moved meanwhile is left as it
+  was; if the worktree changes after the detach nothing is deleted.
+- Every status read that decides a removal or a cleanliness check now asks for untracked files explicitly, so a
+  repository setting that hides them can no longer make a tree holding unsaved work read as clean.
+- No automatic worktree removal passes a force flag: the sequence is delete only the expired scratch, then a plain
+  `git worktree remove`, and if git refuses the worktree is kept and reported. The WorktreeRemove handler used to
+  add the flag when the head was held by another ref. The undo of a half-made worktree on a failed add keeps its
+  token-guarded forced step, because a killed add leaves seeded files a plain removal always refuses.
 - If cleanup now keeps a branch it used to remove, merge it into the default branch, or delete it by hand after
   checking nothing is lost.
