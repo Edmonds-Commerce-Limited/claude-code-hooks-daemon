@@ -8947,7 +8947,7 @@ def _delete_approved_remote(
         return 1
     print(
         f"Deleted remote branch {removal.remote}/{removal.name} at {removal.tip[:12]} "
-        f"(verified human approval; its tip is still held by {removal.holder})"
+        "(verified human approval of that exact branch and tip)"
     )
     return 0
 
