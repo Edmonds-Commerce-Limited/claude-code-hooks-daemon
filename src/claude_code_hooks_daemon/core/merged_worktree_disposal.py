@@ -84,25 +84,32 @@ REGENERABLE_TOP_LEVEL: Final[frozenset[str]] = frozenset(
 
 
 def _is_regenerable_top(entry: str) -> bool:
-    """True when ``entry`` (git's listing, trailing slash for a directory) is a listed top dir."""
-    return entry.endswith("/") and entry[:-1] in REGENERABLE_TOP_LEVEL
+    """True when ``entry`` (git's listing; a symlink has no trailing slash) is a listed top dir."""
+    return entry.rstrip("/") in REGENERABLE_TOP_LEVEL
 
 
 @dataclass(frozen=True)
 class _Regenerable:
-    """One top-level regenerable directory as scanned: its inode and every path inside it."""
+    """One top-level regenerable directory as scanned: its inode and every path inside it.
+
+    ``links`` are the symlinks inside it (or the directory itself when it is one): they are
+    unlinked and never followed.
+    """
 
     name: str
     dev: int
     ino: int
     dirs: tuple[str, ...]
     files: tuple[tuple[str, int], ...]
+    links: tuple[str, ...] = ()
 
 
 def _scan_regenerable(worktree: Path, name: str) -> _Regenerable | str:
     """Scan ``worktree/name`` for deletion; the reason it must be kept when it is not safe.
 
-    Unsafe: a symlink or special file anywhere inside (nothing is followed), a nested git
+    Everything is read with ``lstat``; a symlink is recorded to be unlinked and never
+    followed, so what it points at is neither scanned nor touched. When ``name`` is itself
+    a symlink only that link goes. Unsafe: a special file anywhere inside, a nested git
     repository (a ``.git`` file or directory), a mount point, an unreadable directory, or
     more entries than :data:`_REPO_WALK_BUDGET`.
     """
@@ -111,12 +118,15 @@ def _scan_regenerable(worktree: Path, name: str) -> _Regenerable | str:
         info = os.lstat(top)
     except OSError as exc:
         return f"{name} cannot be read: {exc}"
+    if stat.S_ISLNK(info.st_mode):
+        return _Regenerable(name, info.st_dev, info.st_ino, (), (), (name,))
     if not stat.S_ISDIR(info.st_mode):
         return f"{name} is not a plain directory"
     if os.path.ismount(top):
         return f"{name} is a mount point"
     dirs: list[str] = [name]
     files: list[tuple[str, int]] = []
+    links: list[str] = []
     pending = [name]
     seen = 0
     while pending:
@@ -135,8 +145,8 @@ def _scan_regenerable(worktree: Path, name: str) -> _Regenerable | str:
                 return f"{relative} is a nested git repository"
             entry_info = each.stat(follow_symlinks=False)
             if stat.S_ISLNK(entry_info.st_mode):
-                return f"{relative} is a symlink"
-            if stat.S_ISDIR(entry_info.st_mode):
+                links.append(relative)
+            elif stat.S_ISDIR(entry_info.st_mode):
                 if entry_info.st_dev != info.st_dev or os.path.ismount(each.path):
                     return f"{relative} is a mount point"
                 dirs.append(relative)
@@ -145,7 +155,14 @@ def _scan_regenerable(worktree: Path, name: str) -> _Regenerable | str:
                 files.append((relative, entry_info.st_size))
             else:
                 return f"{relative} is a special file"
-    return _Regenerable(name, info.st_dev, info.st_ino, tuple(sorted(dirs)), tuple(sorted(files)))
+    return _Regenerable(
+        name,
+        info.st_dev,
+        info.st_ino,
+        tuple(sorted(dirs)),
+        tuple(sorted(files)),
+        tuple(sorted(links)),
+    )
 
 
 def _regenerable_plans(worktree: Path, leftovers: Sequence[str]) -> tuple[_Regenerable, ...] | str:
@@ -154,7 +171,7 @@ def _regenerable_plans(worktree: Path, leftovers: Sequence[str]) -> tuple[_Regen
     for each in leftovers:
         if not _is_regenerable_top(each):
             continue
-        scanned = _scan_regenerable(worktree, each[:-1])
+        scanned = _scan_regenerable(worktree, each.rstrip("/"))
         if isinstance(scanned, str):
             return scanned
         plans.append(scanned)
@@ -173,18 +190,16 @@ def _delete_regenerable(
     kept: list[str] = []
     for plan in plans:
         again = _scan_regenerable(worktree, plan.name)
-        if isinstance(again, str) or (again.dev, again.ino, again.dirs, again.files) != (
-            plan.dev,
-            plan.ino,
-            plan.dirs,
-            plan.files,
-        ):
+        if isinstance(again, str) or again != plan:
             kept.append(plan.name)
             continue
         try:
             for relative, size in plan.files:
                 (worktree / relative).unlink()
                 total_bytes += size
+                total_files += 1
+            for relative in plan.links:
+                (worktree / relative).unlink()
                 total_files += 1
             for relative in sorted(plan.dirs, key=lambda each: each.count("/"), reverse=True):
                 (worktree / relative).rmdir()

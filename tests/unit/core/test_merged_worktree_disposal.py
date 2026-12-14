@@ -358,15 +358,50 @@ class TestRegenerableTopLevelDirectories:
         assert (worktree / ".venv" / "src" / "clone" / ".git").exists()
         assert (worktree / _SCRATCH_FILE).exists()
 
-    def test_a_symlink_inside_node_modules_keeps_it(self, worktree: Path, tmp_path: Path) -> None:
+    def test_symlinks_inside_a_venv_are_unlinked_and_their_targets_untouched(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep")
+        _ignore(worktree, ".venv")
+        (worktree / ".venv" / "bin").mkdir(parents=True)
+        (worktree / ".venv" / "lib64").symlink_to(outside)
+        (worktree / ".venv" / "bin" / "python").symlink_to(outside / "keep.txt")
+        (worktree / ".venv" / "dangling").symlink_to(tmp_path / "missing")
+        result = self._dispose(worktree, tmp_path, prove_merged=_real_proof(worktree))
+        assert result.deleted is True
+        assert not (worktree / ".venv").exists()
+        assert (outside / "keep.txt").read_text() == "keep"
+
+    def test_a_symlink_to_a_directory_holding_a_git_is_unlinked_not_scanned(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other"
+        other.mkdir()
+        _git(other, "init", "-q")
         _ignore(worktree, "node_modules")
         (worktree / "node_modules").mkdir()
-        (worktree / "node_modules" / "link").symlink_to(tmp_path)
-        result = self._dispose(worktree, tmp_path)
-        assert result.deleted is False
-        assert (worktree / "node_modules" / "link").is_symlink()
-        assert (worktree / _SCRATCH_FILE).exists()
-        assert "symlink" in result.lines[0]
+        (worktree / "node_modules" / "link").symlink_to(other)
+        result = self._dispose(worktree, tmp_path, prove_merged=_real_proof(worktree))
+        assert result.deleted is True
+        assert not (worktree / "node_modules").exists()
+        assert (other / ".git").exists()
+
+    def test_a_listed_directory_that_is_itself_a_symlink_loses_only_the_link(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "real-venv"
+        (target / "lib").mkdir(parents=True)
+        (target / "lib" / "v.py").write_text("v")
+        common = Path(_git_out(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (common / "info").mkdir(exist_ok=True)
+        (common / "info" / "exclude").write_text(".venv\n")
+        (worktree / ".venv").symlink_to(target)
+        result = self._dispose(worktree, tmp_path, prove_merged=_real_proof(worktree))
+        assert result.deleted is True
+        assert not (worktree / ".venv").is_symlink()
+        assert (target / "lib" / "v.py").read_text() == "v"
 
     def test_a_holder_proven_only_worktree_keeps_it(self, worktree: Path, tmp_path: Path) -> None:
         (worktree / ".venv").mkdir()
