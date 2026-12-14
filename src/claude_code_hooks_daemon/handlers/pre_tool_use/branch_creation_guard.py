@@ -510,7 +510,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     'rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/../'
                     'untracked/branch-reject-state/completions/ace00000000000000000000000004a44.json"',
                     "git branch -f acceptance-kept-probe HEAD",
-                    "git branch -d acceptance-kept-probe",
+                    daemon_cli_command_for_docs("delete-branch", "acceptance-kept-probe"),
                 ],
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.HAIKU,

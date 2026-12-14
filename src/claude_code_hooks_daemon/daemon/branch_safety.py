@@ -981,10 +981,11 @@ def classify_branch(
         refusals=keep_rules,
         ignore_checkouts=ignore_worktree,
     )
-    decision = decide(None)
-    if not (decision.allowed and decision.proof == "default") and remote_listing is not None:
+    # A typed route (a caller that offers a remote) proves against the LIVE tip of the
+    # default: the tracking ref as last fetched may be stale. A failed read refuses.
+    if remote_listing is not None:
         listing = resolve_source(remote_listing)
-        decision = decide(listing)
+    decision = decide(listing)
     if decision.allowed and decision.proof == "default":
         # Ancestry settles SAFETY. It does not settle which flag git will accept:
         # `-d` measures against the branch's own upstream if one resolves and against

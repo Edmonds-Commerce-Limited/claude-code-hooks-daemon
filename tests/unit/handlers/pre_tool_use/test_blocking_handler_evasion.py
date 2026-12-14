@@ -416,7 +416,7 @@ _MUST_NOT_MATCH: dict[str, tuple[str, ...]] = {
     "DestructiveGitHandler": (
         "git status",
         f"git -C {_SAFE_PATH} log --oneline -n 5",
-        "git branch -d merged-feature",
+        "git branch --list merged-feature",
         "git restore --staged src/app.py",
         "git stash list",
         "git push origin main",

@@ -544,6 +544,10 @@ class TestKeptAcceptanceFixture:
             hook_input = _bash(command, repo)
             if guard.matches(hook_input):
                 assert guard.handle(hook_input).decision != Decision.DENY, command
+            if "delete-branch" in command:
+                # The daemon command itself is not run in this throwaway repository.
+                _git(repo, "branch", "-d", "acceptance-kept-probe")
+                continue
             _sh(repo, command)
         assert "acceptance-kept-probe" not in _git(repo, "branch", "--list")
         completions = main_checkout(repo) / BranchesConfig().reject.state_dir / "completions"
