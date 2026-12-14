@@ -81,6 +81,9 @@ class Entry:
     seat: str
     reason: str
     set_at: str
+    #: The branch's tip when the entry was added; None for an entry written without one,
+    #: which clear-on-merge never releases (it cannot tell progress from a fresh branch).
+    tip: str | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,9 @@ class LedgerReading:
     stale: bool = False
     ledger_unavailable: bool = False
     error: str | None = None
+    #: The ledger could not be read at all (not even a local copy), so ``entries`` is
+    #: empty by default rather than by fact.
+    unreadable: bool = False
 
 
 @dataclass(frozen=True)
@@ -259,7 +265,10 @@ def _entry_from(raw: object) -> Entry:
         if not isinstance(value, str) or not value:
             raise ActiveWipError(f"an active-wip entry has no usable {key!r}")
         values.append(value)
-    return Entry(values[0], values[1], values[2], values[3])
+    tip = raw.get("tip")
+    if tip is not None and (not isinstance(tip, str) or not tip):
+        raise ActiveWipError("an active-wip entry has an unusable 'tip'")
+    return Entry(values[0], values[1], values[2], values[3], tip)
 
 
 def _load(repo: Path, commit: str) -> dict[str, Entry]:
@@ -288,6 +297,37 @@ def _union(left: dict[str, Entry], right: dict[str, Entry]) -> dict[str, Entry]:
     return merged
 
 
+def _merge_base(repo: Path, left: str, right: str) -> str | None:
+    """The newest common ancestor of two ledger commits; None when they share none."""
+    result = run_git(repo, "merge-base", left, right, timeout=Timeout.GIT_CONTEXT)
+    if result.returncode == 1:
+        return None
+    if result.returncode != 0:
+        raise ActiveWipError(f"cannot compare ledger commits: {result.stderr.strip()}")
+    return result.stdout.strip() or None
+
+
+def _without_cleared(
+    merged: dict[str, Entry],
+    common: dict[str, Entry],
+    left: dict[str, Entry],
+    right: dict[str, Entry],
+) -> dict[str, Entry]:
+    """``merged`` less every entry one side cleared and the other left as it was.
+
+    A clear wins over a union with an untouched copy of the same entry; an entry the
+    other side changed or re-added since the common ledger is a newer write and stays.
+    """
+    kept = dict(merged)
+    for name, base_entry in common.items():
+        gone_left, gone_right = name not in left, name not in right
+        if (gone_left and right.get(name) in (None, base_entry)) or (
+            gone_right and left.get(name) in (None, base_entry)
+        ):
+            kept.pop(name, None)
+    return kept
+
+
 def _read_base(repo: Path, remote: str) -> _Base:
     """The ledger from the local ref and the tracking ref, merged.
 
@@ -307,7 +347,11 @@ def _read_base(repo: Path, remote: str) -> _Base:
         return _Base(local, remote_oid, remote_oid, _load(repo, remote_oid))
     if _is_ancestor(repo, remote_oid, local):
         return _Base(local, remote_oid, local, _load(repo, local))
-    merged = _union(_load(repo, local), _load(repo, remote_oid))
+    left, right = _load(repo, local), _load(repo, remote_oid)
+    merged = _union(left, right)
+    common = _merge_base(repo, local, remote_oid)
+    if common is not None:
+        merged = _without_cleared(merged, _load(repo, common), left, right)
     return _Base(local, remote_oid, remote_oid, merged)
 
 
@@ -325,7 +369,9 @@ def read_active_wip(repo: Path, *, remote: str | None = None, fetch: bool = True
             error = _fetch(repo, name)
         base = _read_base(repo, name)
     except ActiveWipError as exc:
-        return LedgerReading((), stale=True, ledger_unavailable=True, error=str(exc))
+        return LedgerReading(
+            (), stale=True, ledger_unavailable=True, error=str(exc), unreadable=True
+        )
     entries = tuple(sorted(base.entries.values(), key=lambda entry: entry.branch))
     return LedgerReading(
         entries, stale=error is not None, ledger_unavailable=error is not None, error=error
@@ -383,10 +429,12 @@ def _branch_name(repo: Path, branch: str, remote: str, *, validate: bool) -> str
 
 def _commit(repo: Path, entries: dict[str, Entry], parent: str | None, message: str) -> str:
     """A commit whose tree is one file holding ``entries``; the commit is not yet a ref."""
-    rows = [
-        {"branch": e.branch, "seat": e.seat, "reason": e.reason, "set_at": e.set_at}
-        for _, e in sorted(entries.items())
-    ]
+    rows: list[dict[str, str]] = []
+    for _, e in sorted(entries.items()):
+        row = {"branch": e.branch, "seat": e.seat, "reason": e.reason, "set_at": e.set_at}
+        if e.tip is not None:
+            row["tip"] = e.tip
+        rows.append(row)
     body = json.dumps({"version": 1, "entries": rows}, indent=2) + "\n"
     blob = run_git(
         repo, "hash-object", "-w", "--stdin", stdin_text=body, timeout=Timeout.GIT_CONTEXT
@@ -532,6 +580,7 @@ def add_active_wip(
         _single_line(seat, "seat", MAX_SEAT_LENGTH),
         _single_line(reason, "reason", MAX_REASON_LENGTH),
         time.strftime(_ISO, time.gmtime(time.time() if now is None else now)),
+        _commit_of(repo, f"refs/heads/{name}"),
     )
 
     def apply(entries: dict[str, Entry]) -> None:
@@ -591,6 +640,61 @@ def _ancestry_proof(repo: Path, remote: str, default_ref: str) -> Callable[[str]
     return merged
 
 
+def _live_default_tip(repo: Path, remote: str) -> str | None:
+    """The remote default branch's tip read live (``ls-remote``); None when it cannot be read."""
+    listed = run_git(
+        repo,
+        "ls-remote",
+        remote,
+        "HEAD",
+        timeout=_network_timeout(),
+        env=remote_git_env(),
+    )
+    if listed.returncode != 0:
+        return None
+    words = listed.stdout.split()
+    return words[0] if words and len(words[0]) >= 40 else None
+
+
+class _LiveDefault:
+    """Whether a ledgered branch made progress since it was added and the default holds it.
+
+    The default's tip is read LIVE from the remote (never a local tracking ref, which may
+    be stale); a repository with no remote uses its local default. A failed read, an
+    entry with no recorded tip, a branch still at its recorded tip, or a tip this clone
+    cannot compare all mean "no": the entry stays.
+    """
+
+    def __init__(self, repo: Path, remote: str, default_ref: str | None) -> None:
+        self._repo = repo
+        self._remote = remote
+        self._default_ref = default_ref
+        self._read = False
+        self._tip: str | None = None
+
+    def _default_tip(self) -> str | None:
+        if not self._read:
+            if _has_remote(self._repo, self._remote):
+                self._tip = _live_default_tip(self._repo, self._remote)
+            else:
+                self._tip = _commit_of(self._repo, self._default_ref) if self._default_ref else None
+            self._read = True
+        return self._tip
+
+    def holds_progress(self, name: str, recorded: str | None) -> bool:
+        """True only when ``name`` moved off ``recorded`` and its tip is in the default."""
+        if recorded is None:
+            return False
+        current = _commit_of(self._repo, f"refs/heads/{name}")
+        default_tip = self._default_tip()
+        if current is None or current == recorded or default_tip is None:
+            return False
+        try:
+            return _is_ancestor(self._repo, current, default_tip)
+        except ActiveWipError:
+            return False
+
+
 def stale_ledger_reasons(
     repo: Path,
     names: Sequence[str],
@@ -647,11 +751,18 @@ def clear_ledger_on_merge(
                 problems=(f"the default branch ({ref}) is unknown, so no ledger entry is cleared",)
             )
         proof = _ancestry_proof(repo, remote_name, ref)
+    reading = read_active_wip(repo, remote=remote_name, fetch=False)
+    if reading.ledger_unavailable:
+        return LedgerClearReport(
+            problems=(f"the active-wip ledger is unavailable ({reading.error}); no entry cleared",)
+        )
+    tips = {entry.branch: entry.tip for entry in reading.entries}
+    landing = _LiveDefault(repo, remote_name, default_ref)
     cleared: list[str] = []
     problems: list[str] = []
     for name in dict.fromkeys(names):
         try:
-            if not proof(name):
+            if not proof(name) or not landing.holds_progress(name, tips.get(name)):
                 continue
             written = clear_active_wip(repo, name, "merge-clear", remote=remote_name)
         except ActiveWipNotLedgered:

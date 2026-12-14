@@ -15,9 +15,10 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import active_wip
 from claude_code_hooks_daemon.core.active_wip import (
     ActiveWipError,
+    WriteResult,
     active_wip_entries,
-    add_active_wip,
 )
+from claude_code_hooks_daemon.core.active_wip import add_active_wip as _add_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import (
     clean_sweep,
     clear_merged_ledger_entries,
@@ -31,6 +32,28 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def add_active_wip(repo: Path, name: str, seat: str, reason: str) -> WriteResult:
+    """Ledger ``name`` as it was BEFORE its work: its tip is put back one commit while added.
+
+    The ledger records the tip at add time; a branch already carrying its work would
+    otherwise look like one that never moved.
+    """
+    ref = f"refs/heads/{name}"
+    tip = _git(repo, "rev-parse", ref)
+    parent = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{tip}^"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if parent:
+        _git(repo, "update-ref", ref, parent)
+    try:
+        return _add_active_wip(repo, name, seat, reason)
+    finally:
+        _git(repo, "update-ref", ref, tip)
 
 
 def _ledgered(repo: Path) -> list[str]:
@@ -117,7 +140,11 @@ class TestClearMergedLedgerEntries:
         _git(root, "config", "commit.gpgsign", "false")
         _git(root, "commit", "-q", "--allow-empty", "-m", "root")
         _git(root, "branch", "done")
-        add_active_wip(root, "done", "seat-a", "was in progress")
+        _add_active_wip(root, "done", "seat-a", "was in progress")
+        _git(root, "checkout", "-q", "done")
+        _git(root, "commit", "-q", "--allow-empty", "-m", "work")
+        _git(root, "checkout", "-q", "main")
+        _git(root, "merge", "-q", "--ff-only", "done")
 
         assert clear_merged_ledger_entries(root, _CONFIG, ["done"], default="main") == []
         assert _ledgered(root) == []
@@ -141,6 +168,17 @@ class TestSweepClearsMergedEntries:
         clean_sweep(repo, _CONFIG, dry_run=True)
 
         assert _ledgered(repo) == ["done"]
+
+    def test_a_fresh_ledgered_branch_at_the_default_tip_is_kept(self, repo: Path) -> None:
+        _git(repo, "branch", "fresh", "main")
+        _git(repo, "push", "-q", "origin", "fresh:fresh")
+        _add_active_wip(repo, "fresh", "seat-a", "just started")
+
+        clean_sweep(repo, _CONFIG, dry_run=False, live_check=lambda _n, _t: None)
+        delete_if_merged(repo, "fresh", config=_CONFIG, default="main")
+
+        assert _ledgered(repo) == ["fresh"]
+        assert _has(repo, "fresh")
 
     def test_an_unmerged_ledgered_branch_stays_on_the_ledger_and_on_disk(self, repo: Path) -> None:
         _branch(repo, "open", merged=False)

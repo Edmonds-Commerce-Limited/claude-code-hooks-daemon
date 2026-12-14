@@ -64,8 +64,21 @@ def _branch(repo: Path, name: str, *, merged: bool) -> None:
 
 
 def _hold(repo: Path, *names: str) -> None:
+    """Ledger each name as it was BEFORE its work (the tip is recorded at add time)."""
     for name in names:
+        ref = f"refs/heads/{name}"
+        found = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        tip = _git(repo, "rev-parse", "--verify", "--quiet", ref).strip() if found.stdout else ""
+        if found.stdout:
+            _git(repo, "update-ref", ref, found.stdout.strip())
         add_active_wip(repo, name, "seat-a", "held on purpose", remote="origin")
+        if tip:
+            _git(repo, "update-ref", ref, tip)
 
 
 def _ledgered(repo: Path) -> set[str]:
@@ -108,7 +121,7 @@ class TestClearLedgerOnMerge:
         assert clear_ledger_on_merge(repo, ["gone"], remote="origin") == LedgerClearReport()
         assert _ledgered(repo) == {"gone"}
 
-    def test_the_callers_proof_decides_when_given(self, repo: Path) -> None:
+    def test_the_callers_proof_cannot_widen_the_ancestry_requirement(self, repo: Path) -> None:
         _branch(repo, "squashed", merged=False)
         _hold(repo, "squashed")
 
@@ -116,8 +129,19 @@ class TestClearLedgerOnMerge:
             repo, ["squashed"], remote="origin", is_merged=lambda _name: True
         )
 
-        assert report.cleared == ("squashed",)
-        assert _ledgered(repo) == set()
+        assert report.cleared == ()
+        assert _ledgered(repo) == {"squashed"}
+
+    def test_the_callers_proof_can_hold_a_merged_branch_back(self, repo: Path) -> None:
+        _branch(repo, "release/7.0", merged=True)
+        _hold(repo, "release/7.0")
+
+        report = clear_ledger_on_merge(
+            repo, ["release/7.0"], remote="origin", is_merged=lambda _name: False
+        )
+
+        assert report.cleared == ()
+        assert _ledgered(repo) == {"release/7.0"}
 
     def test_an_unknown_default_clears_nothing_and_says_so(self, repo: Path) -> None:
         _branch(repo, "release/5.0", merged=True)
