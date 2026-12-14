@@ -322,6 +322,21 @@ class TestRefThatExistsButIsNotACommit:
             add_active_wip(clone_a, "feat/x", "s", "r", remote="origin")
 
 
+class TestDanglingRef:
+    """A ref naming a commit id that is not in the object store is unavailable, not absent."""
+
+    @pytest.mark.parametrize("ref", [ACTIVE_WIP_REF, "refs/hooks-daemon-remote/origin/active-wip"])
+    def test_a_dangling_ref_fails_closed(self, clone_a: Path, ref: str) -> None:
+        path = clone_a / ".git" / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("1" * 40 + "\n")
+        reading = read_active_wip(clone_a, remote="origin", fetch=False)
+        assert reading.ledger_unavailable is True
+        assert ledger_refusal(clone_a, "anything", remote="origin") is not None
+        with pytest.raises(ActiveWipError):
+            add_active_wip(clone_a, "feat/x", "s", "r", remote="origin")
+
+
 class TestRemoteLookup:
     def test_a_remote_lookup_error_is_unavailable_not_no_remote(
         self, clone_a: Path, monkeypatch: pytest.MonkeyPatch

@@ -178,25 +178,23 @@ def _fetch(repo: Path, remote: str) -> str | None:
 def _resolve(repo: Path, ref: str) -> str | None:
     """The commit ``ref`` names; None only when the ref does not exist at all.
 
-    A ref that exists but names a tree, a blob or an unreadable object is an error,
-    never "missing": reading it as empty would let a delete through (fail open).
+    Existence is decided from the ref name alone (``rev-parse --verify`` without
+    ``^{commit}`` yields the oid without needing the object). A ref that exists but
+    names a missing object, a tree or a blob is an error, never "missing": reading
+    it as empty would let a delete through (fail open).
     """
-    result = run_git(
-        repo,
-        "for-each-ref",
-        "--format=%(refname) %(objecttype) %(objectname)",
-        ref,
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    if result.returncode != 0:
-        raise ActiveWipError(f"cannot read {ref}: {result.stderr.strip()}")
-    for line in result.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[0] == ref:
-            if parts[1] != "commit":
-                raise ActiveWipError(f"{ref} exists but is a {parts[1]}, not a ledger commit")
-            return parts[2]
-    return None
+    named = run_git(repo, "rev-parse", "--verify", "--quiet", ref, timeout=Timeout.GIT_CONTEXT)
+    if named.returncode == 1:
+        return None
+    if named.returncode != 0:
+        raise ActiveWipError(f"cannot read {ref}: {named.stderr.strip()}")
+    oid = named.stdout.strip()
+    kind = run_git(repo, "cat-file", "-t", oid, timeout=Timeout.GIT_CONTEXT)
+    if kind.returncode != 0:
+        raise ActiveWipError(f"{ref} names {oid[:12]}, which this clone does not hold")
+    if kind.stdout.strip() != "commit":
+        raise ActiveWipError(f"{ref} exists but is a {kind.stdout.strip()}, not a ledger commit")
+    return oid
 
 
 def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
