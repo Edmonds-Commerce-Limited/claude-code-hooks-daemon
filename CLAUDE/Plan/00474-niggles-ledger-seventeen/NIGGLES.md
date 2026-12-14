@@ -11201,3 +11201,15 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665 D1/D3.
 
 **Status**: ⬜ Open. Wanted: refuse an unsplittable command only when a trigger word (pr with close or merge, api, repo sync, alias) appears in the gh step. Test it with a read-only line and with a delete line.
+
+### N989 — a quoted heredoc sent to a messaging command is judged as a git command
+
+**Source**: the coordinator seat's own use on 14 December 2026, while reporting a code finding to the team.
+
+**Evidence**: `teamchat reply '<id>' <<'EOF'` with prose naming a push-delete command was denied by the remote-delete rule. The quoted delimiter makes the body literal, but `teamchat` is not on the allowlist of data receivers, so the body was scanned like a command.
+
+**Severity**: LOW, over-refusal only. Rewording the prose is the workaround.
+
+**Related**: the pipe-blocker and sed-blocker heredoc receiver allowlist. Plan 00665.
+
+**Status**: ⬜ Open. Wanted: decide whether messaging commands that take their body as data (`teamchat reply`, `gh ... --body-file -`) join the shared data-receiver allowlist, and whether destructive_git uses that same allowlist. Test it with a quoted heredoc to the messaging command, and with `bash <<'EOF'`, which must still be scanned.
