@@ -6,6 +6,9 @@ counts it, and the next checkout leaves it unreachable. The guard refuses
 commit would run in has a detached HEAD, except while a rebase, cherry-pick, revert,
 bisect or merge is in progress there: those legitimately commit on a detached HEAD.
 
+A ``git switch -c`` or ``git checkout -b`` earlier in the same ``&&`` chain, in the same
+directory, moves HEAD onto a branch before the commit runs, so that commit is not refused.
+
 Read-only detached use (status, log, diff, a test run) never matches. A directory
 that cannot be placed or read is not judged, so the guard never blocks on a guess.
 """
@@ -23,7 +26,7 @@ from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
-from claude_code_hooks_daemon.utils.git_commit_parsing import git_invocations
+from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, simple_commands
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
@@ -39,6 +42,12 @@ _IN_PROGRESS_MARKERS: Final[tuple[str, ...]] = (
     "BISECT_LOG",
     "MERGE_HEAD",
 )
+
+#: The flags that make a ``switch``/``checkout`` create a branch and move HEAD onto it.
+_CREATING_FLAGS: Final[dict[str, frozenset[str]]] = {
+    "switch": frozenset({"-c", "-C", "--create", "--force-create"}),
+    "checkout": frozenset({"-b", "-B"}),
+}
 
 _FIX: Final[str] = (
     "create a branch first (`git switch -c <name>`; it counts in the branch pool), and if "
@@ -81,6 +90,15 @@ def _operation_in_progress(directory: Path) -> bool:
     return any((git_dir / marker).exists() for marker in _IN_PROGRESS_MARKERS)
 
 
+def _creates_and_switches(run: GitInvocation) -> bool:
+    """True for ``git switch -c|-C|--create|--force-create`` and ``git checkout -b|-B``."""
+    flags = _CREATING_FLAGS.get(run.subcommand)
+    if flags is None:
+        return False
+    options = run.arguments[: run.arguments.index("--")] if "--" in run.arguments else run.arguments
+    return any(word in flags for word in options)
+
+
 class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
     """Refuse ``git commit`` on a detached HEAD, outside an operation that needs it."""
 
@@ -102,11 +120,23 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
         if not command:
             return False
         cwd = Path(str(hook_input.get(HookInputField.CWD) or Path.cwd()))
-        for run in git_invocations(command):
-            if run.subcommand != "commit" or placement_problem(run, cwd) is not None:
+        # Directories where an earlier ``&&``-chained step created and switched to a branch.
+        branched: set[Path] = set()
+        for step in simple_commands(command):
+            if step.operator != "&&":
+                branched.clear()
+            run = step.git
+            if run is None or placement_problem(run, cwd) is not None:
                 continue
             directory = invocation_directory(run, cwd)
-            if _head_is_detached(directory) and not _operation_in_progress(directory):
+            if _creates_and_switches(run):
+                branched.add(directory)
+            elif (
+                run.subcommand == "commit"
+                and directory not in branched
+                and _head_is_detached(directory)
+                and not _operation_in_progress(directory)
+            ):
                 return True
         return False
 

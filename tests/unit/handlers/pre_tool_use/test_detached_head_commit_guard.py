@@ -91,6 +91,46 @@ class TestDetachedCommitRefused:
         assert handler.matches(hook) is True
 
 
+class TestBranchCreatedBeforeTheCommit:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git switch -c w && git commit -m x",
+            "git switch --create w && git commit -m x",
+            "git checkout -b w && git commit -m x",
+            "git checkout -B w && git commit -am x",
+            "git switch -c w && git add -A && git commit -m x",
+        ],
+    )
+    def test_creating_and_switching_to_a_branch_first_is_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git commit -m x && git switch -c w",
+            "git switch -c w; git commit -m x",
+            "git switch -c w || git commit -m x",
+            "git switch w && git commit -m x",
+            "git branch w && git commit -m x",
+        ],
+    )
+    def test_anything_less_than_a_chained_branch_creation_is_still_refused(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is True
+
+    def test_a_branch_made_in_another_directory_does_not_cover_this_one(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other-wt"
+        _git(detached, "worktree", "add", "-q", "-b", "side", str(other))
+        command = f"git -C {other} switch -c w && git commit -m x"
+        assert handler.matches(_bash(command, detached)) is True
+
+
 class TestExceptions:
     @pytest.mark.parametrize(
         "marker",
