@@ -21,6 +21,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_approved_delete as approved
+from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_approved_delete import (
     ApprovalRefusedError,
     approval_ledger,
@@ -688,6 +689,60 @@ def test_an_approval_that_names_no_full_tip_is_refused(clone: Path, tip: str) ->
     )
     with pytest.raises(ApprovalRefusedError, match="40-hex"):
         _run(clone, line, tip=tip)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def _publish_from_pub(clone: Path, name: str) -> str:
+    """Publish ``name`` at ``pub``'s tip; return that tip."""
+    run_git(clone, "push", "origin", f"origin/pub:refs/heads/{name}")
+    run_git(clone, "fetch", "origin")
+    return _out(clone, "rev-parse", f"origin/{name}")
+
+
+def _post(tip: str, name: str) -> VerifiedLine:
+    return _statement_line(tip, name=name)
+
+
+def test_an_unmerged_release_line_is_not_deleted_on_approval(clone: Path) -> None:
+    release_tip = _publish_from_pub(clone, "release/1")
+    with pytest.raises(ApprovalRefusedError, match="release"):
+        _run(clone, _post(release_tip, "release/1"), tip=release_tip, name="release/1")
+    assert "refs/heads/release/1" in _heads(clone)
+
+
+def test_a_merged_release_line_is_deleted_on_approval(clone: Path) -> None:
+    main_tip = _out(clone, "rev-parse", "origin/main")
+    run_git(clone, "push", "origin", "origin/main:refs/heads/release/0")
+    run_git(clone, "fetch", "origin")
+    _run(clone, _post(main_tip, "release/0"), tip=main_tip, name="release/0")
+    assert "refs/heads/release/0" not in _heads(clone)
+
+
+def test_an_unmerged_integration_line_is_not_deleted_on_approval(clone: Path, tip: str) -> None:
+    config = BranchesConfig(integration_lines=["pub"])
+    with pytest.raises(ApprovalRefusedError, match="integration"):
+        _run(clone, _post(tip, "pub"), tip=tip, config=config)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_protected_name_is_not_deleted_on_approval(clone: Path, tip: str) -> None:
+    config = BranchesConfig(protected_names=["pub"])
+    with pytest.raises(ApprovalRefusedError, match="protected"):
+        _run(clone, _post(tip, "pub"), tip=tip, config=config)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_an_exempt_name_is_not_deleted_on_approval(clone: Path, tip: str) -> None:
+    config = BranchesConfig(exempt=["pub"])
+    with pytest.raises(ApprovalRefusedError, match="exempt"):
+        _run(clone, _post(tip, "pub"), tip=tip, config=config)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_ledgered_branch_is_not_deleted_on_approval(clone: Path, tip: str) -> None:
+    add_active_wip(clone, "pub", "seat-a", "still in use", remote="origin")
+    with pytest.raises(ApprovalRefusedError):
+        _run(clone, _post(tip, "pub"), tip=tip)
     assert "refs/heads/pub" in _heads(clone)
 
 

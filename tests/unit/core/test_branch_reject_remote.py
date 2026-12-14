@@ -529,6 +529,19 @@ class TestSubject:
         with pytest.raises(RejectRefusedError, match="default"):
             remote_route.check_subject(work, branches, "main", "main", _closed(work))
 
+    def test_an_unmerged_release_line_is_refused(
+        self, work: Path, branches: BranchesConfig
+    ) -> None:
+        _git(work, "push", "-q", REMOTE, f"{REMOTE}/novel:refs/heads/release/1")
+        _git(work, "fetch", "-q", REMOTE)
+        with pytest.raises(RejectRefusedError, match="release"):
+            remote_route.check_subject(work, branches, "main", "release/1", _closed(work))
+
+    def test_an_unmerged_integration_line_is_refused(self, work: Path) -> None:
+        config = BranchesConfig(default="main", integration_lines=["novel"])
+        with pytest.raises(RejectRefusedError, match="integration"):
+            remote_route.check_subject(work, config, "main", "novel", _closed(work))
+
     def test_a_merged_branch_keeps_the_existing_route(
         self, work: Path, branches: BranchesConfig
     ) -> None:

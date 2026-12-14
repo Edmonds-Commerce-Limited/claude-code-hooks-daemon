@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     REMOTES_PREFIX,
     live_remote_listing,
     named_ref_problem,
+    unmerged_line_problem,
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.human_approval import (
@@ -265,6 +266,9 @@ def delete_approved_unmerged(
             f"`{name}` is not at the approved tip on {remote} now"
             f"{(' (' + '; '.join(failures) + ')') if failures else ''}"
         )
+    unmerged = unmerged_line_problem(repo, remote, name, tip, default, config)
+    if unmerged is not None:
+        raise ApprovalRefusedError(unmerged)
     consumed = ledger.consume(key, frozenset({ActClass.DELETE}))
     if consumed is not LedgerOutcome.CONSUMED:
         raise ApprovalRefusedError(
