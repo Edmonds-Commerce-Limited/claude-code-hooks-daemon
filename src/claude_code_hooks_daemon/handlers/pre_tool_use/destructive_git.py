@@ -459,9 +459,12 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
     # because git groups short options. The negated class stops at a command
     # separator so a later unrelated `-f` -- `git status && grep -f patterns
     # notes` -- is not swept in.
+    #
+    # `b`/`B` take a value, which swallows the rest of their cluster (`-bfeature` names the
+    # branch `feature`), so the `f` must come before any of them: `[^\WbB]*` stops there.
     (
         rf"{_GIT_INVOCATION}checkout[ \t]+[^{_SUBCOMMAND_SEPARATOR_CHARS}]*?"
-        rf"(?:{_long_option('force')}|(?<!\S)-(?!-)[A-Za-z0-9]*f[A-Za-z0-9]*\b)",
+        rf"(?:{_long_option('force')}|(?<!\S)-(?!-)[^\WbB]*f[A-Za-z0-9]*\b)",
         "git checkout -f discards every uncommitted change in the working tree",
     ),
     # The plumbing spelling: `git checkout-index -f` (`-a` for every path) overwrites
@@ -484,7 +487,8 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
         # Every prefix of `--force` is also one of `--force-create`, so git refuses them;
         # every prefix of `--discard-changes` is matched.
         rf"(?:(?<!\S)--force(?!\S)|{_long_option('discard-changes')}"
-        r"|(?<!\S)-(?!-)[A-Za-z0-9]*f[A-Za-z0-9]*\b)",
+        # `c`/`C` take a value that swallows the rest of the cluster (`-cfixC`).
+        r"|(?<!\S)-(?!-)[^\WcC]*f[A-Za-z0-9]*\b)",
         "git switch -f/--discard-changes discards every uncommitted change — the "
         "`switch` spelling of the same loss `git checkout -f` causes",
     ),
