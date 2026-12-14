@@ -795,7 +795,8 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
 
         Only what this call created: the worktree registered at ``path`` (see
         :meth:`_owns_registration`: none existed before the add, and its HEAD is still the
-        commit the add started it at; never a forced removal) and ``branch`` unless it already existed (or may have:
+        commit the add started it at; forced only after a plain removal was refused, and
+        only for such a registration) and ``branch`` unless it already existed (or may have:
         a probe that could not answer counts as existing), in which case it is not
         ours to delete. The branch is removed only while it still points at
         ``expected_tip``, the commit this call started it at; with no
@@ -837,9 +838,16 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             steps: list[tuple[str, ...]] = []
             if reason == _INITIALIZING_LOCK_REASON:
                 steps.append(("worktree", "unlock", str(path)))
-            # A plain remove: a checkout git refuses to remove is kept and reported.
             steps.append(("worktree", "remove", str(path)))
             WorktreeCreateHandler._run_undo_steps(cwd, steps)
+            # A killed add can leave the checkout seeded or half written, which a plain
+            # remove refuses. The registration is proven this run's and its HEAD is still
+            # the commit the add started at, so no commit can be lost by forcing it. A
+            # lock that is not git's own never reaches here (it returned above).
+            if WorktreeCreateHandler._is_registered(cwd, path):
+                WorktreeCreateHandler._run_undo_steps(
+                    cwd, [("worktree", "remove", "--force", str(path))]
+                )
         if branch_preexisted:
             logger.info(
                 "worktree_create: keeping branch %s: it existed, or git could not say whether "

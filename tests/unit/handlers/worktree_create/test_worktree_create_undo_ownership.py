@@ -82,6 +82,34 @@ def test_a_registration_this_run_created_is_still_undone(repo: Path) -> None:
     assert "wb" not in _git(repo, "branch", "--format=%(refname:short)").split()
 
 
+def test_a_killed_add_that_left_the_checkout_seeded_is_undone_so_the_retry_works(
+    repo: Path,
+) -> None:
+    path = repo / ".claude" / "worktrees" / "w"
+
+    def fake_run_git(
+        cwd: Path, *args: str, timeout: float = 5.0
+    ) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ("worktree", "add"):
+            real_run_git(cwd, *args, timeout=Timeout.GIT_WORKTREE_CLEANUP)
+            (path / "seeded.txt").write_text("seeded\n", encoding="utf-8")  # untracked
+            (path / "README.md").write_text("edited\n", encoding="utf-8")  # modified
+            _git(path, "worktree", "lock", "--reason", "initializing", str(path))
+            return subprocess.CompletedProcess(["git"], 128, "", "fatal: add failed")
+        return real_run_git(cwd, *args, timeout=Timeout.GIT_WORKTREE_CLEANUP)
+
+    with patch(_MODULE_RUN_GIT, side_effect=fake_run_git):
+        with pytest.raises(subprocess.CalledProcessError):
+            WorktreeCreateHandler._git_worktree_add(str(repo), path, "wb")
+
+    assert str(path.resolve()) not in _git(repo, "worktree", "list", "--porcelain")
+    assert not path.exists()
+    assert "wb" not in _git(repo, "branch", "--format=%(refname:short)").split()
+    # The retry of the same creation now succeeds.
+    WorktreeCreateHandler._git_worktree_add(str(repo), path, "wb")
+    assert path.is_dir()
+
+
 def test_a_registration_whose_head_moved_is_kept(repo: Path) -> None:
     path = repo / ".claude" / "worktrees" / "w"
 

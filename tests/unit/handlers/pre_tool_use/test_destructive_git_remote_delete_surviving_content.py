@@ -98,6 +98,31 @@ def test_chained_pushes_deleting_a_branch_and_its_vouching_line_are_denied(
     assert "git push <remote> --delete <branch>" in result.reason
 
 
+def test_one_colon_form_push_deleting_a_branch_and_its_vouching_line_is_refused(
+    line_clone: Path,
+) -> None:
+    """The batch is judged together: a line deleted in the same push vouches for nothing."""
+    result = _lines_handler().handle(_input("git push origin :feat :release/1", line_clone))
+    assert result.decision == "deny"
+    assert result.reason is not None
+    assert "shared.txt" in result.reason
+
+
+def test_one_colon_form_push_is_allowed_when_each_branch_has_its_own_proof(
+    line_clone: Path,
+) -> None:
+    """`feat` is vouched by the line that stays, `dup` by main: both proofs hold."""
+    result = _lines_handler().handle(_input("git push origin :feat :dup", line_clone))
+    assert result.decision == "allow", result.reason
+
+
+def test_one_colon_form_push_is_refused_when_one_branch_has_no_proof(line_clone: Path) -> None:
+    result = _lines_handler().handle(_input("git push origin :feat :novel", line_clone))
+    assert result.decision == "deny"
+    assert result.reason is not None
+    assert "novel.txt" in result.reason
+
+
 def test_a_branch_with_a_file_found_nowhere_else_is_denied_naming_the_file(clone: Path) -> None:
     result = DestructiveGitHandler().handle(_input("git push origin --delete novel", clone))
     assert result.decision == "deny"
