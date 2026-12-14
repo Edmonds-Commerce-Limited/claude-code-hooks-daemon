@@ -127,13 +127,14 @@ def test_many_branches_cost_one_ls_remote(
     assert fake.ls_remote_calls[0] == ("ls-remote", "origin", *[f"refs/heads/{n}" for n in wanted])
 
 
-def test_each_remote_gets_its_own_single_call(
+def test_a_chain_of_deletes_is_refused_naming_the_canonical_form(
     install: Callable[[_FakeGit], _FakeGit], tmp_path: Path
 ) -> None:
     fake = install(_FakeGit(_listing_of({"a": _TIP, "b": _TIP})))
     result = _handle("git push origin --delete a b && git push other --delete a b", tmp_path)
-    assert result.decision == "allow"
-    assert [call[1] for call in fake.ls_remote_calls] == ["origin", "other"]
+    assert result.decision == "deny"
+    assert "git push <remote> --delete <branch>" in (result.reason or "")
+    assert fake.ls_remote_calls == []
 
 
 def test_one_differing_tip_denies_and_names_the_branch(

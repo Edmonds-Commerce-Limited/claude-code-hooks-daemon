@@ -69,26 +69,18 @@ def _chain(clone: Path, branch: str) -> list[str]:
     ]
 
 
+@pytest.mark.parametrize("branch", ["merged", "unmerged"])
 @pytest.mark.parametrize("index", range(4))
-def test_a_merged_remote_delete_is_allowed_when_chained_after_cleanup(
-    handler: DestructiveGitHandler, clone: Path, index: int
+def test_a_remote_delete_chained_after_cleanup_is_refused_naming_the_canonical_form(
+    handler: DestructiveGitHandler, clone: Path, index: int, branch: str
 ) -> None:
-    command = _chain(clone, "merged")[index]
-    hook_input = _input(command, clone)
+    hook_input = _input(_chain(clone, branch)[index], clone)
     assert handler.matches(hook_input) is True
     result = handler.handle(hook_input)
-    assert result.decision == "allow", result.reason
-
-
-@pytest.mark.parametrize("index", range(4))
-def test_an_unmerged_remote_delete_chained_after_cleanup_names_its_reason(
-    handler: DestructiveGitHandler, clone: Path, index: int
-) -> None:
-    result = handler.handle(_input(_chain(clone, "unmerged")[index], clone))
     assert result.decision == "deny"
     assert result.reason is not None
     assert RuleID.GIT_PUSH_DELETE_REMOTE in result.reason
-    assert "`unmerged` is not merged into `main`" in result.reason
+    assert "git push <remote> --delete <branch>" in result.reason
 
 
 def test_a_denied_push_delete_chained_with_a_destructive_rule_names_its_reason(
@@ -99,7 +91,7 @@ def test_a_denied_push_delete_chained_with_a_destructive_rule_names_its_reason(
     assert result.decision == "deny"
     assert result.reason is not None
     assert RuleID.GIT_RESET_HARD in result.reason
-    assert "`unmerged` is not merged into `main`" in result.reason
+    assert "git push <remote> --delete <branch>" in result.reason
 
 
 def test_a_merged_push_delete_cannot_ride_along_with_a_destructive_rule(

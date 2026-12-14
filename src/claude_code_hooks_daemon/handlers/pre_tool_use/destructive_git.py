@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.core.gh_delete_routes import (
     gh_delete_routes,
     judged_host,
     names_a_gh_delete,
+    single_command_problem,
     pull_request_head,
     remote_for_repository,
 )
@@ -2862,6 +2863,31 @@ def names_a_deletion(command: str) -> bool:
         return True
 
 
+#: The one spelling of a remote branch delete the guard allows.
+_CANONICAL_PUSH_DELETE: Final[str] = "git push <remote> --delete <branch>"
+
+
+def _require_canonical_push(command: str, runs: Sequence[GitInvocation]) -> None:
+    """Refuse a remote delete that is not exactly one plain ``git push`` command.
+
+    Configuration or environment supplied on the command line (``-c``, ``--config-env``,
+    ``--git-dir``, any ``GIT_*`` or other assignment, a wrapper) can change where the push
+    goes without the proof reading it, and a chain or redirect can hide a second command.
+    So the whole command must be the canonical form, with nothing before ``push``.
+
+    Raises:
+        _Unverifiable: When the command is anything else, naming the canonical form.
+    """
+    problem = single_command_problem(command, _GIT_WORD)
+    if problem is None and any(run.global_options or run.assignments for run in runs):
+        problem = "an option or assignment stands before `push`"
+    if problem is not None:
+        raise _Unverifiable(
+            f"{problem}; a remote delete is allowed only as exactly `{_CANONICAL_PUSH_DELETE}` "
+            "(or `-d`, or `git push <remote> :<branch>`), with nothing between `git` and `push`"
+        )
+
+
 def _gh_runner_in(directory: Path) -> GhRunner:
     """The real ``gh`` runner, run in ``directory``."""
     return make_gh_runner(cwd=directory)
@@ -3074,6 +3100,8 @@ def _remote_delete_note(
             targets = _remote_delete_targets(run) if run.subcommand == _PUSH else None
             if targets is not None:
                 pushes.append((run, *targets))
+        if pushes:
+            _require_canonical_push(command, [run for run, _, _ in pushes])
         gh_routes = gh_delete_routes(command, cwd)
         deletions = [
             _RemoteDeletion(_placed_directory(run, cwd), remote, refs)

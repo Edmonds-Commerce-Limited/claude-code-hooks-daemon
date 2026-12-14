@@ -740,8 +740,8 @@ _EXPANSION_TRIGGER: Final[str] = "api with a shell expansion"
 _PUNCTUATION: Final[frozenset[str]] = frozenset(";&|()<>")
 _SUBSTITUTION_TEXT: Final[re.Pattern[str]] = re.compile(r"\$\(|`|<\(|>\(")
 _NOT_SIMPLE_REASON: Final[str] = (
-    "the command is not exactly one simple `gh` command ({what}), so what `gh` acts on cannot "
-    "be judged"
+    "the command is not exactly one simple `{program}` command ({what}), so what `{program}` "
+    "acts on cannot be judged"
 )
 
 
@@ -855,26 +855,40 @@ def _has_unreadable_api_call(words: Sequence[str]) -> bool:
 
 
 def _not_simple_reason(
-    text: str, words: Sequence[str], steps: Sequence[SimpleCommand]
+    text: str,
+    words: Sequence[str],
+    steps: Sequence[SimpleCommand],
+    program: str = _GH,
 ) -> str | None:
-    """Why ``text`` is not exactly one simple ``gh`` command, or None when it is."""
+    """Why ``text`` is not exactly one simple ``program`` command, or None when it is."""
+
+    def refusal(what: str) -> str:
+        return _NOT_SIMPLE_REASON.format(program=program, what=what)
+
     if _SUBSTITUTION_TEXT.search(text):
-        return _NOT_SIMPLE_REASON.format(what="it holds a substitution")
+        return refusal("it holds a substitution")
     operator = next((word for word in words if word and set(word) <= _PUNCTUATION), None)
     if operator is not None:
-        return _NOT_SIMPLE_REASON.format(
-            what=f"it holds the operator `{operator}`, a subshell or a redirection"
-        )
+        return refusal(f"it holds the operator `{operator}`, a subshell or a redirection")
     if len(steps) != 1:
-        return _NOT_SIMPLE_REASON.format(what="it holds more than one command")
+        return refusal("it holds more than one command")
     head = words[0] if words else ""
     if is_assignment_word(head):
-        return _NOT_SIMPLE_REASON.format(
-            what=f"it assigns an environment variable (`{head.split('=', 1)[0]}`)"
-        )
-    if head != _GH or steps[0].words[0] != _GH:
-        return _NOT_SIMPLE_REASON.format(what=f"the command it runs is `{head}`, not `gh`")
+        return refusal(f"it assigns an environment variable (`{head.split('=', 1)[0]}`)")
+    if head != program or steps[0].words[0] != program:
+        return refusal(f"the command it runs is `{head}`, not `{program}`")
     return None
+
+
+def single_command_problem(command: str, program: str) -> str | None:
+    """Why ``command`` is not exactly one simple ``program`` command, or None when it is.
+
+    The text the shell cannot execute (message values, unrun heredoc bodies) is taken out
+    first, as for the ``gh`` routes. A wrapper, an environment assignment, a chain, a pipe,
+    a subshell, a redirect or a substitution each make it something else.
+    """
+    text = _without_inert_text(command).strip()
+    return _not_simple_reason(text, _command_words(text), simple_commands(text), program)
 
 
 def _non_canonical(reason: str, kind: str, verb: str) -> GhDeleteNotCanonical:

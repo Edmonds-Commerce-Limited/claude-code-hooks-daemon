@@ -90,12 +90,12 @@ def test_a_line_holding_the_file_vouches_when_it_is_not_deleted(line_clone: Path
 def test_chained_pushes_deleting_a_branch_and_its_vouching_line_are_denied(
     line_clone: Path,
 ) -> None:
-    """Each push is judged alone it would pass; together neither copy of `shared.txt` survives."""
+    """Two deletes in one command are refused: only one plain `git push` is judged."""
     command = "git push origin :feat && git push origin :release/1"
     result = _lines_handler().handle(_input(command, line_clone))
     assert result.decision == "deny"
     assert result.reason is not None
-    assert "shared.txt" in result.reason
+    assert "git push <remote> --delete <branch>" in result.reason
 
 
 def test_a_branch_with_a_file_found_nowhere_else_is_denied_naming_the_file(clone: Path) -> None:
