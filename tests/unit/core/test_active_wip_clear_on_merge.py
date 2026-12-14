@@ -161,10 +161,17 @@ class TestClearLedgerOnMerge:
         _hold(repo, "release/6.0", "release/6.1")
         real = active_wip.clear_active_wip
 
-        def flaky(repo_: Path, branch: str, by: str, *, remote: str | None = None) -> WriteResult:
+        def flaky(
+            repo_: Path,
+            branch: str,
+            by: str,
+            *,
+            remote: str | None = None,
+            expected_tip: str | None = None,
+        ) -> WriteResult:
             if branch == "release/6.0":
                 raise ActiveWipError("ledger locked")
-            return real(repo_, branch, by, remote=remote)
+            return real(repo_, branch, by, remote=remote, expected_tip=expected_tip)
 
         with patch.object(active_wip, "clear_active_wip", flaky):
             report = clear_ledger_on_merge(repo, ["release/6.0", "release/6.1"], remote="origin")

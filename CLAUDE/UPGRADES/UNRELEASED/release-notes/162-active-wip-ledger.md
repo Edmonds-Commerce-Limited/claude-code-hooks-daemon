@@ -6,7 +6,9 @@
 `hooks-daemon active-wip list | add <branch> --reason ... | clear <branch>` keeps a named branch open on purpose.
 The ledger is one shared record in the ref `refs/hooks-daemon/active-wip`, pushed to the remote and fetched back, so
 a branch that is live in one checkout is protected from a cleanup run in another. A ledgered branch is meant to be
-kept by every cleanup route, whatever proof a delete brings; `core.active_wip.ledger_refusal(repo, branch)` is the
+kept by every cleanup route until it is merged by ancestry (a real merge, after it gained commits), and then its
+entry is cleared; a branch that was only fast-forwarded or synced to the default is kept.
+`core.active_wip.ledger_refusal(repo, branch)` is the
 one check those routes call. It refuses a ledgered branch, and it fails closed: when the ledger cannot be fetched
 the last local copy is read, marked possibly stale, and every branch is refused.
 

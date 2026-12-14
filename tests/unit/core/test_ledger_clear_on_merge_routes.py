@@ -144,7 +144,7 @@ class TestClearMergedLedgerEntries:
         _git(root, "checkout", "-q", "done")
         _git(root, "commit", "-q", "--allow-empty", "-m", "work")
         _git(root, "checkout", "-q", "main")
-        _git(root, "merge", "-q", "--ff-only", "done")
+        _git(root, "merge", "-q", "--no-ff", "-m", "merge done", "done")
 
         assert clear_merged_ledger_entries(root, _CONFIG, ["done"], default="main") == []
         assert _ledgered(root) == []

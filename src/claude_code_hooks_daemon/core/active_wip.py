@@ -589,11 +589,22 @@ def add_active_wip(
     return _write(repo, remote_name, apply, f"active-wip: add {name}")
 
 
-def clear_active_wip(repo: Path, branch: str, by: str, *, remote: str | None = None) -> WriteResult:
+def clear_active_wip(
+    repo: Path,
+    branch: str,
+    by: str,
+    *,
+    remote: str | None = None,
+    expected_tip: str | None = None,
+) -> WriteResult:
     """Remove ``branch`` from the ledger; ``by`` is recorded in the commit message.
 
+    With ``expected_tip`` the entry is removed only while it still records that tip, so
+    an entry re-added after the caller read it is left alone.
+
     Raises:
-        ActiveWipNotLedgered: ``branch`` is not in the ledger.
+        ActiveWipNotLedgered: ``branch`` is not in the ledger (or, with ``expected_tip``,
+            its entry changed since it was read).
         ActiveWipError: The ledger cannot be read or written.
     """
     remote_name = _resolve_remote(repo, remote)
@@ -603,6 +614,8 @@ def clear_active_wip(repo: Path, branch: str, by: str, *, remote: str | None = N
     def apply(entries: dict[str, Entry]) -> None:
         if name not in entries:
             raise ActiveWipNotLedgered(f"{name} is not in the active-wip ledger")
+        if expected_tip is not None and entries[name].tip != expected_tip:
+            raise ActiveWipNotLedgered(f"{name} changed in the active-wip ledger since it was read")
         del entries[name]
 
     return _write(repo, remote_name, apply, f"active-wip: clear {name} (by {who})")
@@ -630,12 +643,69 @@ def _tips_of(repo: Path, remote: str, name: str) -> list[str]:
     return [tip for tip in (_commit_of(repo, ref) for ref in refs) if tip is not None]
 
 
-def _ancestry_proof(repo: Path, remote: str, default_ref: str) -> Callable[[str], bool]:
-    """A proof that every tip of a branch is contained in ``default_ref`` (and one exists)."""
+def _merged_by_merge(repo: Path, tip: str, default_ref: str) -> bool:
+    """True when ``tip`` is in ``default_ref`` through a merge, not by being on its mainline.
+
+    Fast-forward merges are banned, so a real merge reaches a branch tip through the
+    merge commit's second parent. A tip on the default's first-parent chain is a branch
+    that was fast-forwarded to, synced with, or reset onto the default: it holds no work.
+    """
+    if not _is_ancestor(repo, tip, default_ref):
+        return False
+    mainline = run_git(repo, "rev-list", "--first-parent", default_ref, timeout=Timeout.GIT_CONTEXT)
+    if mainline.returncode != 0:
+        raise ActiveWipError(f"cannot list the default's mainline: {mainline.stderr.strip()}")
+    return tip not in set(mainline.stdout.split())
+
+
+def _live_remote_tip(repo: Path, remote: str, name: str) -> str | None:
+    """The tip of ``name`` on the remote read live; None when the remote has no such branch.
+
+    Raises:
+        ActiveWipError: The remote cannot be read.
+    """
+    listed = run_git(
+        repo,
+        "ls-remote",
+        remote,
+        f"refs/heads/{name}",
+        timeout=_network_timeout(),
+        env=remote_git_env(),
+    )
+    if listed.returncode != 0:
+        raise ActiveWipError(f"cannot read {name} on {remote}: {listed.stderr.strip()}")
+    words = listed.stdout.split()
+    return words[0] if words and len(words[0]) >= 40 else None
+
+
+def _ancestry_proof(
+    repo: Path, remote: str, default_ref: str, *, live: bool = False
+) -> Callable[[str], bool]:
+    """A proof that every tip of a branch was merged into ``default_ref`` (and one exists).
+
+    With ``live`` the branch's tip on the remote is read from the remote itself, not
+    from this clone's tracking ref; a remote that cannot be read proves nothing.
+    """
+    use_live = live and _has_remote(repo, remote)
 
     def merged(name: str) -> bool:
-        tips = _tips_of(repo, remote, name)
-        return bool(tips) and all(_is_ancestor(repo, tip, default_ref) for tip in tips)
+        if use_live:
+            try:
+                remote_tip = _live_remote_tip(repo, remote, name)
+            except ActiveWipError:
+                return False
+            tips = [tip for tip in (_commit_of(repo, f"refs/heads/{name}"), remote_tip) if tip]
+        else:
+            tips = _tips_of(repo, remote, name)
+        if not tips:
+            return False
+        try:
+            return all(
+                _commit_of(repo, tip) is not None and _merged_by_merge(repo, tip, default_ref)
+                for tip in tips
+            )
+        except ActiveWipError:
+            return False
 
     return merged
 
@@ -690,7 +760,7 @@ class _LiveDefault:
         if current is None or current == recorded or default_tip is None:
             return False
         try:
-            return _is_ancestor(self._repo, current, default_tip)
+            return _merged_by_merge(self._repo, current, default_tip)
         except ActiveWipError:
             return False
 
@@ -734,9 +804,11 @@ def clear_ledger_on_merge(
     A merged branch is no longer held open, so its entry must not keep charging
     ``branches.wip.cap``. Only the entries of ``names`` are looked at, so a caller
     decides whose entries it may release. The proof is ``is_merged`` (the caller's
-    own, such as the shared delete decision's, which also counts squash and
-    patch-equivalent merges); with none it is ancestry: every tip of the branch is
-    contained in ``default_ref`` (default: the remote's HEAD tracking ref). A name that
+    own, such as the shared delete decision's); with none it is ancestry only (no squash
+    or patch-equivalent proof): every tip of the branch, the remote one read live, is
+    contained in ``default_ref`` (default: the remote's HEAD tracking ref) through a
+    merge, not by lying on its mainline, and the branch moved after it was added, and
+    the live default holds it. A fast-forwarded or synced branch is kept. A name that
     is not ledgered or not proven is left alone. A failure to read or write the ledger
     is returned in ``problems`` and never raised, and the other names are still judged.
     """
@@ -750,7 +822,7 @@ def clear_ledger_on_merge(
             return LedgerClearReport(
                 problems=(f"the default branch ({ref}) is unknown, so no ledger entry is cleared",)
             )
-        proof = _ancestry_proof(repo, remote_name, ref)
+        proof = _ancestry_proof(repo, remote_name, ref, live=True)
     reading = read_active_wip(repo, remote=remote_name, fetch=False)
     if reading.ledger_unavailable:
         return LedgerClearReport(
@@ -764,7 +836,9 @@ def clear_ledger_on_merge(
         try:
             if not proof(name) or not landing.holds_progress(name, tips.get(name)):
                 continue
-            written = clear_active_wip(repo, name, "merge-clear", remote=remote_name)
+            written = clear_active_wip(
+                repo, name, "merge-clear", remote=remote_name, expected_tip=tips.get(name)
+            )
         except ActiveWipNotLedgered:
             continue
         except ActiveWipError as exc:
