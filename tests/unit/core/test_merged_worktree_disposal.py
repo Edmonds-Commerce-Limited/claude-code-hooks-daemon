@@ -452,6 +452,29 @@ class TestRegenerableTopLevelDirectories:
         assert disposal._delete_regenerable(worktree, plans) == (0, 0, (".venv",))
         assert (worktree / ".venv" / "v.py").exists()
 
+    def test_a_leftover_gained_after_the_gate_stops_the_delete(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        """The gate is read again at the delete: a new untracked path keeps every plan."""
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        plans = disposal._regenerable_plans(worktree, (".venv/",))
+        assert not isinstance(plans, str)
+        (worktree / "late-note.txt").write_text("late")
+        assert disposal._delete_regenerable(worktree, plans) == (0, 0, (".venv",))
+        assert (worktree / ".venv" / "v.py").exists()
+
+    def test_a_nested_repository_appearing_after_the_gate_stops_the_delete(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        plans = disposal._regenerable_plans(worktree, (".venv/",))
+        assert not isinstance(plans, str)
+        (worktree / ".venv" / ".git").mkdir()
+        assert disposal._delete_regenerable(worktree, plans) == (0, 0, (".venv",))
+        assert (worktree / ".venv" / "v.py").exists()
+
     def test_git_refusing_the_removal_keeps_the_worktree(
         self, worktree: Path, tmp_path: Path
     ) -> None:

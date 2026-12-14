@@ -185,12 +185,20 @@ def _delete_regenerable(
 
     Each is scanned again just before its delete and must match the plan (same inode, same
     paths); anything else keeps it untouched. Files go first, then directories deepest first.
+
+    The O10 gate (``removal_blockers``) is read again here: a blocker that is not one of the
+    planned directories (a tracked change, a leftover that appeared since the verdict, a git
+    failure) keeps every plan untouched.
     """
+    from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers
+
+    planned = {plan.name for plan in plans}
+    stale = [each for each in removal_blockers(worktree) if each.rstrip("/") not in planned]
     total_bytes = total_files = 0
     kept: list[str] = []
     for plan in plans:
         again = _scan_regenerable(worktree, plan.name)
-        if isinstance(again, str) or again != plan:
+        if stale or isinstance(again, str) or again != plan:
             kept.append(plan.name)
             continue
         try:
