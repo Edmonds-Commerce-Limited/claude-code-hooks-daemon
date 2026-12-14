@@ -230,7 +230,7 @@ def test_a_graphql_delete_mutation_is_refused_with_the_supported_route(command: 
 def test_a_graphql_delete_mutation_read_from_a_file_is_refused(tmp_path: Path) -> None:
     query = tmp_path / "q.graphql"
     query.write_text(_DELETE_MUTATION)
-    with pytest.raises(GhDeleteUnreadable, match="git push --delete"):
+    with pytest.raises(GhDeleteUnreadable, match="delete-branch --remote-only"):
         gh_delete_routes(f"gh api graphql -F query=@{query}")
 
 

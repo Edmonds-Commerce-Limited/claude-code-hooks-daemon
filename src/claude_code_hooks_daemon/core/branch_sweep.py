@@ -520,7 +520,10 @@ def delete_action(
     if record.local_tip is None:
         if proven is not None and proven.startswith(remote_prefix):
             if record.name in remote_proven:
-                return f"remote only: git push {config.remote} --delete {record.name}"
+                return (
+                    "remote only: "
+                    f"{daemon_cli_command_for_docs('delete-branch', '--remote-only', shlex.quote(record.name))}"
+                )
             return (
                 f"remote only: the remote-delete guard cannot prove {config.remote}/{record.name} "
                 f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(record.name), '--remote-only', REASONS_ARGUMENT)}` "

@@ -127,8 +127,7 @@ _MAX_QUERY_BYTES: Final[int] = 1024 * 1024
 #: value that is a variable, `$(`, `${`, a backtick, `$` glued to a name, or `$` right after a brace.
 _SHELL_EXPANSION: Final[re.Pattern[str]] = re.compile(r"\A\s*\$|\$[({]|`|\w\$|[{}]\s*\$")
 _GQL_ROUTE: Final[str] = (
-    "A remote branch is deleted by name: `delete-branch --remote-only <name>`, or "
-    "`git push --delete <remote> <name>` once it is merged"
+    "A remote branch is deleted by name: `hooks-daemon delete-branch --remote-only <name>`"
 )
 #: Comments and string literals of a GraphQL document (block strings first).
 _GQL_NOISE: Final[re.Pattern[str]] = re.compile(

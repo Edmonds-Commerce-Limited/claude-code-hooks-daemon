@@ -533,7 +533,8 @@ class TestMerged:
         commands = " ".join(judgement.findings[0].commands)
         assert daemon_cli_command_for_docs("delete-branch", "work") in commands
         assert "git branch -d" not in commands
-        assert "git push origin --delete work" in commands
+        assert daemon_cli_command_for_docs("delete-branch", "--remote-only", "work") in commands
+        assert "git push" not in commands
 
     def test_merged_branch_checked_out_in_the_main_worktree_is_not_a_finding(
         self, repo: Path

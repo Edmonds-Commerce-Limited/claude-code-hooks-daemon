@@ -160,9 +160,9 @@ class TestStopGuardMergedCommands:
         _git(repo, "push", "-q", "origin", _NAME)
         record = branch_inventory.build_inventory(repo, _CONFIG).records[_NAME]
         assert record.worktree is not None
-        commands = [shlex_split(c) for c in _merged_commands(record, "origin")]
+        commands = [shlex_split(c) for c in _merged_commands(record)]
         assert commands[0] == ["git", "worktree", "remove", str(record.worktree)]
         assert _is_wrapper_call(commands[1], "delete-branch", _NAME)
-        assert commands[2] == ["git", "push", "origin", "--delete", _NAME]
+        assert _is_wrapper_call(commands[2], "delete-branch", "--remote-only", _NAME)
         assert len(commands) == 3
         assert Path(record.worktree).resolve() == tree.resolve()

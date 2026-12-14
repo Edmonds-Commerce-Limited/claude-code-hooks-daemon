@@ -28,7 +28,8 @@ _ENV = {
     "PATH": "/usr/bin:/bin",
 }
 _CONFIG = BranchesConfig(default="main")
-_DELETE_LINE = re.compile(r"git push \S+ --delete \S+")
+_DELETE_LINE = re.compile(r"hooks-daemon delete-branch --remote-only \S+")
+_TYPED_DELETE = re.compile(r"\bgit\s+push\b|\bgit\s+branch\s+-[dD]\b")
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -127,8 +128,9 @@ class TestPrintedRemoteDeletesPassTheGuard:
         _no_ff_merged(repo, "merged")
         _git(repo, "branch", "-q", "-d", "merged")
         lines, _text = _printed_deletes(repo, tmp_path)
-        assert lines == ["git push origin --delete merged"]
-        assert all(_allowed(line, repo) for line in lines)
+        assert lines == ["hooks-daemon delete-branch --remote-only merged"]
+        assert _TYPED_DELETE.search(_text) is None
+        assert not _allowed("git push origin --delete merged", repo)
 
     def test_a_squash_merged_remote_only_branch_gets_no_delete_line(
         self, repo: Path, tmp_path: Path
@@ -157,9 +159,9 @@ class TestPrintedRemoteDeletesPassTheGuard:
         _no_ff_merged(repo, "merged")
         _git(repo, "branch", "-q", "-d", "merged")
         _merged_then_remote_moved(repo, "moved", tmp_path)
-        lines, _text = _printed_deletes(repo, tmp_path)
-        assert lines
-        assert all(_allowed(line, repo) for line in lines)
+        lines, text = _printed_deletes(repo, tmp_path)
+        assert lines == ["hooks-daemon delete-branch --remote-only merged"]
+        assert _TYPED_DELETE.search(text) is None
 
     def test_the_report_alone_prints_no_remote_delete_without_a_proof(self, repo: Path) -> None:
         _squash_merged(repo, "squashed")
