@@ -433,7 +433,7 @@ def effective_behind_threshold(config: BranchesConfig, legacy_options: Mapping[s
 
 def _far_behind(inventory: BranchInventory, threshold: int) -> list[BranchRecord]:
     """Unmerged work branches more than ``threshold`` commits behind the default."""
-    done = _NEVER_WORK | _MERGED | {BranchState.PARK_CARRIED}
+    done = _NEVER_WORK | _MERGED
     return [
         inventory.records[name]
         for name in sorted(inventory.records)
@@ -542,20 +542,14 @@ def _done_line(
     config: BranchesConfig,
     remote_proven: frozenset[str],
 ) -> str:
-    carried = record.state == BranchState.PARK_CARRIED
-    verb = "work already in" if carried else "merged into"
     proof = f" (proven by {record.proven_by})" if record.proven_by else ""
-    reason = f", park reason: {record.parked_reason}" if carried and record.parked_reason else ""
-    marker = " (only the empty park marker is ahead)" if carried else ""
     keep = (
-        ""
-        if carried
-        else f"\n      keep it instead: {daemon_cli_command_for_docs('branch-keep')} "
+        f"\n      keep it instead: {daemon_cli_command_for_docs('branch-keep')} "
         f"{record.name} --reason ..."
     )
     return (
-        f"  {record.name}: {verb} {record.merged_into}{marker}{proof}, "
-        f"{_age(record)}{_where(record)}{reason}{_keep_text(record, config)}"
+        f"  {record.name}: merged into {record.merged_into}{proof}, "
+        f"{_age(record)}{_where(record)}{_keep_text(record, config)}"
         f"\n      {delete_action(record, inventory, config, remote_proven)}{keep}"
     )
 

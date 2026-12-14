@@ -370,6 +370,11 @@ class TestBehindDefault:
         )
         assert not any("commits behind" in line for line in lines)
 
+    def test_a_park_carried_branch_far_behind_is_open_work_and_is_named(self) -> None:
+        far = _inventory(_record("carried", BranchState.PARK_CARRIED, behind=80))
+        lines = branch_sweep.session_summary(far, _CONFIG, cap=10, new_session=True)
+        assert any("Behind main: carried is 80 commits behind" in line for line in lines)
+
     def test_behind_lines_share_the_line_cap(self) -> None:
         many = [_record(f"b{i:02d}", BranchState.LIVE, behind=99) for i in range(30)]
         lines = branch_sweep.session_summary(_inventory(*many), _CONFIG, cap=100, new_session=True)
