@@ -31,8 +31,8 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_cleanup import push_leased_deletes
 from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
+from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     REMOTES_PREFIX,
     live_remote_listing,

@@ -35,8 +35,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
+from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.branch_reject import (
     VOTE_DECIDE,
     IssuedRequest,
@@ -648,9 +648,7 @@ def delete_rejected_remote(
     """
     subject, scoped, approval = check_rejected_remote(repo, branches, default, name, route, runner)
     line = record_removal(approval, scoped)
-    gone, refusals = branch_cleanup.push_leased_deletes(
-        subject.top, subject.remote, {name: approval.tip}
-    )
+    gone, refusals = push_leased_deletes(subject.top, subject.remote, {name: approval.tip})
     if name not in gone:
         detail = "; ".join(refusals) or "git refused the remote delete"
         try:
