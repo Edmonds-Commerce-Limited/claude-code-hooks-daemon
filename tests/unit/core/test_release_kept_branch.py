@@ -49,7 +49,7 @@ class _Setup:
         self.repo = tmp_path / "repo"
         subprocess.run(["git", "clone", "-q", str(origin), str(self.repo)], check=True)
         _git(self.repo, "checkout", "-q", "-b", "main")
-        (self.repo / ".gitignore").write_text("untracked/\n.venv/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("untracked/\n.venv/\n.tox/\n", encoding="utf-8")
         _git(self.repo, "add", "-A")
         _git(self.repo, "commit", "-q", "-m", "init")
         _git(self.repo, "push", "-q", "-u", "origin", "main")
@@ -107,6 +107,9 @@ class TestAKeptMergedWorktreeIsDetached:
 
     def test_the_gate_route_does_it_when_it_keeps_the_worktree(self, tmp_path: Path) -> None:
         s = _Setup(tmp_path, merge_into="main")
+        # An ignored directory outside the disposable list keeps the worktree.
+        (s.worktree / ".tox").mkdir()
+        (s.worktree / ".tox" / "t").write_text("t\n", encoding="utf-8")
         blockers = removal_blockers(s.worktree)
         assert blockers
         held = dispose_proven_leftovers(

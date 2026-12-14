@@ -66,6 +66,134 @@ _BARE_REPO_NAMES: Final[frozenset[str]] = frozenset({"HEAD", "objects", "refs"})
 _NOT_A_SYMBOLIC_REF: Final[int] = 1
 
 
+#: Known regenerable directories, deleted with a worktree proven merged into the default
+#: only when they sit at the worktree's top level (never ``src/build``).
+REGENERABLE_TOP_LEVEL: Final[frozenset[str]] = frozenset(
+    {
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "build",
+        "dist",
+    }
+)
+
+
+def _is_regenerable_top(entry: str) -> bool:
+    """True when ``entry`` (git's listing, trailing slash for a directory) is a listed top dir."""
+    return entry.endswith("/") and entry[:-1] in REGENERABLE_TOP_LEVEL
+
+
+@dataclass(frozen=True)
+class _Regenerable:
+    """One top-level regenerable directory as scanned: its inode and every path inside it."""
+
+    name: str
+    dev: int
+    ino: int
+    dirs: tuple[str, ...]
+    files: tuple[tuple[str, int], ...]
+
+
+def _scan_regenerable(worktree: Path, name: str) -> _Regenerable | str:
+    """Scan ``worktree/name`` for deletion; the reason it must be kept when it is not safe.
+
+    Unsafe: a symlink or special file anywhere inside (nothing is followed), a nested git
+    repository (a ``.git`` file or directory), a mount point, an unreadable directory, or
+    more entries than :data:`_REPO_WALK_BUDGET`.
+    """
+    top = worktree / name
+    try:
+        info = os.lstat(top)
+    except OSError as exc:
+        return f"{name} cannot be read: {exc}"
+    if not stat.S_ISDIR(info.st_mode):
+        return f"{name} is not a plain directory"
+    if os.path.ismount(top):
+        return f"{name} is a mount point"
+    dirs: list[str] = [name]
+    files: list[tuple[str, int]] = []
+    pending = [name]
+    seen = 0
+    while pending:
+        current = pending.pop()
+        try:
+            with os.scandir(worktree / current) as listing:
+                entries = list(listing)
+        except OSError as exc:
+            return f"{current} cannot be read: {exc}"
+        seen += len(entries)
+        if seen > _REPO_WALK_BUDGET:
+            return f"{name} is too large to search"
+        for each in entries:
+            relative = f"{current}/{each.name}"
+            if each.name == ".git":
+                return f"{relative} is a nested git repository"
+            entry_info = each.stat(follow_symlinks=False)
+            if stat.S_ISLNK(entry_info.st_mode):
+                return f"{relative} is a symlink"
+            if stat.S_ISDIR(entry_info.st_mode):
+                if entry_info.st_dev != info.st_dev or os.path.ismount(each.path):
+                    return f"{relative} is a mount point"
+                dirs.append(relative)
+                pending.append(relative)
+            elif stat.S_ISREG(entry_info.st_mode):
+                files.append((relative, entry_info.st_size))
+            else:
+                return f"{relative} is a special file"
+    return _Regenerable(name, info.st_dev, info.st_ino, tuple(sorted(dirs)), tuple(sorted(files)))
+
+
+def _regenerable_plans(worktree: Path, leftovers: Sequence[str]) -> tuple[_Regenerable, ...] | str:
+    """The scans of every listed top-level regenerable leftover, or the first reason to keep."""
+    plans: list[_Regenerable] = []
+    for each in leftovers:
+        if not _is_regenerable_top(each):
+            continue
+        scanned = _scan_regenerable(worktree, each[:-1])
+        if isinstance(scanned, str):
+            return scanned
+        plans.append(scanned)
+    return tuple(plans)
+
+
+def _delete_regenerable(
+    worktree: Path, plans: Sequence[_Regenerable]
+) -> tuple[int, int, tuple[str, ...]]:
+    """Delete exactly the scanned top-level directories: ``(bytes, files, kept names)``.
+
+    Each is scanned again just before its delete and must match the plan (same inode, same
+    paths); anything else keeps it untouched. Files go first, then directories deepest first.
+    """
+    total_bytes = total_files = 0
+    kept: list[str] = []
+    for plan in plans:
+        again = _scan_regenerable(worktree, plan.name)
+        if isinstance(again, str) or (again.dev, again.ino, again.dirs, again.files) != (
+            plan.dev,
+            plan.ino,
+            plan.dirs,
+            plan.files,
+        ):
+            kept.append(plan.name)
+            continue
+        try:
+            for relative, size in plan.files:
+                (worktree / relative).unlink()
+                total_bytes += size
+                total_files += 1
+            for relative in sorted(plan.dirs, key=lambda each: each.count("/"), reverse=True):
+                (worktree / relative).rmdir()
+        except OSError as exc:
+            _LOG.warning("%s: not fully deleted: %s", plan.name, exc)
+            kept.append(plan.name)
+    return total_bytes, total_files, tuple(kept)
+
+
 @dataclass(frozen=True)
 class Disposal:
     """``deleted`` only when the leftovers are gone; ``lines`` are printed as given."""
@@ -395,6 +523,7 @@ def non_scratch_blocker(blockers: Sequence[str]) -> str | None:
             each
             for each in blockers
             if each not in (parent, f"{scratch}/")
+            and not _is_regenerable_top(each)
             and each != scratch
             and not each.startswith(f"{scratch}/")
         ),
@@ -470,7 +599,9 @@ def merged_leftovers_disposable(
         return False
     if any(_kept_leftover(worktree, each) for each in leftovers):
         return False
-    return _nested_repository(worktree, leftovers) is None
+    if _nested_repository(worktree, leftovers) is not None:
+        return False
+    return not isinstance(_regenerable_plans(worktree, leftovers), str)
 
 
 def live_refusal(
@@ -512,6 +643,8 @@ def _stray(worktree: Path, entry: str) -> str | None:
     """
     relative = entry.rstrip("/")
     if relative == _SCRATCH_RELATIVE or relative.startswith(f"{_SCRATCH_RELATIVE}/"):
+        return None
+    if _is_regenerable_top(entry):
         return None
     target = worktree / relative
     if not entry.endswith("/") or target.is_symlink() or not target.is_dir():
@@ -592,6 +725,13 @@ def dispose_leftovers(
                 f"leftover {nested} holds a git repository, whose commits may exist nowhere "
                 "else: move or push it first"
             )
+    regenerable: tuple[_Regenerable, ...] = ()
+    if refusal is None and leftovers is not None:
+        scanned = _regenerable_plans(worktree, leftovers)
+        if isinstance(scanned, str):
+            refusal = f"regenerable output is not safe to delete: {scanned}"
+        else:
+            regenerable = scanned
     if refusal is None:
         # Last: the merge is proved after every read of the tree, so nothing that follows
         # the proof but the deletes themselves can go stale.
@@ -601,6 +741,10 @@ def dispose_leftovers(
     if refusal is not None or leftovers is None:
         return Disposal(False, (f"KEEP    {name}: leftovers not deleted: {refusal}",))
     total_bytes, total_files, kept = _delete_planned(worktree, planned or ())
+    regen_bytes, regen_files, regen_kept = _delete_regenerable(worktree, regenerable)
+    total_bytes += regen_bytes
+    total_files += regen_files
+    kept = (*kept, *regen_kept)
     _remove_empty_parents(worktree)
     if kept:
         if total_files:
@@ -608,7 +752,7 @@ def dispose_leftovers(
         return Disposal(
             False,
             (
-                f"KEEP    {name}: {len(kept)} scratch path(s) changed or gained content after "
+                f"KEEP    {name}: {len(kept)} leftover path(s) changed or gained content after "
                 f"the verdict, first {kept[0]}",
             ),
         )

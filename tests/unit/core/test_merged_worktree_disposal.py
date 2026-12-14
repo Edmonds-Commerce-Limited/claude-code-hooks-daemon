@@ -17,7 +17,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, ScratchConfig
 from claude_code_hooks_daemon.core import merged_worktree_disposal as disposal
-from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, worktree_remove_argv
 from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
 
 #: Two days on: the scratch these fixtures build is past the 24h scratch TTL at this time.
@@ -302,7 +302,7 @@ class TestOnlyKnownOutputGoes:
         assert not (worktree / "untracked" / "scratch").exists()
 
     @pytest.mark.parametrize("home", [".venv", "venv", "node_modules"])
-    def test_an_environment_directory_keeps_the_worktree(
+    def test_an_environment_directory_goes_with_a_default_proven_worktree(
         self, worktree: Path, tmp_path: Path, home: str
     ) -> None:
         (worktree / home / "lib").mkdir(parents=True)
@@ -315,12 +315,128 @@ class TestOnlyKnownOutputGoes:
         result = dispose_leftovers(
             worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
         )
+        assert result.deleted is True
+        assert not (worktree / home).exists()
+
+
+def _ignore(worktree: Path, *names: str) -> None:
+    """Ignore each name at any depth through the repository's own exclude file."""
+    common = Path(_git_out(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    exclude = common / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text("".join(f"{name}/\n" for name in names))
+
+
+class TestRegenerableTopLevelDirectories:
+    """Ruling 5: the listed top-level directories go, under every condition, else keep."""
+
+    def _dispose(self, worktree: Path, tmp_path: Path, **kwargs: Any) -> disposal.Disposal:
+        kwargs.setdefault("process_cwds", lambda: {1: Path("/x")})
+        return dispose_leftovers(worktree, events_path=tmp_path / "e.jsonl", **kwargs)
+
+    def test_venv_and_node_modules_are_removed_and_nothing_is_left(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        _ignore(worktree, "node_modules")
+        (worktree / ".venv" / "lib").mkdir(parents=True)
+        (worktree / ".venv" / "lib" / "v.py").write_text("v")
+        (worktree / "node_modules" / "p").mkdir(parents=True)
+        (worktree / "node_modules" / "p" / "i.js").write_text("x")
+        result = self._dispose(worktree, tmp_path, prove_merged=_real_proof(worktree))
+        assert result.deleted is True
+        assert not (worktree / ".venv").exists()
+        assert not (worktree / "node_modules").exists()
+        assert not (worktree / "untracked").exists()
+
+    def test_a_nested_repository_inside_a_venv_keeps_it(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        (worktree / ".venv" / "src" / "clone").mkdir(parents=True)
+        _git(worktree / ".venv" / "src" / "clone", "init", "-q")
+        result = self._dispose(worktree, tmp_path)
         assert result.deleted is False
-        assert (worktree / home / "lib" / "v.py").read_text() == "venv"
+        assert (worktree / ".venv" / "src" / "clone" / ".git").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
+
+    def test_a_symlink_inside_node_modules_keeps_it(self, worktree: Path, tmp_path: Path) -> None:
+        _ignore(worktree, "node_modules")
+        (worktree / "node_modules").mkdir()
+        (worktree / "node_modules" / "link").symlink_to(tmp_path)
+        result = self._dispose(worktree, tmp_path)
+        assert result.deleted is False
+        assert (worktree / "node_modules" / "link").is_symlink()
+        assert (worktree / _SCRATCH_FILE).exists()
+        assert "symlink" in result.lines[0]
+
+    def test_a_holder_proven_only_worktree_keeps_it(self, worktree: Path, tmp_path: Path) -> None:
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        result = self._dispose(worktree, tmp_path, prove_merged=lambda _wt: "not merged")
+        assert result.deleted is False
+        assert (worktree / ".venv" / "v.py").exists()
+        assert (worktree / _SCRATCH_FILE).exists()
+
+    def test_a_live_worktree_keeps_it(self, worktree: Path, tmp_path: Path) -> None:
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        result = self._dispose(worktree, tmp_path, process_cwds=lambda: {7: worktree})
+        assert result.deleted is False
+        assert (worktree / ".venv" / "v.py").exists()
+
+    def test_an_unlisted_ignored_directory_keeps_the_worktree(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        _ignore(worktree, ".tox")
+        (worktree / ".tox").mkdir()
+        (worktree / ".tox" / "t").write_text("t")
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        result = self._dispose(worktree, tmp_path)
+        assert result.deleted is False
+        assert (worktree / ".tox" / "t").exists()
+        assert (worktree / ".venv" / "v.py").exists()
+
+    def test_a_listed_name_below_the_top_keeps_the_worktree(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        _ignore(worktree, "build")
+        (worktree / "src" / "build").mkdir(parents=True)
+        (worktree / "src" / "build" / "f").write_text("hand made")
+        result = self._dispose(worktree, tmp_path)
+        assert result.deleted is False
+        assert (worktree / "src" / "build" / "f").exists()
+
+    def test_a_directory_changed_after_the_scan_is_kept(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        plans = disposal._regenerable_plans(worktree, (".venv/",))
+        assert not isinstance(plans, str)
+        (worktree / ".venv" / "late.txt").write_text("late")
+        assert disposal._delete_regenerable(worktree, plans) == (0, 0, (".venv",))
+        assert (worktree / ".venv" / "v.py").exists()
+
+    def test_git_refusing_the_removal_keeps_the_worktree(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        """After the disposal, a plain ``git worktree remove`` refuses a locked worktree."""
+        (worktree / ".venv").mkdir()
+        (worktree / ".venv" / "v.py").write_text("v")
+        common = _git_out(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        main = Path(common).parent
+        result = self._dispose(worktree, tmp_path, prove_merged=_real_proof(worktree))
+        assert result.deleted is True
+        _git(main, "worktree", "lock", str(worktree))
+        refused = subprocess.run(
+            ["git", *worktree_remove_argv(worktree)], cwd=main, capture_output=True, text=True
+        )
+        assert refused.returncode != 0
+        assert worktree.exists()
 
 
 class TestBuildOutputIsOnlyTheTopLevelOne:
-    """``build/`` and ``dist/`` keep the worktree, at the top and nested alike."""
+    """``build/`` and ``dist/`` go at the top and keep the worktree nested."""
 
     @staticmethod
     def _ignore_everywhere(worktree: Path, name: str) -> None:
@@ -331,17 +447,15 @@ class TestBuildOutputIsOnlyTheTopLevelOne:
         exclude.write_text(f"{name}/\n")
 
     @pytest.mark.parametrize("name", ["build", "dist"])
-    def test_a_top_level_directory_keeps_the_worktree(
-        self, worktree: Path, tmp_path: Path, name: str
-    ) -> None:
+    def test_a_top_level_directory_goes(self, worktree: Path, tmp_path: Path, name: str) -> None:
         self._ignore_everywhere(worktree, name)
         (worktree / name).mkdir()
         (worktree / name / "out.bin").write_text("out")
         result = dispose_leftovers(
             worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
         )
-        assert result.deleted is False
-        assert (worktree / name / "out.bin").read_text() == "out"
+        assert result.deleted is True
+        assert not (worktree / name).exists()
 
     @pytest.mark.parametrize("name", ["build", "dist"])
     def test_a_nested_directory_keeps_the_worktree(
@@ -571,7 +685,7 @@ class TestOnlyNarrowOutputGoesNotReports:
         assert report.read_text() == "evidence"
         assert (worktree / _SCRATCH_FILE).exists()
 
-    def test_caches_and_dependencies_keep_the_worktree_too(
+    def test_a_nested_cache_keeps_the_worktree_and_so_the_top_level_dependencies(
         self, worktree: Path, tmp_path: Path
     ) -> None:
         (worktree / "node_modules" / "p").mkdir(parents=True)

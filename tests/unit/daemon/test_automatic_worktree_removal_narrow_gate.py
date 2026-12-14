@@ -173,11 +173,17 @@ class TestEvidenceKeepsTheWorktree:
         for relative, text in _EVIDENCE.items():
             assert (wt / relative).read_text(encoding="utf-8") == text
 
-    def test_environment_and_cache_output_is_kept_too(self, tmp_path: Path, route: str) -> None:
-        """No output is deleted unasked: it may hide a nested repository."""
+    def test_top_level_environment_and_cache_output_goes_with_the_worktree(
+        self, tmp_path: Path, route: str
+    ) -> None:
+        """Known regenerable top-level directories hold no repository, so the worktree goes.
+
+        The clean sweep leaves a Claude-owned worktree alone and the removal hook has no
+        disposal step; both keep this one whatever it holds.
+        """
         repo, wt = _world(tmp_path, {".venv/lib/x.py": "x", "__pycache__/m.pyc": "c"})
         _ROUTES[route](repo, wt)
-        assert (wt / ".venv" / "lib" / "x.py").read_text(encoding="utf-8") == "x"
+        assert wt.exists() is (route in {"clean_sweep", "worktree_remove_hook"})
 
     def test_a_nested_repository_with_an_unpushed_commit_survives(
         self, tmp_path: Path, route: str
