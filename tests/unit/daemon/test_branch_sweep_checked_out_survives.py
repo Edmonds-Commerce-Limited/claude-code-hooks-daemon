@@ -257,7 +257,9 @@ class TestUndoOfAFailedAddNeverDeletesAHeldBranch:
 
         _placeholder(project, "x", under="elsewhere", aged=False)
         _no_gitdir(project, "x")
-        WorktreeCreateHandler._delete_created_branch(str(project), "x")
+        WorktreeCreateHandler._delete_created_branch(
+            str(project), "x", _git(project, "rev-parse", "HEAD").strip()
+        )
         assert "x" in _heads(project)
 
     def test_created_branch_nobody_holds_is_deleted(self, project: Path) -> None:
@@ -266,7 +268,9 @@ class TestUndoOfAFailedAddNeverDeletesAHeldBranch:
         )
 
         _git(project, "branch", "plain")
-        WorktreeCreateHandler._delete_created_branch(str(project), "plain")
+        WorktreeCreateHandler._delete_created_branch(
+            str(project), "plain", _git(project, "rev-parse", "HEAD").strip()
+        )
         assert "plain" not in _heads(project)
 
 

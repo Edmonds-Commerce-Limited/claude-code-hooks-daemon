@@ -1191,7 +1191,9 @@ class TestUndoOfALockedPartialAdd:
     def test_initializing_lock_is_released_and_everything_removed(self, repo: Path) -> None:
         path = self._partial(repo, "initializing")
 
-        WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+        WorktreeCreateHandler._undo_failed_add(
+            str(repo), path, "wb", False, self._git(repo, "rev-parse", "HEAD").strip()
+        )
 
         assert not path.exists()
         assert "wb" not in self._branches(repo)
@@ -1200,7 +1202,9 @@ class TestUndoOfALockedPartialAdd:
     def test_foreign_lock_is_never_overridden_and_leftovers_are_named(self, repo: Path) -> None:
         path = self._partial(repo, "held by user")
 
-        left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+        left = WorktreeCreateHandler._undo_failed_add(
+            str(repo), path, "wb", False, self._git(repo, "rev-parse", "HEAD").strip()
+        )
 
         assert path.exists()
         assert "wb" in self._branches(repo)
@@ -1220,7 +1224,7 @@ class TestUndoOfALockedPartialAdd:
 
             if args[:2] == ("worktree", "add"):
                 return failed
-            if args[:2] == ("rev-parse", "--verify") and not seen_preexisting_probe:
+            if args[:2] == ("show-ref", "--verify") and not seen_preexisting_probe:
                 seen_preexisting_probe.append(True)  # first probe: the branch is "ours"
                 return subprocess.CompletedProcess(["git"], 1, "", "")
             return real_run_git(cwd, *args, timeout=Timeout.GIT_WORKTREE_CLEANUP)
@@ -1247,8 +1251,94 @@ class TestUndoOfALockedPartialAdd:
     def test_unlocked_partial_worktree_is_removed(self, repo: Path) -> None:
         path = self._partial(repo, None)
 
-        left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+        left = WorktreeCreateHandler._undo_failed_add(
+            str(repo), path, "wb", False, self._git(repo, "rev-parse", "HEAD").strip()
+        )
 
         assert not path.exists()
         assert "wb" not in self._branches(repo)
         assert left == ""
+
+
+class TestUndoDeletesOnlyWhatThisRunCreated:
+    """The branch undo never deletes on a guess: unknown means kept, a moved tip means kept."""
+
+    _MODULE_RUN_GIT = (
+        "claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler.run_git"
+    )
+
+    @staticmethod
+    def _git(repo: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+        ).stdout
+
+    def _commit_off_head(self, repo: Path, message: str) -> str:
+        return self._git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message).strip()
+
+    def _failing_add(
+        self,
+        repo: Path,
+        *,
+        probe_exit: int | None = None,
+        create_first: bool = False,
+        move_tip_to: str | None = None,
+    ) -> None:
+        """Run the add with a ``worktree add`` that fails (after really creating, if asked)."""
+        from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
+
+        path = repo / ".claude" / "worktrees" / "w"
+
+        def fake_run_git(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("show-ref", "--verify") and probe_exit is not None:
+                return subprocess.CompletedProcess(["git"], probe_exit, "", "")
+            if args[:2] == ("worktree", "add"):
+                if create_first:
+                    real_run_git(cwd, *args, timeout=Timeout.GIT_WORKTREE_CLEANUP)
+                if move_tip_to is not None:
+                    self._git(repo, "update-ref", "refs/heads/wb", move_tip_to)
+                return subprocess.CompletedProcess(["git"], 128, "", "fatal: add failed")
+            return real_run_git(cwd, *args, timeout=Timeout.GIT_WORKTREE_CLEANUP)
+
+        with patch(self._MODULE_RUN_GIT, side_effect=fake_run_git):
+            with pytest.raises(subprocess.CalledProcessError):
+                WorktreeCreateHandler._git_worktree_add(str(repo), path, "wb")
+
+    def test_a_probe_that_times_out_keeps_the_existing_unmerged_branch(self, repo: Path) -> None:
+        from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
+
+        unmerged = self._commit_off_head(repo, "u")
+        self._git(repo, "update-ref", "refs/heads/wb", unmerged)
+
+        self._failing_add(repo, probe_exit=GIT_TIMED_OUT)
+
+        assert self._git(repo, "rev-parse", "refs/heads/wb").strip() == unmerged
+
+    def test_a_probe_that_fails_to_spawn_keeps_the_existing_branch(self, repo: Path) -> None:
+        unmerged = self._commit_off_head(repo, "u")
+        self._git(repo, "update-ref", "refs/heads/wb", unmerged)
+
+        self._failing_add(repo, probe_exit=127)
+
+        assert self._git(repo, "rev-parse", "refs/heads/wb").strip() == unmerged
+
+    def test_a_branch_this_run_created_is_still_undone(self, repo: Path) -> None:
+        self._failing_add(repo, create_first=True)
+
+        assert "wb" not in self._git(repo, "branch", "--format=%(refname:short)").split()
+
+    def test_a_branch_whose_tip_moved_is_not_deleted(self, repo: Path) -> None:
+        moved = self._commit_off_head(repo, "x")
+
+        self._failing_add(repo, create_first=True, move_tip_to=moved)
+
+        assert self._git(repo, "rev-parse", "refs/heads/wb").strip() == moved
+
+    def test_no_known_start_commit_keeps_the_branch(self, repo: Path) -> None:
+        self._git(repo, "branch", "wb")
+
+        WorktreeCreateHandler._delete_created_branch(str(repo), "wb")
+
+        assert "wb" in self._git(repo, "branch", "--format=%(refname:short)").split()

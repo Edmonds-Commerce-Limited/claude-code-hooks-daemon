@@ -100,6 +100,9 @@ _STATUS_COMMAND_NOT_FOUND = 127
 
 #: The lock reason git itself writes while ``worktree add`` is still running.
 _INITIALIZING_LOCK_REASON = "initializing"
+#: ``git show-ref --verify --quiet`` exits with this when the ref is absent; any other
+#: non-zero status (a timeout, a spawn failure) means git could not answer.
+_REF_ABSENT_EXIT = 1
 _RETRIED_NOTE = (
     " [one automatic retry was already made after the first add timed out, "
     "and it failed too; retrying now will most likely fail the same way until the load drops]"
@@ -124,6 +127,20 @@ def _is_positive_number(value: object) -> bool:
 def _cleanup_budget() -> float:
     """The budget of one short git call around a ``worktree add``, scaled to host load."""
     return scaled_timeout(Timeout.GIT_WORKTREE_CLEANUP, Timeout.GIT_WORKTREE_CLEANUP_MAX)
+
+
+def _start_tip(cwd: str, start_point: str | None) -> str | None:
+    """The commit id a new branch starts at (``start_point``, else HEAD), or None if unreadable."""
+    result = run_git(
+        Path(cwd),
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        f"{start_point or 'HEAD'}^{{commit}}",
+        timeout=_cleanup_budget(),
+    )
+    tip = result.stdout.strip()
+    return tip if result.returncode == 0 and tip else None
 
 
 class WorktreeRefusal(RuntimeError):
@@ -345,7 +362,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 logger.warning("worktree_create: %s", seed_base.warning)
                 notes.append(f"worktree_create: {seed_base.warning}")
             guidance = "; ".join(notes) or None
-            self._git_worktree_add(
+            created_tip = self._git_worktree_add(
                 cwd,
                 path,
                 branch,
@@ -375,7 +392,9 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 # Never silent: the error is logged and carried in the deny reason.
                 if not isinstance(exc, WorktreeSeedError):
                     logger.exception("worktree seeding failed unexpectedly for %s", path)
-                left = self._undo_failed_add(cwd, path, branch, branch_preexisted=False)
+                left = self._undo_failed_add(
+                    cwd, path, branch, branch_preexisted=False, expected_tip=created_tip
+                )
                 outcome = (
                     f"the worktree was removed [{left}]"
                     if left
@@ -615,8 +634,11 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         base: float = Timeout.GIT_WORKTREE,
         ceiling: float = Timeout.GIT_WORKTREE_ADD_MAX,
         start_point: str | None = None,
-    ) -> None:
+    ) -> str | None:
         """Run ``git worktree add -b <branch> <path> [<start_point>]`` from ``cwd``.
+
+        Returns the commit the new branch was started at (None when it could not be
+        read), which a later undo of the branch is conditional on.
 
         ``start_point`` is the ref the branch starts at (None: local HEAD). A start
         point is added with ``--no-track``, so the branch does not take the remote
@@ -640,32 +662,25 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         never retried. The event deadline in ``constants/timeout.py`` is sized
         for both attempts and both undos.
         """
-        branch_preexisted = (
-            run_git(
-                Path(cwd),
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                f"refs/heads/{branch}",
-                timeout=_cleanup_budget(),
-            ).returncode
-            == 0
-        )
+        branch_preexisted = WorktreeCreateHandler._branch_may_exist(cwd, branch)
+        # The commit a branch made by this run starts at: the undo deletes the branch
+        # only while it still points there. None keeps the branch on any doubt.
+        expected_tip = None if branch_preexisted else _start_tip(cwd, start_point)
         error = WorktreeCreateHandler._add_once(
-            cwd, path, branch, branch_preexisted, base, ceiling, start_point
+            cwd, path, branch, branch_preexisted, base, ceiling, start_point, expected_tip
         )
         if error is None:
-            return
+            return expected_tip
         if error.returncode == GIT_TIMED_OUT and not error.left_behind:
             logger.warning(
                 "worktree_create: retrying the timed-out git worktree add once, "
                 "on a budget scaled from a fresh load reading"
             )
             retry_error = WorktreeCreateHandler._add_once(
-                cwd, path, branch, branch_preexisted, base, ceiling, start_point
+                cwd, path, branch, branch_preexisted, base, ceiling, start_point, expected_tip
             )
             if retry_error is None:
-                return
+                return expected_tip
             retry_error.retried = True
             raise retry_error
         raise error
@@ -679,6 +694,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         base: float,
         ceiling: float,
         start_point: str | None = None,
+        expected_tip: str | None = None,
     ) -> _WorktreeAddError | None:
         """One ``git worktree add`` on a freshly load-scaled budget; undo it on failure.
 
@@ -703,7 +719,9 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                 budget,
                 load,
             )
-        left = WorktreeCreateHandler._undo_failed_add(cwd, path, branch, branch_preexisted)
+        left = WorktreeCreateHandler._undo_failed_add(
+            cwd, path, branch, branch_preexisted, expected_tip
+        )
         error = _WorktreeAddError(result.returncode, result.args, result.stdout, result.stderr)
         error.left_behind = left
         if timed_out:
@@ -735,12 +753,21 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         return None
 
     @staticmethod
-    def _undo_failed_add(cwd: str, path: Path, branch: str, branch_preexisted: bool) -> str:
+    def _undo_failed_add(
+        cwd: str,
+        path: Path,
+        branch: str,
+        branch_preexisted: bool,
+        expected_tip: str | None = None,
+    ) -> str:
         """Remove what a failed ``git worktree add`` may have left behind.
 
         Only what this call created: the worktree at ``path`` (the caller proved
-        it did not exist) and ``branch`` unless it already existed, in which case
-        ``add -b`` refused it and it is not ours to delete. A cleanup failure is
+        it did not exist) and ``branch`` unless it already existed (or may have:
+        a probe that could not answer counts as existing), in which case it is not
+        ours to delete. The branch is removed only while it still points at
+        ``expected_tip``, the commit this call started it at; with no
+        ``expected_tip`` it is kept. A cleanup failure is
         logged and never masks the add error the caller is about to raise.
 
         A killed add leaves the worktree locked with the reason ``initializing``;
@@ -769,21 +796,49 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         if WorktreeCreateHandler._remove_unregistered_directory(cwd, path):
             WorktreeCreateHandler._prune(cwd)
         if not branch_preexisted:
-            WorktreeCreateHandler._delete_created_branch(cwd, branch)
+            WorktreeCreateHandler._delete_created_branch(cwd, branch, expected_tip)
         return WorktreeCreateHandler._left_behind(cwd, path, branch, branch_preexisted)
 
     @staticmethod
-    def _delete_created_branch(cwd: str, branch: str) -> None:
+    def _branch_may_exist(cwd: str, branch: str) -> bool:
+        """Whether ``refs/heads/<branch>`` exists OR git could not say.
+
+        Three-state: exit 0 is present, exit 1 is absent, and anything else (a
+        timeout, a spawn failure, another exit) is unknown, which reads as existing
+        so that the branch is never deleted on a guess.
+        """
+        result = run_git(
+            Path(cwd),
+            "show-ref",
+            "--verify",
+            "--quiet",
+            f"refs/heads/{branch}",
+            timeout=_cleanup_budget(),
+        )
+        return result.returncode != _REF_ABSENT_EXIT
+
+    @staticmethod
+    def _delete_created_branch(cwd: str, branch: str, expected_tip: str | None = None) -> None:
         """Undo the branch this handler created, unless a worktree holds it now.
 
         The same check every daemon branch delete makes, so even this one never
         removes a branch out from under a worktree, one git cannot list included.
+        The delete is conditional on the branch still pointing at ``expected_tip``
+        (``update-ref -d`` with the old value, never a force delete); with no
+        ``expected_tip`` the branch is kept.
         """
+        if expected_tip is None:
+            logger.warning(
+                "worktree_create: keeping the branch %s: its starting commit is not known", branch
+            )
+            return
         held = checked_out_refusal(Path(cwd), branch, timeout=_cleanup_budget())
         if held is not None:
             logger.warning("worktree_create: keeping the branch %s: %s", branch, held)
             return
-        WorktreeCreateHandler._run_undo_steps(cwd, [("branch", "-D", branch)])
+        WorktreeCreateHandler._run_undo_steps(
+            cwd, [("update-ref", "-d", f"refs/heads/{branch}", expected_tip)]
+        )
 
     @staticmethod
     def _prune(cwd: str) -> None:
@@ -867,15 +922,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         ):
             left.append(f"worktree left behind at {path}")
         if not branch_preexisted:
-            exists = run_git(
-                Path(cwd),
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                f"refs/heads/{branch}",
-                timeout=_cleanup_budget(),
-            )
-            if exists.returncode == 0:
+            if WorktreeCreateHandler._branch_may_exist(cwd, branch):
                 left.append(f"branch left behind: {branch}")
         return "; ".join(left)
 

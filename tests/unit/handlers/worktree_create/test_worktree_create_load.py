@@ -27,6 +27,13 @@ _LOADAVG = "claude_code_hooks_daemon.utils.load_scaling.os.getloadavg"
 _RunGit = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
+def _tip(repo: Path) -> str:
+    """The commit a branch made from HEAD starts at."""
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
@@ -296,7 +303,9 @@ class TestUnregisteredPartialDirectory:
         path.mkdir(parents=True)
         (path / "partial.txt").write_text("x", encoding="utf-8")
 
-        assert WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False) == ""
+        assert (
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo)) == ""
+        )
         assert not path.exists()
 
     def test_a_directory_git_still_owns_is_never_deleted(self, repo: Path) -> None:
@@ -314,7 +323,7 @@ class TestUnregisteredPartialDirectory:
             return real_run_git(cwd, *args, timeout=timeout)
 
         with patch(f"{_HANDLER_MODULE}.run_git", side_effect=remove_refused):
-            left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+            left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
 
         assert (path / "README.md").is_file()
         assert str(path) in left
@@ -332,7 +341,7 @@ class TestUnregisteredPartialDirectory:
             return real_run_git(cwd, *args, timeout=timeout)
 
         with patch(f"{_HANDLER_MODULE}.run_git", side_effect=list_fails):
-            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
 
         assert (path / "partial.txt").is_file()
 
@@ -340,12 +349,14 @@ class TestUnregisteredPartialDirectory:
         path = repo / ".claude" / "worktrees" / "w"
         path.mkdir(parents=True)
         with patch(f"{_HANDLER_MODULE}.shutil.rmtree", side_effect=OSError("busy")):
-            left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+            left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
         assert str(path) in left
 
     def test_a_missing_directory_is_not_an_error(self, repo: Path) -> None:
         path = repo / ".claude" / "worktrees" / "never-made"
-        assert WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False) == ""
+        assert (
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo)) == ""
+        )
 
 
 _REFUSAL_TEXT = (
