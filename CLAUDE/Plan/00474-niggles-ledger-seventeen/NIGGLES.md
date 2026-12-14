@@ -11208,6 +11208,8 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 
 **Evidence**: `teamchat reply '<id>' <<'EOF'` with prose naming a push-delete command was denied by the remote-delete rule. The quoted delimiter makes the body literal, but `teamchat` is not on the allowlist of data receivers, so the body was scanned like a command.
 
+**More occurrences, same day**: the same class hit two other guards, and the coordinator and the release seat as well. A worker's status report in a quoted heredoc to `teamchat reply` was refused by the secret-path guard: its scan treated a `?` in the prose as a glob and failed closed. After rewording, the squash-merge guard refused it for prose that named a squash merge command. So the class covers every command-text guard, not only destructive_git.
+
 **Severity**: LOW, over-refusal only. Rewording the prose is the workaround.
 
 **Related**: the pipe-blocker and sed-blocker heredoc receiver allowlist. Plan 00665.
