@@ -28,6 +28,9 @@ generate the list.
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -182,21 +185,63 @@ class TestDenominator:
         assert counts["covered"] == 0
 
 
+def _git(repo: Path, *args: str) -> None:
+    """Run git in a fixture repo: fixed identity, no ceiling escape, no network."""
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(repo),
+        "GIT_CEILING_DIRECTORIES": str(repo.parent),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=repo,
+        env=env,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+
+@pytest.fixture
+def fixture_repo(tmp_path: Path) -> Path:
+    """A repo of its own, on a branch, carrying the real daemon config."""
+    repo = tmp_path / "repo"
+    (repo / ".claude").mkdir(parents=True)
+    shutil.copy(_REPO_ROOT / ".claude" / "hooks-daemon.yaml", repo / ".claude")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "seed")
+    # The project context requires an origin; the URL is never contacted.
+    _git(repo, "remote", "add", "origin", "https://example.invalid/fixture.git")
+    _git(repo, "switch", "-q", "-c", "work/corpus-fixture")
+    return repo
+
+
 class TestRealTree:
-    def test_the_real_corpus_matches_the_real_chain(self, checker: ModuleType) -> None:
-        """Every recorded verdict still describes what the daemon actually does."""
-        violations = checker.scan(_CORPUS, checker.real_chain_verdict())
+    def test_the_real_corpus_matches_the_real_chain(
+        self, checker: ModuleType, fixture_repo: Path
+    ) -> None:
+        """Every recorded verdict still describes what the daemon actually does.
+
+        The chain reads HEAD from the repo it is pointed at, so it is pointed at
+        a fixture repo on a branch and never at the checkout running the test,
+        which may be detached.
+        """
+        violations = checker.scan(_CORPUS, checker.real_chain_verdict(repo_root=fixture_repo))
 
         assert violations == [], "\n".join(f"{v.row_id}: {v.detail}" for v in violations)
 
-    def test_the_real_chain_can_still_deny_something(self, checker: ModuleType) -> None:
+    def test_the_real_chain_can_still_deny_something(
+        self, checker: ModuleType, fixture_repo: Path
+    ) -> None:
         """Vacuity control, and the one that carries the evidence.
 
         If the in-process chain denied nothing at all, every UNCOVERED row
         would pass for the wrong reason and the corpus would read as a
         catalogue of gaps when it was really a broken harness.
         """
-        verdict = checker.real_chain_verdict()
+        verdict = checker.real_chain_verdict(repo_root=fixture_repo)
 
         denied, who = verdict("git reset --hard")
 
