@@ -80,6 +80,16 @@ def _squash_merged(repo: Path, name: str) -> None:
     _git(repo, "push", "--quiet", "origin", "main")
 
 
+def _no_ff_merged(repo: Path, name: str) -> None:
+    """Push ``name``, merge it into main with a merge commit, push main."""
+    _git(repo, "checkout", "-q", "-b", name)
+    _commit(repo, f"{name}.txt", f"{name}\n")
+    _git(repo, "push", "--quiet", "origin", name)
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "--no-ff", "-q", "-m", f"Merge {name}", name)
+    _git(repo, "push", "--quiet", "origin", "main")
+
+
 def _merged_then_remote_moved(repo: Path, name: str, tmp_path: Path) -> None:
     """Merge ``name`` (no-ff), then let another clone push onto it: the tracking ref is stale."""
     _git(repo, "checkout", "-q", "-b", name)
@@ -111,14 +121,24 @@ def _allowed(command: str, repo: Path) -> bool:
 
 
 class TestPrintedRemoteDeletesPassTheGuard:
-    def test_a_squash_merged_remote_only_branch_gets_a_line_the_guard_allows(
+    def test_a_merged_remote_only_branch_gets_a_line_the_guard_allows(
         self, repo: Path, tmp_path: Path
     ) -> None:
+        _no_ff_merged(repo, "merged")
+        _git(repo, "branch", "-q", "-d", "merged")
+        lines, _text = _printed_deletes(repo, tmp_path)
+        assert lines == ["git push origin --delete merged"]
+        assert all(_allowed(line, repo) for line in lines)
+
+    def test_a_squash_merged_remote_only_branch_gets_no_delete_line(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """Only ancestry proves a remote branch: a squash leaves its commits unmerged."""
         _squash_merged(repo, "squashed")
         _git(repo, "branch", "-q", "-D", "squashed")
         lines, _text = _printed_deletes(repo, tmp_path)
-        assert lines == ["git push origin --delete squashed"]
-        assert all(_allowed(line, repo) for line in lines)
+        assert lines == []
+        assert not _allowed("git push origin --delete squashed", repo)
 
     def test_a_branch_the_proof_refuses_gets_owner_wording_not_a_runnable_line(
         self, repo: Path, tmp_path: Path
@@ -134,8 +154,8 @@ class TestPrintedRemoteDeletesPassTheGuard:
     def test_every_printed_line_is_allowed_with_a_mix_of_branches(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        _squash_merged(repo, "squashed")
-        _git(repo, "branch", "-q", "-D", "squashed")
+        _no_ff_merged(repo, "merged")
+        _git(repo, "branch", "-q", "-d", "merged")
         _merged_then_remote_moved(repo, "moved", tmp_path)
         lines, _text = _printed_deletes(repo, tmp_path)
         assert lines

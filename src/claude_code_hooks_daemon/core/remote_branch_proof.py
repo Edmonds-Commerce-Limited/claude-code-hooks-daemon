@@ -7,29 +7,13 @@ callers, one proof: they cannot disagree.
 
 The proof, for each named branch: a literal name that is not the default, exempt or
 protected; no tag of the same name; a remote-tracking ref that is merged by the
-cheapest offline evidence that holds (Plan 00594 DESIGN.md 2.1): ancestry of the
-REMOTE-tracking default (never the local branch, whose commits may be unpushed:
-Plan 00626) or, for an ordinary branch, of an integration line's tracking ref; else
-SOME commit on the default's first-parent line (after merge-base(default, tip), up
-to the default's tip) holding the branch's NET change: its diff against that merge
-base, renames off, where every added or modified path has the same blob and mode in
-the commit's tree and every deleted path is absent. That is what a squash merge, a
-renamed pull request or a cherry-pick leaves behind; the content is then
-permanently in the default's history. Cherry-picks the default interleaved with its
-own edits leave no single such commit; they are proven when every commit's patch is
-in the default (``git cherry``, no merges) AND every changed path is held at its
-exact blob by SOME such commit (Plan 00626). Patch-id evidence never proves a
-branch alone, and an empty change proves nothing, with TWO exceptions: a tip whose every commit beyond the default is a park commit
-(``branch_park.is_park_residue``, the one rule) is ``park-carried``, decided before the
-net-change check; and a tip whose every commit beyond the default is empty (one parent,
-that parent's tree, any message: ``branch_park.is_content_free``) is
-``empty-commits-only`` (Plan 00622). Either way the work is in the default and the delete
-loses only those commits. Last, an ordinary branch none of that proves is
-``surviving-content`` when every file it adds or changes against
-merge-base(remote default, tip) has the same mode and blob at the same path on the
-tip of a remote-tracking holder (the default, else an integration line) that the
-same command does not delete; each holder relied on is a live-tip anchor, and this
-tier is never cached (Plan 00594 Task 3.8). Every git call runs from the repository top level.
+evidence that holds, which is ANCESTRY only (``branch_delete_decision``): the tip is an
+ancestor of the REMOTE-tracking default (never the local branch, whose commits may be
+unpushed: Plan 00626) or, for an ordinary branch, of a live remote holder that is a
+declared integration line or a ``release/*`` branch. A squash merge, a cherry-pick or a
+patch-id match proves nothing: the owner bans squash, and a copy of a commit is not the
+commit. Each holder relied on is a live-tip anchor, re-read against the live listing.
+Every git call runs from the repository top level.
 Results are written to the inventory cache by algorithm version, tip and remote
 default sha, for the offline branch-creation count; only a cached ``unproven`` is
 reused here, because a positive read from a writable file could be forged. Then the
@@ -55,28 +39,14 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_inventory import (
-    merge_proof_key,
-    read_merge_proofs,
-    write_merge_proofs,
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    Scope,
+    decide_deletions,
+    live_heads,
+    never_a_candidate,
+    standard_refusals,
 )
-from claude_code_hooks_daemon.core.branch_park import (
-    is_content_free,
-    is_park_residue,
-    park_marked_refs,
-)
-from claude_code_hooks_daemon.daemon.branch_safety import (
-    TIER_CONTENT_PRESERVED,
-    TIER_EMPTY_COMMITS_ONLY,
-    TIER_MERGED,
-    TIER_PARK_CARRIED,
-    TIER_PATCH_EQUIVALENT,
-    TIER_SURVIVING_CONTENT,
-    TIER_UNPROVEN,
-    matches_any_glob,
-    patch_equivalent,
-)
-from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.daemon.branch_safety import TIER_MERGED
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, SEE_SUBMODULES, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs, remote_git_env
@@ -130,9 +100,8 @@ class RemoteProof:
     Attributes:
         tips: Branch name to the live remote tip, for every branch proven deletable.
         problems: Branch name to why it is not, for every other branch named.
-        evidence: Branch name to the evidence that proved it (a ``branch_safety`` tier:
-            ``merged``, ``park-carried``, ``empty-commits-only``, ``patch-equivalent``,
-            ``content-preserved`` or ``surviving-content``).
+        evidence: Branch name to the evidence that proved it (``merged``: ancestry of
+            the remote default or of a holder).
         holders: Branch name to the remote ref(s) that proved it, as ``<remote>/<branch>``
             (the default or the integration line), for every branch proven deletable.
     """
@@ -150,13 +119,8 @@ def branch_name(ref: str) -> str:
 
 def _refusal(name: str, default: str, branches: BranchesConfig) -> str | None:
     """Why ``name`` may never be deleted remotely by an agent, whatever the proof."""
-    if name == default:
-        return f"`{name}` is the default branch"
-    if matches_any_glob(name, branches.exempt):
-        return f"`{name}` is exempt (`branches.exempt`)"
-    if matches_any_glob(name, branches.protected_names):
-        return f"`{name}` is a protected name (`branches.protected_names`)"
-    return None
+    why = never_a_candidate(name, branches, default)
+    return None if why is None else f"`{name}` {why}"
 
 
 def named_ref_problem(remote: str, ref: str, default: str, branches: BranchesConfig) -> str | None:
@@ -186,117 +150,6 @@ def _listed_refs(directory: Path, patterns: list[str]) -> dict[str, tuple[str, s
         if len(parts) == 3:
             refs[parts[2]] = (parts[0], parts[1])
     return refs
-
-
-def _merged_into(directory: Path, target: str, refnames: list[str]) -> set[str] | None:
-    """Which of ``refnames`` are ancestors of ``target``: one ``for-each-ref --merged``.
-
-    None when git fails or times out.
-    """
-    merged = run_git(
-        directory,
-        "for-each-ref",
-        f"--merged={target}",
-        "--format=%(refname)",
-        *refnames,
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    if merged.returncode != 0:
-        return None
-    return set(merged.stdout.splitlines())
-
-
-def _default_proof_targets(
-    remote: str, default: str, refs: dict[str, tuple[str, str]]
-) -> list[str]:
-    """The remote-tracking default, if it exists: the only proof an integration line accepts.
-
-    Never the LOCAL default branch: its commits may not be pushed, and a remote delete
-    proven against them would lose work the remote default does not hold (Plan 00626).
-    """
-    ref = f"{REMOTES_PREFIX}{remote}/{default}"
-    return [ref] if ref in refs and refs[ref][1] == "commit" else []
-
-
-def _proof_targets(
-    remote: str, default: str, branches: BranchesConfig, refs: dict[str, tuple[str, str]]
-) -> list[str]:
-    """The existing refs a merged branch may be an ancestor of: default, then lines."""
-    tracking_prefix = f"{REMOTES_PREFIX}{remote}/"
-    targets = _default_proof_targets(remote, default, refs)
-    for refname, (_object, kind) in refs.items():
-        line = refname.removeprefix(tracking_prefix)
-        if (
-            refname.startswith(tracking_prefix)
-            and kind == "commit"
-            and line not in (default, "HEAD")
-            and matches_any_glob(line, branches.integration_lines)
-        ):
-            targets.append(refname)
-    return targets
-
-
-def _surviving_holder(
-    directory: Path,
-    tip: str,
-    own_ref: str,
-    refs: dict[str, tuple[str, str]],
-    remote: str,
-    doomed: Collection[str],
-) -> str | None:
-    """A remote-tracking ref that still exists and contains ``tip``, else None.
-
-    The owner's rule (Q14): a branch whose every commit is an ancestor of another
-    branch that survives the command loses nothing when it goes. One
-    ``for-each-ref --contains`` lists the refs holding the tip; ``doomed`` (every
-    branch the same command deletes) and the branch itself never count, and the
-    ``HEAD`` alias is not a branch. The first holder by name is returned so the
-    answer is stable, and the caller anchors it so the remote's live tip is confirmed.
-    """
-    prefix = f"{REMOTES_PREFIX}{remote}/"
-    held = run_git(
-        directory,
-        "for-each-ref",
-        f"--contains={tip}",
-        "--format=%(refname)",
-        prefix,
-        timeout=Timeout.GIT_CONTEXT,
-    )
-    if held.returncode != 0:
-        logger.warning(
-            "git for-each-ref --contains %s failed (exit %s): no surviving holder is read, so the "
-            "branch is left to the other proof tiers",
-            tip,
-            held.returncode,
-        )
-        return None
-    for ref in sorted(held.stdout.splitlines()):
-        if (
-            ref != own_ref
-            and ref not in doomed
-            and ref != f"{prefix}HEAD"
-            and refs.get(ref, ("", ""))[1] == "commit"
-        ):
-            return ref
-    return None
-
-
-def surviving_holder_of(
-    directory: Path, remote: str, name: str, tip: str
-) -> tuple[str, str] | None:
-    """Another remote branch that holds ``tip``, as ``(branch name, tracking sha)``, else None.
-
-    The tracking refs are read (a tag never counts), the branch itself and the ``HEAD``
-    alias are skipped, and the caller confirms the returned sha against the live remote.
-    """
-    refs = _listed_refs(directory, [f"{REMOTES_PREFIX}{remote}"])
-    if refs is None:
-        return None
-    prefix = f"{REMOTES_PREFIX}{remote}/"
-    holder = _surviving_holder(directory, tip, f"{prefix}{name}", refs, remote, ())
-    if holder is None:
-        return None
-    return holder.removeprefix(prefix), refs[holder][0]
 
 
 class ProofUnavailableError(RuntimeError):
@@ -504,8 +357,8 @@ def _net_change_state(directory: Path, target: str, tracking_ref: str, *, timeou
     base that touched a changed path) holds the whole net change. ``_HELD_PER_PATH``:
     no single commit does, but every changed path is held at the branch's exact blob
     and mode (a deletion: absent) by SOME such commit. That is what cherry-picks the
-    default interleaved with its own edits leave behind (Plan 00626); it proves a
-    branch only together with patch equivalence (:func:`_judge_offline`), never alone.
+    default interleaved with its own edits leave behind (Plan 00626); it is
+    never a proof alone.
     ``_EMPTY`` (the branch's diff against the merge base is nothing) is never a proof
     here; only the caller's empty-commit walk may prove such a branch (Plan 00622).
     No merge base at all is ``_NOT_HELD``, so ``git cherry``'s whole-history match
@@ -542,176 +395,6 @@ def _net_change_state(directory: Path, target: str, tracking_ref: str, *, timeou
 
 
 @dataclass(frozen=True)
-class _ContentFinding:
-    """What :func:`_surviving_content` found for one branch.
-
-    ``gaps`` are the paths whose content no holder's tip has; empty is the proof.
-    ``holders`` are the holder refs whose tips the proof relied on (each path's first
-    holder). The caller anchors these and the default (the merge base's source), so
-    the live check confirms each is still the tip the proof read.
-    """
-
-    gaps: list[str]
-    holders: list[str]
-
-
-def _surviving_content(
-    directory: Path, tracking_ref: str, tracking_default: str, holders: list[str]
-) -> _ContentFinding | None:
-    """Whether every file the branch adds or changes already exists on a holder's tip.
-
-    The branch's net change is its diff against ``merge-base(tracking_default, tip)``:
-    the REMOTE-tracking default only, never the local one (Plan 00626). Each added or
-    changed path must have the same mode and blob at the same path on at least one
-    holder's tip. ``holders`` are remote-tracking refs: the default first, then the
-    declared integration lines, never a ref this command deletes (the caller's filter).
-    A path the branch DELETES is not content and is ignored, so a branch of only
-    deletions, or of no change at all, has nothing to find elsewhere and is ``None``,
-    as is a branch with no merge base against the default or with more changed paths
-    than ``MAX_PROOF_PATHS``.
-
-    Raises:
-        ProofUnavailableError: git failed, so there is no answer.
-    """
-    base = run_git(
-        directory, "merge-base", tracking_default, tracking_ref, timeout=Timeout.GIT_CONTEXT
-    )
-    if base.returncode == _NO_MERGE_BASE:
-        return None
-    if base.returncode != 0:
-        raise ProofUnavailableError(f"git merge-base failed for {tracking_ref}")
-    changes = _net_change(directory, base.stdout.strip(), tracking_ref, timeout=Timeout.GIT_CONTEXT)
-    content = [change for change in changes if not change.deleted]
-    if not content or len(changes) > MAX_PROOF_PATHS:
-        return None
-    paths = [change.path for change in content]
-    held = [
-        (holder, _tree_entries(directory, holder, paths, timeout=Timeout.GIT_CONTEXT))
-        for holder in holders
-    ]
-    gaps: list[str] = []
-    used: dict[str, None] = {}
-    for change in content:
-        holder = next(
-            (
-                ref
-                for ref, entries in held
-                if entries.get(change.path) == (change.mode, change.blob)
-            ),
-            None,
-        )
-        if holder is None:
-            gaps.append(change.path)
-        else:
-            used[holder] = None
-    return _ContentFinding(sorted(gaps), list(used))
-
-
-#: Paths named in a refusal before the rest are counted.
-_GAP_PREVIEW: Final[int] = 5
-
-
-def _content_gap_note(gaps: list[str] | None) -> str:
-    """The sentence saying why the surviving-content proof did not accept a branch."""
-    if gaps is None:
-        return (
-            "; nor can its content be shown to exist elsewhere (it adds or changes no file, "
-            "has no merge base with the remote default, or changes more than "
-            f"{MAX_PROOF_PATHS} paths)"
-        )
-    shown = ", ".join(f"`{path}`" for path in gaps[:_GAP_PREVIEW])
-    rest = len(gaps) - _GAP_PREVIEW
-    more = f" and {rest} more" if rest > 0 else ""
-    return (
-        f"; and {len(gaps)} file(s) it holds exist with that content on no surviving ref "
-        f"(the remote default or an integration line's remote tip): {shown}{more}"
-    )
-
-
-def _judge_offline(directory: Path, tracking_ref: str, targets: list[str]) -> str:
-    """The tier that proves one tracking ref merged into a default ref, or ``unproven``.
-
-    The default's history must hold the branch's net change, and that check comes
-    FIRST, so neither patch-id evidence alone nor an empty commit on the default can
-    prove a branch. Held by one commit (:func:`holds_net_change`): ``patch-equivalent``
-    when every commit has its patch in the default, else ``content-preserved`` (a
-    squash), the same proof ``branch_safety``'s local ``content-preserved`` tier
-    requires. Held only path by path (``_HELD_PER_PATH``: cherry-picks the default
-    interleaved with its own edits, Plan 00626): ``patch-equivalent`` and nothing
-    else, so ``git cherry`` must ALSO find every non-park commit's patch, with no merge
-    in the range. The exact blobs close patch-id's whitespace blindness, and a merge
-    base is required, so its whole-history match never proves.
-    An EMPTY net change proves nothing by itself; such a branch is proven only when
-    every commit it has beyond the default is empty (one parent, that parent's tree,
-    any message): ``empty-commits-only`` (Plan 00622). Only an empty net change pays
-    for that walk.
-
-    Raises:
-        ProofUnavailableError: git failed, so there is no answer to cache.
-    """
-    for target in targets:
-        state = _net_change_state(directory, target, tracking_ref, timeout=Timeout.GIT_CONTEXT)
-        if state == _EMPTY:
-            content_free = is_content_free(directory, tracking_ref, target)
-            if content_free is None:
-                raise ProofUnavailableError(f"git log failed for {tracking_ref}")
-            if content_free:
-                return TIER_EMPTY_COMMITS_ONLY
-            continue
-        if state not in (_HELD, _HELD_PER_PATH):
-            continue
-        equivalent, count = patch_equivalent(directory, target, tracking_ref)
-        if count is None:
-            raise ProofUnavailableError(f"git cherry failed for {tracking_ref}")
-        if equivalent:
-            return TIER_PATCH_EQUIVALENT
-        if state == _HELD:
-            return TIER_CONTENT_PRESERVED
-    return TIER_UNPROVEN
-
-
-def _offline_evidence(
-    directory: Path, pending: dict[str, str], targets: list[str], refs: dict[str, tuple[str, str]]
-) -> dict[str, str]:
-    """``name -> tier`` for each pending tracking ref whose net change the default holds.
-
-    ``pending`` maps the tracking refname to its tip. Answers are written to the
-    inventory cache keyed by algorithm version, tip and the REMOTE default's sha (the
-    only target), so the offline branch-creation count can read them. A cached
-    ``unproven`` is reused, since it can only refuse. A cached POSITIVE is never
-    trusted here: the cache is a plain file in the working tree that anyone can write,
-    so a delete that rested on it could be forged (Plan 00626); it is recomputed.
-    Targets at the same sha are judged once.
-    """
-    by_sha = {refs[target][0]: target for target in targets}
-    judged_targets = list(by_sha.values())
-    cached = read_merge_proofs(directory)
-    fresh: dict[str, str] = {}
-    found: dict[str, str] = {}
-    for tracking_ref, tip in pending.items():
-        key = merge_proof_key(tip, by_sha)
-        tier = cached.get(key)
-        if tier != TIER_UNPROVEN:
-            try:
-                judged = _judge_offline(directory, tracking_ref, judged_targets)
-            except ProofUnavailableError as exc:
-                log_and_continue(
-                    logger,
-                    exc,
-                    reason="an unanswered proof leaves the branch unproven, which refuses its delete",
-                )
-                continue
-            if judged != tier:
-                fresh[key] = judged
-            tier = judged
-        if tier != TIER_UNPROVEN:
-            found[tracking_ref] = tier
-    if fresh:
-        write_merge_proofs(directory, fresh)
-    return found
-
-
-@dataclass(frozen=True)
 class _LocalProof:
     """What the offline half proved, before the remote's live tips confirm it.
 
@@ -737,20 +420,18 @@ def _merged_tracking_tips(
     names: list[str],
     default: str,
     branches: BranchesConfig,
-    also_deleting: Collection[str] = (),
+    also_deleting: Collection[str],
+    live: Mapping[str, str],
 ) -> _LocalProof:
-    """Each name's tracking tip, problem or evidence, judged from local git only.
+    """Each name's tracking tip, problem or evidence, decided by the one delete decision.
 
     ``also_deleting`` names other branches the same command removes: neither they nor
-    ``names`` may vouch for a branch's content (:func:`_surviving_content_gaps`).
-
-    One listing call, then one ``for-each-ref --merged`` per target over all the named
-    refs; only a branch ancestry did not settle pays the patch-id and tree checks.
-    Every target is a REMOTE-tracking ref: a remote delete is proven against what the
-    remote holds, never the local default, whose commits may not be pushed (Plan
-    00626). A missing tracking default refuses every name. The remote's live tips,
-    the deleted branches' and the targets', are checked afterwards by
-    :func:`_live_tip_problems`.
+    ``names`` may hold another (:func:`decide_deletions` judges the whole batch). ``live``
+    is every branch of the remote at its live tip. The default and a holder are
+    REMOTE-tracking refs, never the local default, whose commits may not be pushed
+    (Plan 00626); a holder must be the default, an integration line or ``release/*``.
+    A missing tracking default refuses every name. The proof's anchors are read again
+    against the live listing by :func:`_live_tip_problems`.
     """
     tracking = {name: f"{REMOTES_PREFIX}{remote}/{name}" for name in names}
     tracking_default = f"{REMOTES_PREFIX}{remote}/{default}"
@@ -783,7 +464,6 @@ def _merged_tracking_tips(
         )
     tips: dict[str, str] = {}
     problems: dict[str, str] = {}
-    anchored_by: dict[str, str] = {}
     for name in names:
         listed = refs.get(tracking[name])
         if f"{TAGS_PREFIX}{name}" in refs:
@@ -792,147 +472,35 @@ def _merged_tracking_tips(
             problems[name] = f"`{name}` has no remote-tracking ref `{tracking[name]}` here"
         else:
             tips[name] = listed[0]
-    proven: set[str] = set()
     evidence: dict[str, str] = {}
-    content_gaps: dict[str, list[str] | None] = {}
-    content_anchors: dict[str, list[str]] = {}
-    if tips:
-        default_targets = _default_proof_targets(remote, default, refs)
-        # An integration line is proved against the default branch ONLY: being merged
-        # into another line is no evidence the line may go.
-        feature_names = {
-            name for name in tips if not matches_any_glob(name, branches.integration_lines)
-        }
-        feature_tracking = [tracking[name] for name in feature_names]
-        for target in _proof_targets(remote, default, branches, refs):
-            checked = (
-                [tracking[name] for name in tips] if target in default_targets else feature_tracking
-            )
-            if not checked:
-                continue
-            merged = _merged_into(directory, target, checked)
-            if merged is None:
-                failed = {
-                    n: f"`git for-each-ref --merged={target}` failed, so `{n}` could not be checked"
-                    for n in tips
-                }
-                return _LocalProof({}, {**problems, **failed}, {}, {})
-            for ref in merged - proven:
-                anchored_by[ref] = target
-            proven |= merged
-        evidence = {name: TIER_MERGED for name in tips if tracking[name] in proven}
-        # An integration line is never judged by patch-id or tree: only by ancestry.
-        pending = {
-            tracking[name]: tips[name]
-            for name in tips
-            if name in feature_names and tracking[name] not in proven
-        }
-        # A park marker over work the default holds: decided by the inventory's rule,
-        # before the (cached) net-change proof, which reads an empty change as unproven.
-        undecided = [n for n in tips if n in feature_names and tracking[n] not in proven]
-        marked = (
-            park_marked_refs(
-                directory, [tracking[n] for n in undecided], timeout=Timeout.GIT_CONTEXT
-            )
-            if default_targets
-            else set()
-        )
-        for name in [n for n in undecided if tracking[n] in marked]:
-            if any(is_park_residue(directory, tips[name], target) for target in default_targets):
-                proven.add(tracking[name])
-                evidence[name] = TIER_PARK_CARRIED
-                pending.pop(tracking[name], None)
-        if pending and default_targets:
-            found = _offline_evidence(directory, pending, default_targets, refs)
-            for name in tips:
-                if tracking[name] in found:
-                    proven.add(tracking[name])
-                    evidence[name] = found[tracking[name]]
-        doomed = {f"{REMOTES_PREFIX}{remote}/{n}" for n in (*names, *also_deleting)}
-        # Not merged by any history evidence: is anything in it unique? Judged afresh
-        # every time (a cached answer would not see a line or default moving), and
-        # against surviving refs only, so a ref deleted with it cannot vouch for it.
-        # Every holder is a remote-tracking ref (Plan 00626); each one relied on, and the
-        # default that sets the merge base, is confirmed live by `_live_tip_problems`
-        # through the anchors.
-        # Contained in another branch that survives this command (Q14): every commit
-        # is held there, so the delete loses nothing. Tried after the cheaper history
-        # tiers (so their evidence is the one cached) and never for an integration line.
-        for name in sorted(feature_names):
-            if tracking[name] in proven:
-                continue
-            holder = _surviving_holder(directory, tips[name], tracking[name], refs, remote, doomed)
-            if holder is not None:
-                proven.add(tracking[name])
-                evidence[name] = TIER_MERGED
-                anchored_by[tracking[name]] = holder
-        holders = [
-            target
-            for target in _proof_targets(remote, default, branches, refs)
-            if target not in doomed
-        ]
-        for name in sorted(feature_names):
-            if tracking[name] in proven or tracking_default not in holders:
-                continue
-            finding: _ContentFinding | None
-            try:
-                finding = _surviving_content(directory, tracking[name], tracking_default, holders)
-            except ProofUnavailableError as exc:
-                log_and_continue(
-                    logger,
-                    exc,
-                    reason="an unanswered content proof leaves the branch unproven, which refuses its delete",
-                )
-                finding = None
-            if finding is not None and not finding.gaps and finding.holders:
-                proven.add(tracking[name])
-                evidence[name] = TIER_SURVIVING_CONTENT
-                # The default is a proof input even when no path is credited to it: it
-                # sets the merge base, so a remote default rewound past a commit the
-                # branch carries would drop that commit out of the diff unseen.
-                content_anchors[name] = list(dict.fromkeys([tracking_default, *finding.holders]))
-            else:
-                content_gaps[name] = None if finding is None else finding.gaps
-        # Last, the same patch-id tier the local sweep uses, against each surviving
-        # integration line (Plan 00656, fedora-desktop): a feature cherry-picked onto a
-        # line that is not the default is held there. Only for what every tier above left
-        # unproven; anchored on the line AND the default, so both are confirmed live.
-        for target in _proof_targets(remote, default, branches, refs):
-            remaining = {tracking[n]: tips[n] for n in feature_names if tracking[n] not in proven}
-            if not remaining or target in default_targets or target in doomed:
-                continue
-            found = _offline_evidence(directory, remaining, [target], refs)
-            for name in sorted(feature_names):
-                if tracking[name] in found:
-                    proven.add(tracking[name])
-                    evidence[name] = found[tracking[name]]
-                    content_anchors[name] = [tracking_default, target]
-                    content_gaps.pop(name, None)
-    lines = " or any integration line" if branches.integration_lines else ""
-    unmerged: list[str] = []
-    for name in list(tips):
-        if tracking[name] not in proven:
-            del tips[name]
-            unmerged.append(name)
-            if matches_any_glob(name, branches.integration_lines):
-                problems[name] = (
-                    f"`{name}` is an integration line not yet merged into the default "
-                    f"branch `{default}` (another line does not count)"
-                )
-            else:
-                note = _content_gap_note(content_gaps[name]) if name in content_gaps else ""
-                problems[name] = f"`{name}` is not merged into `{default}`{lines}{note}"
-    tracking_prefix = f"{REMOTES_PREFIX}{remote}/"
     anchors: dict[str, dict[str, str]] = {}
-    for name in tips:
-        targets = content_anchors.get(name) or [anchored_by.get(tracking[name], tracking_default)]
-        anchors[name] = {
-            target.removeprefix(tracking_prefix): refs[target][0] for target in targets
-        }
+    unmerged: list[str] = []
+    if tips:
+        # Every name of the command is a candidate of the one batch, so none of them can
+        # be the holder of another (the decision's R2).
+        decisions = decide_deletions(
+            directory,
+            branches.model_copy(update={"remote": remote}),
+            default,
+            [*names, *also_deleting],
+            scope=Scope.REMOTE,
+            live_tips=live,
+            refusals=standard_refusals(directory, remote=remote),
+        )
+        for name in list(tips):
+            decision = decisions[name]
+            if not decision.allowed or decision.holder is None or decision.holder_tip is None:
+                problems[name] = decision.refusal or f"`{name}` is not proven deletable"
+                if decision.unproven:
+                    unmerged.append(name)
+                del tips[name]
+                continue
+            evidence[name] = TIER_MERGED
+            anchors[name] = {decision.holder: decision.holder_tip}
     return _LocalProof(
         tips,
         problems,
-        {name: evidence[name] for name in tips},
+        evidence,
         anchors,
         unmerged=tuple(unmerged),
         default_sha=refs[tracking_default][0],
@@ -1255,8 +823,8 @@ def prove_remote_merged(
     proof that finds none left reads nothing and refuses. None leaves the calls bounded
     only by their own limits.
 
-    ``also_deleting`` is every other branch the same command deletes; none may vouch
-    for another's content (the surviving-content tier).
+    ``also_deleting`` is every other branch the same command deletes; none may be the
+    holder that proves another.
 
     Contacts the remote (``ls-remote``, one listing per chunk, never a fetch) for the
     names the local proof accepted and the refs that proved them, and for the default
@@ -1313,25 +881,33 @@ def prove_remote_merged(
             },
             evidence={},
         )
-    local = _merged_tracking_tips(directory, remote, names, default, branches, also_deleting)
-    # One listing serves both checks: the proven names and every ref that proved them,
-    # plus the default whenever a name was judged unmerged (issue #485).
-    wanted = {*local.tips, *(line for anchor in local.anchors.values() for line in anchor)}
-    if local.unmerged:
-        wanted.add(default)
+    # One listing of every branch of the remote serves the decision (holders and the
+    # branches' own tips), the anchors' live check and the staleness note.
     listing_started = clock()
     spare = left()
     listing_timeout = (
         proof_listing_timeout() if spare is None else min(proof_listing_timeout(), spare)
     )
-    live: dict[str, str] = {}
     failures: list[str] = []
-    if wanted and listing_timeout <= 0:
+    heads: dict[str, str] | None = None
+    if listing_timeout <= 0:
         failures = ["no time is left for a remote read"]
-    elif wanted:
-        live, failures = live_remote_listing(
-            directory, remote, sorted(wanted), timeout=listing_timeout
+    else:
+        heads = live_heads(directory, remote, timeout=listing_timeout)
+        if heads is None:
+            failures = [f"git ls-remote {remote} failed"]
+    if heads is None:
+        return RemoteProof(
+            tips={},
+            problems={
+                name: f"the remote tip of `{name}` could not be confirmed as merged: "
+                f"{remote} could not be read live{_listing_cause(failures)}"
+                for name in names
+            },
+            evidence={},
         )
+    live = heads
+    local = _merged_tracking_tips(directory, remote, names, default, branches, also_deleting, live)
     budget_left = Timeout.CHAIN_DEADLINE_DEFAULT - (clock() - listing_started)
     spare = left()
     if spare is not None:

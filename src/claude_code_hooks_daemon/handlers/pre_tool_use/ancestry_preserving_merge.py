@@ -30,7 +30,7 @@ cannot see a squash/rebase merge pressed in the GitHub web UI.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -81,8 +81,6 @@ from claude_code_hooks_daemon.utils.squash_routes import (
     squash_route,
 )
 
-# Mode values (mirrors git_stash's mode option, Plan 00207 Task 1.2).
-_MODE_BLOCK = "block"
 #: Words in one line git hands a pre-push hook: local ref, local sha, remote ref, remote sha.
 _PRE_PUSH_FIELDS: Final[int] = 4
 #: Detail for a push whose range an earlier run of the same command changes.
@@ -91,7 +89,9 @@ _MOVED_BEFORE_PUSH: Final[str] = (
     "cannot be judged from the branch as it is now. Run the push in a separate "
     "call, after the move, so the commits it adds are judged: "
 )
-_MODE_WARN = "warn"
+#: The retired advisory option. Only its old default value is still accepted.
+_REMOVED_MODE_OPTION: Final[str] = "mode"
+_ONLY_MODE: Final[str] = "block"
 
 # A command segment does not cross a shell sub-command separator, matching the
 # scoping already used by destructive_git's force-push pattern and
@@ -137,8 +137,6 @@ _SQUASH_ROUTE_RULES: Final[dict[SquashRoute, str]] = {
     SquashRoute.COMMIT: RuleID.GIT_COMMIT_SQUASH,
     SquashRoute.RESET: RuleID.GIT_RESET_SQUASH,
 }
-
-_WARN_GUIDANCE_HEADER = "WARNING: ancestry-severing merge detected"
 
 _SEVERING_VERBOSE = (
     "WHY THIS MATTERS:\n"
@@ -339,44 +337,40 @@ _REMOTE_MOVED: Final[str] = (
     "git fetch, merge it with a merge commit, then push."
 )
 
-#: How a rule reads in a warn-mode advisory.
-_RULE_LABELS: Final[dict[str, str]] = {
-    RuleID.GIT_MERGE_SQUASH: "git merge --squash",
-    RuleID.GH_PR_MERGE_SQUASH: "gh pr merge --squash",
-    RuleID.GH_PR_MERGE_REBASE: "gh pr merge --rebase",
-    RuleID.GIT_REBASE_SQUASH: "a todo-rewriting git rebase",
-    RuleID.GIT_COMMIT_SQUASH: "git commit --fixup/--squash",
-    RuleID.GIT_RESET_SQUASH: "a git reset --soft/--mixed to another commit",
-    RuleID.GIT_MERGE_FF_DEFAULT: "a fast-forward of the default branch",
-    RuleID.GIT_PUSH_NON_MERGE_DEFAULT: "a push of non-merge commits to the default branch",
-    RuleID.GIT_REAPPLY_DEFAULT: "a cherry-pick or rebase on the default branch",
-    RuleID.GIT_PUSH_RELANDED_TOPIC: "a push re-landing another branch's commits under new ids",
-    RuleID.FORGE_LINEAR_SETTING: "a forge setting that linearises history",
-    RuleID.GH_API_DEFAULT_REF_WRITE: "a gh api write to the default branch's ref",
-}
-
 #: How many offending commits a push denial lists before summarising.
 
 
 class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
-    """Block (or, in warn mode, advise against) every route that lands without a merge commit.
+    """Block every route that lands without a merge commit.
 
     Options:
-        mode: "block" (default) or "warn" (allow with an advisory).
         allow_direct_commits: False (default). True lets the push guard pass
             direct (non-merge) commits to the default branch; squash routes,
             fast-forward landings and squash/rebase merges stay blocked.
             Switch on only with the owner's approval for this repository.
+
+    The handler only blocks; a ``mode`` option is refused by
+    :meth:`validate_options`, and its refusal names no way to switch it off.
     """
+
+    advertises_disable = False
+
+    @staticmethod
+    def validate_options(options: Mapping[str, Any]) -> dict[str, str]:
+        """The configured options this handler refuses, keyed by option name."""
+        if options.get(_REMOVED_MODE_OPTION, _ONLY_MODE) != _ONLY_MODE:
+            return {
+                _REMOVED_MODE_OPTION: (
+                    "ancestry_preserving_merge only blocks: the only 'mode' value is "
+                    f"'{_ONLY_MODE}', so remove the option from the config"
+                )
+            }
+        return {}
 
     def __init__(self) -> None:
         super().__init__(
             handler_id=HandlerID.ANCESTRY_PRESERVING_MERGE,
             priority=Priority.ANCESTRY_PRESERVING_MERGE,
-            # NOT terminal: `mode: warn` returns ALLOW, and the chain breaks
-            # on ANY terminal match whatever it decided, so a terminal ALLOW
-            # here would silently disable every higher-numbered handler for
-            # that command. A non-terminal deny still denies (Plan 00144).
             terminal=False,
             tags=[
                 HandlerTag.SAFETY,
@@ -385,7 +379,6 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
                 HandlerTag.BLOCKING,
             ],
         )
-        self._mode = _MODE_BLOCK
         self._allow_direct_commits: bool = False
         # Injected by the registry (the `branches:` block, Plan 00558).
         self._branches: BranchesConfig = BranchesConfig()
@@ -568,11 +561,6 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
             return RuleID.GIT_PUSH_NON_MERGE_DEFAULT, describe_direct_commits(commits)
         return None
 
-    @property
-    def warns_only(self) -> bool:
-        """Whether ``mode: warn`` is set, so a finding is reported but allowed."""
-        return self._mode == _MODE_WARN
-
     def pre_push_report(self, commits: Sequence[DirectCommit]) -> str:
         """What the pre-push hook prints for ``commits``: the rule, the commits and the fix."""
         rule = self._rules_by_id[RuleID.GIT_PUSH_NON_MERGE_DEFAULT]
@@ -635,10 +623,10 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         return list(self._rules)
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
-        """Block or warn about the route, based on mode.
+        """Block the route.
 
-        In block mode, verbosity is decided per (transcript_path, rule_id) via
-        the shared DisclosureTracker (Plan 00116, Decision G).
+        Verbosity is decided per (transcript_path, rule_id) via the shared
+        DisclosureTracker (Plan 00116, Decision G).
         """
         finding, advisory = self._judgement(hook_input)
         if finding is None:
@@ -647,21 +635,6 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         rule_id, detail = finding
         if advisory is not None:
             detail = f"{detail}\n\n{advisory}" if detail else advisory
-        label = _RULE_LABELS[rule_id]
-
-        if getattr(self, "_mode", _MODE_BLOCK) == _MODE_WARN:
-            return GatingResult(
-                decision=Decision.ALLOW,
-                context=[
-                    _WARN_GUIDANCE_HEADER,
-                    f"{label} lands work without a merge commit -- its commits "
-                    "never become ancestors of what lands",
-                    "Consider git merge --no-ff / gh pr merge --merge instead",
-                    *([advisory] if advisory is not None else []),
-                ],
-                guidance=self._warn_guidance(label),
-            )
-
         rule = self._rules_by_id[rule_id]
         transcript_path = hook_input.get(HookInputField.TRANSCRIPT_PATH)
         tracker = get_data_layer().disclosure
@@ -674,18 +647,6 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
         if detail:
             message = f"{message}\n\n{detail}"
         return GatingResult(decision=Decision.DENY, reason=message, rule=rule_id)
-
-    @staticmethod
-    def _warn_guidance(label: str) -> str:
-        return (
-            f"{_WARN_GUIDANCE_HEADER}\n\n"
-            f"{label} means the topic's commits never become ancestors of what "
-            "lands, so git branch -d refuses the branch and the history no "
-            "longer records the landing.\n\n"
-            "DO THIS INSTEAD:\n"
-            "  git merge --no-ff <branch>\n"
-            "  gh pr merge --merge <number>"
-        )
 
     def get_claude_md(self) -> str | None:
         return (
@@ -755,34 +716,6 @@ class AncestryPreservingMergeHandler(PreToolUseHandlerBase):
     def get_acceptance_tests(self) -> list[Any]:
         """Return acceptance tests for the ancestry-preserving merge handler."""
         from claude_code_hooks_daemon.core import AcceptanceTest, RecommendedModel, TestType
-
-        mode = getattr(self, "_mode", _MODE_BLOCK)
-
-        if mode == _MODE_WARN:
-            return [
-                AcceptanceTest(
-                    title="git merge --squash (warn mode)",
-                    command="bash -n -c 'git merge --squash no-such-branch-acceptance-test'",
-                    description="Allows git merge --squash with an advisory warning",
-                    expected_decision=Decision.ALLOW,
-                    expected_message_patterns=[r"WARNING", r"ancestor"],
-                    safety_notes="The named branch does not exist, so git refuses it harmlessly.",
-                    test_type=TestType.ADVISORY,
-                    recommended_model=RecommendedModel.SONNET,
-                    requires_main_thread=False,
-                ),
-                AcceptanceTest(
-                    title="gh pr merge --rebase (warn mode)",
-                    command="bash -n -c 'gh pr merge --rebase 999999999'",
-                    description="Allows gh pr merge --rebase with an advisory warning",
-                    expected_decision=Decision.ALLOW,
-                    expected_message_patterns=[r"WARNING", r"ancestor"],
-                    safety_notes="bash -n -c only parses the command and never runs it.",
-                    test_type=TestType.ADVISORY,
-                    recommended_model=RecommendedModel.SONNET,
-                    requires_main_thread=False,
-                ),
-            ]
 
         parse_only = "bash -n -c only parses the command and never runs it."
 

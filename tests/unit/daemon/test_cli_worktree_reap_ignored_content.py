@@ -10,6 +10,7 @@ and a real linked worktree, because the defect lives in what git does.
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
@@ -60,6 +61,12 @@ def repo(tmp_path: Path) -> Path:
     _git(worktree, "add", "work.txt")
     _git(worktree, "commit", "-m", "Work")
     _git(path, "merge", "--ff-only", _NAME)
+    # Disposal proves the merge against the remote default, so one holds main.
+    bare = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+    _git(path, "remote", "add", "origin", str(bare))
+    _git(path, "push", "--quiet", "origin", "main")
+    _git(path, "fetch", "--quiet", "origin")
     return path
 
 
@@ -88,6 +95,26 @@ def test_the_fixture_worktree_is_otherwise_reapable(
     _reap(repo, reap=True)
     assert not _worktree(repo).exists()
     assert "REAPED" in capsys.readouterr().out
+
+
+def test_a_merged_clean_worktree_is_reaped_on_a_machine_with_no_gh(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git alone proves it: merged into the default branch, no commit only its own record holds."""
+    real_git = shutil.which("git")
+    assert real_git is not None
+    bin_dir = tmp_path / "git-only-bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(real_git)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    assert shutil.which("gh") is None
+
+    rc = _reap(repo, reap=True)
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "REAPED" in out
+    assert not _worktree(repo).exists()
 
 
 def test_an_ignored_scratch_note_of_a_merged_worktree_is_deleted_with_it(
@@ -121,17 +148,18 @@ def test_the_dry_run_reports_keep_not_a_removal(
     assert "would remove" not in out.lower()
 
 
-def test_ignored_content_that_is_all_regenerable_is_still_reaped(
+def test_a_store_only_the_wide_regenerable_list_names_keeps_the_worktree(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The removal gate is the narrow disposal list, never the wide configured one."""
     store = _worktree(repo) / "untracked" / "qa" / "report.json"
     store.parent.mkdir(parents=True)
     store.write_text("{}\n", encoding="utf-8")
 
     _reap(repo, reap=True)
 
-    assert not _worktree(repo).exists()
-    assert "REAPED" in capsys.readouterr().out
+    assert store.read_text(encoding="utf-8") == "{}\n"
+    assert "REAPED" not in capsys.readouterr().out
 
 
 def test_a_git_failure_reading_the_worktree_keeps_it(

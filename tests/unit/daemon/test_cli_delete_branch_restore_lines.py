@@ -115,7 +115,7 @@ class TestEveryDeleteRefused:
     ) -> None:
         _merged(repo, "feat")
         monkeypatch.setattr(
-            branch_safety, "delete_argv_for_tier", lambda _tier: ("branch", "--no-such-flag")
+            branch_safety, "delete_local_branch", lambda _repo, _name, _oid: "the ref moved"
         )
         assert cmd_delete_branch(_args(repo, ["feat"])) == 1
         captured = capsys.readouterr()

@@ -18,7 +18,7 @@ _EXIT_USAGE = 2
 
 @pytest.fixture
 def clone(tmp_path: Path) -> Path:
-    """`dup` is unmerged but its file is on main; `novel` holds a file found nowhere else."""
+    """`dup` is merged into main (an ancestor of it); `novel` is not and holds a file found nowhere else."""
     origin = tmp_path / "origin.git"
     work = tmp_path / "work"
     run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(origin))
@@ -38,9 +38,7 @@ def clone(tmp_path: Path) -> Path:
         run_git(work, "commit", "-m", name)
         run_git(work, "push", "-u", "origin", name)
         run_git(work, "checkout", "-q", "main")
-    (work / "dup.txt").write_text("dup\n", encoding="utf-8")
-    run_git(work, "add", "dup.txt")
-    run_git(work, "commit", "-m", "same file, independent commit")
+    run_git(work, "merge", "--no-ff", "-m", "merge dup", "dup")
     run_git(work, "push", "origin", "main")
     run_git(work, "fetch", "origin")
     return work
@@ -77,11 +75,10 @@ def test_the_flag_is_parsed() -> None:
 def test_a_proven_branch_is_deleted_and_its_restore_line_printed(
     clone: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``dup`` is proven by surviving content, not as merged, so its restore line stays."""
+    """``dup`` is an ancestor of the default, so the remote copy goes."""
     assert cmd_delete_branch(_args(clone, ["dup"])) == 0
     out = capsys.readouterr().out
     assert "Deleted remote branch(es): origin/dup" in out
-    assert ":refs/heads/dup" in out
     assert "refs/heads/dup" not in _heads(clone)
 
 
@@ -90,7 +87,7 @@ def test_an_unproven_branch_is_refused_with_exit_one(
 ) -> None:
     assert cmd_delete_branch(_args(clone, ["novel"])) == _EXIT_REFUSED
     captured = capsys.readouterr()
-    assert "novel.txt" in captured.out + captured.err
+    assert "origin/novel" in captured.out + captured.err
     assert "refs/heads/novel" in _heads(clone)
 
 
@@ -106,7 +103,7 @@ def test_dry_run_prints_each_verdict_and_deletes_nothing(
     captured = capsys.readouterr()
     assert code == _EXIT_REFUSED
     assert "Would delete origin/dup" in captured.out
-    assert "novel.txt" in captured.err
+    assert "origin/novel" in captured.err
     heads = _heads(clone)
     assert "refs/heads/dup" in heads
     assert "refs/heads/novel" in heads
@@ -126,7 +123,7 @@ def test_a_refused_name_does_not_stop_a_proven_one_and_exit_is_nonzero(
     assert cmd_delete_branch(_args(clone, ["novel", "dup"])) == _EXIT_REFUSED
     captured = capsys.readouterr()
     assert "Deleted remote branch(es): origin/dup" in captured.out
-    assert "novel.txt" in captured.out + captured.err
+    assert "origin/novel" in captured.out + captured.err
     heads = _heads(clone)
     assert "refs/heads/dup" not in heads
     assert "refs/heads/novel" in heads

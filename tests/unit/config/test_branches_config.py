@@ -35,7 +35,13 @@ class TestTopLevelDefaults:
         assert config.exempt == []
 
     def test_protected_names_default(self) -> None:
-        assert BranchesConfig().protected_names == ["main", "master", "develop", "trunk"]
+        assert BranchesConfig().protected_names == [
+            "main",
+            "master",
+            "develop",
+            "trunk",
+            "release/*",
+        ]
 
     def test_branch_safety_reads_the_model_default(self) -> None:
         """The model is the single source of the protected names."""

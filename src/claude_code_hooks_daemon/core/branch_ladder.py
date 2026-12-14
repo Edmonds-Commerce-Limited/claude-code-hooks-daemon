@@ -27,7 +27,10 @@ from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchLadderConfig
-from claude_code_hooks_daemon.constants.branch_guard import POOL_PARK_CLAUSE
+from claude_code_hooks_daemon.constants.branch_guard import (
+    POOL_DETACHED_CLAUSE,
+    POOL_PARK_CLAUSE,
+)
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
@@ -254,7 +257,8 @@ def _exit_advice(pool: Pool) -> str:
     return (
         "A branch leaves the pool by being merged or, only when it holds no value, "
         "through the no-value verdict route of Plan 00620 once it ships "
-        f"(your own assertion never counts); {POOL_PARK_CLAUSE}."
+        f"(your own assertion never counts); {POOL_PARK_CLAUSE}. Note that "
+        f"{POOL_DETACHED_CLAUSE}."
     )
 
 

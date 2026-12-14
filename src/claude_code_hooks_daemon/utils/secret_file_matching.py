@@ -7957,6 +7957,59 @@ def _blank_grep_quoted_operands(text: str) -> str:
     return "".join(blanked)
 
 
+def _blank_ssh_remote_commands(text: str) -> str:
+    """``text`` with the remote command of each top-level `ssh` blanked.
+
+    The words after `ssh [options] TARGET` run on the remote host, so a `cd` or
+    `env -C` in them never moves the LOCAL directory a later local relative word
+    is read from. Only whole words are blanked, up to the first word that may end
+    the command, run a local substitution or redirect (a word whose unquoted part
+    holds an operator, or whose double quotes hold `$` or a backtick): anything
+    not blanked is walked as before (fail closed). The remote text is still
+    scanned for protected names by the mention scan, which does not use this.
+    """
+    if "ssh" not in text or _HEREDOC_OPERATOR in text:
+        return text
+    blanked = list(text)
+    ssh_options_end = False
+    in_ssh = False
+    awaiting_value = False
+    previous: str | None = None
+    previous_end = 0
+    for start, end in shell_word_spans(text):
+        word = text[start:end]
+        starts_command = (
+            previous is None
+            or "\n" in text[previous_end:start]
+            or previous in _COMMAND_LEADING_WORDS
+            or previous.endswith((";", "&&", "||", "|", "("))
+        )
+        previous, previous_end = word, end
+        if starts_command:
+            in_ssh = word.rsplit("/", 1)[-1] in shell_expansion.SSH_BASENAMES
+            ssh_options_end = False
+            awaiting_value = False
+            continue
+        if not in_ssh:
+            continue
+        if not ssh_options_end:
+            if awaiting_value:
+                awaiting_value = False
+            elif word.startswith("-"):
+                awaiting_value = word in shell_expansion.SSH_SHORT_VALUE_FLAGS
+            else:
+                ssh_options_end = True  # the target; the remote command follows
+                if shell_expansion.is_loopback_ssh_target(word.strip("'\"")):
+                    in_ssh = False  # a loopback host runs the command here: keep it walked
+            continue
+        if _single_quoted_spans(word) is None:
+            in_ssh = False
+            continue
+        for index in range(start, end):
+            blanked[index] = " "
+    return "".join(blanked)
+
+
 @fails_closed
 def effective_cwds(command: str, cwd: str | None) -> CwdSet:
     """The directories ``command`` may run in: the hook's ``cwd``, then each literal move.
@@ -7995,6 +8048,7 @@ def effective_cwds(command: str, cwd: str | None) -> CwdSet:
     )
     run_text = strip_never_run_heredoc_bodies(command) if _HEREDOC_OPERATOR in command else command
     run_text = _blank_grep_quoted_operands(run_text)
+    run_text = _blank_ssh_remote_commands(run_text)
     # One scan for the command's many computed moves, even outside a guard's scope.
     with link_scan_scope():
         _walk_directory_changes(run_text, walk, 0)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,18 +22,40 @@ _PR = "gh pr {verb} 5 --delete-branch -R github.com/Acme/Widgets"
 _API = "gh api --hostname github.com -X DELETE repos/Acme/Widgets/git/refs/heads/topic"
 
 
+_SSH_CONFIG_NAME = "ssh_test_config"
+_SSH_CONFIG = (
+    "Host github.com-work\n  HostName github.com\n"
+    "Host github.com-evil\n  HostName evil.example.test\n"
+)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_ssh_and_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the user's own ssh overrides and global git config out of the judgement."""
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     run_git(tmp_path, "init", "--initial-branch=main")
     run_git(tmp_path, "remote", "add", "origin", "git@github.com:Acme/Widgets.git")
     run_git(tmp_path, "remote", "add", "alias", "git@github.com-work:Acme/Widgets.git")
+    run_git(tmp_path, "remote", "add", "evil", "git@github.com-evil:Acme/Widgets.git")
     run_git(tmp_path, "remote", "add", "ghes", "https://git.example.test/Acme/Widgets")
+    (tmp_path / _SSH_CONFIG_NAME).write_text(_SSH_CONFIG, encoding="utf-8")
     return tmp_path
 
 
 def _judge(repo: Path, command: str, default: str = "origin") -> None:
     (route,) = gh_delete_routes(command)
-    check_canonical_origin(route, remote_for_repository(repo, None, default))
+    check_canonical_origin(
+        route,
+        remote_for_repository(repo, None, default),
+        ssh_config_file=repo / _SSH_CONFIG_NAME,
+    )
 
 
 @pytest.mark.parametrize(
@@ -341,6 +365,79 @@ def test_a_canonical_route_on_the_judged_remote_is_accepted(repo: Path) -> None:
     _judge(repo, _API, default="alias")
 
 
+def test_an_ssh_alias_whose_hostname_is_elsewhere_is_refused(repo: Path) -> None:
+    with pytest.raises(GhDeleteNotCanonical, match=r"evil\.example\.test"):
+        _judge(repo, _API, default="evil")
+
+
+def test_an_ssh_alias_whose_hostname_is_github_is_accepted(repo: Path) -> None:
+    _judge(repo, _PR.format(verb="close"), default="alias")
+
+
+def test_a_set_core_ssh_command_is_not_judgeable(repo: Path) -> None:
+    run_git(repo, "config", "core.sshCommand", "ssh -o ProxyCommand=none")
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*core\.sshCommand is set"):
+        _judge(repo, _API)
+
+
+@pytest.mark.parametrize("variable", ["GIT_SSH_COMMAND", "GIT_SSH"])
+def test_an_ssh_override_in_the_environment_is_not_judgeable(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.setenv(variable, "ssh")
+    with pytest.raises(GhDeleteNotCanonical, match="unknown"):
+        _judge(repo, _API, default="alias")
+
+
+def test_a_missing_ssh_is_not_judgeable(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_run = subprocess.run
+
+    def missing(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        if argv[0] == "ssh":
+            raise FileNotFoundError("ssh")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*ssh could not be run"):
+        _judge(repo, _API)
+
+
+def test_a_timed_out_ssh_is_refused_with_its_reason(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_run = subprocess.run
+
+    def hung(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        if argv[0] == "ssh":
+            raise subprocess.TimeoutExpired(argv, 5)
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", hung)
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*timed out"):
+        _judge(repo, _API)
+
+
+def test_an_unparseable_ssh_answer_is_refused_with_its_reason(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_run = subprocess.run
+
+    def garbled(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        if argv[0] == "ssh":
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", garbled)
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*no readable hostname"):
+        _judge(repo, _API)
+
+
+def test_a_file_url_is_never_a_remote_for_the_proof(repo: Path) -> None:
+    run_git(repo, "remote", "add", "local", "file://github.com/Acme/Widgets")
+    with pytest.raises(GhDeleteUnreadable, match="not configured with a hosted repository URL"):
+        remote_for_repository(repo, None, "local")
+
+
 def test_a_canonical_route_names_the_judged_remotes_host(repo: Path) -> None:
     _judge(repo, "gh pr close 5 --delete-branch -R Git.Example.Test/Acme/Widgets", default="ghes")
     _judge(
@@ -419,6 +516,7 @@ def test_a_rewrite_that_keeps_the_repository_is_usable(tmp_path: Path) -> None:
     run_git(tmp_path, "init", "--initial-branch=main")
     run_git(tmp_path, "remote", "add", "origin", "git@github.com:acme/app.git")
     run_git(tmp_path, "config", "url.https://github.com/.insteadOf", "git@github.com:")
+    (tmp_path / _SSH_CONFIG_NAME).write_text(_SSH_CONFIG, encoding="utf-8")
     target = remote_for_repository(tmp_path, None, "origin")
     assert (target.owner, target.name) == ("acme", "app")
     _judge(tmp_path, "gh pr close 5 --delete-branch -R github.com/acme/app")

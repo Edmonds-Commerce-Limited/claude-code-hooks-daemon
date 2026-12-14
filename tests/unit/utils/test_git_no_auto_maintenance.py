@@ -105,6 +105,12 @@ def test_scan_scope_constant_equals_the_central_one() -> None:
     assert scan_scope.GIT_NO_AUTO_MAINTENANCE_ARGS == GIT_NO_AUTO_MAINTENANCE_ARGS
 
 
+def test_upgrade_tasks_constant_equals_the_central_one() -> None:
+    from claude_code_hooks_daemon.install import upgrade_tasks
+
+    assert upgrade_tasks.GIT_NO_AUTO_MAINTENANCE_ARGS == GIT_NO_AUTO_MAINTENANCE_ARGS
+
+
 def test_a_daemon_fetch_does_not_prune_a_gone_worktree(tmp_path: Path) -> None:
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))

@@ -6,8 +6,8 @@ guard leaves the harness directory to Claude Code. Nothing removed them. A workt
 goes here only when nothing is lost: not locked, no running work-queue record, no
 live process inside it (an unreadable process table counts as live), untouched for
 :data:`WORKTREE_GRACE_SECONDS`, clean (no change, untracked or ignored path), not the
-head or base of an open pull request, and its HEAD held by a FINAL holder (the
-default, an integration line or a holder copy) that the live remote still confirms.
+head or base of an open pull request, and its HEAD held by the default branch (an
+integration line is not enough) that the live remote still confirms.
 Removal is ``git worktree remove`` without ``--force``.
 """
 
@@ -28,8 +28,10 @@ from claude_code_hooks_daemon.core.agent_ownership import (
 from claude_code_hooks_daemon.core.branch_cleanup import (
     _remove_worktree,
     dispose_proven_leftovers,
-    worktree_blockers,
+    removal_blockers,
+    removal_regenerable,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
 from claude_code_hooks_daemon.core.branch_handover import (
     WORKTREE_GRACE_SECONDS,
     HandoverReadError,
@@ -38,7 +40,6 @@ from claude_code_hooks_daemon.core.branch_handover import (
     _holder_on_remote,
     _last_touched,
     _live_holders,
-    is_final_holder,
 )
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
@@ -64,11 +65,14 @@ def _held_live(
     containment: _Containment,
     live: Mapping[str, str],
 ) -> bool:
-    """True when a final holder contains ``head`` and the live remote still has that tip."""
+    """True when the default contains ``head`` and the live remote still has that tip.
+
+    Removing a worktree needs the default itself, never an integration line.
+    """
     for holder in containment.holders(head):
-        if not is_final_holder(holder, config, default):
+        if holder != default:
             continue
-        ref = holder if holder.startswith("refs/") else f"{_REMOTES_PREFIX}{config.remote}/{holder}"
+        ref = f"{_REMOTES_PREFIX}{config.remote}/{holder}"
         tip = _tip(repo, ref)
         if tip is not None and live.get(_holder_on_remote(config, ref)) == tip:
             return True
@@ -147,6 +151,8 @@ def reap_idle_agent_worktrees(
             logger.info("idle agent worktree kept %s", line)
         return HandoverRemoval(kept=tuple(unknown))
     containment = _Containment(repo, config)
+    # A branch on the active-wip ledger keeps its worktree too: the ledger is read once.
+    (refusals,) = standard_refusals(repo, remote=config.remote)
     live: Mapping[str, str] | None = None
     removed: list[Path] = []
     kept: list[str] = []
@@ -160,6 +166,9 @@ def reap_idle_agent_worktrees(
         ):
             kept.append(f"{path}: a running work-queue agent owns it")
             continue
+        if record.branch is not None and (ledgered := refusals(record.branch)) is not None:
+            kept.append(f"{path}: {ledgered}")
+            continue
         reason = _keep_reason(repo, config, path, record.branch, head, keep, process_cwds, clock)
         if reason is not None:
             kept.append(f"{path}: {reason}")
@@ -167,16 +176,22 @@ def reap_idle_agent_worktrees(
         if live is None:
             live = _live_holders(repo, config) or {}
         if not _held_live(repo, config, default, head, containment, live):
-            kept.append(f"{path}: its HEAD is not held by a final holder on the live remote")
+            kept.append(f"{path}: its HEAD is not held by the default on the live remote")
             continue
-        blockers = worktree_blockers(path, config.cleanup_after_merge.regenerable)
+        blockers = removal_blockers(path)
         held = dispose_proven_leftovers(
-            repo, path, blockers, process_cwds=process_cwds, untracked=untracked
+            repo,
+            path,
+            blockers,
+            config=config,
+            default=default,
+            process_cwds=process_cwds,
+            untracked=untracked,
         )
         if held is not None:
             kept.append(f"{path}: {held}")
             continue
-        refusal = _remove_worktree(repo, path, regenerable=config.cleanup_after_merge.regenerable)
+        refusal = _remove_worktree(repo, path, regenerable=removal_regenerable())
         if refusal is not None:
             kept.append(f"{path}: git refused to remove it: {refusal}")
             continue

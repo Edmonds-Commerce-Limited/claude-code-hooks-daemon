@@ -82,7 +82,6 @@ def _landed(tier: str, *, tip: str = _TIP) -> LandedProof:
         detail=f"{tier} detail",
         tip=tip,
         targets=("refs/remotes/origin/main",),
-        remote="origin",
     )
 
 
@@ -120,8 +119,9 @@ class TestDeleteBranchProofClearsTheCommitRules:
 
     def test_the_refusal_names_the_proofs_it_tried(self) -> None:
         reason = reap_refusal_reason(_state(commits_ahead_of_base=2)) or ""
-        assert "patch-id" in reason
-        assert "remote" in reason
+        assert "ancestor of the remote default" in reason
+        assert "live, up-to-date remote holder" in reason
+        assert "patch-id" not in reason
 
 
 class TestTheCleanCase:
@@ -228,7 +228,7 @@ class TestTheRefusalRoutesToWhoeverIsReading:
     def test_it_still_says_why_the_command_will_not_decide(self) -> None:
         """The rebase ambiguity is the real reason, and must survive the rewrite."""
         reason = reap_refusal_reason(_state(uncommitted_paths=("a.py",))) or ""
-        assert "rebased commit" in reason
+        assert "rebased or cherry-picked commit is not that" in reason
 
 
 class TestTheTwoRealShapesInThisRepo:

@@ -41,7 +41,11 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
-from claude_code_hooks_daemon.utils.github_ssh_alias import resolve_ssh_config_host
+from claude_code_hooks_daemon.utils.github_ssh_alias import (
+    ProvenHost,
+    RefusedHost,
+    resolve_ssh_host_for_proof,
+)
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     MESSAGE_BODY_WORD,
@@ -148,9 +152,10 @@ _HOSTED_REPOSITORY: Final[re.Pattern[str]] = re.compile(
 )
 _HOSTNAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9.-]+")
 #: A remote URL that names a hosted repository: `https://host/owner/name` or `git@host:owner/name`.
-#: Groups: the URL form's host, the scp form's host, the owner and the name.
+#: Groups: the URL form's user and host, the scp form's user and host, the owner and the name.
 _REMOTE_URL: Final[re.Pattern[str]] = re.compile(
-    r"(?:[a-z+]+://(?:[^@/]+@)?([^/]+)/|[^@/\s]+@([^:/\s]+):)([^/\s]+)/([^/\s]+?)(?:\.git)?/?",
+    r"(?:(?!file[+:])[a-z+]+://(?:([^@/]+)@)?([^/]+)/|([^@/\s]+)@([^:/\s]+):)"
+    r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?",
     re.IGNORECASE,
 )
 _GITHUB_API_HOST: Final[str] = "api.github.com"
@@ -261,6 +266,10 @@ class RemoteTarget:
     host: str = ""
     #: Whether the URL is ssh-style, so its host may be an alias from the ssh config.
     ssh_style: bool = False
+    #: The repository the remote is configured in, where ``core.sshCommand`` is read.
+    directory: Path | None = None
+    #: The user its URL names (None: none), which ssh's config may match on.
+    ssh_user: str | None = None
 
 
 class _Hosted(NamedTuple):
@@ -270,6 +279,7 @@ class _Hosted(NamedTuple):
     name: str
     host: str
     ssh_style: bool
+    user: str | None = None
 
 
 def _walk_options(
@@ -733,8 +743,8 @@ _EXPANSION_TRIGGER: Final[str] = "api with a shell expansion"
 _PUNCTUATION: Final[frozenset[str]] = frozenset(";&|()<>")
 _SUBSTITUTION_TEXT: Final[re.Pattern[str]] = re.compile(r"\$\(|`|<\(|>\(")
 _NOT_SIMPLE_REASON: Final[str] = (
-    "the command is not exactly one simple `gh` command ({what}), so what `gh` acts on cannot "
-    "be judged"
+    "the command is not exactly one simple `{program}` command ({what}), so what `{program}` "
+    "acts on cannot be judged"
 )
 
 
@@ -848,26 +858,40 @@ def _has_unreadable_api_call(words: Sequence[str]) -> bool:
 
 
 def _not_simple_reason(
-    text: str, words: Sequence[str], steps: Sequence[SimpleCommand]
+    text: str,
+    words: Sequence[str],
+    steps: Sequence[SimpleCommand],
+    program: str = _GH,
 ) -> str | None:
-    """Why ``text`` is not exactly one simple ``gh`` command, or None when it is."""
+    """Why ``text`` is not exactly one simple ``program`` command, or None when it is."""
+
+    def refusal(what: str) -> str:
+        return _NOT_SIMPLE_REASON.format(program=program, what=what)
+
     if _SUBSTITUTION_TEXT.search(text):
-        return _NOT_SIMPLE_REASON.format(what="it holds a substitution")
+        return refusal("it holds a substitution")
     operator = next((word for word in words if word and set(word) <= _PUNCTUATION), None)
     if operator is not None:
-        return _NOT_SIMPLE_REASON.format(
-            what=f"it holds the operator `{operator}`, a subshell or a redirection"
-        )
+        return refusal(f"it holds the operator `{operator}`, a subshell or a redirection")
     if len(steps) != 1:
-        return _NOT_SIMPLE_REASON.format(what="it holds more than one command")
+        return refusal("it holds more than one command")
     head = words[0] if words else ""
     if is_assignment_word(head):
-        return _NOT_SIMPLE_REASON.format(
-            what=f"it assigns an environment variable (`{head.split('=', 1)[0]}`)"
-        )
-    if head != _GH or steps[0].words[0] != _GH:
-        return _NOT_SIMPLE_REASON.format(what=f"the command it runs is `{head}`, not `gh`")
+        return refusal(f"it assigns an environment variable (`{head.split('=', 1)[0]}`)")
+    if head != program or steps[0].words[0] != program:
+        return refusal(f"the command it runs is `{head}`, not `{program}`")
     return None
+
+
+def single_command_problem(command: str, program: str) -> str | None:
+    """Why ``command`` is not exactly one simple ``program`` command, or None when it is.
+
+    The text the shell cannot execute (message values, unrun heredoc bodies) is taken out
+    first, as for the ``gh`` routes. A wrapper, an environment assignment, a chain, a pipe,
+    a subshell, a redirect or a substitution each make it something else.
+    """
+    text = _without_inert_text(command).strip()
+    return _not_simple_reason(text, _command_words(text), simple_commands(text), program)
 
 
 def _non_canonical(reason: str, kind: str, verb: str) -> GhDeleteNotCanonical:
@@ -1306,9 +1330,15 @@ def _parse_hosted(url: str) -> _Hosted | None:
     url_found = _REMOTE_URL.fullmatch(url)
     if url_found is None:
         return None
-    url_host, scp_host, owner, repo_name = url_found.groups()
-    ssh_style = scp_host is not None or url.lower().startswith("ssh")
-    return _Hosted(owner, repo_name, _claimed_host(url_host or scp_host or ""), ssh_style)
+    url_user, url_host, scp_user, scp_host, owner, repo_name = url_found.groups()
+    ssh_style = scp_host is not None or "ssh" in url.lower().partition("://")[0]
+    return _Hosted(
+        owner,
+        repo_name,
+        _claimed_host(url_host or scp_host or ""),
+        ssh_style,
+        url_user or scp_user,
+    )
 
 
 def _same_repository(left: _Hosted, right: _Hosted) -> bool:
@@ -1378,15 +1408,36 @@ def _configured_remotes(directory: Path) -> tuple[dict[str, _Hosted], set[str]]:
     return remotes, ambiguous
 
 
-def judged_host(target: RemoteTarget) -> str:
-    """The host ``target``'s URL names, lowercased, an ssh alias resolved from the ssh config."""
+def judge_host(
+    target: RemoteTarget, *, ssh_config_file: Path | None = None
+) -> ProvenHost | RefusedHost:
+    """The host ``target``'s URL really reaches, or a refusal naming why it cannot be proven.
+
+    An ssh remote is resolved with ``ssh -G`` and nothing else (fail closed: see
+    :func:`resolve_ssh_host_for_proof`). ``ssh_config_file`` is a test seam for ``ssh -F``.
+    """
     host = target.host
-    if host and target.ssh_style:
-        host = resolve_ssh_config_host(host)
-    return host.lower()
+    if not host:
+        return RefusedHost("the remote URL names no host")
+    if target.ssh_style:
+        return resolve_ssh_host_for_proof(
+            host,
+            directory=target.directory,
+            ssh_config_file=ssh_config_file,
+            user=target.ssh_user,
+        )
+    return ProvenHost(host.lower())
 
 
-def check_canonical_origin(route: GhDeleteRoute, target: RemoteTarget) -> None:
+def judged_host(target: RemoteTarget, *, ssh_config_file: Path | None = None) -> str:
+    """The host ``target``'s URL really reaches, lowercased; ``""`` when that cannot be proven."""
+    proof = judge_host(target, ssh_config_file=ssh_config_file)
+    return proof.host if isinstance(proof, ProvenHost) else ""
+
+
+def check_canonical_origin(
+    route: GhDeleteRoute, target: RemoteTarget, *, ssh_config_file: Path | None = None
+) -> None:
     """Refuse a canonical route whose host or repository is not the judged remote's.
 
     The canonical forms name the host and the repository explicitly (``gh`` would
@@ -1405,11 +1456,17 @@ def check_canonical_origin(route: GhDeleteRoute, target: RemoteTarget) -> None:
             f"the command names `{route.repository}`, not `{judged}` (remote `{target.remote}`)",
             template,
         )
-    host = judged_host(target)
-    if not host or route.host != host:
+    proof = judge_host(target, ssh_config_file=ssh_config_file)
+    if isinstance(proof, RefusedHost):
         raise GhDeleteNotCanonical(
             f"the command names host `{route.host}`, but remote `{target.remote}` is on host "
-            f"`{host or 'unknown'}`",
+            f"`unknown` ({proof.reason})",
+            template,
+        )
+    if route.host != proof.host:
+        raise GhDeleteNotCanonical(
+            f"the command names host `{route.host}`, but remote `{target.remote}` is on host "
+            f"`{proof.host}`",
             template,
         )
 
@@ -1432,13 +1489,29 @@ def remote_for_repository(
             raise GhDeleteUnreadable(
                 f"remote `{default_remote}` is not configured with a hosted repository URL"
             )
-        return RemoteTarget(default_remote, named.owner, named.name, named.host, named.ssh_style)
+        return RemoteTarget(
+            default_remote,
+            named.owner,
+            named.name,
+            named.host,
+            named.ssh_style,
+            directory,
+            named.user,
+        )
     wanted = repository.lower()
     ordered = sorted(remotes, key=lambda name: name != default_remote)
     for name in ordered:
         hosted = remotes[name]
         if f"{hosted.owner}/{hosted.name}".lower() == wanted:
-            return RemoteTarget(name, hosted.owner, hosted.name, hosted.host, hosted.ssh_style)
+            return RemoteTarget(
+                name,
+                hosted.owner,
+                hosted.name,
+                hosted.host,
+                hosted.ssh_style,
+                directory,
+                hosted.user,
+            )
     note = (
         f" ({_AMBIGUOUS_REMOTE.format(remote=', '.join(sorted(ambiguous)))})" if ambiguous else ""
     )

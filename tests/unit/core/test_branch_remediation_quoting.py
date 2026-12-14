@@ -122,7 +122,7 @@ class TestCleanupAfterMergeCommands:
         tip = _git(repo, "rev-parse", f"refs/heads/{_NAME}")
         report = cleanup_after_merge(repo, [_NAME], config=_CONFIG, target="main", mode="act")
         assert report.deleted == (_NAME,), report.skipped
-        assert report.commands == (f"{_NAME} at {tip[:12]}, held by main",)
+        assert report.commands == (f"{_NAME} at {tip[:12]}, held by origin/main",)
 
     def test_the_restore_line_of_a_non_merged_delete_round_trips(
         self, spaced: tuple[Path, Path]
@@ -141,7 +141,15 @@ class TestCleanupAfterMergeCommands:
         _git(repo, "add", "b.txt")
         _git(repo, "commit", "-q", "-m", "main moves on")
         _git(repo, "cherry-pick", tip)
-        report = delete_branches(repo, [name], protected_ref="main")
+        # Only ancestry proves a delete: a patch-equivalent copy on main is not merged.
+        refused = delete_branches(repo, [name], protected_ref="main")
+        assert refused.deleted == ()
+        assert refused.blockers and name in refused.blockers[0]
+        assert _git(repo, "rev-parse", f"refs/heads/{name}") == tip
+        # A live remote holder (a release line) containing the tip does prove it, and that
+        # delete is not a merged tier, so it prints a restore command that must round-trip.
+        _git(repo, "push", "-q", "origin", f"{tip}:refs/heads/release/1.0")
+        report = delete_branches(repo, [name], protected_ref="main", remote="origin")
         assert report.deleted == (name,), report.blockers
         assert ["git", "branch", name, tip] in [shlex_split(c) for c in report.restore_commands]
 
@@ -153,9 +161,8 @@ class TestStopGuardMergedCommands:
         record = branch_inventory.build_inventory(repo, _CONFIG).records[_NAME]
         assert record.worktree is not None
         commands = [shlex_split(c) for c in _merged_commands(record, "origin")]
-        assert commands == [
-            ["git", "worktree", "remove", str(record.worktree)],
-            ["git", "branch", "-d", _NAME],
-            ["git", "push", "origin", "--delete", _NAME],
-        ]
+        assert commands[0] == ["git", "worktree", "remove", str(record.worktree)]
+        assert _is_wrapper_call(commands[1], "delete-branch", _NAME)
+        assert commands[2] == ["git", "push", "origin", "--delete", _NAME]
+        assert len(commands) == 3
         assert Path(record.worktree).resolve() == tree.resolve()

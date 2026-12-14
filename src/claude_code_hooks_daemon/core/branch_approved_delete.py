@@ -16,8 +16,8 @@ remote branch. The owner's ruling, every clause enforced here:
   repository before the delete runs, and a second use is refused.
 - It lapses if the tip moves: the delete is leased on that tip (:func:`push_leased_deletes`).
 - It creates no ref: no backup branch, tag, archive or restore line.
-- It is refused unless another remote branch, confirmed on the live remote, holds the tip.
-  A tag never counts.
+- It needs no holder: the approval naming the exact branch and tip, plus the conditional
+  delete on that exact tip, is the proof. An approval that names no full tip is refused.
 """
 
 from __future__ import annotations
@@ -31,12 +31,12 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_cleanup import push_leased_deletes
+from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
+from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     REMOTES_PREFIX,
     live_remote_listing,
     named_ref_problem,
-    surviving_holder_of,
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.human_approval import (
@@ -71,12 +71,11 @@ class ApprovalRefusedError(Exception):
 
 @dataclass(frozen=True)
 class ApprovedRemoval:
-    """A remote branch the approval deleted: where, which, at what tip, held by whom."""
+    """A remote branch the approval deleted: where, which, at what tip."""
 
     remote: str
     name: str
     tip: str
-    holder: str
 
 
 def approval_statement(remote: str, name: str, tip: str) -> str:
@@ -244,6 +243,10 @@ def delete_approved_unmerged(
     problem = named_ref_problem(remote, name, default, config)
     if problem is not None:
         raise ApprovalRefusedError(problem)
+    for keep_rule in standard_refusals(repo, remote=remote):
+        kept = keep_rule(name)
+        if kept is not None:
+            raise ApprovalRefusedError(kept)
     tip, key = approved_tip(read_line(cite), cite, remote, name, tip)
     if ledger.used(key, frozenset({ActClass.DELETE})) is not LedgerOutcome.UNUSED:
         raise ApprovalRefusedError(
@@ -256,21 +259,11 @@ def delete_approved_unmerged(
             f"`{remote}/{name}` is not at the approved tip here; run `git fetch {remote}` "
             "and ask again for the tip it holds"
         )
-    held = surviving_holder_of(repo, remote, name, tip)
-    if held is None:
-        raise ApprovalRefusedError(
-            f"no other remote branch holds its tip, so deleting `{name}` would lose it"
-        )
-    holder, holder_sha = held
-    live, failures = live_remote_listing(repo, remote, [name, holder])
+    live, failures = live_remote_listing(repo, remote, [name])
     if live.get(name) != tip:
         raise ApprovalRefusedError(
             f"`{name}` is not at the approved tip on {remote} now"
             f"{(' (' + '; '.join(failures) + ')') if failures else ''}"
-        )
-    if live.get(holder) != holder_sha:
-        raise ApprovalRefusedError(
-            f"`{holder}` no longer holds the tip on {remote}; run `git fetch {remote}` and retry"
         )
     consumed = ledger.consume(key, frozenset({ActClass.DELETE}))
     if consumed is not LedgerOutcome.CONSUMED:
@@ -280,4 +273,4 @@ def delete_approved_unmerged(
     gone, refusals = push_leased_deletes(repo, remote, {name: tip})
     if name not in gone:
         raise ApprovalRefusedError("; ".join(refusals) or f"git refused the delete of `{name}`")
-    return ApprovedRemoval(remote, name, tip, holder)
+    return ApprovedRemoval(remote, name, tip)

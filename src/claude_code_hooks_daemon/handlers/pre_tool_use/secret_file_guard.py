@@ -32,6 +32,27 @@ loud advisory. It is never denied: a deny that depends on tree size, host load o
 how a command happens to be spelt costs ordinary work, and a guard for a careless
 agent cannot stop a hostile one anyway.
 
+**Stdin-file judging is an allowlist** (a policy, not an accident): a file
+redirected into a shell, ssh or interpreter receiver (python, node, ruby, perl,
+php), or into a wrapper that names one, is judged as the heredoc body it
+stands in for, EXCEPT these plain data shapes, which are never judged and never
+fail closed on a missing, oversized or device file: a shell with a script
+operand; a shell ``-c`` body that is one plain command; an interpreter whose
+first argument is a code flag with a body, or a script file; ``ssh host`` with
+one plain remote command directly after the host. A body or remote text that
+names a shell, interpreter, su, sudo or doas is not plain. Unknown shapes are
+judged. Known limits: some ordinary commands are refused for that reason.
+
+- #690: secret_file_guard: a command shape is not yet judged; detail held privately.
+- #691: secret_file_guard: a command shape is not yet judged; detail held privately.
+- #692: secret_file_guard: a command shape is not yet judged; detail held privately.
+
+The
+file-operand (``bash f``) and
+cat-pipe (``cat f | bash``) shapes stay unjudged BY DESIGN: a command-text guard
+cannot see into a program file. ``printf`` / ``echo -e`` text piped on has its
+escapes decoded for ANY pipe, whatever the receiver.
+
 Honest limits: this is DEFENCE IN DEPTH over an OS boundary (permissions,
 ownership) the project must set independently — see the plan's
 RESEARCH-read-routes.md for the class-(b)/(c)/(d) route classification.
@@ -54,7 +75,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.handler import WorkspaceScope
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
-from claude_code_hooks_daemon.core.utils import grep_input_for, grep_targets
+from claude_code_hooks_daemon.core.utils import grep_input_for, grep_targets, split_heredocs
 from claude_code_hooks_daemon.utils import (
     encrypted_at_rest,
     link_index,
@@ -91,6 +112,12 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
+)
+from claude_code_hooks_daemon.utils.stdin_file_redirects import (
+    StdinFileRedirect,
+    escape_interpreted_texts,
+    stdin_file_redirects,
+    stdin_is_judged,
 )
 from claude_code_hooks_daemon.utils.word_roles import (
     WHY_GH_BODY,
@@ -234,6 +261,21 @@ _UNRESOLVED_LINK_CAUSE: Final[str] = (
     "denied rather than allowed. Use a path without `..`, an absolute path, or a literal "
     "`cd` to a known directory."
 )
+#: The pattern of a finding for a file fed to an interpreter's stdin that could not be judged.
+_STDIN_NOT_JUDGED_PATTERN: Final[str] = "<stdin-file-not-judged>"
+_STDIN_NOT_JUDGED_CAUSE: Final[str] = (
+    "Denied because this command feeds a file to a command interpreter's standard input "
+    "(`bash -s < file`, `ssh host < file`), which runs the file's text, and the guard could "
+    "not read that file to judge it: it is missing, not a plain file, too large, unreadable, "
+    "named by an expansion, or reached through too many nested files. No protected pattern "
+    "matched it. Pass a small plain file by a literal path, or run the program some other way."
+)
+#: The most a file fed to an interpreter's stdin may hold to be judged.
+_STDIN_FILE_MAX_BYTES: Final[int] = 1024 * 1024
+#: How many files fed to interpreters may name one another before the chain is denied.
+_STDIN_FILE_MAX_DEPTH: Final[int] = 3
+#: The device a stdin redirect reads nothing from.
+_NULL_DEVICE: Final[str] = "/dev/null"
 #: The pattern of a finding for a relative word read after a move the guard could not
 #: place (GitHub #406): the word is named, no protected pattern matched it.
 _UNSCANNED_WORD_PATTERN: Final[str] = "<unscanned-word>"
@@ -323,6 +365,7 @@ _UNPLACED_CAUSES: Final[dict[str, str]] = {
     _FILE_NOT_JUDGED_PATTERN: _FILE_NOT_JUDGED_CAUSE,
     _UNRESOLVED_LINK_PATTERN: _UNRESOLVED_LINK_CAUSE,
     _UNSCANNED_WORD_PATTERN: _UNSCANNED_WORD_CAUSE,
+    _STDIN_NOT_JUDGED_PATTERN: _STDIN_NOT_JUDGED_CAUSE,
     _UNCERTAIN_READ_ROOT_PATTERN: _UNCERTAIN_READ_ROOT_CAUSE,
 }
 #: The deny cause of each finding that names no protected word.
@@ -2090,7 +2133,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         return found
 
     def _judge_bash(
-        self, command: str, patterns: tuple[str, ...], cwd: str | None
+        self,
+        command: str,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+        stdin_depth: int = 0,
     ) -> tuple[str, str, str] | None:
         """The Bash route's mention scan and exemptions, under the active process-view mode."""
         deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
@@ -2125,6 +2172,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             whole_command=True,
         )
         if mention is None:
+            interpreted = self._interpreted_input_mention(
+                command, patterns, cwd, deadline=deadline, stdin_depth=stdin_depth
+            )
+            if interpreted is not None:
+                return interpreted
             # review 6 minor-2: an interpreter one-liner's own
             # shell-exec call can hide a protected mention the ordinary
             # text scan above never sees (the AST-folded/adjacent-
@@ -2178,6 +2230,85 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if sfm.is_grep_pattern_only_mention(command, patterns, deadline=deadline, cwd=cwd):
             return self._search_reach(command, patterns, cwd, glob_unjudged=glob_unjudged)
         return (mention[0], mention[1], "bash")
+
+    def _interpreted_input_mention(
+        self,
+        command: str,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+        *,
+        deadline: float,
+        stdin_depth: int,
+    ) -> tuple[str, str, str] | None:
+        """A finding in text an interpreter is fed that the ordinary scan cannot see, or None.
+
+        Two shapes: a file redirected into an interpreter (`bash -s < file`,
+        `ssh host < file`), judged as the heredoc body it stands in for; and
+        `printf` / `echo -e` text piped on, judged with its escapes interpreted
+        (`printf 'cat id_\\162sa\\n' | ssh host`).
+        """
+        without_bodies = split_heredocs(command)[0] if "<<" in command else command
+        cwds = sfm.effective_cwds(command, cwd)
+        for text in escape_interpreted_texts(without_bodies):
+            mention = sfm.find_protected_mention_detail(
+                text, patterns, deadline=deadline, cwd=cwd, context="bash", cwds=cwds
+            )
+            if mention is not None:
+                return (*mention, "bash")
+        if "<" not in without_bodies:
+            return None
+        for redirect in stdin_file_redirects(without_bodies):
+            if not stdin_is_judged(redirect.argv, redirect.wrapped):
+                continue
+            found = self._stdin_file_finding(redirect, patterns, cwd, cwds, stdin_depth=stdin_depth)
+            if found is not None:
+                return found
+        return None
+
+    def _stdin_file_finding(
+        self,
+        redirect: StdinFileRedirect,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+        cwds: tuple[str, ...],
+        *,
+        stdin_depth: int,
+    ) -> tuple[str, str, str] | None:
+        """The finding for one file fed to an interpreter's stdin: its text judged, else a deny."""
+        path = redirect.path
+        unjudged = (_STDIN_NOT_JUDGED_PATTERN, path or "<expansion>", "bash")
+        if path is None or stdin_depth >= _STDIN_FILE_MAX_DEPTH:
+            return unjudged
+        if path == _NULL_DEVICE:
+            return None
+        candidates = [path] if Path(path).is_absolute() else [str(Path(d) / path) for d in cwds]
+        for candidate in candidates:
+            # A protected file is never read to be judged: naming it is the finding.
+            protecting = sfm.protecting_pattern(os.path.normpath(candidate), patterns)
+            if protecting is not None:
+                return (protecting, path, "bash")
+        content = self._read_stdin_file(candidates)
+        if content is None:
+            return unjudged
+        found = self._judge_bash(content, patterns, cwd, stdin_depth + 1)
+        return None if found is None or found[2] == _ADVISORY_ROUTE else found
+
+    @staticmethod
+    def _read_stdin_file(candidates: list[str]) -> str | None:
+        """The text of the first of `candidates` that is a small plain file, else None."""
+        for candidate in candidates:
+            try:
+                target = Path(candidate)
+                if not target.is_file():
+                    continue
+                with target.open("rb") as handle:
+                    data = handle.read(_STDIN_FILE_MAX_BYTES + 1)
+            except OSError:
+                continue
+            if len(data) > _STDIN_FILE_MAX_BYTES:
+                return None
+            return data.decode("utf-8", errors="replace")
+        return None
 
     @fails_closed
     def _search_reach(

@@ -1,0 +1,212 @@
+"""Tests for DetachedHeadCommitGuardHandler: no authoring on a detached HEAD."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from claude_code_hooks_daemon.constants import HandlerTag, Priority
+from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use.detached_head_commit_guard import (
+    DetachedHeadCommitGuardHandler,
+)
+
+
+def _git(root: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+def _bash(command: str, cwd: Path) -> dict[str, Any]:
+    return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "f.txt").write_text("one\n")
+    _git(root, "add", "f.txt")
+    _git(root, "commit", "-q", "-m", "first")
+    return root.resolve()
+
+
+@pytest.fixture
+def detached(repo: Path) -> Path:
+    _git(repo, "checkout", "-q", "--detach")
+    return repo
+
+
+@pytest.fixture
+def handler() -> DetachedHeadCommitGuardHandler:
+    return DetachedHeadCommitGuardHandler()
+
+
+class TestDetachedCommitRefused:
+    @pytest.mark.parametrize(
+        "command",
+        ["git commit -m x", "git commit -am x", "git commit --amend --no-edit", "git commit -a"],
+    )
+    def test_commit_on_detached_head_is_denied(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        hook = _bash(command, detached)
+        assert handler.matches(hook) is True
+        result = handler.handle(hook)
+        assert result.decision == Decision.DENY
+        assert RuleID.GIT_COMMIT_DETACHED_HEAD in (result.reason or "")
+        assert "create a branch" in (result.reason or "")
+        assert "pool" in (result.reason or "")
+
+    def test_dash_c_form_resolves_the_target_worktree(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, tmp_path: Path
+    ) -> None:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        hook = _bash(f"git -C {detached} commit -m x", elsewhere)
+        assert handler.matches(hook) is True
+
+    def test_dash_c_to_a_branch_checkout_is_allowed_from_a_detached_cwd(
+        self, handler: DetachedHeadCommitGuardHandler, repo: Path, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "wt"
+        _git(repo, "worktree", "add", "-q", "--detach", str(other))
+        hook = _bash(f"git -C {repo} commit -m x", other)
+        assert handler.matches(hook) is False
+
+    def test_cd_then_commit(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, tmp_path: Path
+    ) -> None:
+        hook = _bash(f"cd {detached} && git commit -m x", tmp_path)
+        assert handler.matches(hook) is True
+
+
+class TestBranchCreatedBeforeTheCommit:
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git switch -c w && git commit -m x",
+            "git switch --create w && git commit -m x",
+            "git checkout -b w && git commit -m x",
+            "git checkout -B w && git commit -am x",
+            "git switch -c w && git add -A && git commit -m x",
+        ],
+    )
+    def test_creating_and_switching_to_a_branch_first_is_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git commit -m x && git switch -c w",
+            "git switch -c w; git commit -m x",
+            "git switch -c w || git commit -m x",
+            "git switch w && git commit -m x",
+            "git branch w && git commit -m x",
+        ],
+    )
+    def test_anything_less_than_a_chained_branch_creation_is_still_refused(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is True
+
+    def test_a_branch_made_in_another_directory_does_not_cover_this_one(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other-wt"
+        _git(detached, "worktree", "add", "-q", "-b", "side", str(other))
+        command = f"git -C {other} switch -c w && git commit -m x"
+        assert handler.matches(_bash(command, detached)) is True
+
+
+class TestExceptions:
+    @pytest.mark.parametrize(
+        "marker",
+        ["rebase-merge", "rebase-apply"],
+    )
+    def test_rebase_in_progress_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, marker: str
+    ) -> None:
+        (detached / ".git" / marker).mkdir()
+        assert handler.matches(_bash("git commit -m x", detached)) is False
+
+    @pytest.mark.parametrize(
+        "marker", ["CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "MERGE_HEAD"]
+    )
+    def test_other_operation_in_progress_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, marker: str
+    ) -> None:
+        (detached / ".git" / marker).write_text("0" * 40 + "\n")
+        assert handler.matches(_bash("git commit -m x", detached)) is False
+
+    def test_marker_in_a_linked_worktree_git_dir(
+        self, handler: DetachedHeadCommitGuardHandler, repo: Path, tmp_path: Path
+    ) -> None:
+        linked = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-q", "--detach", str(linked))
+        assert handler.matches(_bash("git commit -m x", linked)) is True
+        git_dir = Path(_git(linked, "rev-parse", "--absolute-git-dir"))
+        (git_dir / "MERGE_HEAD").write_text("0" * 40 + "\n")
+        assert handler.matches(_bash("git commit -m x", linked)) is False
+
+
+class TestAllowed:
+    def test_commit_on_a_branch_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, repo: Path
+    ) -> None:
+        assert handler.matches(_bash("git commit -m x", repo)) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git status",
+            "git log --oneline -3",
+            "git diff HEAD",
+            "git show HEAD",
+            "python -m pytest -q",
+            "echo 'git commit is refused'",
+            "git commit-tree HEAD^{tree} -m x",
+        ],
+    )
+    def test_read_only_use_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is False
+
+    def test_not_a_repository_is_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, tmp_path: Path
+    ) -> None:
+        assert handler.matches(_bash("git commit -m x", tmp_path)) is False
+
+    def test_non_bash_tool_ignored(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path
+    ) -> None:
+        hook = {"tool_name": "Read", "tool_input": {"file_path": "x"}, "cwd": str(detached)}
+        assert handler.matches(hook) is False
+
+
+class TestShape:
+    def test_blocking_terminal_default_on(self, handler: DetachedHeadCommitGuardHandler) -> None:
+        assert handler.terminal is True
+        assert handler.get_default_enabled() is True
+        assert HandlerTag.BLOCKING in handler.tags
+        assert isinstance(handler.priority, int)
+        assert Priority.DETACHED_HEAD_COMMIT_GUARD == handler.priority
+
+    def test_rule_and_guidance(self, handler: DetachedHeadCommitGuardHandler) -> None:
+        assert [r.rule_id for r in handler.get_rules()] == [RuleID.GIT_COMMIT_DETACHED_HEAD]
+        assert RuleID.GIT_COMMIT_DETACHED_HEAD == "R-GIT-COMMIT-DETACHED-HEAD"
+        assert "detached" in (handler.get_claude_md() or "")
+        assert handler.get_acceptance_tests()

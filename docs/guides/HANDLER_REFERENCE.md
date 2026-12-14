@@ -311,21 +311,16 @@ Safety handlers protect against destructive or dangerous operations. Most are bl
 - `git restore <file>` -- discards working tree changes (allows `--staged`)
 - `git stash drop` / `git stash clear` -- permanently destroys stashed changes
 - `git push --force` / `git push <remote> +<refspec>` -- overwrites remote history (a leading `+` on a refspec forces the update exactly like `--force`)
-- `git branch -D` / `git update-ref -d refs/heads/<name>` -- force-deletes a branch without checking it is merged (lowercase `-d` is allowed; `update-ref` is the plumbing equivalent, scoped to `refs/heads/` targets)
+- `git branch -D` / `git update-ref -d refs/heads/<name>` -- force-deletes a branch without checking it is merged (a plain `-d` is refused too and points at `hooks-daemon delete-branch <name>`; `update-ref` is the plumbing equivalent, scoped to `refs/heads/` targets)
 - `git commit --amend` -- rewrites the previous commit; create a new commit instead
 - `git push --delete <name>` / `git push -d <remote> <name>` / `git push <remote> :<name>` -- deletes a branch or tag on the **remote** (`R-GIT-PUSH-DELETE-REMOTE`). **Allowed when every named branch is already merged into the default branch** (its `refs/remotes/<remote>/<name>` is an ancestor of the default branch, or its patches are all upstream, or every file version survives AND a commit on the default branch's first-parent history holds the branch's net change; and `git ls-remote` shows the remote's live tip equal to it, so a stale tracking ref is denied until `git fetch`). **Also allowed for an unmerged branch that holds nothing unique** (the `surviving-content` tier): every file it adds or changes, against its merge base with the remote default, has the same mode and blob at the same path on the remote default's tip or on an integration line's remote tip, and `git ls-remote` confirms each of those tips is live. A file the branch deletes is not content, a branch that adds or changes no file proves nothing, and a ref deleted by the same command (any of its `git push` calls) never counts as a surviving ref. The denial names the files whose content is found nowhere else. The proof is git's alone and never the agent's claim; it is judged afresh each time, never cached. Otherwise **human only**: a branch holding content found nowhere else, a tag, the default branch, a missing remote-tracking ref or any check failure is denied, and the denial leaves a tag, the default branch or a protected name in place and sends a branch holding unique content through the branch-reject route. Deleting a **local** ref (`git tag -d`, `git branch -d`) and `git reset --keep` are not blocked.
 
-**To delete a branch, always try `git branch -d` first (v3.52.0).** It is
-allowed, battle-tested, and refuses unless the branch is genuinely merged.
-`hooks-daemon delete-branch <name>...` is the fallback for the case where `-d`
-has actually refused — not a general replacement for it.
-
-That case is specific: `-d` requires the branch's commits to be ancestors of
-the target, and both a **history rewrite** and a **squash merge** sever
-ancestry while leaving the content upstream. After either, `-d` refuses every
-affected branch even though nothing would be lost. `delete-branch` fills that
-gap, refusing by default and deleting only what it can prove is recoverable,
-across these tiers, evaluated cheapest-first:
+**To delete a local branch, run `hooks-daemon delete-branch <name>...`.** A typed
+`git branch -d`, `-D` or `--delete` (and `git update-ref -d refs/heads/<name>`) is
+refused and points here: git's own merge check can trust a stale tracking ref,
+while `delete-branch` proves the branch against the live default, refusing by
+default and deleting only what it can prove is recoverable, across these tiers,
+evaluated cheapest-first:
 
 | Tier                | Proof                                                                                                                                                                                          |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -371,8 +366,7 @@ the command fails loudly. The force flag is used only on the tiers where git
 would always refuse regardless.
 
 ```bash
-git branch -d <name>                          # ALWAYS TRY THIS FIRST
-hooks-daemon delete-branch --dry-run <name>   # only if -d refused
+hooks-daemon delete-branch --dry-run <name>   # classify only
 hooks-daemon delete-branch <name>             # deletes only if provably safe
 hooks-daemon delete-branch --remote-only <name>  # the REMOTE copy, under a lease on the proven tip
 ```
@@ -1243,8 +1237,7 @@ handlers:
       enabled: true
       priority: 19
       options:
-        mode: "block"                # default; use "warn" for advisory-only
-        allow_direct_commits: false  # owner's approval only
+        allow_direct_commits: false  # owner's approval only; the handler only blocks (no mode option)
 ```
 
 ---

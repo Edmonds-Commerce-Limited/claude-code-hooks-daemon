@@ -57,21 +57,34 @@ def _input(command: str, cwd: Path) -> dict[str, Any]:
     return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
 
 
-def test_an_unmerged_branch_whose_file_exists_on_main_is_allowed(clone: Path) -> None:
+def _denied_as_unmerged(result: Any, name: str) -> None:
+    assert result.decision == "deny"
+    assert result.reason is not None
+    assert f"{name} is neither merged into the default" in result.reason
+    assert "surviving ref" not in result.reason
+
+
+def test_an_unmerged_branch_whose_file_exists_on_main_is_denied(clone: Path) -> None:
+    """The same file at the same path on main is no proof: only ancestry counts."""
     result = DestructiveGitHandler().handle(_input("git push origin --delete dup", clone))
-    assert result.decision == "allow", result.reason
+    _denied_as_unmerged(result, "dup")
 
 
 @pytest.fixture
 def line_clone(clone: Path) -> Path:
-    """`release/1` and `feat` both hold `shared.txt`, which main does not."""
-    for name in ("release/1", "feat"):
-        run_git(clone, "checkout", "-q", "-b", name, "main")
-        (clone / "shared.txt").write_text("shared\n", encoding="utf-8")
-        run_git(clone, "add", "shared.txt")
-        run_git(clone, "commit", "-m", f"{name} has shared")
-        run_git(clone, "push", "-u", "origin", name)
-        run_git(clone, "checkout", "-q", "main")
+    """`release/1` is built on `feat` (so it holds feat's tip); `done` is merged into main."""
+    run_git(clone, "checkout", "-q", "-b", "feat", "main")
+    (clone / "feat.txt").write_text("feat\n", encoding="utf-8")
+    run_git(clone, "add", "feat.txt")
+    run_git(clone, "commit", "-m", "feat")
+    run_git(clone, "push", "-u", "origin", "feat")
+    run_git(clone, "checkout", "-q", "-b", "release/1", "feat")
+    (clone / "shared.txt").write_text("shared\n", encoding="utf-8")
+    run_git(clone, "add", "shared.txt")
+    run_git(clone, "commit", "-m", "release/1 work")
+    run_git(clone, "push", "-u", "origin", "release/1")
+    run_git(clone, "checkout", "-q", "main")
+    run_git(clone, "push", "origin", "main:refs/heads/done")
     run_git(clone, "fetch", "origin")
     return clone
 
@@ -82,7 +95,7 @@ def _lines_handler() -> DestructiveGitHandler:
     return handler
 
 
-def test_a_line_holding_the_file_vouches_when_it_is_not_deleted(line_clone: Path) -> None:
+def test_a_live_line_holding_the_branch_vouches_when_it_is_not_deleted(line_clone: Path) -> None:
     result = _lines_handler().handle(_input("git push origin --delete feat", line_clone))
     assert result.decision == "allow", result.reason
 
@@ -90,17 +103,37 @@ def test_a_line_holding_the_file_vouches_when_it_is_not_deleted(line_clone: Path
 def test_chained_pushes_deleting_a_branch_and_its_vouching_line_are_denied(
     line_clone: Path,
 ) -> None:
-    """Each push is judged alone it would pass; together neither copy of `shared.txt` survives."""
+    """Two deletes in one command are refused: only one plain `git push` is judged."""
     command = "git push origin :feat && git push origin :release/1"
     result = _lines_handler().handle(_input(command, line_clone))
     assert result.decision == "deny"
     assert result.reason is not None
-    assert "shared.txt" in result.reason
+    assert "git push <remote> --delete <branch>" in result.reason
 
 
-def test_a_branch_with_a_file_found_nowhere_else_is_denied_naming_the_file(clone: Path) -> None:
+def test_one_colon_form_push_deleting_a_branch_and_its_vouching_line_is_refused(
+    line_clone: Path,
+) -> None:
+    """The batch is judged together: a line deleted in the same push vouches for nothing."""
+    result = _lines_handler().handle(_input("git push origin :feat :release/1", line_clone))
+    _denied_as_unmerged(result, "feat")
+    assert "not yet merged into the default" in (result.reason or "")
+
+
+def test_one_colon_form_push_is_allowed_when_each_branch_has_its_own_proof(
+    line_clone: Path,
+) -> None:
+    """`feat` is held by the line that stays, `done` is an ancestor of main."""
+    result = _lines_handler().handle(_input("git push origin :feat :done", line_clone))
+    assert result.decision == "allow", result.reason
+
+
+def test_one_colon_form_push_is_refused_when_one_branch_has_no_proof(line_clone: Path) -> None:
+    result = _lines_handler().handle(_input("git push origin :feat :novel", line_clone))
+    _denied_as_unmerged(result, "novel")
+    assert "feat is neither" not in (result.reason or "")
+
+
+def test_a_branch_with_a_file_found_nowhere_else_is_denied_as_unmerged(clone: Path) -> None:
     result = DestructiveGitHandler().handle(_input("git push origin --delete novel", clone))
-    assert result.decision == "deny"
-    assert result.reason is not None
-    assert "novel.txt" in result.reason
-    assert "surviving ref" in result.reason
+    _denied_as_unmerged(result, "novel")

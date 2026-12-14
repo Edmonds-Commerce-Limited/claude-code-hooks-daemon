@@ -819,6 +819,10 @@ handlers:
       enabled: true
       priority: 42
 
+    detached_head_commit_guard:  # Refuses git commit on a detached HEAD, except during a rebase, cherry-pick, revert, bisect or merge (Plan 00665)
+      enabled: true
+      priority: 22
+
     branch_reject_dispatch_gate:  # Admits a branch-reject reviewer only on the daemon's exact prompt (Plan 00620)
       enabled: true
       priority: 59

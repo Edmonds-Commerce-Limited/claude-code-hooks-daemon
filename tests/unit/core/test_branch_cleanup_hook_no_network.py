@@ -41,6 +41,7 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "push", "-q", "origin", "feat")
     _git(root, "checkout", "-q", "main")
     _git(root, "merge", "--no-ff", "-q", "-m", "Merge feat", "feat")
+    _git(root, "push", "-q", "origin", "main")
     return root
 
 

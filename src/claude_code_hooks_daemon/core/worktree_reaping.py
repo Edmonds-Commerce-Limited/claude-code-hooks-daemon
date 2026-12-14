@@ -23,10 +23,10 @@ occasionally too cautious wastes disk; one that is occasionally too eager
 destroys work that exists nowhere else.
 
 **#596: the commit rules defer to `delete-branch`'s proof.** When commits
-are ahead of the base, the collector asks the same engine `delete-branch` uses
-(:func:`branch_safety.classify_branch`, the worktree ignored, no content tier):
-ancestry of a target, patch-id equivalence with no merge commit, or a remote ref
-holding the tip. A proof for the tip the worktree is at clears the commits-ahead
+are ahead of the base, the collector asks the one branch delete decision
+(:func:`branch_delete_decision.decide_deletions`, offline): an ancestor of the
+default's remote-tracking ref, none of the keep rules (protected, exempt, release,
+active-wip) applying. A proof for the tip the worktree is at clears the commits-ahead
 and `git cherry` rules; nothing else is cleared. The base is the remote-tracking
 default (:func:`proof_base_ref`), with the local branch as a second target, so a
 stale local `main` never reads a merged branch as unmerged.
@@ -48,18 +48,25 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, Config
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    DeleteDecision,
+    Scope,
+    decide_deletions,
+    standard_refusals,
+)
+from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
-from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_verdict
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -79,12 +86,11 @@ from claude_code_hooks_daemon.core.worktree_verdict import (
     read_proof,
 )
 from claude_code_hooks_daemon.daemon.branch_safety import (
-    BranchClassification,
     DeletionReport,
     checked_out_refusal,
-    classify_branch,
     delete_branches,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
@@ -94,11 +100,12 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
     run_worktree_status,
     strip_branch_ref,
+    worktree_remove_argv,
     worktree_status_seconds_allowed,
 )
+from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
-from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
 logger = logging.getLogger(__name__)
 
@@ -234,18 +241,16 @@ class LandedProof:
     """`delete-branch`'s proof that a branch's commits are held elsewhere (#596).
 
     Attributes:
-        tier: The proof tier (``patch-equivalent``, ``remote-held``, ...).
+        tier: The proof tier (``merged``, ``patch-equivalent``, ...).
         detail: The engine's description of the tier, for the report.
         tip: The branch tip the proof was made at; it clears only that tip.
         targets: The refs the proof measured against, reused for the branch delete.
-        remote: The remote asked for ``remote-held``, or None when none was asked.
     """
 
     tier: str
     detail: str
     tip: str
     targets: tuple[str, ...]
-    remote: str | None
 
 
 #: The proof for a branch name, or None when nothing proves it.
@@ -266,95 +271,86 @@ def proof_base_ref(
     return remote_ref if probe.returncode == 0 else base_branch
 
 
-#: The tier of a branch whose tip another live remote ref holds (Plan 00656's holder proof).
-HELD_BY_REMOTE_BRANCH = "held-by-remote-branch"
+#: Deletes a branch and returns None, or returns the reason it was kept.
+DeleteBranchFn = Callable[[Path, str], "str | None"]
+
+
+def decided_branch_delete(repo_root: Path, branch: str) -> str | None:
+    """Delete ``branch`` only when the one delete decision allows it; else say why not.
+
+    The local scope, no live remote read: only an ancestor of the default's tracking
+    ref is proven. The ledger, protected names and release lines are refused by the
+    decision, and the delete is conditional on the proven tip.
+    """
+    branches = Config.load_or_default(Config.project_config_path(repo_root)).branches
+    default = resolve_default_branch(branches, repo_root)
+    if default is None:
+        return "the default branch could not be determined, so nothing proves the branch merged"
+    try:
+        decision = decide_deletions(
+            repo_root,
+            branches,
+            default,
+            [branch],
+            scope=Scope.LOCAL,
+            live_tips=None,
+            refusals=standard_refusals(repo_root, remote=branches.remote),
+        ).get(branch)
+    except GIT_COMMAND_ERRORS as exc:
+        return f"the delete decision failed ({exc})"
+    if decision is None or not decision.allowed or decision.tip is None:
+        return (decision.refusal if decision else None) or "the delete decision refused it"
+    return delete_local_branch(repo_root, branch, decision.tip)
 
 
 def landed_proof_fn(
-    repo_root: Path,
-    targets: Sequence[str],
-    *,
-    remote: str | None,
-    holder_fn: Callable[[str], tuple[str, str] | None] | None = None,
-    pr_state_fn: Callable[[], OpenPrState] | None = None,
-    kept_fn: Callable[[str, str], None] | None = None,
+    repo_root: Path, targets: Sequence[str], *, config: BranchesConfig | None = None
 ) -> LandedFn:
-    """A :data:`LandedFn` asking `delete-branch`'s engine, with the worktree ignored.
+    """A :data:`LandedFn` asking the one branch delete decision (:mod:`branch_delete_decision`).
 
-    ``remote`` None makes no network call, so ``remote-held`` is never proven. The
-    reaper deletes no remote ref, so every ref the listing holds survives the reap.
+    The last target is the default branch. No remote is read live (the reaper may run at
+    hook time), so only an ancestor of the default's tracking ref proves a branch; a
+    branch another branch merely holds, a protected, exempt, release or active-wip one,
+    and one whose ledger cannot be read, are unproven. The reaper deletes no remote ref.
     Any git failure is no proof (fails closed), logged with the branch it was for.
-
-    holder_fn (see branch_handover.live_holder_proof) is asked only when the base proves
-    nothing: a tip held by a surviving, live-verified remote ref counts as landed too, and
-    the branch is then deleted against that holder.
-
-    pr_state_fn (Plan 00665 C8) gates a stack-bottom proof (a tip held by the child's
-    remote branch) through the one stack-bottom rule: an open pull request naming the
-    branch, or an unreadable pull request state, withholds it. A ``remote-held`` proof
-    (a holder outside the fetched branches) is not a stack bottom and is not gated.
-    kept_fn is told (branch, reason) for every proof the gate withholds.
 
     Raises:
         ValueError: ``targets`` is empty.
     """
     if not targets:
         raise ValueError("landed_proof_fn needs at least one target ref")
-    listing = LazyRemoteRefs(repo_root, remote) if remote is not None else None
+    branches = config or Config.load_or_default(Config.project_config_path(repo_root)).branches
+    default = targets[-1].removeprefix(f"refs/remotes/{branches.remote}/")
+    refusals = standard_refusals(repo_root, remote=branches.remote)
 
     def landed(branch: str) -> LandedProof | None:
-        proof = _prove(branch)
-        if proof is None or pr_state_fn is None:
-            return proof
-        if proof.tier != HELD_BY_REMOTE_BRANCH:
-            return proof
-        verdict = stack_bottom_verdict(branch, held_by=proof.detail, prs=pr_state_fn())
-        if verdict.removable:
-            return proof
-        logger.info("worktree-reap: %s is kept, %s", branch, verdict.reason)
-        if kept_fn is not None:
-            kept_fn(branch, verdict.reason)
-        return None
-
-    def _prove(branch: str) -> LandedProof | None:
-        verdict: BranchClassification | None = None
+        decision: DeleteDecision | None = None
         try:
-            verdict = classify_branch(
+            decision = decide_deletions(
                 repo_root,
-                branch,
-                protected_ref=targets[0],
-                targets=targets,
-                ignore_worktree=True,
-                content_tier=False,
-                remote_listing=listing,
-            )
+                branches,
+                default,
+                [branch],
+                scope=Scope.LOCAL,
+                live_tips=None,
+                refusals=refusals,
+            ).get(branch)
         except GIT_COMMAND_ERRORS as exc:
             log_and_continue(
                 logger,
                 exc,
                 reason=(
-                    f"worktree-reap: the delete-branch proof for {branch} failed, so it stays "
+                    f"worktree-reap: the delete decision for {branch} failed, so it stays "
                     "unproven and the worktree is kept; an unread proof never clears a reap"
                 ),
             )
-        if verdict is None or not verdict.is_safe or verdict.tier is None or not verdict.tip:
-            held = holder_fn(branch) if holder_fn is not None else None
-            if held is None:
-                return None
-            tip, holder = held
-            return LandedProof(
-                tier=HELD_BY_REMOTE_BRANCH,
-                detail=f"its tip is held by {holder}, which the remote still reports",
-                tip=tip,
-                targets=(holder,),
-                remote=None,
-            )
+        if decision is None or not decision.allowed or decision.proof is None or not decision.tip:
+            return None
         return LandedProof(
-            tier=verdict.tier,
-            detail=verdict.detail,
-            tip=verdict.tip,
+            tier=decision.proof,
+            detail=f"an ancestor of the remote default {decision.holder}",
+            tip=decision.tip,
             targets=tuple(targets),
-            remote=remote,
         )
 
     return landed
@@ -454,8 +450,8 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
             Problem(
                 KeepReason.UNMERGED,
                 f"{state.commits_ahead_of_base} commit(s) not on the base branch, and "
-                "no delete-branch proof (ancestry, patch-id, a remote ref holding the tip) "
-                "covers them",
+                "the tip is not proven merged (not an ancestor of the remote default or of "
+                "a live, up-to-date remote holder)",
             )
         )
 
@@ -522,9 +518,10 @@ _REFUSAL_ADVICE = (
     "listed path, and remove it. It is accounted for when "
     "`git log --oneline <base>..<branch>` is empty AND every path listed "
     "above is generated output or a change already on the base. This command "
-    "accepts every proof `delete-branch` accepts (ancestry, patch-id equivalence, "
-    "a remote ref holding the tip); a rebased commit those proofs cannot match "
-    "looks exactly like one that did not land, so it will not decide that for you."
+    "accepts the one proof `delete-branch` accepts (the tip is an ancestor of the "
+    "remote default, or of a live, up-to-date remote holder); a rebased or "
+    "cherry-picked commit is not that, and looks exactly like one that did not "
+    "land, so it will not decide that for you."
 )
 
 
@@ -812,8 +809,13 @@ def reap_worktree(
     run_fn: RunGit = run_git,
     dry_run: bool = False,
     proof: WorktreeProof | None = None,
+    delete_branch_fn: DeleteBranchFn | None = None,
 ) -> ReapOutcome:
     """Remove one worktree and its branch, if the predicate cleared it.
+
+    ``delete_branch_fn`` deletes the branch of a worktree with no landed proof and
+    returns None, or the reason it was kept; the default is
+    :func:`decided_branch_delete`, the one delete decision.
 
     **Git is asked to disagree, twice.** ``git worktree remove`` runs WITHOUT
     ``--force``, so git refuses a worktree carrying modified or untracked
@@ -901,7 +903,7 @@ def reap_worktree(
             blocked=True,
         )
     audit = f" (proof: {proof.describe()})" if proof is not None else ""
-    removal = run_fn(repo_root, "worktree", "remove", str(state.path), timeout=removal_budget)
+    removal = run_fn(repo_root, *worktree_remove_argv(state.path), timeout=removal_budget)
     if removal.returncode == GIT_TIMED_OUT:
         # git was killed part-way through deleting the tree, so what is on disk
         # is neither the worktree nor its absence. Retrying `worktree remove`
@@ -917,7 +919,9 @@ def reap_worktree(
                 "from the other side)"
             )
         if state.branch is not None:
-            recovery += f", then git branch -d {state.branch}"
+            recovery += ", then " + daemon_cli_command_for_docs(
+                "delete-branch", shlex.quote(state.branch)
+            )
         return ReapOutcome(
             state.name,
             removed=False,
@@ -969,22 +973,13 @@ def reap_worktree(
         )
     if state.landed is not None:
         return _delete_landed_branch(repo_root, state, state.landed, audit)
-    branch = run_fn(
-        repo_root,
-        "branch",
-        "-d",
-        state.branch,
-        timeout=scaled_timeout(Timeout.GIT_CONTEXT, Timeout.GIT_WORKTREE_CLEANUP_MAX),
-    )
-    if branch.returncode != 0:
+    refusal = (delete_branch_fn or decided_branch_delete)(repo_root, state.branch)
+    if refusal is not None:
         return ReapOutcome(
             state.name,
             removed=True,
             branch_removed=False,
-            detail=(
-                f"removed {state.path}{audit}, but git kept the branch {state.branch}: "
-                f"{branch.stderr.strip()}"
-            ),
+            detail=(f"removed {state.path}{audit}, but kept the branch {state.branch}: {refusal}"),
         )
 
     return ReapOutcome(
@@ -1008,10 +1003,11 @@ def _delete_landed_branch(
 ) -> ReapOutcome:
     """Delete a reaped worktree's branch through `delete-branch`'s engine (#596).
 
-    ``git branch -d`` refuses a patch-equivalent or remote-held branch: it is not
-    merged into HEAD. The engine proves the branch again against the same targets
-    and remote, then deletes it with the flag its tier needs. A merged delete reports
-    the ref that holds the branch; any other tier prints its restore line.
+    ``git branch -d`` refuses a branch that is not merged into HEAD, a remote-held one
+    included. The engine proves the branch again against the same targets (the content
+    tier is off, so only ancestry counts) and deletes it with the flag its tier needs. A
+    merged delete reports the ref that holds the branch; any other tier prints its
+    restore line.
     """
     branch = state.branch or ""
     kept = f"removed {state.path}{audit}, but kept the branch {branch}"
@@ -1022,7 +1018,6 @@ def _delete_landed_branch(
             protected_ref=landed.targets[0],
             targets=landed.targets,
             content_tier=False,
-            remote=landed.remote,
         )
     except GIT_COMMAND_ERRORS as exc:
         return ReapOutcome(

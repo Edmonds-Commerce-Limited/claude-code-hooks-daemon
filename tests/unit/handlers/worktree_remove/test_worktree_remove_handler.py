@@ -10,7 +10,7 @@ a Task-tool worktree), so the handler is deliberately payload-defensive:
 
 - ALWAYS ``git worktree prune`` (path-independent; only removes registrations
   whose directories are already gone — never touches a live worktree).
-- ADDITIONALLY ``git worktree remove --force <path>`` when the payload carries a
+- ADDITIONALLY ``git worktree remove <path>`` (never forced) when the payload carries a
   recognisable worktree path that still exists.
 """
 
@@ -386,12 +386,15 @@ class TestLosslessRemoval:
         _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
         assert (wt / "new.txt").exists()
 
-    def test_regenerable_stores_do_not_keep_the_worktree(self, main_repo: Path) -> None:
+    def test_a_store_only_the_wide_regenerable_list_names_keeps_the_worktree(
+        self, main_repo: Path
+    ) -> None:
+        """The removal gate is the narrow disposal list, never the wide configured one."""
         wt = _work(main_repo, _ELIGIBLE, merge=True)
         (wt / "untracked" / "qa").mkdir(parents=True)
         (wt / "untracked" / "qa" / "out.json").write_text("{}\n", encoding="utf-8")
         _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
-        assert not wt.exists()
+        assert (wt / "untracked" / "qa" / "out.json").read_text(encoding="utf-8") == "{}\n"
 
     def test_an_unregistered_directory_is_never_removed(self, main_repo: Path) -> None:
         stray = main_repo / ".claude" / "worktrees" / "stray"
@@ -405,27 +408,41 @@ class TestLosslessRemoval:
         assert (main_repo / ".gitignore").exists()
 
 
-class TestForceOnlyWhenContained:
+class TestNeverForced:
     @staticmethod
     def _removes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
         calls: list[tuple[str, ...]] = []
         real = wrh.run_git
 
         def spy(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove"):
+            if args[2:4] == ("worktree", "remove"):
                 calls.append(args)
             return real(cwd, *args, **kwargs)
 
         monkeypatch.setattr(wrh, "run_git", spy)
         return calls
 
-    def test_head_contained_in_another_ref_uses_force(
+    def test_head_contained_in_another_ref_is_removed_without_force(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wt = _work(main_repo, _ELIGIBLE, merge=True)
         calls = self._removes(monkeypatch)
         _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
-        assert calls and "--force" in calls[0]
+        assert calls and not {"--force", "-f", "-ff"} & set(calls[0])
+        assert not wt.exists()
+
+    def test_a_gate_wrongly_saying_remove_leaves_an_untracked_file_to_git(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt = _work(main_repo, _ELIGIBLE, merge=True)
+        (wt / "unsaved.txt").write_text("never added\n", encoding="utf-8")
+        monkeypatch.setattr(wrh, "removal_blockers", lambda path: ())
+        calls = self._removes(monkeypatch)
+        _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
+        assert len(calls) == 1
+        assert (wt / "unsaved.txt").read_text(encoding="utf-8") == "never added\n"
+        assert wt.exists()
+        assert _has_branch(main_repo, _ELIGIBLE)
 
     def test_head_only_on_its_own_branch_is_removed_without_force(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch

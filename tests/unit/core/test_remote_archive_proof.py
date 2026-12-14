@@ -18,7 +18,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_inventory, branch_sweep
 from claude_code_hooks_daemon.core.branch_inventory import Containment, build_inventory
 from claude_code_hooks_daemon.daemon import branch_safety
-from claude_code_hooks_daemon.daemon.branch_safety import TIER_REMOTE_HELD, TIER_UNPROVEN
+from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN
 from claude_code_hooks_daemon.utils import git_repo, remote_refs
 from tests.support import archive_remote
 from tests.support.archive_remote import NOW
@@ -149,21 +149,23 @@ class TestDeleteBranchRemoteProof:
         verdict = branch_safety.classify_branch(scratch.clone, "archived")
         assert verdict.tier == TIER_UNPROVEN
 
-    def test_equal_sha_is_a_remote_held_proof(self, scratch: archive_remote.ArchiveRepo) -> None:
+    def test_an_equal_sha_archive_ref_is_not_a_holder(
+        self, scratch: archive_remote.ArchiveRepo
+    ) -> None:
+        """Only a live remote BRANCH holds: a ref outside refs/heads/ never proves."""
         verdict = branch_safety.classify_branch(
             scratch.clone, "archived", remote_listing=_listing(scratch)
         )
-        assert verdict.tier == TIER_REMOTE_HELD
-        assert verdict.is_safe
-        assert verdict.held_by == "origin: refs/archive/archived"
-        assert "refs/archive/archived" in verdict.detail
+        assert verdict.tier == TIER_UNPROVEN
+        assert not verdict.is_safe
 
-    def test_descendant_is_a_remote_held_proof(self, scratch: archive_remote.ArchiveRepo) -> None:
+    def test_a_descendant_archive_ref_is_not_a_holder(
+        self, scratch: archive_remote.ArchiveRepo
+    ) -> None:
         verdict = branch_safety.classify_branch(
             scratch.clone, "archived-child", remote_listing=_listing(scratch)
         )
-        assert verdict.tier == TIER_REMOTE_HELD
-        assert verdict.held_by == "origin: refs/archive/kid-above"
+        assert verdict.tier == TIER_UNPROVEN
 
     def test_unheld_branch_stays_unproven(self, scratch: archive_remote.ArchiveRepo) -> None:
         verdict = branch_safety.classify_branch(
@@ -179,7 +181,7 @@ class TestDeleteBranchRemoteProof:
         assert verdict.tier == TIER_UNPROVEN
         assert "remote could not be checked" in verdict.detail
 
-    def test_delete_removes_the_branches_with_one_ls_remote(
+    def test_delete_keeps_branches_held_only_by_archive_refs(
         self, scratch: archive_remote.ArchiveRepo
     ) -> None:
         seen: list[tuple[str, ...]] = []
@@ -187,8 +189,8 @@ class TestDeleteBranchRemoteProof:
             report = branch_safety.delete_branches(
                 scratch.clone, ["archived", "archived-child"], remote="origin"
             )
-        assert not report.refused, report.blockers
-        assert set(report.deleted) == {"archived", "archived-child"}
+        assert report.refused
+        assert report.deleted == ()
         assert sum(1 for args in seen if args[0] == "ls-remote") == 1
         remaining = subprocess.run(
             ["git", "-C", str(scratch.clone), "branch", "--list", "archived*"],
@@ -196,7 +198,7 @@ class TestDeleteBranchRemoteProof:
             text=True,
             check=True,
         ).stdout
-        assert remaining.strip() == ""
+        assert "archived" in remaining and "archived-child" in remaining
 
     def test_a_batch_with_an_unheld_branch_deletes_nothing(
         self, scratch: archive_remote.ArchiveRepo
@@ -214,7 +216,7 @@ class TestDeleteBranchRemoteProof:
 
 
 class TestRemoteListingIsLazy:
-    def test_a_merged_branch_delete_makes_no_network_call(
+    def test_a_merged_branch_delete_reads_the_live_default_once(
         self, scratch: archive_remote.ArchiveRepo
     ) -> None:
         archive_remote.git(scratch.clone, "branch", "merged-already", "main")
@@ -224,7 +226,9 @@ class TestRemoteListingIsLazy:
                 scratch.clone, ["merged-already"], remote="origin"
             )
         assert not report.refused, report.blockers
-        assert not any(args[0] == "ls-remote" for args in seen)
+        # A typed delete proves against the LIVE default (the tracking ref may be stale),
+        # so it asks the remote, once.
+        assert [args[0] for args in seen].count("ls-remote") == 1
 
     def test_a_sweep_with_the_lazy_source_asks_the_remote_once(
         self, scratch: archive_remote.ArchiveRepo

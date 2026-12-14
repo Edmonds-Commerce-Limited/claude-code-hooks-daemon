@@ -35,7 +35,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core import branch_cleanup
+from claude_code_hooks_daemon.core.branch_delete_decision import standard_refusals
+from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.branch_reject import (
     VOTE_DECIDE,
     IssuedRequest,
@@ -62,7 +63,8 @@ from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunn
 from claude_code_hooks_daemon.utils.github_ssh_alias import (
     GITHUB_SSH_OVER_HTTPS_HOST,
     GITHUB_SSH_OVER_HTTPS_PORT,
-    resolve_ssh_config_host,
+    RefusedHost,
+    resolve_ssh_host_for_proof,
 )
 
 #: ``gh pr list`` page size. A FULL page is unreadable: a PR past it could be open.
@@ -82,12 +84,12 @@ _SSH_SCHEME = "ssh"
 _SSH_OVER_HTTPS = (_SSH_SCHEME, GITHUB_SSH_OVER_HTTPS_HOST, GITHUB_SSH_OVER_HTTPS_PORT)
 _PATH = r"(?P<owner>[^/:@\s]+)/(?P<repo>[^/:@\s]+?)/?"
 _URL_FORM = re.compile(
-    rf"(?P<scheme>https|http|ssh|git)://(?:[^@/\s]+@)?{_HOST}(?::(?P<port>[0-9]+))?/{_PATH}"
+    rf"(?P<scheme>https|http|ssh|git)://(?:(?P<user>[^@/\s]+)@)?{_HOST}(?::(?P<port>[0-9]+))?/{_PATH}"
 )
 #: The only port each scheme may name: ``gh -R`` takes no port, so any other one
 #: would be dropped and the PR state read from a different server.
 _DEFAULT_PORTS = {"https": "443", "http": "80", "ssh": "22", "git": "9418"}
-_SCP_FORM = re.compile(rf"(?:[A-Za-z0-9._-]+@)?{_HOST}:{_PATH}")
+_SCP_FORM = re.compile(rf"(?:(?P<user>[A-Za-z0-9._-]+)@)?{_HOST}:{_PATH}")
 _OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 _REPO = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 
@@ -147,17 +149,21 @@ def _parse_prs(raw: str, name: str) -> list[BranchPr]:
     return prs
 
 
-def repository_slug(url: str) -> str:
+def repository_slug(url: str, directory: Path, *, ssh_config_file: Path | None = None) -> str:
     """``host/owner/repo`` of a GitHub-style remote URL, the form ``gh -R`` takes.
+
+    ``directory`` is the repository the remote belongs to (its ``core.sshCommand`` is
+    read for the ssh proof); ``ssh_config_file`` is a test seam for ``ssh -F``.
 
     Accepts ``https://[user@]host[:port]/owner/repo[.git]`` (the port only when it is the
     scheme's default, as ``gh -R`` carries none), the same with ``ssh://`` or
     ``git://``, and ``[user@]host:owner/repo[.git]``. The one non-default port accepted
     is 443 on ``ssh://ssh.github.com``, GitHub's documented ssh-over-443 address. The
     host is lowercased, as gh lowercases it. In the two ssh-style forms (scp and
-    ``ssh://``) a ``github.com-<suffix>`` ssh config alias and ``ssh.github.com`` name
-    ``github.com`` (:mod:`github_ssh_alias`); every other host is kept, and gh fails
-    closed on an unknown one. Anything else (a local path, a
+    ``ssh://``) the host is the one ``ssh -G`` resolves
+    (:func:`resolve_ssh_host_for_proof`), never one read from its spelling; a host that
+    cannot be proven raises RejectRefusedError with the reason. Other hosts are kept,
+    and gh fails closed on an unknown one. Anything else (a local path, a
     ``file://`` URL, a missing or extra path part, an option-like or dot-only part)
     raises RejectRefusedError: gh must never be left to choose the repository itself.
     """
@@ -177,7 +183,19 @@ def repository_slug(url: str) -> str:
             "repository the pull request state is read from cannot be named"
         )
     if groups.get("scheme", _SSH_SCHEME) == _SSH_SCHEME:
-        host = resolve_ssh_config_host(host)
+        proof = resolve_ssh_host_for_proof(
+            host,
+            directory=directory,
+            ssh_config_file=ssh_config_file,
+            user=groups.get("user"),
+            port=port,
+        )
+        if isinstance(proof, RefusedHost):
+            raise RejectRefusedError(
+                f"the remote's ssh host cannot be judged ({proof.reason}), so the repository "
+                "the pull request state is read from cannot be named"
+            )
+        host = proof.host
     repo = repo.removesuffix(_GIT_SUFFIX)
     if not _OWNER.fullmatch(owner) or not _REPO.fullmatch(repo) or repo in {".", ".."}:
         raise RejectRefusedError(
@@ -201,7 +219,7 @@ def configured_repository(top: Path, remote: str) -> str:
             f"`{remote}` does not have exactly one configured URL, so the repository the "
             "pull request state is read from cannot be named"
         )
-    return repository_slug(urls[0])
+    return repository_slug(urls[0], top)
 
 
 def refuse_open_base_prs(runner: GhRunner, repository: str, name: str) -> None:
@@ -446,6 +464,10 @@ def check_subject(
     problem = named_ref_problem(remote, name, default, branches)
     if problem is not None:
         raise RejectRefusedError(problem)
+    for keep_rule in standard_refusals(repo, remote=remote):
+        kept = keep_rule(name)
+        if kept is not None:
+            raise RejectRefusedError(kept)
     ref = subject_ref(name, remote)
     top = _git_top(repo)
     repository = configured_repository(top, remote)
@@ -626,9 +648,7 @@ def delete_rejected_remote(
     """
     subject, scoped, approval = check_rejected_remote(repo, branches, default, name, route, runner)
     line = record_removal(approval, scoped)
-    gone, refusals = branch_cleanup.push_leased_deletes(
-        subject.top, subject.remote, {name: approval.tip}
-    )
+    gone, refusals = push_leased_deletes(subject.top, subject.remote, {name: approval.tip})
     if name not in gone:
         detail = "; ".join(refusals) or "git refused the remote delete"
         try:

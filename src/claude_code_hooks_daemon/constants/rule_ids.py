@@ -710,6 +710,9 @@ class RuleID:
     #: A branch-reject reviewer dispatch whose prompt, type, model or state fails the gate.
     BRANCH_REJECT_DISPATCH: str = "R-BRANCH-REJECT-DISPATCH"
 
+    #: `git commit` while the target worktree's HEAD is detached and no operation is in progress.
+    GIT_COMMIT_DETACHED_HEAD: str = "R-GIT-COMMIT-DETACHED-HEAD"
+
     # ------------------------------------------------------------------
     # subagent_worktree_write_guard handler
     # ------------------------------------------------------------------

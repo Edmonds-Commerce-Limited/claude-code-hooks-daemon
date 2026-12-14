@@ -18,11 +18,11 @@ from tests.support.git_fixtures import commit_content, run_git
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
-from claude_code_hooks_daemon.core import remote_branch_proof
+from claude_code_hooks_daemon.core import branch_delete_decision, remote_branch_proof
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.handlers.pre_tool_use import destructive_git
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
-from claude_code_hooks_daemon.utils import remote_refs
+from claude_code_hooks_daemon.utils.git_repo import run_git as run_git_in_repo
 
 _LINES = BranchesConfig(integration_lines=["release/*"], exempt=["keep/*"])
 
@@ -74,13 +74,24 @@ def test_a_branch_merged_only_into_an_integration_line_is_allowed(clone: Path) -
     assert result.decision == "allow"
 
 
-def test_without_the_line_configured_a_branch_held_by_surviving_branches_is_allowed(
+def test_a_release_line_holds_a_branch_even_with_no_integration_line_configured(
     clone: Path,
 ) -> None:
-    """Q14: `feature` sits at the tip of `release/x`, `keep/me` and `develop`, all of
-    which survive, so deleting it loses nothing whether or not a line is configured."""
+    """`release/*` is always a holder: `feature` sits at release/x's tip, so it may go."""
     result = _handler(BranchesConfig()).handle(_input("git push origin --delete feature", clone))
-    assert result.decision == "allow"
+    assert result.decision == "allow", result.reason
+
+
+def test_a_branch_held_only_by_ordinary_branches_is_denied(clone: Path) -> None:
+    """`twin` shares its tip with `copy`, a work branch: no proof, whatever holds it."""
+    run_git(clone, "checkout", "-b", "twin", "main")
+    commit_content(clone, "only on twin")
+    run_git(clone, "push", "origin", "twin", "twin:refs/heads/copy")
+    run_git(clone, "checkout", "main")
+    run_git(clone, "fetch", "origin")
+    result = _handler().handle(_input("git push origin --delete twin", clone))
+    assert result.decision == "deny"
+    assert "twin is neither merged into the default" in (result.reason or "")
 
 
 def _stack(clone: Path) -> None:
@@ -104,16 +115,16 @@ def _stack(clone: Path) -> None:
     ],
 )
 def test_a_survivor_deleted_by_the_same_command_does_not_vouch(clone: Path, command: str) -> None:
-    """Q14: `inner` is held by `outer`, but not when `outer` goes in the same command."""
+    """`inner` is held by `outer`, which never vouches, least of all when it goes too."""
     _stack(clone)
     result = _handler().handle(_input(command, clone))
     assert result.decision == "deny"
 
 
-def test_a_branch_held_by_a_surviving_branch_is_allowed_alone(clone: Path) -> None:
+def test_a_branch_held_by_another_branch_is_denied_alone(clone: Path) -> None:
     _stack(clone)
     result = _handler().handle(_input("git push origin --delete inner", clone))
-    assert result.decision == "allow"
+    assert result.decision == "deny"
 
 
 def test_a_branch_that_is_the_only_holder_of_its_commit_is_denied_as_not_merged(
@@ -132,10 +143,9 @@ def test_a_branch_that_is_the_only_holder_of_its_commit_is_denied_as_not_merged(
 def test_an_unmerged_integration_line_is_denied_as_not_yet_merged(clone: Path) -> None:
     result = _handler().handle(_input("git push origin --delete release/x", clone))
     assert result.decision == "deny"
-    assert "`release/x`" in (result.reason or "")
+    assert "release/x" in (result.reason or "")
     assert "integration line" in (result.reason or "")
-    assert "not yet merged into" in (result.reason or "")
-    assert "`main`" in (result.reason or "")
+    assert "not yet merged into the default" in (result.reason or "")
 
 
 @pytest.fixture
@@ -198,131 +208,86 @@ def test_the_handler_declares_the_branches_attribute_with_model_defaults() -> No
 
 # --- call shape, with git stubbed --------------------------------------------------
 
-_TIP = "a" * 40
-_LINE_TIP = "c" * 40
+_real_run_git: Callable[..., subprocess.CompletedProcess[str]] = run_git_in_repo
+_MODULES: tuple[Any, ...] = (destructive_git, remote_branch_proof, branch_delete_decision)
 
 
-def _done(returncode: int = 0, stdout: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
+class _Spy:
+    """The real git, recording every call; ``fail`` makes one verb return exit 128."""
 
-
-class _FakeGit:
-    """Every named branch is tracked at ``_TIP`` and merged; ls-remote agrees."""
-
-    def __init__(self, names: list[str], *, merged_fails: bool = False) -> None:
+    def __init__(self, fail: str | None = None) -> None:
         self.calls: list[tuple[str, ...]] = []
-        self._names = names
-        self._merged_fails = merged_fails
-
-    def _listing(self) -> str:
-        rows = [f"{_TIP} commit refs/remotes/origin/{name}" for name in self._names]
-        rows.append(f"{_TIP} commit refs/remotes/origin/main")
-        rows.append(f"{_LINE_TIP} commit refs/remotes/origin/release/x")
-        rows.append(f"{_TIP} commit refs/heads/main")
-        return "".join(f"{row}\n" for row in rows)
+        self._fail = fail
 
     def __call__(self, cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append(args)
-        if args[0] == "rev-parse":
-            return _done(0, f"{cwd}\n")
-        if args[0] == "ls-remote":
-            # The remote default is live at its tracking tip (Plan 00626 confirms it).
-            live = [*self._names, "main"]
-            return _done(0, "".join(f"{_TIP}\trefs/heads/{n}\n" for n in live))
-        if args[0] == "for-each-ref" and any(a.startswith("--merged") for a in args):
-            if self._merged_fails:
-                return _done(128)
-            named = [a for a in args if a.startswith("refs/remotes/origin/")]
-            return _done(0, "".join(f"{ref}\n" for ref in named))
-        if args[0] == "for-each-ref":
-            return _done(0, self._listing())
-        if args[:2] == ("remote", "get-url"):
-            # One URL for fetch and push: the push side needs no listing of its own.
-            return _done(0, "git@example.invalid:o/r.git\n")
-        raise AssertionError(f"unexpected git call {args}")
+        if self._fail is not None and args[0] == self._fail:
+            return subprocess.CompletedProcess(args=[], returncode=128, stdout="", stderr="")
+        return _real_run_git(cwd, *args, **kwargs)
 
-    def count(self, verb: str) -> int:
-        return sum(1 for call in self.calls if call[0] == verb)
+    def count(self, verb: str, flag: str | None = None) -> int:
+        return sum(1 for c in self.calls if c[0] == verb and (flag is None or flag in c))
 
 
 @pytest.fixture
-def install(monkeypatch: pytest.MonkeyPatch) -> Callable[[_FakeGit], _FakeGit]:
-    def _install(fake: _FakeGit) -> _FakeGit:
-        monkeypatch.setattr(destructive_git, "run_git", fake)
-        monkeypatch.setattr(remote_branch_proof, "run_git", fake)
-        monkeypatch.setattr(remote_refs, "run_git", fake)
-        monkeypatch.setattr(
-            destructive_git,
-            "resolve_remote_default_branch",
-            lambda _config, _directory, **_remote: "main",
-        )
-        # The fake git cannot answer ``ls-remote --symref``; the live default has its own
-        # real-git tests (test_remote_branch_proof_live_default.py).
-        monkeypatch.setattr(
-            remote_branch_proof,
-            "live_remote_default",
-            lambda _directory, _remote, **_budget: ("main", ""),
-        )
-        return fake
+def spy(monkeypatch: pytest.MonkeyPatch) -> Callable[[str | None], _Spy]:
+    def _install(fail: str | None = None) -> _Spy:
+        recorder = _Spy(fail)
+        for module in _MODULES:
+            monkeypatch.setattr(module, "run_git", recorder)
+        return recorder
 
     return _install
 
 
-def test_forty_branches_cost_one_ls_remote_and_one_for_each_ref_per_target(
-    install: Callable[[_FakeGit], _FakeGit], tmp_path: Path
+def _merged_branches(clone: Path, count: int) -> list[str]:
+    """``count`` branches at main's tip (so ancestors of it), pushed in one push."""
+    names = [f"b{i}" for i in range(count)]
+    run_git(clone, "push", "origin", *[f"main:refs/heads/{n}" for n in names])
+    run_git(clone, "fetch", "origin")
+    return names
+
+
+def test_forty_branches_cost_one_live_listing_and_one_ref_read(
+    clone: Path, spy: Callable[[str | None], _Spy]
 ) -> None:
-    few = install(_FakeGit(["b0", "b1"]))
-    assert _handler().handle(_input("git push origin --delete b0 b1", tmp_path)).decision == (
-        "allow"
+    few_names = _merged_branches(clone, 2)
+    few = spy(None)
+    command = "git push origin --delete " + " ".join(few_names)
+    assert _handler().handle(_input(command, clone)).decision == "allow"
+    names = _merged_branches(clone, 40)
+    many = spy(None)
+    assert (
+        _handler().handle(_input("git push origin --delete " + " ".join(names), clone)).decision
+        == "allow"
     )
-    names = [f"b{i}" for i in range(40)]
-    many = install(_FakeGit(names))
-    command = "git push origin --delete " + " ".join(names)
-    assert _handler().handle(_input(command, tmp_path)).decision == "allow"
-    assert many.count("ls-remote") == 1
-    assert many.count("merge-base") == 0
-    assert many.count("rev-parse") == 1  # the top level, resolved once for all 40
-    # Targets: origin/main and origin/release/x (never the local main, Plan 00626) --
-    # plus one listing call.
-    assert many.count("for-each-ref") == few.count("for-each-ref") == 3
+    assert many.count("ls-remote", "--heads") == few.count("ls-remote", "--heads") == 1
+    assert many.count("ls-remote") == few.count("ls-remote")
+    assert many.count("rev-parse", "--show-toplevel") == 1  # resolved once for all 40
+    # Each branch's ancestry is its own local probe (no network); the remote is read once.
+    assert many.count("for-each-ref") == few.count("for-each-ref")
 
 
-def test_forty_branches_are_judged_within_the_dispatch_budget(
-    install: Callable[[_FakeGit], _FakeGit], tmp_path: Path
-) -> None:
-    names = [f"b{i}" for i in range(40)]
-    install(_FakeGit(names))
+def test_forty_branches_are_judged_within_the_dispatch_budget(clone: Path) -> None:
+    names = _merged_branches(clone, 40)
     command = "git push origin --delete " + " ".join(names)
     started = time.monotonic()
-    result = _handler().handle(_input(command, tmp_path))
+    result = _handler().handle(_input(command, clone))
     elapsed_ms = (time.monotonic() - started) * 1000
-    assert result.decision == "allow"
+    assert result.decision == "allow", result.reason
     assert elapsed_ms < Timeout.HOOK_DISPATCH
 
 
-def test_a_for_each_ref_failure_denies(
-    install: Callable[[_FakeGit], _FakeGit], tmp_path: Path
-) -> None:
-    install(_FakeGit(["b0"], merged_fails=True))
-    result = _handler().handle(_input("git push origin --delete b0", tmp_path))
+def test_a_for_each_ref_failure_denies(clone: Path, spy: Callable[[str | None], _Spy]) -> None:
+    names = _merged_branches(clone, 1)
+    spy("for-each-ref")
+    result = _handler().handle(_input(f"git push origin --delete {names[0]}", clone))
     assert result.decision == "deny"
-    assert "`b0`" in (result.reason or "")
+    assert "Not deleted:" in (result.reason or "")
 
 
-def test_a_failed_listing_denies(
-    install: Callable[[_FakeGit], _FakeGit], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    fake = install(_FakeGit(["b0"]))
-
-    def failing(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if args[0] == "for-each-ref":
-            fake.calls.append(args)
-            return _done(128)
-        return fake(cwd, *args, **kwargs)
-
-    monkeypatch.setattr(destructive_git, "run_git", failing)
-    monkeypatch.setattr(remote_branch_proof, "run_git", failing)
-    monkeypatch.setattr(remote_refs, "run_git", failing)
-    result = _handler().handle(_input("git push origin --delete b0", tmp_path))
+def test_a_failed_live_listing_denies(clone: Path, spy: Callable[[str | None], _Spy]) -> None:
+    names = _merged_branches(clone, 1)
+    spy("ls-remote")
+    result = _handler().handle(_input(f"git push origin --delete {names[0]}", clone))
     assert result.decision == "deny"
-    assert "`b0`" in (result.reason or "")

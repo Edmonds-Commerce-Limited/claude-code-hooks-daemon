@@ -92,19 +92,20 @@ def _branch_exists(tree: ScratchTree) -> bool:
 
 
 class TestPatchEquivalentBranch:
-    def test_a_cherry_picked_branch_with_scratch_is_disposed_and_reaped(
+    def test_a_cherry_picked_branch_with_scratch_is_kept_not_disposed(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
+        """Disposal needs the tip itself merged into the remote default (Plan 00665 O10)."""
         _cherry_pick_onto_main(tree)
         _write_scratch(tree)
 
         rc = _reap(tree)
 
         out = capsys.readouterr().out
-        assert rc == 0, out
-        assert not _worktree(tree).exists(), out
-        assert not _branch_exists(tree), out
-        assert "permanent" in out, out
+        assert rc == 1, out
+        assert (_worktree(tree) / "untracked" / "scratch" / "notes.md").exists(), out
+        assert _branch_exists(tree), out
+        assert "not proven merged" in out, out
 
     def test_one_patch_not_upstream_keeps_the_worktree(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
@@ -124,19 +125,18 @@ class TestPatchEquivalentBranch:
 
 
 class TestRemoteHeldBranch:
-    def test_a_tip_another_remote_branch_holds_is_archived_and_reaped(
+    def test_a_tip_another_remote_branch_holds_is_not_merged_and_is_kept(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
         git(_main(tree), "push", "-q", "origin", f"{_NAME}:refs/heads/ci/token-failover")
         git(_main(tree), "fetch", "-q", "origin")
         _write_scratch(tree)
 
-        rc = _reap(tree)
+        _reap(tree)
 
         out = capsys.readouterr().out
-        assert rc == 0, out
-        assert not _worktree(tree).exists(), out
-        assert not _branch_exists(tree), out
+        assert _worktree(tree).exists(), out
+        assert _branch_exists(tree), out
         assert "ci/token-failover" in git(_main(tree), "ls-remote", "origin")
 
 

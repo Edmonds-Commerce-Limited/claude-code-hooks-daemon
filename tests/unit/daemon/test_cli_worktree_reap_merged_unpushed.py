@@ -62,6 +62,8 @@ def repo(tmp_path: Path) -> Path:
     _commit(path, "f.txt", "one\ntwo, unpushed\n", "Second commit, never pushed")
     _git(path, "checkout", "main")
     _git(path, "merge", "--no-ff", "-m", f"Merge {_BRANCH}", _BRANCH)
+    # With a remote configured the default is proven only through its tracking ref.
+    _git(path, "push", "--quiet", "origin", "main")
     return path
 
 

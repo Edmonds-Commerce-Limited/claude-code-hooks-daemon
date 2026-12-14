@@ -45,6 +45,8 @@ from tests.signal_safety_net import install as install_signal_safety_net
 from tests.signal_safety_net import uninstall as uninstall_signal_safety_net
 from tests.source_tree_guard import assert_package_is_this_checkout
 from tests.support.git_fixtures import git_setup_timeout
+from tests.support.real_repo_fence import RealRepoFence, tmp_roots
+from tests.support.real_repo_fence import install as install_real_repo_fence
 
 __all__ = ["fresh_relay_build", "pytest_collection_modifyitems", "pytest_runtest_makereport"]
 
@@ -101,6 +103,32 @@ def no_refused_signal_left_behind(signal_safety_net: None) -> Generator[None, No
             "This test tried to signal a protected process and the refusal was "
             "caught instead of failing the test:\n" + "\n".join(violations)
         )
+
+
+@pytest.fixture(autouse=True, scope="session")
+def real_repo_fence(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Generator[RealRepoFence, None, None]:
+    """Refuse, for the whole session, any daemon action on a repository outside the tmp area.
+
+    A background hygiene run once deleted a real remote branch because a test left the
+    project root on the checkout pytest ran in. See ``tests/support/real_repo_fence.py``.
+    """
+    fence = RealRepoFence(tmp_roots(tmp_path_factory.getbasetemp()))
+    patch = pytest.MonkeyPatch()
+    install_real_repo_fence(patch, fence)
+    try:
+        yield fence
+    finally:
+        patch.undo()
+
+
+@pytest.fixture(autouse=True)
+def no_action_on_a_real_repository(real_repo_fence: RealRepoFence) -> Generator[None, None, None]:
+    """Fail a test in which the daemon, on any thread, tried to act on a real repository."""
+    real_repo_fence.drain()
+    yield
+    real_repo_fence.raise_if_violated()
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:

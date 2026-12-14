@@ -26,9 +26,8 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     render,
     worktree_blockers,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import DeleteDecision
 from claude_code_hooks_daemon.daemon.branch_safety import (
-    TIER_UNPROVEN,
-    BranchClassification,
     DeletionReport,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -79,11 +78,13 @@ def repo(tmp_path: Path) -> Path:
     return path
 
 
-def _merged(repo: Path, name: str) -> str:
+def _merged(repo: Path, name: str, *, publish: bool = True) -> str:
     _git(repo, "checkout", "-b", name)
     _commit(repo, f"{name.replace('/', '-')}.txt", f"{name}\n", f"Add {name}")
     _git(repo, "checkout", "main")
     _git(repo, "merge", "--no-ff", "-m", f"Merge {name}", name)
+    if publish:
+        _publish_default(repo)
     return _git(repo, "rev-parse", f"refs/heads/{name}").strip()
 
 
@@ -101,6 +102,16 @@ def _unproven(repo: Path, name: str) -> None:
     _git(repo, "checkout", "main")
 
 
+def _publish_default(repo: Path) -> None:
+    """Give ``repo`` a bare origin holding ``main`` as it is now, with its tracking ref fetched."""
+    bare = repo.parent / "origin.git"
+    if not bare.exists():
+        _git(repo.parent, "init", "--bare", "-b", "main", str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "push", "--quiet", "origin", "main")
+    _git(repo, "fetch", "--quiet", "origin")
+
+
 def _worktree(repo: Path, name: str) -> Path:
     path = repo.parent / f"wt-{name}"
     _git(repo, "worktree", "add", str(path), name)
@@ -114,8 +125,8 @@ class TestPolicy:
         assert policy_refusal("develop", _CONFIG, "main") is not None
         assert policy_refusal("feature", _CONFIG, "main") is None
 
-    def test_an_integration_line_is_judged_by_proof_not_refused_by_name(self) -> None:
-        assert policy_refusal("release/1.0", _CONFIG, "main") is None
+    def test_a_release_line_is_refused_by_name(self) -> None:
+        assert policy_refusal("release/1.0", _CONFIG, "main") is not None
 
     def test_merge_target_must_be_default_or_a_line(self) -> None:
         assert merge_target_qualifies("main", _CONFIG, "main") is True
@@ -172,13 +183,13 @@ class TestLockRegeneratedBlockers:
         path = _lock_pair_branch(repo, "f1", "svc/api", "composer.json", "composer.lock")
         (path / "svc/api/vendor/pkg").mkdir(parents=True)
         (path / "svc/api/vendor/pkg/a.php").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ()
 
     def test_without_the_lock_it_still_blocks(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f2", "svc/api", "composer.json", None)
         (path / "svc/api/vendor").mkdir(parents=True)
         (path / "svc/api/vendor/a.php").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ("svc/api/vendor/",)
+        assert worktree_blockers(path, _REGENERABLE) == ("svc/api/vendor/",)
 
     def test_a_vendor_dir_holding_a_tracked_file_still_blocks(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f3", "svc", "composer.json", "composer.lock")
@@ -187,19 +198,19 @@ class TestLockRegeneratedBlockers:
         _git(path, "add", "-f", "svc/vendor/mine.php")
         _git(path, "commit", "-m", "track a vendor file")
         (path / "svc/vendor/extra.php").write_text("y\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ("svc/vendor/extra.php",)
+        assert worktree_blockers(path, _REGENERABLE) == ("svc/vendor/extra.php",)
 
     def test_node_modules_at_depth_three_is_regenerable(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f4", "a/b/c", "package.json", "package-lock.json")
         (path / "a/b/c/node_modules/x").mkdir(parents=True)
         (path / "a/b/c/node_modules/x/i.js").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ()
 
     def test_a_vendor_dir_holding_a_nested_git_clone_still_blocks(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f6", "svc", "composer.json", "composer.lock")
         (path / "svc/vendor/pkg/.git").mkdir(parents=True)
         (path / "svc/vendor/pkg/a.php").write_text("x\n", encoding="utf-8")
-        blockers = worktree_blockers(path, [])
+        blockers = worktree_blockers(path, _REGENERABLE)
         assert blockers
         assert all(b.startswith("svc/vendor/") for b in blockers)
 
@@ -208,14 +219,14 @@ class TestLockRegeneratedBlockers:
         gem = _track_beside_bundle(path)
         gem.mkdir(parents=True)
         (gem / "foo.rb").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ()
 
     def test_a_bundler_git_gem_clone_five_levels_down_still_blocks(self, repo: Path) -> None:
         path = _lock_pair_branch(repo, "f8", "svc", "Gemfile", "Gemfile.lock", _BUNDLE_IGNORE)
         gem = _track_beside_bundle(path)
         (gem / ".git").mkdir(parents=True)
         (gem / "foo.rb").write_text("x\n", encoding="utf-8")
-        blockers = worktree_blockers(path, [])
+        blockers = worktree_blockers(path, _REGENERABLE)
         assert blockers
         assert all(b.startswith("svc/vendor/bundle/") for b in blockers)
 
@@ -250,7 +261,7 @@ class TestLockRegeneratedBlockers:
         _git(path, "commit", "-m", "ignore logs")
         (path / "notes.log").write_text("x\n", encoding="utf-8")
         with patch.object(branch_cleanup, "_lock_regenerated") as lock_regenerated:
-            blockers = worktree_blockers(path, [])
+            blockers = worktree_blockers(path, _REGENERABLE)
         lock_regenerated.assert_not_called()
         assert blockers == ("notes.log",)
 
@@ -258,7 +269,7 @@ class TestLockRegeneratedBlockers:
         path = _lock_pair_branch(repo, "f5", "svc", "composer.json", "composer.lock")
         (path / "untracked/scratch").mkdir(parents=True)
         (path / "untracked/scratch/n.md").write_text("x\n", encoding="utf-8")
-        assert worktree_blockers(path, []) == ("untracked/scratch/",)
+        assert worktree_blockers(path, _REGENERABLE) == ("untracked/scratch/",)
 
 
 class TestWorktreeBlockers:
@@ -277,35 +288,28 @@ class TestWorktreeBlockers:
         (build / "hooks-screen-x86_64-unknown-linux-musl").write_text("x\n", encoding="utf-8")
         return path
 
-    def test_screen_build_output_is_not_a_blocker_in_a_self_install(self, repo: Path) -> None:
+    def test_the_daemons_own_runtime_stores_are_never_let_through(self, repo: Path) -> None:
+        """The self-install runtime list is advice: it holds files that are not rebuilt."""
         path = self._feat_with_screen_build(repo)
-        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
-            assert worktree_blockers(path, _REGENERABLE) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ("untracked/screen-build/",)
 
-    def test_screen_build_output_blocks_in_a_client_project(self, repo: Path) -> None:
-        path = self._feat_with_screen_build(repo)
-        with patch.object(branch_cleanup, "is_self_install_mode", return_value=False):
-            assert worktree_blockers(path, _REGENERABLE) == ("untracked/screen-build/",)
-
-    def test_the_staleness_cache_is_not_a_blocker_in_a_self_install(self, repo: Path) -> None:
+    def test_the_staleness_cache_is_a_blocker_too(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
         (path / "untracked" / "contract_staleness_cache.json").write_text("{}\n", encoding="utf-8")
-        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
-            assert worktree_blockers(path, _REGENERABLE) == ()
+        assert worktree_blockers(path, _REGENERABLE) == ("untracked/contract_staleness_cache.json",)
 
-    def test_a_sibling_of_the_build_output_still_blocks(self, repo: Path) -> None:
+    def test_a_sibling_of_the_build_output_blocks(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         (path / "untracked" / "screen-build-notes").mkdir(parents=True)
         (path / "untracked" / "screen-build-notes" / "n.md").write_text("x\n", encoding="utf-8")
         (path / "untracked" / "screen-build.md").write_text("x\n", encoding="utf-8")
-        with patch.object(branch_cleanup, "is_self_install_mode", return_value=True):
-            assert worktree_blockers(path, _REGENERABLE) == (
-                "untracked/screen-build-notes/",
-                "untracked/screen-build.md",
-            )
+        assert worktree_blockers(path, _REGENERABLE) == (
+            "untracked/screen-build-notes/",
+            "untracked/screen-build.md",
+        )
 
     def test_scratch_notes_block(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
@@ -376,8 +380,9 @@ class TestWorktreeBlockers:
         (deep / "notes.md").write_text("x\n", encoding="utf-8")
         assert worktree_blockers(path, _REGENERABLE) == ("untracked/scratch/",)
 
-    def test_a_symlinked_store_matches_its_directory_glob(self, repo: Path, tmp_path: Path) -> None:
-        """``untracked/lsp-venv/`` covers a symlink of that name (Task 3.3)."""
+    def test_a_symlink_keeps_the_worktree_even_when_a_glob_names_it(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
@@ -386,25 +391,22 @@ class TestWorktreeBlockers:
         (store / "python").write_text("x\n", encoding="utf-8")
         (path / "untracked" / "lsp-venv").symlink_to(store)
         (path / "untracked" / "gone-venv").symlink_to(tmp_path / "missing")
-        assert worktree_blockers(path, ["untracked/lsp-venv/", "untracked/gone-venv/"]) == ()
+        found = worktree_blockers(path, [])
+        assert any("lsp-venv" in each for each in found)
+        assert any("gone-venv" in each for each in found)
 
-    def test_a_symlink_to_a_directory_the_globs_do_not_name_is_not_a_blocker(
+    def test_a_symlink_to_a_directory_outside_is_a_blocker(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        """Removal only unlinks a symlink; its target outside the worktree survives."""
         _git(repo, "branch", "feat")
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
         outside = tmp_path / "outside-dir"
         outside.mkdir()
-        (outside / "keep.txt").write_text("x\n", encoding="utf-8")
         (path / "untracked" / "notes").symlink_to(outside)
-        assert worktree_blockers(path, ["untracked/lsp-venv/"]) == ()
-        _git(repo, "worktree", "remove", str(path))
-        assert not path.exists()
-        assert (outside / "keep.txt").read_text(encoding="utf-8") == "x\n"
+        assert worktree_blockers(path, []) != ()
 
-    def test_a_seeded_symlink_to_a_file_outside_is_not_a_blocker(
+    def test_a_seeded_symlink_to_a_file_outside_is_a_blocker(
         self, repo: Path, tmp_path: Path
     ) -> None:
         (repo / ".claude").mkdir()
@@ -417,7 +419,7 @@ class TestWorktreeBlockers:
         target = tmp_path / "shared.cfg"
         target.write_text("x\n", encoding="utf-8")
         (path / ".claude" / "seeded.cfg").symlink_to(target)
-        assert worktree_blockers(path, _REGENERABLE) == ()
+        assert worktree_blockers(path, _REGENERABLE) != ()
 
     def test_a_real_ignored_file_beside_a_symlink_still_blocks(
         self, repo: Path, tmp_path: Path
@@ -427,7 +429,7 @@ class TestWorktreeBlockers:
         (path / "untracked" / "scratch").mkdir(parents=True)
         (path / "untracked" / "scratch" / "notes.md").write_text("x\n", encoding="utf-8")
         (path / "untracked" / "link").symlink_to(tmp_path)
-        assert worktree_blockers(path, _REGENERABLE) == ("untracked/scratch/",)
+        assert worktree_blockers(path, _REGENERABLE) == ("untracked/link/", "untracked/scratch/")
 
 
 class TestCleanupAfterMerge:
@@ -438,7 +440,7 @@ class TestCleanupAfterMerge:
         report = cleanup_after_merge(repo, ["feat"], config=_CONFIG, target="main", mode="act")
         assert report.deleted == ("feat",)
         assert "feat" not in _branches(repo)
-        assert f"feat at {tip[:12]}, held by main" in report.commands
+        assert f"feat at {tip[:12]}, held by origin/main" in report.commands
         assert not any("git branch" in line or "git push" in line for line in report.commands)
 
     def test_advise_deletes_nothing_and_names_the_command(self, repo: Path) -> None:
@@ -459,11 +461,12 @@ class TestCleanupAfterMerge:
         assert path.is_dir()
         assert f"git worktree remove {path}" in report.commands
 
-    def test_patch_equivalent_points_at_the_sweep(self, repo: Path) -> None:
+    def test_a_patch_equivalent_branch_is_not_deleted(self, repo: Path) -> None:
         _patch_equivalent(repo, "picked")
+        _publish_default(repo)
         report = cleanup_after_merge(repo, ["picked"], config=_CONFIG, target="main", mode="act")
         assert report.deleted == ()
-        assert daemon_cli_command_for_docs("branch-sweep", "--clean", "--apply") in report.commands
+        assert "picked" in _branches(repo)
 
     def test_an_exempt_branch_is_skipped(self, repo: Path) -> None:
         _merged(repo, "users/alice")
@@ -474,10 +477,8 @@ class TestCleanupAfterMerge:
         assert report.skipped
 
     def test_the_remote_delete_is_pointed_at_never_run(self, repo: Path, tmp_path: Path) -> None:
-        bare = tmp_path / "remote.git"
-        _git(tmp_path, "init", "--quiet", "--bare", str(bare))
-        _git(repo, "remote", "add", "origin", str(bare))
         _merged(repo, "feat")
+        bare = tmp_path / "origin.git"
         _git(repo, "push", "--quiet", "origin", "feat")
         report = cleanup_after_merge(repo, ["feat"], config=_CONFIG, target="main", mode="act")
         assert any("origin/feat is not proven" in c for c in report.commands)
@@ -496,14 +497,11 @@ class TestCleanupAfterMerge:
         assert "release/1" in _branches(repo)
         assert any("integration line" in line for line in report.skipped)
 
-    def test_a_line_merged_into_the_default_is_deleted_with_its_report_line(
-        self, repo: Path
-    ) -> None:
-        tip = _merged(repo, "release/1")
+    def test_a_line_merged_into_the_default_is_kept(self, repo: Path) -> None:
+        _merged(repo, "release/1")
         report = cleanup_after_merge(repo, ["release/1"], config=_CONFIG, target="main", mode="act")
-        assert report.deleted == ("release/1",)
-        assert f"release/1 at {tip[:12]}, held by main" in report.commands
-        assert "release/1" not in _branches(repo)
+        assert report.deleted == ()
+        assert "release/1" in _branches(repo)
 
     def test_the_resolved_default_is_never_deleted_when_the_target_is_a_line(
         self, repo: Path
@@ -528,19 +526,18 @@ class TestCleanSweep:
         assert "feat" in _branches(repo)
         assert any("feat" in line for line in report.commands)
 
-    def test_merged_reports_a_holder_and_patch_equivalent_keeps_its_restore_line(
+    def test_merged_reports_a_holder_and_a_patch_equivalent_branch_stays(
         self, repo: Path, tmp_path: Path
     ) -> None:
         feat_tip = _merged(repo, "feat")
         _patch_equivalent(repo, "picked")
-        picked_tip = _git(repo, "rev-parse", "refs/heads/picked").strip()
+        _publish_default(repo)
         _unproven(repo, "novel")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
-        assert set(report.deleted) == {"feat", "picked"}
-        assert "novel" in _branches(repo)
-        assert f"feat at {feat_tip[:12]}, held by main" in report.commands
-        assert f"git branch picked {picked_tip}" in report.commands
-        assert not any(line.startswith("git branch feat") for line in report.commands)
+        assert report.deleted == ("feat",)
+        assert {"novel", "picked"} <= _branches(repo)
+        assert f"feat at {feat_tip[:12]}, held by origin/main" in report.commands
+        assert not any(line.startswith("git branch") for line in report.commands)
 
     def test_a_young_branch_at_an_older_main_commit_is_never_deleted(
         self, repo: Path, tmp_path: Path
@@ -565,29 +562,55 @@ class TestCleanSweep:
         assert report.deleted == ()
         assert {"release/1", "release/2"} <= _branches(repo)
 
-    def test_removes_a_clean_worktree_with_only_regenerable_files(
+    def test_removes_a_clean_worktree_with_nothing_ignored(
         self, repo: Path, tmp_path: Path
     ) -> None:
         _merged(repo, "feat")
+        _publish_default(repo)
+        path = _worktree(repo, "feat")
+        report = clean_sweep(repo, _CONFIG, dry_run=False)
+        assert report.removed_worktrees == (path,)
+        assert not path.exists()
+        assert report.deleted == ("feat",)
+
+    def test_removes_a_worktree_holding_top_level_cache_output(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """A known regenerable top-level directory goes with a default-proven worktree."""
+        _merged(repo, "feat")
+        _publish_default(repo)
         path = _worktree(repo, "feat")
         (path / "__pycache__").mkdir()
         (path / "__pycache__" / "x.pyc").write_bytes(b"x")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
         assert report.removed_worktrees == (path,)
         assert not path.exists()
-        assert report.deleted == ("feat",)
 
-    def test_disposes_the_untracked_leftovers_of_a_merged_worktree(
+    def test_keeps_a_merged_worktree_holding_a_non_regenerable_ignored_file(
         self, repo: Path, tmp_path: Path
     ) -> None:
+        """Plan 00665 O10: only regenerable output and expired scratch go with a worktree."""
         _merged(repo, "feat")
+        _publish_default(repo)
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
         (path / "untracked" / "notes.md").write_text("keep\n", encoding="utf-8")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
-        assert report.removed_worktrees == (path,)
-        assert report.deleted == ("feat",)
-        assert not path.exists()
+        assert report.removed_worktrees == ()
+        assert report.deleted == ()
+        assert (path / "untracked" / "notes.md").read_text(encoding="utf-8") == "keep\n"
+        assert any(line.startswith("feat") and "notes.md" in line for line in report.skipped)
+
+    def test_keeps_a_worktree_of_a_branch_merged_only_into_the_local_default(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """Removing a worktree needs the REMOTE default to hold the tip, read at the removal."""
+        _merged(repo, "feat", publish=False)
+        path = _worktree(repo, "feat")
+        report = clean_sweep(repo, _CONFIG, dry_run=False)
+        assert report.removed_worktrees == ()
+        assert path.exists()
+        assert "feat" in _branches(repo)
 
     def test_blockers_are_capped_with_a_count(self, repo: Path, tmp_path: Path) -> None:
         _merged(repo, "feat")
@@ -698,10 +721,12 @@ class TestFailuresAndEdges:
     ) -> None:
         _merged(repo, "feat")
 
-        def unproven(_repo: Path, name: str, **_kwargs: object) -> BranchClassification:
-            return BranchClassification(name=name, tier=TIER_UNPROVEN, detail="nope")
+        def unproven(
+            _repo: Path, _config: BranchesConfig, _default: str, names: list[str], **_kw: object
+        ) -> dict[str, DeleteDecision]:
+            return {n: DeleteDecision(n, False, refusal="nope", unproven=True) for n in names}
 
-        monkeypatch.setattr(branch_cleanup, "classify_branch", unproven)
+        monkeypatch.setattr(branch_cleanup, "decide_local_batch", unproven)
         report = clean_sweep(repo, _CONFIG, dry_run=False)
         assert report.deleted == ()
         assert report.skipped == ("feat: nope",)
@@ -728,7 +753,7 @@ class TestFailuresAndEdges:
         bare = tmp_path / "remote.git"
         _git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(bare))
         _git(repo, "remote", "add", "origin", str(bare))
-        _merged(repo, "feat")
+        _merged(repo, "feat", publish=False)
         _git(repo, "push", "--quiet", "origin", "feat")
         # Merged only into the LOCAL main, which the remote does not have: the remote
         # copy is the only one there, so no delete line is printed (Plan 00626).
@@ -752,10 +777,10 @@ class TestDeleteIfMerged:
         tip = _merged(repo, "feat")
         report = branch_cleanup.delete_if_merged(repo, "feat", config=_CONFIG, default="main")
         assert report.deleted == ("feat",)
-        assert report.commands == (f"feat at {tip[:12]}, held by main",)
+        assert report.commands == (f"feat at {tip[:12]}, held by origin/main",)
         assert "feat" not in _branches(repo)
 
-    def test_a_branch_merged_into_an_integration_line_is_deleted(self, repo: Path) -> None:
+    def test_a_branch_merged_only_into_an_integration_line_is_kept(self, repo: Path) -> None:
         _git(repo, "checkout", "-b", "release/1")
         _git(repo, "checkout", "main")
         _unproven(repo, "feat")
@@ -763,24 +788,28 @@ class TestDeleteIfMerged:
         _git(repo, "merge", "--no-ff", "-m", "Merge feat", "feat")
         _git(repo, "checkout", "main")
         report = branch_cleanup.delete_if_merged(repo, "feat", config=_CONFIG, default="main")
-        assert report.deleted == ("feat",)
+        assert report.deleted == ()
+        assert "feat" in _branches(repo)
 
-    def test_a_line_merged_into_the_default_is_deleted(self, repo: Path) -> None:
-        tip = _merged(repo, "release/1")
+    def test_a_line_merged_into_the_default_is_kept(self, repo: Path) -> None:
+        _merged(repo, "release/1")
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
-        assert report.deleted == ("release/1",)
-        assert report.commands == (f"release/1 at {tip[:12]}, held by main",)
-        assert "release/1" not in _branches(repo)
+        assert report.deleted == ()
+        assert "release/1" in _branches(repo)
 
-    def test_an_unmerged_line_is_refused_as_not_yet_merged_into_the_default(
-        self, repo: Path
-    ) -> None:
+    def test_an_unmerged_line_is_refused_as_protected(self, repo: Path) -> None:
         _unproven(repo, "release/1")
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
         assert report.deleted == ()
         assert "release/1" in _branches(repo)
-        assert "integration line" in report.skipped[0]
-        assert "not yet merged into" in report.skipped[0]
+        assert "integration line not yet merged" in report.skipped[0]
+
+    def test_an_unmerged_work_branch_is_refused_as_not_merged(self, repo: Path) -> None:
+        _unproven(repo, "feat")
+        report = branch_cleanup.delete_if_merged(repo, "feat", config=_CONFIG, default="main")
+        assert report.deleted == ()
+        assert "feat" in _branches(repo)
+        assert "not merged" in report.skipped[0]
 
     def test_a_line_merged_only_into_another_line_is_refused(self, repo: Path) -> None:
         _unproven(repo, "release/1")
@@ -790,7 +819,6 @@ class TestDeleteIfMerged:
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
         assert report.deleted == ()
         assert {"release/1", "release/2"} <= _branches(repo)
-        assert "not yet merged into" in report.skipped[0]
 
     def test_a_patch_equivalent_line_is_not_deleted(self, repo: Path) -> None:
         _patch_equivalent(repo, "release/1")

@@ -42,6 +42,14 @@ POOL_PARK_CLAUSE: Final[str] = (
 )
 
 
+#: What every text that lists ways to work says about a checkout with no branch.
+POOL_DETACHED_CLAUSE: Final[str] = (
+    "a detached checkout (`git worktree add --detach`, `git worktree add -d`, "
+    "`git worktree add` with no branch, `git switch --detach`, `git checkout --detach`) "
+    "is read-only only (tests, reviews); author on a branch"
+)
+
+
 def local_fix_routes(name: str, target: str | None, vote_command: str) -> str:
     """The fix for an unmerged branch no remote holds: local routes only, nothing published.
 

@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import (
     BRANCH_LIMIT_PRINCIPLE,
     POOL_DELETE_CONDITION,
+    POOL_DETACHED_CLAUSE,
     POOL_PARK_CLAUSE,
     VOTE_REQUEST_LINE,
 )
@@ -82,11 +83,14 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     unstarted_names,
 )
 from claude_code_hooks_daemon.core.branch_stacks import (
+    LedgerCharge,
     WorkStack,
     WorkUnit,
     group_stacks,
+    ledger_charge,
     read_tip_ancestry,
     stack_line,
+    unreadable_ledger_reason,
 )
 from claude_code_hooks_daemon.core.branch_stacks import open_work_charge as charge_streams
 from claude_code_hooks_daemon.core.holder_refs import local_patterns
@@ -94,7 +98,7 @@ from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, matches
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import SEE_UNTRACKED, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
 logger = logging.getLogger(__name__)
@@ -869,7 +873,8 @@ def _cap_lines(
         f"Open work branches: {open_count} (cap {config.effective_wip_cap()}; a stack of "
         f"dependent branches counts once up to branches.wip.stack_max_depth "
         f"{config.wip.stack_max_depth}). Finish (merge) one, {POOL_PARK_CLAUSE}, or delete "
-        f"it ({POOL_DELETE_CONDITION}), before starting another:"
+        f"it ({POOL_DELETE_CONDITION}), before starting another. Note that "
+        f"{POOL_DETACHED_CLAUSE}:"
     ]
     park = daemon_cli_command_for_docs("branch-park")
     fixes: list[str] = []
@@ -1360,7 +1365,7 @@ def _worktree_clean(worktree: Path | None, timeout: float) -> bool:
     """
     if worktree is None:
         return True
-    result = run_git(worktree, "status", "--porcelain", timeout=timeout)
+    result = run_git(worktree, "status", "--porcelain", SEE_UNTRACKED, timeout=timeout)
     return result.returncode == 0 and not result.stdout.strip()
 
 
@@ -1403,6 +1408,12 @@ def _pool_groups(
     work_refs = [ref for ref in work_refs if ref.refname not in stubs]
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
     return _work_groups(work_refs, merged, labels, carried)
+
+
+def _ledger_of(repo: Path, config: BranchesConfig, open_groups: list[_Work]) -> LedgerCharge:
+    """What the active-wip ledger adds to the open count (the local copy; never fatal)."""
+    counted = {name for work in open_groups for name in work.names}
+    return ledger_charge(repo, config.remote, counted)
 
 
 def _open_stacks(
@@ -1454,13 +1465,22 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
-    counts = {pool: len(works) for pool, works in groups.items()}
+    ledger = _ledger_of(repo, config, groups[Pool.OPEN])
+    # The ledger charges a ledgered branch to the open pool, so no other pool counts it too.
+    counts = {
+        pool: sum(1 for work in works if not set(work.names) & ledger.names)
+        for pool, works in groups.items()
+    }
     # A standing keep leaves the merged COUNT only; the branch stays a member of the pool,
     # as it is in the sweep's inventory (see work_pools).
-    counts[Pool.MERGED] = len(
-        _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
+    counts[Pool.MERGED] = sum(
+        1
+        for work in _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
+        if not set(work.names) & ledger.names
     )
-    counts[Pool.OPEN] = charge_streams(stacks, config.wip.stack_max_depth)
+    counts[Pool.OPEN] = charge_streams(
+        stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra
+    )
     return PoolsReading(groups, counts, stacks)
 
 
@@ -1548,7 +1568,10 @@ def creation_report(
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
-    open_count = charge_streams(stacks, config.wip.stack_max_depth)
+    ledger = _ledger_of(repo, config, groups)
+    open_count = charge_streams(stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra)
+    # An unreadable ledger leaves the held count unknown: creation fails CLOSED on it.
+    ledger_blind = config.wip.mode != "off" and ledger.unreadable
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
     open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
     duplicates = (
@@ -1577,6 +1600,7 @@ def creation_report(
     )
     if not (
         over_cap
+        or ledger_blind
         or duplicates
         or blocking
         or noisy
@@ -1603,6 +1627,15 @@ def creation_report(
             for work in duplicates[:DUPLICATE_LIST_LIMIT]
         )
         sections.append(ReportSection(None, False, True, duplicate_lines))
+    if ledger_blind:
+        sections.append(
+            ReportSection(
+                RuleID.BRANCH_WIP_CAP,
+                config.wip.mode == "block",
+                True,
+                (unreadable_ledger_reason(ledger),),
+            )
+        )
     if over_cap:
         lines, fixes = _cap_lines(groups, stacks, open_count, config, moment, worktrees)
         sections.append(

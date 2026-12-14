@@ -23,6 +23,19 @@ def no_team_session(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def worktree_record_holds_no_unique_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read every canned worktree's own record as holding no commit another ref lacks.
+
+    The unique-commit check asks git about the registration's admin directory, which a
+    fake-git test (a made-up ``/repo``) does not have. Its real behaviour is tested in
+    ``test_worktree_side`` and in the real-git reap tests.
+    """
+    from claude_code_hooks_daemon.core import worktree_reaping
+
+    monkeypatch.setattr(worktree_reaping, "unique_commit_reason", lambda *_a, **_k: None)
+
+
+@pytest.fixture
 def default_branch_is_main(monkeypatch: pytest.MonkeyPatch) -> None:
     """Resolve the default branch to ``main`` for tests that fake git behind a made-up path.
 

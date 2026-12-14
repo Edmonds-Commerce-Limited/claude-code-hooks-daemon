@@ -498,6 +498,9 @@ class Priority:
     # ALLOW never ends the chain).
     BRANCH_POOL_PRESSURE_ADVISOR = 20
 
+    # Plan 00665: a commit on a detached HEAD is refused (a terminal deny).
+    DETACHED_HEAD_COMMIT_GUARD = 22
+
     # Plan 00602: judges a foreground Bash call's length by shape. Same band
     # as the other Bash workflow guards; it shares no shapes with them.
     LONG_RUNNING_COMMAND_GUARD = 40

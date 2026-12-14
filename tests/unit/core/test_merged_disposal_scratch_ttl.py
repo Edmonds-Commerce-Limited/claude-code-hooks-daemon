@@ -51,7 +51,7 @@ def worktree(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
 
 
 def _blockers(wt: Path) -> tuple[str, ...]:
-    return ("untracked/",)
+    return ("untracked/scratch/",)
 
 
 def _disposable(
@@ -66,6 +66,7 @@ def _run(wt: Path, tmp_path: Path, *, now: float | None = None) -> Disposal:
     return dispose_leftovers(
         wt,
         events_path=tmp_path / "e.jsonl",
+        prove_merged=lambda _worktree: None,
         process_cwds=lambda: {1: Path("/elsewhere")},
         scratch=_CONFIG,
         now=_later() if now is None else now,
@@ -132,16 +133,17 @@ class TestScratchOnlyWorktree:
         long = ScratchConfig(untracked_ttl={"scratch": "7d"})
         assert _disposable(worktree, scratch=long) is False
 
-    def test_a_symlink_out_of_scratch_is_removed_but_not_its_target(
+    def test_a_symlink_in_scratch_keeps_the_worktree_and_its_target(
         self, worktree: Path, tmp_path: Path
     ) -> None:
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "precious.txt").write_text("keep me")
-        (worktree / "untracked" / "scratch" / "s-x" / "link").symlink_to(outside)
+        link = worktree / "untracked" / "scratch" / "s-x" / "link"
+        link.symlink_to(outside)
         result = _run(worktree, tmp_path)
-        assert result.deleted is True
-        assert not (worktree / "untracked" / "scratch").exists()
+        assert result.deleted is False
+        assert link.is_symlink()
         assert (outside / "precious.txt").read_text() == "keep me"
 
 

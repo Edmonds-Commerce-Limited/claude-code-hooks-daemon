@@ -74,10 +74,11 @@ def _input(command: str, cwd: Path) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("branch", ["squashed", "picked"])
-def test_a_squash_merged_or_cherry_picked_remote_branch_may_be_deleted(
+def test_a_squash_merged_or_cherry_picked_remote_branch_is_not_merged(
     handler: DestructiveGitHandler, clone: Path, branch: str
 ) -> None:
-    assert handler.handle(_input(f"git push origin --delete {branch}", clone)).decision == "allow"
+    """Squash merges are banned: only ancestry proves a remote branch merged."""
+    assert handler.handle(_input(f"git push origin --delete {branch}", clone)).decision == "deny"
 
 
 def test_a_remote_branch_with_one_commit_main_never_took_is_denied(

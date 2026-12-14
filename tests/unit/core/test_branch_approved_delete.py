@@ -209,7 +209,6 @@ def _bus_answer(
 def test_a_thread_reply_deletes_the_branch_at_the_headline_tip(clone: Path, tip: str) -> None:
     removal = _run(clone, _thread_line(_headline(tip)))
     assert (removal.remote, removal.name, removal.tip) == ("origin", "pub", tip)
-    assert removal.holder == "keeper"
     assert "refs/heads/pub" not in _heads(clone)
     assert "refs/heads/keeper" in _heads(clone)
 
@@ -658,31 +657,37 @@ def test_the_delete_creates_no_ref(clone: Path, tip: str) -> None:
     assert _out(clone, "tag", "--list") == ""
 
 
-def test_a_branch_no_other_ref_holds_is_refused(clone: Path, tip: str) -> None:
+def test_the_approval_and_the_leased_delete_are_the_proof_no_holder_is_needed(
+    clone: Path, tip: str
+) -> None:
     run_git(clone, "push", "origin", "--delete", "keeper")
     run_git(clone, "fetch", "--prune", "origin")
-    with pytest.raises(ApprovalRefusedError, match="holds its tip"):
-        _run(clone, _thread_line(_headline(tip)))
-    assert "refs/heads/pub" in _heads(clone)
+    _run(clone, _thread_line(_headline(tip)))
+    assert "refs/heads/pub" not in _heads(clone)
 
 
-def test_a_tag_never_counts_as_the_holder(clone: Path, tip: str) -> None:
-    run_git(clone, "push", "origin", "--delete", "keeper")
-    run_git(clone, "fetch", "--prune", "origin")
-    run_git(clone, "tag", "kept", tip)
-    run_git(clone, "push", "origin", "kept")
-    with pytest.raises(ApprovalRefusedError, match="holds its tip"):
-        _run(clone, _thread_line(_headline(tip)))
-    assert "refs/heads/pub" in _heads(clone)
-
-
-def test_a_holder_that_moved_on_the_remote_is_refused(clone: Path, tip: str) -> None:
-    """The tracking ref says `keeper` holds the tip; the live remote disagrees."""
+def test_a_holder_that_moved_on_the_remote_does_not_matter(clone: Path, tip: str) -> None:
     origin = _out(clone, "remote", "get-url", "origin")
     main_sha = _out(clone, "rev-parse", "origin/main")
     run_git(clone, "--git-dir", origin, "update-ref", "refs/heads/keeper", main_sha)
-    with pytest.raises(ApprovalRefusedError, match="keeper"):
-        _run(clone, _thread_line(_headline(tip)))
+    _run(clone, _thread_line(_headline(tip)))
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_an_approval_that_names_no_full_tip_is_refused(clone: Path, tip: str) -> None:
+    short = approval_statement("origin", "pub", tip[:12])
+    line = VerifiedLine(
+        "team-a",
+        EVENT_ID,
+        "questions",
+        True,
+        "",
+        1,
+        body_sha256=statement_digest(short),
+        text=short,
+    )
+    with pytest.raises(ApprovalRefusedError, match="40-hex"):
+        _run(clone, line, tip=tip)
     assert "refs/heads/pub" in _heads(clone)
 
 

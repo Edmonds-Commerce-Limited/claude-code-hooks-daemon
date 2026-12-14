@@ -11,4 +11,4 @@ A branch published by accident whose content is held by another remote branch ca
 - Another remote branch, confirmed on the live remote, already holds the tip. A tag never counts.
 - Nothing is created: no backup branch, tag, archive or restore line.
 
-The refusal for an unmerged remote delete names this route next to the no-value verdict route. Merged branches and no-value verdicts are handled exactly as before.
+The refusal for an unmerged remote delete names this route next to the no-value verdict route. Merged branches and no-value verdicts are handled exactly as before. On v3.79 an unmerged remote branch had no route at all, even with the owner's approval, which is a reason to upgrade before relying on one.

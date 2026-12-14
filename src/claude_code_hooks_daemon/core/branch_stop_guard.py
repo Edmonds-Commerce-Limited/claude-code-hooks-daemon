@@ -64,6 +64,7 @@ from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_do
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     SEE_SUBMODULES,
+    SEE_UNTRACKED,
     load_meta_worktree_spec,
     parse_worktree_porcelain,
     read_blobs,
@@ -333,7 +334,7 @@ def _ephemeral_findings(
     commands = [f"on {shlex.quote(default)}: git merge --no-ff {name}"]
     if record.worktree is not None:
         commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
-    commands.append(f"git branch -d {name}")
+    commands.append(daemon_cli_command_for_docs("delete-branch", name))
     finding = StopFinding(
         record.name, StopCheck.EPHEMERAL_UNLANDED, record.local_tip or "", tuple(commands)
     )
@@ -348,7 +349,7 @@ def _merged_commands(
     commands: list[str] = []
     if remove_worktree and record.worktree is not None:
         commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
-    commands.append(f"git branch -d {name}")
+    commands.append(daemon_cli_command_for_docs("delete-branch", name))
     if record.remote_tip is not None:
         commands.append(f"git push {shlex.quote(remote)} --delete {name}")
     return tuple(commands)
@@ -397,7 +398,7 @@ def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
     if record.worktree is None:
         # A failed worktree listing says nothing about whether one exists.
         return False if record.worktree_known else None
-    result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES)
+    result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES, SEE_UNTRACKED)
     if result is None or result.returncode != 0:
         return None
     lines = result.stdout.splitlines()
@@ -804,7 +805,7 @@ def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
     if spec is None or not spec.worktree.is_dir():
         return ()
     findings: list[StopFinding] = []
-    result = budget.git(spec.worktree, "status", "--porcelain")
+    result = budget.git(spec.worktree, "status", "--porcelain", SEE_UNTRACKED)
     if result is not None and result.returncode == 0 and result.stdout.strip():
         findings.append(
             StopFinding(
@@ -1244,5 +1245,5 @@ def _unpushed_commands(
     return (
         f"on {shlex.quote(default)}: git merge --no-ff {name} && git push {remote} "
         f"{shlex.quote(default)}",
-        f"git branch -d {name}",
+        daemon_cli_command_for_docs("delete-branch", name),
     )

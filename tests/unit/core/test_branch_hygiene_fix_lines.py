@@ -349,6 +349,7 @@ _NO_REVIEWER_VERDICT = "unmerged content, and no reviewer verdict is on file: th
 _NOT_THE_CREATOR = "the seat is not the branch's creator, so it may not request its removal"
 EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
     (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work"): _NO_REVIEWER_VERDICT,
+    (RuleID.GIT_BRANCH_FORCE_DELETE, "hooks-daemon delete-branch work"): _NO_REVIEWER_VERDICT,
     (RuleID.BRANCH_DORMANT, "hooks-daemon delete-branch work2"): _NO_REVIEWER_VERDICT,
     (RuleID.BRANCH_PARKED_POOL, "hooks-daemon delete-branch held"): _NO_REVIEWER_VERDICT,
     (

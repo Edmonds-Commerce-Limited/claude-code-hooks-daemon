@@ -302,7 +302,7 @@ WT=untracked/worktrees/worktree-my-feature
 
 # NOW safe to remove worktree
 git worktree remove "$WT"
-git branch -d worktree-my-feature
+hooks-daemon delete-branch worktree-my-feature
 ```
 
 #### Orphaned Daemon Recovery
@@ -435,7 +435,7 @@ WT=untracked/worktrees/worktree-child-plan-handler-1
 
 # 2. Remove worktree and branch
 git worktree remove "$WT"
-git branch -d worktree-child-plan-handler-1
+hooks-daemon delete-branch worktree-child-plan-handler-1
 
 # After parent merges to main:
 # 1. Stop parent's daemon
@@ -444,7 +444,7 @@ WT=untracked/worktrees/worktree-plan
 
 # 2. Remove worktree and branch
 git worktree remove "$WT"
-git branch -d worktree-plan
+hooks-daemon delete-branch worktree-plan
 ```
 
 **Why mandatory:**
@@ -537,7 +537,7 @@ CHILD_WT=untracked/worktrees/worktree-child-plan-handler-1
 # 4. Immediately cleanup child
 cd -
 git worktree remove "$CHILD_WT"
-git branch -d worktree-child-plan-handler-1
+hooks-daemon delete-branch worktree-child-plan-handler-1
 ```
 
 ### Merging Parent → Main Project
@@ -604,7 +604,7 @@ WT=untracked/worktrees/worktree-plan
 # STEP 9: ONLY NOW cleanup parent worktree
 # (Not before merge push - we need it in case merge fails)
 git worktree remove "$WT"
-git branch -D worktree-plan
+hooks-daemon delete-branch worktree-plan
 
 # STEP 10: Final verification
 git status  # Confirm everything clean
@@ -636,13 +636,13 @@ daemon first.**
 CHILD_WT=untracked/worktrees/worktree-child-plan-handler-1
 "$CHILD_WT/.claude/hooks-daemon/bin/hooks-daemon" stop || true
 git worktree remove "$CHILD_WT"
-git branch -d worktree-child-plan-handler-1
+hooks-daemon delete-branch worktree-child-plan-handler-1
 
 # After merging parent to main:
 WT=untracked/worktrees/worktree-plan
 "$WT/.claude/hooks-daemon/bin/hooks-daemon" stop || true
 git worktree remove "$WT"
-git branch -d worktree-plan
+hooks-daemon delete-branch worktree-plan
 ```
 
 **Never leave merged worktrees around** - cleanup prevents confusion,
@@ -688,7 +688,7 @@ WT=untracked/worktrees/worktree-child-plan-handler-a
 "$WT/.claude/hooks-daemon/bin/hooks-daemon" stop || true
 cd -
 git worktree remove "$WT"
-git branch -d worktree-child-plan-handler-a
+hooks-daemon delete-branch worktree-child-plan-handler-a
 
 cd untracked/worktrees/worktree-plan
 git merge worktree-child-plan-handler-b
@@ -721,7 +721,7 @@ git push
 WT=untracked/worktrees/worktree-plan
 "$WT/.claude/hooks-daemon/bin/hooks-daemon" stop || true
 git worktree remove "$WT"
-git branch -d worktree-plan
+hooks-daemon delete-branch worktree-plan
 ```
 
 ### Benefits of the Hierarchical Approach
@@ -1182,7 +1182,7 @@ rm -f /path/to/.claude/hooks-daemon/untracked/daemon-*.sock
 2. Recreate the child from the parent branch:
    ```bash
    git worktree remove untracked/worktrees/worktree-child-plan-task
-   git branch -D worktree-child-plan-task
+   hooks-daemon delete-branch worktree-child-plan-task
    git worktree add untracked/worktrees/worktree-child-plan-task \
      -b worktree-child-plan-task worktree-plan
    ```

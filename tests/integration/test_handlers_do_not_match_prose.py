@@ -123,12 +123,18 @@ def _project_root() -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _project_context() -> None:
-    """Initialise ProjectContext so handlers reading it can be constructed."""
+def _project_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Initialise ProjectContext so handlers reading it can be constructed.
+
+    The configuration is this checkout's, but the project root a handler acts on is a
+    tmp directory: a prompt handler's background branch hygiene must never find the
+    real repository through it.
+    """
     from claude_code_hooks_daemon.core.project_context import ProjectContext
 
     if not getattr(ProjectContext, "_initialized", False):
         ProjectContext.initialize(_project_root() / ".claude" / "hooks-daemon.yaml")
+    monkeypatch.setattr(ProjectContext, "project_root", classmethod(lambda cls: tmp_path))
 
 
 def _discover_handler_classes() -> dict[str, type[Handler]]:

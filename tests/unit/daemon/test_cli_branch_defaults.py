@@ -138,7 +138,12 @@ class TestDeleteBranch:
         )
         cmd_delete_branch(_delete_args(repo, None))
         assert captured_delete["protected_ref"] == "main"
-        assert set(captured_delete["protected_names"]) == {"main", "master", "develop", "trunk"}
+        assert set(captured_delete["protected_names"]) == {
+            "main",
+            "master",
+            "develop",
+            "trunk",
+        }
 
     def test_unresolvable_default_is_a_usage_error(
         self,
@@ -200,8 +205,9 @@ class TestDeleteBranchRefusesNeverWorkBranches:
         )
         cmd_delete_branch(_delete_args(repo, None))
         assert {"users/*", "trunk"} <= set(captured_delete["protected_names"])
+        # A line is kept only until merged into the default, so it is not a protected name.
         assert "rel/*" not in captured_delete["protected_names"]
-        assert list(captured_delete["line_names"]) == ["rel/*"]
+        assert list(captured_delete["line_names"]) == ["rel/*", "release/*"]
 
 
 class TestClassifyBranchGlobs:
