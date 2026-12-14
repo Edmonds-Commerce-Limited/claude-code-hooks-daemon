@@ -207,7 +207,10 @@ def _never_work(
     by the proof, which accepts it only once the DEFAULT branch holds every commit.
     """
     lines = config.integration_lines if refuse_lines else []
-    return (*config.protected_names, *lines, *config.exempt, default)
+    # ``release/*`` is kept until merged by the decision, never by name: an older config
+    # that still lists it must not turn that rule into a second, permanent one.
+    protected = [p for p in config.protected_names if p != RELEASE_GLOB]
+    return (*protected, *lines, *config.exempt, default)
 
 
 def policy_refusal(
@@ -1138,7 +1141,7 @@ def delete_decided(
     return delete_branches(
         repo,
         [d.name for d in decisions],
-        protected_names=_never_work(config, default, refuse_lines=True),
+        protected_names=_never_work(config, default),
         targets=holders,
         content_tier=False,
         skip_refused=True,

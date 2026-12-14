@@ -271,7 +271,7 @@ def handed_over(
     candidates = [
         name
         for name in sorted(set(local) | set(remote_tips))
-        if policy_refusal(name, config, default, refuse_lines=True) is None
+        if policy_refusal(name, config, default) is None
         and work.carried(
             name,
             local.get(name),
@@ -528,7 +528,7 @@ def remove_handed_over(
         report = delete_remote_branches(repo, config, default, remote_names)
         remote_gone = report.deleted_remote
         kept.extend(report.skipped)
-    never_work = _never_work(config, default, refuse_lines=True)
+    never_work = _never_work(config, default)
     regenerable = removal_regenerable()
     local_gone: list[str] = []
     removed_trees: list[Path] = []

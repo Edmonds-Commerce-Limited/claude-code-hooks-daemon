@@ -2714,7 +2714,7 @@ class BranchesConfig(BaseModel):
     exempt: list[str] = Field(default_factory=list)
     bot_owned: list[str] = Field(default_factory=lambda: ["dependabot/*"])
     protected_names: list[str] = Field(
-        default_factory=lambda: ["main", "master", "develop", "trunk", "release/*"]
+        default_factory=lambda: ["main", "master", "develop", "trunk"]
     )
     wip: BranchWipConfig = Field(default_factory=BranchWipConfig)
     parked: BranchParkedConfig = Field(default_factory=BranchParkedConfig)

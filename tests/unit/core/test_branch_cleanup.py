@@ -125,8 +125,9 @@ class TestPolicy:
         assert policy_refusal("develop", _CONFIG, "main") is not None
         assert policy_refusal("feature", _CONFIG, "main") is None
 
-    def test_a_release_line_is_refused_by_name(self) -> None:
-        assert policy_refusal("release/1.0", _CONFIG, "main") is not None
+    def test_a_release_line_is_judged_by_the_decision_not_refused_by_name(self) -> None:
+        assert policy_refusal("release/1.0", _CONFIG, "main") is None
+        assert policy_refusal("release/1.0", _CONFIG, "main", refuse_lines=True) is not None
 
     def test_merge_target_must_be_default_or_a_line(self) -> None:
         assert merge_target_qualifies("main", _CONFIG, "main") is True
