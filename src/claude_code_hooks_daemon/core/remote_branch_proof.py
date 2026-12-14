@@ -1009,7 +1009,8 @@ def prove_remote_merged(
         holders={
             name: ", ".join(f"{remote}/{target}" for target in local.anchors[name])
             for name in local.tips
-            if name not in stale        },
+            if name not in stale
+        },
     )
 
 

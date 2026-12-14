@@ -27,7 +27,6 @@ import pytest
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_MERGED,
-    TIER_MERGED_NOT_IN_HEAD,
     TIER_MERGED_UNPUSHED,
     TIER_UNPROVEN,
     BranchClassification,
@@ -474,17 +473,15 @@ class TestAPartialBatchIsReportedHonestly:
         _git(repo, "merge", "--no-ff", "-m", "Merge stuck", "stuck")
         _git(repo, "checkout", "-b", "elsewhere", "HEAD~2")
 
-        real_argv = branch_safety.delete_argv_for_tier
+        real_delete = branch_safety.delete_local_branch
 
-        def safe_delete_for_the_head_tier_only(tier: str | None) -> tuple[str, ...]:
-            """Only `stuck` gets the argv git refuses; `shipped` keeps its own."""
-            if tier == TIER_MERGED_NOT_IN_HEAD:
-                return ("branch", "--delete")
-            return real_argv(tier)
+        def refuse_stuck_only(repo_arg: Path, name: str, proven_oid: str) -> str | None:
+            """Only `stuck` is refused; `shipped` is deleted for real."""
+            if name == "stuck":
+                return "the ref moved"
+            return real_delete(repo_arg, name, proven_oid)
 
-        with patch.object(
-            branch_safety, "delete_argv_for_tier", safe_delete_for_the_head_tier_only
-        ):
+        with patch.object(branch_safety, "delete_local_branch", refuse_stuck_only):
             report = branch_safety.delete_branches(repo, ["shipped", "stuck"])
 
         assert report.refused is True, "the forced argv must make git decline `stuck`"

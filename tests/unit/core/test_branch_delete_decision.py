@@ -161,20 +161,92 @@ def test_unmerged_branch_is_refused(world: World) -> None:
     assert verdict.refusal
 
 
-def test_release_branch_candidate_is_refused_even_when_merged(world: World) -> None:
-    world.branch("release/x", "main", "a.txt")
-    world.merge_to_main("release/x")
+def test_a_release_line_merged_into_the_default_is_deletable(world: World) -> None:
+    world.branch("release/1", "main", "a.txt")
+    world.merge_to_main("release/1")
     for scope in (Scope.LOCAL, Scope.REMOTE):
-        verdict = world.decide(["release/x"], scope)["release/x"]
+        verdict = world.decide(["release/1"], scope)["release/1"]
+        assert verdict.allowed, verdict.refusal
+        assert verdict.proof == "default"
+
+
+def test_an_unmerged_release_line_is_refused_even_when_a_feature_holds_it(world: World) -> None:
+    world.branch("release/1", "main", "a.txt")
+    world.branch("feature/holder", "release/1", "h.txt")
+    for scope in (Scope.LOCAL, Scope.REMOTE):
+        verdict = world.decide(["release/1"], scope)["release/1"]
         assert not verdict.allowed
         assert "release" in (verdict.refusal or "")
 
 
-def test_integration_line_candidate_is_refused(world: World) -> None:
+def test_an_integration_line_is_protected_until_merged_into_the_default(world: World) -> None:
+    config = BranchesConfig(integration_lines=["stable/*"])
     world.branch("stable/1", "main", "a.txt")
+    unmerged = world.decide(["stable/1"], config=config)["stable/1"]
+    assert not unmerged.allowed
+    assert "integration line" in (unmerged.refusal or "")
     world.merge_to_main("stable/1")
-    out = world.decide(["stable/1"], config=BranchesConfig(integration_lines=["stable/*"]))
-    assert not out["stable/1"].allowed
+    assert world.decide(["stable/1"], config=config)["stable/1"].allowed
+
+
+def _squash_into_main(world: World, name: str) -> None:
+    """Land ``name`` on main as ONE new commit (no ancestry link) and push main."""
+    git(world.work, "merge", "--squash", name)
+    git(world.work, "commit", "-m", f"squash {name}")
+    git(world.work, "push", "origin", "main")
+
+
+def test_a_squash_merged_branch_is_not_merged(world: World) -> None:
+    world.branch("sq", "main", "a.txt", "b.txt")
+    _squash_into_main(world, "sq")
+    for scope in (Scope.LOCAL, Scope.REMOTE):
+        verdict = world.decide(["sq"], scope)["sq"]
+        assert not verdict.allowed
+        assert verdict.unproven
+
+
+def test_a_patch_equivalent_branch_is_not_merged(world: World) -> None:
+    world.branch("pick", "main", "a.txt", "b.txt")
+    git(world.work, "commit", "--allow-empty", "-m", "interleaved")
+    git(world.work, "cherry-pick", "pick~1", "pick")
+    git(world.work, "push", "origin", "main")
+    verdict = world.decide(["pick"])["pick"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_a_branch_squash_merged_only_into_a_feature_is_not_proven(world: World) -> None:
+    world.branch("sq", "main", "a.txt")
+    world.branch("feature/holder", "main")
+    git(world.work, "checkout", "feature/holder")
+    git(world.work, "merge", "--squash", "sq")
+    git(world.work, "commit", "-m", "squash sq into the feature")
+    git(world.work, "push", "origin", "feature/holder")
+    git(world.work, "checkout", "main")
+    verdict = world.decide(["sq"])["sq"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_a_stale_tracking_ref_for_a_typed_holder_is_refused(world: World) -> None:
+    world.branch("small", "main", "a.txt")
+    world.branch("feature/holder", "small", "h.txt")
+    git(world.work, "fetch", "origin")
+    clone = world.root / "pusher"
+    git(world.root, "clone", str(world.origin), str(clone))
+    git(clone, "checkout", "-B", "feature/holder", "origin/feature/holder")
+    git(clone, "reset", "--hard", "main")
+    git(clone, "push", "--force", "origin", "feature/holder")
+    heads = live_heads(world.work, "origin")
+    verdict = decide_deletions(
+        world.work,
+        BranchesConfig(),
+        "main",
+        ["small"],
+        scope=Scope.LOCAL,
+        live_tips=heads,
+    )["small"]
+    assert not verdict.allowed
 
 
 def test_build_on_unmerged_release_shape_is_refused_local_and_remote(world: World) -> None:

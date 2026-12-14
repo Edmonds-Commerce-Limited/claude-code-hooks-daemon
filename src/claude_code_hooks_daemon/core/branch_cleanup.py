@@ -47,6 +47,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     live_heads,
     standard_refusals,
 )
+from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.branch_inventory import BranchRecord, BranchState
 from claude_code_hooks_daemon.core.branch_park import (
     BranchParkError,
@@ -80,7 +81,6 @@ from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_COMMAND_ERRORS,
     GIT_TIMED_OUT,
-    HEADS_PREFIX,
     GitRepo,
     WorktreeRecord,
     branch_ref,
@@ -103,7 +103,7 @@ from claude_code_hooks_daemon.utils.regenerable_paths import (
     lock_regenerated_dirs,
     under_any,
 )
-from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs, remote_git_env
+from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import ScratchConfig
@@ -2120,44 +2120,6 @@ def _remote_delete_line(
     if evidence == TIER_MERGED and holder:
         return f"{remote}/{name} at {tip[:12]}, held by {holder}"
     return f"git push {shlex.quote(remote)} {shlex.quote(f'{tip}:{branch_ref(name)}')}"
-
-
-def push_leased_deletes(
-    repo: Path, remote: str, tips: Mapping[str, str]
-) -> tuple[list[str], list[str]]:
-    """Delete each remote branch under a lease on its proven tip: ``(deleted, refusals)``.
-
-    The lease makes git reject a ref whose remote tip moved after the proof, so a
-    commit pushed meanwhile is never lost. Results are read per ref from
-    ``--porcelain``: ``-`` is a deleted ref, anything else is git's refusal.
-    """
-    leases = [f"--force-with-lease={branch_ref(name)}:{tip}" for name, tip in tips.items()]
-    deletes = [f":{branch_ref(name)}" for name in tips]
-    result = run_git(
-        repo,
-        "push",
-        "--porcelain",
-        *leases,
-        remote,
-        *deletes,
-        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
-        env=remote_git_env(),
-    )
-    outcomes: dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        flag, _, rest = line.partition("\t")
-        spec, _, summary = rest.partition("\t")
-        name = spec.removeprefix(":").removeprefix(HEADS_PREFIX)
-        if name in tips:
-            outcomes[name] = "-" if flag == "-" else summary or flag
-    gone = [name for name in tips if outcomes.get(name) == "-"]
-    detail = result.stderr.strip() or f"git push exited {result.returncode}"
-    refused = [
-        f"{remote}/{name}: git refused the remote delete: {outcomes.get(name) or detail}"
-        for name in tips
-        if name not in gone
-    ]
-    return gone, refused
 
 
 def render(report: CleanupReport) -> list[str]:

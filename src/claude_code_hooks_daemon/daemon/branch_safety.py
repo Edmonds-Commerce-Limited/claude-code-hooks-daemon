@@ -62,6 +62,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     decide_deletions,
     standard_refusals,
 )
+from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.branch_park import walk_park_range
 from claude_code_hooks_daemon.core.worktree_side import MetaBranch, resolve_meta_branch
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -223,15 +224,9 @@ def tip_moved_since_proof(repo: Path, classification: BranchClassification) -> s
     know which tiers force, and on ``merged`` it replaces git's generic "not fully
     merged" with a message naming both shas.
 
-    This narrows the window to a single git invocation; it does not close it.
-    ``git update-ref -d <ref> <expected-sha>`` would, being a compare-and-swap, but
-    it bypasses the checks git's own branch deletes make at DELETE time — notably
-    the refusal to remove a branch checked out in a linked worktree, which a peer
-    can create after classification WITHOUT moving the tip, making it invisible to
-    this check. Keeping git's own delete keeps every such check; see Plan 00254
-    Decision 1. The no-value route (Plan 00620) is the exception: its ``unproven``
-    branch holds work no ref keeps, so it uses the compare-and-delete and makes the
-    worktree and symref checks itself, immediately before (``_compare_and_delete``).
+    This is an early, friendly report only. It does not close the window: the delete
+    itself is :func:`delete_local_branch`, a compare-and-delete on the proven commit
+    that also makes the worktree and symref checks immediately before it.
     """
     if not classification.tip:
         return None
@@ -245,38 +240,6 @@ def tip_moved_since_proof(repo: Path, classification: BranchClassification) -> s
         f"now at {now[:_SHA_DISPLAY_LEN] or '(no longer a branch)'}"
         f"\n      {_MOVED_TIP_DIAGNOSIS}"
     )
-
-
-def delete_argv_for_tier(tier: str | None) -> tuple[str, ...]:
-    """Git flags used to delete a branch proven at ``tier``.
-
-    A ``merged`` branch is removed with the SAFE lowercase delete, never the
-    force flag. Git then re-runs its own merged-ancestry check independently of
-    ours, so a bug in ``classify_branch`` cannot cause a silent loss — git
-    simply refuses and the command fails loudly. Prefer the battle-tested check
-    wherever it is capable of doing the job.
-
-    ``merged-unpushed`` and ``merged-not-in-head`` are the two cases where it is
-    NOT capable of doing the job, and the distinction is worth stating precisely.
-    Git's ``-d`` does not run our check: it measures the branch against its
-    upstream when one RESOLVES, and against ``HEAD`` when none does. So it refuses
-    a branch fully contained in the protected ref that is either ahead of its own
-    remote-tracking ref — its warning says so, "even though it is merged to HEAD"
-    (Plan 00249) — or absent from the checked-out ``HEAD`` while having no
-    upstream at all (Plan 00253). Those are statements about whether a PUSH
-    happened and about where ``HEAD`` is standing; neither is about whether
-    anything can be lost. The ancestry proof for both tiers is identical to
-    ``merged``: every commit is reachable from the protected ref, so a commit
-    absent from it would have failed that test and never arrived here.
-
-    The remaining tiers describe branches git will always call unmerged
-    (a rewrite or a squash merge severs ancestry), so there the force flag is
-    unavoidable — and it is exactly there that our extra proof has to earn its
-    keep, because nothing else is checking.
-    """
-    if tier == TIER_MERGED:
-        return ("branch", "--delete")
-    return ("branch", "--delete", "--force")
 
 
 _REFUSAL_DETAIL = {
@@ -1176,34 +1139,6 @@ def _rejected_voted(
     )
 
 
-def _remove_branch_config(repo: Path, name: str) -> None:
-    """Drop ``branch.<name>.*`` as ``git branch -D`` does; never raises.
-
-    Called only after the ref is gone, so a failure here cannot undo the removal and
-    must not be reported as a refusal (that would cancel a real removal in the rate).
-    It is logged instead: a stale section is inherited by a later branch of the name.
-    """
-    listing = _git(repo, "config", "--local", "--name-only", "--list", check=False)
-    if listing.returncode != 0:
-        logger.warning(
-            "branch %s removed, but its config could not be listed: %s",
-            name,
-            listing.stderr.strip() or "no detail",
-        )
-        return
-    prefix = f"branch.{name}."
-    if not any(key.startswith(prefix) for key in listing.stdout.splitlines()):
-        return
-    result = _git(repo, "config", "--remove-section", f"branch.{name}", check=False)
-    if result.returncode != 0:
-        logger.warning(
-            "branch %s removed, but its config section branch.%s could not be removed: %s",
-            name,
-            name,
-            result.stderr.strip() or "no detail",
-        )
-
-
 def _read_state_file(path: Path) -> str | None:
     """A git state file's text; None when absent. Any other read failure raises ``OSError``."""
     text: str | None = None
@@ -1221,38 +1156,6 @@ def _read_state_file(path: Path) -> str | None:
         # callers refuse on, never a crash.
         raise OSError(f"{path} is not UTF-8 text: {exc.reason}") from exc
     return text
-
-
-def _compare_and_delete(repo: Path, name: str, tip: str) -> str | None:
-    """Delete ``refs/heads/<name>`` only while it is still ``tip``; None when it went.
-
-    ``git update-ref --no-deref -d <ref> <tip>`` is a compare-and-delete: git refuses
-    under the ref's lock when the ref no longer equals ``tip``, so a branch moved after
-    the tip re-check keeps the commits no verdict covered (D-EXEC F1). It skips two
-    checks ``git branch -D`` makes, so they are made here, immediately before it:
-
-    - a symbolic ref is refused. ``--no-deref`` removes only the alias, never its
-      target, but it also skips the old-value compare for a symref (measured on git
-      2.47), so a symref is never what the verdict judged;
-    - a branch any worktree holds is refused by :func:`checked_out_refusal`: the
-      listing, every admin dir's HEAD, and a rebase or bisect in progress.
-
-    Returns git's or the re-check's reason when nothing was deleted.
-    """
-    ref = branch_ref(name)
-    symref = _git(repo, "symbolic-ref", "--quiet", ref, check=False)
-    if symref.returncode == 0:
-        return f"{ref} is now a symbolic ref to {symref.stdout.strip()}"
-    if symref.returncode != 1:
-        return f"could not tell whether {ref} is a symbolic ref: {symref.stderr.strip()}"
-    held = checked_out_refusal(repo, name)
-    if held is not None:
-        return held
-    result = _git(repo, "update-ref", "--no-deref", "-d", ref, tip, check=False)
-    if result.returncode != 0:
-        return result.stderr.strip() or "no detail"
-    _remove_branch_config(repo, name)
-    return None
 
 
 def _delete_rejected(
@@ -1274,7 +1177,7 @@ def _delete_rejected(
         line = branch_reject.record_removal(approval, route)
     except branch_reject.RejectError as exc:
         return f"{classification.name}: nothing deleted; the no-value route refused: {exc}"
-    refused = _compare_and_delete(repo, classification.name, approval.tip)
+    refused = delete_local_branch(repo, classification.name, approval.tip)
     if refused is None:
         return None
     detail = f"git refused the delete: {refused}"
@@ -1511,19 +1414,16 @@ def delete_branches(
         # refuses on conditions this engine does not model, and a refusal from
         # the tool whose whole job is to refuse clearly must not arrive as a
         # traceback. `check=False` keeps git's own words available to say why.
-        result = _git(
-            repo,
-            *delete_argv_for_tier(classification.tier),
-            classification.name,
-            check=False,
-        )
-        if result.returncode == 0:
+        if not classification.tip:
+            failures.append(f"{classification.name}: no proven commit to delete at")
+            continue
+        refused_by = delete_local_branch(repo, classification.name, classification.tip)
+        if refused_by is None:
             deleted.append(classification.name)
             continue
         failures.append(
-            f"{classification.name}: git refused the delete "
-            f"(proven {classification.tier}) — {result.stderr.strip() or 'no detail'}"
-            f"\n      {_REFUSAL_DIAGNOSIS}"
+            f"{classification.name}: nothing deleted (proven {classification.tier}) — "
+            f"{refused_by}\n      {_REFUSAL_DIAGNOSIS}"
         )
 
     if failures:

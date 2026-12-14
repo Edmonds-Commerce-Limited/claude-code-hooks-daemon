@@ -89,10 +89,21 @@ def _never_rules(config: BranchesConfig, default: str) -> tuple[tuple[Sequence[s
     """The never-a-candidate rules in order: the name patterns, and why they refuse."""
     return (
         ((default,), "is the default branch"),
-        ((*config.protected_names, *config.exempt), "is protected or exempt"),
-        (config.integration_lines, "is a declared integration line"),
-        ((RELEASE_GLOB,), "is a release line (release/*)"),
+        # ``release/*`` is in the default protected names; it is kept until merged instead.
+        (
+            tuple(p for p in (*config.protected_names, *config.exempt) if p != RELEASE_GLOB),
+            "is protected or exempt",
+        ),
     )
+
+
+def _until_merged_reason(name: str, config: BranchesConfig) -> str | None:
+    """Why ``name`` is kept until the DEFAULT holds it (an integration or release line)."""
+    if _glob(name, config.integration_lines):
+        return "is a declared integration line not yet merged into the default"
+    if _glob(name, (RELEASE_GLOB,)):
+        return "is a release line (release/*) not yet merged into the default"
+    return None
 
 
 def never_candidate_patterns(config: BranchesConfig, default: str) -> tuple[str, ...]:
@@ -323,16 +334,19 @@ def _decide_one(
             tip,
         )
 
+    until_merged = _until_merged_reason(name, config)
     proof: str | None = None
     holder: str | None = None
     holder_tip: str | None = None
     default_tip = tracking.get(default_ref)
     if default_fresh and default_tip is not None and _is_ancestor(repo, tip, default_ref):
         proof, holder, holder_tip = "default", default, default_tip
-    elif live_tips is not None:
+    elif until_merged is None and live_tips is not None:
         found = _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
         if found is not None:
             proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
+    if proof is None and until_merged is not None:
+        return _refuse(name, f"{name} {until_merged}", tip)
     if proof is None:
         return DeleteDecision(
             name=name,

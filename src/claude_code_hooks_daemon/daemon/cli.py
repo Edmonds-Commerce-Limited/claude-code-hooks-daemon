@@ -8163,9 +8163,20 @@ def _delete_protected_names(
     The patterns of the one delete decision's never-a-candidate rules (the default,
     protected and exempt names, integration lines, ``release/*``), plus the proof ref.
     """
-    from claude_code_hooks_daemon.core.branch_delete_decision import never_candidate_patterns
+    from claude_code_hooks_daemon.core.branch_delete_decision import (
+        RELEASE_GLOB,
+        never_candidate_patterns,
+    )
 
-    return (*never_candidate_patterns(branches, resolved_default), protected_ref)
+    # This route's proof is still classify_branch's own ancestry, which cannot tell a
+    # release or integration line merged into the default from one merged into a holder,
+    # so it keeps both outright until it asks the one decision.
+    return (
+        *never_candidate_patterns(branches, resolved_default),
+        *branches.integration_lines,
+        RELEASE_GLOB,
+        protected_ref,
+    )
 
 
 def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:

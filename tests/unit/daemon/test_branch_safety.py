@@ -37,14 +37,12 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     REFUSAL_PROTECTED,
     REFUSAL_UNMERGED_LINE,
     REFUSAL_WORKTREE,
-    TIER_CONTENT_PRESERVED,
     TIER_MERGED,
     TIER_MERGED_NOT_IN_HEAD,
     TIER_MERGED_UNPUSHED,
     TIER_PATCH_EQUIVALENT,
     TIER_UNPROVEN,
     classify_branch,
-    delete_argv_for_tier,
     delete_branches,
 )
 
@@ -396,22 +394,11 @@ class TestDeletion:
         assert report.classifications[0].tier == TIER_MERGED
 
 
-class TestPrefersGitsOwnCheck:
-    """Plain ``-d`` is battle-tested; our proof is not. Use ours only when
-    git's cannot do the job at all."""
+class TestEveryDeleteIsConditionalOnTheProvenTip:
+    """No route runs ``branch -D``: the delete is a compare-and-delete on the proven commit."""
 
-    def test_merged_tier_uses_the_safe_delete_not_force(self) -> None:
-        assert delete_argv_for_tier(TIER_MERGED) == ("branch", "--delete")
-
-    @pytest.mark.parametrize("tier", [TIER_PATCH_EQUIVALENT, TIER_CONTENT_PRESERVED, TIER_UNPROVEN])
-    def test_tiers_git_cannot_verify_must_force(self, tier: str) -> None:
-        """A rewrite or squash merge severs ancestry, so git always calls these
-        unmerged and the safe delete cannot succeed."""
-        assert delete_argv_for_tier(tier) == ("branch", "--delete", "--force")
-
-    def test_a_merged_deletion_really_goes_through_gits_own_check(self, repo: Path) -> None:
-        """End-to-end: if our ancestry proof were wrong, git would refuse and
-        this would raise rather than silently destroying the branch."""
+    def test_a_merged_deletion_is_made_by_the_conditional_executor(self, repo: Path) -> None:
+        """End-to-end through :func:`delete_local_branch`."""
         _merged_branch(repo, "done")
         report = delete_branches(repo, ["done"])
         assert report.deleted == ("done",)
@@ -508,7 +495,6 @@ class TestMergedButAheadOfItsOwnUpstream:
         _merged_branch(repo, "ordinary")
 
         assert classify_branch(repo, "ordinary").tier == TIER_MERGED
-        assert delete_argv_for_tier(TIER_MERGED) == ("branch", "--delete")
 
     def test_a_branch_level_with_its_upstream_is_still_plain_merged(
         self, repo: Path, remote: Path
@@ -543,20 +529,18 @@ class TestARefusalCarriesItsDiagnosis:
         """A peer advances a branch between classification and its delete."""
         for name in ("first", "victim"):
             _merged_branch(repo, name)
-        real_argv = branch_safety.delete_argv_for_tier
-        advanced = {"done": False}
+        real_delete = branch_safety.delete_local_branch
 
-        def advance_victim_once(tier: str | None) -> tuple[str, ...]:
-            # Called inside the loop immediately before each delete — exactly the
-            # window a parallel agent in this checkout occupies.
-            if not advanced["done"]:
-                advanced["done"] = True
+        def advance_victim(repo_arg: Path, name: str, proven_oid: str) -> str | None:
+            # Called immediately before each delete: exactly the window a parallel
+            # agent in this checkout occupies, after the early tip re-check.
+            if name == "victim":
                 _git(repo, "checkout", "victim")
                 _commit(repo, "peer.txt", "peer work\n", "A peer's unmerged commit")
                 _git(repo, "checkout", "main")
-            return real_argv(tier)
+            return real_delete(repo_arg, name, proven_oid)
 
-        with patch.object(branch_safety, "delete_argv_for_tier", advance_victim_once):
+        with patch.object(branch_safety, "delete_local_branch", advance_victim):
             report = delete_branches(repo, ["first", "victim"])
 
         assert report.deleted == ("first",), "the untouched branch must still go"
@@ -764,7 +748,6 @@ class TestMergedWhileHeadIsElsewhere:
         _git(repo, "checkout", "-b", "elsewhere", "HEAD~1")
 
         assert classify_branch(repo, "level").tier == TIER_MERGED
-        assert delete_argv_for_tier(TIER_MERGED) == ("branch", "--delete")
 
     def test_the_common_case_is_untouched(self, repo: Path) -> None:
         """HEAD on the protected ref must still delegate to git's safe delete."""
@@ -817,19 +800,25 @@ class TestAGitRefusalMidBatchIsReportedNotRaised:
     accurately". Previously the refusal raised out of the loop, past a CLI that
     caught only ``ValueError``, and reached the user as a stack trace.
 
-    The refusal here is provoked with REAL git rather than a mock: patching
-    ``delete_argv_for_tier`` back to the safe delete for a merged-unpushed branch
-    reproduces exactly the pre-fix argv, and git refuses it for its own reasons.
+    The executor's refusal is stubbed for ``shipped`` only: the report must carry the
+    executor's own words and leave the branch alone.
     """
 
     @staticmethod
     def _force_the_safe_delete() -> Any:
-        """Make the engine use the argv git will refuse, as it did before."""
-        return patch.object(
-            branch_safety, "delete_argv_for_tier", lambda _tier: ("branch", "--delete")
-        )
+        """Make the executor refuse ``shipped`` and delete every other branch for real."""
+        real = branch_safety.delete_local_branch
 
-    def test_the_refusal_is_reported_with_gits_own_words(self, repo: Path, remote: Path) -> None:
+        def refuse_shipped(repo: Path, name: str, proven_oid: str) -> str | None:
+            if name == "shipped":
+                return "shipped was not deleted: the ref moved"
+            return real(repo, name, proven_oid)
+
+        return patch.object(branch_safety, "delete_local_branch", refuse_shipped)
+
+    def test_the_refusal_is_reported_with_the_executors_own_words(
+        self, repo: Path, remote: Path
+    ) -> None:
         _merged_but_ahead_of_its_upstream(repo, remote, "shipped")
 
         with self._force_the_safe_delete():
@@ -838,7 +827,7 @@ class TestAGitRefusalMidBatchIsReportedNotRaised:
         assert report.refused is True
         assert report.deleted == ()
         assert "shipped" in _local_branches(repo), "a refused delete must change nothing"
-        assert any("not yet merged to" in blocker for blocker in report.blockers), report.blockers
+        assert any("the ref moved" in blocker for blocker in report.blockers), report.blockers
 
     def test_the_blocker_names_the_tier_that_was_proven(self, repo: Path, remote: Path) -> None:
         """Without the tier the message says only that git said no."""
