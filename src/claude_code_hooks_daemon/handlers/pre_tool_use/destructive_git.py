@@ -251,6 +251,39 @@ def _long_option(name: str) -> str:
     return rf"(?<![\w-])(?:{prefixes})(?![\w-])"
 
 
+#: git takes any unambiguous prefix of a long option; this reading accepts three or more
+#: characters after the dashes, so `--de` (which could be anything) is not read as a flag.
+_MIN_LONG_PREFIX: Final[int] = 3
+
+
+def _abbreviated_long(flag: str) -> str:
+    """A regex for the whole token ``<flag>`` or an abbreviation of it of 3+ characters.
+
+    ``flag`` carries its dashes (``--delete``). The token ends at whitespace, so a branch
+    name that merely contains the text is untouched, and ``--delete=x`` is not read here.
+    """
+    name = flag.removeprefix("--")
+    prefixes = "|".join(
+        re.escape(f"--{name[:length]}") for length in range(len(name), _MIN_LONG_PREFIX - 1, -1)
+    )
+    return rf"(?:{prefixes})"
+
+
+def _resolve_long(argument: str, options: frozenset[str]) -> str:
+    """The full long option git reads ``argument`` as, or ``argument`` when it is none.
+
+    git accepts an exact option name, else the one option the text is a prefix of. An
+    abbreviation of fewer than three characters, one of several options, or a text that
+    is no option is returned unchanged, so a caller sees it as the unknown flag it is.
+    """
+    if argument in options:
+        return argument
+    if len(argument) - 2 < _MIN_LONG_PREFIX:
+        return argument
+    matches = [option for option in options if option.startswith(argument)]
+    return matches[0] if len(matches) == 1 else argument
+
+
 # Force-push detection, scoped to the `git push` sub-command segment.
 # The negated class consumes only characters within the push segment (never a
 # command separator), so a non-push `--force` later in a compound command —
@@ -286,7 +319,7 @@ def _long_option(name: str) -> str:
 #     name that merely CONTAINS `+` (`feature+fix`) is never matched.
 _GIT_PUSH_FORCE_PATTERN = (
     rf"{_GIT_INVOCATION}push\b[^{_SUBCOMMAND_SEPARATOR_CHARS}]*?"
-    r"(?:(?<!\S)--force(?:-with-lease)?\b"
+    r"(?:(?<!\S)--for(?:c(?:e)?)?\b"
     r"|(?<!\S)-(?!-)[A-Za-z0-9]*f[A-Za-z0-9]*\b"
     r"|(?<!\S)\+\S)"
 )
@@ -315,7 +348,7 @@ _DELETE_LONG: Final[str] = "--delete"
 _DELETE_LETTER: Final[str] = "d"
 _REF_DROPPING_LONG_FLAGS: Final[tuple[str, ...]] = ("--mirror", "--prune")
 _PUSH_DELETE_LONG_ALTERNATIVES = "|".join(
-    re.escape(flag) for flag in (_DELETE_LONG, *_REF_DROPPING_LONG_FLAGS)
+    _abbreviated_long(flag) for flag in (_DELETE_LONG, *_REF_DROPPING_LONG_FLAGS)
 )
 _GIT_PUSH_DELETE_PATTERN = (
     rf"{_GIT_INVOCATION}push\b[^{_SUBCOMMAND_SEPARATOR_CHARS}]*?"
@@ -414,8 +447,10 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
     # never counts, and the class stops at a command separator.
     (
         rf"{_GIT_INVOCATION}branch(?=[ \t])"
-        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:--delete|-[A-Za-z]*d[A-Za-z]*)(?!\S))"
-        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:--force|-[A-Za-z]*f[A-Za-z]*)(?!\S))",
+        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:{_abbreviated_long('--delete')}"
+        rf"|-[A-Za-z]*d[A-Za-z]*)(?!\S))"
+        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:{_abbreviated_long('--force')}"
+        rf"|-[A-Za-z]*f[A-Za-z]*)(?!\S))",
         "git branch -d --force force-deletes a branch without checking if it has been "
         "merged — the same delete as git branch -D",
     ),
@@ -424,7 +459,8 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
     # (`-dr`) names no branch, and handle() lets it through.
     (
         rf"{_GIT_INVOCATION}branch(?=[ \t])"
-        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:--delete|-[A-Za-z]*d[A-Za-z]*)(?!\S))",
+        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:{_abbreviated_long('--delete')}"
+        rf"|-[A-Za-z]*d[A-Za-z]*)(?!\S))",
         "git branch -d deletes a branch on git's own merge check, which can trust a stale "
         "upstream or an unpushed HEAD",
     ),
@@ -697,6 +733,43 @@ _OPTIONS_END: Final[str] = "--"
 # remote-tracking ref, for one) changes what is deleted, so it is unverifiable.
 _BRANCH_FLAG_LETTERS: Final[frozenset[str]] = frozenset("dDfq")
 _BRANCH_LONG_FLAGS: Final[frozenset[str]] = frozenset({_DELETE_LONG, "--force", "--quiet"})
+# Every long option of `git branch`: an abbreviation is read against this whole list, as
+# git does, so `--for` (also `--format`) is ambiguous and `--forc` is `--force`.
+_BRANCH_ALL_LONG_OPTIONS: Final[frozenset[str]] = frozenset(
+    {
+        *_BRANCH_LONG_FLAGS,
+        "--abbrev",
+        "--all",
+        "--color",
+        "--column",
+        "--contains",
+        "--copy",
+        "--create-reflog",
+        "--edit-description",
+        "--format",
+        "--ignore-case",
+        "--list",
+        "--merged",
+        "--move",
+        "--no-abbrev",
+        "--no-color",
+        "--no-column",
+        "--no-contains",
+        "--no-merged",
+        "--no-track",
+        "--omit-empty",
+        "--points-at",
+        "--recurse-submodules",
+        "--remotes",
+        "--set-upstream",
+        "--set-upstream-to",
+        "--show-current",
+        "--sort",
+        "--track",
+        "--unset-upstream",
+        "--verbose",
+    }
+)
 # A branch name that is safe to hand to git as one argument (shared with the remote proof).
 _LITERAL_BRANCH_NAME: Final[re.Pattern[str]] = LITERAL_BRANCH_NAME
 # Command and process substitution can run a git command this reading never sees.
@@ -730,10 +803,11 @@ def _scan_branch_arguments(run: GitInvocation) -> _BranchArguments:
         elif argument == _OPTIONS_END:
             options_ended = True
         elif argument.startswith("--"):
-            delete = delete or argument == _DELETE_LONG
-            force = force or argument == "--force"
-            remote = remote or argument == "--remotes"
-            if argument not in _BRANCH_LONG_FLAGS:
+            option = _resolve_long(argument, _BRANCH_ALL_LONG_OPTIONS)
+            delete = delete or option == _DELETE_LONG
+            force = force or option == "--force"
+            remote = remote or option == "--remotes"
+            if option not in _BRANCH_LONG_FLAGS:
                 unknown.append(argument)
         else:
             letters = set(argument[1:])
@@ -2648,6 +2722,34 @@ _PUSH_FLAG_LETTERS: Final[frozenset[str]] = frozenset({_DELETE_LETTER, *"qvnu"})
 _PUSH_LONG_FLAGS: Final[frozenset[str]] = frozenset(
     {_DELETE_LONG, "--quiet", "--verbose", "--dry-run", "--no-verify", "--set-upstream"}
 )
+# Every long option of `git push`, for reading an abbreviation as git does.
+_PUSH_ALL_LONG_OPTIONS: Final[frozenset[str]] = frozenset(
+    {
+        *_PUSH_LONG_FLAGS,
+        "--all",
+        "--atomic",
+        "--branches",
+        "--exec",
+        "--follow-tags",
+        "--force",
+        "--force-if-includes",
+        "--force-with-lease",
+        "--ipv4",
+        "--ipv6",
+        "--mirror",
+        "--no-thin",
+        "--porcelain",
+        "--progress",
+        "--prune",
+        "--push-option",
+        "--receive-pack",
+        "--recurse-submodules",
+        "--repo",
+        "--signed",
+        "--tags",
+        "--thin",
+    }
+)
 _REFSPEC_SEPARATOR: Final[str] = ":"
 
 
@@ -2669,8 +2771,9 @@ def _remote_delete_targets(run: GitInvocation) -> tuple[str, list[str]] | None:
         elif argument == _OPTIONS_END:
             options_ended = True
         elif argument.startswith("--"):
-            delete = delete or argument == _DELETE_LONG
-            if argument not in _PUSH_LONG_FLAGS:
+            option = _resolve_long(argument, _PUSH_ALL_LONG_OPTIONS)
+            delete = delete or option == _DELETE_LONG
+            if option not in _PUSH_LONG_FLAGS:
                 raise _Unverifiable(f"`{argument}` changes what `git push` does")
         else:
             letters = set(argument[1:])
