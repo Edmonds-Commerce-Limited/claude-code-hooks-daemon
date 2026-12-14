@@ -69,6 +69,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     holds_other_side_records,
     other_side_note,
     read_common_git_dir,
+    unique_commit_reason,
 )
 from claude_code_hooks_daemon.core.worktree_verdict import (
     KeepReason,
@@ -888,6 +889,17 @@ def reap_worktree(
                 ),
                 blocked=True,
             )
+    # The removal deletes the worktree's own HEAD, reflog and per-worktree refs, so a
+    # commit only they hold is read last, the way a prune reads it, and keeps it.
+    unique = unique_commit_reason(repo_root, state.path, timeout=removal_budget)
+    if unique is not None:
+        return ReapOutcome(
+            state.name,
+            removed=False,
+            branch_removed=False,
+            detail=f"{state.name}: kept, {unique}",
+            blocked=True,
+        )
     audit = f" (proof: {proof.describe()})" if proof is not None else ""
     removal = run_fn(repo_root, "worktree", "remove", str(state.path), timeout=removal_budget)
     if removal.returncode == GIT_TIMED_OUT:

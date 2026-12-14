@@ -42,6 +42,22 @@ def _no_other_holder(monkeypatch: pytest.MonkeyPatch) -> None:
     ``test_branch_sweep_checked_out_survives.py``.
     """
     monkeypatch.setattr(worktree_reaping, "checked_out_refusal", lambda _repo, _name, **_: None)
+    # Likewise the per-worktree record check, which needs a real registration; its real
+    # behaviour is tested in ``test_idle_agent_worktrees.py`` and below.
+    monkeypatch.setattr(worktree_reaping, "unique_commit_reason", lambda *_a, **_k: None)
+
+
+def test_a_commit_held_only_by_the_worktrees_own_record_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        worktree_reaping, "unique_commit_reason", lambda *_a, **_k: "a commit is unique"
+    )
+    git = _FakeGit()
+    outcome = reap_worktree(Path("/repo"), _clean_state(), run_fn=git)
+    assert not outcome.removed
+    assert outcome.blocked
+    assert not any(call[:2] == ("worktree", "remove") for call in git.calls)
 
 
 def _no_blockers(_path: Path) -> Sequence[str]:
