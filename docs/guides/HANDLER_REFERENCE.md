@@ -1182,6 +1182,42 @@ handlers:
 
 ---
 
+#### detached_head_commit_guard
+
+| Property       | Value                        |
+| -------------- | ---------------------------- |
+| **Config key** | `detached_head_commit_guard` |
+| **Priority**   | 20 (Safety band)             |
+| **Type**       | Blocking (terminal)          |
+| **Event**      | PreToolUse                   |
+| **Rule ID**    | `R-GIT-COMMIT-DETACHED-HEAD` |
+
+**Description:** Blocks a commit-producing git command while the worktree it runs in has a detached HEAD: `commit`, `merge`, `cherry-pick`, `revert`, `am`, `pull`, `rebase`, `update-ref HEAD`, and `commit-tree` when the same command also moves a ref. A commit on a detached HEAD belongs to no branch, so nothing names it and no pool counts it. Create a branch first (`git switch -c <name>`; it counts in the branch pool), and if the pool is full, clean up merged or no-value branches first.
+
+Only the command shape is judged: `git` must be the command that runs (after `sudo`, `env X=1`, `command`, `nice`, `timeout N` and similar wrappers), so text that names a git command (`echo git commit`, a commit message, a grep pattern) never triggers it.
+
+**Options:** none.
+
+**Always allowed:** read-only detached use (status, log, diff, a test run), `--dry-run` and `--help`/`-h` forms that write no commit, a `git switch -c` or `git checkout -b` earlier in the same `&&` chain and directory, `rebase --abort/--quit`, `rebase <upstream> <existing-branch>`, and the commands of an operation in progress (`CHERRY_PICK_HEAD`, `REVERT_HEAD`, `MERGE_HEAD`, a rebase) which exempt only that operation's own commands. A bisect exempts nothing. A directory that cannot be placed or read is not judged.
+
+**Example trigger:**
+
+```bash
+git switch --detach && git commit -m "work"
+```
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    detached_head_commit_guard:
+      enabled: true
+      priority: 20
+```
+
+---
+
 #### ancestry_preserving_merge
 
 | Property       | Value                       |
@@ -5793,6 +5829,7 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `long_running_command_guard`    | PreToolUse        | 40       | A long foreground Bash call in the main thread (opt-in; use run_in_background)  |
 | `github_auto_close_keywords`    | PreToolUse        | 18       | GitHub auto-closing keyword refs (Fixes #N) in git/gh pr messages               |
 | `git_stash`                     | PreToolUse        | 20       | git stash creation (deny by default; configurable)                              |
+| `detached_head_commit_guard`    | PreToolUse        | 20       | A commit-producing git command while HEAD is detached                           |
 | `git_message_backtick`          | PreToolUse        | 20       | Backticks in a double-quoted git -m (bash executes them)                        |
 | `ancestry_preserving_merge`     | PreToolUse        | 19       | git merge --squash, gh pr merge --squash/--rebase (severs ancestry)             |
 | `merge_to_main_approval`        | PreToolUse        | 20       | git merge/pull/gh pr merge into main without a human's approval (opt-in)        |

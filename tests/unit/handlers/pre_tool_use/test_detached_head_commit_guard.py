@@ -271,6 +271,94 @@ class TestAllowed:
         assert handler.matches(hook) is False
 
 
+class TestOnlyTheCommandShapeIsJudged:
+    """Text that names a git command never triggers the guard; a git command head does."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "echo git commit",
+            "git status && echo git commit",
+            "ls && echo git merge",
+            "git status; echo the fix is git commit later",
+            "echo git rebase main",
+            "printf %s git cherry-pick",
+        ],
+    )
+    def test_unquoted_prose_after_another_command_is_allowed(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git commit -m x",
+            "git merge other",
+            "git cherry-pick abc123",
+            "git revert abc123",
+            "git am p.mbox",
+            "git pull origin main",
+            "git rebase main",
+            "git update-ref HEAD abc123",
+            "git -C {repo} commit -m x",
+            "sudo git commit -m x",
+            "sudo -u root git commit -m x",
+            "env X=1 git commit -m x",
+            "X=1 git commit -m x",
+            "command git commit -m x",
+            "nice git commit -m x",
+            "nice -n 5 git commit -m x",
+            "timeout 30 git commit -m x",
+            "nohup git commit -m x",
+            "git status && git commit -m x",
+            "git status; sudo git merge other",
+            "echo hi | git commit -F -",
+            "if true; then git commit -m x; fi",
+            "bash -c 'git commit -m x'",
+            "/usr/bin/git commit -m x",
+        ],
+    )
+    def test_a_real_git_command_head_is_still_refused(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command.replace("{repo}", str(detached)), detached)) is True
+
+
+class TestNoCommitIsWritten:
+    """Forms of an authoring subcommand that write no commit are not refused."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git commit --dry-run",
+            "git commit --dry-run -m x",
+            "git commit -n --dry-run",
+            "git pull --help",
+            "git pull -h",
+            "git rebase --help",
+            "git rebase -h",
+            "git cherry-pick --help",
+            "git cherry-pick -h",
+            "git merge --help",
+            "git commit --help",
+        ],
+    )
+    def test_dry_run_and_help_are_allowed_on_a_detached_head(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is False
+
+    @pytest.mark.parametrize(
+        "command",
+        ["git commit -n -m x", "git commit -m --help", "git commit -m -h", "git commit -F --help"],
+    )
+    def test_a_message_value_that_looks_like_the_flag_does_not_exempt(
+        self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str
+    ) -> None:
+        assert handler.matches(_bash(command, detached)) is True
+
+
 class TestAcceptanceTests:
     def test_the_deny_acceptance_test_really_is_refused_after_its_setup(
         self, handler: DetachedHeadCommitGuardHandler, tmp_path: Path

@@ -35,14 +35,20 @@ from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.ref_names import short_flag_letters
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.utils.command_evasion import SHELL_RESERVED_COMMAND_PREFIXES
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, simple_commands
+from claude_code_hooks_daemon.utils.git_commit_parsing import (
+    GitInvocation,
+    is_assignment_word,
+    simple_commands,
+)
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
 )
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir
+from claude_code_hooks_daemon.utils.shell_segmentation import command_word
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +97,55 @@ _REBASE_BRANCH_OPERANDS: Final[int] = 2
 #: ``git rebase --root <branch>`` names only the branch.
 _REBASE_ROOT_OPERANDS: Final[int] = 1
 
+#: Wrappers that run the command after them unchanged, with the options of each that take
+#: the next word as their value. ``git`` behind one of these is still the command head.
+_WRAPPER_VALUE_OPTIONS: Final[dict[str, frozenset[str]]] = {
+    "sudo": frozenset({"-u", "-g", "-U", "-C", "-p", "-D", "--user", "--group"}),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "command": frozenset(),
+    "builtin": frozenset(),
+    "exec": frozenset({"-a"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"}),
+    "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
+    "nohup": frozenset(),
+    "setsid": frozenset(),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "xargs": frozenset({"-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a"}),
+}
+_TIMEOUT: Final[str] = "timeout"
+_GIT: Final[str] = "git"
+
+#: Options of the authoring subcommands that take the next word as a value, so a value
+#: that looks like ``--help`` is a message, not the flag.
+_VALUE_OPTIONS: Final[frozenset[str]] = (
+    frozenset(
+        {
+            "-m",
+            "-F",
+            "-c",
+            "-C",
+            "-t",
+            "--message",
+            "--file",
+            "--reuse-message",
+            "--reedit-message",
+            "--fixup",
+            "--squash",
+            "--template",
+            "--author",
+            "--date",
+            "--cleanup",
+        }
+    )
+    | _REBASE_VALUE_OPTIONS
+)
+_HELP_FLAGS: Final[frozenset[str]] = frozenset({"-h", "--help"})
+_DRY_RUN_OPTION: Final[str] = "--dry-run"
+#: ``git commit`` has no other option starting ``--dr``, so git accepts this abbreviation.
+_DRY_RUN_MIN_PREFIX: Final[str] = "--dr"
+_NO_WRITE_SUBCOMMANDS_WITH_DRY_RUN: Final[frozenset[str]] = frozenset({"commit"})
+
 _FIX: Final[str] = (
     "create a branch first (`git switch -c <name>`; it counts in the branch pool), and if "
     "the pool is full, clean up merged or no-value branches first"
@@ -108,8 +163,9 @@ _DETACHED_SETUP: Final[str] = (
 _RULE: Final[Rule] = Rule(
     rule_id=RuleID.GIT_COMMIT_DETACHED_HEAD,
     blocked=(
-        "a commit-producing git command (commit, merge, cherry-pick, revert, am, "
-        "update-ref HEAD, commit-tree feeding a ref) while the worktree's HEAD is detached"
+        "a commit-producing git command (commit, merge, cherry-pick, revert, am, pull, "
+        "rebase, update-ref HEAD, commit-tree feeding a ref) while the worktree's HEAD is "
+        "detached; --dry-run and --help write no commit and are allowed"
     ),
     why=(
         "A commit on a detached HEAD belongs to no branch, so nothing names it and no pool "
@@ -210,8 +266,57 @@ def _rebase_checks_out_a_branch(run: GitInvocation, directory: Path) -> bool:
     return found.returncode == 0
 
 
+def _git_is_command_head(words: tuple[str, ...]) -> bool:
+    """True when ``git`` is the command ``words`` run, after assignments and wrappers.
+
+    ``echo git commit`` names git without running it; ``sudo git commit`` and
+    ``env X=1 git commit`` run it.
+    """
+    index = 0
+    while index < len(words):
+        word = words[index]
+        name = command_word(word)
+        if word in SHELL_RESERVED_COMMAND_PREFIXES or is_assignment_word(word):
+            index += 1
+        elif name == _GIT:
+            return True
+        elif name in _WRAPPER_VALUE_OPTIONS:
+            valued = _WRAPPER_VALUE_OPTIONS[name]
+            index += 1
+            while index < len(words) and words[index].startswith("-"):
+                index += 2 if words[index] in valued else 1
+            if name == _TIMEOUT:
+                index += 1
+        else:
+            return False
+    return False
+
+
+def _writes_no_commit(run: GitInvocation) -> bool:
+    """True for ``--help``/``-h``, and for ``git commit --dry-run``: no commit is written."""
+    skip_next = False
+    for word in run.arguments:
+        if skip_next:
+            skip_next = False
+        elif word == "--":
+            return False
+        elif word in _HELP_FLAGS:
+            return True
+        elif word in _VALUE_OPTIONS:
+            skip_next = True
+        elif (
+            run.subcommand in _NO_WRITE_SUBCOMMANDS_WITH_DRY_RUN
+            and len(word) >= len(_DRY_RUN_MIN_PREFIX)
+            and _DRY_RUN_OPTION.startswith(word)
+        ):
+            return True
+    return False
+
+
 def _authors_on_head(run: GitInvocation, chain_moves_ref: bool, directory: Path) -> str | None:
     """The subcommand name when ``run`` authors a commit on, or moves, HEAD; else None."""
+    if _writes_no_commit(run):
+        return None
     if run.subcommand == "rebase" and _REBASE_ENDING_OPTIONS & set(run.arguments):
         return None
     if run.subcommand == "rebase" and _rebase_checks_out_a_branch(run, directory):
@@ -270,14 +375,20 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
         branched: set[Path] = set()
         steps = simple_commands(command)
         chain_moves_ref = any(
-            step.git is not None and step.git.subcommand in _REF_MOVING_SUBCOMMANDS
+            step.git is not None
+            and _git_is_command_head(step.words)
+            and step.git.subcommand in _REF_MOVING_SUBCOMMANDS
             for step in steps
         )
         for step in steps:
             if step.operator != "&&":
                 branched.clear()
             run = step.git
-            if run is None or placement_problem(run, cwd) is not None:
+            if (
+                run is None
+                or not _git_is_command_head(step.words)
+                or placement_problem(run, cwd) is not None
+            ):
                 continue
             directory = invocation_directory(run, cwd)
             if _creates_and_switches(run):

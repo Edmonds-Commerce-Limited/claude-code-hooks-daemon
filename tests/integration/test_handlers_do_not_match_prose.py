@@ -34,6 +34,7 @@ import importlib
 import inspect
 import json
 import pkgutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -96,7 +97,21 @@ _NON_EXECUTING_TEXT: dict[str, str] = {
         "gh pr create --title x --body 'we ban git stash and git reset --hard'"
     ),
     "a nested commit message naming --amend": "bash -c 'git commit -m \"document --amend\"'",
+    "unquoted prose naming git commit": "git status && echo git commit",
+    "unquoted prose naming git merge": "ls && echo git merge",
+    "unquoted sentence naming git commit": "git status; echo the fix is git commit later",
 }
+
+# Rows of `_NON_EXECUTING_TEXT` that ARE a real commit command whose message merely names a
+# guard. On a detached HEAD the detached-HEAD guard rightly refuses the commit itself (the
+# message is not what it judges), so in the detached run it is the one handler allowed to deny.
+_REAL_COMMITS: frozenset[str] = frozenset(
+    {
+        "a commit message naming the stash guard",
+        "a nested commit message naming --amend",
+    }
+)
+_DETACHED_GUARD = "DetachedHeadCommitGuardHandler"
 
 # Handlers that match text DELIBERATELY. Each entry states why, because an
 # exemption without a reason is indistinguishable from an unnoticed bug.
@@ -364,6 +379,40 @@ def test_no_in_scope_handler_denies_non_executing_text(
         f"{offenders} denied text that only NAMES what they guard ({description}). "
         f"Either fix the matcher to require an executable construct, or add the "
         f"handler to _DELIBERATE_TEXT_MATCHERS with a reason."
+    )
+
+
+def _detached_repository(root: Path) -> Path:
+    """A throwaway repository whose HEAD is detached, so the detached-HEAD guard is judged."""
+    repository = root / "detached-repo"
+    repository.mkdir()
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    for arguments in (
+        ["init", "-q", "-b", "main"],
+        [*identity, "commit", "-q", "--allow-empty", "-m", "root"],
+        ["switch", "-q", "--detach"],
+    ):
+        subprocess.run(["git", "-C", str(repository), *arguments], check=True, capture_output=True)
+    return repository.resolve()
+
+
+@pytest.mark.parametrize("description", sorted(_NON_EXECUTING_TEXT))
+def test_no_in_scope_handler_denies_non_executing_text_on_a_detached_head(
+    description: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same prose, in a detached repository, so the detached-HEAD guard really judges it.
+
+    Only the command shape may deny: a row that is a real commit is refused by the detached
+    guard alone, and every other row is refused by nobody.
+    """
+    monkeypatch.chdir(_detached_repository(tmp_path))
+    hook_input = _bash_input(_NON_EXECUTING_TEXT[description])
+
+    offenders = {name for name, cls in _in_scope_handlers().items() if _denies(cls(), hook_input)}
+
+    assert offenders == ({_DETACHED_GUARD} if description in _REAL_COMMITS else set()), (
+        f"{sorted(offenders)} denied ({description}) on a detached HEAD: only a real commit "
+        f"command may be refused, and only by the detached-HEAD guard."
     )
 
 
