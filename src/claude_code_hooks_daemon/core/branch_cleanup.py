@@ -236,8 +236,24 @@ def merge_target_qualifies(target: str | None, config: BranchesConfig, default: 
     return target == default or matches_any_glob(target, config.integration_lines)
 
 
+#: ``git show-ref --verify --quiet`` exits with this when the ref is not there.
+_REF_ABSENT: Final = 1
+
+
+def _ref_status(repo: Path, ref: str) -> bool | None:
+    """True when ``ref`` exists, False when git says it does not, None when git could not say.
+
+    A timed-out or failed ``show-ref`` is not the answer "absent": a loaded host makes it
+    happen, and reading it as absence would report a branch still there as deleted.
+    """
+    code = run_git(repo, "show-ref", "--verify", "--quiet", ref).returncode
+    if code == 0:
+        return True
+    return False if code == _REF_ABSENT else None
+
+
 def _ref_exists(repo: Path, ref: str) -> bool:
-    return run_git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 0
+    return _ref_status(repo, ref) is True
 
 
 def default_targets(repo: Path, config: BranchesConfig, default: str) -> list[str]:
@@ -1742,7 +1758,7 @@ def _apply_in_batches(
             outcome.remaining += [
                 name
                 for name in pending
-                if name in plan.remote_tips or _ref_exists(plan.repo, branch_ref(name))
+                if name in plan.remote_tips or _ref_status(plan.repo, branch_ref(name)) is not False
             ]
             break
     needs_resume = bool(outcome.remaining)
@@ -1827,8 +1843,17 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
     for name in batch:
         if name not in plan.proven:
             continue
-        if not _ref_exists(repo, branch_ref(name)):
+        present = _ref_status(repo, branch_ref(name))
+        if present is False:
             outcome.skipped.append(f"{name}: already deleted")
+            continue
+        if present is None:
+            # Fail closed, and say so: the branch stays and the next run retries it.
+            outcome.skipped.append(
+                f"{name}: its existence could not be checked (git timed out or failed), "
+                "so it was kept"
+            )
+            outcome.remaining.append(name)
             continue
         # Ledgered since the plan was made: neither its worktree nor it is removed.
         kept_by_ledger = next((why for why in (check(name) for check in refusals) if why), None)
