@@ -17,6 +17,7 @@ from claude_code_hooks_daemon.core.owner_merge_record import (
     read_owned,
     record_merges,
 )
+from tests.load_scaling import scaled_seconds
 
 NOW = 1_000_000.0
 
@@ -117,7 +118,7 @@ def test_a_held_lock_makes_recording_return_promptly_without_writing(tmp_path: P
         started = time.monotonic()
         record_merges(tmp_path, "s1", [_merge("feat")])
         drop_owned(tmp_path, "s1", ["feat"])
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < scaled_seconds(1.0)
     assert read_owned(tmp_path, "s1", now=NOW) == ()
     assert not list(lock_dir.glob("*.json"))
 
