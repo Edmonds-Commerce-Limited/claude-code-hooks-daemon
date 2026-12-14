@@ -30,9 +30,12 @@ remainder) is then tried, longest ``S`` first, and the candidate
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shlex
+import subprocess
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -48,10 +51,22 @@ from claude_code_hooks_daemon.utils.git_repo import (
     meta_branch_for_checkout,
     parse_worktree_porcelain,
     read_gitdir_value,
-    run_git,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git as _run_git
 
 logger = logging.getLogger(__name__)
+
+#: Every git call of this module runs with these, so text it parses never depends on
+#: the locale (``LANGUAGE`` is blanked: with ``LC_ALL=C`` git ignores it anyway).
+_C_LOCALE: Final[dict[str, str]] = {"LC_ALL": "C", "LANGUAGE": ""}
+
+
+def run_git(
+    cwd: Path, *args: str, timeout: float, stdin_text: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """:func:`claude_code_hooks_daemon.utils.git_repo.run_git` in the C locale."""
+    return _run_git(cwd, *args, timeout=timeout, env=_C_LOCALE, stdin_text=stdin_text)
+
 
 #: File in a worktree's admin dir naming the main checkout of the side that made it.
 ORIGIN_MARKER_FILE: Final[str] = "hooks-daemon-origin"
@@ -471,6 +486,48 @@ def _would_prune(repo: Path, timeout: float) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _directory_names(common_git_dir: Path, names: tuple[str, ...]) -> tuple[str, ...]:
+    """``names`` that are directories of the worktrees dir; a stray file holds no commits."""
+    root = common_git_dir / _WORKTREES_DIR
+    return tuple(name for name in names if (root / name).is_dir())
+
+
+def _place_run_lock(admin_dir: Path, marker: str) -> bool:
+    """Lock ``admin_dir`` with ``marker`` atomically and only when no lock exists.
+
+    The marker is written to a temporary file that is then hard-linked to
+    ``locked``: the link appears whole or not at all, and fails when any lock
+    exists. Returns whether this call placed the lock.
+
+    Raises:
+        OSError: If the file cannot be written or linked.
+    """
+    temp = admin_dir / f".{_LOCKED_FILE}.{uuid.uuid4().hex}.tmp"
+    try:
+        temp.write_text(f"{marker}\n", encoding="utf-8")
+        try:
+            os.link(temp, admin_dir / _LOCKED_FILE)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _place_run_locks(
+    common_git_dir: Path, skip: set[str], marker: str, placed: list[tuple[Path, Path]]
+) -> None:
+    """Lock every unlocked registered worktree not named in ``skip``, recording each in ``placed``."""
+    root = common_git_dir / _WORKTREES_DIR
+    if not root.is_dir():
+        return
+    for entry in sorted(root.iterdir()):
+        if entry.name in skip or not entry.is_dir():
+            continue
+        if _place_run_lock(entry, marker):
+            placed.append((entry, entry))
+
+
 def _lock_age(common_git_dir: Path, record: WorktreeRecord) -> float | None:
     """Seconds since ``record``'s lock was written, or None when no admin entry names it.
 
@@ -522,10 +579,18 @@ def prune_sparing_other_side(
     Nothing is pruned when the records cannot be classified or read, a lock
     cannot be placed, another side's prune is running, the records listed again
     just before the prune show a spared record without a lock, or the deadline
-    leaves under :data:`_MIN_STEP_SECONDS` per call. Two races remain, each
-    needing the other side to act in the moment between the second listing and
-    the prune: a record it adds then is not protected, and a stale spare lock of
-    its own that this side relies on may be lifted by its next prune then.
+    leaves under :data:`_MIN_STEP_SECONDS` per call. Every registered record not
+    already locked and not checked and found safe this run is then locked with a
+    marker unique to the run (:func:`_place_run_locks`), so one that turns prunable
+    after the check is skipped by git; each is unlocked after, only while its lock
+    still reads exactly the marker. Git's own list of what it would prune is
+    asked again after those locks, and a registration it names that was not
+    checked stops the prune. An entry of the worktrees directory that is not a
+    directory is reported by git but holds no commits: it is neither locked nor
+    counted as unchecked. Two races remain, each needing the other side to act in
+    the moment between the second listing and the prune: a record it adds then is
+    not protected, and a stale spare lock of its own that this side relies on may
+    be lifted by its next prune then.
 
     ``timeout`` bounds each git call. With a ``deadline`` (a
     ``time.monotonic()`` value) the time left is shared between the git calls
@@ -546,14 +611,15 @@ def prune_sparing_other_side(
     common = listing.common_git_dir
     problems: list[str] = []
     held: list[tuple[Path, Path]] = []
+    run_locked: list[tuple[Path, Path]] = []
+    marker = f"{own} run {uuid.uuid4().hex}"
     unheld: dict[Path, str] = {}
     try:
         # Every registration git would prune is judged, whatever made it prunable.
         # One the listing does not show as gone (its folder is kept but its `.git`
         # file is not, or its `gitdir` file is unusable) is judged by admin dir.
-        extra = _unlisted_targets(
-            listing, _would_prune(repo, budget.share(_GIT_CALLS - 2, "the prune dry-run"))
-        )
+        first = _would_prune(repo, budget.share(_GIT_CALLS - 2, "the prune dry-run"))
+        extra = _unlisted_targets(listing, _directory_names(common, first))
         checked = _examined_names(listing, extra)
         unheld = _unheld_detached_heads(repo, listing, budget, problems, extra)
         spared = [
@@ -592,7 +658,11 @@ def prune_sparing_other_side(
                 if why is not None:
                     problems.append(why)
                     return PruneOutcome(pruned=False, problems=tuple(problems))
-        unchecked = [name for name in _would_prune(repo, step) if name not in checked]
+        # A record that turns prunable from here on is locked, so git skips it: only
+        # the records checked this run and found safe are left open to the prune.
+        _place_run_locks(common, checked, marker, run_locked)
+        would = _directory_names(common, _would_prune(repo, step))
+        unchecked = [name for name in would if name not in checked]
         if unchecked:
             problems.append(
                 f"{', '.join(unchecked)} became prunable after the commit check; "
@@ -618,6 +688,7 @@ def prune_sparing_other_side(
         return PruneOutcome(pruned=False, problems=tuple(problems))
     finally:
         _release_held(held, own)
+        _release_held(run_locked, marker)
 
 
 #: Ref namespaces git keeps in a worktree's own record, so they go when it is pruned.

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -92,7 +93,7 @@ class TestFolderKeptButRegistrationPrunable:
 
 
 class TestBecomesPrunableAfterTheCheck:
-    def test_a_registration_not_checked_in_this_run_stops_the_prune(
+    def test_a_registration_git_names_that_was_not_checked_stops_the_prune(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wt, sha = _worktree_with_unique_commit(repo, "late")
@@ -101,17 +102,117 @@ class TestBecomesPrunableAfterTheCheck:
 
         def late(repo_arg: Path, timeout: float) -> tuple[str, ...]:
             calls.append(1)
-            if len(calls) == 1:
-                return real(repo_arg, timeout)
-            (wt / ".git").unlink()
-            return real(repo_arg, timeout)
+            names = real(repo_arg, timeout)
+            return names if len(calls) == 1 else (*names, "late")
 
         monkeypatch.setattr(worktree_side, "_would_prune", late)
         outcome = prune_sparing_other_side(repo, timeout=TIMEOUT)
         assert not outcome.pruned
+        assert wt.is_dir()
         assert (repo / ".git" / "worktrees" / "late").is_dir()
         assert _git(repo, "rev-parse", "--verify", sha).strip() == sha
         assert any("late" in problem for problem in outcome.problems)
+
+    def test_a_record_prunable_after_the_second_dry_run_is_kept(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt, sha = _worktree_with_unique_commit(repo, "after")
+        real = worktree_side._would_prune
+        calls: list[int] = []
+
+        def after(repo_arg: Path, timeout: float) -> tuple[str, ...]:
+            calls.append(1)
+            names = real(repo_arg, timeout)
+            if len(calls) == 2:
+                (wt / ".git").unlink()
+            return names
+
+        monkeypatch.setattr(worktree_side, "_would_prune", after)
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        admin = repo / ".git" / "worktrees" / "after"
+        assert admin.is_dir()
+        assert _git(repo, "rev-parse", "--verify", sha).strip() == sha
+        assert not (admin / "locked").exists()
+
+    def test_a_lock_someone_else_holds_is_left_alone(self, repo: Path) -> None:
+        wt, _ = _worktree_with_unique_commit(repo, "held")
+        _git(repo, "worktree", "lock", "--reason", "mine", str(wt))
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        lock = repo / ".git" / "worktrees" / "held" / "locked"
+        assert lock.read_text().strip() == "mine"
+
+    def test_a_lock_changed_during_the_run_is_not_removed(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _worktree_with_unique_commit(repo, "swapped")
+        real = worktree_side._would_prune
+        calls: list[int] = []
+
+        def swap(repo_arg: Path, timeout: float) -> tuple[str, ...]:
+            calls.append(1)
+            if len(calls) == 2:
+                (repo / ".git" / "worktrees" / "swapped" / "locked").write_text("theirs\n")
+            return real(repo_arg, timeout)
+
+        monkeypatch.setattr(worktree_side, "_would_prune", swap)
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        lock = repo / ".git" / "worktrees" / "swapped" / "locked"
+        assert lock.read_text().strip() == "theirs"
+
+    def test_no_temporary_file_is_left_in_an_admin_dir(self, repo: Path) -> None:
+        _worktree_with_unique_commit(repo, "tidy")
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        leftovers = sorted(p.name for p in (repo / ".git" / "worktrees" / "tidy").iterdir())
+        assert not any(name.endswith(".tmp") for name in leftovers)
+
+
+class TestEveryGitCallIsLocaleIndependent:
+    def test_every_call_runs_with_the_c_locale(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt = repo / "wts" / "loc"
+        _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+        (wt / ".git").unlink()
+        real = worktree_side._run_git
+        seen: list[tuple[str, str | None]] = []
+
+        def recording(
+            cwd: Path,
+            *args: str,
+            timeout: float,
+            env: Mapping[str, str] | None = None,
+            stdin_text: str | None = None,
+        ) -> subprocess.CompletedProcess[str]:
+            assert env is not None
+            seen.append((env.get("LC_ALL", ""), env.get("LANGUAGE")))
+            return real(cwd, *args, timeout=timeout, env=env, stdin_text=stdin_text)
+
+        monkeypatch.setattr(worktree_side, "_run_git", recording)
+        prune_sparing_other_side(repo, timeout=TIMEOUT)
+        assert seen
+        assert all(pair == ("C", "") for pair in seen)
+
+
+class TestNonDirectoryAdminEntry:
+    def test_a_stray_file_does_not_cancel_the_prune(self, repo: Path) -> None:
+        wt = repo / "wts" / "plain"
+        _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+        (wt / ".git").unlink()
+        stray = repo / ".git" / "worktrees" / "stray"
+        stray.write_text("not a directory\n")
+        outcome = prune_sparing_other_side(repo, timeout=TIMEOUT)
+        assert outcome.pruned
+        assert not (repo / ".git" / "worktrees" / "plain").exists()
+        assert outcome.problems == ()
+
+    def test_a_stray_file_does_not_stop_a_live_worktree_being_kept(self, repo: Path) -> None:
+        wt, _ = _worktree_with_unique_commit(repo, "kept")
+        (repo / ".git" / "worktrees" / "stray").write_text("not a directory\n")
+        outcome = prune_sparing_other_side(repo, timeout=TIMEOUT)
+        assert outcome.pruned
+        assert wt.is_dir()
+        assert (repo / ".git" / "worktrees" / "kept").is_dir()
+        assert not (repo / ".git" / "worktrees" / "kept" / "locked").exists()
 
     def test_an_unparseable_dry_run_prunes_nothing(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
