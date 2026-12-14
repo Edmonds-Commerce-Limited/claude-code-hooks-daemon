@@ -29,6 +29,7 @@ class StdinFileRedirect(NamedTuple):
     receiver: str
     path: str | None
     argv: tuple[str, ...] = ()
+    wrapped: bool = False
 
 
 class CommandStage(NamedTuple):
@@ -128,7 +129,10 @@ class _Reader:
         if index < len(argv):
             receiver = command_word(argv[index])
             own = tuple(argv[index:])
-            self.found.extend(StdinFileRedirect(receiver, path, own) for path in self.files)
+            wrapped = any(not _ASSIGNMENT.match(word) for word in argv[:index])
+            self.found.extend(
+                StdinFileRedirect(receiver, path, own, wrapped) for path in self.files
+            )
         self.words, self.files = [], []
 
     def read(self) -> "_Reader":
@@ -260,87 +264,98 @@ _INTERPRETER_NAME: Final[re.Pattern[str]] = re.compile(
 _CODE_FLAGS: Final[dict[str, frozenset[str]]] = {
     "python": frozenset({"-c", "-m"}),
     "pypy": frozenset({"-c", "-m"}),
-    "node": frozenset({"-e", "-p", "--eval", "--print"}),
-    "nodejs": frozenset({"-e", "-p", "--eval", "--print"}),
+    "node": frozenset({"-e", "-p"}),
+    "nodejs": frozenset({"-e", "-p"}),
     "ruby": frozenset({"-e"}),
     "perl": frozenset({"-e", "-E"}),
     "php": frozenset({"-r", "-f"}),
 }
+#: Other commands that start or forward to a program reader.
+_PROGRAM_READER_WORDS: Final[frozenset[str]] = frozenset(
+    {"ssh", "su", "sudo", "doas", "eval", "source", "."}
+)
+#: Commands that run the program named after them.
+_FORWARDERS: Final[frozenset[str]] = frozenset(
+    {
+        "xargs", "env", "nice", "time", "nohup", "timeout", "stdbuf",
+        "ionice", "command", "exec", "watch", "setsid", "busybox",
+    }
+)  # fmt: skip
 #: `ssh` options that take a value in the next word.
 _SSH_VALUE_OPTIONS: Final[frozenset[str]] = frozenset("bcDEeFIiJLlmOopQRSWw")
 
 
 #: Text holding more than one command: a separator, pipe, group, or substitution.
-_COMPOUND_TEXT: Final[re.Pattern[str]] = re.compile(r"[;&|\n(){}`]|\$\(")
+_COMPOUND_TEXT: Final[re.Pattern[str]] = re.compile(r"[;&|\n(){}`$]")
 
 
 def _names_program_reader(word: str) -> bool:
-    """Whether `word` names a shell or an interpreter."""
+    """Whether `word` names a shell, an interpreter, ssh, or a privilege-switching command."""
     name = command_word(word)
-    return bool(_SHELL_NAME.fullmatch(name) or _INTERPRETER_NAME.fullmatch(name))
+    return bool(
+        _SHELL_NAME.fullmatch(name)
+        or _INTERPRETER_NAME.fullmatch(name)
+        or name in _PROGRAM_READER_WORDS
+    )
 
 
-def _text_reads_program(text: str) -> bool:
-    """Whether command text (an ssh remote command, a `-c` body) may read a program from stdin.
+def _is_plain_command_text(text: str) -> bool:
+    """Whether command text (an ssh remote command, a `-c` body) is one plain data command.
 
-    Fails closed: compound text, text that cannot be split, and text with any word
-    after the command word that names a shell or interpreter are all judged. Only a
-    single command that is not itself a program reader is data.
+    One command only: no separator, pipe, group, substitution or expansion, nothing
+    that cannot be split, nothing empty, and no word naming a shell, interpreter,
+    ssh, su, sudo or doas.
     """
     if _COMPOUND_TEXT.search(text):
-        return True
+        return False
     try:
-        words = tuple(shlex.split(text))
+        words = shlex.split(text)
     except ValueError:
-        return True
-    if reads_program_from_stdin(words):
-        return True
-    start = _command_start(list(words))
-    return any(_names_program_reader(word) for word in words[start + 1 :])
+        return False
+    return bool(words) and not any(_names_program_reader(word) for word in words)
 
 
-def _shell_reads_stdin(args: tuple[str, ...]) -> bool:
-    """A shell reads its program from stdin with no script operand and no -c, or with -s.
-
-    A `-c` body that may itself read a program from stdin counts, and a lone `-`
-    reads stdin like `--`.
-    """
-    from_stdin = False
+def _shell_stdin_is_data(args: tuple[str, ...]) -> bool:
+    """A shell with a script operand, or a `-c` body that is one plain command."""
+    code = False
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg == "-":
-            return True
         if arg == "--":
-            return from_stdin or index + 1 >= len(args)
-        if arg in _SHELL_VALUE_OPTIONS:
+            index += 1
+            if index >= len(args):
+                return False
+            arg = args[index]
+        elif arg in _SHELL_VALUE_OPTIONS:
             index += 2
             continue
-        if arg.startswith("--"):
+        elif arg.startswith("--"):
             index += 1
             continue
-        if len(arg) > 1 and arg[0] in "-+" and arg[1:].isalpha():
-            if arg[0] == "-" and "c" in arg:
-                return index + 1 < len(args) and _text_reads_program(args[index + 1])
-            from_stdin = from_stdin or "s" in arg[1:]
+        elif len(arg) > 1 and arg[0] in "-+" and arg[1:].isalpha():
+            if arg[0] == "-" and "s" in arg:
+                return False
+            code = code or (arg[0] == "-" and "c" in arg)
             index += 1
             continue
-        return from_stdin
-    return True
+        elif arg.startswith("-"):
+            return False
+        return _is_plain_command_text(arg) if code else bool(arg)
+    return False
 
 
-def _interpreter_reads_stdin(family: str, args: tuple[str, ...]) -> bool:
-    """An interpreter reads its program from stdin with no code flag and no script, or with `-`."""
-    code = _CODE_FLAGS[family]
-    if any(arg in code or arg.startswith("--eval=") for arg in args):
+def _interpreter_stdin_is_data(family: str, args: tuple[str, ...]) -> bool:
+    """An interpreter whose FIRST argument is a code flag with a body, or a script file."""
+    if not args:
         return False
-    if "-" in args:
-        return True
-    return not any(not arg.startswith("-") for arg in args)
+    first = args[0]
+    if first in _CODE_FLAGS[family]:
+        return len(args) > 1
+    return bool(first) and not first.startswith("-")
 
 
-def _ssh_reads_stdin(args: tuple[str, ...]) -> bool:
-    """`ssh` forwards stdin to a login shell (no remote command) or to a remote program reader."""
+def _ssh_stdin_is_data(args: tuple[str, ...]) -> bool:
+    """`ssh host` followed directly by one plain remote command."""
     index = 0
     while index < len(args):
         arg = args[index]
@@ -350,35 +365,41 @@ def _ssh_reads_stdin(args: tuple[str, ...]) -> bool:
         if not arg.startswith("-") or len(arg) == 1:
             break
         index += 2 if len(arg) == 2 and arg[1] in _SSH_VALUE_OPTIONS else 1
-    remote = args[index + 1 :]  # args[index] is the host
     if index >= len(args):
         return False
-    if not remote:
-        return True
-    return _text_reads_program(" ".join(remote))
+    remote = args[index + 1 :]  # args[index] is the host
+    if not remote or not remote[0] or remote[0].startswith("-"):
+        return False
+    return _is_plain_command_text(" ".join(remote))
 
 
-def reads_program_from_stdin(argv: tuple[str, ...]) -> bool:
-    """Whether the command `argv` reads its PROGRAM (not data) from stdin.
+def stdin_is_judged(argv: tuple[str, ...], wrapped: bool = False) -> bool:
+    """Whether a file fed to the command `argv` must be judged as program text.
 
-    True for a shell with no script operand and no `-c` (or with `-s`), an
-    interpreter (python, node, ruby, perl, php) with no script and no code flag
-    (or with an explicit `-`), and `ssh` with no remote command or whose remote
-    command is itself such a reader. Everything else takes stdin as data.
+    Judged for every shell, ssh or interpreter receiver, and for a forwarder
+    (`xargs`, `env`, `time`, ...) that names one, EXCEPT the plain data shapes:
+    a shell with a script operand, a shell `-c` body that is one plain command,
+    an interpreter with a code flag first or a script file first, and ssh with
+    one plain remote command right after the host. A receiver behind a wrapper
+    is always judged. Anything not positively matched is judged.
     """
     start = _command_start(list(argv))
     if start >= len(argv):
         return False
     name = command_word(argv[start])
     args = argv[start + 1 :]
-    if name == "ssh":
-        return _ssh_reads_stdin(args)
-    if _SHELL_NAME.fullmatch(name):
-        return _shell_reads_stdin(args)
     interpreter = _INTERPRETER_NAME.fullmatch(name)
-    if interpreter is not None:
-        return _interpreter_reads_stdin(interpreter.group("family"), args)
-    return False
+    if name == "ssh" or interpreter is not None or _SHELL_NAME.fullmatch(name):
+        if wrapped:
+            return True
+        if name == "ssh":
+            return not _ssh_stdin_is_data(args)
+        if interpreter is not None:
+            return not _interpreter_stdin_is_data(interpreter.group("family"), args)
+        return not _shell_stdin_is_data(args)
+    if name in _PROGRAM_READER_WORDS:
+        return True
+    return name in _FORWARDERS and any(_names_program_reader(word) for word in args)
 
 
 _ESCAPE: Final[re.Pattern[str]] = re.compile(

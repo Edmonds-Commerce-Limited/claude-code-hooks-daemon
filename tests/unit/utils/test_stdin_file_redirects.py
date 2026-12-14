@@ -6,8 +6,8 @@ from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     StdinFileRedirect,
     escape_interpreted_texts,
     interpret_escapes,
-    reads_program_from_stdin,
     stdin_file_redirects,
+    stdin_is_judged,
 )
 
 
@@ -100,17 +100,42 @@ class TestReadsProgramFromStdin:
             ["sh", "-"],
             ["bash", "-c", "cd /x; bash"],
             ["sh", "-c", "exec bash"],
+            ["ssh", "h", "-t"],
+            ["ssh", "h", "-p", "22"],
+            ["ssh", "h", "-l", "user"],
+            ["ssh", "h", ""],
+            ["ssh", "h", "sudo -i"],
+            ["ssh", "h", "sudo su -"],
+            ["ssh", "h", "su - app"],
+            ["ssh", "h", "sudo -s"],
+            ["ssh", "h", "doas -s"],
+            ["bash", "-c", "sudo -i"],
+            ["sh", "-c", "doas -s"],
+            ["bash", "-c", ""],
+            ["bash", "--"],
+            ["python3", "-W", "ignore", "-c", "x"],
+            ["python3", "-c"],
+            ["node", "-r", "m", "app.js"],
+            ["ssh", "h", "bash script.sh"],
+            ["ssh", "h", "bash -c 'x'"],
+            ["ssh", "h", "cat > x && chmod +x x"],
+            ["xargs", "sh"],
+            ["xargs", "bash", "-c", "x"],
+            ["su", "-", "app"],
         ],
     )
-    def test_a_program_comes_from_stdin(self, argv: list[str]) -> None:
-        assert reads_program_from_stdin(tuple(argv)) is True
+    def test_stdin_is_judged(self, argv: list[str]) -> None:
+        assert stdin_is_judged(tuple(argv)) is True
 
     @pytest.mark.parametrize(
         "argv",
         [
             ["bash", "script.sh"],
+            ["bash", "-l", "script.sh"],
+            ["bash", "--", "script.sh"],
             ["bash", "-c", "cat"],
             ["bash", "-lc", "cat"],
+            ["bash", "-c", "cat > out"],
             ["python3", "script.py"],
             ["python3", "-c", "x"],
             ["python3", "-m", "json.tool"],
@@ -121,15 +146,24 @@ class TestReadsProgramFromStdin:
             ["php", "-r", "x"],
             ["ssh", "box1", "cat > /tmp/r"],
             ["ssh", "box1", "tar", "xf", "-"],
-            ["ssh", "box1", "bash script.sh"],
-            ["ssh", "box1", "bash -c 'x'"],
+            ["ssh", "-p", "22", "box1", "psql", "db"],
             ["sort"],
             ["grep", "x"],
             [],
         ],
     )
     def test_stdin_is_data(self, argv: list[str]) -> None:
-        assert reads_program_from_stdin(tuple(argv)) is False
+        assert stdin_is_judged(tuple(argv)) is False
+
+    @pytest.mark.parametrize(
+        "argv", [["bash", "script.sh"], ["python3", "x.py"], ["ssh", "h", "cat"]]
+    )
+    def test_a_wrapped_receiver_is_always_judged(self, argv: list[str]) -> None:
+        assert stdin_is_judged(tuple(argv), wrapped=True) is True
+
+    def test_the_redirect_records_a_wrapper(self) -> None:
+        assert stdin_file_redirects("env bash x.sh < f")[0].wrapped is True
+        assert stdin_file_redirects("A=1 bash x.sh < f")[0].wrapped is False
 
 
 class TestInterpretEscapes:

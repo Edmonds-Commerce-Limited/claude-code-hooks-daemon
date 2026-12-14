@@ -228,6 +228,57 @@ class TestAFileFedToAnInterpreterIsJudged:
         assert _decision(f"{head} < {project / _P}") == Decision.DENY
         assert _decision(f"{head} < {project / 'nope.txt'}") == Decision.DENY
 
+    @pytest.mark.parametrize(
+        "head",
+        [
+            "ssh h -t",
+            "ssh h -p 22",
+            "ssh h -l user",
+            'ssh h ""',
+            "ssh h 'sudo -i'",
+            "ssh h 'sudo su -'",
+            "ssh h 'su - app'",
+            "ssh h 'sudo -s'",
+            "ssh h 'doas -s'",
+            "bash -c 'sudo -i'",
+            "bash -c 'sudo su -'",
+            "sh -c 'su - app'",
+            "sh -c 'sudo -s'",
+            "sh -c 'doas -s'",
+            "env bash",
+            "nice sh",
+            "xargs sh",
+            "env bash script.sh",
+            "python3 -W ignore -c 'x'",
+        ],
+    )
+    def test_an_unmatched_receiver_shape_is_judged(self, head: str, project: Path) -> None:
+        script = project / "run.txt"
+        script.write_text(f"cat {_P}\n")
+        assert _decision(f"{head} < {script}") == Decision.DENY
+        assert _decision(f"{head} < {project / _P}") == Decision.DENY
+        assert _decision(f"{head} < {project / 'nope.txt'}") == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "bash script.sh < {f}",
+            "bash -c 'cat > out' < {f}",
+            "python3 -c 'x' < {f}",
+            "python3 script.py < {f}",
+            "ssh h 'cat > x' < {f}",
+        ],
+    )
+    @pytest.mark.parametrize("shape", ["over_cap", "missing"])
+    def test_each_plain_data_shape_is_allowed(
+        self, command: str, shape: str, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = project / "data.json"
+        if shape == "over_cap":
+            monkeypatch.setattr(guard_module, "_STDIN_FILE_MAX_BYTES", 8)
+            target.write_text("a long line of ordinary data\n")
+        assert _decision(command.format(f=target)) == Decision.ALLOW
+
     def test_a_heredoc_to_an_interpreter_is_still_denied(self, project: Path) -> None:
         assert _decision(f"bash <<'EOF'\ncat {_P}\nEOF") == Decision.DENY
         assert _decision(f"ssh box1 bash -s <<'EOF'\ncat {_P}\nEOF") == Decision.DENY

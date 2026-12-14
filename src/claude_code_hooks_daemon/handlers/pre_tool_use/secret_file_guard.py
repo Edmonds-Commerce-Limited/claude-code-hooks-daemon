@@ -32,14 +32,18 @@ loud advisory. It is never denied: a deny that depends on tree size, host load o
 how a command happens to be spelt costs ordinary work, and a guard for a careless
 agent cannot stop a hostile one anyway.
 
-**Stdin-file judging is a narrow check** (a policy, not an accident): a file
-redirected into a receiver that reads its PROGRAM from stdin (a shell with no
-script operand and no ``-c`` or with ``-s``; python, node, ruby, perl or php
-with no script and no code flag, or with ``-``; ``ssh`` with no remote
-command or a remote command that is itself such a reader) is judged as the
-heredoc body it stands in for. Data on stdin (``python3 script.py < f``,
-``ssh host cmd < f``, ``sort < f``) is never judged, and never fails closed on
-a missing, oversized or device file. The file-operand (``bash f``) and
+**Stdin-file judging is an allowlist** (a policy, not an accident): a file
+redirected into a shell, ssh or interpreter receiver (python, node, ruby, perl,
+php), or into a wrapper that names one, is judged as the heredoc body it
+stands in for, EXCEPT these plain data shapes, which are never judged and never
+fail closed on a missing, oversized or device file: a shell with a script
+operand; a shell ``-c`` body that is one plain command; an interpreter whose
+first argument is a code flag with a body, or a script file; ``ssh host`` with
+one plain remote command directly after the host. A body or remote text that
+names a shell, interpreter, su, sudo or doas is not plain. Unknown shapes are
+judged. Known limits: some ordinary commands are refused for that reason, and
+value-taking flags of interpreters and ssh are not parsed (a follow-up). The
+file-operand (``bash f``) and
 cat-pipe (``cat f | bash``) shapes stay unjudged BY DESIGN: a command-text guard
 cannot see into a program file. ``printf`` / ``echo -e`` text piped on has its
 escapes decoded for ANY pipe, whatever the receiver.
@@ -107,8 +111,8 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 from claude_code_hooks_daemon.utils.stdin_file_redirects import (
     StdinFileRedirect,
     escape_interpreted_texts,
-    reads_program_from_stdin,
     stdin_file_redirects,
+    stdin_is_judged,
 )
 from claude_code_hooks_daemon.utils.word_roles import (
     WHY_GH_BODY,
@@ -2249,7 +2253,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if "<" not in without_bodies:
             return None
         for redirect in stdin_file_redirects(without_bodies):
-            if not reads_program_from_stdin(redirect.argv):
+            if not stdin_is_judged(redirect.argv, redirect.wrapped):
                 continue
             found = self._stdin_file_finding(redirect, patterns, cwd, cwds, stdin_depth=stdin_depth)
             if found is not None:
