@@ -44,6 +44,9 @@ EXEMPT: dict[str, str] = {
     "core/worktree_reaping.py::reap_worktree": (
         "the removal helper itself; every caller must call the gate (checked by this scan)"
     ),
+    "utils/git_repo.py::worktree_remove_argv": (
+        "builds the argv of an automatic removal and runs nothing; each caller is a site"
+    ),
     "handlers/worktree_create/worktree_create_handler.py::_undo_failed_add": (
         "undoes the add this very run made: only a registration it proved is its own "
         "(a token it wrote), and never a directory that existed before the add"
@@ -55,6 +58,9 @@ EXEMPT: dict[str, str] = {
 }
 #: Removal functions that may pass a force flag, with why. Empty for every automatic route.
 FORCE_EXEMPT: dict[str, str] = {
+    "utils/git_repo.py::worktree_remove_argv": (
+        "builds an argv and runs nothing; only the WorktreeCreate undo asks it for --force"
+    ),
     "handlers/worktree_create/worktree_create_handler.py::_undo_failed_add": (
         "not an automatic removal of finished work: it undoes the half-made worktree of this very "
         "add, forced only after a plain removal was refused and only for a registration that "
@@ -124,6 +130,9 @@ def _site_kind(node: ast.AST, scope: ast.AST, aliases: frozenset[str] = frozense
     if not isinstance(node, ast.Call):
         return None
     name = _call_name(node)
+    if name == "worktree_remove_argv":
+        # The one builder of an automatic removal's argv: a call to it is a removal site.
+        return "argv"
     if name in _HELPERS:
         return "helper"
     if name in _DELETERS or name in aliases:

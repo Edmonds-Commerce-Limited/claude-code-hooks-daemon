@@ -318,7 +318,7 @@ class TestUnregisteredPartialDirectory:
         def remove_refused(
             cwd: Path, *args: str, timeout: float = 5.0
         ) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove"):
+            if args[2:4] == ("worktree", "remove"):
                 return subprocess.CompletedProcess(["git", *args], 1, "", "refused")
             return real_run_git(cwd, *args, timeout=timeout)
 
@@ -412,7 +412,7 @@ class TestForcedUndoRechecksOwnership:
             cwd: Path, *args: str, timeout: float = 5.0
         ) -> subprocess.CompletedProcess[str]:
             result = real_run_git(cwd, *args, timeout=timeout)
-            if args[:2] == ("worktree", "remove"):
+            if args[2:4] == ("worktree", "remove"):
                 if "--force" in args:
                     forced.append(args)
                 else:
@@ -441,7 +441,7 @@ class TestForcedUndoRechecksOwnership:
         def remove_refused(
             cwd: Path, *args: str, timeout: float = 5.0
         ) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove"):
+            if args[2:4] == ("worktree", "remove"):
                 if "--force" in args:
                     forced.append(args)
                 return subprocess.CompletedProcess(["git", *args], 1, "", "refused")
@@ -469,7 +469,7 @@ class TestForcedUndoRechecksOwnership:
         def dropped_then_replaced(
             cwd: Path, *args: str, timeout: float = 5.0
         ) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove"):
+            if args[2:4] == ("worktree", "remove"):
                 if "--force" in args:
                     forced.append(args)
                     return real_run_git(cwd, *args, timeout=timeout)
@@ -507,7 +507,7 @@ class TestForcedUndoRechecksOwnership:
         def plain_refused(
             cwd: Path, *args: str, timeout: float = 5.0
         ) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove") and "--force" not in args:
+            if args[2:4] == ("worktree", "remove") and "--force" not in args:
                 return subprocess.CompletedProcess(["git", *args], 1, "", "refused")
             return real_run_git(cwd, *args, timeout=timeout)
 

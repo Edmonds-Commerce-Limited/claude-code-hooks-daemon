@@ -133,6 +133,8 @@ class _FakeGit:
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> _Completed:
+        # An automatic removal leads with a `-c <setting>` pair; the fake reads the subcommand.
+        args = args[2:] if args[:1] == ("-c",) else args
         self.calls.append(args)
         if args[:2] == ("worktree", "list"):
             return _ok(self.listing)  # read only to decide whether a prune is safe
@@ -221,6 +223,7 @@ class TestTheBranchDeleteAgainstRealGitSemantics:
             self.calls: list[tuple[str, ...]] = []
 
         def __call__(self, cwd: Path, *args: str, **_: object) -> _Completed:
+            args = args[2:] if args[:1] == ("-c",) else args
             self.calls.append(args)
             if args[0] == "worktree":
                 return _ok()
@@ -288,6 +291,7 @@ class _TimeoutRecordingGit:
         self.timeouts: dict[str, object] = {}
 
     def __call__(self, cwd: Path, *args: str, **kwargs: object) -> _Completed:
+        args = args[2:] if args[:1] == ("-c",) else args
         self.timeouts[args[0]] = kwargs.get("timeout", "default")
         return self.remove if args[0] == "worktree" else _ok()
 

@@ -65,6 +65,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     load_meta_worktree_spec,
     parse_worktree_porcelain,
     run_git,
+    worktree_remove_argv,
 )
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout, scaled_timeout
@@ -264,9 +265,7 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         # untracked file, so it backstops a gate bug. A refusal keeps the worktree.
         removed = run_git(
             cwd,
-            "worktree",
-            "remove",
-            str(record.path),
+            *worktree_remove_argv(record.path),
             timeout=clock.timeout(
                 scaled_timeout(Timeout.GIT_WORKTREE, Timeout.GIT_WORKTREE_REMOVE_EVENT_MAX),
                 "the removal",

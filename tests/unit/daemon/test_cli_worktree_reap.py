@@ -55,6 +55,8 @@ class _FakeGit:
         self._listing = listing
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        # An automatic removal leads with a `-c <setting>` pair; the fake reads the subcommand.
+        args = args[2:] if args[:1] == ("-c",) else args
         self.calls.append(args)
         dirty = "agent-dirty-2" in str(cwd)
         if args[0] == "worktree" and args[1] == "list":
@@ -255,6 +257,7 @@ class _RefusingGit(_FakeGit):
         self._failure = subprocess.CompletedProcess([], returncode, "", stderr)
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        args = args[2:] if args[:1] == ("-c",) else args
         if args[0] == "worktree" and args[1] == "remove":
             self.calls.append(args)
             return self._failure

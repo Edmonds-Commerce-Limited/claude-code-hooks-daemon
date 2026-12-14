@@ -415,7 +415,7 @@ class TestNeverForced:
         real = wrh.run_git
 
         def spy(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove"):
+            if args[2:4] == ("worktree", "remove"):
                 calls.append(args)
             return real(cwd, *args, **kwargs)
 

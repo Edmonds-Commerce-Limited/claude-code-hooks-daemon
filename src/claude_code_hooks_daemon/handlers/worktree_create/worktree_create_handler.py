@@ -65,6 +65,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     git_deadline,
     parse_worktree_porcelain,
     run_git,
+    worktree_remove_argv,
 )
 from claude_code_hooks_daemon.utils.git_sync import (
     default_branch,
@@ -862,7 +863,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             steps: list[tuple[str, ...]] = []
             if reason == _INITIALIZING_LOCK_REASON:
                 steps.append(("worktree", "unlock", str(path)))
-            steps.append(("worktree", "remove", str(path)))
+            steps.append(worktree_remove_argv(path))
             # Marked before the plain remove: a registration that appears at the path
             # after git dropped ours (the remove timing out) is another process's and
             # carries no token, however alike its path and start commit.
@@ -884,9 +885,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
                     cwd, path, registration_preexisted, expected_tip
                 )
             ):
-                WorktreeCreateHandler._run_undo_steps(
-                    cwd, [("worktree", "remove", "--force", str(path))]
-                )
+                WorktreeCreateHandler._run_undo_steps(cwd, [worktree_remove_argv(path, force=True)])
             if marked:
                 WorktreeCreateHandler._clear_token(cwd, path, token)
         if branch_preexisted:

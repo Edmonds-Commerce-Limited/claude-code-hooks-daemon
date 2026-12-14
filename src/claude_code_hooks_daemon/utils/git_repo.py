@@ -114,6 +114,24 @@ SEE_SUBMODULES: Final[str] = "--ignore-submodules=none"
 #: so a tree holding work never added reads as clean. The flag outranks the setting.
 SEE_UNTRACKED: Final[str] = "--untracked-files=all"
 
+
+def worktree_remove_argv(path: Path | str, *, force: bool = False) -> tuple[str, ...]:
+    """The argv of an automatic ``git worktree remove`` of ``path``.
+
+    ``git worktree remove`` obeys ``status.showUntrackedFiles=no`` and then deletes
+    untracked files instead of refusing, so the no-force backstop would fail under that
+    setting. The leading ``-c`` outranks it. Every automatic removal builds its argv here.
+    """
+    return (
+        "-c",
+        "status.showUntrackedFiles=all",
+        "worktree",
+        "remove",
+        *(("--force",) if force else ()),
+        str(path),
+    )
+
+
 #: Each of these points git at a repository, work tree or index other than the
 #: one ``-C <cwd>`` names. Shared with ``git_invocation_directory``, which denies
 #: an agent's git command that sets one.

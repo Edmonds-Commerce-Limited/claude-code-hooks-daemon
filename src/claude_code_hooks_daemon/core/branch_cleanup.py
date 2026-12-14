@@ -73,6 +73,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     parse_worktree_porcelain,
     run_git,
     run_worktree_status,
+    worktree_remove_argv,
     worktree_status_seconds_allowed,
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
@@ -1111,7 +1112,7 @@ def _remove_worktree(
     unique = unique_commit_reason(repo, path, timeout=budget)
     if unique is not None:
         return f"kept: {unique}"
-    result = run_git(repo, "worktree", "remove", str(path), timeout=budget)
+    result = run_git(repo, *worktree_remove_argv(path), timeout=budget)
     if result.returncode == 0:
         return None
     return result.stderr.strip() or f"git worktree remove exited {result.returncode}"

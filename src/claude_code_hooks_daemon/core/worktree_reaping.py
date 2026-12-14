@@ -93,6 +93,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     run_git,
     run_worktree_status,
     strip_branch_ref,
+    worktree_remove_argv,
     worktree_status_seconds_allowed,
 )
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
@@ -849,7 +850,7 @@ def reap_worktree(
             blocked=True,
         )
     audit = f" (proof: {proof.describe()})" if proof is not None else ""
-    removal = run_fn(repo_root, "worktree", "remove", str(state.path), timeout=removal_budget)
+    removal = run_fn(repo_root, *worktree_remove_argv(state.path), timeout=removal_budget)
     if removal.returncode == GIT_TIMED_OUT:
         # git was killed part-way through deleting the tree, so what is on disk
         # is neither the worktree nor its absence. Retrying `worktree remove`
