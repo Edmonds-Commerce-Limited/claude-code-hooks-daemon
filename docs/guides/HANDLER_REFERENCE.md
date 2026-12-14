@@ -1194,7 +1194,7 @@ handlers:
 
 **Description:** Blocks a commit-producing git command while the worktree it runs in has a detached HEAD: `commit`, `merge`, `cherry-pick`, `revert`, `am`, `pull`, `rebase`, `update-ref HEAD`, and `commit-tree` when the same command also moves a ref. A commit on a detached HEAD belongs to no branch, so nothing names it and no pool counts it. Create a branch first (`git switch -c <name>`; it counts in the branch pool), and if the pool is full, clean up merged or no-value branches first.
 
-Only the command shape is judged: `git` must be the command that runs (after `sudo`, `env X=1`, `command`, `nice`, `timeout N` and similar wrappers), so text that names a git command (`echo git commit`, a commit message, a grep pattern) never triggers it.
+Only the command shape is judged: `git` must be the command that runs (after `sudo`, `env X=1`, `command`, `nice`, `timeout N` or any other command wrapper the daemon recognises), so text that names a git command (`echo git commit`, a commit message, a grep pattern) never triggers it.
 
 **Options:** none.
 

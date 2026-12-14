@@ -317,6 +317,17 @@ class TestOnlyTheCommandShapeIsJudged:
             "if true; then git commit -m x; fi",
             "bash -c 'git commit -m x'",
             "/usr/bin/git commit -m x",
+            "sudo -iu root git commit -m x",
+            "sudo -E git commit -m x",
+            "watch git commit -m x",
+            "doas git commit -m x",
+            "doas -u root git commit -m x",
+            "exec git commit -m x",
+            "env -- git commit -m x",
+            "env -i git commit -m x",
+            "timeout -s KILL 5 git commit -m x",
+            "nice -n5 git commit -m x",
+            "time git commit -m x",
         ],
     )
     def test_a_real_git_command_head_is_still_refused(
@@ -333,6 +344,8 @@ class TestNoCommitIsWritten:
         [
             "git commit --dry-run",
             "git commit --dry-run -m x",
+            "git commit --dry-run -a",
+            "git commit -a --dry-run",
             "git commit -n --dry-run",
             "git pull --help",
             "git pull -h",
@@ -351,7 +364,15 @@ class TestNoCommitIsWritten:
 
     @pytest.mark.parametrize(
         "command",
-        ["git commit -n -m x", "git commit -m --help", "git commit -m -h", "git commit -F --help"],
+        [
+            "git commit -n -m x",
+            "git commit -m --help",
+            "git commit -m -h",
+            "git commit -F --help",
+            "git commit -am --dry-run",
+            "git commit -am -h",
+            "git commit -aF --help",
+        ],
     )
     def test_a_message_value_that_looks_like_the_flag_does_not_exempt(
         self, handler: DetachedHeadCommitGuardHandler, detached: Path, command: str

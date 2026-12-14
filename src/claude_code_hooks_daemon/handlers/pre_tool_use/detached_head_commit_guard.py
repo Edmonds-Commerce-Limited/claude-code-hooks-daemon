@@ -32,7 +32,7 @@ from claude_code_hooks_daemon.core.git_long_options import (
 )
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
-from claude_code_hooks_daemon.core.ref_names import short_flag_letters
+from claude_code_hooks_daemon.core.ref_names import read_short_cluster, short_flag_letters
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.command_evasion import SHELL_RESERVED_COMMAND_PREFIXES
@@ -48,7 +48,10 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
 )
 from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir
-from claude_code_hooks_daemon.utils.shell_segmentation import command_word
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    command_word,
+    peel_command_wrappers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -97,23 +100,6 @@ _REBASE_BRANCH_OPERANDS: Final[int] = 2
 #: ``git rebase --root <branch>`` names only the branch.
 _REBASE_ROOT_OPERANDS: Final[int] = 1
 
-#: Wrappers that run the command after them unchanged, with the options of each that take
-#: the next word as their value. ``git`` behind one of these is still the command head.
-_WRAPPER_VALUE_OPTIONS: Final[dict[str, frozenset[str]]] = {
-    "sudo": frozenset({"-u", "-g", "-U", "-C", "-p", "-D", "--user", "--group"}),
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
-    "command": frozenset(),
-    "builtin": frozenset(),
-    "exec": frozenset({"-a"}),
-    "nice": frozenset({"-n", "--adjustment"}),
-    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"}),
-    "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
-    "nohup": frozenset(),
-    "setsid": frozenset(),
-    "stdbuf": frozenset({"-i", "-o", "-e"}),
-    "xargs": frozenset({"-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a"}),
-}
-_TIMEOUT: Final[str] = "timeout"
 _GIT: Final[str] = "git"
 
 #: Options of the authoring subcommands that take the next word as a value, so a value
@@ -139,6 +125,11 @@ _VALUE_OPTIONS: Final[frozenset[str]] = (
         }
     )
     | _REBASE_VALUE_OPTIONS
+)
+#: The letters of those single-letter options, for a cluster such as ``-am`` whose last letter
+#: takes the next word as its value.
+_SHORT_VALUE_LETTERS: Final[str] = "".join(
+    sorted(option[1] for option in _VALUE_OPTIONS if len(option) == 2 and option[0] == "-")
 )
 _HELP_FLAGS: Final[frozenset[str]] = frozenset({"-h", "--help"})
 _DRY_RUN_OPTION: Final[str] = "--dry-run"
@@ -275,20 +266,13 @@ def _git_is_command_head(words: tuple[str, ...]) -> bool:
     index = 0
     while index < len(words):
         word = words[index]
-        name = command_word(word)
         if word in SHELL_RESERVED_COMMAND_PREFIXES or is_assignment_word(word):
             index += 1
-        elif name == _GIT:
-            return True
-        elif name in _WRAPPER_VALUE_OPTIONS:
-            valued = _WRAPPER_VALUE_OPTIONS[name]
-            index += 1
-            while index < len(words) and words[index].startswith("-"):
-                index += 2 if words[index] in valued else 1
-            if name == _TIMEOUT:
-                index += 1
-        else:
-            return False
+            continue
+        names, offset = peel_command_wrappers(words[index:])
+        if not names:
+            return command_word(word) == _GIT
+        index += offset
     return False
 
 
@@ -302,7 +286,9 @@ def _writes_no_commit(run: GitInvocation) -> bool:
             return False
         elif word in _HELP_FLAGS:
             return True
-        elif word in _VALUE_OPTIONS:
+        elif (
+            word in _VALUE_OPTIONS or read_short_cluster(word, _SHORT_VALUE_LETTERS).wants_next_word
+        ):
             skip_next = True
         elif (
             run.subcommand in _NO_WRITE_SUBCOMMANDS_WITH_DRY_RUN
