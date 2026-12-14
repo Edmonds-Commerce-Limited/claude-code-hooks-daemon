@@ -1248,6 +1248,15 @@ class TestUndoOfALockedPartialAdd:
         assert not path.exists()
         assert "wb" in self._branches(repo)
 
+    def test_a_kept_branch_is_logged(self, repo: Path, caplog: pytest.LogCaptureFixture) -> None:
+        """Existing or unknown: the undo keeps the branch and says so."""
+        path = self._partial(repo, "initializing", new_branch=False)
+
+        with caplog.at_level("INFO"):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", True)
+
+        assert any("keeping branch wb" in record.getMessage() for record in caplog.records)
+
     def test_unlocked_partial_worktree_is_removed(self, repo: Path) -> None:
         path = self._partial(repo, None)
 

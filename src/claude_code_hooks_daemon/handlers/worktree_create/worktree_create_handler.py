@@ -795,7 +795,13 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         WorktreeCreateHandler._prune(cwd)
         if WorktreeCreateHandler._remove_unregistered_directory(cwd, path):
             WorktreeCreateHandler._prune(cwd)
-        if not branch_preexisted:
+        if branch_preexisted:
+            logger.info(
+                "worktree_create: keeping branch %s: it existed, or git could not say whether "
+                "it did, so this run does not own it",
+                branch,
+            )
+        else:
             WorktreeCreateHandler._delete_created_branch(cwd, branch, expected_tip)
         return WorktreeCreateHandler._left_behind(cwd, path, branch, branch_preexisted)
 

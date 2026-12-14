@@ -11,6 +11,7 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -269,7 +270,54 @@ class TestOpenBasePrs:
             remote_route.refuse_open_base_prs(FakeGh([], based=based), SLUG, "novel")
 
 
+_SSH_CONFIG = (
+    "Host github.com-work github.com-lts github.com-my_key.2 work\n  HostName github.com\n"
+    "Host corp\n  HostName git.corp.example\n"
+    "Host github.com-evil\n  HostName evil.example.test\n"
+)
+
+
 class TestRepositorySlug:
+    @pytest.fixture(autouse=True)
+    def _ssh_context(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A repository with no ssh override, and an ssh config naming the test aliases."""
+        for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        self._repo = tmp_path / "slug-repo"
+        self._repo.mkdir()
+        run_git(self._repo, "init", "--initial-branch=main")
+        self._config = tmp_path / "ssh_config"
+        self._config.write_text(_SSH_CONFIG, encoding="utf-8")
+
+    def _slug(self, url: str) -> str:
+        return remote_route.repository_slug(url, self._repo, ssh_config_file=self._config)
+
+    def test_an_alias_whose_hostname_is_elsewhere_names_that_host_not_github(self) -> None:
+        """Proof, not spelling: ``github.com-evil`` reaches ``evil.example.test``."""
+        slug = self._slug("git@github.com-evil:acme/widgets.git")
+        assert slug == "evil.example.test/acme/widgets"
+
+    def test_an_ssh_override_refuses_the_slug_with_its_reason(self) -> None:
+        run_git(self._repo, "config", "core.sshCommand", "ssh -v")
+        with pytest.raises(RejectRefusedError, match=r"core\.sshCommand is set.*repository"):
+            self._slug("git@github.com-work:acme/widgets.git")
+
+    def test_a_missing_ssh_refuses_the_slug_with_its_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_run = subprocess.run
+
+        def missing(args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            if args[0] == "ssh":
+                raise FileNotFoundError("ssh")
+            return real_run(args, *rest, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", missing)
+        with pytest.raises(RejectRefusedError, match=r"ssh could not be run.*repository"):
+            self._slug("git@github.com-work:acme/widgets.git")
+
     @pytest.mark.parametrize(
         ("url", "slug"),
         [
@@ -284,7 +332,7 @@ class TestRepositorySlug:
         ],
     )
     def test_a_github_style_url_names_its_repository(self, url: str, slug: str) -> None:
-        assert remote_route.repository_slug(url) == slug
+        assert self._slug(url) == slug
 
     @pytest.mark.parametrize(
         ("url", "slug"),
@@ -299,7 +347,7 @@ class TestRepositorySlug:
     )
     def test_an_ssh_host_alias_of_github_names_github(self, url: str, slug: str) -> None:
         """N772: ``github.com-<suffix>`` is an ssh config alias for GitHub, not a host."""
-        assert remote_route.repository_slug(url) == slug
+        assert self._slug(url) == slug
 
     @pytest.mark.parametrize(
         "url",
@@ -309,30 +357,16 @@ class TestRepositorySlug:
             "ssh://git@work/Owner/repo.git",
         ],
     )
-    def test_any_ssh_alias_whose_hostname_is_github_names_github(
-        self, url: str, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_any_ssh_alias_whose_hostname_is_github_names_github(self, url: str) -> None:
         """A Host alias of any name maps to github.com through the ssh config's HostName."""
+        assert self._slug(url) == "github.com/Owner/repo"
 
-        def fake_ssh_g(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-            assert args[:2] == ["ssh", "-G"]
-            return subprocess.CompletedProcess(args, 0, stdout="hostname github.com\n", stderr="")
-
-        monkeypatch.setattr(subprocess, "run", fake_ssh_g)
-        assert remote_route.repository_slug(url) == "github.com/Owner/repo"
-
-    def test_an_ssh_alias_of_another_server_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def fake_ssh_g(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-            return subprocess.CompletedProcess(
-                args, 0, stdout="hostname git.corp.example\n", stderr=""
-            )
-
-        monkeypatch.setattr(subprocess, "run", fake_ssh_g)
-        assert remote_route.repository_slug("git@work:Owner/repo.git") == "work/Owner/repo"
+    def test_an_ssh_alias_of_another_server_names_that_server(self) -> None:
+        assert self._slug("git@corp:Owner/repo.git") == "git.corp.example/Owner/repo"
 
     def test_the_real_world_alias_url_names_github(self) -> None:
         """Regression: this repository's own origin shape made ``gh -R`` dial ``github.com-lts``."""
-        slug = remote_route.repository_slug("git@github.com-lts:Owner/repo.git")
+        slug = self._slug("git@github.com-lts:Owner/repo.git")
         assert slug == "github.com/Owner/repo"
         assert "github.com-lts" not in slug
 
@@ -349,7 +383,7 @@ class TestRepositorySlug:
     )
     def test_any_other_host_passes_through_unchanged(self, url: str, slug: str) -> None:
         """Only ssh-style forms read ssh config; gh then fails closed on an unknown host."""
-        assert remote_route.repository_slug(url) == slug
+        assert self._slug(url) == slug
 
     @pytest.mark.parametrize(
         "url",
@@ -362,7 +396,7 @@ class TestRepositorySlug:
     )
     def test_an_alias_never_weakens_the_other_checks(self, url: str) -> None:
         with pytest.raises(RejectRefusedError, match="repository"):
-            remote_route.repository_slug(url)
+            self._slug(url)
 
     @pytest.mark.parametrize(
         ("url", "slug"),
@@ -376,7 +410,7 @@ class TestRepositorySlug:
     )
     def test_the_slug_host_is_lowercased(self, url: str, slug: str) -> None:
         """gh lowercases host names, so the slug names the host as gh will."""
-        assert remote_route.repository_slug(url) == slug
+        assert self._slug(url) == slug
 
     @pytest.mark.parametrize(
         "url",
@@ -389,7 +423,7 @@ class TestRepositorySlug:
     )
     def test_githubs_documented_ssh_over_https_address_names_github(self, url: str) -> None:
         """``ssh://git@ssh.github.com:443/...`` is GitHub's documented ssh-over-443 form."""
-        assert remote_route.repository_slug(url) == "github.com/acme/widgets"
+        assert self._slug(url) == "github.com/acme/widgets"
 
     @pytest.mark.parametrize(
         "url",
@@ -403,11 +437,11 @@ class TestRepositorySlug:
     )
     def test_port_443_is_accepted_only_for_ssh_to_ssh_github_com(self, url: str) -> None:
         with pytest.raises(RejectRefusedError, match="port"):
-            remote_route.repository_slug(url)
+            self._slug(url)
 
     def test_a_refused_alias_url_never_echoes_its_credentials(self) -> None:
         with pytest.raises(RejectRefusedError) as caught:
-            remote_route.repository_slug("ssh://s3cr3t@github.com-work:2222/acme/widgets")
+            self._slug("ssh://s3cr3t@github.com-work:2222/acme/widgets")
         assert "s3cr3t" not in str(caught.value)
 
     @pytest.mark.parametrize(
@@ -425,7 +459,7 @@ class TestRepositorySlug:
     )
     def test_anything_else_is_refused(self, url: str) -> None:
         with pytest.raises(RejectRefusedError, match="repository"):
-            remote_route.repository_slug(url)
+            self._slug(url)
 
     @pytest.mark.parametrize(
         "url",
@@ -440,7 +474,7 @@ class TestRepositorySlug:
     def test_a_non_default_port_is_refused(self, url: str) -> None:
         """``gh -R`` takes no port, so dropping it would name another server's repo."""
         with pytest.raises(RejectRefusedError, match="repository"):
-            remote_route.repository_slug(url)
+            self._slug(url)
 
     def test_the_route_reads_the_configured_remote_url(
         self, work: Path, branches: BranchesConfig
