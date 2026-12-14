@@ -111,6 +111,42 @@ def test_a_remote_tracking_delete_is_judged_as_before(repo: Path) -> None:
     assert decision == Decision.ALLOW
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git branch -dv merged-one",
+        "git branch -d --no-color merged-one",
+        "git branch --delete -l merged-one",
+        "git branch -vd merged-one",
+    ],
+)
+def test_a_delete_with_an_unknown_flag_is_still_denied_with_the_names(
+    repo: Path, command: str
+) -> None:
+    decision, reason = _result(command, repo)
+    assert decision == Decision.DENY
+    assert "delete-branch merged-one" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git branch -dr origin/merged-one",
+        "git branch -rd origin/merged-one",
+        "git branch --delete --remotes origin/merged-one",
+    ],
+)
+def test_every_remote_tracking_spelling_is_still_allowed(repo: Path, command: str) -> None:
+    decision, _ = _result(command, repo)
+    assert decision == Decision.ALLOW
+
+
+def test_the_denial_says_a_checked_out_branch_must_be_switched_away_first(repo: Path) -> None:
+    _, reason = _result("git branch -d merged-one", repo)
+    assert "detaches" not in reason
+    assert "switched away from" in reason
+
+
 def test_the_denial_is_not_a_wording_about_remotes(repo: Path) -> None:
     _, reason = _result("git branch -D merged-one", repo)
     assert "typed local branch delete" in reason

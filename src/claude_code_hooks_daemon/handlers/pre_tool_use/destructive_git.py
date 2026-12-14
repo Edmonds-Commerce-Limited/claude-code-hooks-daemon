@@ -570,8 +570,9 @@ _BRANCH_DELETE_VERBOSE: Final[str] = (
     "delete of a `refs/heads/` ref) deletes whatever the branch holds when it runs, after any earlier "
     "check, so it is not run.\n\n"
     "Run `hooks-daemon delete-branch <name>` instead. It proves the branch against the live "
-    "tip of the default, detaches an idle checkout of it when that proof allows, and deletes "
-    "only the proven tip. A branch it refuses is merged into its target, or given the "
+    "tip of the default and deletes only the proven tip. A branch checked out in a worktree "
+    "must first be switched away from in that worktree. A branch it refuses is merged into "
+    "its target, or given the "
     f"no-value vote (`{_REJECT_REQUEST}`), first. Deleting a remote-tracking ref "
     "(`git branch -dr`) is judged as before."
 )
@@ -712,13 +713,14 @@ class _BranchArguments:
 
     delete: bool
     force: bool
+    remote: bool
     unknown: list[str]
     names: list[str]
 
 
 def _scan_branch_arguments(run: GitInvocation) -> _BranchArguments:
-    """Read the delete and force flags, unknown flags and operands of ``git branch``."""
-    delete = force = False
+    """Read the delete, force and remote flags, unknown flags and operands of ``git branch``."""
+    delete = force = remote = False
     unknown: list[str] = []
     names: list[str] = []
     options_ended = False
@@ -730,15 +732,19 @@ def _scan_branch_arguments(run: GitInvocation) -> _BranchArguments:
         elif argument.startswith("--"):
             delete = delete or argument == _DELETE_LONG
             force = force or argument == "--force"
+            remote = remote or argument == "--remotes"
             if argument not in _BRANCH_LONG_FLAGS:
                 unknown.append(argument)
         else:
             letters = set(argument[1:])
             delete = delete or bool(letters & {_DELETE_LETTER, "D"})
             force = force or bool(letters & {"f", "D"})
+            remote = remote or "r" in letters
             if not letters <= _BRANCH_FLAG_LETTERS:
                 unknown.append(argument)
-    return _BranchArguments(delete=delete, force=force, unknown=unknown, names=names)
+    return _BranchArguments(
+        delete=delete, force=force, remote=remote, unknown=unknown, names=names
+    )
 
 
 def _forced_branch_names(run: GitInvocation) -> list[str] | None:
@@ -754,8 +760,9 @@ def _forced_branch_names(run: GitInvocation) -> list[str] | None:
 def _plain_deleted_branches(command: str) -> list[tuple[GitInvocation, list[str]]]:
     """Every plain (unforced) ``git branch -d`` in ``command``, with the names it deletes.
 
-    A delete carrying a flag this reading does not know (``-r``) names no branch here: it
-    is not judged, as it never was before the remote-copy rule.
+    Only a delete of remote-tracking refs (``-r``/``--remotes``) names no branch here: it
+    is not judged. Any other flag this reading does not know is skipped, and the operands
+    that can be read are still named, so the delete is refused rather than let through.
     """
     deletions: list[tuple[GitInvocation, list[str]]] = []
     for run in git_invocations(command):
@@ -763,7 +770,7 @@ def _plain_deleted_branches(command: str) -> list[tuple[GitInvocation, list[str]
             continue
         scanned = _scan_branch_arguments(run)
         if scanned.delete and not scanned.force:
-            deletions.append((run, [] if scanned.unknown else scanned.names))
+            deletions.append((run, [] if scanned.remote else scanned.names))
     return deletions
 
 
@@ -980,8 +987,8 @@ class _ForceRemovalJudge:
         return (
             f"Not run: a typed local branch delete of {shown}. Git would delete whatever the "
             f"branch holds when the command runs, with no proof. Run {run} instead: it proves "
-            "the branch against the live default, detaches an idle checkout of it when that "
-            "is proven too, and deletes only the proven tip."
+            "the branch against the live default and deletes only the proven tip. A branch "
+            "checked out in a worktree must first be switched away from in that worktree."
         )
 
     def _add_removal(self, removal: _WorktreeRemoval) -> None:
