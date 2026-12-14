@@ -48,6 +48,8 @@ _FILE: Final[str] = "active-wip.json"
 _ISO: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
 _ATTEMPTS: Final[int] = 5
 _ZERO: Final[str] = "0" * 40
+#: ``git show-ref --exists`` is unknown to git before 2.43; git then exits 129 (usage).
+_OLD_GIT_EXIT: Final[int] = 129
 #: A reason is short neutral text: the ref is pushed to the hosting service.
 MAX_REASON_LENGTH: Final[int] = 120
 MAX_SEAT_LENGTH: Final[int] = 60
@@ -175,19 +177,61 @@ def _fetch(repo: Path, remote: str) -> str | None:
     return None
 
 
+def _ref_file_present(repo: Path, ref: str) -> bool:
+    """Whether ``ref`` is a loose ref file or a line of ``packed-refs`` (no git ref logic).
+
+    Raises:
+        ActiveWipError: The git directory cannot be found or ``packed-refs`` is unreadable.
+    """
+    found = run_git(repo, "rev-parse", "--git-common-dir", timeout=Timeout.GIT_CONTEXT)
+    if found.returncode != 0:
+        raise ActiveWipError(f"cannot find the git directory: {found.stderr.strip()}")
+    common = repo / found.stdout.strip()
+    loose = common / ref
+    if loose.exists() or loose.is_symlink():
+        return True
+    packed = common / "packed-refs"
+    if not packed.exists():
+        return False
+    try:
+        lines = packed.read_text(errors="replace").splitlines()
+    except OSError as exc:
+        raise ActiveWipError(f"cannot read packed-refs: {exc}") from exc
+    return any(line.split(" ", 1)[-1] == ref for line in lines if not line.startswith(("#", "^")))
+
+
+def _ref_present(repo: Path, ref: str) -> bool:
+    """Whether the ref NAME exists, whatever it holds; only a definite absence is False.
+
+    ``git show-ref --exists`` (git 2.43+): 0 present, 2 absent, anything else an
+    error. Where git rejects the flag (129) the ref files decide. Either way a
+    ref file that is there counts as present, so a garbage ref or a symref to a
+    missing target is "present" and then fails to resolve, never "absent".
+
+    Raises:
+        ActiveWipError: Git answered with an error.
+    """
+    result = run_git(repo, "show-ref", "--exists", ref, timeout=Timeout.GIT_CONTEXT)
+    if result.returncode == 0:
+        return True
+    if result.returncode not in (2, _OLD_GIT_EXIT):
+        raise ActiveWipError(f"cannot tell whether {ref} exists: {result.stderr.strip()}")
+    return _ref_file_present(repo, ref)
+
+
 def _resolve(repo: Path, ref: str) -> str | None:
     """The commit ``ref`` names; None only when the ref does not exist at all.
 
-    Existence is decided from the ref name alone (``rev-parse --verify`` without
-    ``^{commit}`` yields the oid without needing the object). A ref that exists but
-    names a missing object, a tree or a blob is an error, never "missing": reading
-    it as empty would let a delete through (fail open).
+    Existence is decided by :func:`_ref_present`, from the ref name alone. A ref that
+    is present but does not resolve (garbage, a symref to a missing target) or names
+    a missing object, a tree or a blob is an error, never "missing": reading it as
+    empty would let a delete through (fail open).
     """
-    named = run_git(repo, "rev-parse", "--verify", "--quiet", ref, timeout=Timeout.GIT_CONTEXT)
-    if named.returncode == 1:
+    if not _ref_present(repo, ref):
         return None
+    named = run_git(repo, "rev-parse", "--verify", "--quiet", ref, timeout=Timeout.GIT_CONTEXT)
     if named.returncode != 0:
-        raise ActiveWipError(f"cannot read {ref}: {named.stderr.strip()}")
+        raise ActiveWipError(f"{ref} is present but does not resolve to an object")
     oid = named.stdout.strip()
     kind = run_git(repo, "cat-file", "-t", oid, timeout=Timeout.GIT_CONTEXT)
     if kind.returncode != 0:

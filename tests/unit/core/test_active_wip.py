@@ -337,6 +337,56 @@ class TestDanglingRef:
             add_active_wip(clone_a, "feat/x", "s", "r", remote="origin")
 
 
+class TestUnresolvableRef:
+    """A ref that is present but does not resolve is unavailable; only absence is empty."""
+
+    @staticmethod
+    def _old_git(monkeypatch: pytest.MonkeyPatch) -> None:
+        real = active_wip.run_git
+
+        def stub(repo: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:2] == ("show-ref", "--exists"):
+                return subprocess.CompletedProcess(args, 129, "", "unknown option")
+            return real(repo, *args, **kwargs)
+
+        monkeypatch.setattr(active_wip, "run_git", stub)
+
+    @pytest.mark.parametrize("old_git", [False, True])
+    @pytest.mark.parametrize(
+        "content", ["garbage\n", "ref: refs/hooks-daemon/nowhere\n"], ids=["garbage", "symref"]
+    )
+    def test_loose_ref_that_does_not_resolve_fails_closed(
+        self, clone_a: Path, monkeypatch: pytest.MonkeyPatch, content: str, old_git: bool
+    ) -> None:
+        if old_git:
+            self._old_git(monkeypatch)
+        path = clone_a / ".git" / ACTIVE_WIP_REF
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        assert read_active_wip(clone_a, remote="origin", fetch=False).ledger_unavailable is True
+        assert ledger_refusal(clone_a, "anything", remote="origin") is not None
+
+    def test_old_git_fallback_sees_a_packed_ref(
+        self, clone_a: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._old_git(monkeypatch)
+        packed = clone_a / ".git" / "packed-refs"
+        packed.write_text(
+            f"# pack-refs with: peeled fully-peeled sorted \n{'1' * 40} {ACTIVE_WIP_REF}\n"
+        )
+        assert read_active_wip(clone_a, remote="origin", fetch=False).ledger_unavailable is True
+
+    @pytest.mark.parametrize("old_git", [False, True])
+    def test_a_definitely_absent_ref_is_an_empty_ledger(
+        self, clone_a: Path, monkeypatch: pytest.MonkeyPatch, old_git: bool
+    ) -> None:
+        if old_git:
+            self._old_git(monkeypatch)
+        reading = read_active_wip(clone_a, remote="origin", fetch=False)
+        assert reading.ledger_unavailable is False
+        assert reading.entries == ()
+
+
 class TestRemoteLookup:
     def test_a_remote_lookup_error_is_unavailable_not_no_remote(
         self, clone_a: Path, monkeypatch: pytest.MonkeyPatch
