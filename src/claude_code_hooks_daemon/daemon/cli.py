@@ -16110,6 +16110,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser_branch_keep.set_defaults(func=cmd_branch_keep)
 
+    # active-wip command: the parser and handler live in daemon/active_wip_cli.py
+    from claude_code_hooks_daemon.daemon.active_wip_cli import register_active_wip_command
+
+    register_active_wip_command(subparsers)
+
     # release-notes command
     parser_release_notes = subparsers.add_parser(
         "release-notes",
