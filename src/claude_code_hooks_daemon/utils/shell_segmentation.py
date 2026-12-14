@@ -782,7 +782,7 @@ _DUPLICATE_OPERATORS: frozenset[str] = frozenset({">&", "<&"})
 #: Quoting the value was enough to avoid it, which is why the bypass survived
 #: the suite -- every test quoted.
 _MESSAGE_BODY_PATTERN = re.compile(
-    r"(?P<flag>(?<![\w-])(?:-m|--message|-F|--file|-b|--body))"
+    r"(?P<flag>(?<![\w-])(?:-m|--message|-F|--file|-b|--body-file|--body|-t|--title))"
     r"(?P<sep>=|\s+)"
     r"(?P<value>"
     r"\"\$\(cat\s+<<-?\s*(?P<dq>['\"]?)(?P<delim>[^\s'\"\\;&|<>()]+)(?P=dq)"
@@ -795,6 +795,9 @@ _MESSAGE_BODY_PATTERN = re.compile(
 
 #: What an inert message value is replaced with.
 _MESSAGE_BODY_PLACEHOLDER = "<REDACTED>"
+#: The word a caller that parses the stripped text puts in the placeholder's place, as
+#: the placeholder's angle brackets would read as a redirection.
+MESSAGE_BODY_WORD: Final[str] = _MESSAGE_BODY_PLACEHOLDER.strip("<>")
 
 #: Commands whose `-m`/`--message`/`-F`/`--file` argument is human-authored
 #: PROSE rather than an operand (Plan 00222); `-b`/`--body` is prose for `gh`
@@ -1378,11 +1381,15 @@ def strip_message_bodies(command: str, *, gh_bodies: bool = True) -> str:
             # wider `_GH_DATA_SUBCOMMANDS`.)
             if match.group(
                 "flag"
-            ) not in _GH_BODY_FLAGS or tracker.action not in _GH_BODY_PROSE_ACTIONS.get(
+            ) not in _GH_PROSE_FLAGS or tracker.action not in _GH_BODY_PROSE_ACTIONS.get(
                 subcommand, frozenset()
             ):
                 return match.group(0)
-        elif binary not in _MESSAGE_TAKING_COMMANDS or match.group("flag") in _GH_BODY_FLAGS:
+        elif (
+            binary not in _MESSAGE_TAKING_COMMANDS
+            or match.group("flag") in _GH_BODY_FLAGS
+            or match.group("flag") not in _MESSAGE_FLAGS
+        ):
             return match.group(0)
         else:
             allowed = _MESSAGE_TAKING_SUBCOMMANDS.get(binary)
@@ -1947,6 +1954,12 @@ _GH_COMMAND = "gh"
 
 #: The `gh` flags whose value is the human-authored body of a PR, issue or comment.
 _GH_BODY_FLAGS: frozenset[str] = frozenset({"-b", "--body"})
+
+#: The flags a non-``gh`` command takes a message through.
+_MESSAGE_FLAGS: frozenset[str] = frozenset({"-m", "--message", "-F", "--file", "-b", "--body"})
+
+#: Every ``gh`` flag whose value is prose (a body or title) or the path of a body file.
+_GH_PROSE_FLAGS: frozenset[str] = _GH_BODY_FLAGS | frozenset({"-t", "--title", "--body-file", "-F"})
 
 #: The `gh` command groups that read a heredoc as a body, comment, notes or
 #: JSON input (`--body-file -`, `-F -`, `--input -`). Built-in names, which a

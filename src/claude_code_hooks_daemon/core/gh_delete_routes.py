@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunn
 from claude_code_hooks_daemon.utils.github_ssh_alias import resolve_ssh_config_host
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    MESSAGE_BODY_WORD,
     strip_message_bodies,
     strip_unrun_heredoc_bodies,
 )
@@ -56,6 +57,11 @@ _GH: Final[str] = "gh"
 #: ``gh`` as a token of the raw command text, wherever it stands: a path ending ``/gh``,
 #: a quoted word and the word after ``=`` or ``$`` all count.
 _GH_TOKEN: Final[re.Pattern[str]] = re.compile(r"(?:^|[\s;&|()`{}<>'\"$=/])gh(?=$|[\s;&|)'\"`}])")
+#: ``gh`` as a word, or part of a word joined to a brace, comma, quote, ``$`` or backtick.
+_GH_WORD: Final[re.Pattern[str]] = re.compile(r"(?:^|[^\w.-])gh(?=$|[^\w.-])")
+_UNSPLITTABLE_WORD: Final[str] = "\x00unsplittable"
+_PR_WORD: Final[re.Pattern[str]] = re.compile(r"(?<![\w-])pr(?![\w-])")
+_D_FLAG: Final[re.Pattern[str]] = re.compile(r"(?<![\w-])-[A-Za-z]*d[A-Za-z]*(?![\w-])")
 _UNSPLITTABLE_REASON: Final[str] = (
     "the command line could not be split into words and names `gh`, so what it runs cannot "
     "be judged"
@@ -105,6 +111,8 @@ _GRAPHQL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"(?:https?://[^/]+)?/?gr
 _TEXT_RECEIVERS: Final[frozenset[str]] = frozenset({"teamchat"})
 #: A REST endpoint written out literally: no encoding, template, query or scheme.
 _LITERAL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
+#: A bare repository endpoint (`repos/<owner>/<name>`), whose DELETE removes the repository.
+_REPOSITORY_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"repos/[^/]+/[^/]+/?", re.IGNORECASE)
 #: Parts of an endpoint that make it one that could reach a ref, a branch or GraphQL.
 _REF_ENDPOINT_PARTS: Final[tuple[str, ...]] = ("ref", "branch", "graphql")
 _FIELD_OPTIONS: Final[frozenset[str]] = frozenset({"f", "F", "--field", "--raw-field"})
@@ -703,14 +711,13 @@ def _method_flag(method: str) -> str:
 _TRIGGER_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
-        ("-d", r"(?<![\w-])-[A-Za-z]*d[A-Za-z]*(?![\w-])"),
         ("--delete-branch", r"(?i:--delete)"),
         ("DELETE", rf"(?<![\w-])DELETE(?![\w-])|{_method_flag('delete')}"),
         ("PATCH", rf"(?<![\w-])PATCH(?![\w-])|{_method_flag('patch')}"),
         ("graphql", r"(?i:graphql)"),
         ("git/refs", r"(?i:git/refs)"),
         ("/branches/", r"/branches/"),
-        ("rename", r"(?i:rename)"),
+        ("rename", r"(?i:/branches/[^\s'\"]*/rename)"),
         ("repo delete", r"\brepo\s+delete\b"),
         ("repo sync", r"\brepo\s+sync\b"),
         ("alias", r"(?<![\w-])alias(?![\w-])"),
@@ -766,11 +773,66 @@ def _trigger_tokens(text: str, words: Sequence[str]) -> set[str]:
         for name, pattern in _TRIGGER_PATTERNS
         if pattern.search(text) or pattern.search(rebuilt)
     }
+    if _flags_a_pull_request_delete(words):
+        found.add("-d")
     if _has_non_builtin_subcommand(words):
         found.add(_SUBCOMMAND_TRIGGER)
     if _has_unreadable_api_call(words):
         found.add(_EXPANSION_TRIGGER)
     return found
+
+
+def _nested_words(words: Sequence[str]) -> list[str]:
+    """``words`` and the words of any of them that is itself a command line (holds blanks).
+
+    A script handed to a shell as one word is split again, so what it runs is read too.
+    """
+    nested: list[str] = []
+    for word in words:
+        nested.append(word)
+        if any(mark in word for mark in (" ", "\t", "\n")):
+            try:
+                inner = shlex.shlex(word, posix=True, punctuation_chars=True)
+                inner.whitespace_split = True
+                nested.extend(_nested_words(list(inner)))
+            except ValueError:
+                nested.append(_UNSPLITTABLE_WORD)
+    return nested
+
+
+def _has_gh_word(words: Sequence[str]) -> bool:
+    """Whether any shell word (or a command line held in one) names ``gh``."""
+    return any(_GH_WORD.search(word) for word in _nested_words(words))
+
+
+def _flags_a_pull_request_delete(words: Sequence[str]) -> bool:
+    """Whether a ``gh`` statement has ``pr``, ``close|merge`` (or a word that may be one) and a ``d`` flag.
+
+    The ``d`` flag is ``-d`` alone, in a short cluster, or ``--delete-branch``. It counts
+    only inside the words of one ``gh`` statement: a ``-d`` of another command, or of
+    another ``gh`` verb, is no ``gh pr close|merge`` flag.
+    """
+    flat = _nested_words(words)
+    for index, word in enumerate(flat):
+        if not _GH_WORD.search(word):
+            continue
+        end = next((i for i in range(index + 1, len(flat)) if flat[i] in _LIST_OPERATORS), None)
+        following = flat[index + 1 : end]
+        if _UNSPLITTABLE_WORD in following:
+            return True
+        if posixpath.basename(word) != _GH:
+            # `gh` glued to other text (an expansion, a brace list): what follows it in the
+            # word cannot be separated, so the whole statement is read as one text.
+            statement = " ".join(flat[index:end])
+            if _PR_WORD.search(statement) and _D_FLAG.search(statement):
+                return True
+            continue
+        names_verb = any(verb in following for verb in _PR_VERBS) or any(
+            _unknown(argument) for argument in following
+        )
+        if _PR in following and names_verb and any(_is_delete_branch_word(w) for w in following):
+            return True
+    return False
 
 
 def _has_unreadable_api_call(words: Sequence[str]) -> bool:
@@ -965,9 +1027,9 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     triggers are explained by (a draft pull request, a GraphQL request that was read).
     """
     text = _without_inert_text(command).strip()
-    if not _GH_TOKEN.search(text):
-        return []
     words = _command_words(text)
+    if not (_GH_TOKEN.search(text) or _has_gh_word(words)):
+        return []
     tokens = _trigger_tokens(text, words)
     if not tokens:
         return []
@@ -982,7 +1044,7 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     if expanded is not None:
         arguments = expanded
         step = replace(step, words=(_GH, *arguments))
-        tokens |= _trigger_tokens(" ".join(arguments), arguments)
+        tokens |= _trigger_tokens(" ".join(arguments), [_GH, *arguments])
     if arguments and arguments[0] == API:
         # A GraphQL request that deletes a ref is refused with its own reason.
         _check_graphql_request(step, arguments[1:], cwd)
@@ -1008,13 +1070,13 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
 def _without_inert_text(command: str) -> str:
     """``command`` with the text the shell cannot execute taken out of it.
 
-    That is the value of a ``git`` commit, tag or merge message that cannot substitute, and
-    the body of a quoted-delimiter heredoc whose receivers only read it as text (never one
+    That is the value of a ``git`` commit, tag or merge message that cannot substitute, the
+    body, title and body-file path of a ``gh issue|pr`` comment, create or edit (same
+    condition), and the body of a quoted-delimiter heredoc whose receivers only read it as text (never one
     that is piped on to a shell, sits in a substitution or feeds an interpreter).
     """
-    return strip_message_bodies(
-        strip_unrun_heredoc_bodies(command, _TEXT_RECEIVERS), gh_bodies=False
-    )
+    stripped = strip_message_bodies(strip_unrun_heredoc_bodies(command, _TEXT_RECEIVERS))
+    return stripped.replace(f"<{MESSAGE_BODY_WORD}>", MESSAGE_BODY_WORD)
 
 
 def _is_plain_api_call(arguments: Sequence[str]) -> bool:
@@ -1028,13 +1090,16 @@ def _is_plain_api_call(arguments: Sequence[str]) -> bool:
     if not arguments or arguments[0] != API or any(_unknown(word) for word in arguments):
         return False
     methods: list[str] = []
-    others: list[str] = []
+    fields: list[str] = []
+    inputs: list[str] = []
 
     def on_value(option: str, value: str) -> None:
         if option in ("X", "--method"):
             methods.append(value.lstrip("=").upper())
-        elif option in _FIELD_OPTIONS or option == _INPUT_NAME:
-            others.append(option)
+        elif option in _FIELD_OPTIONS:
+            fields.append(option)
+        elif option == _INPUT_NAME:
+            inputs.append(option)
 
     def on_flag(_option: str, _value: str) -> None:
         return None
@@ -1042,11 +1107,14 @@ def _is_plain_api_call(arguments: Sequence[str]) -> bool:
     positional, broken = _walk_options(
         list(arguments[1:]), _API_VALUE_LETTERS, _API_VALUE_NAMES, on_value, on_flag
     )
-    if broken or others or len(positional) != 1 or len(methods) > 1:
+    if broken or inputs or len(positional) != 1 or len(methods) > 1:
         return False
-    if not methods:
+    if not methods and not fields:
         return True
-    return methods[0] == _DELETE_METHOD and _is_plainly_not_a_ref_endpoint(positional[0])
+    method = methods[0] if methods else "POST"
+    if fields and method != "POST":
+        return False
+    return method in (_DELETE_METHOD, "POST") and _is_plainly_not_a_ref_endpoint(positional[0])
 
 
 def _is_plainly_not_a_ref_endpoint(endpoint: str) -> bool:
@@ -1054,6 +1122,7 @@ def _is_plainly_not_a_ref_endpoint(endpoint: str) -> bool:
     lowered = endpoint.lower()
     return (
         _LITERAL_ENDPOINT.fullmatch(endpoint) is not None
+        and _REPOSITORY_ENDPOINT.fullmatch(endpoint) is None
         and ".." not in endpoint
         and not any(part in lowered for part in _REF_ENDPOINT_PARTS)
     )
