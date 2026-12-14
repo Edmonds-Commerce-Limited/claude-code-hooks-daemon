@@ -498,11 +498,11 @@ class TestCleanupAfterMerge:
         assert "release/1" in _branches(repo)
         assert any("integration line" in line for line in report.skipped)
 
-    def test_a_line_merged_into_the_default_is_kept(self, repo: Path) -> None:
+    def test_a_line_merged_into_the_default_is_cleaned(self, repo: Path) -> None:
         _merged(repo, "release/1")
         report = cleanup_after_merge(repo, ["release/1"], config=_CONFIG, target="main", mode="act")
-        assert report.deleted == ()
-        assert "release/1" in _branches(repo)
+        assert report.deleted == ("release/1",)
+        assert "release/1" not in _branches(repo)
 
     def test_the_resolved_default_is_never_deleted_when_the_target_is_a_line(
         self, repo: Path
@@ -792,11 +792,11 @@ class TestDeleteIfMerged:
         assert report.deleted == ()
         assert "feat" in _branches(repo)
 
-    def test_a_line_merged_into_the_default_is_kept(self, repo: Path) -> None:
+    def test_a_line_merged_into_the_default_is_cleaned(self, repo: Path) -> None:
         _merged(repo, "release/1")
         report = branch_cleanup.delete_if_merged(repo, "release/1", config=_CONFIG, default="main")
-        assert report.deleted == ()
-        assert "release/1" in _branches(repo)
+        assert report.deleted == ("release/1",)
+        assert "release/1" not in _branches(repo)
 
     def test_an_unmerged_line_is_refused_as_protected(self, repo: Path) -> None:
         _unproven(repo, "release/1")
