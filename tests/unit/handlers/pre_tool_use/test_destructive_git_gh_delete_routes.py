@@ -19,6 +19,7 @@ from tests.support.git_fixtures import commit_content, run_git
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 from claude_code_hooks_daemon.utils.git_repo import run_git as read_git
@@ -698,6 +699,17 @@ def test_pr_merge_never_deletes_the_default_or_a_protected_head(clone: Path, hea
     handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
     handler._branches = BranchesConfig(protected_names=["release/1.0"])
     assert handler.handle(_input(f"gh pr merge 12 {_R}", clone)).decision == "deny"
+
+
+def test_pr_merge_never_deletes_a_ledgered_head_even_when_it_lands_on_the_default(
+    clone: Path,
+) -> None:
+    add_active_wip(clone, "unmerged", "seat", "keep it")
+    fake = _FakeGh(_pr("unmerged", base="main", oid=_tip(clone, "unmerged")))
+    handler = DestructiveGitHandler(gh_runner_factory=fake.factory())
+    result = handler.handle(_input(f"gh pr merge 12 {_R}", clone))
+    assert result.decision == "deny"
+    assert "active wip" in (result.reason or "")
 
 
 def test_a_pr_command_without_the_delete_flag_never_asks_gh(clone: Path) -> None:

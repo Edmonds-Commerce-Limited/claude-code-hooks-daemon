@@ -183,6 +183,8 @@ def test_agent_status_is_read_before_any_merge_read(
         raise AssertionError("merge state read for a non-agent branch")
 
     # The default branch is read now for the keep rules; the merge proof still is not.
-    monkeypatch.setattr(destructive_git._ForceRemovalJudge, "_merged_into_protected_line", forbidden)
+    monkeypatch.setattr(
+        destructive_git._ForceRemovalJudge, "_merged_into_protected_line", forbidden
+    )
     decision, _ = _handle(handler, "git branch -d feature-x", work)
     assert decision == Decision.ALLOW

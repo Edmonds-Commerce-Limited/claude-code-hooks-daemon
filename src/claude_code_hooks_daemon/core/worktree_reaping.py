@@ -975,9 +975,7 @@ def reap_worktree(
             state.name,
             removed=True,
             branch_removed=False,
-            detail=(
-                f"removed {state.path}{audit}, but kept the branch {state.branch}: {refusal}"
-            ),
+            detail=(f"removed {state.path}{audit}, but kept the branch {state.branch}: {refusal}"),
         )
 
     return ReapOutcome(
