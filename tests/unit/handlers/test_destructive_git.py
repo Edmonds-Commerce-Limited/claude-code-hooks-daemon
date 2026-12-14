@@ -1125,6 +1125,15 @@ class TestDestructiveGitUpdateRefBranchDelete:
         }
         assert handler.matches(hook_input) is True
 
+    @pytest.mark.parametrize("command", ["git tag -d v1", "git tag -fd v1", "git tag -df v1"])
+    def test_a_tag_delete_is_read_from_the_flag_letters(self, command):
+        """A combined short-flag cluster carrying `d` is a tag delete."""
+        from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import (
+            names_a_deletion,
+        )
+
+        assert names_a_deletion(command) is True
+
     def test_update_ref_delete_branch_with_old_value_blocked(self, handler):
         """The compare-and-swap form (`-d <ref> <old-value>`) must also be denied."""
         hook_input = {

@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.core.meta_worktree_raw_git import (
     meta_worktree_raw_git_denial,
 )
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.ref_names import branch_of_ref, short_flag_letters
 from claude_code_hooks_daemon.core.ref_rewrite import ref_rewrite_refusal
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
@@ -808,14 +809,14 @@ def _plain_deleted_branches(command: str) -> list[tuple[GitInvocation, list[str]
 
 def _update_ref_branch_names(run: GitInvocation) -> list[str] | None:
     """The branches ``git update-ref -d`` deletes, or None when ``run`` deletes none."""
-    if "-d" not in run.arguments:
+    if not any(_DELETE_LETTER in short_flag_letters(argument) for argument in run.arguments):
         return None
     if "--stdin" in run.arguments:
         raise _Unverifiable("`--stdin` names its refs where this handler cannot read them")
     return [
-        argument.removeprefix(HEADS_PREFIX)
+        branch
         for argument in run.arguments
-        if argument.startswith(HEADS_PREFIX)
+        if (branch := branch_of_ref(argument, bare=False)) is not None
     ] or None
 
 
@@ -2778,7 +2779,7 @@ def _deletes_a_tag(command: str) -> bool:
         for word in run.arguments:
             if word == _TAG_DELETE_LONG:
                 return True
-            if word.startswith("-") and not word.startswith("--") and _DELETE_LETTER in word:
+            if _DELETE_LETTER in short_flag_letters(word):
                 return True
     return False
 
