@@ -11,6 +11,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
+    _UNDO_TOKEN_FILE,
     WorktreeCreateHandler,
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
@@ -130,3 +131,43 @@ def test_a_registration_whose_head_moved_is_kept(repo: Path) -> None:
 
     assert str(path.resolve()) in _git(repo, "worktree", "list", "--porcelain")
     assert path.exists()
+
+
+def test_an_unreadable_token_is_logged_and_is_not_this_runs(
+    repo: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = repo / ".claude" / "worktrees" / "w"
+    _git(repo, "worktree", "add", "--detach", str(path))
+    admin = WorktreeCreateHandler._admin_dir(str(repo), path)
+    assert admin is not None
+    (admin / _UNDO_TOKEN_FILE).mkdir()  # a directory: reading it raises OSError
+
+    with caplog.at_level("WARNING"):
+        held = WorktreeCreateHandler._holds_token(str(repo), path, "tok")
+
+    assert held is False
+    assert "the undo token could not be read" in caplog.text
+
+
+def test_one_unreadable_admin_entry_is_skipped_and_the_scan_goes_on(
+    repo: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    first = repo / ".claude" / "worktrees" / "a"
+    second = repo / ".claude" / "worktrees" / "b"
+    _git(repo, "worktree", "add", "--detach", str(first))
+    _git(repo, "worktree", "add", "--detach", str(second))
+    wanted = WorktreeCreateHandler._admin_dir(str(repo), second)
+    other = WorktreeCreateHandler._admin_dir(str(repo), first)
+    assert wanted is not None and other is not None
+    # Make the entry sorted first unreadable: its gitdir becomes a directory.
+    broken = min(wanted, other)
+    target = max(wanted, other)
+    (broken / "gitdir").unlink()
+    (broken / "gitdir").mkdir()
+    path = second if target == wanted else first
+
+    with caplog.at_level("WARNING"):
+        found = WorktreeCreateHandler._admin_dir(str(repo), path)
+
+    assert found == target
+    assert "one admin entry could not be read" in caplog.text

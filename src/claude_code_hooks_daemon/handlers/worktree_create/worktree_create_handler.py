@@ -909,16 +909,26 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             return None
         wanted = (path.resolve() / ".git").as_posix()
         try:
-            for admin in sorted((Path(common.stdout.strip()) / "worktrees").iterdir()):
-                recorded = (admin / "gitdir").read_text(encoding="utf-8").strip()
-                if Path(recorded).as_posix() == wanted:
-                    return admin
+            entries = sorted((Path(common.stdout.strip()) / "worktrees").iterdir())
         except OSError as exc:
             log_and_continue(
                 logger,
                 exc,
                 reason="the admin directory of the registration could not be read, so none is owned",
             )
+            return None
+        for admin in entries:
+            try:
+                recorded = (admin / "gitdir").read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError) as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="one admin entry could not be read, so it is skipped and the scan goes on",
+                )
+                continue
+            if Path(recorded).as_posix() == wanted:
+                return admin
         return None
 
     @staticmethod
@@ -944,7 +954,10 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             return False
         try:
             return (admin / _UNDO_TOKEN_FILE).read_text(encoding="utf-8") == token
-        except OSError:
+        except OSError as exc:
+            log_and_continue(
+                logger, exc, reason="the undo token could not be read, so it is not this run's"
+            )
             return False
 
     @staticmethod
