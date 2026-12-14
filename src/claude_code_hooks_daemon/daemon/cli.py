@@ -12322,7 +12322,7 @@ def cmd_worktree_reap(
             blockers_fn=blockers_of,
             dry_run=not reap,
             proof=proof,
-            **collect_kwargs,
+            run_fn=git,
         )
         if outcome.blocked:
             refused += 1
