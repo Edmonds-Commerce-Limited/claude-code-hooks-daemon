@@ -968,7 +968,7 @@ def _record_json(
 ) -> dict[str, Any]:
     group = _group_name(record)
     action: str | None = None
-    if group in {"merged", "park-carried"}:
+    if group == "merged":
         action = delete_action(record, inventory, config, remote_proven)
     elif group == "contained-nowhere":
         action = secure_action(record, inventory)

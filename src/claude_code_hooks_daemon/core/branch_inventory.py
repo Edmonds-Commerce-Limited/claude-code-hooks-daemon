@@ -183,7 +183,8 @@ class BranchState(StrEnum):
     MERGED_LINE = "merged-into-line"
     PATCH_EQUIVALENT = "patch-equivalent"
     #: A park marker (an empty ``Parked-*`` commit) over work the default already holds:
-    #: nothing is unique but the marker, so it is in no pool and its delete is proven.
+    #: nothing is unique but the marker. It is not an ancestor of the default, so it is
+    #: open work: it counts toward the open cap and no route deletes it.
     PARK_CARRIED = "park-carried"
     #: The remote-tracking default holds the branch's whole net change (a squash, or
     #: the same bytes reaching it another way). Proved only by an inventory built with
@@ -224,6 +225,7 @@ _POOL_OF_STATE = {
     # the open cap and no route deletes it.
     BranchState.PATCH_EQUIVALENT: Pool.OPEN,
     BranchState.CONTENT_PRESERVED: Pool.OPEN,
+    BranchState.PARK_CARRIED: Pool.OPEN,
     BranchState.PARKED: Pool.PARKED,
     BranchState.LIVE: Pool.OPEN,
     BranchState.DORMANT: Pool.OPEN,
@@ -240,13 +242,13 @@ def pool_of(state: BranchState) -> Pool | None:
 def pool_for_ref(*, merged: bool, park_carried: bool, parked: bool) -> Pool | None:
     """The pool of one ref from its facts: the rule the creation guard and the sweep share.
 
-    A park marker over work the default holds is in no pool (None); a ref the
-    default holds is MERGED; a park trailer on a tip nothing else holds is PARKED;
-    anything else is open work. :func:`pool_of` is this rule applied to a state, and
-    a test pins the two together.
+    A park marker over work the default holds is open work (it is not an ancestor); a
+    ref the default holds is MERGED; a park trailer on a tip nothing else holds is
+    PARKED; anything else is open work. :func:`pool_of` is this rule applied to a
+    state, and a test pins the two together.
     """
     if park_carried:
-        return None
+        return Pool.OPEN
     if merged:
         return Pool.MERGED
     return Pool.PARKED if parked else Pool.OPEN

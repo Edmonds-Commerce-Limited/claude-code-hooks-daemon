@@ -3,9 +3,11 @@
 A commit made on a detached HEAD belongs to no branch: nothing names it, no pool
 counts it, and the next checkout leaves it unreachable. The guard refuses every
 commit-producing command (``commit``, ``merge``, ``cherry-pick``, ``revert``, ``am``,
-``update-ref HEAD``, and ``commit-tree`` when the same command also moves a ref) when the
-worktree it would run in has a detached HEAD. A marker of an operation in progress exempts
-only that operation's own commands (``CHERRY_PICK_HEAD``: ``commit`` and ``cherry-pick``).
+``pull``, ``rebase``, ``update-ref HEAD``, and ``commit-tree`` when the same command also
+moves a ref) when the worktree it would run in has a detached HEAD. A marker of an operation
+in progress exempts only that operation's own commands (``CHERRY_PICK_HEAD``: ``commit`` and
+``cherry-pick``; a rebase begun on a branch: ``commit`` and ``rebase --continue/--skip``).
+A bisect exempts nothing, and ``rebase --abort/--quit`` writes no commit.
 
 A ``git switch -c`` or ``git checkout -b`` earlier in the same ``&&`` chain, in the same
 directory, moves HEAD onto a branch before the commit runs, so that commit is not refused.
@@ -38,18 +40,23 @@ from claude_code_hooks_daemon.utils.git_repo import run_git
 #: operation legitimately runs on a detached HEAD. A marker exempts only these, so a fresh
 #: ``merge`` is still refused while a cherry-pick is in progress.
 _IN_PROGRESS_MARKERS: Final[dict[str, frozenset[str]]] = {
-    "rebase-merge": frozenset({"commit"}),
-    "rebase-apply": frozenset({"commit", "am"}),
+    "rebase-merge": frozenset({"commit", "rebase"}),
+    "rebase-apply": frozenset({"commit", "am", "rebase"}),
     "CHERRY_PICK_HEAD": frozenset({"commit", "cherry-pick"}),
     "REVERT_HEAD": frozenset({"commit", "revert"}),
-    "BISECT_LOG": frozenset({"commit"}),
+    # A bisect never needs a commit, so it exempts nothing.
+    "BISECT_LOG": frozenset(),
     "MERGE_HEAD": frozenset({"commit", "merge"}),
 }
 
-#: Subcommands that author a commit on the current HEAD.
+#: Subcommands that author a commit on the current HEAD (``pull`` merges or rebases, and
+#: ``rebase`` replays commits).
 _AUTHORING_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
-    {"commit", "merge", "cherry-pick", "revert", "am"}
+    {"commit", "merge", "cherry-pick", "revert", "am", "pull", "rebase"}
 )
+
+#: ``git rebase`` options that end a rebase without writing a commit.
+_REBASE_ENDING_OPTIONS: Final[frozenset[str]] = frozenset({"--abort", "--quit"})
 
 #: Subcommands that can move a ref onto the commit ``commit-tree`` printed.
 _REF_MOVING_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
@@ -88,8 +95,8 @@ _RULE: Final[Rule] = Rule(
         "DO INSTEAD:\n"
         "  - Create a branch (it counts in the branch pool).\n"
         "  - If the pool is full, clean up merged or no-value branches first.\n"
-        "  - An operation in progress (rebase, cherry-pick, revert, bisect, merge) exempts only "
-        "its own commands."
+        "  - An operation in progress (rebase, cherry-pick, revert, merge) exempts only "
+        "its own commands; a bisect exempts none."
     ),
 )
 
@@ -132,6 +139,8 @@ def _update_ref_moves_head(run: GitInvocation) -> bool:
 
 def _authors_on_head(run: GitInvocation, chain_moves_ref: bool) -> str | None:
     """The subcommand name when ``run`` authors a commit on, or moves, HEAD; else None."""
+    if run.subcommand == "rebase" and _REBASE_ENDING_OPTIONS & set(run.arguments):
+        return None
     if run.subcommand in _AUTHORING_SUBCOMMANDS:
         return run.subcommand
     if run.subcommand == "update-ref" and _update_ref_moves_head(run):
@@ -216,10 +225,10 @@ class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):
         """Resident guidance: where a commit may be made."""
         return (
             "## detached_head_commit_guard — commit on a branch, never on a detached HEAD\n\n"
-            "`git commit`, `merge`, `cherry-pick`, `revert`, `am` and `update-ref HEAD` (and "
-            "`commit-tree` feeding a ref) are refused while the worktree's HEAD is detached; "
-            "a rebase, cherry-pick, revert, bisect or merge in progress exempts only its own "
-            "commands. Create a branch first "
+            "`git commit`, `merge`, `cherry-pick`, `revert`, `am`, `pull`, `rebase` and "
+            "`update-ref HEAD` (and `commit-tree` feeding a ref) are refused while the "
+            "worktree's HEAD is detached; a rebase, cherry-pick, revert or merge in progress "
+            "exempts only its own commands, and a bisect exempts none. Create a branch first "
             "(it counts in the branch pool); if the pool is full, clean up merged or no-value "
             f"branches first. Note that {POOL_DETACHED_CLAUSE}."
         )

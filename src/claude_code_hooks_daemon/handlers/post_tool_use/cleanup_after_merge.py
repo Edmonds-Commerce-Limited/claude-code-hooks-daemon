@@ -8,7 +8,7 @@ commit the target now holds and reports one line (branch, short tip, the branch
 that holds it; no restore command); ``act`` is the default; ``advise`` prints the delete command; ``off`` is silent. A worktree is
 never removed here (a holding worktree with scratch gets the human
 ``worktree-reap --reap --only <name>`` line instead of ``git worktree remove``),
-and a patch-equivalent branch is left to ``branch-sweep --clean``.
+and a patch-equivalent branch is open work, not merged: no route deletes it.
 """
 
 from __future__ import annotations

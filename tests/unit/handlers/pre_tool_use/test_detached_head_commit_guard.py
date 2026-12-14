@@ -142,9 +142,7 @@ class TestExceptions:
         (detached / ".git" / marker).mkdir()
         assert handler.matches(_bash("git commit -m x", detached)) is False
 
-    @pytest.mark.parametrize(
-        "marker", ["CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "MERGE_HEAD"]
-    )
+    @pytest.mark.parametrize("marker", ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_HEAD"])
     def test_other_operation_in_progress_allowed(
         self, handler: DetachedHeadCommitGuardHandler, detached: Path, marker: str
     ) -> None:

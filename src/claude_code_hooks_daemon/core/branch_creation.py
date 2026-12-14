@@ -770,7 +770,7 @@ def _display_label(ref: _Ref, labels: Labels) -> Mapping[str, str | None]:
 
 
 def _ref_pool(ref: _Ref, merged: set[str], carried: set[str], labels: Labels) -> Pool | None:
-    """One ref's pool, by the rule the sweep shares (:func:`pool_for_ref`); None when carried."""
+    """One ref's pool, by the rule the sweep shares (:func:`pool_for_ref`); a carried ref is open work."""
     return pool_for_ref(
         merged=ref.refname in merged or _tip_label(ref, labels).get("group") in CLEANABLE_GROUPS,
         park_carried=ref.refname in carried,

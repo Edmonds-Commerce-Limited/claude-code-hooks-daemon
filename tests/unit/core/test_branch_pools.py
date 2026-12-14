@@ -214,6 +214,8 @@ class TestPoolOf:
             # Merged means ancestry of the live default only: these are open work.
             (BranchState.PATCH_EQUIVALENT, Pool.OPEN),
             (BranchState.CONTENT_PRESERVED, Pool.OPEN),
+            # Non-ancestor work carried only by a park marker still counts toward the cap.
+            (BranchState.PARK_CARRIED, Pool.OPEN),
             (BranchState.EXEMPT, None),
             (BranchState.DEFAULT, None),
             (BranchState.PROTECTED, None),

@@ -124,6 +124,27 @@ class TestSquashMergedBranchStaysOpen:
         assert not any("squashed" in c and ("delete" in c or "--clean" in c) for c in commands)
 
 
+class TestParkCarriedBranchIsOpenWork:
+    def test_it_counts_in_the_open_pool(self, repo: Path) -> None:
+        _park_carried(repo, "carried")
+        inventory = build_inventory(repo, _CONFIG)
+        assert branch_inventory.pool_of(inventory.records["carried"].state) == Pool.OPEN
+        assert branch_sweep.pool_count(inventory, Pool.OPEN) == 1
+
+    def test_the_shared_ref_rule_agrees(self) -> None:
+        assert (
+            branch_inventory.pool_for_ref(merged=True, park_carried=True, parked=False) == Pool.OPEN
+        )
+
+    def test_the_sweep_emits_no_delete_action_for_it(self, repo: Path) -> None:
+        _park_carried(repo, "carried")
+        inventory = build_inventory(repo, _CONFIG)
+        document = branch_sweep.report_json(inventory, cap=10, config=_CONFIG)
+        entry = next(b for b in document["branches"] if b["name"] == "carried")
+        assert entry["group"] == "park-carried"
+        assert entry["action"] is None
+
+
 class TestParkCarriedBranchIsNotAdvisedForDeletion:
     def test_the_report_prints_no_delete_command_for_it(self, repo: Path) -> None:
         _park_carried(repo, "carried")
