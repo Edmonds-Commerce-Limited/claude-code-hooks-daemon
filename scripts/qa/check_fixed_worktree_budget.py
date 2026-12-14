@@ -58,8 +58,10 @@ _SCALING_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"add", "remove"})
 #: is not a hang.
 _SCALING_SINGLE_VERBS: Final[frozenset[str]] = frozenset({"commit", "fetch", "push"})
 _SCALER: Final[str] = "scaled_timeout"
-#: ``scaled_timeout`` and the handler's own one-line wrapper over it.
-_SCALERS: Final[frozenset[str]] = frozenset({_SCALER, "_cleanup_budget", "branch_metadata_timeout"})
+#: ``scaled_timeout`` and the one-line wrappers over it.
+_SCALERS: Final[frozenset[str]] = frozenset(
+    {_SCALER, "_cleanup_budget", "_remote_budget", "branch_metadata_timeout"}
+)
 _TIMEOUT_KEYWORD: Final[str] = "timeout"
 
 #: (path relative to the scan root, function name) -> why it is allowed.
