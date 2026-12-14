@@ -196,6 +196,38 @@ class TestAFileFedToAnInterpreterIsJudged:
         assert _decision(f"{head} < {script}") == Decision.DENY
         assert _decision(f"{head} < {project / 'nope.txt'}") == Decision.DENY
 
+    @pytest.mark.parametrize(
+        "head",
+        [
+            "ssh box1 'cd /srv/app && bash -s'",
+            "ssh box1 'cd /srv/app; bash'",
+            "ssh box1 'set -e; bash -s'",
+            "ssh box1 'cat | bash'",
+            "ssh box1 'exec bash'",
+            "ssh box1 'nohup python3 -'",
+            "ssh box1 'sudo -u app bash -s'",
+            "ssh box1 'true $(echo x)'",
+            "ssh box1 'true `echo x`'",
+            "ssh box1 '{ cat; }'",
+            "ssh box1 bash -",
+            "ssh box1 'sh -'",
+            "bash -c 'bash -s'",
+            "sh -c 'cd /x && bash'",
+            "bash -c 'cat | sort'",
+            "bash -c 'exec bash'",
+            "bash -",
+            "sh -",
+            "python3 -",
+            "perl -",
+        ],
+    )
+    def test_a_compound_or_nested_program_reader_is_judged(self, head: str, project: Path) -> None:
+        script = project / "run.txt"
+        script.write_text(f"cat {_P}\n")
+        assert _decision(f"{head} < {script}") == Decision.DENY
+        assert _decision(f"{head} < {project / _P}") == Decision.DENY
+        assert _decision(f"{head} < {project / 'nope.txt'}") == Decision.DENY
+
     def test_a_heredoc_to_an_interpreter_is_still_denied(self, project: Path) -> None:
         assert _decision(f"bash <<'EOF'\ncat {_P}\nEOF") == Decision.DENY
         assert _decision(f"ssh box1 bash -s <<'EOF'\ncat {_P}\nEOF") == Decision.DENY

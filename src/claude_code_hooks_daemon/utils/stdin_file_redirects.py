@@ -270,12 +270,47 @@ _CODE_FLAGS: Final[dict[str, frozenset[str]]] = {
 _SSH_VALUE_OPTIONS: Final[frozenset[str]] = frozenset("bcDEeFIiJLlmOopQRSWw")
 
 
+#: Text holding more than one command: a separator, pipe, group, or substitution.
+_COMPOUND_TEXT: Final[re.Pattern[str]] = re.compile(r"[;&|\n(){}`]|\$\(")
+
+
+def _names_program_reader(word: str) -> bool:
+    """Whether `word` names a shell or an interpreter."""
+    name = command_word(word)
+    return bool(_SHELL_NAME.fullmatch(name) or _INTERPRETER_NAME.fullmatch(name))
+
+
+def _text_reads_program(text: str) -> bool:
+    """Whether command text (an ssh remote command, a `-c` body) may read a program from stdin.
+
+    Fails closed: compound text, text that cannot be split, and text with any word
+    after the command word that names a shell or interpreter are all judged. Only a
+    single command that is not itself a program reader is data.
+    """
+    if _COMPOUND_TEXT.search(text):
+        return True
+    try:
+        words = tuple(shlex.split(text))
+    except ValueError:
+        return True
+    if reads_program_from_stdin(words):
+        return True
+    start = _command_start(list(words))
+    return any(_names_program_reader(word) for word in words[start + 1 :])
+
+
 def _shell_reads_stdin(args: tuple[str, ...]) -> bool:
-    """A shell reads its program from stdin with no script operand and no -c, or with -s."""
+    """A shell reads its program from stdin with no script operand and no -c, or with -s.
+
+    A `-c` body that may itself read a program from stdin counts, and a lone `-`
+    reads stdin like `--`.
+    """
     from_stdin = False
     index = 0
     while index < len(args):
         arg = args[index]
+        if arg == "-":
+            return True
         if arg == "--":
             return from_stdin or index + 1 >= len(args)
         if arg in _SHELL_VALUE_OPTIONS:
@@ -286,7 +321,7 @@ def _shell_reads_stdin(args: tuple[str, ...]) -> bool:
             continue
         if len(arg) > 1 and arg[0] in "-+" and arg[1:].isalpha():
             if arg[0] == "-" and "c" in arg:
-                return False
+                return index + 1 < len(args) and _text_reads_program(args[index + 1])
             from_stdin = from_stdin or "s" in arg[1:]
             index += 1
             continue
@@ -320,11 +355,7 @@ def _ssh_reads_stdin(args: tuple[str, ...]) -> bool:
         return False
     if not remote:
         return True
-    try:
-        words = shlex.split(" ".join(remote))
-    except ValueError:
-        return False
-    return reads_program_from_stdin(tuple(words))
+    return _text_reads_program(" ".join(remote))
 
 
 def reads_program_from_stdin(argv: tuple[str, ...]) -> bool:

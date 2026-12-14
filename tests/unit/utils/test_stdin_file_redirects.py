@@ -92,6 +92,14 @@ class TestReadsProgramFromStdin:
             ["ssh", "box1", "sh"],
             ["ssh", "box1", "python3", "-"],
             ["ssh", "box1", "env X=1 bash"],
+            ["ssh", "box1", "echo 'unterminated"],
+            ["ssh", "box1", "cd /srv && bash -s"],
+            ["ssh", "box1", "exec bash"],
+            ["ssh", "box1", "bash", "-"],
+            ["bash", "-"],
+            ["sh", "-"],
+            ["bash", "-c", "cd /x; bash"],
+            ["sh", "-c", "exec bash"],
         ],
     )
     def test_a_program_comes_from_stdin(self, argv: list[str]) -> None:
@@ -115,7 +123,6 @@ class TestReadsProgramFromStdin:
             ["ssh", "box1", "tar", "xf", "-"],
             ["ssh", "box1", "bash script.sh"],
             ["ssh", "box1", "bash -c 'x'"],
-            ["ssh", "box1", "echo 'unterminated"],
             ["sort"],
             ["grep", "x"],
             [],
