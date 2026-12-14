@@ -357,11 +357,36 @@ class TestTeamchatVerifyCli:
         TeamchatVerifyCli(runner=runner, timeout=Timeout.TEAMCHAT_WHOAMI)(SIGNALS, CITE)
         assert runner.calls == [
             (
-                (f"{KIT}/bin/teamchat", "verify", fx.HUMAN_ID, "--room", "questions"),
+                (
+                    f"{KIT}/bin/teamchat",
+                    "verify",
+                    fx.HUMAN_ID,
+                    "--room",
+                    "questions",
+                    "--team",
+                    "alpha",
+                ),
                 {RUNTIME_ENV_VAR: RUNTIME},
                 Timeout.TEAMCHAT_WHOAMI,
             )
         ]
+
+    def test_a_multi_team_seat_verifies_only_when_the_team_is_named(self) -> None:
+        """A fake teamchat exits 64 (ambiguous-team) unless ``--team`` is in argv."""
+
+        def multi_team_runner(
+            args: Sequence[str], env_overlay: Mapping[str, str], timeout: float
+        ) -> CommandOutcome:
+            if "--team" not in args:
+                return CommandOutcome(CommandStatus.EXITED, exit_code=64)
+            return CommandOutcome(CommandStatus.OK, fx.verify_answer(), 0)
+
+        answer = TeamchatVerifyCli(runner=multi_team_runner)(SIGNALS, CITE)
+        assert answer == human_line()
+
+    def test_an_exit_outside_the_contract_still_refuses(self) -> None:
+        answer = TeamchatVerifyCli(runner=exiting(64))(SIGNALS, CITE)
+        assert answer == VerifyFailure(Refusal.VERIFY_REFUSED)
 
     def test_default_timeout_is_the_verify_timeout(self) -> None:
         runner = answering(fx.verify_answer())

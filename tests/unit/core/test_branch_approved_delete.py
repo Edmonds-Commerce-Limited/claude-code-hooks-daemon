@@ -12,7 +12,7 @@ import hashlib
 import json
 import multiprocessing
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Barrier
 from pathlib import Path
@@ -38,10 +38,16 @@ from claude_code_hooks_daemon.utils.human_approval import (
     CiteLedger,
     LedgerOutcome,
     Refusal,
+    TeamchatVerifyCli,
     VerifiedLine,
     VerifyFailure,
     parse_verify_answer,
     reply_digest_of,
+)
+from claude_code_hooks_daemon.utils.teamchat_seat import (
+    CommandOutcome,
+    CommandStatus,
+    SessionSignals,
 )
 from tests.support.git_fixtures import git_setup_timeout, run_git
 
@@ -340,6 +346,35 @@ def test_the_bus_refusal_is_relayed(clone: Path) -> None:
     with pytest.raises(ApprovalRefusedError, match="declared human"):
         _run(clone, VerifyFailure(Refusal.NOT_HUMAN))
     assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_multi_team_seat_verifies_with_the_cited_team_and_deletes(clone: Path, tip: str) -> None:
+    """A fake teamchat exits 64 (ambiguous-team) unless ``--team <team>`` is in argv."""
+    calls: list[tuple[str, ...]] = []
+    answer = _bus_answer(approval_statement("origin", "pub", tip), human=True)
+
+    def multi_team_runner(
+        args: Sequence[str], env_overlay: Mapping[str, str], timeout: float
+    ) -> CommandOutcome:
+        calls.append(tuple(args))
+        if "--team" not in args:
+            return CommandOutcome(CommandStatus.EXITED, exit_code=64)
+        return CommandOutcome(CommandStatus.OK, answer, 0)
+
+    signals = SessionSignals(runtime="/run/fake-runtime", kit="/opt/fake-kit")
+    removal = delete_approved_unmerged(
+        clone,
+        BranchesConfig(),
+        "main",
+        "pub",
+        tip=tip,
+        cite=CITE,
+        read_line=approved.bus_reader(signals, TeamchatVerifyCli(runner=multi_team_runner)),
+        ledger=approval_ledger(clone / ".approvals"),
+    )
+    assert removal.name == "pub"
+    assert calls[0][-2:] == ("--team", "team-a")
+    assert "refs/heads/pub" not in _heads(clone)
 
 
 def test_an_agents_perfect_approval_line_is_refused_by_the_real_parser(

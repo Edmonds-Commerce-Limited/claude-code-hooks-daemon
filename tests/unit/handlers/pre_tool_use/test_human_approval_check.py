@@ -22,7 +22,7 @@ import builtins
 import os
 import re
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -688,6 +688,23 @@ class TestDecision:
         result = handler.handle(bash(CITED_PUSH))
         assert result.decision == Decision.ALLOW
         assert not result.context
+
+    def test_a_multi_team_seat_passes_the_cited_team_to_verify(self) -> None:
+        """A fake teamchat exits 64 (ambiguous-team) unless ``--team <cited team>`` is named."""
+        calls: list[tuple[str, ...]] = []
+
+        def multi_team_runner(
+            args: Sequence[str], env_overlay: Mapping[str, str], timeout: float
+        ) -> CommandOutcome:
+            calls.append(tuple(args))
+            if "--team" not in args:
+                return CommandOutcome(CommandStatus.EXITED, exit_code=64)
+            return CommandOutcome(CommandStatus.OK, fx.verify_answer(), 0)
+
+        handler, _ = make(verifier=TeamchatVerifyCli(runner=multi_team_runner))
+        result = handler.handle(bash(CITED_PUSH))
+        assert result.decision == Decision.ALLOW
+        assert calls[0][-2:] == ("--team", "alpha")
 
     def test_handler_defaults_to_the_production_verifier(self) -> None:
         assert isinstance(HumanApprovalCheckHandler()._verifier, TeamchatVerifyCli)

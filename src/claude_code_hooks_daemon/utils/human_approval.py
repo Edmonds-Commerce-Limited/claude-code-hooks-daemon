@@ -360,7 +360,7 @@ def parse_verify_answer(text: str, cite: ApprovalCite) -> VerifiedLine | VerifyF
 
 
 class TeamchatVerifyCli:
-    """``teamchat verify <event-id> --room questions``, through the runner seam only.
+    """``teamchat verify <event-id> --room questions --team <team>``, through the runner seam only.
 
     The runner bounds the output (``MAX_OUTPUT_BYTES``) and the time
     (``timeout``); anything it or the parse raises is a refusal.
@@ -383,7 +383,9 @@ class TeamchatVerifyCli:
         try:
             outcome = run_kit_command(
                 signals,
-                ("verify", checked.event_id, "--room", QUESTIONS_ROOM),
+                # --team is always named: a seat in several teams otherwise exits 64
+                # (ambiguous-team). The team is the cited one, never a default.
+                ("verify", checked.event_id, "--room", QUESTIONS_ROOM, "--team", checked.team),
                 runner=self._runner,
                 timeout=self._timeout,
             )
