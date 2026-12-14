@@ -109,6 +109,21 @@ def test_removed_when_its_commit_was_merged_into_the_default(repo: Path) -> None
     assert _reap(repo) == (tree,)
 
 
+def test_kept_when_only_an_integration_line_holds_its_commit(repo: Path) -> None:
+    """Removing a worktree needs the default itself to hold the commit (Plan 00665 O10)."""
+    tree = _agent_tree(repo)
+    _git(tree, "commit", "-q", "--allow-empty", "-m", "agent work")
+    _git(tree, "push", "-q", "origin", "HEAD:refs/heads/release/x")
+    _git(repo, "fetch", "-q", "origin")
+    config = BranchesConfig(integration_lines=["release/*"])
+    removal = reap_idle_agent_worktrees(
+        repo, config, "main", keep=frozenset(), process_cwds=_idle, now=LATER
+    )
+    assert removal.worktrees == ()
+    assert tree.exists()
+    assert any("default" in line for line in removal.kept)
+
+
 def test_kept_when_dirty(repo: Path) -> None:
     tree = _agent_tree(repo)
     (tree / "new.txt").write_text("work", encoding="utf-8")
@@ -135,14 +150,15 @@ def _ignore_untracked(repo: Path) -> None:
     exclude.write_text("untracked/\n", encoding="utf-8")
 
 
-def test_a_stale_report_file_is_deleted_with_the_proven_worktree(repo: Path) -> None:
-    # N845/N810: an ignored non-scratch leftover of a held-HEAD worktree is not a loss.
+def test_a_stale_report_file_keeps_the_proven_worktree(repo: Path) -> None:
+    # Plan 00665 O10: an ignored file that is neither regenerable nor scratch is kept.
     _ignore_untracked(repo)
     tree = _agent_tree(repo)
     (tree / "untracked").mkdir()
-    (tree / "untracked" / "report.txt").write_text("old\n", encoding="utf-8")
-    assert _reap(repo) == (tree,)
-    assert not tree.exists()
+    report = tree / "untracked" / "report.txt"
+    report.write_text("old\n", encoding="utf-8")
+    assert _reap(repo) == ()
+    assert report.read_text(encoding="utf-8") == "old\n"
 
 
 def test_scratch_inside_its_ttl_still_keeps_the_worktree(repo: Path) -> None:

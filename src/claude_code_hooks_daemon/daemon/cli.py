@@ -11980,6 +11980,7 @@ def cmd_worktree_reap(
     from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
     from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        default_merged_proof,
         dispose_leftovers,
         merged_leftovers_disposable,
         project_scratch_config,
@@ -12232,6 +12233,8 @@ def cmd_worktree_reap(
                 dispose_leftovers(
                     state.path,
                     events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
+                    regenerable=reap_config.cleanup_after_merge.regenerable,
+                    prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
                     run_fn=git,
                     scratch=project_scratch(repo_root),
                 )

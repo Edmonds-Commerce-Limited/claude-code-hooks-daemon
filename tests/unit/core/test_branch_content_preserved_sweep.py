@@ -269,9 +269,14 @@ class TestCleanSweep:
         _git(seed, "branch", "merged-plain", "main~1")
         age_branch_reflog(seed, "merged-plain")
         report = branch_cleanup.clean_sweep(seed, _CONFIG, dry_run=False)
-        assert sorted(report.deleted) == ["merged-plain", _RC], report.skipped
-        assert tree in report.removed_worktrees
-        assert not _has_branch(seed, _RC)
+        # Plan 00665 O10: a worktree goes only when its tip is an ancestor of the remote
+        # default, which a content-preserved (not merged) branch is not: the worktree
+        # and so its branch stay, and the report says why.
+        assert report.deleted == ("merged-plain",), report.skipped
+        assert report.removed_worktrees == ()
+        assert tree.is_dir()
+        assert _has_branch(seed, _RC)
+        assert any(_RC in line and "not merged into the default" in line for line in report.skipped)
 
     def test_apply_deletes_the_held_branch_without_a_worktree(self, held_no_worktree: Path) -> None:
         report = branch_cleanup.clean_sweep(held_no_worktree, _CONFIG, dry_run=False)

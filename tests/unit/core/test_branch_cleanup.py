@@ -101,6 +101,15 @@ def _unproven(repo: Path, name: str) -> None:
     _git(repo, "checkout", "main")
 
 
+def _publish_default(repo: Path) -> None:
+    """Give ``repo`` a bare origin holding ``main`` as it is now, with its tracking ref fetched."""
+    bare = repo.parent / "origin.git"
+    _git(repo.parent, "init", "--bare", "-b", "main", str(bare))
+    _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "push", "--quiet", "origin", "main")
+    _git(repo, "fetch", "--quiet", "origin")
+
+
 def _worktree(repo: Path, name: str) -> Path:
     path = repo.parent / f"wt-{name}"
     _git(repo, "worktree", "add", str(path), name)
@@ -569,6 +578,7 @@ class TestCleanSweep:
         self, repo: Path, tmp_path: Path
     ) -> None:
         _merged(repo, "feat")
+        _publish_default(repo)
         path = _worktree(repo, "feat")
         (path / "__pycache__").mkdir()
         (path / "__pycache__" / "x.pyc").write_bytes(b"x")
@@ -577,17 +587,31 @@ class TestCleanSweep:
         assert not path.exists()
         assert report.deleted == ("feat",)
 
-    def test_disposes_the_untracked_leftovers_of_a_merged_worktree(
+    def test_keeps_a_merged_worktree_holding_a_non_regenerable_ignored_file(
         self, repo: Path, tmp_path: Path
     ) -> None:
+        """Plan 00665 O10: only regenerable output and expired scratch go with a worktree."""
         _merged(repo, "feat")
+        _publish_default(repo)
         path = _worktree(repo, "feat")
         (path / "untracked").mkdir()
         (path / "untracked" / "notes.md").write_text("keep\n", encoding="utf-8")
         report = clean_sweep(repo, _CONFIG, dry_run=False)
-        assert report.removed_worktrees == (path,)
-        assert report.deleted == ("feat",)
-        assert not path.exists()
+        assert report.removed_worktrees == ()
+        assert report.deleted == ()
+        assert (path / "untracked" / "notes.md").read_text(encoding="utf-8") == "keep\n"
+        assert any(line.startswith("feat") and "notes.md" in line for line in report.skipped)
+
+    def test_keeps_a_worktree_of_a_branch_merged_only_into_the_local_default(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """Removing a worktree needs the REMOTE default to hold the tip, read at the removal."""
+        _merged(repo, "feat")
+        path = _worktree(repo, "feat")
+        report = clean_sweep(repo, _CONFIG, dry_run=False)
+        assert report.removed_worktrees == ()
+        assert path.exists()
+        assert any("not merged into the default" in line for line in report.skipped)
 
     def test_blockers_are_capped_with_a_count(self, repo: Path, tmp_path: Path) -> None:
         _merged(repo, "feat")

@@ -15,6 +15,11 @@
   mutual holders prove neither branch.
 - Default and integration-line branches, and the target a proof is measured against, are never candidates.
 - A merged branch's worktree is still removed by the automatic merged-into-default flow when the worktree is not
-  live.
+  live, but only when the branch tip is an ancestor of the remote default, read again immediately before the
+  removal. A branch merged only into an integration line keeps its worktree (the branch ref may still be deleted
+  where the default-judged proof allows). A worktree on the default or an integration line is never disposed.
+- Disposal of a merged worktree's leftovers is narrower: only scratch past its time-to-live and known regenerable
+  output (virtual environments, caches, build directories) go with it. Any other ignored or untracked path, and any
+  modified tracked file, keeps the worktree and is reported. Reports and out files are no longer deleted.
 - If cleanup now keeps a branch it used to remove, merge it into the default branch, or delete it by hand after
   checking nothing is lost.

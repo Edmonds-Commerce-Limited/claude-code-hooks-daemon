@@ -160,6 +160,12 @@ class TestRunningAgentsAreLeftAlone:
 
     def test_an_ordinary_merged_worktree_is_still_removed(self, repo: Path, tmp_path: Path) -> None:
         path = _fresh_worktree(repo, "feat", under="elsewhere")
+        # A worktree goes only when the remote default holds its tip (Plan 00665 O10).
+        bare = tmp_path / "origin.git"
+        _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
+        _git(repo, "push", "--quiet", "origin", "main")
+        _git(repo, "fetch", "--quiet", "origin")
         report = _sweep(repo, tmp_path)
         assert report.removed_worktrees == (path,)
         assert report.deleted == ("feat",)

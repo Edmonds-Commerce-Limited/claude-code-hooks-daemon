@@ -514,6 +514,12 @@ def remove_handed_over(
 
         tree = worktrees.get(name)
         if tree is not None:
+            if handover.holder != f"{_REMOTES_PREFIX}{config.remote}/{default}":
+                kept.append(
+                    f"{name}: its worktree {tree} is kept: the branch is merged only into "
+                    f"{handover.holder}, not the default {default}"
+                )
+                continue
             if not owner_cleanup and clock - _last_touched(tree) < WORKTREE_GRACE_SECONDS:
                 kept.append(f"{name}: its worktree {tree} was used within the grace period")
                 grace_kept.append(name)
@@ -522,7 +528,7 @@ def remove_handed_over(
             if blockers and not _still_proven(repo, name, handover):
                 kept.append(f"{name}: its tip moved or left its holder since it was proven")
                 continue
-            held = dispose_proven_leftovers(repo, tree, blockers)
+            held = dispose_proven_leftovers(repo, tree, blockers, config=config, default=default)
             if held is not None:
                 kept.append(f"{name}: its worktree {tree} is kept: {held}")
                 continue

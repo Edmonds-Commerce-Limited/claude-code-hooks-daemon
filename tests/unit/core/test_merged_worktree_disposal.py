@@ -1,7 +1,7 @@
-"""A proven-merged worktree's untracked leftovers are disposable (Plan 00657, #632).
+"""A proven-merged worktree's regenerable output and expired scratch are disposable (Plan 00665 O10).
 
-Real git repositories: a main checkout with a linked worktree holding the leftovers the
-issue names (reports, out files, commit-message files, in-TTL scratch).
+Real git repositories with a bare origin: a main checkout with a linked worktree holding
+scratch, a virtual environment, and (in the refusal tests) files that are neither.
 """
 
 from __future__ import annotations
@@ -9,16 +9,20 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.config.models import ScratchConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, ScratchConfig
 from claude_code_hooks_daemon.core import merged_worktree_disposal as disposal
 
 #: Two days on: the scratch these fixtures build is past the 24h scratch TTL at this time.
 _TWO_DAYS = 48 * 3600
+
+#: The regenerable globs the disposal tests treat as known output.
+_REGENERABLE = (".venv/",)
 
 
 def merged_leftovers_disposable(worktree: Path, blockers: tuple[str, ...], **kwargs: Any) -> bool:
@@ -29,8 +33,10 @@ def merged_leftovers_disposable(worktree: Path, blockers: tuple[str, ...], **kwa
 
 
 def dispose_leftovers(worktree: Path, **kwargs: Any) -> disposal.Disposal:
-    """The real disposal, two days from now with the default scratch config."""
+    """The real disposal, two days from now, with the default scratch config and a proven merge."""
     kwargs.setdefault("scratch", ScratchConfig())
+    kwargs.setdefault("regenerable", _REGENERABLE)
+    kwargs.setdefault("prove_merged", lambda _worktree: None)
     kwargs.setdefault("now", time.time() + _TWO_DAYS)
     return disposal.dispose_leftovers(worktree, **kwargs)
 
@@ -44,28 +50,37 @@ def _git(cwd: Path, *args: str) -> None:
     )
 
 
+def _git_out(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
 @pytest.fixture
 def worktree(tmp_path: Path) -> Path:
     main = tmp_path / "main"
     main.mkdir()
     _git(main, "init", "-q", "-b", "main")
-    (main / ".gitignore").write_text("untracked/\n.claude/reports/\ncommit-msg.txt\n")
+    (main / ".gitignore").write_text("untracked/\n.venv/\n.claude/reports/\ncommit-msg.txt\n")
     (main / "tracked.txt").write_text("t")
     _git(main, "add", ".")
     _git(main, "commit", "-q", "-m", "init")
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(main, "remote", "add", "origin", str(origin))
+    _git(main, "push", "-q", "origin", "main")
+    _git(main, "fetch", "-q", "origin")
     wt = tmp_path / "wt"
     _git(main, "worktree", "add", "-q", "-b", "wt", str(wt))
     (wt / "untracked" / "scratch" / "s-x" / "entry").mkdir(parents=True)
     (wt / "untracked" / "scratch" / "s-x" / "entry" / "a.txt").write_text("in ttl")
-    (wt / "untracked" / "out-1.txt").write_text("out")
-    (wt / ".claude" / "reports").mkdir(parents=True)
-    (wt / ".claude" / "reports" / "r.md").write_text("report")
-    (wt / "commit-msg.txt").write_text("msg")
+    (wt / ".venv" / "lib").mkdir(parents=True)
+    (wt / ".venv" / "lib" / "v.py").write_text("venv")
     return wt
 
 
 def _blockers(wt: Path) -> tuple[str, ...]:
-    return ("untracked/", ".claude/reports/", "commit-msg.txt")
+    return ("untracked/scratch/",)
 
 
 class TestDisposable:
@@ -99,14 +114,13 @@ class TestDispose:
         )
         assert result.deleted is True
         assert not (worktree / "untracked").exists()
-        assert not (worktree / ".claude" / "reports").exists()
-        assert not (worktree / "commit-msg.txt").exists()
+        assert not (worktree / ".venv").exists()
         assert (worktree / "tracked.txt").exists()
         lines = [json.loads(line) for line in events.read_text().splitlines()]
         assert len(lines) == 1
         assert lines[0]["event"] == "worktree-leftovers-delete"
         assert lines[0]["path"] == str(worktree)
-        assert lines[0]["files"] == 4
+        assert lines[0]["files"] == 2
         assert lines[0]["reason"] == "merged-worktree"
         assert not (tmp_path / "scratch-archive").exists()
 
@@ -184,6 +198,156 @@ def _marked_worktree(tmp_path: Path, tracked: str, marker: str, kept: str) -> Pa
     (wt / kept).parent.mkdir(parents=True, exist_ok=True)
     (wt / kept).write_text("kept work")
     return wt
+
+
+def _config() -> BranchesConfig:
+    return BranchesConfig(integration_lines=["release/*"])
+
+
+def _real_proof(wt: Path) -> Callable[[Path], str | None]:
+    return disposal.default_merged_proof(_config(), "main")
+
+
+def _commit_in(wt: Path, name: str) -> None:
+    (wt / name).write_text(name)
+    _git(wt, "add", name)
+    _git(wt, "commit", "-q", "-m", name)
+
+
+class TestOnlyKnownOutputGoes:
+    def test_a_non_regenerable_ignored_file_keeps_the_worktree(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        report = worktree / ".claude" / "reports" / "r.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("report")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert "neither regenerable output nor scratch" in result.lines[0]
+        assert report.read_text() == "report"
+        assert (worktree / ".venv" / "lib" / "v.py").exists()
+
+    def test_a_non_regenerable_untracked_ignored_out_file_is_not_disposable(
+        self, worktree: Path
+    ) -> None:
+        (worktree / "untracked" / "out-1.txt").write_text("out")
+        assert merged_leftovers_disposable(worktree, ("untracked/out-1.txt",)) is False
+
+    def test_a_commit_message_file_keeps_the_worktree(self, worktree: Path, tmp_path: Path) -> None:
+        (worktree / "commit-msg.txt").write_text("msg")
+        result = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert result.deleted is False
+        assert (worktree / "commit-msg.txt").exists()
+
+    def test_expired_scratch_and_a_venv_are_still_removed(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=_real_proof(worktree),
+        )
+        assert result.deleted is True
+        assert not (worktree / "untracked" / "scratch").exists()
+        assert not (worktree / ".venv").exists()
+
+
+class TestTheMergeIsProvedAtDisposal:
+    def test_an_unmerged_tip_refuses(self, worktree: Path, tmp_path: Path) -> None:
+        _commit_in(worktree, "new.txt")
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=_real_proof(worktree),
+        )
+        assert result.deleted is False
+        assert "not merged" in result.lines[0]
+        assert (worktree / ".venv").exists()
+
+    def test_a_plan_gone_stale_refuses(self, worktree: Path, tmp_path: Path) -> None:
+        """Merged when planned; the remote default moved back before the deletion."""
+        proof = _real_proof(worktree)
+        assert proof(worktree) is None
+        _commit_in(worktree, "late.txt")
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=proof,
+        )
+        assert result.deleted is False
+        assert (worktree / ".venv").exists()
+
+    def test_merged_only_into_an_integration_line_refuses(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        _commit_in(worktree, "line.txt")
+        main = tmp_path / "main"
+        _git(
+            main,
+            "push",
+            "-q",
+            "origin",
+            f"{_git_out(worktree, 'rev-parse', 'HEAD')}:refs/heads/release/x",
+        )
+        _git(main, "fetch", "-q", "origin")
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=_real_proof(worktree),
+        )
+        assert result.deleted is False
+        assert (worktree / ".venv").exists()
+
+    def test_a_worktree_on_an_integration_line_is_never_disposed(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        _git(worktree, "checkout", "-q", "-b", "release/x")
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=_real_proof(worktree),
+        )
+        assert result.deleted is False
+        assert "integration line" in result.lines[0]
+        assert (worktree / ".venv").exists()
+
+    def test_a_worktree_on_the_default_is_never_disposed(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        main = tmp_path / "main"
+        _git(main, "checkout", "-q", "--detach")
+        _git(worktree, "checkout", "-q", "main")
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=_real_proof(worktree),
+        )
+        assert result.deleted is False
+        assert "default" in result.lines[0]
+        assert (worktree / ".venv").exists()
+
+
+class TestALiveWorktreeIsKept:
+    def test_a_process_inside_keeps_the_leftovers(self, worktree: Path, tmp_path: Path) -> None:
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {9: worktree / ".venv" / "lib"},
+            prove_merged=_real_proof(worktree),
+        )
+        assert result.deleted is False
+        assert "live process" in result.lines[0]
+        assert (worktree / ".venv" / "lib" / "v.py").exists()
 
 
 _MARKER_CASES = [

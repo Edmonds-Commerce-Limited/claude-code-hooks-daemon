@@ -1115,17 +1115,21 @@ def dispose_proven_leftovers(
     path: Path,
     blockers: Sequence[str],
     *,
+    config: BranchesConfig,
+    default: str,
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
     untracked: Path | None = None,
 ) -> str | None:
-    """Delete the disposable leftovers of a worktree whose work is proven held, or say why not.
+    """Delete the regenerable leftovers of a worktree whose work is proven held, or say why not.
 
-    The caller has proved the worktree's commits are held elsewhere. None means no
-    blocker is left; otherwise the reason the worktree is kept. The disposal's own
-    rules still keep scratch inside its TTL, a non-ignored untracked file, a nested
-    repository, a keep marker, a live process and a lock (Plan 00657, 00665 O10).
+    The caller has proved the worktree's commits are held elsewhere; the disposal proves
+    again, just before deleting, that its HEAD is merged into the remote ``default``.
+    None means no blocker is left; otherwise the reason the worktree is kept. Only
+    expired scratch and regenerable output go: any other ignored or untracked path, a
+    nested repository, a keep marker, a live process and a lock keep it (Plan 00665 O10).
     """
     from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        default_merged_proof,
         dispose_leftovers,
         merged_leftovers_disposable,
         project_scratch_config,
@@ -1139,7 +1143,12 @@ def dispose_proven_leftovers(
         return blockers_line(path, blockers)
     events = (untracked if untracked is not None else get_untracked_dir(repo)) / EVENTS_FILE_NAME
     disposal = dispose_leftovers(
-        path, events_path=events, process_cwds=process_cwds, scratch=scratch
+        path,
+        events_path=events,
+        regenerable=config.cleanup_after_merge.regenerable,
+        prove_merged=default_merged_proof(config, default),
+        process_cwds=process_cwds,
+        scratch=scratch,
     )
     if not disposal.deleted:
         return "; ".join(line.strip() for line in disposal.lines)
@@ -1476,7 +1485,10 @@ def _dispose_merged_leftovers(
     The fresh proof keeps the tip of the plan's proof and requires no tracked change:
     only the untracked set moved, which is what the deletion is for.
     """
-    from claude_code_hooks_daemon.core.merged_worktree_disposal import dispose_leftovers
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        default_merged_proof,
+        dispose_leftovers,
+    )
     from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
     from claude_code_hooks_daemon.core.worktree_verdict import read_proof
 
@@ -1489,6 +1501,8 @@ def _dispose_merged_leftovers(
     disposal = dispose_leftovers(
         held_by,
         events_path=untracked / EVENTS_FILE_NAME,
+        regenerable=plan.config.cleanup_after_merge.regenerable,
+        prove_merged=default_merged_proof(plan.config, plan.default),
         scratch=project_scratch_config(plan.repo),
     )
     if not disposal.deleted:
@@ -1541,6 +1555,19 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 continue
             if now_held.get(name) != held_by:
                 outcome.skipped.append(_worktree_changed_line(name, held_by, now_held))
+                continue
+            # Removing a worktree needs the default itself to hold the tip, read now:
+            # being merged into an integration line only keeps the worktree.
+            from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+                default_merged_proof,
+            )
+
+            unproven = default_merged_proof(config, plan.default)(held_by)
+            if unproven is not None:
+                outcome.skipped.append(
+                    f"{name}: its worktree {held_by} is kept: not merged into the default: "
+                    f"{unproven}"
+                )
                 continue
             # The proof ran long ago; work may have landed in the worktree since.
             regenerable = config.cleanup_after_merge.regenerable

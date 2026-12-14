@@ -51,7 +51,7 @@ def worktree(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
 
 
 def _blockers(wt: Path) -> tuple[str, ...]:
-    return ("untracked/",)
+    return ("untracked/scratch/",)
 
 
 def _disposable(
@@ -66,6 +66,8 @@ def _run(wt: Path, tmp_path: Path, *, now: float | None = None) -> Disposal:
     return dispose_leftovers(
         wt,
         events_path=tmp_path / "e.jsonl",
+        regenerable=(),
+        prove_merged=lambda _worktree: None,
         process_cwds=lambda: {1: Path("/elsewhere")},
         scratch=_CONFIG,
         now=_later() if now is None else now,

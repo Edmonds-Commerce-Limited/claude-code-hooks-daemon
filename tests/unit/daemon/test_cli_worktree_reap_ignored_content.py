@@ -61,6 +61,12 @@ def repo(tmp_path: Path) -> Path:
     _git(worktree, "add", "work.txt")
     _git(worktree, "commit", "-m", "Work")
     _git(path, "merge", "--ff-only", _NAME)
+    # Disposal proves the merge against the remote default, so one holds main.
+    bare = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+    _git(path, "remote", "add", "origin", str(bare))
+    _git(path, "push", "--quiet", "origin", "main")
+    _git(path, "fetch", "--quiet", "origin")
     return path
 
 

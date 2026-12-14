@@ -76,6 +76,30 @@ def test_a_commit_landed_after_the_plan_keeps_the_worktree(
     worktree = main / _RELATIVE
     real = merged_worktree_disposal.dispose_leftovers
 
+    def dispose_then_land(held_by: Path, **kwargs: Any) -> Any:
+        result = real(held_by, **kwargs)
+        git(held_by, "commit", "-q", "--allow-empty", "-m", "late work")
+        return result
+
+    monkeypatch.setattr(merged_worktree_disposal, "dispose_leftovers", dispose_then_land)
+
+    report = _sweep(main)
+
+    lines = render(report)
+    assert worktree.exists(), lines
+    assert worktree not in report.removed_worktrees
+    assert any("changed while" in line for line in report.skipped), lines
+
+
+def test_a_commit_landed_before_the_disposal_is_not_proven_merged(
+    main: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The disposal proves the merge again itself, so a plan gone stale deletes nothing."""
+    from claude_code_hooks_daemon.core import merged_worktree_disposal
+
+    worktree = main / _RELATIVE
+    real = merged_worktree_disposal.dispose_leftovers
+
     def land_then_dispose(held_by: Path, **kwargs: Any) -> Any:
         git(held_by, "commit", "-q", "--allow-empty", "-m", "late work")
         return real(held_by, **kwargs)
@@ -85,9 +109,9 @@ def test_a_commit_landed_after_the_plan_keeps_the_worktree(
     report = _sweep(main)
 
     lines = render(report)
-    assert worktree.exists(), lines
+    assert (worktree / "untracked" / "scratch" / "note.txt").exists(), lines
     assert worktree not in report.removed_worktrees
-    assert any("changed while" in line for line in report.skipped), lines
+    assert any("not proven merged" in line for line in report.skipped), lines
 
 
 def test_a_plan_with_no_proof_for_a_held_worktree_refuses_the_removal(main: Path) -> None:

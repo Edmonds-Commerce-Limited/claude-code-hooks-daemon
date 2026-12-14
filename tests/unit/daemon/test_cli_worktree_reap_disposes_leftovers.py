@@ -1,9 +1,9 @@
 """End to end: a merged worktree's untracked leftovers are deleted with it (Plan 00657).
 
 A real repository, a real merged branch and a real linked worktree holding untracked
-leftovers (a scratch directory, a ``.claude/reports`` file, ``untracked/out-x.txt``).
-``worktree-reap --reap`` removes the worktree and the branch and appends one event line
-per top-level leftover; a live process in it, a git lock or a keep marker refuses.
+leftovers (expired scratch and a regenerable ``untracked/qa`` store). ``worktree-reap
+--reap`` removes the worktree and the branch and appends one event line; a report or out
+file, a live process in it, a git lock or a keep marker keeps it (Plan 00665 O10).
 """
 
 from __future__ import annotations
@@ -62,13 +62,18 @@ def repo(tmp_path: Path) -> Path:
     _git(worktree, "add", "work.txt")
     _git(worktree, "commit", "-m", "Work")
     _git(path, "merge", "--ff-only", _NAME)
+    # Disposal proves the merge against the remote default, so one holds main.
+    bare = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+    _git(path, "remote", "add", "origin", str(bare))
+    _git(path, "push", "--quiet", "origin", "main")
+    _git(path, "fetch", "--quiet", "origin")
     scratch = worktree / "untracked" / "scratch" / "s-20261101T000000Z-abcdefgh" / "notes.md"
     scratch.parent.mkdir(parents=True)
     scratch.write_text("scratch note\n", encoding="utf-8")
-    report = worktree / ".claude" / "reports" / "review.md"
-    report.parent.mkdir(parents=True)
-    report.write_text("report\n", encoding="utf-8")
-    (worktree / "untracked" / "out-x.txt").write_text("output\n", encoding="utf-8")
+    store = worktree / "untracked" / "qa" / "out.json"
+    store.parent.mkdir(parents=True)
+    store.write_text("{}\n", encoding="utf-8")
     return path
 
 
@@ -103,8 +108,25 @@ def test_a_merged_worktree_with_leftovers_is_removed_with_its_branch_and_events(
     events = _events(repo)
     assert len(events) == 1
     assert events[0]["reason"] == "merged-worktree"
-    assert events[0]["files"] == 3
+    assert events[0]["files"] == 2
     assert "REAPED" in capsys.readouterr().out
+
+
+def test_a_report_that_is_neither_regenerable_nor_scratch_keeps_the_worktree(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Plan 00665 O10: the earlier deletion of reports and out files is reversed."""
+    report = _worktree(repo) / ".claude" / "reports" / "review.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("report\n", encoding="utf-8")
+    out_file = _worktree(repo) / "untracked" / "out-x.txt"
+    out_file.write_text("output\n", encoding="utf-8")
+    assert _reap(repo) == 1
+    assert report.read_text(encoding="utf-8") == "report\n"
+    assert out_file.read_text(encoding="utf-8") == "output\n"
+    assert _NAME in _git(repo, "branch", "--list", _NAME)
+    assert _events(repo) == []
+    assert "KEEP" in capsys.readouterr().out
 
 
 def _sweep(repo: Path) -> int:
@@ -162,7 +184,7 @@ def test_branch_sweep_clean_apply_disposes_the_same_way(repo: Path) -> None:
 def test_a_live_process_inside_the_worktree_refuses(repo: Path) -> None:
     inside = _worktree(repo) / "untracked" / "scratch"
     assert _reap(repo, {42: inside}) == 1
-    assert (_worktree(repo) / "untracked" / "out-x.txt").read_text() == "output\n"
+    assert (_worktree(repo) / "untracked" / "qa" / "out.json").read_text() == "{}\n"
     assert _NAME in _git(repo, "branch", "--list", _NAME)
     assert _events(repo) == []
 
@@ -170,7 +192,7 @@ def test_a_live_process_inside_the_worktree_refuses(repo: Path) -> None:
 def test_a_git_lock_refuses(repo: Path) -> None:
     _git(repo, "worktree", "lock", str(_worktree(repo)))
     assert _reap(repo) == 1
-    assert (_worktree(repo) / ".claude" / "reports" / "review.md").exists()
+    assert (_worktree(repo) / "untracked" / "qa" / "out.json").exists()
     assert _events(repo) == []
 
 

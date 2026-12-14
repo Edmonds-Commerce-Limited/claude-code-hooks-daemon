@@ -255,10 +255,29 @@ class TestRemoveHandedOver:
         assert where.exists()
         assert any("untracked/scratch/" in line for line in removal.kept)
 
-    def test_a_stale_report_file_goes_with_the_proven_worktree(
+    def test_a_branch_merged_only_into_an_integration_line_keeps_its_worktree(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        # N845/N810: an ignored non-scratch leftover of a handed-over branch is not a loss.
+        """Plan 00665 O10: removing a worktree needs the default, not an integration line."""
+        _commit_on(repo, "feat", "main", "feat")
+        _commit_on(repo, "develop", "feat", "line")
+        _push(repo, "feat")
+        _push(repo, "develop")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        config = BranchesConfig(integration_lines=["develop"])
+        found = handed_over(repo, config, "main")
+        assert [h.name for h in found] == ["feat"]
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
+        assert removal.worktrees == ()
+        assert where.exists()
+        assert _git(repo, "branch", "--list", "feat") != ""
+        assert any("not the default" in line for line in removal.kept)
+
+    def test_a_stale_report_file_keeps_the_proven_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        # Plan 00665 O10: an ignored file that is neither regenerable nor scratch is kept.
         exclude = repo / ".git" / "info" / "exclude"
         exclude.parent.mkdir(exist_ok=True)
         exclude.write_text("untracked/\n", encoding="utf-8")
@@ -272,8 +291,9 @@ class TestRemoveHandedOver:
         removal = remove_handed_over(
             repo, config, "main", handed_over(repo, config, "main"), now=LATER
         )
-        assert removal.worktrees == (where,)
-        assert not where.exists()
+        assert removal.worktrees == ()
+        assert (where / "untracked" / "report.txt").read_text(encoding="utf-8") == "old\n"
+        assert any("report.txt" in line for line in removal.kept)
 
     def test_scratch_inside_its_ttl_keeps_the_proven_worktree(
         self, repo: Path, tmp_path: Path

@@ -6,8 +6,8 @@ guard leaves the harness directory to Claude Code. Nothing removed them. A workt
 goes here only when nothing is lost: not locked, no running work-queue record, no
 live process inside it (an unreadable process table counts as live), untouched for
 :data:`WORKTREE_GRACE_SECONDS`, clean (no change, untracked or ignored path), not the
-head or base of an open pull request, and its HEAD held by a FINAL holder (the
-default or an integration line) that the live remote still confirms.
+head or base of an open pull request, and its HEAD held by the default branch (an
+integration line is not enough) that the live remote still confirms.
 Removal is ``git worktree remove`` without ``--force``.
 """
 
@@ -38,7 +38,6 @@ from claude_code_hooks_daemon.core.branch_handover import (
     _holder_on_remote,
     _last_touched,
     _live_holders,
-    is_final_holder,
 )
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
@@ -64,9 +63,12 @@ def _held_live(
     containment: _Containment,
     live: Mapping[str, str],
 ) -> bool:
-    """True when a final holder contains ``head`` and the live remote still has that tip."""
+    """True when the default contains ``head`` and the live remote still has that tip.
+
+    Removing a worktree needs the default itself, never an integration line.
+    """
     for holder in containment.holders(head):
-        if not is_final_holder(holder, config, default):
+        if holder != default:
             continue
         ref = f"{_REMOTES_PREFIX}{config.remote}/{holder}"
         tip = _tip(repo, ref)
@@ -167,11 +169,17 @@ def reap_idle_agent_worktrees(
         if live is None:
             live = _live_holders(repo, config) or {}
         if not _held_live(repo, config, default, head, containment, live):
-            kept.append(f"{path}: its HEAD is not held by a final holder on the live remote")
+            kept.append(f"{path}: its HEAD is not held by the default on the live remote")
             continue
         blockers = worktree_blockers(path, config.cleanup_after_merge.regenerable)
         held = dispose_proven_leftovers(
-            repo, path, blockers, process_cwds=process_cwds, untracked=untracked
+            repo,
+            path,
+            blockers,
+            config=config,
+            default=default,
+            process_cwds=process_cwds,
+            untracked=untracked,
         )
         if held is not None:
             kept.append(f"{path}: {held}")

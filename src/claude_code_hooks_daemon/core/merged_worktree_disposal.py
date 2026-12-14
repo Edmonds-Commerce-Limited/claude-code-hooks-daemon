@@ -1,10 +1,12 @@
-"""Delete a proven-merged worktree's untracked leftovers with the worktree (Plan 00657, #632).
+"""Delete a proven-merged worktree's regenerable output and expired scratch (Plan 00665 O10).
 
-A worktree whose branch is machine-proven merged and holds no tracked change loses
-nothing a commit holds when its untracked and ignored leftovers go: reports, out files,
-commit-message files, and scratch only once it is past its TTL on the sweep's clock
-(Plan 00665 O10). They are deleted outright (never archived) and one event line records
-the worktree, its size and file count and why.
+Only known regenerable output (virtual environments, caches, build directories) and
+scratch past its TTL on the sweep's clock go with a merged worktree. Any other ignored
+or untracked path, and any modified tracked file, keeps the worktree and is reported.
+The merge is proved again here, immediately before deleting: the worktree's HEAD must
+be an ancestor of the remote default branch (an integration line is not enough), and a
+worktree on the default or an integration line is never disposed. Deletion is outright
+(never archived) and one event line records the worktree, its size and file count.
 
 Still refused: a nested git repository among the leftovers (a clone's unpushed commits
 exist nowhere else, issue #679), a ``.scratch-keep`` marker inside the worktree, scratch inside its TTL (or with none given), a live process with its
@@ -34,7 +36,7 @@ from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, ru
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 if TYPE_CHECKING:
-    from claude_code_hooks_daemon.config.models import ScratchConfig
+    from claude_code_hooks_daemon.config.models import BranchesConfig, ScratchConfig
 
 _LOG = logging.getLogger(__name__)
 
@@ -271,6 +273,65 @@ def _with_scratch(worktree: Path, leftovers: tuple[str, ...]) -> tuple[str, ...]
     return leftovers if covered else (*leftovers, root)
 
 
+def non_scratch_blocker(blockers: Sequence[str]) -> str | None:
+    """The first blocker that is not under the scratch root, or None.
+
+    ``blockers`` are what :func:`worktree_blockers` reports: modified tracked paths,
+    untracked paths and ignored paths outside the regenerable globs. Only scratch
+    (judged by its TTL) may go with a merged worktree; any other one is kept.
+
+    ``untracked/`` itself is the collapsed form git status gives an untracked directory
+    that holds scratch; whatever else it holds is refused by :func:`_tracked_clean`,
+    and an ignored ``untracked/`` is always listed by its children.
+    """
+    scratch = _SCRATCH_RELATIVE
+    parent = f"{scratch.split('/')[0]}/"
+    return next(
+        (
+            each
+            for each in blockers
+            if each not in (parent, f"{scratch}/")
+            and each != scratch
+            and not each.startswith(f"{scratch}/")
+        ),
+        None,
+    )
+
+
+def default_merged_proof(
+    config: BranchesConfig, default: str, *, run_fn: Callable[..., Any] = run_git
+) -> Callable[[Path], str | None]:
+    """A proof, read at the moment of deletion, that a worktree's HEAD is merged into the default.
+
+    The returned callable gives the reason a worktree is NOT proven, or None. Its HEAD
+    commit must be an ancestor of ``refs/remotes/<remote>/<default>``; being merged
+    into an integration line only is not enough. A worktree whose branch is the
+    default or an integration line is never proven.
+    """
+    from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
+
+    target = f"refs/remotes/{config.remote}/{default}"
+
+    def prove(worktree: Path) -> str | None:
+        head = run_fn(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
+        branch = head.stdout.strip() if head.returncode == 0 else None
+        if branch is not None and (
+            branch == default or matches_any_glob(branch, config.integration_lines)
+        ):
+            return f"its branch {branch} is the default or an integration line"
+        tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", "HEAD")
+        if tip.returncode != 0 or not tip.stdout.strip():
+            return "its HEAD could not be read"
+        ancestor = run_fn(worktree, "merge-base", "--is-ancestor", tip.stdout.strip(), target)
+        if ancestor.returncode == 0:
+            return None
+        if ancestor.returncode == 1:
+            return f"its HEAD is not merged into {target}"
+        return f"git could not compare its HEAD with {target}"
+
+    return prove
+
+
 def merged_leftovers_disposable(
     worktree: Path,
     blockers: Sequence[str],
@@ -286,6 +347,8 @@ def merged_leftovers_disposable(
     in the worktree. Liveness and the lock are read at the deletion itself.
     """
     if any(blocker.startswith("<") for blocker in blockers):
+        return False
+    if non_scratch_blocker(blockers) is not None:
         return False
     if not _tracked_clean(worktree, run_fn):
         return False
@@ -355,14 +418,32 @@ def dispose_leftovers(
     worktree: Path,
     *,
     events_path: Path,
+    regenerable: Sequence[str],
+    prove_merged: Callable[[Path], str | None],
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
     run_fn: Callable[..., Any] = run_git,
     now: float | None = None,
     scratch: ScratchConfig | None = None,
 ) -> Disposal:
-    """Delete ``worktree``'s leftovers and its expired scratch; one event line when it does."""
+    """Delete ``worktree``'s regenerable output and expired scratch; one event line when it does.
+
+    ``prove_merged`` is read here, immediately before deleting, so a plan gone stale
+    cannot delete anything: it gives the reason the worktree is not merged into the
+    default (see :func:`default_merged_proof`), or None. Any ignored or untracked path
+    that is not regenerable or scratch keeps the worktree.
+    """
+    from claude_code_hooks_daemon.core.branch_cleanup import worktree_blockers
+
     name = worktree.name
-    refusal = _refusal(worktree, process_cwds, run_fn)
+    refusal = prove_merged(worktree)
+    if refusal is not None:
+        refusal = f"it is not proven merged into the default: {refusal}"
+    if refusal is None:
+        refusal = _refusal(worktree, process_cwds, run_fn)
+    if refusal is None:
+        stray = non_scratch_blocker(worktree_blockers(worktree, regenerable))
+        if stray is not None:
+            refusal = f"{stray} is neither regenerable output nor scratch"
     listed = _leftovers(worktree, run_fn)
     leftovers = None if listed is None else _with_scratch(worktree, listed)
     if refusal is None and leftovers is None:
