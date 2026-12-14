@@ -148,12 +148,23 @@ def _git_ssh_override(directory: Path | None) -> str | None:
     return f"{_SSH_COMMAND_KEY} could not be read (git exited {result.returncode})"
 
 
-def _ssh_resolved(host: str, ssh_config_file: Path | None) -> tuple[str, int] | RefusedHost:
-    """``(hostname, port)`` of ``ssh -G <host>``, or a :class:`RefusedHost` saying why not."""
+def _ssh_resolved(
+    host: str, ssh_config_file: Path | None, user: str | None = None, port: str | None = None
+) -> tuple[str, int] | RefusedHost:
+    """``(hostname, port)`` of ``ssh -G`` for ``host``, or a :class:`RefusedHost` saying why not.
+
+    ``user`` and ``port`` are the ones the remote URL names: git hands them to ssh, and a
+    ``Match user`` block or a ``Port`` setting decides on them.
+    """
     argv = ["ssh"]
     if ssh_config_file is not None:
         argv += ["-F", str(ssh_config_file)]
-    argv += ["-G", host]
+    argv.append("-G")
+    if user is not None:
+        argv += ["-l", user]
+    if port is not None:
+        argv += ["-p", port]
+    argv += ["--", host]
     try:
         result = subprocess.run(
             argv,
@@ -183,7 +194,12 @@ def _ssh_resolved(host: str, ssh_config_file: Path | None) -> tuple[str, int] | 
 
 
 def resolve_ssh_host_for_proof(
-    host: str, *, directory: Path | None, ssh_config_file: Path | None = None
+    host: str,
+    *,
+    directory: Path | None,
+    ssh_config_file: Path | None = None,
+    user: str | None = None,
+    port: str | None = None,
 ) -> ProvenHost | RefusedHost:
     """The host an ssh remote really reaches, for a delete proof; a refusal names why not.
 
@@ -193,14 +209,20 @@ def resolve_ssh_host_for_proof(
     ``github.com`` and reads as it. A repository or environment that replaces the ssh
     program (``core.sshCommand``, ``GIT_SSH_COMMAND``, ``GIT_SSH``), a missing or
     timed-out ``ssh`` and an answer without a hostname and port all return a
-    :class:`RefusedHost`. ``ssh_config_file`` is a seam for ``ssh -F``.
+    :class:`RefusedHost`. ``user`` and ``port`` are the ones the URL names (None: it names
+    none), passed to ``ssh -G`` as git's ssh gets them. ``ssh_config_file`` is a seam for
+    ``ssh -F``.
     """
     if not host or host.startswith("-"):
         return _refuse(host, "not a plain host name")
+    if user is not None and (not user or user.startswith("-")):
+        return _refuse(host, "not a plain user name")
+    if port is not None and not port.isdigit():
+        return _refuse(host, "not a numeric port")
     override = _git_ssh_override(directory)
     if override is not None:
         return _refuse(host, override)
-    resolved = _ssh_resolved(host, ssh_config_file)
+    resolved = _ssh_resolved(host, ssh_config_file, user, port)
     if isinstance(resolved, RefusedHost):
         return resolved
     hostname, _port = resolved

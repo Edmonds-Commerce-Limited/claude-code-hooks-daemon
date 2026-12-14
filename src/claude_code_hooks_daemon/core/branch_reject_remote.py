@@ -83,12 +83,12 @@ _SSH_SCHEME = "ssh"
 _SSH_OVER_HTTPS = (_SSH_SCHEME, GITHUB_SSH_OVER_HTTPS_HOST, GITHUB_SSH_OVER_HTTPS_PORT)
 _PATH = r"(?P<owner>[^/:@\s]+)/(?P<repo>[^/:@\s]+?)/?"
 _URL_FORM = re.compile(
-    rf"(?P<scheme>https|http|ssh|git)://(?:[^@/\s]+@)?{_HOST}(?::(?P<port>[0-9]+))?/{_PATH}"
+    rf"(?P<scheme>https|http|ssh|git)://(?:(?P<user>[^@/\s]+)@)?{_HOST}(?::(?P<port>[0-9]+))?/{_PATH}"
 )
 #: The only port each scheme may name: ``gh -R`` takes no port, so any other one
 #: would be dropped and the PR state read from a different server.
 _DEFAULT_PORTS = {"https": "443", "http": "80", "ssh": "22", "git": "9418"}
-_SCP_FORM = re.compile(rf"(?:[A-Za-z0-9._-]+@)?{_HOST}:{_PATH}")
+_SCP_FORM = re.compile(rf"(?:(?P<user>[A-Za-z0-9._-]+)@)?{_HOST}:{_PATH}")
 _OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 _REPO = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 
@@ -183,7 +183,11 @@ def repository_slug(url: str, directory: Path, *, ssh_config_file: Path | None =
         )
     if groups.get("scheme", _SSH_SCHEME) == _SSH_SCHEME:
         proof = resolve_ssh_host_for_proof(
-            host, directory=directory, ssh_config_file=ssh_config_file
+            host,
+            directory=directory,
+            ssh_config_file=ssh_config_file,
+            user=groups.get("user"),
+            port=port,
         )
         if isinstance(proof, RefusedHost):
             raise RejectRefusedError(

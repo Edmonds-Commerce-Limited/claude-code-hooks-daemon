@@ -152,9 +152,9 @@ _HOSTED_REPOSITORY: Final[re.Pattern[str]] = re.compile(
 )
 _HOSTNAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9.-]+")
 #: A remote URL that names a hosted repository: `https://host/owner/name` or `git@host:owner/name`.
-#: Groups: the URL form's host, the scp form's host, the owner and the name.
+#: Groups: the URL form's user and host, the scp form's user and host, the owner and the name.
 _REMOTE_URL: Final[re.Pattern[str]] = re.compile(
-    r"(?:(?!file[+:])[a-z+]+://(?:[^@/]+@)?([^/]+)/|[^@/\s]+@([^:/\s]+):)"
+    r"(?:(?!file[+:])[a-z+]+://(?:([^@/]+)@)?([^/]+)/|([^@/\s]+)@([^:/\s]+):)"
     r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?",
     re.IGNORECASE,
 )
@@ -268,6 +268,8 @@ class RemoteTarget:
     ssh_style: bool = False
     #: The repository the remote is configured in, where ``core.sshCommand`` is read.
     directory: Path | None = None
+    #: The user its URL names (None: none), which ssh's config may match on.
+    ssh_user: str | None = None
 
 
 class _Hosted(NamedTuple):
@@ -277,6 +279,7 @@ class _Hosted(NamedTuple):
     name: str
     host: str
     ssh_style: bool
+    user: str | None = None
 
 
 def _walk_options(
@@ -1327,9 +1330,15 @@ def _parse_hosted(url: str) -> _Hosted | None:
     url_found = _REMOTE_URL.fullmatch(url)
     if url_found is None:
         return None
-    url_host, scp_host, owner, repo_name = url_found.groups()
+    url_user, url_host, scp_user, scp_host, owner, repo_name = url_found.groups()
     ssh_style = scp_host is not None or "ssh" in url.lower().partition("://")[0]
-    return _Hosted(owner, repo_name, _claimed_host(url_host or scp_host or ""), ssh_style)
+    return _Hosted(
+        owner,
+        repo_name,
+        _claimed_host(url_host or scp_host or ""),
+        ssh_style,
+        url_user or scp_user,
+    )
 
 
 def _same_repository(left: _Hosted, right: _Hosted) -> bool:
@@ -1412,7 +1421,10 @@ def judge_host(
         return RefusedHost("the remote URL names no host")
     if target.ssh_style:
         return resolve_ssh_host_for_proof(
-            host, directory=target.directory, ssh_config_file=ssh_config_file
+            host,
+            directory=target.directory,
+            ssh_config_file=ssh_config_file,
+            user=target.ssh_user,
         )
     return ProvenHost(host.lower())
 
@@ -1478,7 +1490,13 @@ def remote_for_repository(
                 f"remote `{default_remote}` is not configured with a hosted repository URL"
             )
         return RemoteTarget(
-            default_remote, named.owner, named.name, named.host, named.ssh_style, directory
+            default_remote,
+            named.owner,
+            named.name,
+            named.host,
+            named.ssh_style,
+            directory,
+            named.user,
         )
     wanted = repository.lower()
     ordered = sorted(remotes, key=lambda name: name != default_remote)
@@ -1486,7 +1504,13 @@ def remote_for_repository(
         hosted = remotes[name]
         if f"{hosted.owner}/{hosted.name}".lower() == wanted:
             return RemoteTarget(
-                name, hosted.owner, hosted.name, hosted.host, hosted.ssh_style, directory
+                name,
+                hosted.owner,
+                hosted.name,
+                hosted.host,
+                hosted.ssh_style,
+                directory,
+                hosted.user,
             )
     note = (
         f" ({_AMBIGUOUS_REMOTE.format(remote=', '.join(sorted(ambiguous)))})" if ambiguous else ""

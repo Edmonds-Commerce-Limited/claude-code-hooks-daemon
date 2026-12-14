@@ -12,6 +12,8 @@
   A remote is refused as not judgeable when `core.sshCommand` is set, when `GIT_SSH_COMMAND` or `GIT_SSH` is in the
   environment, or when `ssh` is missing, times out or gives an answer that cannot be read. HTTPS remotes are judged
   as before. A `file://` URL is no longer accepted as a hosted remote for the proof.
+- The `ssh -G` host proof is asked with the user and port the remote URL names, as git's ssh gets them, so a
+  `Match user` block in the ssh config is judged as it applies to the connection git makes.
 - A remote branch delete through `git push` is allowed only as exactly one plain `git push <remote> --delete <branch>`
   command (or `-d`, or the `:<branch>` form): a git option before `push`, an environment assignment, a wrapper, a
   chain, a pipe or a redirect makes it refused, and the refusal prints the canonical form.
