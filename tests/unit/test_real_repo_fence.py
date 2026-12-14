@@ -58,6 +58,23 @@ class TestJoinHygieneThreads:
             release.set()
             thread.join(timeout=30)
 
+    def test_a_test_that_patches_the_clock_is_not_failed_at_teardown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The join runs at teardown, while a test's own clock patch may still be live."""
+
+        def _no_clock(*_a: object, **_kw: object) -> float:
+            raise AssertionError("the clock was consulted")
+
+        monkeypatch.setattr("time.monotonic", _no_clock)
+        monkeypatch.setattr("time.time", _no_clock)
+        assert join_hygiene_threads(timeout=1) == []
+        release = threading.Event()
+        thread = threading.Thread(target=release.wait, name=HYGIENE_THREAD_NAME, daemon=True)
+        thread.start()
+        release.set()
+        assert join_hygiene_threads(timeout=30) == []
+
     def test_other_threads_are_left_alone(self) -> None:
         release = threading.Event()
         thread = threading.Thread(target=release.wait, name="something-else", daemon=True)

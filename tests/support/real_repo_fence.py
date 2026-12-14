@@ -22,9 +22,9 @@ import os
 import subprocess
 import tempfile
 import threading
-import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from time import monotonic as _monotonic  # bound at import: a test may patch time.monotonic
 from typing import Any
 
 import pytest
@@ -124,12 +124,18 @@ def join_hygiene_threads(timeout: float) -> list[str]:
     A run a test started on a tmp project must end with that test. Left running, it
     calls ``subprocess.run`` and git while a later test has it patched, consuming that
     test's finite ``side_effect`` list. ``timeout`` is the total wait.
+
+    It runs at teardown, where the finishing test's own patch of ``time.monotonic``
+    may still be live, so it reads the clock bound at import and only when a
+    hygiene thread exists.
     """
-    deadline = time.monotonic() + timeout
-    for thread in threading.enumerate():
-        if thread.name == HYGIENE_THREAD_NAME:
-            thread.join(timeout=max(0.0, deadline - time.monotonic()))
-    return [t.name for t in threading.enumerate() if t.name == HYGIENE_THREAD_NAME]
+    running = [t for t in threading.enumerate() if t.name == HYGIENE_THREAD_NAME]
+    if not running:
+        return []
+    deadline = _monotonic() + timeout
+    for thread in running:
+        thread.join(timeout=max(0.0, deadline - _monotonic()))
+    return [t.name for t in running if t.is_alive()]
 
 
 _installed: RealRepoFence | None = None
