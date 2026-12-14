@@ -41,7 +41,7 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
-from claude_code_hooks_daemon.utils.github_ssh_alias import resolve_ssh_config_host
+from claude_code_hooks_daemon.utils.github_ssh_alias import resolve_ssh_host_for_proof
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     MESSAGE_BODY_WORD,
@@ -150,7 +150,8 @@ _HOSTNAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9.-]+")
 #: A remote URL that names a hosted repository: `https://host/owner/name` or `git@host:owner/name`.
 #: Groups: the URL form's host, the scp form's host, the owner and the name.
 _REMOTE_URL: Final[re.Pattern[str]] = re.compile(
-    r"(?:[a-z+]+://(?:[^@/]+@)?([^/]+)/|[^@/\s]+@([^:/\s]+):)([^/\s]+)/([^/\s]+?)(?:\.git)?/?",
+    r"(?:(?!file[+:])[a-z+]+://(?:[^@/]+@)?([^/]+)/|[^@/\s]+@([^:/\s]+):)"
+    r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?",
     re.IGNORECASE,
 )
 _GITHUB_API_HOST: Final[str] = "api.github.com"
@@ -261,6 +262,8 @@ class RemoteTarget:
     host: str = ""
     #: Whether the URL is ssh-style, so its host may be an alias from the ssh config.
     ssh_style: bool = False
+    #: The repository the remote is configured in, where ``core.sshCommand`` is read.
+    directory: Path | None = None
 
 
 class _Hosted(NamedTuple):
@@ -1307,7 +1310,7 @@ def _parse_hosted(url: str) -> _Hosted | None:
     if url_found is None:
         return None
     url_host, scp_host, owner, repo_name = url_found.groups()
-    ssh_style = scp_host is not None or url.lower().startswith("ssh")
+    ssh_style = scp_host is not None or "ssh" in url.lower().partition("://")[0]
     return _Hosted(owner, repo_name, _claimed_host(url_host or scp_host or ""), ssh_style)
 
 
@@ -1378,15 +1381,26 @@ def _configured_remotes(directory: Path) -> tuple[dict[str, _Hosted], set[str]]:
     return remotes, ambiguous
 
 
-def judged_host(target: RemoteTarget) -> str:
-    """The host ``target``'s URL names, lowercased, an ssh alias resolved from the ssh config."""
+def judged_host(target: RemoteTarget, *, ssh_config_file: Path | None = None) -> str:
+    """The host ``target``'s URL really reaches, lowercased; ``""`` when that cannot be proven.
+
+    An ssh remote is resolved with ``ssh -G`` and nothing else (fail closed: see
+    :func:`resolve_ssh_host_for_proof`). ``ssh_config_file`` is a test seam for ``ssh -F``.
+    """
     host = target.host
     if host and target.ssh_style:
-        host = resolve_ssh_config_host(host)
+        return (
+            resolve_ssh_host_for_proof(
+                host, directory=target.directory, ssh_config_file=ssh_config_file
+            )
+            or ""
+        )
     return host.lower()
 
 
-def check_canonical_origin(route: GhDeleteRoute, target: RemoteTarget) -> None:
+def check_canonical_origin(
+    route: GhDeleteRoute, target: RemoteTarget, *, ssh_config_file: Path | None = None
+) -> None:
     """Refuse a canonical route whose host or repository is not the judged remote's.
 
     The canonical forms name the host and the repository explicitly (``gh`` would
@@ -1405,7 +1419,7 @@ def check_canonical_origin(route: GhDeleteRoute, target: RemoteTarget) -> None:
             f"the command names `{route.repository}`, not `{judged}` (remote `{target.remote}`)",
             template,
         )
-    host = judged_host(target)
+    host = judged_host(target, ssh_config_file=ssh_config_file)
     if not host or route.host != host:
         raise GhDeleteNotCanonical(
             f"the command names host `{route.host}`, but remote `{target.remote}` is on host "
@@ -1432,13 +1446,17 @@ def remote_for_repository(
             raise GhDeleteUnreadable(
                 f"remote `{default_remote}` is not configured with a hosted repository URL"
             )
-        return RemoteTarget(default_remote, named.owner, named.name, named.host, named.ssh_style)
+        return RemoteTarget(
+            default_remote, named.owner, named.name, named.host, named.ssh_style, directory
+        )
     wanted = repository.lower()
     ordered = sorted(remotes, key=lambda name: name != default_remote)
     for name in ordered:
         hosted = remotes[name]
         if f"{hosted.owner}/{hosted.name}".lower() == wanted:
-            return RemoteTarget(name, hosted.owner, hosted.name, hosted.host, hosted.ssh_style)
+            return RemoteTarget(
+                name, hosted.owner, hosted.name, hosted.host, hosted.ssh_style, directory
+            )
     note = (
         f" ({_AMBIGUOUS_REMOTE.format(remote=', '.join(sorted(ambiguous)))})" if ambiguous else ""
     )
