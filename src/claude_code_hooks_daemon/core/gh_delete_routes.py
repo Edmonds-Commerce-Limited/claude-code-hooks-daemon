@@ -41,7 +41,11 @@ from claude_code_hooks_daemon.utils.git_commit_parsing import (
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError, GhRunner
-from claude_code_hooks_daemon.utils.github_ssh_alias import resolve_ssh_host_for_proof
+from claude_code_hooks_daemon.utils.github_ssh_alias import (
+    ProvenHost,
+    RefusedHost,
+    resolve_ssh_host_for_proof,
+)
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     MESSAGE_BODY_WORD,
@@ -1381,21 +1385,28 @@ def _configured_remotes(directory: Path) -> tuple[dict[str, _Hosted], set[str]]:
     return remotes, ambiguous
 
 
-def judged_host(target: RemoteTarget, *, ssh_config_file: Path | None = None) -> str:
-    """The host ``target``'s URL really reaches, lowercased; ``""`` when that cannot be proven.
+def judge_host(
+    target: RemoteTarget, *, ssh_config_file: Path | None = None
+) -> ProvenHost | RefusedHost:
+    """The host ``target``'s URL really reaches, or a refusal naming why it cannot be proven.
 
     An ssh remote is resolved with ``ssh -G`` and nothing else (fail closed: see
     :func:`resolve_ssh_host_for_proof`). ``ssh_config_file`` is a test seam for ``ssh -F``.
     """
     host = target.host
-    if host and target.ssh_style:
-        return (
-            resolve_ssh_host_for_proof(
-                host, directory=target.directory, ssh_config_file=ssh_config_file
-            )
-            or ""
+    if not host:
+        return RefusedHost("the remote URL names no host")
+    if target.ssh_style:
+        return resolve_ssh_host_for_proof(
+            host, directory=target.directory, ssh_config_file=ssh_config_file
         )
-    return host.lower()
+    return ProvenHost(host.lower())
+
+
+def judged_host(target: RemoteTarget, *, ssh_config_file: Path | None = None) -> str:
+    """The host ``target``'s URL really reaches, lowercased; ``""`` when that cannot be proven."""
+    proof = judge_host(target, ssh_config_file=ssh_config_file)
+    return proof.host if isinstance(proof, ProvenHost) else ""
 
 
 def check_canonical_origin(
@@ -1419,11 +1430,17 @@ def check_canonical_origin(
             f"the command names `{route.repository}`, not `{judged}` (remote `{target.remote}`)",
             template,
         )
-    host = judged_host(target, ssh_config_file=ssh_config_file)
-    if not host or route.host != host:
+    proof = judge_host(target, ssh_config_file=ssh_config_file)
+    if isinstance(proof, RefusedHost):
         raise GhDeleteNotCanonical(
             f"the command names host `{route.host}`, but remote `{target.remote}` is on host "
-            f"`{host or 'unknown'}`",
+            f"`unknown` ({proof.reason})",
+            template,
+        )
+    if route.host != proof.host:
+        raise GhDeleteNotCanonical(
+            f"the command names host `{route.host}`, but remote `{target.remote}` is on host "
+            f"`{proof.host}`",
             template,
         )
 

@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
@@ -107,9 +108,24 @@ def ssh_config_hostname(host: str) -> str | None:
     return None
 
 
-def _refuse(host: str, why: str) -> None:
-    """Log why ``host`` cannot be judged; the caller reads the None it returns as a refusal."""
+@dataclass(frozen=True)
+class ProvenHost:
+    """The lowercased host an ssh remote really reaches."""
+
+    host: str
+
+
+@dataclass(frozen=True)
+class RefusedHost:
+    """An ssh host that cannot be judged, and why; a delete proof built on it refuses."""
+
+    reason: str
+
+
+def _refuse(host: str, why: str) -> RefusedHost:
+    """Log why ``host`` cannot be judged and return the refusal that carries the reason."""
     logger.info("ssh host %s is not judgeable for a delete proof: %s", host, why)
+    return RefusedHost(why)
 
 
 def _git_ssh_override(directory: Path | None) -> str | None:
@@ -132,8 +148,8 @@ def _git_ssh_override(directory: Path | None) -> str | None:
     return f"{_SSH_COMMAND_KEY} could not be read (git exited {result.returncode})"
 
 
-def _ssh_resolved(host: str, ssh_config_file: Path | None) -> tuple[str, int] | None:
-    """``(hostname, port)`` of ``ssh -G <host>``, or None when ssh cannot say."""
+def _ssh_resolved(host: str, ssh_config_file: Path | None) -> tuple[str, int] | RefusedHost:
+    """``(hostname, port)`` of ``ssh -G <host>``, or a :class:`RefusedHost` saying why not."""
     argv = ["ssh"]
     if ssh_config_file is not None:
         argv += ["-F", str(ssh_config_file)]
@@ -150,10 +166,11 @@ def _ssh_resolved(host: str, ssh_config_file: Path | None) -> tuple[str, int] | 
         log_and_continue(
             logger, exc, reason="ssh -G could not run, so the host is refused as unjudgeable"
         )
-        return None
+        if isinstance(exc, subprocess.TimeoutExpired):
+            return RefusedHost("ssh -G timed out")
+        return RefusedHost(f"ssh could not be run ({type(exc).__name__})")
     if result.returncode != 0:
-        _refuse(host, f"ssh -G exited {result.returncode}")
-        return None
+        return _refuse(host, f"ssh -G exited {result.returncode}")
     values: dict[str, str] = {}
     for line in result.stdout.splitlines():
         key, _, value = line.partition(" ")
@@ -161,36 +178,33 @@ def _ssh_resolved(host: str, ssh_config_file: Path | None) -> tuple[str, int] | 
             values.setdefault(key.lower(), value.strip())
     hostname, port = values.get(_HOSTNAME_KEY, ""), values.get(_PORT_KEY, "")
     if not hostname or not port.isdigit():
-        _refuse(host, "ssh -G gave no readable hostname and port")
-        return None
+        return _refuse(host, "ssh -G gave no readable hostname and port")
     return hostname.lower(), int(port)
 
 
 def resolve_ssh_host_for_proof(
     host: str, *, directory: Path | None, ssh_config_file: Path | None = None
-) -> str | None:
-    """The host an ssh remote really reaches, for a delete proof; None refuses the proof.
+) -> ProvenHost | RefusedHost:
+    """The host an ssh remote really reaches, for a delete proof; a refusal names why not.
 
     Fail closed. The host is read from ``ssh -G`` (the config as ssh itself resolves
     it: no alias idiom is trusted), so ``Host github.com-work`` with a ``HostName``
     elsewhere is that other host. ``ssh.github.com`` is GitHub's own address for
     ``github.com`` and reads as it. A repository or environment that replaces the ssh
     program (``core.sshCommand``, ``GIT_SSH_COMMAND``, ``GIT_SSH``), a missing or
-    timed-out ``ssh`` and an answer without a hostname and port all return None.
-    ``ssh_config_file`` is a seam for ``ssh -F``.
+    timed-out ``ssh`` and an answer without a hostname and port all return a
+    :class:`RefusedHost`. ``ssh_config_file`` is a seam for ``ssh -F``.
     """
     if not host or host.startswith("-"):
-        _refuse(host, "not a plain host name")
-        return None
+        return _refuse(host, "not a plain host name")
     override = _git_ssh_override(directory)
     if override is not None:
-        _refuse(host, override)
-        return None
+        return _refuse(host, override)
     resolved = _ssh_resolved(host, ssh_config_file)
-    if resolved is None:
-        return None
+    if isinstance(resolved, RefusedHost):
+        return resolved
     hostname, _port = resolved
-    return GITHUB_HOST if hostname == GITHUB_SSH_OVER_HTTPS_HOST else hostname
+    return ProvenHost(GITHUB_HOST if hostname == GITHUB_SSH_OVER_HTTPS_HOST else hostname)
 
 
 def resolve_ssh_config_host(

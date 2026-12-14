@@ -376,7 +376,7 @@ def test_an_ssh_alias_whose_hostname_is_github_is_accepted(repo: Path) -> None:
 
 def test_a_set_core_ssh_command_is_not_judgeable(repo: Path) -> None:
     run_git(repo, "config", "core.sshCommand", "ssh -o ProxyCommand=none")
-    with pytest.raises(GhDeleteNotCanonical, match="unknown"):
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*core\.sshCommand is set"):
         _judge(repo, _API)
 
 
@@ -398,7 +398,37 @@ def test_a_missing_ssh_is_not_judgeable(repo: Path, monkeypatch: pytest.MonkeyPa
         return real_run(argv, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", missing)
-    with pytest.raises(GhDeleteNotCanonical, match="unknown"):
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*ssh could not be run"):
+        _judge(repo, _API)
+
+
+def test_a_timed_out_ssh_is_refused_with_its_reason(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_run = subprocess.run
+
+    def hung(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        if argv[0] == "ssh":
+            raise subprocess.TimeoutExpired(argv, 5)
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", hung)
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*timed out"):
+        _judge(repo, _API)
+
+
+def test_an_unparseable_ssh_answer_is_refused_with_its_reason(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_run = subprocess.run
+
+    def garbled(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        if argv[0] == "ssh":
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", garbled)
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*no readable hostname"):
         _judge(repo, _API)
 
 

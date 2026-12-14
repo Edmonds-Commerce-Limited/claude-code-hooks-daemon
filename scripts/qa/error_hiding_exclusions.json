@@ -851,12 +851,6 @@
       "reason": "None means 'ssh config unreadable', documented in the docstring, so the host stays as written, which gh refuses (fail closed). A missing ssh binary, a timeout and a non-zero exit (with its trimmed stderr) are each logged via log_and_continue before returning None. Covered by tests/unit/utils/test_github_ssh_alias.py::test_a_missing_ssh_binary_reads_as_unknown, test_a_timeout_reads_as_unknown, test_a_failed_ssh_g_reads_as_unknown and test_a_failed_ssh_g_is_logged_with_its_stderr."
     },
     {
-      "file": "utils/github_ssh_alias.py",
-      "function": "_ssh_resolved",
-      "rule": "return-none-on-error",
-      "reason": "None means 'ssh could not say which host this is', and the only caller, resolve_ssh_host_for_proof, returns None for it, which the gh delete-route proof reads as a refusal (fail closed). A missing ssh binary or a timeout is logged via log_and_continue, a non-zero exit or an unreadable answer is logged by _refuse, before returning None. Covered by tests/unit/utils/test_github_ssh_alias_for_proof.py::TestRefusesWhatItCannotJudge and tests/unit/core/test_gh_delete_routes_origin.py::test_a_missing_ssh_is_not_judgeable."
-    },
-    {
       "file": "daemon/branch_safety.py",
       "function": "delete_branches",
       "rule": "log-and-continue",

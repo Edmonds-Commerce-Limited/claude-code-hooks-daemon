@@ -8,7 +8,10 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.utils.github_ssh_alias import resolve_ssh_host_for_proof
+from claude_code_hooks_daemon.utils.github_ssh_alias import (
+    RefusedHost,
+    resolve_ssh_host_for_proof,
+)
 from tests.support.git_fixtures import run_git
 
 _CONFIG = (
@@ -43,8 +46,12 @@ def config(tmp_path: Path) -> Path:
     return path
 
 
-def _resolve(repo: Path | None, config: Path, host: str) -> str | None:
-    return resolve_ssh_host_for_proof(host, directory=repo, ssh_config_file=config)
+def _resolve(repo: Path | None, config: Path, host: str) -> str:
+    """The proven host, or ``refused: <reason>`` for a refusal."""
+    proof = resolve_ssh_host_for_proof(host, directory=repo, ssh_config_file=config)
+    if isinstance(proof, RefusedHost):
+        return f"refused: {proof.reason}"
+    return proof.host
 
 
 class TestResolvesFromTheSshConfig:
@@ -70,17 +77,19 @@ class TestResolvesFromTheSshConfig:
 class TestRefusesWhatItCannotJudge:
     def test_a_set_core_ssh_command_refuses(self, repo: Path, config: Path) -> None:
         run_git(repo, "config", "core.sshCommand", "ssh -v")
-        assert _resolve(repo, config, "github.com") is None
+        assert _resolve(repo, config, "github.com") == "refused: core.sshCommand is set"
 
     @pytest.mark.parametrize("variable", ["GIT_SSH_COMMAND", "GIT_SSH"])
     def test_an_ssh_override_in_the_environment_refuses(
         self, repo: Path, config: Path, monkeypatch: pytest.MonkeyPatch, variable: str
     ) -> None:
         monkeypatch.setenv(variable, "ssh")
-        assert _resolve(repo, config, "github.com") is None
+        assert _resolve(repo, config, "github.com") == (
+            f"refused: {variable} is set in the environment"
+        )
 
     def test_an_unknown_repository_refuses(self, config: Path) -> None:
-        assert _resolve(None, config, "github.com") is None
+        assert "repository is unknown" in _resolve(None, config, "github.com")
 
     def test_a_missing_ssh_refuses(
         self, repo: Path, config: Path, monkeypatch: pytest.MonkeyPatch
@@ -93,7 +102,9 @@ class TestRefusesWhatItCannotJudge:
             return real_run(argv, *args, **kwargs)
 
         monkeypatch.setattr(subprocess, "run", fake)
-        assert _resolve(repo, config, "github.com") is None
+        assert _resolve(repo, config, "github.com") == (
+            "refused: ssh could not be run (FileNotFoundError)"
+        )
 
     def test_a_timed_out_ssh_refuses(
         self, repo: Path, config: Path, monkeypatch: pytest.MonkeyPatch
@@ -106,7 +117,7 @@ class TestRefusesWhatItCannotJudge:
             return real_run(argv, *args, **kwargs)
 
         monkeypatch.setattr(subprocess, "run", fake)
-        assert _resolve(repo, config, "github.com") is None
+        assert _resolve(repo, config, "github.com") == "refused: ssh -G timed out"
 
     @pytest.mark.parametrize("stdout", ["", "hostname \nport 22\n", "hostname a\nport x\n"])
     def test_an_unparseable_answer_refuses(
@@ -120,7 +131,9 @@ class TestRefusesWhatItCannotJudge:
             return real_run(argv, *args, **kwargs)
 
         monkeypatch.setattr(subprocess, "run", fake)
-        assert _resolve(repo, config, "github.com") is None
+        assert _resolve(repo, config, "github.com") == (
+            "refused: ssh -G gave no readable hostname and port"
+        )
 
     def test_a_failing_ssh_refuses(
         self, repo: Path, config: Path, monkeypatch: pytest.MonkeyPatch
@@ -133,10 +146,10 @@ class TestRefusesWhatItCannotJudge:
             return real_run(argv, *args, **kwargs)
 
         monkeypatch.setattr(subprocess, "run", fake)
-        assert _resolve(repo, config, "github.com") is None
+        assert _resolve(repo, config, "github.com") == "refused: ssh -G exited 255"
 
     @pytest.mark.parametrize("host", ["", "-oProxyCommand=x"])
     def test_a_host_that_is_not_a_plain_name_refuses(
         self, repo: Path, config: Path, host: str
     ) -> None:
-        assert _resolve(repo, config, host) is None
+        assert _resolve(repo, config, host) == "refused: not a plain host name"
