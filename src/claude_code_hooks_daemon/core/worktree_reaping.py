@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -89,6 +90,7 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     checked_out_refusal,
     delete_branches,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     AGENT_BRANCH_PREFIX,
@@ -917,7 +919,9 @@ def reap_worktree(
                 "from the other side)"
             )
         if state.branch is not None:
-            recovery += f", then git branch -d {state.branch}"
+            recovery += ", then " + daemon_cli_command_for_docs(
+                "delete-branch", shlex.quote(state.branch)
+            )
         return ReapOutcome(
             state.name,
             removed=False,

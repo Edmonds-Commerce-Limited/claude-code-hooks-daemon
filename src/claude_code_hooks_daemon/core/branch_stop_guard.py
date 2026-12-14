@@ -334,7 +334,7 @@ def _ephemeral_findings(
     commands = [f"on {shlex.quote(default)}: git merge --no-ff {name}"]
     if record.worktree is not None:
         commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
-    commands.append(f"git branch -d {name}")
+    commands.append(daemon_cli_command_for_docs("delete-branch", name))
     finding = StopFinding(
         record.name, StopCheck.EPHEMERAL_UNLANDED, record.local_tip or "", tuple(commands)
     )
@@ -349,7 +349,7 @@ def _merged_commands(
     commands: list[str] = []
     if remove_worktree and record.worktree is not None:
         commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
-    commands.append(f"git branch -d {name}")
+    commands.append(daemon_cli_command_for_docs("delete-branch", name))
     if record.remote_tip is not None:
         commands.append(f"git push {shlex.quote(remote)} --delete {name}")
     return tuple(commands)
@@ -1245,5 +1245,5 @@ def _unpushed_commands(
     return (
         f"on {shlex.quote(default)}: git merge --no-ff {name} && git push {remote} "
         f"{shlex.quote(default)}",
-        f"git branch -d {name}",
+        daemon_cli_command_for_docs("delete-branch", name),
     )

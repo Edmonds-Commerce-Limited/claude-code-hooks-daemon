@@ -321,10 +321,10 @@ class TestDestructiveGitHandler:
         hook_input = {"tool_name": "Bash", "tool_input": {"command": "GIT BRANCH -D mybranch"}}
         assert handler.matches(hook_input) is True
 
-    def test_matches_git_branch_lowercase_d_returns_false(self, handler):
-        """Should NOT match 'git branch -d' (safe delete with merge check)."""
+    def test_matches_git_branch_lowercase_d(self, handler):
+        """A typed local 'git branch -d' is judged too: it points at delete-branch."""
         hook_input = {"tool_name": "Bash", "tool_input": {"command": "git branch -d feature"}}
-        assert handler.matches(hook_input) is False
+        assert handler.matches(hook_input) is True
 
     # matches() - Pattern 9: git commit --amend
     def test_matches_git_commit_amend(self, handler):
@@ -617,7 +617,7 @@ class TestDestructiveGitHandler:
             "git commit -m 'message'",
             "git add .",
             "git push",
-            "git branch -d feature",
+            "git branch --list feature",
         ]
         repo = _repository_with_main(tmp_path)
         for cmd in safe_commands:

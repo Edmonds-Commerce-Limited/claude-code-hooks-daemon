@@ -144,7 +144,7 @@ class TestHandle:
         assert result.decision == Decision.ALLOW
         assert "feat" not in _branches(repo)
         text = "\n".join(result.context)
-        assert f"feat at {tip[:12]}, held by main" in text
+        assert f"feat at {tip[:12]}, held by origin/main" in text
         assert "git branch feat" not in text
         assert "Deleted branch(es): feat" in text
 

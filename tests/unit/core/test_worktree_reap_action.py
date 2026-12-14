@@ -347,13 +347,13 @@ class TestRemovingATreeIsNotAMetadataQuery:
         git = _FakeGit(remove=subprocess.CompletedProcess([], GIT_TIMED_OUT, "", "timed out"))
         outcome = reap_worktree(Path("/repo"), _clean_state(branch="wip/x"), run_fn=git)
         assert "git worktree prune" in outcome.detail
-        assert "git branch -d wip/x" in outcome.detail
+        assert "delete-branch wip/x" in outcome.detail
 
     def test_a_timed_out_removal_of_a_detached_worktree_names_no_branch_delete(self) -> None:
         git = _FakeGit(remove=subprocess.CompletedProcess([], GIT_TIMED_OUT, "", "timed out"))
         outcome = reap_worktree(Path("/repo"), _clean_state(branch=None), run_fn=git)
         assert "git worktree prune" in outcome.detail
-        assert "git branch -d" not in outcome.detail
+        assert "delete-branch" not in outcome.detail
 
     def test_the_recovery_is_no_bare_prune_while_another_sides_record_exists(self) -> None:
         listing = (
@@ -367,7 +367,7 @@ class TestRemovingATreeIsNotAMetadataQuery:
         outcome = reap_worktree(Path("/repo"), _clean_state(branch="wip/x"), run_fn=git)
         assert "no bare git worktree prune" in outcome.detail
         assert "judge it from the other side" in outcome.detail
-        assert "git branch -d wip/x" in outcome.detail
+        assert "delete-branch wip/x" in outcome.detail
 
     def test_an_ordinary_refusal_is_not_described_as_an_interruption(self) -> None:
         git = _FakeGit(remove=_fail("contains modified or untracked files"))

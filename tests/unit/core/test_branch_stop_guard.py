@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
     StopJudgement,
     judge_stop,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from tests.support.git_fixtures import age_branch_reflog
 
@@ -530,7 +531,8 @@ class TestMerged:
         judgement = _judge(repo)
         assert _checks(judgement) == {("work", StopCheck.MERGED)}
         commands = " ".join(judgement.findings[0].commands)
-        assert "git branch -d work" in commands
+        assert daemon_cli_command_for_docs("delete-branch", "work") in commands
+        assert "git branch -d" not in commands
         assert "git push origin --delete work" in commands
 
     def test_merged_branch_checked_out_in_the_main_worktree_is_not_a_finding(
