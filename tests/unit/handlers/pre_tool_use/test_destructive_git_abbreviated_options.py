@@ -65,24 +65,26 @@ def _decide(command: str, cwd: Path) -> Decision:
 
 
 class TestResolveLong:
-    OPTIONS = frozenset({"--delete", "--force", "--format", "--remotes"})
-
     @pytest.mark.parametrize(
         ("typed", "expected"),
         [
             ("--delete", "--delete"),
             ("--del", "--delete"),
             ("--delet", "--delete"),
+            ("--de", "--delete"),
+            ("--d", "--delete"),
             ("--forc", "--force"),
             ("--rem", "--remotes"),
         ],
     )
-    def test_an_unambiguous_prefix_is_the_option(self, typed: str, expected: str) -> None:
-        assert _resolve_long(typed, self.OPTIONS) == expected
+    def test_an_unambiguous_prefix_of_any_length_is_the_option(
+        self, typed: str, expected: str
+    ) -> None:
+        assert _resolve_long("branch", typed) == expected
 
-    @pytest.mark.parametrize("typed", ["--de", "--for", "--zzz", "--del=x"])
-    def test_a_short_ambiguous_or_unknown_text_is_left_alone(self, typed: str) -> None:
-        assert _resolve_long(typed, self.OPTIONS) == typed
+    @pytest.mark.parametrize("typed", ["--for", "--zzz", "--m"])
+    def test_an_ambiguous_or_unknown_text_is_left_alone(self, typed: str) -> None:
+        assert _resolve_long("branch", typed) == typed
 
 
 @pytest.mark.parametrize(

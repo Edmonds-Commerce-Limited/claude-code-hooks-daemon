@@ -25,6 +25,10 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.constants.branch_guard import POOL_DETACHED_CLAUSE
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import GatingResult
+from claude_code_hooks_daemon.core.git_long_options import (
+    AmbiguousOptionError,
+    resolve_long_option,
+)
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.ref_names import short_flag_letters
@@ -79,6 +83,8 @@ _REBASE_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
 )
 #: ``git rebase <upstream> <branch>`` names two operands.
 _REBASE_BRANCH_OPERANDS: Final[int] = 2
+#: ``git rebase --root <branch>`` names only the branch.
+_REBASE_ROOT_OPERANDS: Final[int] = 1
 
 _FIX: Final[str] = (
     "create a branch first (`git switch -c <name>`; it counts in the branch pool), and if "
@@ -145,23 +151,38 @@ def _update_ref_moves_head(run: GitInvocation) -> bool:
     return False
 
 
+def _long_option(command: str, word: str) -> str | None:
+    """The full long option of git ``command`` that ``word`` names, None when none or ambiguous."""
+    try:
+        return resolve_long_option(command, word)
+    except AmbiguousOptionError:
+        return None
+
+
 def _rebase_checks_out_a_branch(run: GitInvocation, directory: Path) -> bool:
     """True for ``git rebase <upstream> <branch>`` with ``<branch>`` an existing local branch.
 
     That form checks ``<branch>`` out before it replays, so the commits land on a branch.
     """
     operands: list[str] = []
+    root = False
     skip_next = False
     for word in run.arguments:
         if skip_next:
             skip_next = False
+        elif word.startswith("--"):
+            option = _long_option(run.subcommand, word)
+            root = root or option == "--root"
+            skip_next = option in _REBASE_VALUE_OPTIONS and "=" not in word
         elif word in _REBASE_VALUE_OPTIONS:
             skip_next = True
         elif not word.startswith("-"):
             operands.append(word)
-    if len(operands) < _REBASE_BRANCH_OPERANDS:
+    # `git rebase --root [<branch>]` has no upstream operand: its one operand is the branch.
+    needed = _REBASE_ROOT_OPERANDS if root else _REBASE_BRANCH_OPERANDS
+    if len(operands) < needed:
         return False
-    found = run_git(directory, "show-ref", "--verify", "--quiet", branch_ref(operands[1]))
+    found = run_git(directory, "show-ref", "--verify", "--quiet", branch_ref(operands[needed - 1]))
     return found.returncode == 0
 
 
@@ -188,7 +209,14 @@ def _creates_and_switches(run: GitInvocation) -> bool:
     options = run.arguments[: run.arguments.index("--")] if "--" in run.arguments else run.arguments
     letters = {letter for letter in flags if len(letter) == 1}
     long_flags = flags - letters
-    return any(word in long_flags or short_flag_letters(word) & letters for word in options)
+    return any(
+        (
+            _long_option(run.subcommand, word) in long_flags
+            if word.startswith("--")
+            else bool(short_flag_letters(word) & letters)
+        )
+        for word in options
+    )
 
 
 class DetachedHeadCommitGuardHandler(PreToolUseHandlerBase):

@@ -8,6 +8,8 @@ import pytest
 from claude_code_hooks_daemon.core.ref_names import (
     branch_of_ref,
     destination_branch,
+    literal_branch_of_ref,
+    read_short_cluster,
     short_flag_letters,
 )
 
@@ -42,19 +44,25 @@ def test_branch_of_ref_maps_a_name_the_way_git_does(ref: str, expected: str | No
     assert branch_of_ref(ref) == expected
 
 
-@pytest.mark.parametrize("ref", ["x", "main", "HEAD"])
-def test_a_full_ref_only_reading_names_no_branch_for_a_bare_word(ref: str) -> None:
-    assert branch_of_ref(ref, bare=False) is None
-
-
 @pytest.mark.parametrize(
     ("ref", "expected"),
-    [("refs/heads/x", "x"), ("heads/x", "x"), ("refs/tags/x", None)],
+    [
+        ("refs/heads/x", "x"),
+        ("refs/heads/a/b", "a/b"),
+        ("x", None),
+        ("main", None),
+        ("HEAD", None),
+        ("heads/x", None),
+        ("refs/tags/x", None),
+        ("refs/heads/", None),
+        ("", None),
+    ],
 )
-def test_a_full_ref_only_reading_still_maps_the_qualified_spellings(
+def test_a_literal_ref_reading_names_a_branch_only_for_a_full_heads_ref(
     ref: str, expected: str | None
 ) -> None:
-    assert branch_of_ref(ref, bare=False) == expected
+    """`update-ref` and `symbolic-ref` do not expand a short name the way `branch` does."""
+    assert literal_branch_of_ref(ref) == expected
 
 
 @pytest.mark.parametrize(
@@ -72,6 +80,35 @@ def test_a_full_ref_only_reading_still_maps_the_qualified_spellings(
 )
 def test_short_flag_letters_reads_a_cluster_as_a_set(argument: str, letters: set[str]) -> None:
     assert short_flag_letters(argument) == frozenset(letters)
+
+
+@pytest.mark.parametrize(
+    ("argument", "value_letters", "flags", "letter", "attached"),
+    [
+        ("-fB", "bB", {"f", "B"}, "B", ""),
+        ("-fBx", "bB", {"f", "B"}, "B", "x"),
+        ("-bnewB", "bB", {"b"}, "b", "newB"),
+        ("-fbnewB", "bB", {"f", "b"}, "b", "newB"),
+        ("-dm", "m", {"d", "m"}, "m", ""),
+        ("-mdx", "m", {"m"}, "m", "dx"),
+        ("-fd", "m", {"f", "d"}, "", ""),
+        ("--force", "bB", set(), "", ""),
+        ("main", "bB", set(), "", ""),
+        ("-", "bB", set(), "", ""),
+    ],
+)
+def test_a_cluster_value_letter_takes_the_rest_of_the_word(
+    argument: str,
+    value_letters: str,
+    flags: set[str],
+    letter: str,
+    attached: str,
+) -> None:
+    cluster = read_short_cluster(argument, value_letters)
+    assert cluster.flags == frozenset(flags)
+    assert cluster.value_letter == letter
+    assert cluster.attached == attached
+    assert cluster.wants_next_word is (bool(letter) and not attached)
 
 
 @pytest.fixture

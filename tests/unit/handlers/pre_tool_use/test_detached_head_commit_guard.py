@@ -130,6 +130,8 @@ class TestBranchCreatedBeforeTheCommit:
             "git checkout -fB w && git commit -m x",
             "git switch -fc w && git commit -m x",
             "git switch -fC w && git commit -m x",
+            "git switch --cr w && git commit -m x",
+            "git switch --force-c w && git commit -m x",
         ],
     )
     def test_a_combined_short_flag_that_creates_the_branch_is_allowed(
@@ -155,6 +157,10 @@ class TestRebaseOntoABranchOperand:
             "git rebase main side",
             "git rebase --onto main main side",
             "git rebase -q main side",
+            "git rebase --root side",
+            "git rebase --ro side",
+            "git rebase --root --onto main side",
+            "git rebase --root -q side",
         ],
     )
     def test_a_branch_operand_naming_a_local_branch_is_allowed(
@@ -169,6 +175,9 @@ class TestRebaseOntoABranchOperand:
             "git rebase main",
             "git rebase main no-such-branch",
             "git rebase --onto main main",
+            "git rebase --root",
+            "git rebase --root no-such-branch",
+            "git rebase --r side",
         ],
     )
     def test_a_rebase_with_no_local_branch_operand_is_refused(

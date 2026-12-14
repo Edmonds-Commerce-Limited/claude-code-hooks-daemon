@@ -141,6 +141,27 @@ class TestPreflightJudgesMergedOnTheLiveDefault:
         assert stale_ledger_reasons(repo, ["feat"], remote="origin") == {}
 
 
+class TestAnUnreadableRemoteStillListsWhatIsAbsentHere:
+    def test_an_absent_entry_is_listed_with_the_unread_remote_as_the_reason(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _git(repo, "remote", "set-url", "origin", str(tmp_path / "no-such-remote.git"))
+
+        reasons = stale_ledger_reasons(repo, ["ghost"], remote="origin")
+
+        assert set(reasons) == {"ghost"}
+        assert "the remote could not be read" in reasons["ghost"]
+        assert "unknown" in reasons["ghost"]
+
+    def test_nothing_is_reported_merged_and_a_held_branch_is_not_listed(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _merge_feat_on_origin(repo)
+        _git(repo, "remote", "set-url", "origin", str(tmp_path / "no-such-remote.git"))
+
+        assert stale_ledger_reasons(repo, ["feat"], remote="origin") == {}
+
+
 class TestClearChecksTheEntryItRead:
     def test_an_entry_changed_since_the_read_is_not_deleted(self, repo: Path) -> None:
         _hold(repo)

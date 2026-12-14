@@ -262,14 +262,84 @@ def test_a_dangling_force_branch_flag_cluster_is_refused(repo: Path) -> None:
     "command",
     [
         "git update-ref heads/x main",
+        "git update-ref x main",
         "git symbolic-ref heads/x refs/heads/main",
+        "git symbolic-ref x refs/heads/main",
     ],
 )
-def test_a_heads_spelling_of_a_ref_operand_is_the_same_branch(repo: Path, command: str) -> None:
-    """`heads/x` is not a branch of its own: it is the spelling of `refs/heads/x`."""
-    refusal = ref_rewrite_refusal(command, repo)
-    assert refusal is not None
-    assert "`x`" in refusal
+def test_update_ref_and_symbolic_ref_take_a_full_ref_only(repo: Path, command: str) -> None:
+    """Neither command expands a short name: `heads/x` is a file in the git dir, no branch."""
+    assert ref_rewrite_refusal(command, repo) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch --fo origin main:x",
+        "git fetch --forc . main:x",
+        "git fetch --f origin main:x",
+        "git fetch --dep 1 --fo origin main:x",
+        "git fetch --filter blob:none --force origin main:x",
+        "git pull origin +main:x",
+        "git pull -f origin main:x",
+        "git pull --force origin main:x",
+        "git pull --fo origin main:x",
+        "git pull . +main:x",
+        "git pull -s ours origin +main:x",
+        "git pull --rebase origin +main:refs/heads/x",
+    ],
+)
+def test_an_abbreviated_or_pull_forced_write_into_a_branch_is_refused(
+    repo: Path, command: str
+) -> None:
+    assert ref_rewrite_refusal(command, repo) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git pull",
+        "git pull origin",
+        "git pull origin main",
+        "git pull --rebase origin main",
+        "git pull --ff-only origin main:refs/heads/brand-new",
+        "git pull origin main:x",
+        "git pull . +ahead:behind",
+        "git pull --no-force origin main:x",
+        "git fetch --no-tags origin main:x",
+        "git fetch --no-force origin main:x",
+    ],
+)
+def test_a_pull_or_fetch_that_forces_nothing_into_a_branch_is_allowed(
+    repo: Path, command: str
+) -> None:
+    assert ref_rewrite_refusal(command, repo) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git checkout -bnewB ahead",
+        "git checkout -fbnewB ahead",
+        "git switch -cfixC ahead",
+        "git switch -fcfixC ahead",
+        "git worktree add -bnewB ../elsewhere ahead",
+    ],
+)
+def test_a_create_flag_takes_the_rest_of_its_cluster_as_the_name(repo: Path, command: str) -> None:
+    """`-bnewB` creates `newB`: the `B` inside the name is no force flag."""
+    assert ref_rewrite_refusal(command, repo) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git update-ref -dm why refs/heads/x",
+        "git update-ref -d -m why refs/heads/x",
+    ],
+)
+def test_update_ref_delete_in_a_cluster_is_no_reset(repo: Path, command: str) -> None:
+    assert ref_rewrite_refusal(command, repo) is None
 
 
 @pytest.mark.parametrize(

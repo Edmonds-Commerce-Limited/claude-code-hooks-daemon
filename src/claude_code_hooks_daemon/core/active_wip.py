@@ -749,8 +749,10 @@ def stale_ledger_reasons(
     live remote is reported absent: a report only, since another clone may still hold it,
     and the entry keeps counting until someone runs ``active-wip clear``. One whose every
     tip (local and live remote) is merged into ``default_ref`` (default: the live default
-    branch's tip) is merged. When the remote cannot be read, or the default is unknown,
-    nothing is judged. A name that is neither is absent from the result.
+    branch's tip) is merged. When the remote cannot be read, nothing is judged merged and
+    an entry with no local or tracking branch is listed as absent-here with the remote
+    unread; when the default is unknown nothing is judged merged. A name that is none of
+    these is absent from the result.
     """
     remote_name = _resolve_remote(repo, remote)
     reasons: dict[str, str] = {}
@@ -758,7 +760,13 @@ def stale_ledger_reasons(
         has_remote = _has_remote(repo, remote_name)
         live = read_live_remote(repo, remote_name) if has_remote else None
         if has_remote and live is None:
-            return reasons
+            # Nothing is judged merged without the live read, but an entry whose branch is
+            # absent here is still listed, with the reason it cannot be called gone.
+            return {
+                name: _ABSENT_UNREAD_REASON
+                for name in names
+                if not _tips_of(repo, remote_name, name)
+            }
         default_tip = _stale_default_tip(repo, live, default_ref)
         for name in names:
             tips = _tips_of(repo, remote_name, name)
@@ -774,6 +782,9 @@ def stale_ledger_reasons(
 
 _ABSENT_REASON: Final[str] = (
     "the branch is absent here and on the remote (another clone may still hold it)"
+)
+_ABSENT_UNREAD_REASON: Final[str] = (
+    "absent here; the remote could not be read, so whether another clone holds it is unknown"
 )
 
 

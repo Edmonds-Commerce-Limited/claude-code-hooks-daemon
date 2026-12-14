@@ -8,8 +8,8 @@ Two families, both written by an agent in a plain git command:
 * a force-reset of an EXISTING branch whose old tip is not contained in the new one
   (``git branch -f``, ``-M``/``-C`` onto an existing name, ``git checkout -B``,
   ``git switch -C``, ``git worktree add -B``, ``git update-ref refs/heads/<x> <rev>`` or
-  ``update-ref HEAD <rev>`` on an attached HEAD, a forced ``git fetch`` into a local branch
-  and ``git symbolic-ref``). Commits only the old tip held would survive only in a reflog.
+  ``update-ref HEAD <rev>`` on an attached HEAD, a forced ``git fetch`` or ``git pull``
+  refspec into a local branch, and ``git symbolic-ref``). Commits only the old tip held would survive only in a reflog.
 
 A branch that does not exist yet and a fast-forward are allowed. A shape that cannot be
 resolved is refused (fail closed); so is a forced fetch from a named remote, whose new tip
@@ -21,9 +21,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.core.git_long_options import (
+    AmbiguousOptionError,
+    resolve_long_option,
+)
 from claude_code_hooks_daemon.core.ref_names import (
+    RefArguments,
     branch_of_ref,
     destination_branch,
+    literal_branch_of_ref,
+    read_ref_arguments,
+    read_short_cluster,
     short_flag_letters,
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
@@ -37,25 +45,31 @@ from claude_code_hooks_daemon.utils.git_repo import run_git
 LEDGER_PREFIX: Final[str] = "refs/hooks-daemon/"
 _HEADS: Final[str] = "refs/heads/"
 _OPTIONS_END: Final[str] = "--"
-_MIN_LONG_PREFIX: Final[int] = 3
-_BRANCH_LONG: Final[tuple[str, ...]] = ("--force", "--move", "--copy", "--delete")
 _RESET_LONG: Final[str] = "--force-create"
+_FORCE_LONG: Final[str] = "--force"
 _NOT_FOUND: Final[int] = 1
 _HEAD: Final[str] = "HEAD"
 #: The ``_Reset.head_op`` values: the operand named was ``HEAD`` itself.
 _UPDATE_HEAD: Final[str] = "update-ref"
 _SYMBOLIC_HEAD: Final[str] = "symbolic-ref"
-_FETCH_LONG: Final[tuple[str, ...]] = ("--force",)
-#: ``git fetch`` options that take a separate value word.
-_FETCH_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
+_FETCH: Final[str] = "fetch"
+_PULL: Final[str] = "pull"
+_WORKTREE_ADD: Final[str] = "worktree add"
+#: Per create-and-switch subcommand: the letters that take a branch name, and the one that
+#: force-resets it. A letter earlier in a cluster takes the REST of the cluster as its name.
+_CREATE_LETTERS: Final[dict[str, tuple[str, str]]] = {
+    "checkout": ("bB", "B"),
+    "switch": ("cC", "C"),
+}
+_WORKTREE_VALUE_LETTERS: Final[str] = "bB"
+#: ``git fetch`` long options that take a separate value word.
+_FETCH_VALUE_LONG: Final[frozenset[str]] = frozenset(
     {
         "--depth",
         "--deepen",
         "--shallow-since",
         "--shallow-exclude",
-        "-j",
         "--jobs",
-        "-o",
         "--server-option",
         "--upload-pack",
         "--refmap",
@@ -63,8 +77,14 @@ _FETCH_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(
         "--negotiation-tip",
     }
 )
-#: ``git symbolic-ref`` / ``git update-ref`` options that take a separate value word.
-_MESSAGE_OPTION: Final[str] = "-m"
+_FETCH_VALUE_SHORT: Final[frozenset[str]] = frozenset({"-j", "-o"})
+#: ``git pull`` hands its fetch options on and adds the merge ones that take a value word.
+_PULL_VALUE_LONG: Final[frozenset[str]] = _FETCH_VALUE_LONG | {
+    "--strategy",
+    "--strategy-option",
+    "--cleanup",
+}
+_PULL_VALUE_SHORT: Final[frozenset[str]] = _FETCH_VALUE_SHORT | {"-s", "-X"}
 
 
 class _Unresolved(Exception):
@@ -87,14 +107,23 @@ class _Reset:
     destination: bool = False
 
 
-def _long(argument: str, options: tuple[str, ...]) -> str | None:
-    """The one of ``options`` that ``argument`` names or abbreviates, else None."""
-    if argument in options:
-        return argument
-    if len(argument) - 2 < _MIN_LONG_PREFIX:
-        return None
-    found = [option for option in options if option.startswith(argument)]
-    return found[0] if len(found) == 1 else None
+def _long(command: str, argument: str) -> str | None:
+    """The long option of git ``command`` that ``argument`` names or abbreviates, else None.
+
+    An abbreviation git rejects as ambiguous is a command this guard cannot read.
+    """
+    try:
+        return resolve_long_option(command, argument)
+    except AmbiguousOptionError as exc:
+        raise _Unresolved(str(exc)) from exc
+
+
+def _ref_arguments(run: GitInvocation) -> RefArguments:
+    """The operands and flags of a ``git update-ref`` / ``git symbolic-ref`` command."""
+    try:
+        return read_ref_arguments(run.subcommand, run.arguments)
+    except AmbiguousOptionError as exc:
+        raise _Unresolved(str(exc)) from exc
 
 
 def _positionals(arguments: tuple[str, ...]) -> list[str]:
@@ -115,8 +144,8 @@ def _branch_reset(run: GitInvocation) -> _Reset | None:
         if argument == _OPTIONS_END:
             break
         if argument.startswith("--"):
-            option = _long(argument, _BRANCH_LONG)
-            force = force or option == "--force"
+            option = _long("branch", argument)
+            force = force or option == _FORCE_LONG
             move_or_copy = move_or_copy or option in {"--move", "--copy"}
             delete = delete or option == "--delete"
         elif argument.startswith("-"):
@@ -139,20 +168,20 @@ def _branch_reset(run: GitInvocation) -> _Reset | None:
 def _create_reset(run: GitInvocation) -> _Reset | None:
     """The reset ``git checkout -B`` / ``git switch -C`` makes, or None."""
     arguments = run.arguments
+    letters, reset_letter = _CREATE_LETTERS[run.subcommand]
     for index, argument in enumerate(arguments):
         if argument == _OPTIONS_END:
             return None
         if argument.startswith("--"):
             # `--force` alone is another option (discard changes): only `--force-c...` resets.
-            named = argument.startswith("--force-") and _long(argument, (_RESET_LONG,)) is not None
+            if _long(run.subcommand, argument) != _RESET_LONG:
+                continue
+            attached = argument.partition("=")[2]
         else:
-            named = bool(short_flag_letters(argument) & {"B", "C"})
-        if not named:
-            continue
-        attached = ""
-        if not argument.startswith("--"):
-            position = min(argument.index(letter) for letter in "BC" if letter in argument[1:])
-            attached = argument[position + 1 :]
+            cluster = read_short_cluster(argument, letters)
+            if cluster.value_letter != reset_letter:
+                continue
+            attached = cluster.attached
         rest = _positionals(arguments[index + 1 :])
         if attached:
             return _Reset(attached, rest[0] if rest else "HEAD")
@@ -164,32 +193,21 @@ def _create_reset(run: GitInvocation) -> _Reset | None:
 
 def _update_ref_reset(run: GitInvocation) -> _Reset | str | None:
     """The branch ``git update-ref`` overwrites, a ledger refusal, or None."""
-    arguments = run.arguments
-    if "--stdin" in arguments:
+    scanned = _ref_arguments(run)
+    if scanned.stdin:
         raise _Unresolved("`update-ref --stdin` names its refs where this guard cannot read them")
-    delete = False
-    operands: list[str] = []
-    skip_next = False
-    for argument in arguments:
-        if skip_next:
-            skip_next = False
-        elif argument == "-m":
-            skip_next = True
-        elif argument == "-d":
-            delete = True
-        elif not argument.startswith("-"):
-            operands.append(argument)
+    operands = scanned.operands
     if any(operand.startswith(LEDGER_PREFIX) for operand in operands):
         return _ledger_refusal()
-    if delete or not operands:
+    if scanned.delete or not operands:
         return None
-    branch = branch_of_ref(operands[0], bare=False)
+    branch = literal_branch_of_ref(operands[0])
     if operands[0] != _HEAD and branch is None:
         return None
     if len(operands) < 2:
         raise _Unresolved("`update-ref` names no new value")
     if operands[0] == _HEAD:
-        if "--no-deref" in arguments:
+        if scanned.no_deref:
             return None  # detaches HEAD and moves no branch: the detached-HEAD guard's to judge
         return _Reset(_HEAD, operands[1], _UPDATE_HEAD)
     return _Reset(branch or "", operands[1])
@@ -212,20 +230,22 @@ def _worktree_reset(run: GitInvocation) -> _Reset | None:
             words.append(argument)
         elif argument == _OPTIONS_END:
             ended = True
-        elif argument == "--reason":
-            skip_next = True
-        elif short_flag_letters(argument) & {"b", "B"}:
+        elif argument.startswith("--"):
+            if _long(_WORKTREE_ADD, argument) == "--reason" and "=" not in argument:
+                skip_next = True
+        else:
             # The first `b`/`B` in a cluster takes the rest of the word, or the next word.
-            position = min(argument.index(letter) for letter in "bB" if letter in argument[1:])
-            attached = argument[position + 1 :]
-            if attached:
-                value = attached
+            cluster = read_short_cluster(argument, _WORKTREE_VALUE_LETTERS)
+            if not cluster.value_letter:
+                continue
+            if cluster.attached:
+                value = cluster.attached
             elif index + 1 < len(rest):
                 value = rest[index + 1]
                 skip_next = True
             else:
                 raise _Unresolved(f"`{argument}` names no branch")
-            if argument[position] == "B":
+            if cluster.value_letter == "B":
                 branch = value
     if branch is None:
         return None
@@ -233,7 +253,10 @@ def _worktree_reset(run: GitInvocation) -> _Reset | None:
 
 
 def _fetch_words(run: GitInvocation) -> tuple[bool, list[str]]:
-    """Whether ``git fetch`` was forced by an option, and its positional words."""
+    """Whether ``git fetch`` / ``git pull`` was forced by an option, and its positional words."""
+    pulling = run.subcommand == _PULL
+    value_long = _PULL_VALUE_LONG if pulling else _FETCH_VALUE_LONG
+    value_short = _PULL_VALUE_SHORT if pulling else _FETCH_VALUE_SHORT
     force = False
     words: list[str] = []
     skip_next = False
@@ -245,17 +268,19 @@ def _fetch_words(run: GitInvocation) -> tuple[bool, list[str]]:
             words.append(argument)
         elif argument == _OPTIONS_END:
             ended = True
-        elif argument in _FETCH_VALUE_OPTIONS:
-            skip_next = True
         elif argument.startswith("--"):
-            force = force or _long(argument.split("=", 1)[0], _FETCH_LONG) == "--force"
+            option = _long(run.subcommand, argument)
+            force = force or option == _FORCE_LONG
+            skip_next = option in value_long and "=" not in argument
+        elif argument in value_short:
+            skip_next = True
         else:
             force = force or "f" in short_flag_letters(argument)
     return force, words
 
 
 def _fetch_resets(run: GitInvocation) -> list[_Reset]:
-    """The local branches a forced ``git fetch`` refspec would overwrite."""
+    """The local branches a forced ``git fetch`` / ``git pull`` refspec would overwrite."""
     forced, words = _fetch_words(run)
     if len(words) < 2:
         return []
@@ -281,23 +306,13 @@ def _fetch_resets(run: GitInvocation) -> list[_Reset]:
 
 def _symbolic_ref_reset(run: GitInvocation) -> _Reset | None:
     """The reset ``git symbolic-ref <ref> <target>`` makes, or None for a read or delete."""
-    operands: list[str] = []
-    delete = False
-    skip_next = False
-    for argument in run.arguments:
-        if skip_next:
-            skip_next = False
-        elif argument == _MESSAGE_OPTION:
-            skip_next = True
-        elif argument in {"-d", "--delete"}:
-            delete = True
-        elif not argument.startswith("-"):
-            operands.append(argument)
-    if delete or len(operands) < 2:
+    scanned = _ref_arguments(run)
+    operands = scanned.operands
+    if scanned.delete or len(operands) < 2:
         return None
     if operands[0] == _HEAD:
         return _Reset(_HEAD, operands[1], _SYMBOLIC_HEAD)
-    branch = branch_of_ref(operands[0], bare=False)
+    branch = literal_branch_of_ref(operands[0])
     return None if branch is None else _Reset(branch, operands[1])
 
 
@@ -407,7 +422,7 @@ def _resets_of(run: GitInvocation) -> list[_Reset] | str | None:
         single = _worktree_reset(run)
     elif run.subcommand == "symbolic-ref":
         single = _symbolic_ref_reset(run)
-    elif run.subcommand == "fetch":
+    elif run.subcommand in {_FETCH, _PULL}:
         return _fetch_resets(run) or None
     if single is None or isinstance(single, str):
         return single

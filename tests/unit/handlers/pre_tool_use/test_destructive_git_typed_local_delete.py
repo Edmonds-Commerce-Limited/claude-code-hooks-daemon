@@ -13,7 +13,10 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.core import Decision
-from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
+from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import (
+    DestructiveGitHandler,
+    names_a_deletion,
+)
 
 _GIT_IDENTITY = (
     "-c",
@@ -81,6 +84,38 @@ def test_each_typed_form_is_denied_with_the_exact_route(repo: Path, command: str
     decision, reason = _result(command, repo)
     assert decision == Decision.DENY
     assert "delete-branch merged-one" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git branch --d merged-one",
+        "git branch --de merged-one",
+        "git branch --d --forc merged-one",
+        "git branch --delete --forc merged-one",
+        "git branch --de -f merged-one",
+    ],
+)
+def test_any_unique_prefix_of_a_long_option_is_read_as_git_reads_it(
+    repo: Path, command: str
+) -> None:
+    decision, reason = _result(command, repo)
+    assert decision == Decision.DENY
+    assert "delete-branch merged-one" in reason
+
+
+@pytest.mark.parametrize(
+    ("command", "names_a_delete"),
+    [
+        ("git branch --d --forc merged-one", True),
+        ("git update-ref -d refs/heads/merged-one", True),
+        ("git update-ref -d heads/merged-one", False),
+        ("git update-ref -d merged-one", False),
+    ],
+)
+def test_update_ref_names_a_branch_only_by_its_full_ref(command: str, names_a_delete: bool) -> None:
+    """`update-ref` does not expand `heads/x`: that is a file in the git dir, no branch."""
+    assert names_a_deletion(command) is names_a_delete
 
 
 def test_dash_c_form_is_denied(repo: Path) -> None:
