@@ -393,6 +393,43 @@ def test_a_remote_whose_push_url_equals_its_url_is_usable(repo: Path) -> None:
     assert remote_for_repository(repo, None, "origin").owner == "Acme"
 
 
+@pytest.fixture
+def plain(tmp_path: Path) -> Path:
+    run_git(tmp_path, "init", "--initial-branch=main")
+    run_git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app")
+    return tmp_path
+
+
+@pytest.mark.parametrize("key", ["insteadOf", "pushInsteadOf"])
+@pytest.mark.parametrize("named", ["acme/app", "other/fork"])
+def test_a_url_rewrite_to_another_repository_refuses_either_name(
+    plain: Path, key: str, named: str
+) -> None:
+    run_git(
+        plain, "config", f"url.https://github.com/other/fork.{key}", "https://github.com/acme/app"
+    )
+    command = f"gh pr close 5 --delete-branch -R github.com/{named}"
+    with pytest.raises(GhDeleteUnreadable):
+        _judge(plain, command)
+    with pytest.raises(GhDeleteUnreadable):
+        remote_for_repository(plain, named, "origin")
+
+
+def test_a_rewrite_that_keeps_the_repository_is_usable(tmp_path: Path) -> None:
+    run_git(tmp_path, "init", "--initial-branch=main")
+    run_git(tmp_path, "remote", "add", "origin", "git@github.com:acme/app.git")
+    run_git(tmp_path, "config", "url.https://github.com/.insteadOf", "git@github.com:")
+    target = remote_for_repository(tmp_path, None, "origin")
+    assert (target.owner, target.name) == ("acme", "app")
+    _judge(tmp_path, "gh pr close 5 --delete-branch -R github.com/acme/app")
+
+
+def test_a_rewrite_to_another_host_is_refused(plain: Path) -> None:
+    run_git(plain, "config", "url.https://git.example.test/.insteadOf", "https://github.com/")
+    with pytest.raises(GhDeleteUnreadable, match="rewrite"):
+        remote_for_repository(plain, None, "origin")
+
+
 def test_an_ambiguous_remote_does_not_hide_the_others(repo: Path) -> None:
     run_git(repo, "config", "--add", "remote.origin.url", "https://github.com/Other/Widgets")
     assert remote_for_repository(repo, None, "ghes").remote == "ghes"
