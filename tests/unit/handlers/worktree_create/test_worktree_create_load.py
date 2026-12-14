@@ -359,6 +359,87 @@ class TestUnregisteredPartialDirectory:
         )
 
 
+class TestForcedUndoRechecksOwnership:
+    """The forced removal runs only after the plain one failed, and only for a proven registration."""
+
+    def test_a_registration_added_after_a_successful_plain_remove_is_not_forced(
+        self, repo: Path
+    ) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+        tip = _tip(repo)
+        forced: list[tuple[str, ...]] = []
+
+        def remove_then_other_adds(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            result = real_run_git(cwd, *args, timeout=timeout)
+            if args[:2] == ("worktree", "remove"):
+                if "--force" in args:
+                    forced.append(args)
+                else:
+                    subprocess.run(
+                        ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "other", str(path)],
+                        check=True,
+                    )
+                    (path / "work.txt").write_text("uncommitted", encoding="utf-8")
+            return result
+
+        with patch(f"{_HANDLER_MODULE}.run_git", side_effect=remove_then_other_adds):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, tip)
+
+        assert forced == []
+        assert (path / "work.txt").is_file()
+
+    def test_ownership_lost_between_the_plain_and_the_forced_remove_blocks_force(
+        self, repo: Path
+    ) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+        forced: list[tuple[str, ...]] = []
+
+        def remove_refused(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("worktree", "remove"):
+                if "--force" in args:
+                    forced.append(args)
+                return subprocess.CompletedProcess(["git", *args], 1, "", "refused")
+            return real_run_git(cwd, *args, timeout=timeout)
+
+        with (
+            patch(f"{_HANDLER_MODULE}.run_git", side_effect=remove_refused),
+            patch.object(
+                WorktreeCreateHandler, "_owns_registration", side_effect=[True, False]
+            ),
+        ):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
+
+        assert forced == []
+
+    def test_a_refused_plain_remove_is_forced_while_ownership_holds(self, repo: Path) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+
+        def plain_refused(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("worktree", "remove") and "--force" not in args:
+                return subprocess.CompletedProcess(["git", *args], 1, "", "refused")
+            return real_run_git(cwd, *args, timeout=timeout)
+
+        with patch(f"{_HANDLER_MODULE}.run_git", side_effect=plain_refused):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
+
+        assert not path.exists()
+
+
 _REFUSAL_TEXT = (
     "seed entry #1: it links a protected path, and the config committed on the default "
     "branch does not list it; nothing was placed"

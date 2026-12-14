@@ -839,12 +839,20 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             if reason == _INITIALIZING_LOCK_REASON:
                 steps.append(("worktree", "unlock", str(path)))
             steps.append(("worktree", "remove", str(path)))
-            WorktreeCreateHandler._run_undo_steps(cwd, steps)
+            plain_removed = WorktreeCreateHandler._run_undo_steps(cwd, steps)
             # A killed add can leave the checkout seeded or half written, which a plain
-            # remove refuses. The registration is proven this run's and its HEAD is still
-            # the commit the add started at, so no commit can be lost by forcing it. A
+            # remove refuses. Force runs only after the plain remove FAILED, and only
+            # once the registration is proven this run's again immediately before it
+            # (none preexisted, HEAD still the start commit): a worktree another process
+            # registered at the path after a successful plain remove is never forced. A
             # lock that is not git's own never reaches here (it returned above).
-            if WorktreeCreateHandler._is_registered(cwd, path):
+            if (
+                not plain_removed
+                and WorktreeCreateHandler._is_registered(cwd, path)
+                and WorktreeCreateHandler._owns_registration(
+                    cwd, path, registration_preexisted, expected_tip
+                )
+            ):
                 WorktreeCreateHandler._run_undo_steps(
                     cwd, [("worktree", "remove", "--force", str(path))]
                 )
@@ -942,16 +950,22 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
             logger.warning("worktree_create: cleanup prune: %s", problem)
 
     @staticmethod
-    def _run_undo_steps(cwd: str, steps: list[tuple[str, ...]]) -> None:
-        """Run each cleanup git call at the load-scaled budget; log, never raise."""
+    def _run_undo_steps(cwd: str, steps: list[tuple[str, ...]]) -> bool:
+        """Run each cleanup git call at the load-scaled budget; log, never raise.
+
+        Returns True only when every step succeeded.
+        """
+        succeeded = True
         for args in steps:
             result = run_git(Path(cwd), *args, timeout=_cleanup_budget())
             if result.returncode != 0:
+                succeeded = False
                 logger.warning(
                     "worktree_create: cleanup `git %s` failed: %s",
                     " ".join(args),
                     result.stderr.strip(),
                 )
+        return succeeded
 
     @staticmethod
     def _is_registered(cwd: str, path: Path) -> bool | None:
