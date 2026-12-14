@@ -71,7 +71,7 @@ class TestAContainedBranchIsRefused:
         _stack(repo)
         proof = prove_remote_merged(repo, "origin", ["inner"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "not merged" in proof.problems["inner"]
+        assert "neither merged" in proof.problems["inner"]
 
     def test_two_branches_at_one_commit_do_not_vouch_for_each_other(self, repo: Path) -> None:
         _git(repo, "checkout", "-q", "-b", "twin-a")
@@ -89,7 +89,7 @@ class TestASoleHolderIsRefused:
         _stack(repo)
         proof = prove_remote_merged(repo, "origin", ["outer"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "not merged" in proof.problems["outer"]
+        assert "neither merged" in proof.problems["outer"]
 
     def test_an_unrelated_branch_does_not_vouch(self, repo: Path) -> None:
         _stack(repo)
@@ -150,7 +150,7 @@ class TestIntegrationLinesAreUnchanged:
         _git(repo, "checkout", "-q", "main")
         proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "integration line" in proof.problems["release/1"]
+        assert "protected or exempt" in proof.problems["release/1"]
 
 
 _LINE_CONFIG = BranchesConfig(default="main", integration_lines=["develop"])
@@ -178,7 +178,8 @@ class TestANonMainIntegrationLineProvesTheRemoteCopy:
         assert proof.problems == {}
         assert "feat" in proof.tips
 
-    def test_a_feature_patch_equivalent_on_the_line_is_proven(self, repo: Path) -> None:
+    def test_a_feature_cherry_picked_on_the_line_is_not_proven(self, repo: Path) -> None:
+        """Only ancestry proves: an equal patch on the line is not the same commit."""
         tip = _feature_off_main(repo, "feat")
         _git(repo, "checkout", "-q", "-b", "develop", "main")
         _commit(repo, "develop-own")
@@ -186,24 +187,8 @@ class TestANonMainIntegrationLineProvesTheRemoteCopy:
         _git(repo, "push", "--quiet", "origin", "develop")
         _git(repo, "checkout", "-q", "main")
         proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
-        assert proof.problems == {}
-        assert proof.tips == {"feat": tip}
-
-    def test_a_patch_equivalent_feature_whose_file_the_line_later_changed_is_proven(
-        self, repo: Path
-    ) -> None:
-        """The patch-id tier, not only the content tier: the line moved the file on."""
-        tip = _feature_off_main(repo, "feat")
-        _git(repo, "checkout", "-q", "-b", "develop", "main")
-        _commit(repo, "develop-own")
-        _git(repo, "cherry-pick", tip)
-        (repo / "feat.txt").write_text("feat\nlater work on the line\n", encoding="utf-8")
-        _git(repo, "commit", "-q", "-am", "line moves the file on")
-        _git(repo, "push", "--quiet", "origin", "develop")
-        _git(repo, "checkout", "-q", "main")
-        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
-        assert proof.problems == {}
-        assert proof.tips == {"feat": tip}
+        assert proof.tips == {}
+        assert "neither merged" in proof.problems["feat"]
 
     def test_a_line_rewritten_on_the_live_remote_refuses(self, repo: Path, tmp_path: Path) -> None:
         tip = _feature_off_main(repo, "feat")

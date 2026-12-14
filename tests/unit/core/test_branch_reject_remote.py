@@ -553,8 +553,8 @@ class TestSubject:
     @pytest.mark.parametrize(
         ("branches", "needle"),
         [
-            (BranchesConfig(default="main", protected_names=["novel"]), "protected name"),
-            (BranchesConfig(default="main", protected_names=["nov*"]), "protected name"),
+            (BranchesConfig(default="main", protected_names=["novel"]), "protected or exempt"),
+            (BranchesConfig(default="main", protected_names=["nov*"]), "protected or exempt"),
             (BranchesConfig(default="main", exempt=["novel"]), "exempt"),
             (BranchesConfig(default="main", exempt=["n*l"]), "exempt"),
         ],
@@ -573,7 +573,7 @@ class TestSubject:
         _git(work, "push", "-q", REMOTE, f"{REMOTE}/novel:refs/heads/{name}")
         _git(work, "fetch", "-q", REMOTE)
         gh = FakeGh([_pr(oid=_tip(work, name), name=name)])
-        with pytest.raises(RejectRefusedError, match="protected name"):
+        with pytest.raises(RejectRefusedError, match="protected or exempt"):
             remote_route.check_subject(work, branches, "main", name, gh)
 
     def test_the_default_branch_is_refused_by_name(

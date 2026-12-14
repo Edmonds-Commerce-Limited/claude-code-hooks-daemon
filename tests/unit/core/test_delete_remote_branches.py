@@ -20,7 +20,7 @@ from tests.support.git_fixtures import git_setup_timeout, run_git
 
 @pytest.fixture
 def clone(tmp_path: Path) -> Path:
-    """`dup` and `novel` are unmerged; main holds dup's file but not novel's."""
+    """`dup` and `novel` are unmerged (main holds dup's file in another commit); `done` is merged."""
     origin = tmp_path / "origin.git"
     work = tmp_path / "work"
     run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(origin))
@@ -42,6 +42,13 @@ def clone(tmp_path: Path) -> Path:
     (work / "dup.txt").write_text("dup\n", encoding="utf-8")
     run_git(work, "add", "dup.txt")
     run_git(work, "commit", "-m", "same file, independent commit")
+    run_git(work, "checkout", "-q", "-b", "done", "main")
+    (work / "done.txt").write_text("done\n", encoding="utf-8")
+    run_git(work, "add", "done.txt")
+    run_git(work, "commit", "-m", "done")
+    run_git(work, "push", "-u", "origin", "done")
+    run_git(work, "checkout", "-q", "main")
+    run_git(work, "merge", "--no-ff", "-m", "Merge done", "done")
     run_git(work, "push", "origin", "main")
     run_git(work, "fetch", "origin")
     return work
@@ -61,31 +68,36 @@ def _remote_heads(work: Path) -> str:
     return _out(work, "ls-remote", "--heads", "origin")
 
 
-def test_a_surviving_content_branch_is_deleted_with_a_restore_line_at_its_tip(
-    clone: Path,
-) -> None:
-    """Not a merged proof (the content survives in another commit), so the restore line stays."""
-    tip = _out(clone, "rev-parse", "origin/dup").strip()
+def test_a_merged_branch_is_deleted_and_its_report_names_the_holder(clone: Path) -> None:
+    tip = _out(clone, "rev-parse", "origin/done").strip()
+    report = delete_remote_branches(clone, BranchesConfig(), "main", ["done"])
+    assert report.deleted_remote == ("origin/done",)
+    assert report.commands == (f"origin/done at {tip[:12]}, held by origin/main",)
+    assert "refs/heads/done" not in _remote_heads(clone)
+
+
+def test_a_same_content_branch_is_not_a_merged_proof(clone: Path) -> None:
+    """The file survives on main in another commit; only ancestry proves a remote branch."""
     report = delete_remote_branches(clone, BranchesConfig(), "main", ["dup"])
-    assert report.deleted_remote == ("origin/dup",)
-    assert report.commands == (f"git push origin {tip}:refs/heads/dup",)
-    assert "refs/heads/dup" not in _remote_heads(clone)
+    assert report.deleted_remote == ()
+    assert report.commands == ()
+    assert "refs/heads/dup" in _remote_heads(clone)
 
 
 def test_a_branch_the_proof_refuses_is_not_deleted(clone: Path) -> None:
     report = delete_remote_branches(clone, BranchesConfig(), "main", ["novel"])
     assert report.deleted_remote == ()
     assert report.commands == ()
-    assert any("novel" in line and "novel.txt" in line for line in report.skipped)
+    assert any("novel" in line and "neither merged" in line for line in report.skipped)
     assert "refs/heads/novel" in _remote_heads(clone)
 
 
 def test_one_refused_name_does_not_stop_a_proven_one(clone: Path) -> None:
-    report = delete_remote_branches(clone, BranchesConfig(), "main", ["novel", "dup"])
-    assert report.deleted_remote == ("origin/dup",)
+    report = delete_remote_branches(clone, BranchesConfig(), "main", ["novel", "done"])
+    assert report.deleted_remote == ("origin/done",)
     heads = _remote_heads(clone)
     assert "refs/heads/novel" in heads
-    assert "refs/heads/dup" not in heads
+    assert "refs/heads/done" not in heads
 
 
 def test_the_default_branch_is_refused_before_any_git_runs(clone: Path) -> None:
@@ -110,16 +122,16 @@ def test_a_moved_remote_tip_is_refused_by_the_lease(
         also_deleting: Collection[str] = (),
     ) -> RemoteProof:
         proof = real(directory, remote, names, default, branches, also_deleting)
-        run_git(clone, "checkout", "-q", "dup")
+        run_git(clone, "checkout", "-q", "done")
         (clone / "late.txt").write_text("late\n", encoding="utf-8")
         run_git(clone, "add", "late.txt")
         run_git(clone, "commit", "-m", "late")
-        run_git(clone, "push", "origin", "dup")
+        run_git(clone, "push", "origin", "done")
         run_git(clone, "checkout", "-q", "main")
         return proof
 
     monkeypatch.setattr(branch_cleanup, "prove_remote_merged", prove_then_move)
-    report = delete_remote_branches(clone, BranchesConfig(), "main", ["dup"])
+    report = delete_remote_branches(clone, BranchesConfig(), "main", ["done"])
     assert report.deleted_remote == ()
     assert report.skipped
-    assert "refs/heads/dup" in _remote_heads(clone)
+    assert "refs/heads/done" in _remote_heads(clone)

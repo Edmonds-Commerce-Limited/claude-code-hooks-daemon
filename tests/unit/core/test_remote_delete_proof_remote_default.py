@@ -29,10 +29,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     merge_proof_key,
 )
 from claude_code_hooks_daemon.core.remote_branch_proof import prove_remote_merged
-from claude_code_hooks_daemon.daemon.branch_safety import (
-    TIER_CONTENT_PRESERVED,
-    TIER_PATCH_EQUIVALENT,
-)
+from claude_code_hooks_daemon.daemon.branch_safety import TIER_CONTENT_PRESERVED
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import (
     DestructiveGitHandler,
 )
@@ -117,25 +114,24 @@ def _guard(repo: Path, command: str, *, by_proof: bool = True) -> str:
 
 
 class TestCherryRoute:
-    def test_interleaved_cherry_picks_with_park_markers_are_proven(self, repo: Path) -> None:
+    def test_interleaved_cherry_picks_with_park_markers_are_not_proven(self, repo: Path) -> None:
         first, second = _branch_with_markers(repo, "feat")
         _git(repo, "commit", "-q", "--allow-empty", "-m", "an empty commit on the default")
         _git(repo, "cherry-pick", first)
         _write(repo, "a.txt", "a0\na1\na2\n", "the default edits a between the picks")
         _git(repo, "cherry-pick", second)
         _publish(repo)
-        tips, problems, evidence = _prove(repo, "feat")
-        assert problems == {}
-        assert list(tips) == ["feat"]
-        assert evidence == {"feat": TIER_PATCH_EQUIVALENT}
+        tips, problems, _evidence = _prove(repo, "feat")
+        assert tips == {}
+        assert "neither merged" in problems["feat"]
 
-    def test_the_guard_allows_the_reported_delete(self, repo: Path) -> None:
+    def test_the_guard_refuses_a_cherry_picked_delete(self, repo: Path) -> None:
         first, second = _branch_with_markers(repo, "feat")
         _git(repo, "cherry-pick", first)
         _write(repo, "a.txt", "a0\na1\na2\n", "the default edits a between the picks")
         _git(repo, "cherry-pick", second)
         _publish(repo)
-        assert _guard(repo, "git push origin --delete feat") == "allow"
+        assert _guard(repo, "git push origin --delete feat") == "deny"
 
     def test_a_whitespace_only_difference_is_not_proven_by_patch_id(self, repo: Path) -> None:
         # Patch-ids ignore whitespace, so git cherry marks the commit '-'; the exact
@@ -150,7 +146,7 @@ class TestCherryRoute:
         assert _git(repo, "cherry", f"origin/{_DEFAULT}", "origin/ws").startswith("-")
         tips, problems, _evidence = _prove(repo, "ws")
         assert tips == {}
-        assert "not merged" in problems["ws"]
+        assert "neither merged" in problems["ws"]
 
     def test_a_branch_with_no_merge_base_is_not_proven_by_patch_id(self, repo: Path) -> None:
         # An unrelated history whose only patch the default also has: git cherry with no
@@ -262,13 +258,15 @@ class TestTheSweepUsesTheSameProof:
         _publish(repo)
         assert [line for line in _sweep_lines(repo) if "origin/release-ci" in line]
 
-    def test_the_sweep_lists_interleaved_cherry_picks_with_park_markers(self, repo: Path) -> None:
+    def test_the_sweep_never_lists_interleaved_cherry_picks_with_park_markers(
+        self, repo: Path
+    ) -> None:
         first, second = _branch_with_markers(repo, "feat")
         _git(repo, "cherry-pick", first)
         _write(repo, "a.txt", "a0\na1\na2\n", "the default edits a between the picks")
         _git(repo, "cherry-pick", second)
         _publish(repo)
-        assert [line for line in _sweep_lines(repo) if "origin/feat" in line]
+        assert not [line for line in _sweep_lines(repo) if "origin/feat" in line]
 
 
 class TestRemoteDefaultDetection:

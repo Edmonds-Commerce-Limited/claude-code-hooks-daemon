@@ -120,10 +120,10 @@ class TestRemoteClean:
         assert report.deleted_remote == ("origin/feat",)
         assert "feat" not in _remote_branches(bare)
 
-    def test_a_patch_equivalent_remote_branch_is_deleted(
+    def test_a_patch_equivalent_remote_branch_is_kept(
         self, repo: Path, bare: Path, tmp_path: Path
     ) -> None:
-        # Plan 00594 Task 3.1: the sweep no longer keeps a cherry-picked remote branch.
+        # Only ancestry proves a remote branch: a cherry-picked copy is another commit.
         _git(repo, "checkout", "-q", "-b", "picked")
         _commit(repo, "picked")
         _git(repo, "push", "--quiet", "origin", "picked")
@@ -132,8 +132,8 @@ class TestRemoteClean:
         _git(repo, "cherry-pick", "main..picked")
         _git(repo, "push", "--quiet", "origin", "main")
         report = _sweep(repo, tmp_path)
-        assert report.deleted_remote == ("origin/picked",)
-        assert "picked" not in _remote_branches(bare)
+        assert report.deleted_remote == ()
+        assert "picked" in _remote_branches(bare)
 
     def test_a_remote_only_merged_branch_is_deleted(
         self, repo: Path, bare: Path, tmp_path: Path
@@ -183,7 +183,7 @@ class TestRemoteClean:
         report = _sweep(repo, tmp_path)
         assert report.deleted_remote == ()
         assert "feat" in _remote_branches(bare)
-        assert any("could not be confirmed" in line for line in report.skipped)
+        assert any("differs from its tracking ref" in line for line in report.skipped)
 
     def test_an_exempt_remote_branch_is_never_a_candidate(
         self, repo: Path, bare: Path, tmp_path: Path

@@ -62,7 +62,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     never_a_candidate,
     standard_refusals,
 )
-from claude_code_hooks_daemon.daemon.branch_safety import TIER_MERGED, TIER_REMOTE_HELD
+from claude_code_hooks_daemon.daemon.branch_safety import TIER_MERGED
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, SEE_SUBMODULES, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs, remote_git_env
@@ -576,7 +576,7 @@ def _merged_tracking_tips(
                     unmerged.append(name)
                 del tips[name]
                 continue
-            evidence[name] = TIER_MERGED if decision.proof == "default" else TIER_REMOTE_HELD
+            evidence[name] = TIER_MERGED
             anchors[name] = {decision.holder: decision.holder_tip}
     return _LocalProof(
         tips,
@@ -1009,8 +1009,7 @@ def prove_remote_merged(
         holders={
             name: ", ".join(f"{remote}/{target}" for target in local.anchors[name])
             for name in local.tips
-            if name not in stale
-        },
+            if name not in stale        },
     )
 
 

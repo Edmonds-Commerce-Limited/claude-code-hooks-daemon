@@ -90,13 +90,13 @@ def test_an_exhausted_remote_budget_refuses_without_contacting_the_remote(
 
 def test_a_remote_budget_bounds_each_remote_call_of_the_proof(moved_default: Path) -> None:
     seen: list[float] = []
-    real = remote_branch_proof.live_remote_listing
+    real = remote_branch_proof.live_heads
 
     def spy(*args: Any, **kwargs: Any) -> Any:
         seen.append(kwargs["timeout"])
         return real(*args, **kwargs)
 
-    with patch.object(remote_branch_proof, "live_remote_listing", spy):
+    with patch.object(remote_branch_proof, "live_heads", spy):
         prove_remote_merged(
             moved_default, "origin", ["new-only"], "trunk", BranchesConfig(), remote_budget=3.0
         )
