@@ -124,6 +124,45 @@ class TestNoRemoteConfigured:
 
         assert _decide(repo, ["done"])["done"].allowed is True
 
+    def test_the_project_default_config_resolves_main_and_master_first(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _local_repo(tmp_path)
+        git(repo, "branch", "master")
+        git(repo, "config", "init.defaultBranch", "master")
+        _branch(repo, "done", merged=True)
+
+        verdicts = decide_deletions(
+            repo,
+            BranchesConfig(default="main"),
+            "main",
+            ["done"],
+            scope=Scope.LOCAL,
+            live_tips=None,
+        )
+
+        assert verdicts["done"].allowed is True
+        assert verdicts["done"].holder == "main"
+
+    def test_a_configured_default_that_does_not_exist_falls_through_to_init_default(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _local_repo(tmp_path)
+        git(repo, "branch", "master")
+        git(repo, "config", "init.defaultBranch", "main")
+        _branch(repo, "done", merged=True)
+
+        verdicts = decide_deletions(
+            repo,
+            BranchesConfig(default="trunk"),
+            "main",
+            ["done"],
+            scope=Scope.LOCAL,
+            live_tips=None,
+        )
+
+        assert verdicts["done"].allowed is True
+
 
 class TestARemoteIsConfigured:
     """A configured remote is proved through its tracking ref only."""

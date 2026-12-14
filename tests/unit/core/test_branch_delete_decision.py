@@ -401,4 +401,7 @@ def test_holder_proven_worktree_is_refused_even_when_idle(world: World) -> None:
     world.branch("feat", "main", "f.txt")
     world.branch("other", "feat", "o.txt")
     world.worktree("feat")
-    assert not world.decide(["feat"], live_check=_idle)["feat"].allowed
+    verdict = world.decide(["feat"], live_check=_idle)["feat"]
+    assert not verdict.allowed
+    assert "checked out; only a default proof may delete it" in (verdict.refusal or "")
+    assert "neither merged" not in (verdict.refusal or "")

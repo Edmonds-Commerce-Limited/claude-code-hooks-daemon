@@ -233,11 +233,14 @@ def has_no_remote(repo: Path) -> bool:
     return done.returncode == 0 and not done.stdout.strip()
 
 
-def _local_default(repo: Path, heads: Mapping[str, str]) -> str | None:
+def _local_default(repo: Path, config: BranchesConfig, heads: Mapping[str, str]) -> str | None:
     """The local default branch of a repository with no remote, or None when ambiguous.
 
+    The project's ``branches.default`` when it names an existing branch, else
     ``init.defaultBranch`` when that branch exists, else the single one of main or master.
     """
+    if config.default != "auto" and f"{HEADS_PREFIX}{config.default}" in heads:
+        return config.default
     configured = run_git(repo, "config", "--get", "init.defaultBranch", timeout=Timeout.GIT_CONTEXT)
     name = configured.stdout.strip() if configured.returncode == 0 else ""
     if name and f"{HEADS_PREFIX}{name}" in heads:
@@ -286,7 +289,7 @@ def decide_deletions(
     if checkouts is None:
         return {name: _refuse(name, "git could not list the worktrees") for name in names}
     if scope is Scope.LOCAL and has_no_remote(repo):
-        local_default = _local_default(repo, tracking)
+        local_default = _local_default(repo, config, tracking)
         if local_default is None:
             return {
                 name: _refuse(name, "no remote is configured and the default branch is ambiguous")
@@ -382,8 +385,10 @@ def _decide_one(
     default_tip = tracking.get(default_ref)
     if default_fresh and default_tip is not None and _is_ancestor(repo, tip, default_ref):
         proof, holder, holder_tip = "default", default, default_tip
-    elif until_merged is None and live_tips is not None and name not in held_names:
+    elif until_merged is None and live_tips is not None:
         found = _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
+        if found is not None and name in held_names:
+            return _refuse(name, f"{name} is checked out; only a default proof may delete it", tip)
         if found is not None:
             proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
     if proof is None and until_merged is not None:
@@ -402,10 +407,6 @@ def _decide_one(
     path, is_main, kept = checkouts[name]
     if is_main:
         return _refuse(name, f"{name} is checked out in the main checkout", tip)
-    if proof == "holder":
-        return _refuse(
-            name, f"{name} is checked out in {path} and only a holder proves it (kept)", tip
-        )
     if kept:
         return _refuse(name, f"its worktree {path} is locked or prunable", tip)
     live = live_check(name, path)
