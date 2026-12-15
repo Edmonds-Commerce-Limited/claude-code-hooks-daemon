@@ -527,13 +527,13 @@ def test_a_different_remote_does_not_match(clone: Path, tip: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{"remote": "elsewhere"}, {"name": "other"}], ids=["remote", "branch"]
+    ("remote", "name"), [("elsewhere", "pub"), ("origin", "other")], ids=["remote", "branch"]
 )
 def test_a_post_naming_another_remote_or_branch_is_refused(
-    clone: Path, tip: str, kwargs: dict[str, str]
+    clone: Path, tip: str, remote: str, name: str
 ) -> None:
     with pytest.raises(ApprovalRefusedError, match="approve-delete"):
-        _run(clone, _statement_line(tip, **kwargs), tip=tip)
+        _run(clone, _statement_line(tip, remote=remote, name=name), tip=tip)
     assert "refs/heads/pub" in _heads(clone)
 
 
