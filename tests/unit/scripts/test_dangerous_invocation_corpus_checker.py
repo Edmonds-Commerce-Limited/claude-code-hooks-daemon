@@ -29,13 +29,13 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+from tests.support.git_fixtures import git_setup_timeout
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CHECKER = _REPO_ROOT / "scripts" / "qa" / "check_dangerous_invocation_corpus.py"
@@ -185,37 +185,55 @@ class TestDenominator:
         assert counts["covered"] == 0
 
 
-def _git(repo: Path, *args: str) -> None:
-    """Run git in a fixture repo: fixed identity, no ceiling escape, no network."""
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(repo),
-        "GIT_CEILING_DIRECTORIES": str(repo.parent),
-        "GIT_CONFIG_NOSYSTEM": "1",
-    }
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-        cwd=repo,
-        env=env,
+@pytest.fixture
+def fixture_repo(checker: ModuleType, tmp_path: Path) -> Path:
+    """A repo of its own, on a branch, carrying the real daemon config."""
+    return checker.attached_fixture_repo(tmp_path)
+
+
+def _head_ref(repo: Path) -> str:
+    """The branch ``repo`` has checked out; raises when its HEAD is detached."""
+    return subprocess.run(
+        ["git", "-C", str(repo), "symbolic-ref", "-q", "HEAD"],
+        env={**os.environ, "GIT_CEILING_DIRECTORIES": str(repo.parent)},
         check=True,
         capture_output=True,
-        timeout=30,
-    )
+        text=True,
+        timeout=git_setup_timeout(),
+    ).stdout.strip()
 
 
-@pytest.fixture
-def fixture_repo(tmp_path: Path) -> Path:
-    """A repo of its own, on a branch, carrying the real daemon config."""
-    repo = tmp_path / "repo"
-    (repo / ".claude").mkdir(parents=True)
-    shutil.copy(_REPO_ROOT / ".claude" / "hooks-daemon.yaml", repo / ".claude")
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "seed")
-    # The project context requires an origin; the URL is never contacted.
-    _git(repo, "remote", "add", "origin", "https://example.invalid/fixture.git")
-    _git(repo, "switch", "-q", "-c", "work/corpus-fixture")
-    return repo
+class TestTheFixtureRepo:
+    def test_it_is_on_a_branch_with_the_real_config_and_an_origin(
+        self, checker: ModuleType, fixture_repo: Path
+    ) -> None:
+        assert _head_ref(fixture_repo) == "refs/heads/work/corpus-fixture"
+        copied = (fixture_repo / ".claude" / "hooks-daemon.yaml").read_bytes()
+        assert copied == (_REPO_ROOT / ".claude" / "hooks-daemon.yaml").read_bytes()
+        assert (fixture_repo / ".git" / "config").read_text(encoding="utf-8").count(
+            '[remote "origin"]'
+        ) == 1
+
+
+class TestMainJudgesAFixtureRepo:
+    def test_main_never_points_the_chain_at_the_checkout_running_it(
+        self, checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The verdict must not depend on the checkout's HEAD, which CI detaches."""
+        seen: list[tuple[Path, str]] = []
+
+        def recording_chain(repo_root: Path = _REPO_ROOT):
+            seen.append((repo_root, _head_ref(repo_root)))
+            return _denies()
+
+        monkeypatch.setattr(checker, "real_chain_verdict", recording_chain)
+        corpus = _corpus(tmp_path, _row("git rebase main", "UNCOVERED-accepted"))
+        monkeypatch.setattr(sys, "argv", ["checker", "--corpus", str(corpus)])
+
+        assert checker.main() == 0
+        [(root, head)] = seen
+        assert root.resolve() != _REPO_ROOT.resolve()
+        assert head == "refs/heads/work/corpus-fixture"
 
 
 class TestRealTree:

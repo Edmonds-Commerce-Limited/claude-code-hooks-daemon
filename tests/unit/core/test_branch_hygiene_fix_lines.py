@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_sweep import (
     report_json,
     session_summary,
 )
+from claude_code_hooks_daemon.daemon import cli
 from claude_code_hooks_daemon.daemon.cli import apply_global_project_root, build_parser
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
@@ -48,6 +49,13 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import Destr
 from claude_code_hooks_daemon.handlers.stop.branch_stop_guard import BranchStopGuardHandler
 from claude_code_hooks_daemon.handlers.subagent_stop.branch_subagent_stop_guard import (
     BranchSubagentStopGuardHandler,
+)
+from claude_code_hooks_daemon.utils.teamchat_seat import (
+    ProbeReason,
+    RoleKind,
+    SeatContext,
+    SeatState,
+    TeamSeat,
 )
 from tests.unit.core.test_branch_stop_guard_removal import AGENT, SESSION, _git, _work, repo
 
@@ -350,6 +358,22 @@ SKIPPED_ROUTES: dict[str, str] = {}
 #: (rule, route) pairs whose non-zero exit is the expected refusal on this repository, with
 #: why. Such a route is still checked to have lost and published nothing; every other daemon
 #: route must exit 0.
+#: The seat following the fix lines: a worker in one team, so only its own branches are its to vote on.
+_WORKER_SEAT = SeatContext(
+    SeatState.RESOLVED, ProbeReason.RESOLVED, (TeamSeat("t", RoleKind.DECLARED, "worker"),)
+)
+
+
+class _FixedSeat:
+    """A seat resolver that always answers with one seat."""
+
+    def __init__(self, seat: SeatContext) -> None:
+        self.seat = seat
+
+    def resolve(self, signals: object) -> SeatContext:
+        return self.seat
+
+
 _NO_REVIEWER_VERDICT = "unmerged content, and no reviewer verdict is on file: the delete refuses"
 _NOT_THE_CREATOR = "the seat is not the branch's creator, so it may not request its removal"
 _NEVER_PUBLISHED = "the branch was never published, so the remote has nothing to delete"
@@ -515,8 +539,11 @@ def test_every_printed_vote_line_names_its_reasons(
 def test_running_each_fix_line_loses_nothing_and_publishes_nothing(
     rule_id: str, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The agent that created `work` is the one following its refusal.
+    # The agent that created `work` is the one following its refusal, from a worker seat:
+    # pinned, because with no team at all any session may file a removal request, so the
+    # creator rule in EXPECTED_REFUSALS would otherwise depend on the host running the test.
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    monkeypatch.setattr(cli, "_requester_seat_resolver", lambda repo: _FixedSeat(_WORKER_SEAT))
     routes = sorted(_routes_of(rule_id, repo, tmp_path, monkeypatch), key=_run_order)
     assert routes, f"{rule_id} names no runnable route"
     remote = tmp_path / "remote.git"

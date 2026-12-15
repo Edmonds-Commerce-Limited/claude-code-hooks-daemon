@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import logging
 import re
-import subprocess
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -33,7 +32,7 @@ from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
     run_git_config_write,
 )
-from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, read_blobs, run_git
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, GitResult, read_blobs, run_git
 from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
@@ -1003,7 +1002,7 @@ def resolve_push_target(repo: Path, name: str, remote: str) -> tuple[str | None,
     return target, None
 
 
-def _run_push(repo: Path, remote: str, refspec: str) -> subprocess.CompletedProcess[str]:
+def _run_push(repo: Path, remote: str, refspec: str) -> GitResult:
     """``git push <remote> <refspec>`` with a budget that covers a slow pre-push hook."""
     return run_git(
         repo,
@@ -1015,7 +1014,7 @@ def _run_push(repo: Path, remote: str, refspec: str) -> subprocess.CompletedProc
     )
 
 
-def _push_failure(pushed: subprocess.CompletedProcess[str]) -> str:
+def _push_failure(pushed: GitResult) -> str:
     """Why a park push failed; a timeout names itself and the pre-push hook."""
     if pushed.returncode == GIT_TIMED_OUT:
         return (

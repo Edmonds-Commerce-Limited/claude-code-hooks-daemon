@@ -84,7 +84,7 @@ def _ensure_key(key_path: Path) -> bytes | None:
     return key
 
 
-def collect_secret_meta(
+def protected_file_metadata(
     path: Path | str,
     *,
     key_path: Path,

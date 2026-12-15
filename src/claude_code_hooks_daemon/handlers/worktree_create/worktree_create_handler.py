@@ -104,7 +104,7 @@ _STATUS_COMMAND_NOT_FOUND = 127
 _INITIALIZING_LOCK_REASON = "initializing"
 #: The file an undo writes into the admin directory of the registration it proved its own,
 #: holding a token unique to that run; only a registration still carrying it may be forced.
-_UNDO_TOKEN_FILE = "hooks-daemon-undo-token"
+_UNDO_MARKER_FILE = "hooks-daemon-undo-token"
 #: ``git show-ref --verify --quiet`` exits with this when the ref is absent; any other
 #: non-zero status (a timeout, a spawn failure) means git could not answer.
 _REF_ABSENT_EXIT = 1
@@ -960,7 +960,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         if admin is None:
             return False
         try:
-            (admin / _UNDO_TOKEN_FILE).write_text(token, encoding="utf-8")
+            (admin / _UNDO_MARKER_FILE).write_text(token, encoding="utf-8")
         except OSError as exc:
             log_and_continue(
                 logger, exc, reason="the registration could not be marked, so it is never forced"
@@ -975,7 +975,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         if admin is None:
             return False
         try:
-            return (admin / _UNDO_TOKEN_FILE).read_text(encoding="utf-8") == token
+            return (admin / _UNDO_MARKER_FILE).read_text(encoding="utf-8") == token
         except OSError as exc:
             log_and_continue(
                 logger, exc, reason="the undo token could not be read, so it is not this run's"
@@ -988,7 +988,7 @@ class WorktreeCreateHandler(WorktreeCreateHandlerBase):
         admin = WorktreeCreateHandler._admin_dir(cwd, path)
         if admin is not None and WorktreeCreateHandler._holds_token(cwd, path, token):
             try:
-                (admin / _UNDO_TOKEN_FILE).unlink(missing_ok=True)
+                (admin / _UNDO_MARKER_FILE).unlink(missing_ok=True)
             except OSError as exc:
                 log_and_continue(logger, exc, reason="the undo token could not be removed")
 

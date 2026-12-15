@@ -2624,8 +2624,11 @@ _PATTERN_FIRST_COMMANDS: Final = frozenset(
 _SEGMENT_END_SEPARATORS: Final = ("||", "&&", ";", "|", "\n")
 _ASSIGNMENT_WORD: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # ``NAME=value`` words in front of a command whose value holds nothing but plain characters.
+# The value and its trailing blanks are read possessively. The two classes share no
+# character, so giving one back could never find a match; reading them possessively
+# says so to the engine and leaves no ambiguous backtracking path.
 _PLAIN_LEADING_ASSIGNMENTS: Final = re.compile(
-    r"""\A\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\]*\s+)+"""
+    r"""\A\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\]*+\s++)+"""
 )
 # Stands for a closed ``$(...)`` in a rebuilt segment: a word bash expands, so it names no command.
 _SUBSTITUTION_WORD: Final = "$SUBSTITUTION"

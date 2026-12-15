@@ -41,7 +41,9 @@ Exit codes:
 from __future__ import annotations
 
 import json
+import shutil
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -116,6 +118,40 @@ def load_corpus(corpus_path: Path) -> list[dict[str, object]]:
 def _text(row: dict[str, object], key: str) -> str:
     value = row.get(key)
     return "" if value is None else str(value).strip()
+
+
+#: The branch the fixture repo checks out, so guards that read HEAD see a branch.
+_FIXTURE_BRANCH: Final[str] = "work/corpus-fixture"
+#: The fixture's origin: the project context requires one, and it is never contacted.
+_FIXTURE_ORIGIN: Final[str] = "https://example.invalid/fixture.git"
+
+
+def attached_fixture_repo(parent: Path, source_root: Path = _REPO_ROOT) -> Path:
+    """Build a repo under ``parent`` that carries ``source_root``'s daemon config and
+    has a branch checked out, and return its path.
+
+    The chain is judged here rather than in the checkout running the check: some
+    guards read HEAD, and a CI checkout is detached, so a verdict taken there would
+    describe the runner's checkout instead of the daemon.
+    """
+    from claude_code_hooks_daemon.utils.git_repo import run_git
+
+    repo = parent / "repo"
+    (repo / ".claude").mkdir(parents=True)
+    shutil.copy(source_root / ".claude" / "hooks-daemon.yaml", repo / ".claude")
+    env = {"HOME": str(repo), "GIT_CEILING_DIRECTORIES": str(parent), "GIT_CONFIG_NOSYSTEM": "1"}
+    identity = ("-c", "user.name=corpus", "-c", "user.email=corpus@example.invalid")
+    for step in (
+        ("init", "-q", "-b", "main"),
+        ("add", "."),
+        ("commit", "-q", "-m", "seed"),
+        ("remote", "add", "origin", _FIXTURE_ORIGIN),
+        ("switch", "-q", "-c", _FIXTURE_BRANCH),
+    ):
+        result = run_git(repo, *identity, *step, env=env)
+        if result.returncode != 0:
+            raise RuntimeError(f"fixture repo: git {step[0]} failed: {result.stderr.strip()}")
+    return repo
 
 
 def real_chain_verdict(repo_root: Path = _REPO_ROOT) -> VerdictFn:
@@ -273,7 +309,8 @@ def main() -> int:
         if arg == "--corpus" and index + 1 < len(args):
             corpus_path = Path(args[index + 1]).resolve()
 
-    violations = scan(corpus_path, real_chain_verdict())
+    with tempfile.TemporaryDirectory(prefix="corpus-fixture-") as scratch:
+        violations = scan(corpus_path, real_chain_verdict(attached_fixture_repo(Path(scratch))))
     counts = count_rows(corpus_path)
 
     # Keys are spelled out rather than spread from `counts`: the repo-wide

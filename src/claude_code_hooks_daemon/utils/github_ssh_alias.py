@@ -23,14 +23,17 @@ from __future__ import annotations
 import logging
 import os
 import re
-import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import (
+    GIT_TIMED_OUT,
+    PROCESS_UNAVAILABLE,
+    run_git,
+    run_ssh_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,27 +81,13 @@ def ssh_config_hostname(host: str) -> str | None:
     Runs ``ssh -G <host>``, which prints the resolved configuration and opens no
     connection. A missing ``ssh``, a timeout or a non-zero exit reads as None.
     """
-    try:
-        result = subprocess.run(
-            ["ssh", "-G", host],
-            capture_output=True,
-            text=True,
-            timeout=_SSH_CONFIG_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="an unreadable ssh config leaves the host as written, which gh refuses",
-        )
-        return None
+    result = run_ssh_config(["ssh", "-G", host], timeout=_SSH_CONFIG_TIMEOUT_SECONDS)
     if result.returncode != 0:
-        log_and_continue(
-            logger,
-            subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr),
-            reason=f"ssh -G {host} exited {result.returncode} ({result.stderr.strip()[:200]}), "
-            "so the host stays as written, which gh refuses",
+        logger.warning(
+            "ssh -G %s exited %d (%s), so the host stays as written, which gh refuses",
+            host,
+            result.returncode,
+            result.stderr.strip()[:200],
         )
         return None
     for line in result.stdout.splitlines():
@@ -165,21 +154,15 @@ def _ssh_resolved(
     if port is not None:
         argv += ["-p", port]
     argv += ["--", host]
-    try:
-        result = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=_SSH_CONFIG_TIMEOUT_SECONDS,
-            check=False,
+    result = run_ssh_config(argv, timeout=_SSH_CONFIG_TIMEOUT_SECONDS)
+    if result.returncode in (GIT_TIMED_OUT, PROCESS_UNAVAILABLE):
+        logger.warning(
+            "ssh -G could not run (%s), so the host is refused as unjudgeable", result.stderr
         )
-    except (OSError, subprocess.SubprocessError) as exc:
-        log_and_continue(
-            logger, exc, reason="ssh -G could not run, so the host is refused as unjudgeable"
-        )
-        if isinstance(exc, subprocess.TimeoutExpired):
+        if result.returncode == GIT_TIMED_OUT:
             return RefusedHost("ssh -G timed out")
-        return RefusedHost(f"ssh could not be run ({type(exc).__name__})")
+        error_type = result.stderr.partition(":")[0]
+        return RefusedHost(f"ssh could not be run ({error_type})")
     if result.returncode != 0:
         return _refuse(host, f"ssh -G exited {result.returncode}")
     values: dict[str, str] = {}

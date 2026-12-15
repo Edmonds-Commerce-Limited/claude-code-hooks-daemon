@@ -114,7 +114,7 @@ def resolve_secret_word_list_path(configured_path: str | None, project_root: Pat
     return project_root / relative
 
 
-def describe_secret_word_list_degradation(configured_path: str | None) -> str | None:
+def describe_word_list_path_degradation(configured_path: str | None) -> str | None:
     """Describe the silent absolute/home-relative-path degrade, for a human-visible report.
 
     ``resolve_secret_word_list_path`` treats an absolute or home-relative
@@ -131,9 +131,10 @@ def describe_secret_word_list_degradation(configured_path: str | None) -> str | 
             ``None``/empty when nothing was configured.
 
     Returns:
-        A human-readable advisory naming the ignored value and the default
-        it was replaced by, or ``None`` when nothing was configured or the
-        configured value is a plain repository-relative path (no degrade).
+        A human-readable advisory naming what kind of path was ignored and the
+        default it was replaced by, or ``None`` when nothing was configured or
+        the configured value is a plain repository-relative path (no degrade).
+        The configured value itself is never echoed: only its kind is named.
     """
     if not configured_path:
         return None
@@ -145,8 +146,14 @@ def describe_secret_word_list_degradation(configured_path: str | None) -> str | 
     try:
         normalise_repo_relative_path(configured_path, "secret_word_list_path")
     except ValueError:
+        if configured_path.startswith("~"):
+            kind = "home-relative"
+        elif Path(configured_path).is_absolute():
+            kind = "absolute"
+        else:
+            kind = "outside the repository"
         return (
-            f"secret_word_list_path {configured_path!r} is not repository-relative "
+            f"secret_word_list_path is {kind}, not repository-relative, "
             f"and was IGNORED -- secret-term blocking falls back to the default "
             f"{DEFAULT_SECRET_WORD_LIST_PATH!r}, which likely does not exist on this repo. "
             f"Move the word list under the repository (or use the {{REPO_ROOT}} token) "

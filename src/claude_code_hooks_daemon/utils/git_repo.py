@@ -166,15 +166,20 @@ class IsolatedGitEnv(Mapping[str, str]):
         return len(self._values)
 
 
-#: Reported when git could not be run at all (absent binary). Mirrors the
-#: shell's "command not found" so callers branching on ``returncode`` need no
+#: Reported when git (or ``ssh -G``) could not be run at all (absent binary). Mirrors
+#: the shell's "command not found" so callers branching on ``returncode`` need no
 #: special case for it.
-_GIT_UNAVAILABLE: Final[int] = 127
+PROCESS_UNAVAILABLE: Final[int] = 127
+_GIT_UNAVAILABLE: Final[int] = PROCESS_UNAVAILABLE
 
 #: Reported when git ran out of time. Mirrors ``timeout(1)``'s status, and is
 #: its own value so a gate that fails closed can tell "retry, the host is
 #: loaded" from "git is absent or said no" (ledger 00474 N346).
 GIT_TIMED_OUT: Final[int] = 124
+
+_SSH: Final[str] = "ssh"
+#: ``ssh -G`` prints the resolved configuration for a host and connects to nothing.
+_SSH_PRINT_CONFIG: Final[str] = "-G"
 
 #: What running git can raise (non-zero exit, timeout, missing binary), so callers need not import subprocess.
 GIT_COMMAND_ERRORS: Final[tuple[type[BaseException], ...]] = (OSError, subprocess.SubprocessError)
@@ -458,7 +463,32 @@ def _spawn_git(
     child_env: Mapping[str, str],
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git -C <cwd> <args>``; a failure to run is reported, never raised."""
-    argv = _git_argv(cwd, args)
+    return _spawn(_git_argv(cwd, args), stdin_text, timeout, child_env)
+
+
+def run_ssh_config(argv: Sequence[str], *, timeout: float) -> GitResult:
+    """Run an ``ssh -G`` configuration read, which prints settings and opens no connection.
+
+    It shares git's one spawn site, so it never raises: a timeout is ``GIT_TIMED_OUT``
+    and an ssh that cannot run is ``PROCESS_UNAVAILABLE``, with the error's type
+    leading ``stderr``. It inherits the caller's environment, as ssh needs its own.
+
+    Raises:
+        ValueError: If ``argv`` is not an ``ssh`` call carrying ``-G``; this runs
+            nothing else.
+    """
+    if not argv or argv[0] != _SSH or _SSH_PRINT_CONFIG not in argv:
+        raise ValueError(f"run_ssh_config only runs `ssh ... -G ...`, not {list(argv)!r}")
+    return _spawn(list(argv), None, timeout, None)
+
+
+def _spawn(
+    argv: list[str],
+    stdin_text: str | None,
+    timeout: float,
+    child_env: Mapping[str, str] | None,
+) -> subprocess.CompletedProcess[str]:
+    """The one place this module starts a process; a failure to run is reported, never raised."""
     try:
         return subprocess.run(  # nosec B603 B607 — fixed argv, no shell, trusted binary
             argv,
@@ -473,7 +503,9 @@ def _spawn_git(
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", str(exc))
     except (OSError, subprocess.SubprocessError) as exc:
-        return subprocess.CompletedProcess(argv, _GIT_UNAVAILABLE, "", str(exc))
+        return subprocess.CompletedProcess(
+            argv, PROCESS_UNAVAILABLE, "", f"{type(exc).__name__}: {exc}"
+        )
 
 
 #: Bytes read from a streamed git listing at a time.

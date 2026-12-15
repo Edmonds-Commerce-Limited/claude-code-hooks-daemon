@@ -27,10 +27,17 @@ from tests.support.real_repo_fence import (
 
 _REAL_CHECKOUT = Path(__file__).resolve().parents[2]
 
+#: A wait for a thread that has been told to finish: generous, it is only a hang guard.
+_FINISHING_THREAD_SECONDS = 30.0
+#: A join when no hygiene thread exists, so it returns at once whatever the bound.
+_NOTHING_TO_JOIN_SECONDS = 1.0
+#: A deliberately short join of a thread that will NOT finish, to see it reported stuck.
+_STUCK_THREAD_PROBE_SECONDS = 0.05
+
 
 def _hold(release: threading.Event) -> HandoverRemoval:
     """A hygiene step that blocks until ``release`` is set."""
-    release.wait(timeout=30)
+    release.wait(timeout=_FINISHING_THREAD_SECONDS)
     return HandoverRemoval()
 
 
@@ -38,14 +45,14 @@ class TestJoinHygieneThreads:
     """A hygiene thread must not outlive the test that started it."""
 
     def test_no_thread_means_nothing_stuck(self) -> None:
-        assert join_hygiene_threads(timeout=1) == []
+        assert join_hygiene_threads(timeout=_NOTHING_TO_JOIN_SECONDS) == []
 
     def test_a_thread_that_finishes_is_joined(self) -> None:
         release = threading.Event()
         thread = threading.Thread(target=release.wait, name=HYGIENE_THREAD_NAME, daemon=True)
         thread.start()
         release.set()
-        assert join_hygiene_threads(timeout=30) == []
+        assert join_hygiene_threads(timeout=_FINISHING_THREAD_SECONDS) == []
         assert not thread.is_alive()
 
     def test_a_thread_that_will_not_finish_is_reported(self) -> None:
@@ -53,10 +60,12 @@ class TestJoinHygieneThreads:
         thread = threading.Thread(target=release.wait, name=HYGIENE_THREAD_NAME, daemon=True)
         thread.start()
         try:
-            assert join_hygiene_threads(timeout=0.05) == [HYGIENE_THREAD_NAME]
+            assert join_hygiene_threads(timeout=_STUCK_THREAD_PROBE_SECONDS) == [
+                HYGIENE_THREAD_NAME
+            ]
         finally:
             release.set()
-            thread.join(timeout=30)
+            thread.join(timeout=_FINISHING_THREAD_SECONDS)
 
     def test_a_test_that_patches_the_clock_is_not_failed_at_teardown(
         self, monkeypatch: pytest.MonkeyPatch
@@ -68,22 +77,22 @@ class TestJoinHygieneThreads:
 
         monkeypatch.setattr("time.monotonic", _no_clock)
         monkeypatch.setattr("time.time", _no_clock)
-        assert join_hygiene_threads(timeout=1) == []
+        assert join_hygiene_threads(timeout=_NOTHING_TO_JOIN_SECONDS) == []
         release = threading.Event()
         thread = threading.Thread(target=release.wait, name=HYGIENE_THREAD_NAME, daemon=True)
         thread.start()
         release.set()
-        assert join_hygiene_threads(timeout=30) == []
+        assert join_hygiene_threads(timeout=_FINISHING_THREAD_SECONDS) == []
 
     def test_other_threads_are_left_alone(self) -> None:
         release = threading.Event()
         thread = threading.Thread(target=release.wait, name="something-else", daemon=True)
         thread.start()
         try:
-            assert join_hygiene_threads(timeout=0.05) == []
+            assert join_hygiene_threads(timeout=_STUCK_THREAD_PROBE_SECONDS) == []
         finally:
             release.set()
-            thread.join(timeout=30)
+            thread.join(timeout=_FINISHING_THREAD_SECONDS)
 
 
 class TestActingGit:
@@ -200,7 +209,7 @@ class TestInstalledFence:
             target=runner.kick, args=(_REAL_CHECKOUT, BranchesConfig()), daemon=True
         )
         thread.start()
-        thread.join(timeout=30)
+        thread.join(timeout=_FINISHING_THREAD_SECONDS)
         assert len(installed_fence().drain()) == 1
 
     def test_a_background_hygiene_run_is_started_on_a_named_thread(
@@ -214,7 +223,7 @@ class TestInstalledFence:
             assert [t.name for t in threading.enumerate()].count(HYGIENE_THREAD_NAME) >= 1
         finally:
             release.set()
-            assert join_hygiene_threads(timeout=30) == []
+            assert join_hygiene_threads(timeout=_FINISHING_THREAD_SECONDS) == []
 
     def test_an_acting_git_command_on_the_real_checkout_is_refused(self) -> None:
         """A branch delete through the daemon's git runner never runs here."""

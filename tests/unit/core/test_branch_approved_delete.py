@@ -51,6 +51,8 @@ from claude_code_hooks_daemon.utils.teamchat_seat import (
 )
 from tests.support.git_fixtures import git_setup_timeout, run_git
 
+#: How long the race test waits for each worker process's result and exit; a hang guard.
+_WORKER_SECONDS = 60.0
 EVENT_ID = "$" + "A" * 43
 OTHER_EVENT_ID = "$" + "B" * 43
 CITE = ApprovalCite("team-a", EVENT_ID)
@@ -626,9 +628,9 @@ def test_two_processes_cannot_both_consume_one_approval(tmp_path: Path) -> None:
     ]
     for worker in workers:
         worker.start()
-    outcomes = [outcome for _ in workers for outcome in results.get(timeout=60)]
+    outcomes = [outcome for _ in workers for outcome in results.get(timeout=_WORKER_SECONDS)]
     for worker in workers:
-        worker.join(timeout=60)
+        worker.join(timeout=_WORKER_SECONDS)
     assert outcomes.count(LedgerOutcome.CONSUMED.value) == count
     assert outcomes.count(LedgerOutcome.ALREADY_USED.value) == count
     recorded = json.loads((tmp_path / approved.LEDGER_FILE_NAME).read_text(encoding="utf-8"))

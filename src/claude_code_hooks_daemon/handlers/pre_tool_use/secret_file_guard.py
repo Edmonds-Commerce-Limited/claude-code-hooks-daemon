@@ -64,6 +64,7 @@ import os
 import re
 import textwrap
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -311,8 +312,11 @@ _UNCERTAIN_READ_ROOT_CAUSE: Final[str] = (
     "words, an ordinary `*`/`?`/`[...]` glob, and a plain `bash -c` for a nested shell."
 )
 #: A directory change whose operand is built at run time (`cd "$R"`, `tar -C "${R}"`).
+#: Each option word and its trailing blanks are read possessively. The two classes
+#: share no character, so giving one back could never find a match; reading them
+#: possessively says so to the engine and leaves no ambiguous backtracking path.
 _COMPUTED_CHDIR_RE: Final[re.Pattern[str]] = re.compile(
-    r"""(?:(?<![\w./-])(?P<kw>cd|pushd)\s+(?:-\S+\s+)*|(?<!\S)(?P<opt>-[CD])\s*"""
+    r"""(?:(?<![\w./-])(?P<kw>cd|pushd)\s+(?:-\S++\s++)*|(?<!\S)(?P<opt>-[CD])\s*"""
     r"""|(?P<long>--directory|--chdir)[=\s])[^\s;&|]*[$`][^\s;&|]*"""
 )
 #: An option word (``-cf``, ``-h``): the scan reads a letter of a cluster as a word of its own.
@@ -760,7 +764,48 @@ def _first_literal_is_shell_interpreter(span_literals: list[str]) -> bool:
     return basename in _SHELL_INTERPRETER_NAMES
 
 
-_QUOTED_STRING_RE: Final[re.Pattern[str]] = re.compile(r"""(['"])((?:\\.|(?!\1).)*)\1""", re.DOTALL)
+_QUOTE_CHARACTERS: Final[tuple[str, ...]] = ("'", '"')
+_ESCAPE_CHARACTER: Final[str] = "\\"
+
+
+def _closing_quote_ends(text: str, quote: str) -> list[int | None]:
+    """For each index, one past the quote that closes a body read from there, else None.
+
+    A body reads a backslash and the character after it as one escape, and falls back
+    to the backslash alone when no closing quote follows that reading; a quote it meets
+    otherwise closes it. Filled right to left, so each index is decided once. The two
+    padding slots past the end stay None, so a trailing backslash is read as itself.
+    """
+    ends: list[int | None] = [None] * (len(text) + 2)
+    for index in range(len(text) - 1, -1, -1):
+        char = text[index]
+        if char == quote:
+            ends[index] = index + 1
+        elif char == _ESCAPE_CHARACTER and ends[index + 2] is not None:
+            ends[index] = ends[index + 2]
+        else:
+            ends[index] = ends[index + 1]
+    return ends
+
+
+def _quoted_string_bodies(text: str) -> Iterator[str]:
+    """Each single- or double-quoted string's body in ``text``, left to right, never overlapping.
+
+    Linear in ``len(text)``: the closing position for every start is computed once per
+    quote character, never by backtracking.
+    """
+    ends = {quote: _closing_quote_ends(text, quote) for quote in _QUOTE_CHARACTERS}
+    position = 0
+    while position < len(text):
+        quote_ends = ends.get(text[position])
+        end = None if quote_ends is None else quote_ends[position + 1]
+        if end is None:
+            position += 1
+            continue
+        yield text[position + 1 : end - 1]
+        position = end
+
+
 _BACKTICK_STRING_RE: Final[re.Pattern[str]] = re.compile(r"`((?:\\.|[^`\\])*)`", re.DOTALL)
 _PERCENT_LITERAL_DELIMITERS: Final[dict[str, str]] = {
     "{": "}",
@@ -869,10 +914,10 @@ def _call_span(content: str, call_open: int) -> str:
 def _quoted_literals_in_span(span: str, *, limit: int) -> list[str]:
     """Every quoted-string literal inside ``span``, decoded, capped at ``limit``."""
     literals: list[str] = []
-    for match in _QUOTED_STRING_RE.finditer(span):
+    for body in _quoted_string_bodies(span):
         if len(literals) >= limit:
             break
-        literals.append(_decode_simple_escapes(match.group(2)))
+        literals.append(_decode_simple_escapes(body))
     return literals
 
 

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.worktree_reaping import (
     WorktreeState,
     collect_worktree_states,
@@ -127,7 +128,10 @@ def test_an_unreadable_remote_keeps_the_worktree(setup: Setup) -> None:
 def test_unique_commit_reason_counts_a_tracking_ref_only_at_the_live_tip(setup: Setup) -> None:
     setup.rewind_origin()
     live = unique_commit_reason(
-        setup.work, setup.tree, timeout=30, live_heads_fn=lambda _remote: {"main": setup.base}
+        setup.work,
+        setup.tree,
+        timeout=Timeout.GIT_WORKTREE,
+        live_heads_fn=lambda _remote: {"main": setup.base},
     )
     assert live is not None
     assert setup.x in live
@@ -135,7 +139,7 @@ def test_unique_commit_reason_counts_a_tracking_ref_only_at_the_live_tip(setup: 
 
 def test_unique_commit_reason_with_an_unread_remote_holds_nothing(setup: Setup) -> None:
     reason = unique_commit_reason(
-        setup.work, setup.tree, timeout=30, live_heads_fn=lambda _remote: None
+        setup.work, setup.tree, timeout=Timeout.GIT_WORKTREE, live_heads_fn=lambda _remote: None
     )
     assert reason is not None
     assert setup.x in reason
@@ -143,7 +147,10 @@ def test_unique_commit_reason_with_an_unread_remote_holds_nothing(setup: Setup) 
 
 def test_unique_commit_reason_accepts_a_tracking_ref_at_the_live_tip(setup: Setup) -> None:
     reason = unique_commit_reason(
-        setup.work, setup.tree, timeout=30, live_heads_fn=lambda _remote: {"main": setup.x}
+        setup.work,
+        setup.tree,
+        timeout=Timeout.GIT_WORKTREE,
+        live_heads_fn=lambda _remote: {"main": setup.x},
     )
     assert reason is None
 
