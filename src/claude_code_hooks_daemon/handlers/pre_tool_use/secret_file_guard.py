@@ -312,8 +312,9 @@ _UNCERTAIN_READ_ROOT_CAUSE: Final[str] = (
     "words, an ordinary `*`/`?`/`[...]` glob, and a plain `bash -c` for a nested shell."
 )
 #: A directory change whose operand is built at run time (`cd "$R"`, `tar -C "${R}"`).
-#: Each option word and its trailing blanks are read possessively: the two classes
-#: share no character, so giving one back never finds a match, and the scan stays linear.
+#: Each option word and its trailing blanks are read possessively. The two classes
+#: share no character, so giving one back could never find a match; reading them
+#: possessively says so to the engine and leaves no ambiguous backtracking path.
 _COMPUTED_CHDIR_RE: Final[re.Pattern[str]] = re.compile(
     r"""(?:(?<![\w./-])(?P<kw>cd|pushd)\s+(?:-\S++\s++)*|(?<!\S)(?P<opt>-[CD])\s*"""
     r"""|(?P<long>--directory|--chdir)[=\s])[^\s;&|]*[$`][^\s;&|]*"""
@@ -772,14 +773,15 @@ def _closing_quote_ends(text: str, quote: str) -> list[int | None]:
 
     A body reads a backslash and the character after it as one escape, and falls back
     to the backslash alone when no closing quote follows that reading; a quote it meets
-    otherwise closes it. Filled right to left, so each index is decided once.
+    otherwise closes it. Filled right to left, so each index is decided once. The two
+    padding slots past the end stay None, so a trailing backslash is read as itself.
     """
     ends: list[int | None] = [None] * (len(text) + 2)
     for index in range(len(text) - 1, -1, -1):
         char = text[index]
         if char == quote:
             ends[index] = index + 1
-        elif char == _ESCAPE_CHARACTER and ends[index + 2] is not None and index + 1 < len(text):
+        elif char == _ESCAPE_CHARACTER and ends[index + 2] is not None:
             ends[index] = ends[index + 2]
         else:
             ends[index] = ends[index + 1]

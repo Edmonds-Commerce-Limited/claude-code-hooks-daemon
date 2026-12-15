@@ -1,7 +1,8 @@
-"""The leading-assignment pattern runs in linear time and keeps its exact matches.
+"""The leading-assignment pattern keeps its exact matches and stays fast on long input.
 
-Expected values were recorded from the earlier implementation; long inputs must
-finish inside a small, load-scaled bound.
+Expected values were recorded from the earlier implementation. The long-input test
+is a bound, not a regression detector: the earlier form was also fast on CPython,
+and the possessive form exists so no engine has an ambiguous path to backtrack.
 """
 
 from __future__ import annotations

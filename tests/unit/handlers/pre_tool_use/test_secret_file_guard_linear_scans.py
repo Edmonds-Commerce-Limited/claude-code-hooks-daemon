@@ -2,7 +2,9 @@
 
 The computed-directory-change pattern and the quoted-string reader are checked on a
 fixed table whose expected values were recorded from the earlier implementation, and
-on long inputs that must finish inside a small, load-scaled bound.
+on long inputs that must finish inside a small, load-scaled bound. Only the
+quoted-string bound separates the old and new forms (the old reader backtracked
+exponentially); the directory-change bound guards against a future regression.
 """
 
 from __future__ import annotations
