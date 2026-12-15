@@ -113,8 +113,15 @@ NO_CWDS_NOTE = (
 def liveness_unknown_reason(inputs: LivenessInputs) -> str:
     """Why the working-directory liveness signal proves nothing this sweep, or ''.
 
-    Empty cwds (no ``/proc``, another pid namespace) or any unreadable pid
-    means "no process sits in the entry" was never established (F-BYPS low).
+    Empty cwds (no ``/proc``, another pid namespace) or an unreadable pid that
+    may hold more than our privileges means "no process sits in the entry" was
+    never established (F-BYPS low). An unreadable plain process of our own
+    (``unreadable_own_pids``) does not: on a desktop host our own non-dumpable
+    agents are always there, so treating one as unknown held every entry for
+    ever and the disk filled (GitHub #617, #732). Such a process is named in a
+    note (:func:`unreadable_pids_note`) and an entry only it could be working
+    in is protected by its expiry age alone, as across a container boundary
+    (#652).
     """
     if not inputs.cwds:
         return NO_CWDS_NOTE
@@ -125,6 +132,17 @@ def liveness_unknown_reason(inputs: LivenessInputs) -> str:
             f"first pid {inputs.unreadable_pids[0]}"
         )
     return ""
+
+
+def unreadable_pids_note(inputs: LivenessInputs) -> str:
+    """The note naming each plain process of our own whose working directory could not be read."""
+    if not inputs.unreadable_own_pids:
+        return ""
+    pids = ", ".join(str(pid) for pid in inputs.unreadable_own_pids)
+    return (
+        f"{len(inputs.unreadable_own_pids)} unprivileged process(es) of this user could not "
+        f"be read (pid {pids}): an entry only they work in is protected by its expiry age alone"
+    )
 
 
 #: Table order: what needs a human first, what is in use last.
@@ -499,9 +517,11 @@ def _run(
     if container is None and inputs.skipped_other_users:
         notes.append(
             f"{inputs.skipped_other_users} process(es) of other users could not be read and "
-            "were skipped (an entry only they work in can be judged idle and deleted), "
-            "and only our own user's unreadable processes leave liveness unknown"
+            "were skipped (an entry only they work in can be judged idle and deleted)"
         )
+    unreadable_note = unreadable_pids_note(inputs)
+    if container is None and unreadable_note:
+        notes.append(unreadable_note)
     if any(birth is None for birth in births.values()):
         # The filesystem reports no birth time for some entry: said once for all of them.
         notes.append(NO_BIRTH_NOTE)
@@ -1111,7 +1131,7 @@ def _judge_entry(
     proposal = propose(
         name,
         kind=stats.kind,
-        size=stats.bytes,
+        size=stats.apparent_bytes,
         verdict=judgement.verdict,
         protection=_protection(judgement.verdict, repos, git.tracked),
         plans=filing.plans,

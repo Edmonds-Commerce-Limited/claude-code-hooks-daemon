@@ -37,8 +37,12 @@ DEFAULT_SHARED_READING_SECONDS = 1.0
 def liveness_unknown(reading: ProcessCwdReading, background: BackgroundRecords) -> str:
     """Why nothing can be concluded from ``reading`` and ``background``; "" when it can.
 
-    An unreadable pid, an empty process map or unreadable background records
-    each leave liveness unknown, which every caller reads as "in use".
+    An unreadable pid that may hold more than our privileges, an empty process
+    map or unreadable background records each leave liveness unknown, which
+    every caller reads as "in use". An unreadable plain process of our own
+    (``reading.unreadable_own``) does not: the sweep's own rule
+    (``scratch_sweep.liveness_unknown_reason``, GitHub #617/#732) protects an
+    entry only such a process could be in by its age.
     """
     if background.error:
         return background.error
@@ -62,8 +66,8 @@ def entry_in_use(
     ``root`` must be the resolved scratch root (process working directories are
     resolved). Both ``<root>/<name>`` and ``<root>/.sweeping-<name>`` count, as a
     working directory or as a file held open by a descriptor or a map. An
-    unreadable pid, an empty process map or unreadable background records are
-    all "live": liveness is then unknown (:func:`liveness_unknown`).
+    empty process map or unreadable background records are "live": liveness
+    is then unknown (:func:`liveness_unknown`).
     """
     if liveness_unknown(reading, background):
         return True

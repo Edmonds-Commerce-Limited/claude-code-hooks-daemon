@@ -33,6 +33,9 @@ ROOT_IGNORE_FILE = ".gitignore"
 
 _NANOSECONDS = 1_000_000_000
 
+#: ``st_blocks`` counts 512-byte units whatever the filesystem's block size.
+_BLOCK_BYTES = 512
+
 
 class NodeKind(enum.Enum):
     """What one inode in an entry is, from ``lstat`` alone."""
@@ -68,6 +71,8 @@ class EntryStats:
     directories: int = 0
     files: int = 0
     bytes: int = 0
+    #: Sum of every leaf's apparent size: what git would store if the entry were filed.
+    apparent_bytes: int = 0
     #: Newest mtime of any inode; an mtime after ``now`` counts as that inode's ctime.
     newest_mtime_ns: int = 0
     #: Newest ctime of any inode, as read: it moves when a write keeps the old mtime
@@ -234,7 +239,10 @@ class _Walk:
 
     def _record_leaf(self, rel: str, kind: NodeKind, info: os.stat_result) -> None:
         self.stats.nodes.append(Node(rel, kind, info.st_size))
-        self.stats.bytes += info.st_size
+        # Disk use, not apparent size: a sparse file's holes take no space, and
+        # counting them held the bytes cap at block over almost-empty disk (#732).
+        self.stats.bytes += info.st_blocks * _BLOCK_BYTES
+        self.stats.apparent_bytes += info.st_size
         if kind is NodeKind.SPECIAL:
             self._specials.append(rel)
         else:
