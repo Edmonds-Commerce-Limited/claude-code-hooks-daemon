@@ -68,6 +68,7 @@ def test_closer_view_work_is_linear_in_the_body(
     assert cost.characters <= 3 * len(text)
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("lines", [8_000, 20_000])
 def test_long_continued_quoted_body_scans_quickly(lines: int) -> None:
     text = _fed_body(lines)
@@ -113,6 +114,7 @@ def test_body_loop_checks_the_evaluation_deadline() -> None:
         scan_heredocs(text)
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("lines", [8_000, 20_000])
 def test_guard_denies_a_long_continued_fed_body_in_bounded_time(project: Path, lines: int) -> None:
     # The continued run ends on its own line, so the read is a command of its own.
@@ -122,6 +124,7 @@ def test_guard_denies_a_long_continued_fed_body_in_bounded_time(project: Path, l
     assert time.monotonic() - start < scaled_cpu_seconds(8)
 
 
+@pytest.mark.perf_sweep
 def test_read_joined_into_a_continued_echo_is_only_echoed(project: Path) -> None:
     # Every line joins the next, so the last one is an echo argument, not a read.
     start = time.monotonic()
