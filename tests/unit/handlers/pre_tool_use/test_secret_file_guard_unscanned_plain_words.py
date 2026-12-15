@@ -133,6 +133,16 @@ def test_issue_607_symptom_1_the_script_dir_header_is_writable(project: Project)
     assert not _script_denied(project, content)
     text = _script_warning(project, content)
     if project.built:
+        # With the link index built the scan judges the whole script and finds
+        # nothing protected: the handler does not match, a clean allow, not a warning.
+        path = str(project.root / "scripts" / "newtool.bash")
+        assert not SecretFileGuardHandler().matches(
+            {
+                "tool_name": "Write",
+                "tool_input": {"file_path": path, "content": content},
+                "cwd": str(project.root),
+            }
+        )
         assert text is None
     else:
         assert text is not None
