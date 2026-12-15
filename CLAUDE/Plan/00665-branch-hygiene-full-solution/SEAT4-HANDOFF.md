@@ -85,7 +85,7 @@ Two independent whole-tree sweeps classified every "is this commit held" site: l
 
 ## Next
 
-1. After 05:30Z: push `035b6c226` on the coordinator's word, telling .2 first. Answer .2's base-vs-ours timing and any lane findings; tell the coordinator and .2 before any push to the fix branch.
+1. `035b6c226` was pushed at 05:32Z on the coordinator's 03:58Z word, and .2 and the coordinator were told. .2 merges it `--no-ff` and re-runs `test_run_test_matrix` plus unit-tooling in its venv. Answer that result and any lane findings; tell the coordinator and .2 before any further push to the fix branch.
 2. Morning list (for the coordinator to put to the owner): whether Read and NotebookEdit should deny when the guard cannot judge the call (commit `feb4efb0c`, reverted), and whether #516's Write/Edit carve-out from A1 had the owner's approval (none found on record).
 3. After the release: the M3 deletes (Q23/Q25), and the scratch sweep through `housekeeping --run scratch-sweep-apply` only.
 4. Once 3.80.0 is installed, file the issue for the unused `PR_STATE_OPEN` constant in `core/gh_delete_routes.py`.
