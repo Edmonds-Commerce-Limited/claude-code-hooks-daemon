@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.core.git_long_options import (
 )
 from claude_code_hooks_daemon.core.ref_names import (
     RefArguments,
+    UnreadableRefError,
     branch_of_ref,
     destination_branch,
     literal_branch_of_ref,
@@ -359,7 +360,10 @@ def _judge(directory: Path, reset: _Reset) -> str | None:
     """Why ``reset`` is refused, or None when it creates the branch or fast-forwards it."""
     branch = reset.branch
     if reset.destination:
-        resolved = destination_branch(directory, branch)
+        try:
+            resolved = destination_branch(directory, branch)
+        except UnreadableRefError as exc:
+            raise _Unresolved(str(exc)) from exc
         if resolved is None:
             return None
         branch = resolved

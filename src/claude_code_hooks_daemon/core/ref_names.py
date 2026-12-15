@@ -22,6 +22,13 @@ _LONG_PREFIX: Final[str] = "--"
 _SHORT_PREFIX: Final[str] = "-"
 #: ``git symbolic-ref`` / ``git update-ref`` short options that take a value (``-m``).
 _MESSAGE_LETTERS: Final[str] = "m"
+#: ``git show-ref --verify --quiet`` exits 1 for a ref that does not exist; any other
+#: non-zero result (a timeout, a broken repository) says nothing about the ref.
+_REF_ABSENT: Final[int] = 1
+
+
+class UnreadableRefError(Exception):
+    """A ref-existence check failed, so whether the ref exists is unknown."""
 
 
 def short_flag_letters(argument: str) -> frozenset[str]:
@@ -145,12 +152,19 @@ def destination_branch(directory: Path, destination: str) -> str | None:
     A bare ``x`` is the branch ``x`` unless only a tag ``x`` exists: git writes the branch
     when both exist and the source is a branch (reproduced), and writes the tag when no
     branch of that name does. A name that exists as neither is a new branch.
+
+    Raises ``UnreadableRefError`` when the branch check neither finds nor rules out the
+    branch: only git's own "absent" answer may let the destination read as a tag.
     """
     branch = branch_of_ref(destination)
     if branch is None or destination != branch:
         return branch
     has_branch = run_git(directory, "show-ref", "--verify", "--quiet", HEADS_PREFIX + branch)
+    if has_branch.returncode == 0:
+        return branch
+    if has_branch.returncode != _REF_ABSENT:
+        raise UnreadableRefError(f"whether branch `{branch}` exists could not be checked")
     has_tag = run_git(directory, "show-ref", "--verify", "--quiet", _TAGS_PREFIX + branch)
-    if has_tag.returncode == 0 and has_branch.returncode != 0:
+    if has_tag.returncode == 0:
         return None
     return branch
