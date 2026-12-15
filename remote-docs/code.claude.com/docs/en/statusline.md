@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/statusline
-fetched_at: '2026-12-11T19:51:06.114576+00:00'
+fetched_at: '2026-12-15T15:57:50.970663+00:00'
 fidelity: converted
 source_sha256: 38a4cddd20897937fd4a5c96f192b04d537c8f8dec441a52e729b177de75c919
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid
