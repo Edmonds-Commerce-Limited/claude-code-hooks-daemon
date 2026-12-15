@@ -4,8 +4,10 @@
 ``gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<name>`` does the same, and
 ``gh pr close|merge <n> --delete-branch`` deletes the pull request's head. This
 module only READS those commands (and resolves the remote and the pull request
-head they act on); the merged proof they are held to is the one
-``git push --delete`` meets, applied by the destructive-git handler.
+head they act on). Like ``git push --delete``, each of these routes is refused as typed
+by the destructive-git handler, whatever its target, and the refusal points at
+``hooks-daemon delete-branch --remote-only <name>``, which proves the branch against the
+live remote and deletes only the proven tip.
 
 A command is judged as a WHOLE, never by where a ``gh`` word stands in it. When the
 raw text holds a ``gh`` token and any trigger token (see :data:`_TRIGGER_PATTERNS`),
