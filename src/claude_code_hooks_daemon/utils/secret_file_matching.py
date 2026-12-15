@@ -8657,6 +8657,40 @@ def _strip_leading_cd(command: str, patterns: tuple[str, ...]) -> str | None:
     return remainder.strip() or None
 
 
+#: Leading-assignment names that can steer what the consumer executes or which
+#: secret it reads (GitHub #728). Such an assignment is never looked past, so
+#: the exemption is withheld; every other plain assignment is transparent.
+#: Owner's threat model: accidents, not malice, so this names the families a
+#: careless command could trip, not every variable a program reads. Each entry
+#: is a name pattern (full match) and the reason it is here.
+EXECUTION_STEERING_ASSIGNMENTS: Final[tuple[tuple[str, str], ...]] = (
+    # GIT_CONFIG_* sets core.fsmonitor, core.pager and the like, which run a
+    # command; GIT_EXEC_PATH, GIT_SSH_COMMAND, GIT_DIR and the rest pick the
+    # program or the repository git acts on.
+    (r"GIT_\w*", "git reads its configuration and its programs from these"),
+    # The dynamic loader injects a library into whatever runs next.
+    (r"(?:LD|DYLD)_\w*", "the dynamic loader loads code named here"),
+    # A shell started by the consumer runs this file, or splits words on it.
+    (r"BASH_ENV|ENV|IFS|SHELL", "a shell the command starts runs or parses by this"),
+    # Which program a bare name runs.
+    (r"PATH", "it decides which program a bare command name runs"),
+    # Programs a consumer hands output or a file to.
+    (r"PAGER|MANPAGER|EDITOR|VISUAL", "a consumer runs the program named here"),
+    # Interpreter options and module paths load or run code before the program.
+    (r"PYTHON\w*|PERL\w*|RUBY\w*|NODE_OPTIONS", "the interpreter loads or runs code from this"),
+    # Ansible: a config file can set anything; plugin, library and module
+    # paths load code; the vault names choose another password source.
+    (
+        r"ANSIBLE_CONFIG|ANSIBLE_\w*_PLUGINS|ANSIBLE_LIBRARY|ANSIBLE_MODULE_UTILS"
+        r"|ANSIBLE_\w*PASSWORD_FILE|ANSIBLE_VAULT_IDENTITY\w*|ANSIBLE_VAULT_ID\w*",
+        "ansible loads code or reads another secret from this",
+    ),
+)
+_EXECUTION_STEERING_NAME: Final = re.compile(
+    "|".join(f"(?:{pattern})" for pattern, _reason in EXECUTION_STEERING_ASSIGNMENTS)
+)
+
+
 def _without_plain_leading_assignments(command: str, patterns: tuple[str, ...]) -> str | None:
     """``command`` past its leading ``NAME=value`` words, or None when a value is protected.
 
@@ -8665,14 +8699,17 @@ def _without_plain_leading_assignments(command: str, patterns: tuple[str, ...]) 
     <path>`` is the consumer shape the exemption is for. Only plain values are
     looked past (``_PLAIN_LEADING_ASSIGNMENTS``: no quote, ``$``, backtick or
     backslash); any other assignment leaves the command word unfound, so the
-    exemption is withheld. A value that is itself a protected path is a
-    mention outside flag position: None, never exempt.
+    exemption is withheld. A name that can steer execution
+    (``EXECUTION_STEERING_ASSIGNMENTS``) or a value that is itself a protected
+    path: None, never exempt.
     """
     found = _PLAIN_LEADING_ASSIGNMENTS.match(command)
     if found is None:
         return command
     for word in found.group(0).split():
-        value = word.split("=", maxsplit=1)[1]
+        name, value = word.split("=", maxsplit=1)
+        if _EXECUTION_STEERING_NAME.fullmatch(name):
+            return None
         if value and path_is_protected(value, patterns):
             return None
     return command[found.end() :]

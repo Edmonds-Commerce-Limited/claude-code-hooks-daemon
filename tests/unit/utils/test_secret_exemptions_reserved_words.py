@@ -139,6 +139,42 @@ class TestLeadingAssignmentsAreTransparent:
 
     @pytest.mark.parametrize(
         "prefix",
+        [
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=x ",
+            "GIT_EXEC_PATH=/x ",
+            "LD_PRELOAD=/x.so ",
+            "DYLD_INSERT_LIBRARIES=/x ",
+            "BASH_ENV=/x ",
+            "ENV=/x ",
+            "PATH=/x ",
+            "IFS=x ",
+            "PAGER=cat ",
+            "EDITOR=x ",
+            "SHELL=/x ",
+            "PYTHONPATH=/x ",
+            "PYTHONSTARTUP=/x ",
+            "PERL5OPT=x ",
+            "RUBYOPT=x ",
+            "NODE_OPTIONS=x ",
+            "ANSIBLE_CONFIG=/x ",
+            "ANSIBLE_ACTION_PLUGINS=/x ",
+            "ANSIBLE_LIBRARY=/x ",
+            "ANSIBLE_MODULE_UTILS=/x ",
+            "ANSIBLE_VAULT_PASSWORD_FILE=x ",
+            "ANSIBLE_VAULT_IDENTITY_LIST=x ",
+            "ANSIBLE_VAULT_ID_MATCH=1 ",
+            "ANSIBLE_WARNINGS_FATAL=0 LD_PRELOAD=/x.so ",
+        ],
+    )
+    @pytest.mark.parametrize("command", _EXEMPT)
+    def test_an_assignment_that_steers_execution_withholds_the_exemption(
+        self, prefix: str, command: str
+    ) -> None:
+        """A name that decides what runs, or which secret is read, is never looked past."""
+        assert sfm.is_exempt_invocation(prefix + command, _CONSUMERS) is False
+
+    @pytest.mark.parametrize(
+        "prefix",
         ['X="$(id)" ', "X=$HOME ", "X=`id` ", "X='a b' "],
         ids=["substitution", "expansion", "backtick", "quoted"],
     )
