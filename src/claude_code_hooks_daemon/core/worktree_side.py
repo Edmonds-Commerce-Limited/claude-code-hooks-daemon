@@ -922,7 +922,7 @@ LiveHeadsFn = Callable[[str], Mapping[str, str] | None]
 _REMOTES_PREFIX = "refs/remotes/"
 
 
-def _stale_tracking_refs(
+def stale_tracking_refs(
     repo: Path, timeout: float, live_heads_fn: LiveHeadsFn
 ) -> tuple[str, ...] | str:
     """The remote-tracking refs that are not at their remote's live tip, or why git failed.
@@ -1014,7 +1014,7 @@ def unique_commit_reason(
         return f"its HEAD, reflog or per-worktree refs could not be read ({exc})"
     if not commits:
         return None
-    stale = _stale_tracking_refs(repo, timeout, live_heads_fn)
+    stale = stale_tracking_refs(repo, timeout, live_heads_fn)
     if isinstance(stale, str):
         return stale
     listed = _rev_list_unheld(repo, commits, timeout, stale)
@@ -1042,7 +1042,7 @@ def _unheld_detached_heads(
     asked of git (:func:`_admin_commits`), then all go to ONE ``git rev-list``
     excluding every ref under ``refs/`` except the per-worktree namespaces
     (``--all`` would count the gone worktree's own HEAD) and the remote-tracking refs
-    that are not at their remote's live tip (:func:`_stale_tracking_refs`; an unread
+    that are not at their remote's live tip (:func:`stale_tracking_refs`; an unread
     remote holds nothing, so a commit only its refs reach spares the record). A record with a commit in
     the output is returned (path -> why), as is any git cannot answer for, and all
     of them when the rev-list fails or times out. Each is named in ``problems`` with the
@@ -1091,7 +1091,7 @@ def _unheld_detached_heads(
         from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
 
         step = budget.share(_AFTER_RECORDS_CALLS, "the reachability check")
-        stale = _stale_tracking_refs(repo, step, LiveReads(repo, timeout=step))
+        stale = stale_tracking_refs(repo, step, LiveReads(repo, timeout=step))
         if isinstance(stale, str):
             unheld.update(dict.fromkeys(commits, stale))
             problems.extend(f"{path} spared, not pruned: {why}" for path, why in unheld.items())
