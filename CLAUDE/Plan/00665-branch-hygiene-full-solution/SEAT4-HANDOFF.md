@@ -79,6 +79,10 @@ Two independent whole-tree sweeps classified every "is this commit held" site: l
 1. Answer audit pass 5 and .2's lane findings; tell the coordinator and .2 before any push to the fix branch.
 2. Morning list (for the coordinator to put to the owner): whether Read and NotebookEdit should deny when the guard cannot judge the call (commit `feb4efb0c`, reverted), and whether #516's Write/Edit carve-out from A1 had the owner's approval (none found on record).
 3. After the release: the M3 deletes (Q23/Q25), and the scratch sweep through `housekeeping --run scratch-sweep-apply` only.
+4. Once 3.80.0 is installed, file the issue for the unused `PR_STATE_OPEN` constant in `core/gh_delete_routes.py`.
+   - The fields are in `f2/n7-fields.json` in s2-g9 scratch.
+   - Tonight the issue gate refuses the citation, because 3.79.0 has no such file.
+   - The coordinator's ruling: don't remove the constant tonight.
 
 ## Known limits for the hand-over
 
