@@ -195,8 +195,11 @@ class TestContainerInUse:
 
     def test_unknown_liveness_holds(self) -> None:
         assert self.held(ProcessCwdReading({}, ())) is True
-        assert self.held(ProcessCwdReading({1: Path("/e")}, (4,))) is True
         assert self.held(QUIET, BackgroundRecords((), error="torn")) is True
+
+    def test_an_unreadable_pid_alone_does_not_hold_the_session(self) -> None:
+        """GitHub #617/#732: the session's children are protected by their age instead."""
+        assert self.held(ProcessCwdReading({1: Path("/e")}, (4,))) is False
 
 
 class TestSharedReading:
