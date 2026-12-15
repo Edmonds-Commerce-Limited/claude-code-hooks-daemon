@@ -38,6 +38,11 @@ def _now() -> float:
     return time.time()
 
 
+def _disk_use(*paths: Path) -> int:
+    """What the files take on disk: the bytes cap counts this, not apparent size (#732)."""
+    return sum(os.lstat(path).st_blocks * 512 for path in paths)
+
+
 class TestCounts:
     def test_a_directory_entry_is_counted(self, tree: ScratchTree) -> None:
         tree.file("e/a.txt", b"abc")
@@ -48,14 +53,28 @@ class TestCounts:
         assert stats.kind is NodeKind.DIRECTORY
         assert stats.directories == 2
         assert stats.files == 2
-        assert stats.bytes == 5
+        assert stats.bytes == _disk_use(tree.root / "e/a.txt", tree.root / "e/sub/b.txt")
 
     def test_a_loose_file_is_an_entry(self, tree: ScratchTree) -> None:
         tree.file("note.md", b"hello")
         result = walk_entry(tree.root, "note.md", now=_now(), budget=_budget())
         assert result.complete
         assert result.value.kind is NodeKind.FILE
-        assert (result.value.files, result.value.directories, result.value.bytes) == (1, 0, 5)
+        assert (result.value.files, result.value.directories) == (1, 0)
+        assert result.value.bytes == _disk_use(tree.root / "note.md")
+
+    def test_a_sparse_file_counts_its_disk_use_not_its_apparent_size(
+        self, tree: ScratchTree
+    ) -> None:
+        """GitHub #732: a 1 GiB hole must not count 1 GiB against the bytes cap."""
+        tree.file("e/small", b"")
+        sparse = tree.root / "e" / "sparse.img"
+        with sparse.open("wb") as handle:
+            handle.truncate(1 << 30)
+        on_disk = os.lstat(sparse).st_blocks * 512
+        assert on_disk < 1 << 20, "this filesystem does not keep holes; the test needs one"
+        stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
+        assert stats.bytes == on_disk
 
     def test_node_paths_are_relative_to_the_root_and_include_the_entry(
         self, tree: ScratchTree

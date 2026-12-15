@@ -177,8 +177,9 @@ def read_process_cwds(
     permanent, so a user who can be working in this checkout is never skipped:
     a process whose uid is in ``checkout_owners`` (the owners of the project
     root and its scratch directory, which differ across a bind mount) stays
-    unknown and keeps every entry. Our own user's unreadable processes stay
-    unknown, and as root nothing is skipped.
+    unknown. Our own user's unreadable processes are reported in
+    ``unreadable``, and as root nothing is skipped. The sweep names them and no
+    longer treats them as liveness unknown (GitHub #617, #732).
 
     Blind spot (#652): inside a container the host's processes are not in this
     process table at all, so one working in a bind-mounted entry is never seen

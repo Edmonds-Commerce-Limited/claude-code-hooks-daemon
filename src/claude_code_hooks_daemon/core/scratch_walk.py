@@ -33,6 +33,9 @@ ROOT_IGNORE_FILE = ".gitignore"
 
 _NANOSECONDS = 1_000_000_000
 
+#: ``st_blocks`` counts 512-byte units whatever the filesystem's block size.
+_BLOCK_BYTES = 512
+
 
 class NodeKind(enum.Enum):
     """What one inode in an entry is, from ``lstat`` alone."""
@@ -234,7 +237,9 @@ class _Walk:
 
     def _record_leaf(self, rel: str, kind: NodeKind, info: os.stat_result) -> None:
         self.stats.nodes.append(Node(rel, kind, info.st_size))
-        self.stats.bytes += info.st_size
+        # Disk use, not apparent size: a sparse file's holes take no space, and
+        # counting them held the bytes cap at block over almost-empty disk (#732).
+        self.stats.bytes += info.st_blocks * _BLOCK_BYTES
         if kind is NodeKind.SPECIAL:
             self._specials.append(rel)
         else:

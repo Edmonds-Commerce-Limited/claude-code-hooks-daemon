@@ -80,8 +80,9 @@ class TestOnlyAProvenBaseReleases:
     def test_a_relative_pwd_is_held(self) -> None:
         assert entry(WATCH, MAIN, pwd="main") is True
 
-    def test_an_unreadable_environ_is_held(self) -> None:
-        unreadable = ProcessCwdReading({7: MAIN}, (7,), {}, {})
+    def test_an_unreadable_environ_does_not_hide_a_cwd_inside_the_entry(self) -> None:
+        """A process whose text could not be read still holds by its working directory."""
+        unreadable = ProcessCwdReading({7: ROOT / SESSION}, (7,), {}, {})
         held = entry_in_use(
             SESSION,
             root=ROOT,

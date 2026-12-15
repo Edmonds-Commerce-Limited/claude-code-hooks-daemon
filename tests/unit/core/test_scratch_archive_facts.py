@@ -64,8 +64,13 @@ class TestEntryInUse:
         reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {7: (ROOT / "ee" / "log",)})
         assert live(reading=reading) is False
 
-    def test_an_unreadable_pid_is_live(self) -> None:
-        assert live(reading=ProcessCwdReading({1: Path("/elsewhere")}, (9,))) is True
+    def test_an_unreadable_pid_alone_does_not_hold_the_entry(self) -> None:
+        """GitHub #617/#732: the entry's age and idle window protect it, not a refusal."""
+        assert live(reading=ProcessCwdReading({1: Path("/elsewhere")}, (9,))) is False
+
+    def test_a_readable_cwd_holds_the_entry_beside_an_unreadable_pid(self) -> None:
+        reading = ProcessCwdReading({1: Path("/elsewhere"), 7: ROOT / "e"}, (9,))
+        assert live(reading=reading) is True
 
     def test_no_cwds_at_all_is_live(self) -> None:
         assert live(reading=ProcessCwdReading({}, ())) is True
