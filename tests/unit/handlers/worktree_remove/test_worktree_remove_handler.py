@@ -10,7 +10,7 @@ a Task-tool worktree), so the handler is deliberately payload-defensive:
 
 - ALWAYS ``git worktree prune`` (path-independent; only removes registrations
   whose directories are already gone — never touches a live worktree).
-- ADDITIONALLY ``git worktree remove --force <path>`` when the payload carries a
+- ADDITIONALLY ``git worktree remove <path>`` (never forced) when the payload carries a
   recognisable worktree path that still exists.
 """
 
@@ -132,6 +132,29 @@ class TestHandle:
         WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
         assert not wt.exists()
         assert wt.name not in _worktree_list(repo)
+
+    def test_a_kept_worktree_still_carries_its_spare_lock(self, repo: Path) -> None:
+        wt = _add_worktree(repo, "spare-kept-abc123")
+        (wt / "untracked" / "scratch").mkdir(parents=True)
+        (wt / "untracked" / "scratch" / "note.md").write_text("mine\n", encoding="utf-8")
+        subprocess.run(
+            [
+                *("git", "-C", str(repo), "worktree", "lock", "--reason"),
+                spare_lock_reason(Path("/nonexistent-root")),
+                str(wt),
+            ],
+            check=True,
+        )
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert (wt / "untracked" / "scratch" / "note.md").exists()
+        listing = subprocess.run(
+            ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        block = next(b for b in listing.split("\n\n") if str(wt) in b)
+        assert "locked" in block
 
     def test_the_prune_fits_the_one_metadata_slot(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -337,18 +360,41 @@ class TestLosslessRemoval:
         assert "could not be checked" in caplog.text
         assert "would lose: <git status timed out" not in caplog.text
 
+    def test_a_note_written_while_containment_is_read_keeps_the_worktree(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The loss check is the last step before the (forced) removal, so a write
+        # landing during the containment read is seen by it (N734).
+        wt = _work(main_repo, _ELIGIBLE, merge=True)
+        notes = wt / "untracked" / "scratch" / "late.md"
+        real = wrh._contained_elsewhere
+
+        def contained_then_a_note_lands(*args: Any, **kwargs: Any) -> bool:
+            found = real(*args, **kwargs)
+            notes.parent.mkdir(parents=True)
+            notes.write_text("late\n", encoding="utf-8")
+            return found
+
+        monkeypatch.setattr(wrh, "_contained_elsewhere", contained_then_a_note_lands)
+        _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
+        assert notes.read_text(encoding="utf-8") == "late\n"
+        assert wt.exists()
+
     def test_an_untracked_file_keeps_the_worktree(self, main_repo: Path) -> None:
         wt = _work(main_repo, _ELIGIBLE, merge=True)
         (wt / "new.txt").write_text("x\n", encoding="utf-8")
         _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
         assert (wt / "new.txt").exists()
 
-    def test_regenerable_stores_do_not_keep_the_worktree(self, main_repo: Path) -> None:
+    def test_a_store_only_the_wide_regenerable_list_names_keeps_the_worktree(
+        self, main_repo: Path
+    ) -> None:
+        """The removal gate is the narrow disposal list, never the wide configured one."""
         wt = _work(main_repo, _ELIGIBLE, merge=True)
         (wt / "untracked" / "qa").mkdir(parents=True)
         (wt / "untracked" / "qa" / "out.json").write_text("{}\n", encoding="utf-8")
         _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
-        assert not wt.exists()
+        assert (wt / "untracked" / "qa" / "out.json").read_text(encoding="utf-8") == "{}\n"
 
     def test_an_unregistered_directory_is_never_removed(self, main_repo: Path) -> None:
         stray = main_repo / ".claude" / "worktrees" / "stray"
@@ -362,27 +408,41 @@ class TestLosslessRemoval:
         assert (main_repo / ".gitignore").exists()
 
 
-class TestForceOnlyWhenContained:
+class TestNeverForced:
     @staticmethod
     def _removes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
         calls: list[tuple[str, ...]] = []
         real = wrh.run_git
 
         def spy(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove"):
+            if args[2:4] == ("worktree", "remove"):
                 calls.append(args)
             return real(cwd, *args, **kwargs)
 
         monkeypatch.setattr(wrh, "run_git", spy)
         return calls
 
-    def test_head_contained_in_another_ref_uses_force(
+    def test_head_contained_in_another_ref_is_removed_without_force(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         wt = _work(main_repo, _ELIGIBLE, merge=True)
         calls = self._removes(monkeypatch)
         _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
-        assert calls and "--force" in calls[0]
+        assert calls and not {"--force", "-f", "-ff"} & set(calls[0])
+        assert not wt.exists()
+
+    def test_a_gate_wrongly_saying_remove_leaves_an_untracked_file_to_git(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt = _work(main_repo, _ELIGIBLE, merge=True)
+        (wt / "unsaved.txt").write_text("never added\n", encoding="utf-8")
+        monkeypatch.setattr(wrh, "removal_blockers", lambda path: ())
+        calls = self._removes(monkeypatch)
+        _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
+        assert len(calls) == 1
+        assert (wt / "unsaved.txt").read_text(encoding="utf-8") == "never added\n"
+        assert wt.exists()
+        assert _has_branch(main_repo, _ELIGIBLE)
 
     def test_head_only_on_its_own_branch_is_removed_without_force(
         self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -430,3 +490,66 @@ class TestBranchStepFailures:
             _handler().handle({"cwd": str(main_repo), "worktree_path": str(wt)})
         assert _has_branch(main_repo, _ELIGIBLE)
         assert "for-each-ref failed" in caplog.text
+
+
+class TestOwnRecordKept:
+    """A removal deletes the worktree's own refs, so a commit only they hold keeps it."""
+
+    @staticmethod
+    def _unique_commit(repo: Path, wt: Path, ref: str) -> str:
+        sha = subprocess.run(
+            ["git", "-C", str(wt), "commit-tree", "-p", "HEAD", "-m", "work", "HEAD^{tree}"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        subprocess.run(["git", "-C", str(wt), "update-ref", ref, sha], check=True)
+        return sha
+
+    @pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad"])
+    def test_a_per_worktree_ref_commit_keeps_the_worktree(
+        self, repo: Path, ref: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        wt = _add_worktree(repo, "agent-own-ref")
+        sha = self._unique_commit(repo, wt, ref)
+        with caplog.at_level("WARNING"):
+            result = WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert result.to_json(EventType.WORKTREE_REMOVE.value) == {}
+        assert wt.exists()
+        assert wt.name in _worktree_list(repo)
+        assert "held only by its own record" in caplog.text
+        subprocess.run(["git", "-C", str(wt), "cat-file", "-e", f"{sha}^{{commit}}"], check=True)
+
+    def test_an_unreadable_record_keeps_the_worktree(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt = _add_worktree(repo, "agent-unreadable")
+        monkeypatch.setattr(wrh, "unique_commit_reason", lambda *_a, **_k: "it could not be read")
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert wt.exists()
+
+    def test_a_unique_commit_check_past_its_slot_keeps_the_worktree(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The check's git calls share one slot; once spent, git answers nothing (fail closed)."""
+        wt = _add_worktree(repo, "agent-slow-check")
+        monkeypatch.setattr(wrh, "branch_metadata_timeout", lambda: 1.0)
+
+        def slow_check(path: Path, _git_dir: Path, **_kw: Any) -> str | None:
+            time.sleep(1.2)
+            probe = wrh.run_git(path, "rev-parse", "HEAD")
+            return None if probe.returncode == 0 else "it could not be read"
+
+        monkeypatch.setattr(wrh, "unique_commit_reason", slow_check)
+        started = time.monotonic()
+        with caplog.at_level("WARNING"):
+            result = WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert result.to_json(EventType.WORKTREE_REMOVE.value) == {}
+        assert time.monotonic() - started < Timeout.EVENT_HANDLER_BUDGET[EventType.WORKTREE_REMOVE]
+        assert wt.exists()
+        assert "it could not be read" in caplog.text
+
+    def test_a_worktree_with_nothing_unique_is_still_removed(self, repo: Path) -> None:
+        wt = _add_worktree(repo, "agent-nothing-unique")
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert not wt.exists()

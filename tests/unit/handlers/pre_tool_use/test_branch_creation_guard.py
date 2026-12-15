@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
 import time
 from pathlib import Path
@@ -28,10 +27,10 @@ from claude_code_hooks_daemon.core.branch_creation import (
 from claude_code_hooks_daemon.core.branch_keep import CompletionKeep
 from claude_code_hooks_daemon.core.branch_reject import RejectStore, main_checkout, new_id
 from claude_code_hooks_daemon.core.hook_result import Decision
+from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
 )
-from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -259,12 +258,13 @@ class TestBranchPracticeAdvisories:
         )
         return handler
 
-    def test_recovery_shaped_branch_draws_the_archive_advice(
+    def test_recovery_shaped_branch_is_pointed_at_merge_or_the_vote(
         self, roomy: BranchCreationGuardHandler, repo: Path
     ) -> None:
         result = roomy.handle(_bash("git switch -c rescue/plan-9", repo))
         assert result.decision == Decision.ALLOW
-        assert any("refs/archive/rescue/plan-9" in line for line in result.context)
+        assert any("branch-reject request rescue/plan-9" in line for line in result.context)
+        assert not any("refs/archive" in line for line in result.context)
 
     def test_ordinary_branch_draws_no_archive_advice(
         self, roomy: BranchCreationGuardHandler, repo: Path
@@ -298,7 +298,8 @@ class TestBranchPracticeAdvisories:
     def test_guidance_states_the_practice(self, handler: BranchCreationGuardHandler) -> None:
         guidance = handler.get_claude_md()
         assert guidance is not None
-        assert "refs/archive" in guidance and "never nested" in guidance
+        assert "refs/archive" not in guidance and "never nested" in guidance
+        assert "no backup is kept" in guidance
 
 
 def test_rule_fixes_and_guidance_never_offer_an_unproven_delete(
@@ -318,6 +319,16 @@ def test_rule_fixes_and_guidance_never_offer_an_unproven_delete(
     assert "branch-reject request" in by_id["R-BRANCH-MERGED-POOL"].fix
     assert "your own assertion never counts" in by_id["R-BRANCH-MERGED-POOL"].fix
     assert "short, bounded" in guidance
+
+
+def test_wip_cap_text_states_the_grace_dependency(handler: BranchCreationGuardHandler) -> None:
+    """N649: the deny is at cap + grace, so a grace of 0 denies at the cap and the text says so."""
+    by_id = {rule.rule_id: rule for rule in handler.get_rules()}
+    guidance = handler.get_claude_md()
+    assert guidance is not None
+    for text in (by_id["R-BRANCH-WIP-CAP"].blocked, guidance):
+        assert "grace of 0" in text
+        assert "at the cap itself it only warns" not in text.split("PARKED")[0]
 
 
 def test_rules_guidance_and_acceptance_tests(handler: BranchCreationGuardHandler) -> None:
@@ -494,44 +505,116 @@ def _acceptance_kept_test(handler: BranchCreationGuardHandler) -> Any:
     )
 
 
-def _sh(repo: Path, command: str) -> None:
-    subprocess.run(["bash", "-c", command], cwd=repo, check=True, capture_output=True, text=True)
+class TestKeptAcceptanceEntry:
+    """The kept-branch playbook entry is declared, never run (Plan 00637 D7).
 
-
-class TestKeptAcceptanceFixture:
-    """The playbook test's own setup must hold live completion work (Plan 00637 D7).
-
-    A completion record is bound to the work it was written for (its tip), so a record
-    with no tip names no work and is read as ended: the setup records the probe's tip.
+    A kept branch must hold unmerged work, which real cleanup cannot remove under the
+    ancestry-only delete rule, so no setup or cleanup exists. TestKeptBranches covers the line.
     """
 
-    def test_setup_produces_the_expected_kept_lines(
-        self, handler: BranchCreationGuardHandler, repo: Path
+    def test_entry_is_declared_unproducible_with_no_fixture(
+        self, handler: BranchCreationGuardHandler
     ) -> None:
         test = _acceptance_kept_test(handler)
-        handler._branches = BranchesConfig(
-            default="main", wip=BranchWipConfig(cap=9, mode="block", creation_grace=0)
-        )
-        for command in test.setup_commands:
-            _sh(repo, command)
-        result = handler.handle(_bash(test.command, repo))
-        assert result.decision == test.expected_decision
-        shown = "\n".join(result.context)
-        for pattern in test.expected_message_patterns:
-            assert re.search(pattern, shown), pattern
+        assert test.harness_cannot_produce
+        assert not test.setup_commands
+        assert not test.cleanup_commands
 
-    def test_cleanup_removes_both_and_passes_destructive_git(
+
+class TestAuthorisedReleaseExemption:
+    """Plan 00665 C3: a full pool never refuses an authorised release.
+
+    ``release/*`` is a protected name by default, and a protected name is never
+    counted as open work, so the pool never judges it at all. These tests drop it
+    from ``protected_names`` so the on-disk release state is what decides.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _release_is_judged_as_work(self, handler: BranchCreationGuardHandler) -> None:
+        handler._branches = handler._branches.model_copy(update={"protected_names": ["main"]})
+
+    def test_release_branch_is_judged_even_while_it_is_a_protected_name(self, repo: Path) -> None:
+        guard = BranchCreationGuardHandler()
+        guard._branches = BranchesConfig(
+            default="main", wip=BranchWipConfig(cap=2, mode="block", creation_grace=0)
+        )
+        guard._project_root_override = repo
+        assert guard.handle(_bash("git switch -c release/3.80.0", repo)).decision == Decision.DENY
+
+    def test_release_branch_passes_a_full_pool_when_state_records_it(
         self, handler: BranchCreationGuardHandler, repo: Path
     ) -> None:
-        test = _acceptance_kept_test(handler)
-        for command in test.setup_commands:
-            _sh(repo, command)
-        guard = DestructiveGitHandler()
-        for command in test.cleanup_commands:
-            hook_input = _bash(command, repo)
-            if guard.matches(hook_input):
-                assert guard.handle(hook_input).decision != Decision.DENY, command
-            _sh(repo, command)
-        assert "acceptance-kept-probe" not in _git(repo, "branch", "--list")
-        completions = main_checkout(repo) / BranchesConfig().reject.state_dir / "completions"
-        assert not list(completions.glob("*.json"))
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-state.json").write_text('{"version": "3.80.0"}')
+        result = handler.handle(_bash("git switch -c release/3.80.0", repo))
+        assert result.decision == Decision.ALLOW
+
+    def test_release_branch_is_refused_without_on_disk_state(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        result = handler.handle(_bash("git switch -c release/3.80.0", repo))
+        assert result.decision == Decision.DENY
+
+    def test_state_for_another_version_does_not_exempt(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-state.json").write_text('{"version": "3.79.0"}')
+        result = handler.handle(_bash("git switch -c release/3.80.0", repo))
+        assert result.decision == Decision.DENY
+
+    def test_open_authorisation_window_exempts_only_the_release_branch(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        now = int(time.time() * 1000)
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-authorisation.json").write_text(
+            f'{{"sent_ms": {now - 1000}, "valid_until_ms": {now + 600000}}}'
+        )
+        assert (
+            handler.handle(_bash("git switch -c release/3.80.0", repo)).decision == Decision.ALLOW
+        )
+        assert handler.handle(_bash("git switch -c ordinary", repo)).decision == Decision.DENY
+
+    def test_other_creation_in_the_same_command_is_still_judged(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-state.json").write_text('{"version": "3.80.0"}')
+        command = "git switch -c release/3.80.0 && git branch ordinary"
+        assert handler.handle(_bash(command, repo)).decision == Decision.DENY
+
+
+class TestUpgradeAndGrandfathering:
+    """Plan 00665 C3: the upgrade commit and pre-existing branches pass a full pool."""
+
+    def test_plain_commit_at_a_full_pool_is_not_matched(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        command = "git commit -m 'Upgrade hooks daemon to v3.80.0'"
+        assert handler.matches(_bash(command, repo)) is False
+
+    def test_creating_an_existing_branch_name_at_a_full_pool_is_allowed(
+        self, handler: BranchCreationGuardHandler, repo: Path
+    ) -> None:
+        assert handler.handle(_bash("git switch -c one", repo)).decision == Decision.ALLOW
+
+
+class TestMainCheckoutResolution:
+    def test_state_only_in_the_main_checkout_exempts_a_linked_worktree_run(
+        self,
+        handler: BranchCreationGuardHandler,
+        repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        linked = tmp_path / "linked"
+        _git(repo, "worktree", "add", "--detach", str(linked), "main")
+        (repo / "untracked").mkdir()
+        (repo / "untracked/release-state.json").write_text('{"version": "3.80.0"}')
+        assert not (linked / "untracked").exists()
+        handler._project_root_override = None
+        monkeypatch.setattr(ProjectContext, "project_root", classmethod(lambda cls: repo))
+        allowed = handler.handle(_bash("git switch -c release/3.80.0", linked))
+        assert allowed.decision == Decision.ALLOW
+        assert handler.handle(_bash("git switch -c ordinary", linked)).decision == Decision.DENY

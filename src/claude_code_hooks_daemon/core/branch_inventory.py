@@ -61,7 +61,12 @@ from claude_code_hooks_daemon.core.branch_block import (
     default_lookups,
     read_block_records,
 )
-from claude_code_hooks_daemon.core.branch_keep import kept_branch_names, read_branch_keeps
+from claude_code_hooks_daemon.core.branch_delete_decision import RELEASE_GLOB
+from claude_code_hooks_daemon.core.branch_keep import (
+    keep_lapsed,
+    kept_branch_names,
+    read_branch_keeps,
+)
 from claude_code_hooks_daemon.core.branch_park import (
     ParkRecord,
     park_covers_tip,
@@ -78,8 +83,9 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    sits_at_a_target_tip,
 )
-from claude_code_hooks_daemon.core.branch_stacks import read_tip_ancestry
+from claude_code_hooks_daemon.core.branch_stacks import ledger_charge, read_tip_ancestry
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -178,7 +184,8 @@ class BranchState(StrEnum):
     MERGED_LINE = "merged-into-line"
     PATCH_EQUIVALENT = "patch-equivalent"
     #: A park marker (an empty ``Parked-*`` commit) over work the default already holds:
-    #: nothing is unique but the marker, so it is in no pool and its delete is proven.
+    #: nothing is unique but the marker. It is not an ancestor of the default, so it is
+    #: open work: it counts toward the open cap and no route deletes it.
     PARK_CARRIED = "park-carried"
     #: The remote-tracking default holds the branch's whole net change (a squash, or
     #: the same bytes reaching it another way). Proved only by an inventory built with
@@ -214,8 +221,12 @@ class Pool(StrEnum):
 _POOL_OF_STATE = {
     BranchState.MERGED_DEFAULT: Pool.MERGED,
     BranchState.MERGED_LINE: Pool.MERGED,
-    BranchState.PATCH_EQUIVALENT: Pool.MERGED,
-    BranchState.CONTENT_PRESERVED: Pool.MERGED,
+    # Merged means ancestry of the live default only. A patch-equivalent or
+    # content-preserved branch (a squash or a rewrite) is open work: it counts toward
+    # the open cap and no route deletes it.
+    BranchState.PATCH_EQUIVALENT: Pool.OPEN,
+    BranchState.CONTENT_PRESERVED: Pool.OPEN,
+    BranchState.PARK_CARRIED: Pool.OPEN,
     BranchState.PARKED: Pool.PARKED,
     BranchState.LIVE: Pool.OPEN,
     BranchState.DORMANT: Pool.OPEN,
@@ -232,13 +243,13 @@ def pool_of(state: BranchState) -> Pool | None:
 def pool_for_ref(*, merged: bool, park_carried: bool, parked: bool) -> Pool | None:
     """The pool of one ref from its facts: the rule the creation guard and the sweep share.
 
-    A park marker over work the default holds is in no pool (None); a ref the
-    default holds is MERGED; a park trailer on a tip nothing else holds is PARKED;
-    anything else is open work. :func:`pool_of` is this rule applied to a state, and
-    a test pins the two together.
+    A park marker over work the default holds is open work (it is not an ancestor); a
+    ref the default holds is MERGED; a park trailer on a tip nothing else holds is
+    PARKED; anything else is open work. :func:`pool_of` is this rule applied to a
+    state, and a test pins the two together.
     """
     if park_carried:
-        return None
+        return Pool.OPEN
     if merged:
         return Pool.MERGED
     return Pool.PARKED if parked else Pool.OPEN
@@ -353,6 +364,12 @@ class BranchInventory:
     tip_ancestry: Mapping[str, frozenset[str]] | None = None
     #: ``branches.wip.stack_max_depth`` the pass was built with.
     stack_max_depth: int = DEFAULT_STACK_MAX_DEPTH
+    #: Remote-only branch names the remote's live listing lacks: their tracking refs are
+    #: stale (a fetch prune removes them) and they are left out of ``records``.
+    stale_tracking: tuple[str, ...] = ()
+    #: The active-wip ledger's branch names as last fetched (no network); every open-pool
+    #: count charges those it does not already hold (:func:`branch_stacks.ledger_charge`).
+    ledgered: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -540,23 +557,25 @@ def _default_ref(repo: Path, remote: str, default: str | None) -> str | None:
 # --- step 2: worktrees ----------------------------------------------------------
 
 
-def _worktree_listing(repo: Path) -> tuple[dict[str, Path], dict[str, str]] | None:
+def _worktree_listing(
+    repo: Path, timeout: float | None = None
+) -> tuple[dict[str, Path], dict[str, str]] | None:
     """Branch to worktree path, and branch to the side that made the worktree.
 
     None (unknown, never "none") when git cannot list worktrees or name the
     common git dir. The listing is classified ONCE here (Plan 00646): a path
     recorded by the other side of a shared checkout looks missing from this one.
+    ``timeout`` bounds each of the two git calls; None is the load-scaled metadata budget.
     """
     # Loaded when an inventory is read, not when a handler is registered (startup budget).
     from claude_code_hooks_daemon.core.worktree_side import classify_listing, read_common_git_dir
 
-    result = run_git(repo, "worktree", "list", "--porcelain", timeout=branch_metadata_timeout())
+    each = branch_metadata_timeout() if timeout is None else timeout
+    result = run_git(repo, "worktree", "list", "--porcelain", timeout=each)
     if result.returncode != 0:
         logger.info("branch_inventory: worktree list failed: %s", result.stderr.strip())
         return None
-    common = read_common_git_dir(
-        repo, lambda cwd, *args: run_git(cwd, *args, timeout=branch_metadata_timeout())
-    )
+    common = read_common_git_dir(repo, lambda cwd, *args: run_git(cwd, *args, timeout=each))
     if common is None:
         logger.info("branch_inventory: git common dir unreadable; worktrees unknown")
         return None
@@ -712,7 +731,10 @@ def _never_work(name: str, config: BranchesConfig, default: str | None) -> Branc
         return BranchState.DEFAULT
     if branch_safety.matches_any_glob(name, config.integration_lines):
         return BranchState.INTEGRATION_LINE
-    if branch_safety.matches_any_glob(name, config.protected_names):
+    # ``release/*`` among the protected names means "kept until merged into the default",
+    # as the built-in rule and the delete decision read it, never "protected".
+    protected = [pattern for pattern in config.protected_names if pattern != RELEASE_GLOB]
+    if branch_safety.matches_any_glob(name, protected):
         return BranchState.PROTECTED
     return None
 
@@ -722,9 +744,13 @@ def is_work_branch(name: str, config: BranchesConfig, default: str | None) -> bo
     return _never_work(name, config, default) is None
 
 
-def worktrees_by_branch(repo: Path) -> dict[str, Path] | None:
-    """Branch name to worktree path; None when git cannot list worktrees."""
-    return _worktrees(repo)
+def worktrees_by_branch(repo: Path, timeout: float | None = None) -> dict[str, Path] | None:
+    """Branch name to worktree path; None when git cannot list worktrees.
+
+    ``timeout`` bounds each git call of the listing (two); None is the usual budget.
+    """
+    listing = _worktree_listing(repo, timeout)
+    return None if listing is None else listing[0]
 
 
 def _short(ref: str) -> str:
@@ -1161,6 +1187,8 @@ class _Context:
     owners: OwnerRule
     #: Branch to the side (``WorktreeSide`` value) that made its worktree.
     worktree_sides: dict[str, str] = field(default_factory=dict)
+    #: The current tip of every merge target (the default refs and the integration lines).
+    target_tips: frozenset[str] = frozenset()
 
 
 class OwnerRule:
@@ -1294,12 +1322,16 @@ def build_inventory(
         moment=moment,
         owners=OwnerRule(repo),
         worktree_sides={} if listing is None else listing[1],
+        target_tips=frozenset(
+            [sha_of[ref] for ref, _merged in merged_default] + [t.sha for t in targets]
+        ),
     )
     resolved_cache = repo / CACHE_RELATIVE_PATH if cache_path == "default" else cache_path
     cache = _Cache() if resolved_cache is None else _load_cache(resolved_cache)
     run = _Pass(repo, config, cache, remote_refs, prove_content)
 
     records = {name: _record(run, context, name, *by_name[name]) for name in sorted(by_name)}
+    records, stale_tracking = _without_stale_tracking(records, remote_refs)
     records = _with_pools(run, _with_same_tips(records), moment)
     if resolved_cache is not None:
         _save_cache(resolved_cache, run.cache, set(sha_of.values()))
@@ -1318,7 +1350,41 @@ def build_inventory(
         remote_refs=made_listing(remote_refs),
         tip_ancestry=read_tip_ancestry(repo, open_tips, [ref for ref, _ in merged_default]),
         stack_max_depth=config.wip.stack_max_depth,
+        stale_tracking=stale_tracking,
+        ledgered=ledgered_names(repo, remote),
     )
+
+
+def ledgered_names(repo: Path, remote: str) -> frozenset[str]:
+    """The ledgered branch names as last fetched; empty when the ledger cannot be read."""
+    held = ledger_charge(repo, remote, (), fetch=False)
+    return frozenset(held.names)
+
+
+def _without_stale_tracking(
+    records: dict[str, BranchRecord], source: RemoteSource | None
+) -> tuple[dict[str, BranchRecord], tuple[str, ...]]:
+    """Drop the remote-only records whose branch the remote no longer has.
+
+    Only a caller that passed a listing source asked the remote (``branch-sweep``); a hook
+    path stays offline and keeps every record. A remote-only record is a tracking ref with
+    no local branch: when a successful listing lacks ``refs/heads/<name>`` the ref is a
+    leftover a fetch would prune, not a branch awaiting deletion. A failed listing proves
+    nothing and drops nothing. Returns ``(records kept, stale names)``.
+    """
+    remote_only = [
+        name
+        for name, record in records.items()
+        if record.local_tip is None and record.remote_tip is not None
+    ]
+    if source is None or not remote_only:
+        return records, ()
+    listing = resolve_source(source)
+    if listing.failure is not None:
+        return records, ()
+    live = {ref for ref, _ in listing.refs}
+    stale = tuple(name for name in remote_only if f"{_HEADS}{name}" not in live)
+    return {name: record for name, record in records.items() if name not in stale}, stale
 
 
 def _row_facts(row: _RefRow | None, moment: float) -> dict[str, Any]:
@@ -1506,6 +1572,8 @@ def _unstarted_verdict(
     time, else the tip commit's date, so a broken reflog never holds a branch for
     good. A spent budget leaves it UNCLASSIFIED with the budget's reason.
     """
+    if not sits_at_a_target_tip(row.sha, context.target_tips):
+        return None
     name = row.refname.removeprefix(_HEADS)
     batch = run.reflogs(_merged_local_names(context))
     if batch.spent:
@@ -1720,8 +1788,7 @@ def _with_merged_pool(
     for name, record in merged.items():
         keep = keeps.get(name)
         if keep is not None:
-            # A keep stamped by a fast clock counts as made now: its age is never negative.
-            lapsed = max(0.0, moment - keep.at) / _SECONDS_PER_DAY >= max_age
+            lapsed = keep_lapsed(keep.at, now=moment, max_age_days=max_age)
         else:
             lapsed = record.worktree is None and record.worktree_known
         updated[name] = replace(

@@ -217,7 +217,7 @@ class TestALiveAuthorKeepsTheBranchInFlight:
         decision = _decide(repo, untracked, transcript=transcript)
         assert decision.reason is not None
         assert f"  - {BRANCH}: commits no remote holds" in decision.reason
-        assert f"git push -u origin {BRANCH}" in decision.reason
+        assert f"git merge --no-ff {BRANCH}" in decision.reason
         assert "dirty worktree" not in decision.reason
         assert "add -A" not in decision.reason
         assert any(BRANCH in line for line in _in_flight_lines(decision))

@@ -152,6 +152,6 @@ class TestPipeWhitelistDoesNotShadowDestructiveGit:
         """Negative control: the whole point of the whitelist change."""
         assert not self._is_denied("git branch --list | head -n 20")
 
-    def test_lowercase_safe_delete_is_allowed(self) -> None:
-        """`git branch -d` refuses unmerged branches itself, so it stays allowed."""
-        assert not self._is_denied("git branch -d merged-feature")
+    def test_lowercase_delete_is_a_typed_local_delete_and_denied(self) -> None:
+        """`git branch -d` is a typed local delete: refused, `delete-branch` is the route."""
+        assert self._is_denied("git branch -d merged-feature")

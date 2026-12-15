@@ -36,6 +36,7 @@ from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, git_invocations
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
@@ -286,7 +287,7 @@ class MergeQaAdvisorHandler(PreToolUseHandlerBase):
                     "the advisory never blocks"
                 ),
                 setup_commands=[f"git branch {probe}"],
-                cleanup_commands=[f"git branch -d {probe}"],
+                cleanup_commands=[daemon_cli_command_for_docs("delete-branch", probe)],
                 test_type=TestType.ADVISORY,
                 recommended_model=RecommendedModel.SONNET,
                 requires_main_thread=False,

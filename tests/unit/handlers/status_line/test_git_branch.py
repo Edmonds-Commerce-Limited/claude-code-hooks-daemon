@@ -831,7 +831,18 @@ class TestBackgroundFetch:
 
         mock_run.assert_called_once()
         args, kwargs = mock_run.call_args
-        assert args[0] == ["git", "-C", self._CWD, "fetch", "--quiet"]
+        assert args[0] == [
+            "git",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "-C",
+            self._CWD,
+            "fetch",
+            "--no-auto-maintenance",
+            "--quiet",
+        ]
         assert kwargs["timeout"] == Timeout.GIT_FETCH_BACKGROUND
         assert kwargs["check"] is False
         env = kwargs["env"]

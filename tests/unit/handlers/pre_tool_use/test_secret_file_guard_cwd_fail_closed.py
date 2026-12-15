@@ -25,6 +25,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 from tests.load_scaling import scaled_seconds
 
@@ -503,6 +504,13 @@ class TestAWideGlobbedDirectoryChange:
     deadline, and a recursive search beside it was then allowed.
     """
 
+    @pytest.fixture(autouse=True)
+    def _host_independent_deadlines(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The walk's bounds and the verdict are under test, not the host's speed: a scan
+        # this wide may outrun the half-second evaluation deadline on a loaded host, which
+        # would deny the command (or refuse to list its reads) for the wrong reason.
+        lengthen_deadlines(monkeypatch)
+
     @pytest.fixture()
     def wide(self, tree: Tree) -> Tree:
         _grow(tree.worktree / "t", 22, 3)
@@ -789,13 +797,12 @@ class TestAScanThatGivesUpBesideASearchOrGlob:
         assert decision is Decision.ALLOW
         assert "could NOT fully judge" in text
 
-    def test_a_deadline_hit_with_no_search_or_glob_stays_an_advisory(
+    def test_a_deadline_hit_with_no_search_or_glob_denies(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text = _result(tree, "cat clean/plain.txt")
-        assert decision is Decision.ALLOW
-        assert "could NOT fully judge" in text
+        assert decision is Decision.DENY, text
 
     def test_a_literal_protected_path_still_names_its_pattern(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
@@ -859,13 +866,12 @@ class TestAGivenUpScanOfAPythonProgram:
             "python3 -c 'x = 1; print({x: 0}, {0,1})'",
         ],
     )
-    def test_a_deadline_hit_on_braces_alone_stays_an_advisory(
+    def test_a_deadline_hit_on_braces_alone_denies(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch, command: str
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text = _result(tree, command)
-        assert decision is Decision.ALLOW
-        assert "could NOT fully judge" in text
+        assert decision is Decision.DENY, text
 
 
 #: A word the brace reader cannot resolve: the full scan gives up on it as unparseable.

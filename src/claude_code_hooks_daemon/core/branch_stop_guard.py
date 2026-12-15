@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import shlex
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -25,6 +26,7 @@ from typing import Final, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
     BranchRecord,
@@ -37,30 +39,43 @@ from claude_code_hooks_daemon.core.branch_keep import (
     CompletionKeep,
     completion_default_refs,
     completion_due,
+    keep_lapsed,
 )
+from claude_code_hooks_daemon.core.branch_open_pr_record import HandedPr
 from claude_code_hooks_daemon.core.branch_park import (
     EXPIRED_PARK_ROUTES,
     BranchParkError,
     park_covers_tip,
     park_expired,
     read_park_record,
+    resolve_push_target,
 )
-from claude_code_hooks_daemon.core.branch_records import touched_by_session
+from claude_code_hooks_daemon.core.branch_records import (
+    creator_is_agent,
+    has_creator_record,
+    touched_by_session,
+)
 from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
+from claude_code_hooks_daemon.core.claude_md_injector import outside_generated_block
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
+from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     SEE_SUBMODULES,
+    SEE_UNTRACKED,
     load_meta_worktree_spec,
     parse_worktree_porcelain,
+    read_blobs,
     run_git,
 )
 
 logger = logging.getLogger(__name__)
 
-_SECONDS_PER_DAY: Final[float] = 86400.0
+#: The file holding the daemon's generated block, and the porcelain codes of an edit to it.
+_GENERATED_FILE: Final[str] = "CLAUDE.md"
+_TRACKED_EDITS: Final[frozenset[str]] = frozenset({" M", "M ", "MM"})
 
 #: Printed with a merged finding made while the main worktree is unknown.
 _MAIN_UNREADABLE_NOTE: Final[str] = (
@@ -82,9 +97,13 @@ _AGENT_TREE_UNKNOWN_NOTE: Final[str] = (
     "checkout this branch is in is reported, not held against it"
 )
 
-_DONE_STATES = frozenset(
-    {BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE, BranchState.PATCH_EQUIVALENT}
+#: Why a judgement that ran to the end of its branches can still be incomplete.
+_INCOMPLETE_REASON: Final[str] = (
+    "a git call failed or the judging time budget ran out before every check ran"
 )
+
+#: Ancestry only: a patch-equivalent or content-preserved branch is open work.
+_DONE_STATES = frozenset({BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE})
 #: Branches that are never a session's work, whatever the touch record says.
 _NEVER_JUDGED = frozenset({BranchState.EXEMPT, BranchState.BOT_OWNED, BranchState.PROTECTED})
 #: Default and integration lines: judged only with ``include_default``.
@@ -104,6 +123,32 @@ class StopCheck(StrEnum):
     META_UNPUSHED = "unpushed commits on the meta branch"
     OVERDUE_KEEP = "kept for completion and overdue"
     EPHEMERAL_UNLANDED = "sub-agent branch past its TTL and not landed"
+    DETACHED_REFLOG_ONLY = "commits only a detached worktree's HEAD reflog holds"
+    DETACHED_UNCHECKED = "detached worktrees that could not be checked"
+    NO_CREATOR_RECORD = "no creator record"
+    FILED_FOR_REMOVAL = "filed for the no-value removal vote"
+    HANDED_TO_PR = "handed to an open pull request"
+
+
+@dataclass(frozen=True)
+class FilingOutcome:
+    """What filing a branch for the removal vote came to: ``detail`` is the request or why not."""
+
+    filed: bool
+    detail: str
+
+
+#: Files one branch for the no-value removal vote (Plan 00665 F1); never raises.
+RemovalFiler = Callable[[str], FilingOutcome]
+
+
+@dataclass(frozen=True)
+class _Filing:
+    """The stopping sub-agent's identity and the filer its unmerged branches go through."""
+
+    session_id: str
+    agent_id: str
+    file_removal: RemovalFiler
 
 
 @dataclass(frozen=True)
@@ -131,6 +176,8 @@ class StopJudgement:
     findings: tuple[StopFinding, ...]
     tips: dict[str, str]
     incomplete: bool = False
+    #: Why it did not finish (empty when it did): an unjudged branch is allowed, never silently.
+    incomplete_reason: str = ""
     #: The branches judged in full: those the stopping thread itself touched. Carried
     #: so the gate hands one over only on a queue record or a git lock, from this read.
     own: frozenset[str] = frozenset()
@@ -160,6 +207,14 @@ class _GitResult(Protocol):
     stdout: str
 
 
+@dataclass(frozen=True)
+class _Unanswered:
+    """A git call the budget did not run: read as a failure, so nothing is concluded."""
+
+    returncode: int = 1
+    stdout: str = ""
+
+
 class _Budget:
     """A deadline shared by every git call of one judgement."""
 
@@ -179,6 +234,10 @@ class _Budget:
                 if records:
                     self._main = records[0].path.resolve()
         return self._main
+
+    def spent(self) -> bool:
+        """True once the deadline has passed: no further git call will run."""
+        return self._deadline - time.monotonic() <= 0
 
     def git(self, cwd: Path, *args: str) -> _GitResult | None:
         """Run git, or None when the budget is spent."""
@@ -274,24 +333,22 @@ def _ephemeral_findings(
     commands = [f"on {shlex.quote(default)}: git merge --no-ff {name}"]
     if record.worktree is not None:
         commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
-    commands.append(f"git branch -d {name}")
+    commands.append(daemon_cli_command_for_docs("delete-branch", name))
     finding = StopFinding(
         record.name, StopCheck.EPHEMERAL_UNLANDED, record.local_tip or "", tuple(commands)
     )
     return [finding], True
 
 
-def _merged_commands(
-    record: BranchRecord, remote: str, *, remove_worktree: bool = True
-) -> tuple[str, ...]:
+def _merged_commands(record: BranchRecord, *, remove_worktree: bool = True) -> tuple[str, ...]:
     """Pasteable commands: every path and name is shell-quoted."""
     name = shlex.quote(record.name)
     commands: list[str] = []
     if remove_worktree and record.worktree is not None:
         commands.append(f"git worktree remove {shlex.quote(str(record.worktree))}")
-    commands.append(f"git branch -d {name}")
+    commands.append(daemon_cli_command_for_docs("delete-branch", name))
     if record.remote_tip is not None:
-        commands.append(f"git push {shlex.quote(remote)} --delete {name}")
+        commands.append(daemon_cli_command_for_docs("delete-branch", "--remote-only", name))
     return tuple(commands)
 
 
@@ -305,11 +362,11 @@ def _is_kept(record: BranchRecord, config: BranchesConfig) -> bool:
     if record.kept_reason is None:
         return False
     if record.kept_at is None:
+        # Unreachable from the inventory, which sets ``kept_reason`` and ``kept_at``
+        # together; a keep with no date is held, the safe reading.
         return True
     max_age = config.effective_pool_max_age(Pool.MERGED)
-    # A keep stamped by a fast clock counts as made now: its age is never negative.
-    age_days = max(0.0, time.time() - record.kept_at) / _SECONDS_PER_DAY
-    return age_days < max_age
+    return not keep_lapsed(record.kept_at, now=time.time(), max_age_days=max_age)
 
 
 def _in_main_worktree(
@@ -338,10 +395,43 @@ def _is_dirty(record: BranchRecord, budget: _Budget) -> bool | None:
     if record.worktree is None:
         # A failed worktree listing says nothing about whether one exists.
         return False if record.worktree_known else None
-    result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES)
+    result = budget.git(record.worktree, "status", "--porcelain", SEE_SUBMODULES, SEE_UNTRACKED)
     if result is None or result.returncode != 0:
         return None
-    return bool(result.stdout.strip())
+    lines = result.stdout.splitlines()
+    if not any(line.strip() for line in lines):
+        return False
+    return not _only_generated_block_changed(record.worktree, lines, budget)
+
+
+def _only_generated_block_changed(worktree: Path, lines: list[str], budget: _Budget) -> bool:
+    """Whether the whole change is inside CLAUDE.md's generated block (ruling O8).
+
+    The daemon rewrites that block identically, so a diff confined to it is not work.
+    Anything else is dirty: another path, a block added or removed, one character
+    outside the markers, or a side that cannot be read.
+    """
+    if any(line[:2] not in _TRACKED_EDITS or line[3:] != _GENERATED_FILE for line in lines):
+        return False
+    # Committed, staged and working copies are compared as raw bytes: git's text mode and
+    # `read_text` fold CRLF and bare CR into LF, which would hide a line-ending change.
+    names = (f"HEAD:{_GENERATED_FILE}", f":{_GENERATED_FILE}")
+    listing = budget.git(worktree, "rev-parse", *names)
+    if listing is None or listing.returncode != 0:
+        return False
+    shas = listing.stdout.split()
+    if len(shas) != len(names) or budget.spent():
+        return False
+    blobs = read_blobs(worktree, shas)
+    if blobs is None or any(sha not in blobs for sha in shas):
+        return False
+    try:
+        copies = [blobs[sha].decode("utf-8") for sha in shas]
+        copies.append((worktree / _GENERATED_FILE).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return False
+    outside = {outside_generated_block(copy) for copy in copies}
+    return None not in outside and len(outside) == 1
 
 
 def _held_by_remote(repo: Path, tip: str, budget: _Budget) -> bool | None:
@@ -500,7 +590,7 @@ def _expired_park_finding(record: BranchRecord, *, advisory: bool) -> StopFindin
         record.local_tip or "",
         (
             f"resume {name} and merge it when its work is done",
-            f"{daemon_cli_command_for_docs('branch-reject', 'request')} {name}",
+            f"{daemon_cli_command_for_docs('branch-reject', 'request')} {name} {REASONS_ARGUMENT}",
         ),
         advisory=advisory,
         note=f"its park clock ran out: {EXPIRED_PARK_ROUTES}",
@@ -514,7 +604,8 @@ def _pressure_findings(
 
     Each follows its pool's mode as the creation guard does: ``off`` reports
     nothing and ``warn`` reports an advisory finding that does not hold the stop
-    (Plan 00618 D-1). The pool is counted by :func:`open_work_count`, so names on
+    (Plan 00618 D-1). The open pool holds the stop only past ``cap +
+    wip.creation_grace``, the same point the creation guard refuses at. The pool is counted by :func:`open_work_count`, so names on
     one tip count once, as in every other open-work count (Plan 00618 D-2).
     """
     if pool_of(record.state) != Pool.OPEN:
@@ -522,7 +613,7 @@ def _pressure_findings(
     tip = record.local_tip or ""
     findings: list[StopFinding] = []
     dormancy = config.dormancy.mode
-    if dormancy != "off" and record.dormancy_stage == DormancyStage.BLOCK:
+    if dormancy != "off" and _past_block_stage(record, config):
         findings.append(
             StopFinding(
                 record.name,
@@ -533,17 +624,35 @@ def _pressure_findings(
             )
         )
     wip = config.wip.mode
-    if wip != "off" and open_work_count(inventory) > config.effective_wip_cap():
+    cap = config.effective_wip_cap()
+    count = open_work_count(inventory)
+    if wip != "off" and count > cap:
+        # The creation guard refuses a branch at ``cap + creation_grace``, so the pool a
+        # session may legitimately leave is that many; past it the stop holds. Between the
+        # cap and that point the pool is reported, never held.
         findings.append(
             StopFinding(
                 record.name,
                 StopCheck.OVER_CAP,
                 tip,
                 _park_commands(record),
-                advisory=wip == "warn",
+                advisory=wip == "warn" or count <= cap + config.wip.creation_grace,
             )
         )
     return findings
+
+
+def _past_block_stage(record: BranchRecord, config: BranchesConfig) -> bool:
+    """Whether the branch is idle for the dormancy block age, whichever mode reports it.
+
+    The inventory stages a branch ``BLOCK`` only in ``block`` mode; under ``warn`` the
+    same age is staged ``NOISY``, so the age is read from the record there (N650).
+    """
+    if record.dormancy_stage == DormancyStage.BLOCK:
+        return True
+    if config.dormancy.mode != "warn" or record.age_days is None:
+        return False
+    return record.age_days >= config.dormancy.effective_days[2]
 
 
 def judge_stop(
@@ -556,13 +665,25 @@ def judge_stop(
     handoff: bool = False,
     budget: float = Timeout.GIT_STOP_GUARD_BUDGET,
     agent_cwd: Path | None = None,
+    file_removal: RemovalFiler | None = None,
+    handed: Mapping[str, HandedPr] | None = None,
 ) -> StopJudgement:
     """Judge the branches this session (main thread) or this sub-agent touched.
+
+    ``file_removal`` is given for a stopping sub-agent (F1): a branch of its own, made by
+    it (its creator record names this session), with commits no remote holds and nothing
+    merged, parked or handed off, is filed for the no-value removal vote instead of being
+    told to push. A branch of its own with no creator record at all is named (F2).
 
     ``handoff`` is the hard-context-band path: the merged-but-not-deleted check
     is waived, because the work continues in a fresh agent. ``agent_cwd`` is a
     stopping sub-agent's cwd: it words findings on the main checkout it shares with
     the coordinator, and notes when its own worktree cannot be told (issue 540).
+
+    ``handed`` is the runner's record of the open pull request each branch heads (Plan
+    00665 A3), read from a file by the caller: an unmerged branch whose local tip equals
+    the pull request's recorded head commit is reported as handed to it and its unpushed
+    check is skipped. Any other tip keeps the normal check. Nothing here calls gh.
     """
     try:
         touches = touched_by_session(repo, session_id)
@@ -573,7 +694,9 @@ def judge_stop(
             reason="branch_stop_guard: the touch records are unreadable, so no branch can "
             "be judged; the stop is allowed rather than held on a git failure",
         )
-        return StopJudgement((), {}, incomplete=True)
+        return StopJudgement(
+            (), {}, incomplete=True, incomplete_reason=f"the touch records are unreadable ({exc})"
+        )
     own, owned = _scope(touches, agent_id)
     overdue = _overdue_keeps(repo, config, own | owned, inventory.default_branch)
     clock = _Budget(budget, repo)
@@ -582,12 +705,23 @@ def judge_stop(
     findings: list[StopFinding] = []
     tips: dict[str, str] = {}
     incomplete = False
+    filing = (
+        _Filing(session_id, agent_id, file_removal)
+        if agent_id and file_removal is not None
+        else None
+    )
     for name in sorted(own | owned):
         record = inventory.records.get(name)
         if record is None or not _judgeable(record, config):
             continue
         tip = record.local_tip or ""
         tips[name] = tip
+        # A parked branch is already handed over (the park names its reason); F2 names only
+        # a branch still owed a hand-over.
+        if agent_id and name in own and record.state != BranchState.PARKED:
+            unrecorded = _no_creator_finding(repo, record)
+            if unrecorded is not None:
+                findings.append(unrecorded)
         found, finished = _judge_branch(
             repo,
             record,
@@ -600,6 +734,8 @@ def judge_stop(
             overdue=overdue.get(name),
             agent=agent,
             agent_gone=agent_gone,
+            filing=filing,
+            pr=handed.get(name) if handed is not None else None,
         )
         findings.extend(found)
         incomplete = incomplete or not finished
@@ -612,12 +748,45 @@ def judge_stop(
         if record.expired_park and name not in judged and _judgeable(record, config)
     )
     findings.extend(_meta_findings(repo, clock))
+    if agent_id is None:
+        detached, finished = _detached_reflog_findings(repo, clock)
+        findings.extend(detached)
+        incomplete = incomplete or not finished
     return StopJudgement(
         tuple(findings),
         tips,
         incomplete,
+        incomplete_reason=_INCOMPLETE_REASON if incomplete else "",
         own=frozenset(own),
         touched_by={name: frozenset(touches[name]) for name in tips},
+    )
+
+
+def _no_creator_finding(repo: Path, record: BranchRecord) -> StopFinding | None:
+    """Name a branch a sub-agent touched that has no creator record (F2); never holds the stop.
+
+    Without the record nothing can say whose branch it is, so no vote is filed for it and
+    the removal request is refused to a worker seat. An unreadable record is not "none".
+    """
+    try:
+        if has_creator_record(repo, record.name):
+            return None
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_stop_guard: the creator record of {record.name} is unreadable, so "
+            "it is not named as missing",
+        )
+        return None
+    return StopFinding(
+        record.name,
+        StopCheck.NO_CREATOR_RECORD,
+        record.local_tip or "",
+        (),
+        advisory=True,
+        note="no creator record names this seat or its agent: say who made it, or hand it to the "
+        "coordinator",
     )
 
 
@@ -633,7 +802,7 @@ def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
     if spec is None or not spec.worktree.is_dir():
         return ()
     findings: list[StopFinding] = []
-    result = budget.git(spec.worktree, "status", "--porcelain")
+    result = budget.git(spec.worktree, "status", "--porcelain", SEE_UNTRACKED)
     if result is not None and result.returncode == 0 and result.stdout.strip():
         findings.append(
             StopFinding(
@@ -659,6 +828,102 @@ def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
             )
         )
     return tuple(findings)
+
+
+def _detached_reflog_findings(repo: Path, budget: _Budget) -> tuple[tuple[StopFinding, ...], bool]:
+    """Each linked detached worktree whose HEAD reflog alone holds a commit (#677).
+
+    ``git worktree remove`` deletes that reflog, so the commit is one removal from
+    lost. No touch record names a detached worktree, so whose it is cannot be read:
+    the finding is advisory. The question is the scratch sweep's own
+    (:func:`unheld_reflog_commit`). A prunable worktree (its directory gone) is asked
+    about the HEAD git's record still names, which ``git worktree prune`` deletes.
+    A spent budget leaves the judgement incomplete (the second value is False), as
+    everywhere in this module; a reflog git could not read is said once, as one
+    advisory, so a stop that let it through does not read as a clean check.
+    The main worktree is never removed with its reflog, so it is not asked.
+    """
+    listing = budget.git(repo, "worktree", "list", "--porcelain")
+    if listing is None or budget.spent():
+        return (), False
+    if listing.returncode != 0:
+        return (_unchecked_finding(repo, ("the worktree list",)),), True
+    findings: list[StopFinding] = []
+    unchecked: list[str] = []
+    for record in parse_worktree_porcelain(listing.stdout)[1:]:
+        if record.branch is not None or record.bare:
+            continue
+        if record.prunable:
+            lost = _recorded_head_commit(repo, record.head, budget)
+            where = repo.resolve()
+        elif record.path.is_dir():
+            lost = unheld_reflog_commit(
+                lambda *argv, at=record.path: budget.git(at, *argv) or _Unanswered()
+            )
+            where = record.path.resolve()
+        else:
+            continue
+        if lost is None:
+            if budget.spent():
+                return tuple(findings), False
+            unchecked.append(str(record.path))
+            continue
+        if not lost:
+            continue
+        keep = f"git -C {shlex.quote(str(where))} branch <name> {lost[:12]}"
+        held_by = (
+            "git's record of the removed worktree, which `git worktree prune` deletes"
+            if record.prunable
+            else "its HEAD reflog, which is deleted with the worktree"
+        )
+        findings.append(
+            StopFinding(
+                branch=f"detached worktree {record.path}",
+                check=StopCheck.DETACHED_REFLOG_ONLY,
+                tip=lost,
+                commands=(keep,),
+                advisory=True,
+                worktree=where,
+                note=f"commit {lost[:12]} is held only by {held_by}: run `{keep}` so a ref holds it",
+            )
+        )
+    if unchecked:
+        findings.append(_unchecked_finding(repo, tuple(unchecked)))
+    return tuple(findings), True
+
+
+def _recorded_head_commit(repo: Path, head: str | None, budget: _Budget) -> str | None:
+    """The prunable worktree's recorded HEAD when no shared ref holds it; None if unreadable.
+
+    The worktree's directory is gone, so git cannot be run inside it, and its HEAD
+    still counts in ``--all``: the question is asked of the refs alone, from the
+    repository. A per-worktree ref (bisect, rewritten) holds nothing past a prune.
+    """
+    if not head:
+        return None
+    result = budget.git(repo, "for-each-ref", "--contains", head, "--format=%(refname)")
+    if result is None or result.returncode != 0:
+        return None
+    shared = [
+        ref
+        for ref in result.stdout.split()
+        if not ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/"))
+    ]
+    return "" if shared else head
+
+
+def _unchecked_finding(repo: Path, what: tuple[str, ...]) -> StopFinding:
+    """One advisory naming the detached worktrees the reflog check could not read."""
+    listing = f"git -C {shlex.quote(str(repo.resolve()))} worktree list --porcelain"
+    return StopFinding(
+        branch="detached worktrees",
+        check=StopCheck.DETACHED_UNCHECKED,
+        tip="",
+        commands=(listing,),
+        advisory=True,
+        note="detached worktrees could not be checked for commits only a HEAD reflog "
+        f"holds (git did not answer in time, or a reflog was unreadable): {', '.join(what)}",
+    )
 
 
 def _meta_unpushed(worktree: Path, budget: _Budget) -> bool:
@@ -701,6 +966,8 @@ def _judge_branch(
     overdue: CompletionKeep | None = None,
     agent: AgentWorktree | None = None,
     agent_gone: bool = False,
+    filing: _Filing | None = None,
+    pr: HandedPr | None = None,
 ) -> tuple[list[StopFinding], bool]:
     """The findings on one branch, and whether every check could run.
 
@@ -727,6 +994,8 @@ def _judge_branch(
         handoff=handoff,
         overdue=overdue,
         agent=agent,
+        filing=filing,
+        pr=pr,
     )
     if agent_gone and subagent and _in_main_worktree(record, budget, agent) is True:
         found = [f for f in found if f.check != StopCheck.DIRTY]
@@ -785,6 +1054,8 @@ def _branch_findings(
     handoff: bool,
     overdue: CompletionKeep | None,
     agent: AgentWorktree | None,
+    filing: _Filing | None = None,
+    pr: HandedPr | None = None,
 ) -> tuple[list[StopFinding], bool]:
     """Every check on one branch, before a sub-agent's shared-checkout findings are eased."""
     tip = record.local_tip or ""
@@ -823,7 +1094,7 @@ def _branch_findings(
                     record.name,
                     StopCheck.MERGED,
                     tip,
-                    _merged_commands(record, config.remote, remove_worktree=False),
+                    _merged_commands(record, remove_worktree=False),
                     advisory=True,
                     on_remote=record.remote_tip is not None,
                     note=_MAIN_UNREADABLE_NOTE,
@@ -836,7 +1107,7 @@ def _branch_findings(
                     record.name,
                     StopCheck.MERGED,
                     tip,
-                    _merged_commands(record, config.remote),
+                    _merged_commands(record),
                     on_remote=record.remote_tip is not None,
                 )
             )
@@ -846,35 +1117,130 @@ def _branch_findings(
     if config.single_branch and _ephemeral_record(repo, record.name):
         landing, judged = _ephemeral_findings(repo, record, inventory, config)
         return [*findings, *landing], finished and judged
+    # Handed over only when the pull request's head IS this branch's tip: a string compare,
+    # no git. Commits ahead of it, or a same-named head elsewhere, fall to the unpushed check.
+    if pr is not None and tip and pr.head_sha == tip:
+        findings.append(
+            StopFinding(
+                record.name,
+                StopCheck.HANDED_TO_PR,
+                tip,
+                (),
+                advisory=True,
+                note=f"pull request #{pr.number} into {pr.base} is open with it as head; "
+                "its lane owns it from here",
+            )
+        )
+        return findings, finished
     mode = config.stop_guard.unpushed_subagent if subagent and full else "block"
     if mode == "off" or _handed_over_by_park(repo, record, config, budget):
         return findings, finished
     unpushed = _unpushed(repo, record, inventory, budget)
     finished = finished and unpushed is not None
+    if unpushed and filing is not None and mode == "block" and full:
+        filed = _filed_finding(
+            repo,
+            record,
+            filing,
+            held=any(f.check == StopCheck.DIRTY for f in findings),
+            agent=agent,
+            budget=budget,
+        )
+        if filed is not None:
+            return [*findings, *filed], finished
     if unpushed:
         findings.append(
             StopFinding(
                 record.name,
                 StopCheck.UNPUSHED,
                 tip,
-                _unpushed_commands(record, inventory, config),
+                _unpushed_commands(repo, record, inventory, config),
                 advisory=mode == "advise",
             )
         )
     return findings, finished
 
 
+def _filed_finding(
+    repo: Path,
+    record: BranchRecord,
+    filing: _Filing,
+    *,
+    held: bool,
+    agent: AgentWorktree | None,
+    budget: _Budget,
+) -> list[StopFinding] | None:
+    """File the sub-agent's own unmerged branch for the removal vote (F1); None to push instead.
+
+    Only a branch this exact agent made is filed (its creator record equals its identity on
+    a creation route, not a main-thread or sibling record or a rebound WorktreeCreate branch),
+    and only when it is not checked out in the main worktree or any worktree but the
+    agent's own: no one else is waiting on it. A dirty tree is committed first, so nothing is
+    filed while a finding already holds this stop (``held``): the commit changes the tip.
+    A branch that cannot be filed (refused, or no creator record) keeps the push finding.
+    """
+    if held:
+        return []
+    if record.worktree is not None and (
+        agent is None
+        or agent.is_main
+        or record.worktree.resolve() != agent.path
+        or _in_main_worktree(record, budget, agent) is not False
+    ):
+        return None
+    try:
+        mine = creator_is_agent(repo, record.name, filing.session_id, filing.agent_id)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_stop_guard: the creator record of {record.name} is unreadable, so "
+            "the branch is not filed for removal",
+        )
+        return None
+    if not mine:
+        return None
+    outcome = filing.file_removal(record.name)
+    if not outcome.filed:
+        logger.warning(
+            "branch_stop_guard: %s was not filed for removal: %s", record.name, outcome.detail
+        )
+        return None
+    return [
+        StopFinding(
+            record.name,
+            StopCheck.FILED_FOR_REMOVAL,
+            record.local_tip or "",
+            (),
+            advisory=True,
+            note=outcome.detail,
+        )
+    ]
+
+
 def _unpushed_commands(
-    record: BranchRecord, inventory: BranchInventory, config: BranchesConfig
+    repo: Path, record: BranchRecord, inventory: BranchInventory, config: BranchesConfig
 ) -> tuple[str, ...]:
-    """Push the branch; in single-branch mode a named branch lands on the default instead."""
+    """Local routes first: merge the branch, or file the no-value vote; nothing is published.
+
+    A push line follows only for a branch that already has an upstream and whose push
+    remote resolves (no ``branch.<name>.pushRemote`` block). In single-branch mode a named
+    branch lands on the default instead.
+    """
     name = shlex.quote(record.name)
     remote = shlex.quote(config.remote)
     default = inventory.default_branch
     if not config.single_branch or default is None or record.name == default:
-        return (f"git push -u {remote} {name}",)
+        local = (
+            f"on {shlex.quote(default or 'its target branch')}: git merge --no-ff {name}",
+            daemon_cli_command_for_docs("branch-reject", "request", name, REASONS_ARGUMENT),
+        )
+        if record.upstream is None:
+            return local
+        target, _ = resolve_push_target(repo, record.name, config.remote)
+        return local if target is None else (*local, f"git push {shlex.quote(target)} {name}")
     return (
         f"on {shlex.quote(default)}: git merge --no-ff {name} && git push {remote} "
         f"{shlex.quote(default)}",
-        f"git branch -d {name}",
+        daemon_cli_command_for_docs("delete-branch", name),
     )

@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.config.models import ScratchConfig
 from claude_code_hooks_daemon.core import merged_worktree_disposal as disposal
 from claude_code_hooks_daemon.core.merged_worktree_disposal import (
     dispose_leftovers,
     merged_leftovers_disposable,
 )
+
+#: The scratch these fixtures build is past the default 24h TTL two days on.
+_SCRATCH = ScratchConfig()
+_NOW = time.time() + 48 * 3600
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -50,29 +56,46 @@ def _nested_clone(worktree: Path, relative: str) -> Path:
 
 
 def _scratch(worktree: Path) -> None:
-    (worktree / "untracked" / "out.txt").parent.mkdir(parents=True, exist_ok=True)
-    (worktree / "untracked" / "out.txt").write_text("report")
+    (worktree / "untracked" / "scratch" / "out.txt").parent.mkdir(parents=True, exist_ok=True)
+    (worktree / "untracked" / "scratch" / "out.txt").write_text("report")
+
+
+_SCRATCH_BLOCKERS = ("untracked/scratch/",)
 
 
 class TestNestedRepository:
     def test_plain_leftovers_stay_disposable(self, worktree: Path) -> None:
         _scratch(worktree)
-        assert merged_leftovers_disposable(worktree, ("untracked/",)) is True
+        assert (
+            merged_leftovers_disposable(worktree, _SCRATCH_BLOCKERS, scratch=_SCRATCH, now=_NOW)
+            is True
+        )
 
     def test_a_deep_nested_clone_is_not_disposable(self, worktree: Path) -> None:
         _nested_clone(worktree, "untracked/scratch/s-1/entry/clone")
-        assert merged_leftovers_disposable(worktree, ("untracked/",)) is False
+        assert (
+            merged_leftovers_disposable(worktree, _SCRATCH_BLOCKERS, scratch=_SCRATCH, now=_NOW)
+            is False
+        )
 
     def test_a_nested_bare_repository_is_not_disposable(self, worktree: Path) -> None:
-        bare = worktree / "untracked" / "mirror.git"
+        bare = worktree / "untracked" / "scratch" / "mirror.git"
         bare.parent.mkdir(parents=True)
         _git(worktree.parent, "init", "-q", "--bare", str(bare))
-        assert merged_leftovers_disposable(worktree, ("untracked/",)) is False
+        assert (
+            merged_leftovers_disposable(worktree, _SCRATCH_BLOCKERS, scratch=_SCRATCH, now=_NOW)
+            is False
+        )
 
     def test_dispose_keeps_the_clone_and_names_why(self, worktree: Path, tmp_path: Path) -> None:
-        clone = _nested_clone(worktree, "untracked/repos/other")
+        clone = _nested_clone(worktree, "untracked/scratch/repos/other")
         result = dispose_leftovers(
-            worktree, events_path=tmp_path / "events.jsonl", process_cwds=lambda: {1: Path("/")}
+            worktree,
+            events_path=tmp_path / "events.jsonl",
+            prove_merged=lambda _worktree: None,
+            process_cwds=lambda: {1: Path("/")},
+            scratch=_SCRATCH,
+            now=_NOW,
         )
         assert result.deleted is False
         assert "git repository" in result.lines[0]
@@ -83,6 +106,9 @@ class TestNestedRepository:
     ) -> None:
         _scratch(worktree)
         for index in range(5):
-            (worktree / "untracked" / f"f{index}").write_text("x")
+            (worktree / "untracked" / "scratch" / f"f{index}").write_text("x")
         monkeypatch.setattr(disposal, "_REPO_WALK_BUDGET", 3)
-        assert merged_leftovers_disposable(worktree, ("untracked/",)) is False
+        assert (
+            merged_leftovers_disposable(worktree, _SCRATCH_BLOCKERS, scratch=_SCRATCH, now=_NOW)
+            is False
+        )

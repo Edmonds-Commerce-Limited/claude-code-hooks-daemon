@@ -480,6 +480,32 @@ class TestLiteralScreen:
                     assert not path_matches_globs(text, self.PATTERNS), text
 
 
+class TestPatternLiteralRequirements:
+    """The literal runs each pattern needs, the facts :func:`literal_screen` is built on."""
+
+    def test_each_pattern_lists_its_literal_runs_in_order(self) -> None:
+        assert path_exclusion.pattern_literal_requirements(["*.tok*", "a?c", "", "exact"]) == (
+            (".tok",),
+            ("a", "c"),
+            ("exact",),
+        )
+
+    def test_a_pattern_with_no_literal_has_no_requirements(self) -> None:
+        assert path_exclusion.pattern_literal_requirements(["exact", "*"]) is None
+
+    def test_a_vendor_token_has_no_requirements(self) -> None:
+        assert path_exclusion.pattern_literal_requirements([VENDOR_DIRS_TOKEN]) is None
+
+    def test_a_text_missing_a_required_literal_never_matches(self) -> None:
+        patterns = ["*.tok*", "a?c", "**/node_modules/**"]
+        requirements = path_exclusion.pattern_literal_requirements(patterns)
+        assert requirements is not None
+        for text in ("x.tok", "abc", "q/node_modules/r", "plain", "a/c", "node_module/x"):
+            for pattern, needed in zip(patterns, requirements, strict=True):
+                if not all(literal in text for literal in needed):
+                    assert not path_matches_globs(text, [pattern]), (pattern, text)
+
+
 class TestMultiplePatterns:
     def test_any_pattern_matches(self) -> None:
         patterns = ["vendor/**", "**/fixtures/**", "samples/**/*.py"]

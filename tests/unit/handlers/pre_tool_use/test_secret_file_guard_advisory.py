@@ -108,15 +108,18 @@ class TestAnErrorIsAnAdvisory:
         assert result.decision == Decision.DENY
         assert "stopped before it finished" in str(result.reason)
 
-    @pytest.mark.parametrize("error", [TimeoutError, OSError])
-    def test_the_scan_deadline_is_an_advisory(
-        self, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
-    ) -> None:
-        monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(error))
+    def test_an_os_error_in_the_scan_is_an_advisory(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(OSError))
         handler = SecretFileGuardHandler()
         result = handler.handle(_hook_input("Bash", {"command": "echo hello"}))
-        text = _advisory(result)
-        assert ("deadline" in text) is (error is TimeoutError)
+        assert "deadline" not in _advisory(result)
+
+    def test_the_scan_deadline_denies(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A scan that ran out of time did not reach all of the command: denied."""
+        monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(TimeoutError))
+        handler = SecretFileGuardHandler()
+        result = handler.handle(_hook_input("Bash", {"command": "echo hello"}))
+        assert result.decision == Decision.DENY
 
     def test_a_nul_byte_path_is_an_advisory_not_a_deny(self) -> None:
         handler = SecretFileGuardHandler()

@@ -62,12 +62,14 @@ def repo(tmp_path: Path) -> Path:
     (root / "f.txt").write_text("x")
     _git(root, "add", "f.txt")
     _git(root, "commit", "-q", "-m", "work")
+    _git(root, "push", "-q", "origin", "work")  # a park only updates a published branch
     _git(root, "checkout", "-q", "main")
     return root
 
 
 def _merge_work(repo: Path) -> None:
     _git(repo, "merge", "--no-ff", "-q", "-m", "Merge work", "work")
+    _git(repo, "push", "-q", "origin", "main")
 
 
 class TestRecordSurvivesRefusedPush:

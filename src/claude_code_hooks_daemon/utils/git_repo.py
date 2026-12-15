@@ -86,12 +86,51 @@ _REAL_OBJECTS_ENV: Final[Mapping[str, str]] = {
     "GIT_GRAFT_FILE": "/dev/null/no-grafts",
 }
 
+#: Git starts its own automatic maintenance or gc after some commands, and that
+#: runs ``git worktree prune`` with none of this daemon's loss checks. No daemon
+#: git call may trigger it, so every spawned git carries these settings.
+GIT_NO_AUTO_MAINTENANCE_ARGS: Final[tuple[str, ...]] = (
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+)
+#: ``git fetch`` also takes the setting as a flag (git 2.29 and later).
+NO_AUTO_MAINTENANCE_FETCH_FLAG: Final[str] = "--no-auto-maintenance"
+_FETCH_FLAG_NAME: Final[str] = "no-auto-maintenance"
+_FETCH: Final[str] = "fetch"
+#: Exit status git gives an option it does not know.
+_GIT_USAGE_ERROR: Final[int] = 129
+
 #: Every ``git diff`` or ``git status`` that decides whether work would be lost
 #: passes this. Without it git drops a submodule's row when the TRACKED
 #: ``.gitmodules`` says ``ignore = all`` or any config level sets
 #: ``diff.ignoreSubmodules = all``, so a pointer change reads as no change. The
 #: flag outranks both. ``git cherry`` takes no such flag: its patch-ids stay blind.
 SEE_SUBMODULES: Final[str] = "--ignore-submodules=none"
+
+#: Every ``git status`` that decides whether work would be lost passes this too: the
+#: repository setting ``status.showUntrackedFiles=no`` otherwise hides untracked files,
+#: so a tree holding work never added reads as clean. The flag outranks the setting.
+SEE_UNTRACKED: Final[str] = "--untracked-files=all"
+
+
+def worktree_remove_argv(path: Path | str, *, force: bool = False) -> tuple[str, ...]:
+    """The argv of an automatic ``git worktree remove`` of ``path``.
+
+    ``git worktree remove`` obeys ``status.showUntrackedFiles=no`` and then deletes
+    untracked files instead of refusing, so the no-force backstop would fail under that
+    setting. The leading ``-c`` outranks it. Every automatic removal builds its argv here.
+    """
+    return (
+        "-c",
+        "status.showUntrackedFiles=all",
+        "worktree",
+        "remove",
+        *(("--force",) if force else ()),
+        str(path),
+    )
+
 
 #: Each of these points git at a repository, work tree or index other than the
 #: one ``-C <cwd>`` names. Shared with ``git_invocation_directory``, which denies
@@ -127,15 +166,20 @@ class IsolatedGitEnv(Mapping[str, str]):
         return len(self._values)
 
 
-#: Reported when git could not be run at all (absent binary). Mirrors the
-#: shell's "command not found" so callers branching on ``returncode`` need no
+#: Reported when git (or ``ssh -G``) could not be run at all (absent binary). Mirrors
+#: the shell's "command not found" so callers branching on ``returncode`` need no
 #: special case for it.
-_GIT_UNAVAILABLE: Final[int] = 127
+PROCESS_UNAVAILABLE: Final[int] = 127
+_GIT_UNAVAILABLE: Final[int] = PROCESS_UNAVAILABLE
 
 #: Reported when git ran out of time. Mirrors ``timeout(1)``'s status, and is
 #: its own value so a gate that fails closed can tell "retry, the host is
 #: loaded" from "git is absent or said no" (ledger 00474 N346).
 GIT_TIMED_OUT: Final[int] = 124
+
+_SSH: Final[str] = "ssh"
+#: ``ssh -G`` prints the resolved configuration for a host and connects to nothing.
+_SSH_PRINT_CONFIG: Final[str] = "-G"
 
 #: What running git can raise (non-zero exit, timeout, missing binary), so callers need not import subprocess.
 GIT_COMMAND_ERRORS: Final[tuple[type[BaseException], ...]] = (OSError, subprocess.SubprocessError)
@@ -387,14 +431,64 @@ def run_git(
     ``stdin_text`` is written to git's standard input (a ``--stdin`` listing, or
     a diff for ``git patch-id``); with None, git reads no input.
     """
-    argv = ["git", "-C", str(cwd), *args]
     child_env = _child_environment(env)
     active = _DEADLINE.get()
     if active is not None:
         remaining = active[0] - active[1]()
         if remaining <= 0:
-            return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", "git deadline exhausted")
+            return subprocess.CompletedProcess(
+                _git_argv(cwd, args), GIT_TIMED_OUT, "", "git deadline exhausted"
+            )
         timeout = min(timeout, remaining)
+    if args[:1] == (_FETCH,):
+        guarded = (_FETCH, NO_AUTO_MAINTENANCE_FETCH_FLAG, *args[1:])
+        result = _spawn_git(cwd, guarded, stdin_text, timeout, child_env)
+        # A git older than 2.29 does not know the flag; ``gc.auto=0`` still holds there.
+        if result.returncode == _GIT_USAGE_ERROR and _FETCH_FLAG_NAME in result.stderr:
+            return _spawn_git(cwd, args, stdin_text, timeout, child_env)
+        return result
+    return _spawn_git(cwd, args, stdin_text, timeout, child_env)
+
+
+def _git_argv(cwd: Path, args: Sequence[str]) -> list[str]:
+    """``git`` with automatic maintenance off, then ``-C <cwd>`` and ``args``."""
+    return ["git", *GIT_NO_AUTO_MAINTENANCE_ARGS, "-C", str(cwd), *args]
+
+
+def _spawn_git(
+    cwd: Path,
+    args: Sequence[str],
+    stdin_text: str | None,
+    timeout: float,
+    child_env: Mapping[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git -C <cwd> <args>``; a failure to run is reported, never raised."""
+    return _spawn(_git_argv(cwd, args), stdin_text, timeout, child_env)
+
+
+def run_ssh_config(argv: Sequence[str], *, timeout: float) -> GitResult:
+    """Run an ``ssh -G`` configuration read, which prints settings and opens no connection.
+
+    It shares git's one spawn site, so it never raises: a timeout is ``GIT_TIMED_OUT``
+    and an ssh that cannot run is ``PROCESS_UNAVAILABLE``, with the error's type
+    leading ``stderr``. It inherits the caller's environment, as ssh needs its own.
+
+    Raises:
+        ValueError: If ``argv`` is not an ``ssh`` call carrying ``-G``; this runs
+            nothing else.
+    """
+    if not argv or argv[0] != _SSH or _SSH_PRINT_CONFIG not in argv:
+        raise ValueError(f"run_ssh_config only runs `ssh ... -G ...`, not {list(argv)!r}")
+    return _spawn(list(argv), None, timeout, None)
+
+
+def _spawn(
+    argv: list[str],
+    stdin_text: str | None,
+    timeout: float,
+    child_env: Mapping[str, str] | None,
+) -> subprocess.CompletedProcess[str]:
+    """The one place this module starts a process; a failure to run is reported, never raised."""
     try:
         return subprocess.run(  # nosec B603 B607 — fixed argv, no shell, trusted binary
             argv,
@@ -409,7 +503,9 @@ def run_git(
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", str(exc))
     except (OSError, subprocess.SubprocessError) as exc:
-        return subprocess.CompletedProcess(argv, _GIT_UNAVAILABLE, "", str(exc))
+        return subprocess.CompletedProcess(
+            argv, PROCESS_UNAVAILABLE, "", f"{type(exc).__name__}: {exc}"
+        )
 
 
 #: Bytes read from a streamed git listing at a time.
@@ -441,7 +537,7 @@ def run_git_records(
     stdout pipe cannot keep this call blocked. Setting ``cancel`` stops git and
     returns promptly with a non-zero status.
     """
-    argv = ["git", "-C", str(cwd), *args]
+    argv = _git_argv(cwd, args)
     active = _DEADLINE.get()
     if active is not None:
         timeout = min(timeout, active[0] - active[1]())
@@ -587,7 +683,9 @@ def run_worktree_status(run_fn: Callable[..., _StatusResult], path: Path) -> _St
     second timeout is returned as is (``GIT_TIMED_OUT``) for the caller to
     refuse on, never to count as a path. Any other failure is not retried.
     """
-    result = run_fn(path, "status", "--porcelain", SEE_SUBMODULES, timeout=Timeout.GIT_CONTEXT)
+    result = run_fn(
+        path, "status", "--porcelain", SEE_SUBMODULES, SEE_UNTRACKED, timeout=Timeout.GIT_CONTEXT
+    )
     if result.returncode != GIT_TIMED_OUT:
         return result
     return run_fn(
@@ -595,6 +693,7 @@ def run_worktree_status(run_fn: Callable[..., _StatusResult], path: Path) -> _St
         "status",
         "--porcelain",
         SEE_SUBMODULES,
+        SEE_UNTRACKED,
         timeout=Timeout.GIT_WORKTREE_STATUS_RETRY,
     )
 
@@ -620,7 +719,7 @@ def read_blobs(
     """
     if not shas:
         return {}
-    argv = ["git", "-C", str(cwd), "cat-file", "--batch"]
+    argv = _git_argv(cwd, ("cat-file", "--batch"))
     child_env = _child_environment(env)
     request = "".join(f"{sha}\n" for sha in shas).encode("utf-8")
     try:

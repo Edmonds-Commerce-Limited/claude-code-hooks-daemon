@@ -23,11 +23,15 @@ from claude_code_hooks_daemon.constants import (
     ToolName,
 )
 from claude_code_hooks_daemon.core import BlockingResult, Decision
-from claude_code_hooks_daemon.core.branch_records import record_creation, record_touch
+from claude_code_hooks_daemon.core.branch_records import (
+    clear_creator_on_remote_name,
+    record_creation,
+    record_touch,
+)
 from claude_code_hooks_daemon.core.handler_bases import PostToolUseHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.utils import get_bash_command
-from claude_code_hooks_daemon.utils.git_branch_creation import created_branches
+from claude_code_hooks_daemon.utils.git_branch_creation import created_branches, relocated_branches
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, git_invocations
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
@@ -95,7 +99,7 @@ class BranchTouchRecorderHandler(PostToolUseHandlerBase):
         """A git creation or touch command, or a file write."""
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
             command = get_bash_command(hook_input) or ""
-            return bool(created_branches(command)) or any(
+            return bool(created_branches(command) or relocated_branches(command)) or any(
                 run.subcommand in TOUCH_SUBCOMMANDS for run in git_invocations(command)
             )
         return self._file_path(hook_input) is not None
@@ -122,6 +126,11 @@ class BranchTouchRecorderHandler(PostToolUseHandlerBase):
                 session_id=session_id,
                 agent_id=agent_id,
                 route=creation.route,
+                start_point=creation.start_point,
+            )
+        for relocation in relocated_branches(command):
+            clear_creator_on_remote_name(
+                self._directory(relocation.invocation, cwd), relocation.target
             )
         for run in git_invocations(command):
             if run.subcommand in TOUCH_SUBCOMMANDS:
@@ -177,6 +186,8 @@ class BranchTouchRecorderHandler(PostToolUseHandlerBase):
             "session and agent to the checked-out branch's `hooksDaemonTouchedBy`, once per "
             "branch per session. WorktreeRemove deletes a merged branch only when its route "
             "is `worktree_create` (or, with no record at all, by its `<slug>-<8 hex>` name). "
+            "A `git branch -m/-M/-c/-C` onto a name a remote holds clears the target's creator keys "
+            "(git moves them with the branch), whoever pushed that remote name. "
             "Do not edit these keys by hand. The recorder never blocks.\n"
         )
 

@@ -1,0 +1,417 @@
+"""Reading the GitHub routes that delete a remote branch out of a command line."""
+
+import json
+import os
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core.gh_delete_routes import (
+    GhDeleteRoute,
+    GhDeleteUnreadable,
+    PullRequestHead,
+    gh_delete_routes,
+    names_a_gh_delete,
+    pull_request_head,
+    remote_for_repository,
+)
+from claude_code_hooks_daemon.utils.github_issue_validity import GhError
+from claude_code_hooks_daemon.utils.request_memo import request_memo_scope
+from tests.support.git_fixtures import run_git
+
+
+def _only(command: str) -> GhDeleteRoute:
+    routes = gh_delete_routes(command)
+    assert len(routes) == 1
+    return routes[0]
+
+
+@pytest.mark.parametrize(
+    ("command", "repository", "ref"),
+    [
+        ("gh api --hostname github.com -X DELETE repos/a/b/git/refs/heads/topic", "a/b", "topic"),
+        ("gh api --hostname GitHub.com -X DELETE repos/a/b/git/refs/heads/feat/x", "a/b", "feat/x"),
+    ],
+)
+def test_canonical_api_deletes_are_read(command: str, repository: str, ref: str) -> None:
+    route = _only(command)
+    assert route.kind == "api"
+    assert route.repository == repository
+    assert route.ref == ref
+    assert route.host == "github.com"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api -X DELETE repos/a/b/git/refs/heads/topic",
+        "gh api --hostname github.com -X DELETE repos/a/b/git/refs",
+        "gh api --hostname github.com -X DELETE repos/a/b/git/refs/notes/x",
+        "gh api -X DELETE repos/{owner}/b/git/refs/heads/t",
+        "gh api -X DELETE $E/git/refs/heads/t",
+        "gh api -X DELETE a/git/refs/heads/t",
+        "gh api git/refs/heads/t -X",
+    ],
+)
+def test_api_commands_that_could_delete_a_ref_and_are_not_canonical_are_refused(
+    command: str,
+) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(command)
+    assert names_a_gh_delete(command) is True
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin --delete t",
+        "gh pr close 1",
+        "gh pr merge 1 -s",
+        "gh pr view 1 --json headRefName",
+        "gh issue close 1",
+        "gh",
+        "",
+    ],
+)
+def test_other_commands_are_no_route(command: str) -> None:
+    assert gh_delete_routes(command) == []
+    assert names_a_gh_delete(command) is False
+
+
+@pytest.mark.parametrize("verb", ["close", "merge"])
+def test_canonical_pr_deletes_are_read(verb: str) -> None:
+    route = _only(f"gh pr {verb} 3 --delete-branch -R github.com/a/b")
+    assert route.kind == f"pr-{verb}"
+    assert route.selector == "3"
+    assert route.repository == "a/b"
+    assert route.host == "github.com"
+
+
+def test_a_canonical_delete_in_a_list_of_commands_is_refused() -> None:
+    command = (
+        "gh api --hostname github.com -X DELETE repos/a/b/git/refs/heads/one; "
+        "gh pr close 4 --delete-branch -R github.com/a/b || true"
+    )
+    with pytest.raises(GhDeleteUnreadable, match="not exactly one simple"):
+        gh_delete_routes(command)
+
+
+class _Runner:
+    def __init__(self, answer: str | None = None, error: str | None = None) -> None:
+        self.answer = answer
+        self.error = error
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: Sequence[str]) -> str:
+        self.calls.append(list(args))
+        if self.error is not None:
+            raise GhError(self.error)
+        assert self.answer is not None
+        return self.answer
+
+
+def test_pull_request_head_reads_the_three_fields() -> None:
+    runner = _Runner(
+        json.dumps(
+            {
+                "headRefName": "topic",
+                "headRepositoryOwner": {"login": "acme"},
+                "baseRefName": "main",
+                "headRefOid": "abc123",
+                "state": "OPEN",
+            }
+        )
+    )
+    head = pull_request_head(runner, "7", "acme/widgets")
+    assert head == PullRequestHead(
+        branch="topic", owner="acme", base="main", oid="abc123", state="OPEN"
+    )
+    assert runner.calls == [
+        [
+            "pr",
+            "view",
+            "7",
+            "--json",
+            "headRefName,headRepositoryOwner,baseRefName,headRefOid,state",
+            "-R",
+            "acme/widgets",
+        ]
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "not json",
+        "[]",
+        "{}",
+        json.dumps({"headRefName": 3, "headRepositoryOwner": {"login": "a"}, "baseRefName": "m"}),
+        json.dumps({"headRefName": "t", "headRepositoryOwner": "a", "baseRefName": "m"}),
+        json.dumps({"headRefName": "t", "headRepositoryOwner": {"login": ""}, "baseRefName": "m"}),
+        json.dumps({"headRefName": "t", "headRepositoryOwner": {"login": "a"}}),
+        json.dumps({"headRefName": "t", "headRepositoryOwner": {"login": "a"}, "baseRefName": "m"}),
+    ],
+)
+def test_an_unusable_pull_request_answer_is_unreadable(answer: str) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        pull_request_head(_Runner(answer), None, None)
+
+
+def test_a_failed_lookup_is_unreadable_and_carries_the_reason() -> None:
+    with pytest.raises(GhDeleteUnreadable, match="boom"):
+        pull_request_head(_Runner(error="boom"), "1", None)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    run_git(tmp_path, "init", "--initial-branch=main")
+    run_git(tmp_path, "remote", "add", "origin", "git@github.com:Acme/Widgets.git")
+    run_git(tmp_path, "remote", "add", "fork", "https://github.com/me/widgets")
+    run_git(tmp_path, "remote", "add", "local", "/srv/git/widgets.git")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("repository", "remote", "owner"),
+    [
+        (None, "origin", "Acme"),
+        ("acme/widgets", "origin", "Acme"),
+        ("me/Widgets", "fork", "me"),
+    ],
+)
+def test_the_remote_for_a_repository(
+    repo: Path, repository: str | None, remote: str, owner: str
+) -> None:
+    found = remote_for_repository(repo, repository, "origin")
+    assert (found.remote, found.owner) == (remote, owner)
+
+
+def test_a_repository_no_remote_holds_is_unreadable(repo: Path) -> None:
+    with pytest.raises(GhDeleteUnreadable, match="other/thing"):
+        remote_for_repository(repo, "other/thing", "origin")
+
+
+def test_a_default_remote_with_no_owner_is_unreadable(repo: Path) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        remote_for_repository(repo, None, "local")
+
+
+def test_a_default_remote_that_is_not_configured_is_unreadable(repo: Path) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        remote_for_repository(repo, None, "nowhere")
+
+
+_DELETE_MUTATION = 'mutation { deleteRef(input: {refId: "REF_kwDO"}) { clientMutationId } }'
+_ZERO = "0" * 40
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"gh api graphql -f query='{_DELETE_MUTATION}'",
+        f"gh api graphql -F query='{_DELETE_MUTATION}'",
+        f"gh api graphql --field query='{_DELETE_MUTATION}'",
+        f"gh api graphql --raw-field=query='{_DELETE_MUTATION}'",
+        f"gh api graphql -fquery='{_DELETE_MUTATION}'",
+        f"gh api -X POST graphql -f query='{_DELETE_MUTATION}'",
+        "gh api graphql -f query='mutation { x: deleteRef(input: {refId: \"a\"}) { __typename } }'",
+        "gh api graphql -f query='mutation {\n  # note\n  deleteRef(input: {refId: \"a\"}) {id} }'",
+        'gh api graphql -f query="$Q"',
+        "gh api graphql -f query=$Q",
+    ],
+)
+def test_a_graphql_delete_mutation_is_refused_with_the_supported_route(command: str) -> None:
+    with pytest.raises(GhDeleteUnreadable, match="delete-branch --remote-only"):
+        gh_delete_routes(command)
+    assert names_a_gh_delete(command) is True
+
+
+def test_a_graphql_delete_mutation_read_from_a_file_is_refused(tmp_path: Path) -> None:
+    query = tmp_path / "q.graphql"
+    query.write_text(_DELETE_MUTATION)
+    with pytest.raises(GhDeleteUnreadable, match="delete-branch --remote-only"):
+        gh_delete_routes(f"gh api graphql -F query=@{query}")
+
+
+def test_a_graphql_query_read_from_a_file_with_no_delete_is_no_route(tmp_path: Path) -> None:
+    query = tmp_path / "q.graphql"
+    query.write_text("query { viewer { login } }")
+    assert gh_delete_routes(f"gh api graphql -F query=@{query}") == []
+
+
+def test_a_graphql_input_file_with_a_delete_is_refused(tmp_path: Path) -> None:
+    body = tmp_path / "body.json"
+    body.write_text(json.dumps({"query": _DELETE_MUTATION}))
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(f"gh api graphql --input {body}")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -F query=@/nonexistent/q.graphql",
+        "gh api graphql -F query=@relative-missing.graphql",
+        "gh api graphql --input /nonexistent/body.json",
+        "gh api graphql --input -",
+    ],
+)
+def test_a_graphql_query_that_cannot_be_read_is_refused(command: str) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -f query='query { viewer { login } }'",
+        "gh api graphql -f query='query($o: String!) { repository(owner: $o, name: \"r\") { id } }'",
+        "gh api graphql -f query='mutation { addStar(input: {starrableId: \"x\"}) { clientMutationId } }'",
+        "gh api graphql -f query='query { search(query: \"deleteRef\", type: ISSUE, first: 1) { issueCount } }'",
+        "gh api graphql -f query='query { # deleteRef is not run\n viewer { login } }'",
+        'gh api graphql -f query=\'query { search(query: """deleteRef""", type: ISSUE, first: 1) { issueCount } }\'',
+        'gh api graphql -f query=\'query { repository(owner: "o", name: "r") { ref(qualifiedName: "x") { id } } }\'',
+        'gh api graphql -f query=\'mutation { createRef(input: {repositoryId: "r", name: "refs/heads/n", '
+        'oid: "abc"}) { clientMutationId } }\'',
+        "gh api graphql -f owner=o -f query='query { viewer { login } }'",
+        "gh api graphql",
+        "gh api user",
+    ],
+)
+def test_a_graphql_command_that_deletes_nothing_is_no_route(command: str) -> None:
+    assert gh_delete_routes(command) == []
+    assert names_a_gh_delete(command) is False
+
+
+_UPDATE_BY_VARIABLE = (
+    'mutation($u: [RefUpdate!]!) { updateRefs(input: {repositoryId: "r", refUpdates: $u}) '
+    "{ clientMutationId } }"
+)
+_UPDATE_BY_INPUT = "mutation($i: UpdateRefsInput!) { updateRefs(input: $i) { clientMutationId } }"
+_UPDATE_BY_AFTER_OID = (
+    'mutation($o: GitObjectID!) { updateRefs(input: {repositoryId: "r", refUpdates: '
+    '[{name: "refs/heads/t", afterOid: $o}]}) { clientMutationId } }'
+)
+_UPDATE_LITERAL = (
+    'mutation { updateRefs(input: {repositoryId: "r", refUpdates: '
+    '[{name: "refs/heads/t", afterOid: "abc"}]}) { clientMutationId } }'
+)
+
+
+_UPDATE_REF = (
+    'mutation { updateRef(input: {refId: "r", oid: "abc", force: true}) { clientMutationId } }'
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _UPDATE_BY_VARIABLE,
+        _UPDATE_BY_INPUT,
+        _UPDATE_BY_AFTER_OID,
+        _UPDATE_LITERAL,
+        f"{_UPDATE_LITERAL} # {_ZERO}",
+        _UPDATE_REF,
+    ],
+)
+@pytest.mark.parametrize("extra", ["", " -F o=abc123", f" -F o={_ZERO}", f" -f note={_ZERO}"])
+def test_every_updaterefs_and_updateref_is_refused_naming_git_push(query: str, extra: str) -> None:
+    command = f"gh api graphql -f query='{query}'{extra}"
+    with pytest.raises(GhDeleteUnreadable, match="git push"):
+        gh_delete_routes(command)
+    assert names_a_gh_delete(command) is True
+
+
+def test_a_non_json_request_body_is_refused(tmp_path: Path) -> None:
+    body = tmp_path / "body.json"
+    body.write_text("not json")
+    with pytest.raises(GhDeleteUnreadable, match="not JSON"):
+        gh_delete_routes(f"gh api graphql --input {body}")
+
+
+def test_a_request_body_with_no_query_is_refused(tmp_path: Path) -> None:
+    body = tmp_path / "body.json"
+    body.write_text(json.dumps({"variables": {}}))
+    with pytest.raises(GhDeleteUnreadable, match="no query"):
+        gh_delete_routes(f"gh api graphql --input {body}")
+
+
+def test_a_request_body_variables_with_a_zero_oid_are_seen(tmp_path: Path) -> None:
+    body = tmp_path / "body.json"
+    body.write_text(json.dumps({"query": _UPDATE_BY_AFTER_OID, "variables": {"o": _ZERO}}))
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(f"gh api graphql --input {body}")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -F query=@-",
+        'gh api graphql -f query="mutation { $OP }"',
+        'gh api graphql -f query="mutation { x$OP }"',
+        'gh api graphql -f query="mutation { $(echo y) }"',
+        "gh api graphql -F query=@/dev/stdin",
+    ],
+)
+def test_a_query_that_is_not_a_literal_document_is_refused(command: str) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(command)
+
+
+def test_a_graphql_variable_definition_is_not_taken_for_a_shell_variable() -> None:
+    command = "gh api graphql -f query='query($a: String!\n $b: Int) { viewer { login } }'"
+    assert gh_delete_routes(command) == []
+
+
+def test_a_fifo_query_is_refused_without_blocking(tmp_path: Path) -> None:
+    fifo = tmp_path / "q.fifo"
+    os.mkfifo(fifo)
+    with pytest.raises(GhDeleteUnreadable, match="regular file"):
+        gh_delete_routes(f"gh api graphql -F query=@{fifo}")
+
+
+def test_an_oversized_query_file_is_refused(tmp_path: Path) -> None:
+    big = tmp_path / "big.graphql"
+    big.write_text("query { viewer { login } }" + " " * (2 * 1024 * 1024))
+    with pytest.raises(GhDeleteUnreadable, match="larger than"):
+        gh_delete_routes(f"gh api graphql -F query=@{big}")
+
+
+def test_a_relative_query_file_is_read_from_the_working_directory(tmp_path: Path) -> None:
+    (tmp_path / "q.graphql").write_text(_DELETE_MUTATION)
+    with pytest.raises(GhDeleteUnreadable, match="delete-branch --remote-only"):
+        gh_delete_routes("gh api graphql -F query=@q.graphql", cwd=tmp_path)
+    (tmp_path / "q.graphql").write_text("query { viewer { login } }")
+    assert gh_delete_routes("gh api graphql -F query=@q.graphql", cwd=tmp_path) == []
+
+
+def test_a_relative_query_file_is_refused_when_the_working_directory_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "q.graphql").write_text("query { viewer { login } }")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(GhDeleteUnreadable, match="working directory"):
+        gh_delete_routes("gh api graphql -F query=@q.graphql")
+
+
+def test_a_graphql_request_after_a_directory_change_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "q.graphql").write_text("query { viewer { login } }")
+    with pytest.raises(GhDeleteUnreadable, match="not exactly one simple"):
+        gh_delete_routes("cd sub && gh api graphql -F query=@q.graphql", cwd=tmp_path)
+
+
+@pytest.mark.parametrize("endpoint", ["graphql", "/graphql", "https://api.github.com/graphql"])
+def test_every_spelling_of_the_graphql_endpoint_is_read(endpoint: str) -> None:
+    with pytest.raises(GhDeleteUnreadable):
+        gh_delete_routes(f"gh api {endpoint} -f query='{_DELETE_MUTATION}'")
+
+
+def test_a_query_file_is_read_once_for_a_command(tmp_path: Path) -> None:
+    query = tmp_path / "q.graphql"
+    query.write_text("query { viewer { login } }")
+    command = f"gh api graphql -F query=@{query}"
+    with request_memo_scope():
+        assert gh_delete_routes(command) == []
+        query.write_text(_DELETE_MUTATION)
+        assert names_a_gh_delete(command) is False

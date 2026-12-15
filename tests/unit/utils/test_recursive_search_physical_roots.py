@@ -11,8 +11,20 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.utils import recursive_search as rs
+from tests.evaluation_deadlines import lengthen_deadlines
+from tests.load_scaling import scaled_seconds
 
 _CD = "c" + "d"
+
+#: Idle-host evaluation deadline, far above the 0.5 s production one; scaled by host load.
+_DEADLINE_BASE_SECONDS = 30.0
+
+
+@pytest.fixture(autouse=True)
+def _host_independent_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every case pins where a read lands; crossing the 0.5 s evaluation deadline on a
+    loaded host raises UncertainReadRootError instead, so none may depend on host speed."""
+    lengthen_deadlines(monkeypatch, scaled_seconds(_DEADLINE_BASE_SECONDS))
 
 
 @pytest.fixture

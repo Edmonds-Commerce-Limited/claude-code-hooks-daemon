@@ -14,6 +14,7 @@ this file never spells one.
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -286,7 +287,9 @@ LOOSE_MOVES = [
     'sh -c "cd $D && cat late"',
     "sudo bash -c 'cd \"$D\" && cat late'",
     'eval "cd $D && cat late"',
-    "ssh h 'cd \"$D\" && cat late'",
+    "ssh localhost 'cd \"$D\" && cat late'",
+    "ssh root@127.0.0.1 'cd \"$D\" && cat late'",
+    f"ssh {socket.gethostname()} 'cd \"$D\" && cat late'",
     "bash -c 'sudo -D \"$D\" cat late && true'",
     "bash -c 'true && env -C \"$D\" cat late'",
     "bash -c 'FOO=1 cd \"$D\" && cat late'",
@@ -317,6 +320,13 @@ class TestQuotedHeredocPastTheCap:
     def test_a_run_body_still_denies(self, reaching: Project, command: str) -> None:
         _built(reaching)
         assert _decision(reaching, command) is Decision.DENY
+
+    @pytest.mark.parametrize("host", ["h", "example.com", "deploy@10.0.0.1"])
+    def test_a_remote_cd_on_a_non_loopback_host_stays_remote(
+        self, many: Project, host: str
+    ) -> None:
+        _built(many)
+        assert _decision(many, f"ssh {host} 'cd \"$D\" && cat late'") is Decision.ALLOW
 
     @pytest.mark.parametrize("command", LOOSE_MOVES)
     def test_a_loose_move_after_a_quote_still_denies(self, reaching: Project, command: str) -> None:

@@ -87,8 +87,7 @@ This file's lower half should list the tasks currently in this directory, so an 
 
 <!-- BEGIN TASK INDEX — regenerate when adding/removing tasks -->
 
-| `01-purge-the-scratch-archive-store.md` | delete the old scratch archive tars and clear tracked references to scratch entries (recommended) |
-| `02-landing-the-upgrade-commit-over-the-branch-wip-cap.md` | land the upgrade commit when the repo is over the branch WIP cap (recommended) |
+_No tasks are queued for the next release._
 
 <!-- END TASK INDEX -->
 

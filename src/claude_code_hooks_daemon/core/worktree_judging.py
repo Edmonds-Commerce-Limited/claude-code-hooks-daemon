@@ -16,13 +16,16 @@ from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import agent_ownership
 from claude_code_hooks_daemon.core.branch_cleanup import (
     blockers_line,
     worktree_blockers,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run
 from claude_code_hooks_daemon.core.worktree_reaping import (
     GitResult,
+    LiveReads,
     ProcessCwdsFn,
     RunGit,
     WorktreeAgeFn,
@@ -60,6 +63,7 @@ logger = logging.getLogger(__name__)
 
 _LIST_FAILED = "git worktree list failed, so a lock cannot be ruled out"
 _LIVENESS_UNKNOWN = "liveness unknown: no process working directory could be read"
+_QUEUE_UNREADABLE = "the work queue could not be read, so a running agent cannot be ruled out"
 _GONE: Final[str] = "its directory is gone; `git worktree prune` clears the record"
 #: Sides whose record only the other side can judge (never acted on from here).
 _OTHER_SIDE: Final[frozenset[WorktreeSide]] = frozenset(
@@ -127,7 +131,7 @@ def tip_on_a_remote(path: Path, *, run_fn: RunGit = run_git) -> bool:
 def facts_for_state(
     state: WorktreeState,
     *,
-    holds: agent_ownership.RunningHolds,
+    holds: agent_ownership.RunningHolds | None,
     locked_paths: frozenset[Path] | None,
     liveness_known: bool,
     blockers: Callable[[Path], Sequence[str]],
@@ -149,6 +153,8 @@ def facts_for_state(
         human = _GONE
     elif locked_paths is None:
         human = _LIST_FAILED
+    elif holds is None:
+        human = _QUEUE_UNREADABLE
     elif not liveness_known:
         human = _LIVENESS_UNKNOWN
     else:
@@ -186,6 +192,8 @@ class WorktreeReading:
 
     verdicts: tuple[WorktreeVerdict, ...]
     incomplete: bool
+    #: True when the remote could not be read, so no worktree was proven merged.
+    remote_unread: bool = False
 
 
 @dataclass
@@ -265,7 +273,9 @@ def collect_verdicts(
     out_of_time = spent or clock() >= deadline
     if judged is None:
         return WorktreeReading((), out_of_time)
-    return WorktreeReading(tuple(judged.found), out_of_time or judged.stopped)
+    return WorktreeReading(
+        tuple(judged.found), out_of_time or judged.stopped, remote_unread=judged.remote_unread
+    )
 
 
 @dataclass
@@ -274,6 +284,7 @@ class _Judged:
 
     found: list[WorktreeVerdict]
     stopped: bool = False
+    remote_unread: bool = False
 
 
 def _judge_all(
@@ -303,18 +314,28 @@ def _judge_all(
     # reading it as a worktree too would count it twice.
     spoken_for = {item.record.path for item in classified[1:] if item.side is not WorktreeSide.LIVE}
     cwds = process_cwds_fn()
-    # The same base and proofs as worktree-reap (#596), minus the remote listing: a
-    # hook-time read makes no network call, so only remote-held is left unproven here.
+    # The same base and proofs as worktree-reap (#596), judged against the LIVE default.
+    # The hook is bound by a time budget, so the remote is listed ONCE for the whole run
+    # with a short timeout and the map is shared by the counts and every branch proof; a
+    # remote that cannot be read proves nothing.
+    live = LiveReads(repo, timeout=Timeout.GIT_HOOK_LS_REMOTE)
     proof_base = proof_base_ref(repo, base, remote=config.remote, run_fn=budgeted)
-    states = collect_worktree_states(
-        repo,
-        proof_base,
-        run_fn=budgeted,
-        process_cwds_fn=lambda: cwds,
-        age_fn=age_fn,
-        landed_fn=landed_proof_fn(repo, tuple(dict.fromkeys((proof_base, base))), remote=None),
-    )
-    holds = agent_ownership.running_holds(get_untracked_dir(repo), repo)
+    # The run also shares the decision module's own cache, so no other live read in it
+    # can make a second listing.
+    with live_read_run():
+        states = collect_worktree_states(
+            repo,
+            proof_base,
+            run_fn=budgeted,
+            process_cwds_fn=lambda: cwds,
+            age_fn=age_fn,
+            landed_fn=landed_proof_fn(
+                repo, tuple(dict.fromkeys((proof_base, base))), live_heads_fn=live
+            ),
+            live_heads_fn=live,
+        )
+    judged.remote_unread = live.unread
+    holds = agent_ownership.read_running_holds(get_untracked_dir(repo), repo)
     locked = frozenset(item.record.path for item in classified if item.record.locked)
     regenerable = config.cleanup_after_merge.regenerable
     for state in states:
@@ -360,7 +381,13 @@ def worktree_summary_lines(
             reason="the worktree count is advisory; `worktree-reap` reports the failure itself",
         )
         return []
-    return verdict_summary(
+    lines = verdict_summary(
         count_verdicts(reading.verdicts, incomplete=reading.incomplete),
         reap_command=daemon_cli_command_for_docs("worktree-reap", "--reap"),
     )
+    if reading.remote_unread:
+        lines.append(
+            f"Worktrees: remote unread (`git ls-remote {config.remote}` failed or timed out), "
+            "so none is proven merged or removable."
+        )
+    return lines

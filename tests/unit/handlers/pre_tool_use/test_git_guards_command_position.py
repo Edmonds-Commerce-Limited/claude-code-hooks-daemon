@@ -129,9 +129,9 @@ class TestRecoveryInOneSegmentDoesNotExemptAnother:
     def test_recovery_forms_alone_are_allowed(self, command: str) -> None:
         assert GitStashHandler().matches(_input(command)) is False
 
-    def test_the_escape_hatch_still_passes_a_stash(self) -> None:
+    def test_an_override_comment_does_not_pass_a_stash(self) -> None:
         command = 'MUST_STASH_BECAUSE="commit cannot work"; git stash'
-        assert GitStashHandler().matches(_input(command)) is False
+        assert GitStashHandler().matches(_input(command)) is True
 
 
 #: Both guards, each with the command it exists to deny.

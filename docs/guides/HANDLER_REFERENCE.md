@@ -311,29 +311,22 @@ Safety handlers protect against destructive or dangerous operations. Most are bl
 - `git restore <file>` -- discards working tree changes (allows `--staged`)
 - `git stash drop` / `git stash clear` -- permanently destroys stashed changes
 - `git push --force` / `git push <remote> +<refspec>` -- overwrites remote history (a leading `+` on a refspec forces the update exactly like `--force`)
-- `git branch -D` / `git update-ref -d refs/heads/<name>` -- force-deletes a branch without checking it is merged (lowercase `-d` is allowed; `update-ref` is the plumbing equivalent, scoped to `refs/heads/` targets)
+- `git branch -D` / `git update-ref -d refs/heads/<name>` -- force-deletes a branch without checking it is merged (a plain `-d` is refused too and points at `hooks-daemon delete-branch <name>`; `update-ref` is the plumbing equivalent, scoped to `refs/heads/` targets)
 - `git commit --amend` -- rewrites the previous commit; create a new commit instead
-- `git push --delete <name>` / `git push -d <remote> <name>` / `git push <remote> :<name>` -- deletes a branch or tag on the **remote** (`R-GIT-PUSH-DELETE-REMOTE`). **Allowed when every named branch is already merged into the default branch** (its `refs/remotes/<remote>/<name>` is an ancestor of the default branch, or its patches are all upstream, or every file version survives AND a commit on the default branch's first-parent history holds the branch's net change; and `git ls-remote` shows the remote's live tip equal to it, so a stale tracking ref is denied until `git fetch`). **Also allowed for an unmerged branch that holds nothing unique** (the `surviving-content` tier): every file it adds or changes, against its merge base with the remote default, has the same mode and blob at the same path on the remote default's tip or on an integration line's remote tip, and `git ls-remote` confirms each of those tips is live. A file the branch deletes is not content, a branch that adds or changes no file proves nothing, and a ref deleted by the same command (any of its `git push` calls) never counts as a surviving ref. The denial names the files whose content is found nowhere else. The proof is git's alone and never the agent's claim; it is judged afresh each time, never cached. Otherwise **human only**: a branch holding content found nowhere else, a tag, the default branch, a missing remote-tracking ref or any check failure is denied, and the denial leaves a tag, the default branch or a protected name in place and sends a branch holding unique content through the branch-reject route. Deleting a **local** ref (`git tag -d`, `git branch -d`) and `git reset --keep` are not blocked.
+- `git push --delete <name>` / `git push -d <remote> <name>` / `git push <remote> :<name>` -- deletes a branch or tag on the **remote** (`R-GIT-PUSH-DELETE-REMOTE`). **Always refused as typed**, whatever the spelling, and pointed at `bin/hooks-daemon delete-branch --remote-only <name>`, which proves the branch against the live remote (ancestry of the live default is the only proof) and deletes only the proven tip under a lease. A branch it refuses goes through the branch-reject route or a declared human's approval of the exact tip; a tag, the default branch or a protected name is left in place. A typed local branch delete (`git branch -d`) is refused too, and pointed at `bin/hooks-daemon delete-branch <name>`; `git tag -d` and `git reset --keep` are not blocked.
 
-**To delete a branch, always try `git branch -d` first (v3.52.0).** It is
-allowed, battle-tested, and refuses unless the branch is genuinely merged.
-`hooks-daemon delete-branch <name>...` is the fallback for the case where `-d`
-has actually refused — not a general replacement for it.
+**To delete a local branch, run `hooks-daemon delete-branch <name>...`.** A typed
+`git branch -d`, `-D` or `--delete` (and `git update-ref -d refs/heads/<name>`) is
+refused and points here: git's own merge check can trust a stale tracking ref,
+while `delete-branch` proves the branch against the live default, refusing by
+default and deleting only what it can prove is merged by ancestry, across these tiers,
+evaluated cheapest-first:
 
-That case is specific: `-d` requires the branch's commits to be ancestors of
-the target, and both a **history rewrite** and a **squash merge** sever
-ancestry while leaving the content upstream. After either, `-d` refuses every
-affected branch even though nothing would be lost. `delete-branch` fills that
-gap, refusing by default and deleting only what it can prove is recoverable,
-across these tiers, evaluated cheapest-first:
-
-| Tier                | Proof                                                                                                                                                                                          |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `merged`            | Tip is an ancestor of the protected ref (what `git branch -d` proves)                                                                                                                          |
-| `merged-unpushed`   | The same ancestry proof, but the branch is ahead of its OWN upstream                                                                                                                           |
-| `patch-equivalent`  | Every commit is already upstream by patch-id -- the shape a history rewrite produces                                                                                                           |
-| `content-preserved` | Every file version is byte-identical to a blob still reachable from the protected ref, and a commit on the protected ref holds the branch's whole net change (the shape a squash merge leaves) |
-| `unproven`          | Everything else -- refused, naming the files whose content exists nowhere else                                                                                                                 |
+| Tier              | Proof                                                                          |
+| ----------------- | ------------------------------------------------------------------------------ |
+| `merged`          | Tip is an ancestor of the protected ref (what `git branch -d` proves)          |
+| `merged-unpushed` | The same ancestry proof, but the branch is ahead of its OWN upstream           |
+| `unproven`        | Everything else -- refused, naming the files whose content exists nowhere else |
 
 `merged-unpushed` exists because `git branch -d` enforces a **different
 predicate** from the `merged` proof: *merged into its upstream if it has one*,
@@ -371,8 +364,7 @@ the command fails loudly. The force flag is used only on the tiers where git
 would always refuse regardless.
 
 ```bash
-git branch -d <name>                          # ALWAYS TRY THIS FIRST
-hooks-daemon delete-branch --dry-run <name>   # only if -d refused
+hooks-daemon delete-branch --dry-run <name>   # classify only
 hooks-daemon delete-branch <name>             # deletes only if provably safe
 hooks-daemon delete-branch --remote-only <name>  # the REMOTE copy, under a lease on the proven tip
 ```
@@ -1165,11 +1157,7 @@ handlers:
 - **`deny`** (default) -- Blocks `git stash`, `git stash push`, `git stash save`. This is the shipped default; a stash is not a safe place to leave work.
 - **`warn`** -- Allows the command through with an advisory warning suggesting alternatives.
 
-**Escape hatch (deny mode):** prefix the command with a non-empty `MUST_STASH_BECAUSE` reason and the handler stands aside:
-
-```bash
-MUST_STASH_BECAUSE="explain why commit won't work"; git stash
-```
+**No override:** a stash is work outside every branch, so no comment or command prefix lifts the block in deny mode. Commit the work to a branch instead.
 
 **Always allowed:** `git stash pop`, `git stash apply`, `git stash list`, `git stash show` (recovery/query operations). Note that `git stash drop` and `git stash clear` are blocked by [`destructive_git`](#destructive_git), not by this handler.
 
@@ -1194,16 +1182,52 @@ handlers:
 
 ---
 
+#### detached_head_commit_guard
+
+| Property       | Value                        |
+| -------------- | ---------------------------- |
+| **Config key** | `detached_head_commit_guard` |
+| **Priority**   | 20 (Safety band)             |
+| **Type**       | Blocking (terminal)          |
+| **Event**      | PreToolUse                   |
+| **Rule ID**    | `R-GIT-COMMIT-DETACHED-HEAD` |
+
+**Description:** Blocks a commit-producing git command while the worktree it runs in has a detached HEAD: `commit`, `merge`, `cherry-pick`, `revert`, `am`, `pull`, `rebase`, `update-ref HEAD`, and `commit-tree` when the same command also moves a ref. A commit on a detached HEAD belongs to no branch, so nothing names it and no pool counts it. Create a branch first (`git switch -c <name>`; it counts in the branch pool), and if the pool is full, clean up merged or no-value branches first.
+
+Only the command shape is judged: `git` must be the command that runs (after `sudo`, `env X=1`, `command`, `nice`, `timeout N` or any other command wrapper the daemon recognises), so text that names a git command (`echo git commit`, a commit message, a grep pattern) never triggers it.
+
+**Options:** none.
+
+**Always allowed:** read-only detached use (status, log, diff, a test run), `--dry-run` and `--help`/`-h` forms that write no commit, a `git switch -c` or `git checkout -b` earlier in the same `&&` chain and directory, `rebase --abort/--quit`, `rebase <upstream> <existing-branch>`, and the commands of an operation in progress (`CHERRY_PICK_HEAD`, `REVERT_HEAD`, `MERGE_HEAD`, a rebase) which exempt only that operation's own commands. A bisect exempts nothing. A directory that cannot be placed or read is not judged.
+
+**Example trigger:**
+
+```bash
+git switch --detach && git commit -m "work"
+```
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    detached_head_commit_guard:
+      enabled: true
+      priority: 20
+```
+
+---
+
 #### ancestry_preserving_merge
 
-| Property       | Value                                         |
-| -------------- | --------------------------------------------- |
-| **Config key** | `ancestry_preserving_merge`                   |
-| **Priority**   | 19                                            |
-| **Type**       | Blocking (block mode) or Advisory (warn mode) |
-| **Event**      | PreToolUse                                    |
+| Property       | Value                       |
+| -------------- | --------------------------- |
+| **Config key** | `ancestry_preserving_merge` |
+| **Priority**   | 19                          |
+| **Type**       | Blocking                    |
+| **Event**      | PreToolUse                  |
 
-**Description:** Owner rule (issue #629), on by default: history is kept as it happened, and work reaches the default branch only as a merge commit. Blocks (or, in `warn` mode, advises against):
+**Description:** Owner rule (issue #629), on by default: history is kept as it happened, and work reaches the default branch only as a merge commit. Blocks:
 
 - squash/rebase merges: `git merge --squash`, `gh pr merge --squash`, `gh pr merge --rebase`;
 - local squash routes: a `git rebase` that rewrites its todo list (`--autosquash`, a scripted `GIT_SEQUENCE_EDITOR` / `-c sequence.editor`, `--exec`), `git commit --fixup`/`--squash`, `git reset --soft`/`--mixed` to an older commit followed by a commit, and a bare `git reset --soft` on the default branch;
@@ -1216,7 +1240,6 @@ handlers:
 
 | Option                 | Values          | Default | Description                                                                                                                        |
 | ---------------------- | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`                 | `block`, `warn` | `block` | `block` hard-blocks; `warn` allows with an advisory                                                                                |
 | `allow_direct_commits` | `true`, `false` | `false` | `true` lets the push guard pass direct commits to the default branch. Switch on only with the owner's approval for this repository |
 
 **No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
@@ -1243,8 +1266,7 @@ handlers:
       enabled: true
       priority: 19
       options:
-        mode: "block"                # default; use "warn" for advisory-only
-        allow_direct_commits: false  # owner's approval only
+        allow_direct_commits: false  # owner's approval only; the handler only blocks (no mode option)
 ```
 
 ---
@@ -1288,7 +1310,7 @@ handlers:
 | **Type**       | Blocking (terminal)    |
 | **Event**      | PreToolUse             |
 
-**Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions`.
+**Description:** In a session holding a teamchat seat as coordinator, a `git push`, a branch, ref or worktree delete, a world-writable `chmod` or a merge into main needs a cited questions-room line a declared human of the team sent (Plan 00634, `R-HUMAN-APPROVAL-MISSING`). The cite is a trailing comment on the command's last line: `git push origin x  # human-approval team=<team> id=<$event-id>`. A peer agent's line never counts. The cite is checked with `teamchat verify <id> --room questions --team <team>`.
 
 **Disabled by default** (pending the owner's review of coordinator-level behaviours). Enable it with `enabled: true`; until then it never fires.
 
@@ -1626,7 +1648,7 @@ handlers:
 
 **`gh auth token` in a pipe or `$(...)`** (`gh auth token | docker login --password-stdin`, `TOKEN=$(gh auth token)`) hands the value to another command rather than the transcript, and is allowed. A consumer that prints its input (`echo`, `printf`, `cat`, `tee`, `head`, `tail`, `grep`, `sort`, `xargs echo`...) puts it in the transcript, and is denied. A receiver that cannot be identified (a variable) is allowed.
 
-**Always allowed (owner ruling A6):** `git tag -d`, `git reset --keep`, `truncate -s 0`, `rm -rf`. Remote ref deletion (`git push --delete`) is human-only unless the branch is already merged, under [`destructive_git`](#destructive_git).
+**Always allowed (owner ruling A6):** `git tag -d`, `git reset --keep`, `truncate -s 0`, `rm -rf`. Remote ref deletion (`git push --delete`, in any spelling) is refused as typed under [`destructive_git`](#destructive_git) (`R-GIT-PUSH-DELETE-REMOTE`) and points at `hooks-daemon delete-branch --remote-only <name>`, which deletes only a branch proven against the live remote.
 
 **Options:** none beyond `enabled` and `priority`. No agent-side escape hatch: the human-only rows are lifted only by the human running the command, or by a config edit visible in review.
 
@@ -4053,7 +4075,7 @@ handlers:
 | **Type**       | Advisory              |
 | **Event**      | PostToolUse           |
 
-**Description:** After a `git merge` concludes, names the merged branch's delete command (`branches.cleanup_after_merge.mode: advise`, the default) or deletes the branch when it is proven merged and nothing is lost (`act`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` (`--only` may be repeated to name several worktrees) to delete the scratch permanently and remove the worktree (no typed phrase for a started, merged branch). This handler deletes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
+**Description:** After a `git merge` concludes, deletes the branch when it is proven merged and nothing is lost (`branches.cleanup_after_merge.mode: act`, the default), or names the merged branch's delete command (`advise`). `off` silences it. A branch not provably contained in the default branch is never deleted. A worktree holding the branch is never removed here: the line names `git worktree remove <path>`, or, when the worktree holds scratch (`untracked/scratch/`), `hooks-daemon worktree-reap --reap --only <name>` (`--only` may be repeated to name several worktrees) to delete the scratch permanently and remove the worktree (no typed phrase for a started, merged branch). This handler deletes no scratch. Configured by the top-level `branches:` block; see [CONFIGURATION.md](CONFIGURATION.md).
 
 **Config example:**
 
@@ -5807,6 +5829,7 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `long_running_command_guard`    | PreToolUse        | 40       | A long foreground Bash call in the main thread (opt-in; use run_in_background)  |
 | `github_auto_close_keywords`    | PreToolUse        | 18       | GitHub auto-closing keyword refs (Fixes #N) in git/gh pr messages               |
 | `git_stash`                     | PreToolUse        | 20       | git stash creation (deny by default; configurable)                              |
+| `detached_head_commit_guard`    | PreToolUse        | 20       | A commit-producing git command while HEAD is detached                           |
 | `git_message_backtick`          | PreToolUse        | 20       | Backticks in a double-quoted git -m (bash executes them)                        |
 | `ancestry_preserving_merge`     | PreToolUse        | 19       | git merge --squash, gh pr merge --squash/--rebase (severs ancestry)             |
 | `merge_to_main_approval`        | PreToolUse        | 20       | git merge/pull/gh pr merge into main without a human's approval (opt-in)        |

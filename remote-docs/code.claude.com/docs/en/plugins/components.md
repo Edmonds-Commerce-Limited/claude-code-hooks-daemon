@@ -1,11 +1,19 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/components
-fetched_at: '2026-12-09T17:29:42.597110+00:00'
+fetched_at: '2026-12-11T19:50:52.252760+00:00'
 fidelity: converted
-source_sha256: ccd47e35230b3b3711f2eecf3d3a87e0ad639889860ab9ae5a70f9ec142a6839
+source_sha256: 0c8b34ed5059d614dcf4b9c6a25f8aa198faa8515b62a286388159b8c7c47f2e
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-11'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -253,7 +261,7 @@ You can also place skills outside the default `skills/` directory:
 
 To include instructions in a plugin, write them as a skill. Claude Code doesn't load a `CLAUDE.md` at the plugin root, and `claude plugin validate` warns `CLAUDE.md at the plugin root is not loaded as project context`.
 
-If a rule must hold every time, such as [blocking edits to protected files](https://code.claude.com/docs/en/hooks-guide.md#block-edits-to-protected-files), add it to the plugin as a [hook](#hooks) rather than a skill. To choose between the two, see the Hook vs Skill tab under [Compare similar features](https://code.claude.com/docs/en/features-overview.md#compare-similar-features).
+If a rule must hold every time, such as [blocking edits to protected files](https://code.claude.com/docs/en/hooks-guide.md#block-edits-to-protected-files), add it to the plugin as a [hook](#hooks). To choose between a hook and a skill, see the Hook vs Skill tab under [Compare similar features](https://code.claude.com/docs/en/features-overview.md#compare-similar-features). If you also publish an MCP server, see [Choose between plugin skills and MCP skills](https://code.claude.com/docs/en/mcp.md#choose-between-plugin-skills-and-mcp-skills) to decide where each skill goes.
 
 For frontmatter fields and supporting files, see [Skills](https://code.claude.com/docs/en/skills.md).
 
@@ -579,7 +587,7 @@ For the `when` trigger and the other fields, see [`monitors`](https://code.claud
 
 Declare the values your plugin needs from the user in the `userConfig` manifest key, so users don't edit `settings.json` themselves. Each option appears in a dialog with its `title` as the label and its `description` beneath it.
 
-Set `"sensitive": true` for a token or password. The dialog then masks the input, and the value is stored in secure storage rather than `settings.json`.
+Set `"sensitive": true` for a token or password. The dialog then masks the input, and the value is stored in [Claude Code's credential store](https://code.claude.com/docs/en/settings-reference.md#pluginconfigs) rather than `settings.json`.
 
 This manifest asks for an endpoint and a token:
 
@@ -590,11 +598,13 @@ This manifest asks for an endpoint and a token:
     "api_url": {
       "type": "string",
       "title": "API URL",
+      "required": true,
       "description": "Base URL of your team's API"
     },
     "api_token": {
       "type": "string",
       "title": "API token",
+      "required": true,
       "description": "Token for your team's API",
       "sensitive": true
     }
@@ -604,15 +614,14 @@ This manifest asks for an endpoint and a token:
 
 ### When the configuration dialog appears
 
-The dialog is part of the interactive `/plugin` interface. When the user does any of the following, it opens for any option that isn't set yet:
+The configuration dialog opens when the user does either of the following in a session:
 
-* Installs the plugin in `/plugin`
-* Runs `/plugin install <plugin>@<marketplace>` inside a session
-* Enables the plugin from the **Installed** tab in `/plugin`
+* Installs the plugin with `/plugin` or `/plugin install`, and an option marked `required` has no `default` value and isn't set yet
+* Enables the plugin from the **Installed** tab in `/plugin`, and any option isn't set yet
 
 To open the same dialog at any time, the user runs `/plugin configure <plugin>@<marketplace>`.
 
-After the user installs the plugin from the VS Code extension's [Manage plugins dialog](https://code.claude.com/docs/en/vs-code.md#install-plugins), a form asks for unset options that are marked `required` and have no `default` value.
+After the user installs the plugin from the VS Code extension's [plugins dialog](https://code.claude.com/docs/en/plugins/install.md#configure-a-plugin-in-vs-code), a form asks for unset options that are marked `required` and have no `default` value.
 
 The `claude plugin install` shell command never prompts for `userConfig` values. To set values from the shell, pass each one as `--config KEY=VALUE` when you install, or pipe a JSON object to [`claude plugin configure --values-stdin`](https://code.claude.com/docs/en/plugins/cli-reference#plugin-configure) afterward.
 

@@ -55,6 +55,10 @@ _NOT_A_REPOSITORY_MESSAGES = (
     "gitfile does not point to a valid repository",
 )
 _FATAL_EXIT = 128
+#: Same value as ``utils.git_repo.GIT_NO_AUTO_MAINTENANCE_ARGS`` (a test pins them
+#: equal): this module cannot import the package, and no git it runs may start
+#: git's own maintenance.
+GIT_NO_AUTO_MAINTENANCE_ARGS = ("-c", "gc.auto=0", "-c", "maintenance.auto=false")
 #: Variables that would point git at a repository other than ``root``'s own.
 _RELOCATING_VARIABLES = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"})
 #: Generous: ``--directory`` keeps the listing small, so this only bounds a wedged git.
@@ -77,6 +81,7 @@ def _git_ignored(root: Path) -> tuple[frozenset[str], frozenset[str]]:
     environment["LC_ALL"] = "C"
     argv = [
         "git",
+        *GIT_NO_AUTO_MAINTENANCE_ARGS,
         "-C",
         str(root),
         "ls-files",

@@ -468,6 +468,8 @@ COMPLETION_LIVE: Final[str] = "live"
 COMPLETION_OVERDUE: Final[str] = "overdue"
 COMPLETION_ENDED: Final[str] = "ended"
 _SECONDS_PER_DAY: Final[float] = 86_400.0
+#: How far ahead of this clock a keep stamp may be and still be taken as clone clock skew.
+KEEP_SKEW_TOLERANCE_SECONDS: Final[float] = _SECONDS_PER_DAY
 #: What a citation may name: a plan (optionally its task) or a GitHub issue.
 _CITATION: Final[re.Pattern[str]] = re.compile(
     r"(?i:plan) (?P<plan>\d{5})(?: (?i:task) \d+(?:\.\d+)*)?|(?:(?i:issue) )?#(?P<issue>\d+)"
@@ -554,8 +556,29 @@ def completion_due(keep: CompletionKeep, *, max_age_days: int) -> float:
 
 
 def completion_lapsed(keep: CompletionKeep, *, now: float, max_age_days: int) -> bool:
-    """Whether the due date has passed; the tip is never consulted (D7: moved or not)."""
+    """Whether the due date has passed; the tip is never consulted (D7: moved or not).
+
+    A record stamped further ahead of ``now`` than clock skew explains lapses at once
+    (:func:`keep_lapsed`), so a fast clock cannot hold the work open for years.
+    """
+    start = keep.recorded_at if keep.extended_at is None else keep.extended_at
+    if start - now > KEEP_SKEW_TOLERANCE_SECONDS:
+        return True
     return now >= completion_due(keep, max_age_days=max_age_days)
+
+
+def keep_lapsed(kept_at: float, *, now: float, max_age_days: float) -> bool:
+    """Whether a ``branch-keep`` note stamped ``kept_at`` has used up ``max_age_days``.
+
+    A stamp a little ahead of ``now`` (clone clocks differ) counts as made now. One
+    ahead by more than :data:`KEEP_SKEW_TOLERANCE_SECONDS` cannot be honest skew: the
+    clock that wrote it was wrong, its age cannot be trusted, and it lapses, instead of
+    reading as age zero until real time catches up with a stamp years away.
+    """
+    age = now - kept_at
+    if age < -KEEP_SKEW_TOLERANCE_SECONDS:
+        return True
+    return max(0.0, age) / _SECONDS_PER_DAY >= max_age_days
 
 
 def completion_default_refs(default: str, remote: str) -> tuple[str, ...]:

@@ -30,7 +30,7 @@ import yaml
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.qa.first_error_lines import OPTION, PLUGIN
 from claude_code_hooks_daemon_full_qa_gate_loader import GATE_PLUGIN as FULL_QA_GATE
-from tests.load_scaling import scaled_seconds
+from tests.load_scaling import scaled_cpu_seconds
 from tests.support.child_pytest import run_child_pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -525,7 +525,9 @@ def _missing_import_time_lines(plugin_args: list[str], tmp_path: Path) -> dict[s
         ],
         cwd=PROJECT_ROOT,
         tmp_path=tmp_path,
-        timeout=scaled_seconds(Timeout.REQUEST_LONG),
+        # A whole-package branch-coverage run: under a traced, loaded full-QA lane it can
+        # pass a minute, so the limit grows with tracing as well as with host load.
+        timeout=scaled_cpu_seconds(Timeout.REQUEST_LONG),
         extra_env={"COVERAGE_FILE": str(tmp_path / ".coverage")},
     )
     files = json.loads(report.read_text(encoding="utf-8"))["files"]

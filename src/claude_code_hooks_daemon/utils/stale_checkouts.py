@@ -62,6 +62,7 @@ from claude_code_hooks_daemon.daemon.process_verification import (
     find_all_daemon_processes,
     is_this_users_process,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     WorktreeRecord,
@@ -354,10 +355,10 @@ def _cleanup_commands(record: WorktreeRecord, *, merged: bool, prune_safe: bool)
             commands.append(f"git worktree remove {shlex.quote(str(record.path))}")
     else:
         commands = [f"git worktree remove {shlex.quote(str(record.path.resolve()))}"]
-    # `git branch -d` refuses a branch that is not fully merged, so it is only
-    # offered for one that is.
+    # `delete-branch` refuses a branch it cannot prove merged, so it is only offered
+    # for one that is.
     if merged and record.branch is not None:
-        commands.append(f"git branch -d {shlex.quote(record.branch)}")
+        commands.append(daemon_cli_command_for_docs("delete-branch", shlex.quote(record.branch)))
     return tuple(commands)
 
 

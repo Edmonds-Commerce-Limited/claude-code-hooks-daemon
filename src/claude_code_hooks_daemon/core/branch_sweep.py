@@ -15,6 +15,8 @@ unpushed local ref gets no delete command.
 
 from __future__ import annotations
 
+import logging
+import shlex
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,7 +24,11 @@ from pathlib import Path
 from typing import Any
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.branch_guard import (
+    BRANCH_LIMIT_PRINCIPLE,
+    REASONS_ARGUMENT,
+    local_fix_routes,
+)
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
@@ -35,6 +41,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     pool_of,
 )
 from claude_code_hooks_daemon.core.branch_park import EXPIRED_PARK_ROUTES
+from claude_code_hooks_daemon.core.branch_records import has_creator_record
 from claude_code_hooks_daemon.core.branch_stacks import (
     WorkStack,
     WorkUnit,
@@ -43,9 +50,25 @@ from claude_code_hooks_daemon.core.branch_stacks import (
     stack_line,
 )
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
+from claude_code_hooks_daemon.core.other_remotes import (
+    OTHER_REMOTES_LIST_LIMIT,
+    OtherRemoteBranch,
+    OtherRemotes,
+)
 from claude_code_hooks_daemon.core.ownership import HINT_TEXT, OwnershipHint
+from claude_code_hooks_daemon.core.stack_bottom import OpenPrState, stack_bottom_verdict
 from claude_code_hooks_daemon.core.worktree_side import WorktreeSide, other_side_note
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import AGENT_BRANCH_PREFIX
+
+logger = logging.getLogger(__name__)
+
+#: The report section for stack bottoms the shared rule hands over (Plan 00665 C8).
+HANDED_OVER_TITLE = (
+    "Handed over (stack bottom held by its child's remote branch; no open pull request "
+    "names it, so branch hygiene removes it):"
+)
 
 #: Entry lines the SessionStart summary prints before "and N more".
 MAX_SUMMARY_LINES = 10
@@ -166,6 +189,53 @@ _NEVER_WORK = frozenset(
 _MERGED = frozenset({BranchState.MERGED_DEFAULT, BranchState.MERGED_LINE})
 
 
+def _creator_recorded(repo: Path, name: str) -> bool:
+    """Whether a creator record exists; unreadable config reads as none, so no orphan is hidden."""
+    try:
+        return has_creator_record(repo, name)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="an unreadable creator record must not hide an orphan: the branch is named",
+            level=logging.DEBUG,
+        )
+        return False
+
+
+def remote_agent_orphans(repo: Path, inventory: BranchInventory) -> tuple[BranchRecord, ...]:
+    """Remote-only, unmerged agent branches no local record accounts for, sorted by name.
+
+    A merged one is left to the merged-remote removal. A local copy or a creator
+    record means a local session still owns the branch.
+    """
+    found: list[BranchRecord] = []
+    for name in sorted(inventory.records):
+        record = inventory.records[name]
+        if record.local_tip is not None or record.remote_tip is None:
+            continue
+        if record.state in _NEVER_WORK or record.state in _MERGED:
+            continue
+        if record.state == BranchState.BOT_OWNED or record.proof_state in _MERGED:
+            continue
+        # is_agent_branch(name) without a record is exactly the name test.
+        if not name.startswith(AGENT_BRANCH_PREFIX) or _creator_recorded(repo, name):
+            continue
+        found.append(record)
+    return tuple(found)
+
+
+def orphan_line(name: str) -> str:
+    """One orphan, with the runnable no-value vote that starts its removal (no push, no delete)."""
+    vote = daemon_cli_command_for_docs(
+        "branch-reject", "request", shlex.quote(name), "--remote-only", REASONS_ARGUMENT
+    )
+    return (
+        f"{name}: agent branch held only on the remote, no local copy or creator record, "
+        f"not merged; `{vote}` reviews it for removal"
+    )
+
+
 @dataclass(frozen=True)
 class SweepGroups:
     """Records by report group, actionable groups first; each sorted by name."""
@@ -238,8 +308,8 @@ def group_records(inventory: BranchInventory) -> SweepGroups:
     )
 
 
-def _pool_units(inventory: BranchInventory, pool: Pool) -> list[WorkUnit]:
-    """The work units of ``pool``: names linked by ``same_tip_as`` are one unit.
+def _pool_clusters(inventory: BranchInventory, pool: Pool) -> list[tuple[WorkUnit, frozenset[str]]]:
+    """Each work unit of ``pool`` with every name it holds: ``same_tip_as`` links are one unit.
 
     A unit is named by its first name; its tips are every local and remote tip
     of its names.
@@ -248,22 +318,51 @@ def _pool_units(inventory: BranchInventory, pool: Pool) -> list[WorkUnit]:
         name: record for name, record in inventory.records.items() if pool_of(record.state) == pool
     }
     seen: set[str] = set()
-    units: list[WorkUnit] = []
+    clusters: list[tuple[WorkUnit, frozenset[str]]] = []
     for name in sorted(work):
         if name in seen:
             continue
         tips: set[str] = set()
+        names: set[str] = set()
         pending = [name]
         while pending:
             current = pending.pop()
             if current in seen or current not in work:
                 continue
             seen.add(current)
+            names.add(current)
             record = work[current]
             tips.update(tip for tip in (record.local_tip, record.remote_tip) if tip is not None)
             pending.extend(record.same_tip_as)
-        units.append(WorkUnit(name, frozenset(tips)))
-    return units
+        clusters.append((WorkUnit(name, frozenset(tips)), frozenset(names)))
+    return clusters
+
+
+def _pool_units(inventory: BranchInventory, pool: Pool) -> list[WorkUnit]:
+    """The work units of ``pool``: names linked by ``same_tip_as`` are one unit."""
+    return [unit for unit, _names in _pool_clusters(inventory, pool)]
+
+
+def _standing_keep(record: BranchRecord) -> bool:
+    """A merged branch whose keep has a recorded reason and has not lapsed (N796)."""
+    return record.kept_reason is not None and not record.stale
+
+
+def _merged_charge(inventory: BranchInventory) -> int:
+    """The merged pool's count: a unit whose every name stands kept leaves the cap count."""
+    return sum(
+        1
+        for _unit, names in _pool_clusters(inventory, Pool.MERGED)
+        if not names & inventory.ledgered
+        if not all(_standing_keep(inventory.records[name]) for name in names)
+    )
+
+
+def _unledgered_count(inventory: BranchInventory, pool: Pool) -> int:
+    """Units of ``pool`` holding no ledgered name: the ledger charges those to the open pool."""
+    return sum(
+        1 for _unit, names in _pool_clusters(inventory, pool) if not names & inventory.ledgered
+    )
 
 
 def open_stacks(inventory: BranchInventory) -> tuple[WorkStack, ...]:
@@ -271,16 +370,38 @@ def open_stacks(inventory: BranchInventory) -> tuple[WorkStack, ...]:
     return group_stacks(_pool_units(inventory, Pool.OPEN), inventory.tip_ancestry)
 
 
+def ledger_extra(inventory: BranchInventory) -> int:
+    """What the active-wip ledger adds to the open count: one per ledgered branch not yet in it.
+
+    A ledgered branch is open work whatever its state, so one the inventory files as
+    merged, parked or gone is charged here, and one already in the open pool is not
+    charged twice. The ledger is the one the inventory read (as last fetched, no
+    network); an unreadable one adds nothing, since a count has no safe direction to
+    fail in.
+    """
+    open_names = {name for _unit, names in _pool_clusters(inventory, Pool.OPEN) for name in names}
+    return len(inventory.ledgered - open_names)
+
+
 def pool_count(inventory: BranchInventory, pool: Pool) -> int:
     """Branches in ``pool``, identical tips counted once (Plan 00571 DESIGN.md section 1).
 
     Membership is the record's state (:func:`pool_of`); an unclassified
     branch is open work. Names of one pool linked by ``same_tip_as`` count as
-    one. The open pool counts a stack once (:func:`branch_stacks.open_work_charge`).
+    one. The open pool counts a stack once (:func:`branch_stacks.open_work_charge`)
+    and adds the ledger's own charge (:func:`ledger_extra`), so the sweep, the stop
+    guard, the census and the creation guard's preflight report one number.
+    The merged pool leaves out a branch kept with a reason inside its age (N796).
+    Every other pool leaves out a ledgered unit too: the ledger charges it to the open
+    pool, so a ledgered branch is counted once.
     """
     if pool == Pool.OPEN:
-        return open_work_charge(open_stacks(inventory), inventory.stack_max_depth)
-    return len(_pool_units(inventory, pool))
+        return open_work_charge(
+            open_stacks(inventory), inventory.stack_max_depth, ledger_extra=ledger_extra(inventory)
+        )
+    if pool == Pool.MERGED:
+        return _merged_charge(inventory)
+    return _unledgered_count(inventory, pool)
 
 
 def open_work_count(inventory: BranchInventory) -> int:
@@ -312,7 +433,7 @@ def effective_behind_threshold(config: BranchesConfig, legacy_options: Mapping[s
 
 def _far_behind(inventory: BranchInventory, threshold: int) -> list[BranchRecord]:
     """Unmerged work branches more than ``threshold`` commits behind the default."""
-    done = _NEVER_WORK | _MERGED | {BranchState.PATCH_EQUIVALENT, BranchState.PARK_CARRIED}
+    done = _NEVER_WORK | _MERGED
     return [
         inventory.records[name]
         for name in sorted(inventory.records)
@@ -359,9 +480,20 @@ def _where(record: BranchRecord) -> str:
     return f", worktree {record.worktree}" + (f" ({note})" if note else "")
 
 
-def push_command(record: BranchRecord, config: BranchesConfig) -> str:
-    """The one command that secures a branch no remote holds."""
-    return f"git push -u {config.remote} {record.name}"
+def secure_action(record: BranchRecord, inventory: BranchInventory) -> str:
+    """How to secure a branch no remote holds: local routes only, never a push.
+
+    This report cannot read ``branch.<name>.pushRemote``, so it never offers a push (a
+    push would publish a branch the owner may have kept private); a branch that already
+    has an upstream is updated by its owner's own ``git push``.
+    """
+    return local_fix_routes(
+        record.name,
+        inventory.default_branch,
+        daemon_cli_command_for_docs(
+            "branch-reject", "request", shlex.quote(record.name), REASONS_ARGUMENT
+        ),
+    )
 
 
 def delete_action(
@@ -388,10 +520,13 @@ def delete_action(
     if record.local_tip is None:
         if proven is not None and proven.startswith(remote_prefix):
             if record.name in remote_proven:
-                return f"remote only: git push {config.remote} --delete {record.name}"
+                return (
+                    "remote only: "
+                    f"{daemon_cli_command_for_docs('delete-branch', '--remote-only', shlex.quote(record.name))}"
+                )
             return (
                 f"remote only: the remote-delete guard cannot prove {config.remote}/{record.name} "
-                f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', record.name, '--remote-only')}` "
+                f"merged; `{daemon_cli_command_for_docs('branch-reject', 'request', shlex.quote(record.name), '--remote-only', REASONS_ARGUMENT)}` "
                 "sends it for a reviewer's verdict"
             )
         return f"remote only, proven by the unpushed {proven}: push {proven} first"
@@ -407,24 +542,21 @@ def _done_line(
     config: BranchesConfig,
     remote_proven: frozenset[str],
 ) -> str:
-    carried = record.state == BranchState.PARK_CARRIED
-    verb = "patch-equivalent to" if record.state == BranchState.PATCH_EQUIVALENT else "merged into"
-    if carried:
-        verb = "work already in"
     proof = f" (proven by {record.proven_by})" if record.proven_by else ""
-    reason = f", park reason: {record.parked_reason}" if carried and record.parked_reason else ""
-    marker = " (only the empty park marker is ahead)" if carried else ""
     keep = (
-        ""
-        if carried
-        else f"\n      keep it instead: {daemon_cli_command_for_docs('branch-keep')} "
+        f"\n      keep it instead: {daemon_cli_command_for_docs('branch-keep')} "
         f"{record.name} --reason ..."
     )
     return (
-        f"  {record.name}: {verb} {record.merged_into}{marker}{proof}, "
-        f"{_age(record)}{_where(record)}{reason}{_keep_text(record, config)}"
+        f"  {record.name}: merged into {record.merged_into}{proof}, "
+        f"{_age(record)}{_where(record)}{_keep_text(record, config)}"
         f"\n      {delete_action(record, inventory, config, remote_proven)}{keep}"
     )
+
+
+def _kept_date(epoch: int) -> str:
+    """The UTC date a keep was recorded."""
+    return time.strftime("%Y-%m-%d", time.gmtime(epoch))
 
 
 def _keep_text(record: BranchRecord, config: BranchesConfig) -> str:
@@ -432,7 +564,8 @@ def _keep_text(record: BranchRecord, config: BranchesConfig) -> str:
     max_age = f"branches.merged.max_age_days {config.effective_pool_max_age(Pool.MERGED)}"
     text = ""
     if record.kept_reason is not None:
-        text += f", kept: {record.kept_reason} (by {record.kept_by})"
+        kept_on = "" if record.kept_at is None else f" on {_kept_date(record.kept_at)}"
+        text += f", kept: {record.kept_reason} (by {record.kept_by}{kept_on})"
     if record.stale:
         if record.kept_reason is not None:
             text += f", STALE (keep lapsed, past {max_age})"
@@ -478,7 +611,7 @@ def _nowhere_scope(inventory: BranchInventory, config: BranchesConfig) -> str:
 def _nowhere_line(record: BranchRecord, inventory: BranchInventory, config: BranchesConfig) -> str:
     return (
         f"CONTAINED NOWHERE: {record.name} ({_age(record)}{_where(record)}): "
-        f"{_nowhere_scope(inventory, config)}. Secure it: {push_command(record, config)}"
+        f"{_nowhere_scope(inventory, config)}. Secure it locally: {secure_action(record, inventory)}"
     )
 
 
@@ -539,6 +672,56 @@ def _foreign_line(record: BranchRecord) -> str:
     return f"  {record.name}: {_age(record)}, by {who}{proof}"
 
 
+def _other_remote_line(branch: OtherRemoteBranch, default: str) -> str:
+    age = "age unknown" if branch.age_days is None else f"{branch.age_days} days old"
+    if branch.merged is None:
+        state = f"merge state into {default} unknown"
+    elif branch.merged:
+        state = f"merged into {default}"
+    else:
+        state = f"not merged into {default}"
+    return f"  {branch.remote}/{branch.name}: {age}, {state}"
+
+
+def _other_remote_summary(remote: str, branches: Sequence[OtherRemoteBranch]) -> str:
+    merged = sum(1 for b in branches if b.merged is True)
+    unmerged = sum(1 for b in branches if b.merged is False)
+    unknown = len(branches) - merged - unmerged
+    ages = [b.age_days for b in branches if b.age_days is not None]
+    parts = [f"{len(branches)} branches", f"{merged} merged", f"{unmerged} not merged"]
+    if unknown:
+        parts.append(f"{unknown} merge state unknown")
+    if ages:
+        parts.append(f"oldest {max(ages)} days old")
+    return f"  {remote}: {', '.join(parts)}"
+
+
+def _other_remotes_section(
+    other: OtherRemotes, inventory: BranchInventory, *, show_all: bool
+) -> list[str]:
+    if other.failure is not None:
+        return [f"WARNING: branches on other remotes could not be listed: {other.failure}", ""]
+    default = inventory.default_ref or inventory.default_branch or "the default branch"
+    by_remote: dict[str, list[OtherRemoteBranch]] = {}
+    for branch in other.branches:
+        by_remote.setdefault(branch.remote, []).append(branch)
+    lines: list[str] = []
+    for remote, branches in by_remote.items():
+        lines.append(_other_remote_summary(remote, branches))
+        # A merged branch is done; the rest (unmerged, or unjudged: kept on doubt) are listed.
+        shown = branches if show_all else [b for b in branches if b.merged is not True]
+        limit = None if show_all else OTHER_REMOTES_LIST_LIMIT
+        lines += [_other_remote_line(b, default) for b in shown[:limit]]
+        if not show_all and len(shown) > OTHER_REMOTES_LIST_LIMIT:
+            hidden = len(shown) - OTHER_REMOTES_LIST_LIMIT
+            lines.append(f"    and {hidden} more ({sweep_command()} --all lists every one)")
+    return _section(
+        "On other remotes (not branches.remote: in no pool, never cleaned or fetched; "
+        "listed so they are not forgotten; land or retire them there):",
+        lines,
+    )
+
+
 def _section(title: str, lines: list[str]) -> list[str]:
     return [title, *lines, ""] if lines else []
 
@@ -546,6 +729,37 @@ def _section(title: str, lines: list[str]) -> list[str]:
 def _with_clean_line(lines: list[str], *, remote: bool) -> list[str]:
     """``lines`` plus the one-step ``branch-sweep --clean`` fix, when there are any."""
     return [*lines, f"  {sweep_clean_line(remote=remote)}"] if lines else []
+
+
+def _hand_over_bottoms(
+    stacks: Sequence[WorkStack],
+    held_by: Mapping[str, str],
+    prs: OpenPrState,
+) -> tuple[list[WorkStack], list[tuple[str, str]], list[str]]:
+    """Strip each stack's handed-over bottoms: the rest, the (name, reason) pairs, the notes.
+
+    Every judgement is the shared :func:`stack_bottom_verdict`. A bottom whose pull
+    request state is unreadable stays live, and the note says why.
+    """
+    rest: list[WorkStack] = []
+    handed: list[tuple[str, str]] = []
+    notes: list[str] = []
+    for stack in stacks:
+        links = list(stack.links)
+        while links:
+            name = links[0]
+            if name not in held_by:
+                break
+            verdict = stack_bottom_verdict(name, held_by=held_by[name], prs=prs)
+            if not verdict.removable:
+                if prs.names is None:
+                    notes.append(f"  {name}: {verdict.reason}")
+                break
+            handed.append((name, verdict.reason))
+            links.pop(0)
+        if links:
+            rest.append(WorkStack(tuple(links)))
+    return rest, handed, notes
 
 
 def render_report(
@@ -556,8 +770,18 @@ def render_report(
     show_all: bool = False,
     remote_proven: frozenset[str] = frozenset(),
     ownership_hints: bool = False,
+    other_remotes: OtherRemotes | None = None,
+    held_by: Mapping[str, str] | None = None,
+    open_prs: OpenPrState | None = None,
+    orphans: Sequence[BranchRecord] = (),
 ) -> list[str]:
     """The ``branch-sweep`` text: actionable groups first, then the count against the cap.
+
+    ``orphans`` (see :func:`remote_agent_orphans`) are listed with their vote command.
+
+    ``held_by`` maps a branch whose tip a child's remote branch holds to that holder;
+    with ``open_prs`` (None: never read, so unreadable) the shared stack-bottom rule
+    lists the bottoms it hands over apart from live work.
 
     ``remote_proven`` names the remote-only branches the remote-delete guard's proof
     accepted (see :func:`delete_action`). ``ownership_hints`` (the CLI sets it only
@@ -581,6 +805,13 @@ def render_report(
             f"{listing.failure}); containment below covers fetched remote-tracking refs only.",
             "",
         ]
+    if inventory.stale_tracking:
+        gone = ", ".join(f"{config.remote}/{name}" for name in inventory.stale_tracking)
+        out += [
+            f"Already gone from {config.remote} (stale remote-tracking ref, not a branch to "
+            f"delete): {gone}. `git fetch --prune {config.remote}` removes the ref.",
+            "",
+        ]
     out += _section(
         f"CONTAINED NOWHERE (no fetched remote-tracking ref of {config.remote} holds these "
         "commits):",
@@ -593,22 +824,29 @@ def render_report(
             remote=any(r.remote_tip is not None for r in groups.merged),
         ),
     )
-    # A patch-equivalent REMOTE branch fails the remote-delete proof, so --remote
-    # would not clear it; the local clean is the one step that applies.
+    # A patch-equivalent branch is a label only: it is not an ancestor of the default,
+    # so it is open work and no route here deletes it.
     out += _section(
-        "Patch-equivalent (every change already in the target):",
-        _with_clean_line(
-            [_done_line(r, inventory, config, remote_proven) for r in groups.patch_equivalent],
-            remote=False,
-        ),
+        "Patch-equivalent (not merged: counted as open work, never deleted by the sweep):",
+        [
+            f"  {r.name}: every change is already in {r.merged_into}, but it is not an "
+            f"ancestor, {_age(r)}{_where(r)}"
+            for r in groups.patch_equivalent
+        ],
     )
     out += _section(
-        "Park-carried (a park marker over work the default already holds; in no pool, "
-        "and the delete below loses only the marker):",
-        _with_clean_line(
-            [_done_line(r, inventory, config, remote_proven) for r in groups.park_carried],
-            remote=any(r.remote_tip is not None for r in groups.park_carried),
-        ),
+        "Park-carried (not merged: a park marker over work the default already holds, "
+        "never deleted by the sweep):",
+        [
+            f"  {r.name}: only the empty park marker is ahead of {r.merged_into}, but it is "
+            f"not an ancestor, {_age(r)}{_where(r)}"
+            + (f", park reason: {r.parked_reason}" if r.parked_reason else "")
+            for r in groups.park_carried
+        ],
+    )
+    out += _section(
+        "Remote-only agent branches with no local copy or creator record (orphans):",
+        [f"  {orphan_line(r.name)}" for r in orphans],
     )
     out += _section("Dormant:", _dormant_section(groups.dormant))
     if ownership_hints and (
@@ -619,14 +857,33 @@ def render_report(
         or groups.dormant
     ):
         out += [HINT_TEXT[OwnershipHint.BRANCH_OWNED], ""]
-    stacks = [stack for stack in open_stacks(inventory) if stack.depth > 1]
+    whole = [stack for stack in open_stacks(inventory) if stack.depth > 1]
+    pending = open_prs if open_prs is not None else OpenPrState.unreadable("not read")
+    kept, handed, unread = _hand_over_bottoms(whole, held_by or {}, pending)
+    stacks = [stack for stack in kept if stack.depth > 1]
     stacked = {
         name
         for stack in stacks
         for link in stack.links
         for name in (link, *inventory.records[link].same_tip_as)
     }
-    out += _section("Live work:", [_work_line(r) for r in groups.live if r.name not in stacked])
+    handed_names = {name for name, _ in handed}
+    if unread and open_prs is not None:
+        out += [
+            "WARNING: open pull requests could not be read, so stack bottoms held by a "
+            "child's remote branch stay live:",
+            *unread,
+            "",
+        ]
+    out += _section(HANDED_OVER_TITLE, [f"  {name}: {reason}" for name, reason in handed])
+    out += _section(
+        "Live work:",
+        [
+            _work_line(r)
+            for r in groups.live
+            if r.name not in stacked and r.name not in handed_names
+        ],
+    )
     out += _section(
         "Stacks (dependent branches; each counts once against branches.wip.cap):",
         [f"  {stack_line(stack, inventory.stack_max_depth)}" for stack in stacks],
@@ -661,6 +918,8 @@ def render_report(
             "Not work (default, integration lines, protected, exempt):",
             [f"  {r.name}: {r.state.value}" for r in groups.never_work],
         )
+    if other_remotes is not None:
+        out += _other_remotes_section(other_remotes, inventory, show_all=show_all)
     out += pool_count_lines(inventory, config, cap=cap)
     return out
 
@@ -703,10 +962,10 @@ def _record_json(
 ) -> dict[str, Any]:
     group = _group_name(record)
     action: str | None = None
-    if group in {"merged", "patch-equivalent", "park-carried"}:
+    if group == "merged":
         action = delete_action(record, inventory, config, remote_proven)
     elif group == "contained-nowhere":
-        action = push_command(record, config)
+        action = secure_action(record, inventory)
     document: dict[str, Any] = {
         "name": record.name,
         "state": record.state.value,
@@ -751,13 +1010,19 @@ def report_json(
     cap: int,
     config: BranchesConfig | None = None,
     remote_proven: frozenset[str] = frozenset(),
+    other_remotes: OtherRemotes | None = None,
+    orphans: Sequence[BranchRecord] | None = None,
 ) -> dict[str, Any]:
-    """The ``--json`` document: every record, never-work ones included."""
+    """The ``--json`` document: every record, never-work ones included.
+
+    ``orphans`` (None: not computed) adds the ``remote_orphans`` name list.
+    """
     branches = config or BranchesConfig()
-    return {
+    document: dict[str, Any] = {
         "default_branch": inventory.default_branch,
         "default_ref": inventory.default_ref,
         "worktrees_known": inventory.worktrees_known,
+        "stale_tracking": list(inventory.stale_tracking),
         "open_work": open_work_count(inventory),
         "cap": cap,
         "pools": {
@@ -769,6 +1034,24 @@ def report_json(
             for name in sorted(inventory.records)
         ],
     }
+    if orphans is not None:
+        document["remote_orphans"] = [r.name for r in orphans]
+    if other_remotes is not None:
+        document["other_remotes"] = {
+            "failure": other_remotes.failure,
+            "branches": [
+                {
+                    "remote": b.remote,
+                    "name": b.name,
+                    "tip": b.tip,
+                    "committed_at": b.committed_at,
+                    "age_days": b.age_days,
+                    "merged": b.merged,
+                }
+                for b in other_remotes.branches
+            ],
+        }
+    return document
 
 
 # --- the SessionStart summary ----------------------------------------------------------
@@ -784,8 +1067,11 @@ def session_summary(
     behind_threshold: int | None = None,
     owned_hint: Callable[[], str | None] | None = None,
     open_pool_reported: bool = False,
+    orphans: Sequence[BranchRecord] = (),
 ) -> list[str]:
     """The SessionStart lines; empty when there is nothing to say.
+
+    ``orphans`` (see :func:`remote_agent_orphans`) are named on every source.
 
     ``open_pool_reported`` is True when the caller prints the full open-work pool
     report beside this summary, so the cap is not stated a second time here.
@@ -803,6 +1089,7 @@ def session_summary(
     """
     groups = group_records(inventory)
     entries = [_nowhere_line(r, inventory, config) for r in groups.contained_nowhere]
+    entries += [f"Orphan: {orphan_line(r.name)}" for r in orphans]
     notes: list[str] = []
     if new_session:
         entries += [f"Dormant: {_dormant_line(r).strip()}" for r in groups.dormant]

@@ -1,11 +1,19 @@
 ---
 source_url: https://code.claude.com/docs/en/plugin-marketplaces.md
-fetched_at: '2026-12-09T17:29:41.764778+00:00'
+fetched_at: '2026-12-11T19:50:50.001837+00:00'
 fidelity: converted
-source_sha256: 8ff75a21144eb153f1ee0f157c3679c177fcb846c74b54bd70793a23b2239885
+source_sha256: 3d67746a706ba89be791bb5badc7cbd4c33b09dbde285a19d676c724522b1eec
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-11'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -104,7 +112,7 @@ claude plugin install my-first-plugin@my-marketplace
 
 In a terminal, the command prints `✔ Installed plugin: my-first-plugin@my-marketplace (scope: user)`.
 
-Inside a session, `/plugin marketplace add ./my-marketplace` registers the marketplace the same way. `/plugin install my-first-plugin@my-marketplace` opens the plugin's details in the `/plugin` panel, where you install it. For that flow, see [Install and manage plugins](https://code.claude.com/docs/en/plugins/install.md).
+To add the marketplace and install the plugin from a session, see [Install and manage plugins](https://code.claude.com/docs/en/plugins/install.md).
 
 **5. Confirm the plugin loaded**
 
