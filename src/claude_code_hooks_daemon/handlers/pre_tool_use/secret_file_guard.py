@@ -521,22 +521,21 @@ _ADVISORY_HEADLINE: Final[str] = (
     "No protected path was found by the checks that did run."
 )
 
-
-def _script_not_judged(reason: str) -> str:
-    """What a Write/Edit of a script left unjudged when its scan gave up (GitHub #516)."""
-    return (
-        f"this script's content, because {reason}. The content of a script is not "
-        "judged again when it runs, so read it before running it; splitting it into "
-        "smaller files lets the guard judge each in full"
-    )
-
-
 _ADVISORY_CLOSING: Final[str] = (
     "A deny here would depend on something the guard cannot see, so it does not "
     "guess. The commit gate still blocks secrets from reaching git. If this call "
     "reads a protected file, that is yours to prevent: the contents must never "
     "enter context by any route."
 )
+
+
+def _script_not_judged(reason: str) -> str:
+    """What a Write/Edit of a script left unjudged when its scan gave up (GitHub #516)."""
+    return (
+        f"this script's path and content, because {reason}. The content of a script is "
+        "not judged again when it runs, so read it before running it; splitting it into "
+        "smaller files lets the guard judge each in full"
+    )
 
 
 def _rules_by_route() -> dict[str, Rule]:
