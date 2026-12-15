@@ -529,6 +529,11 @@ _ADVISORY_CLOSING: Final[str] = (
 )
 
 
+def _is_authored_write(hook_input: dict[str, Any]) -> bool:
+    """True for a Write or Edit: a call the guard warns about, never denies, when it gives up."""
+    return hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT)
+
+
 def _script_not_judged(reason: str) -> str:
     """What a Write/Edit of a script left unjudged when its scan gave up (GitHub #516)."""
     return (
@@ -1815,25 +1820,45 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 found = self._evaluate(hook_input)
         except UnscannedWordError as exc:
             logger.info("secret_file_guard: a word follows a move that could not be placed")
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "a word after a change of directory could not be placed"
+                )
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNSCANNED_WORD_PATTERN
             )
         except LinkUnresolvedError as exc:
             logger.info("secret_file_guard: a word could not be resolved through a link (%s)", exc)
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "a path could not be followed through a link"
+                )
             return self._unresolved_link_finding(hook_input, exc.token)
         except UncertainReadRootError as exc:
             logger.info("secret_file_guard: a recursive read could not be placed (%s)", exc)
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "where a recursive read starts could not be placed"
+                )
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNCERTAIN_READ_ROOT_PATTERN
             )
         except ResolutionFailedError:
-            logger.exception("secret_file_guard: placing the command's words raised; denying")
+            logger.exception("secret_file_guard: placing the command's words raised")
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "placing its words raised an error"
+                )
             return self._unresolved_finding(hook_input)
         except shell_expansion.SpanNestingTooDeepError:
-            # Not a give-up: the literal re-check that follows one expands no
-            # brace, so a brace-spelled read beside the deep span passed
-            # (PR 482 review). Before TooManyToEnumerateError, its base.
-            logger.info("secret_file_guard: spans nest past the scanner's bound; denying")
+            # Not a give-up for Bash: the literal re-check that follows one expands
+            # no brace, so a brace-spelled read beside the deep span passed (PR 482
+            # review). Before TooManyToEnumerateError, its base.
+            logger.info("secret_file_guard: spans nest past the scanner's bound")
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "its spans nest past the scanner's bound"
+                )
             return self._unresolved_finding(hook_input)
         except shell_expansion.UnresolvableBraceQuotingError as exc:
             logger.info("secret_file_guard: command not fully readable (%s)", type(exc).__name__)

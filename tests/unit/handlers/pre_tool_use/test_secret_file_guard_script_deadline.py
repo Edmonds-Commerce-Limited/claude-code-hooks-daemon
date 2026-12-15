@@ -20,6 +20,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import shell_expansion
+from claude_code_hooks_daemon.utils.resolution_failure import (
+    LinkUnresolvedError,
+    ResolutionFailedError,
+    UncertainReadRootError,
+    UnscannedWordError,
+)
 
 #: The issue's benign tail: nothing in it reaches a protected file.
 _BENIGN_SCRIPT = (
@@ -156,6 +162,47 @@ class TestAnAuthoredScriptWhoseScanGivesUp:
         assert "this script" not in text
         assert "this file's path" in text
         assert "an internal error (RuntimeError)" in text
+
+    @pytest.mark.parametrize(
+        "raised",
+        [
+            UnscannedWordError("word", "synthetic"),
+            LinkUnresolvedError("word", "synthetic"),
+            UncertainReadRootError("word", "synthetic"),
+            ResolutionFailedError("synthetic"),
+            shell_expansion.SpanNestingTooDeepError("synthetic"),
+        ],
+        ids=lambda exc: type(exc).__name__,
+    )
+    @pytest.mark.parametrize("make_call", [_write, _edit], ids=["write", "edit"])
+    def test_a_word_the_scan_could_not_place_warns_on_a_script(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        raised: Exception,
+        make_call: Any,
+    ) -> None:
+        def give_up(*_args: object, **_kwargs: object) -> None:
+            raise raised
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
+        decision, text, rule = _verdict(make_call(tmp_path / "b.bash", _BENIGN_SCRIPT))
+        assert decision == Decision.ALLOW, text
+        assert rule is None
+        assert _NOT_FULLY_JUDGED in text
+        assert _NOT_JUDGED_AT_RUN in text
+
+    def test_a_word_the_scan_could_not_place_warns_on_a_non_script_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def give_up(*_args: object, **_kwargs: object) -> None:
+            raise ResolutionFailedError("synthetic")
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
+        decision, text, rule = _verdict(_write(tmp_path / "notes.txt", "plain text\n"))
+        assert decision == Decision.ALLOW, text
+        assert rule is None
+        assert "this file's path" in text
 
     def test_a_non_script_write_is_not_scanned_so_a_deadline_cannot_deny_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
