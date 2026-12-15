@@ -18,7 +18,11 @@ import pytest
 from claude_code_hooks_daemon.config.models import ScratchConfig
 from claude_code_hooks_daemon.core import scratch_sweep as sweep_mod
 from claude_code_hooks_daemon.core.scratch_filing import HINT_TRACKED
-from claude_code_hooks_daemon.core.scratch_liveness import BackgroundRecords, LivenessInputs
+from claude_code_hooks_daemon.core.scratch_liveness import (
+    BackgroundRecords,
+    LivenessInputs,
+    read_process_cwds,
+)
 from claude_code_hooks_daemon.core.scratch_repos import build_project_git
 from claude_code_hooks_daemon.core.scratch_sweep import (
     HashBudget,
@@ -295,6 +299,42 @@ class TestRunSweep:
         (note,) = [note for note in report.notes if "could not be read" in note]
         assert "41" in note and "42" in note
         assert "expiry age" in note
+
+    def test_the_reported_desktop_host_sweeps_its_expired_entries(self, tmp_path: Path) -> None:
+        """GitHub #617/#732 end to end: a ``systemd --user`` status, as the kernel writes it.
+
+        Every uid is ours and the permitted, effective and ambient sets are empty
+        (only the bounding set is full, as for any unprivileged process), so the
+        reader sets it apart and the expired entry is judged as on a host
+        without it: due, not STUCK, and the sweep is complete.
+        """
+        uid = 1000  # an ordinary desktop user, whatever user runs the tests
+        proc = tmp_path / "proc"
+        entry = proc / "1712"
+        (entry / "cwd").mkdir(parents=True)  # not a link: the cwd cannot be read
+        (entry / "status").write_text(
+            "Name:\tsystemd\nUmask:\t0022\nState:\tS (sleeping)\n"
+            f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{uid}\t{uid}\t{uid}\t{uid}\n"
+            "CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n"
+            "CapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\n"
+            "CapAmb:\t0000000000000000\nNoNewPrivs:\t0\n",
+            encoding="utf-8",
+        )
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=uid)
+        assert reading.unreadable == ()
+        assert reading.unreadable_own == (1712,)
+
+        tree = build_scratch_tree(tmp_path / "project")
+        tree.file("old.log")
+        baseline = _sweep(tree, now=_now())
+        report = _sweep(
+            tree, now=_now(), unreadable=reading.unreadable, unreadable_own=reading.unreadable_own
+        )
+        assert report.complete, report.incomplete_reasons
+        (row,) = report.rows
+        (expected,) = baseline.rows
+        assert row.verdict == expected.verdict
+        assert row.verdict.value not in {"STUCK", "LIVE"}
 
     def test_a_readable_process_still_holds_its_entry_beside_unreadable_pids(
         self, tmp_path: Path
