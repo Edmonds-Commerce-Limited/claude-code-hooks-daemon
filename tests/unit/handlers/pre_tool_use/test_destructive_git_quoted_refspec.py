@@ -1,4 +1,4 @@
-"""A quoted push refspec that deletes a remote branch is judged like an unquoted one."""
+"""The remote-delete refusal reads a push refspec the way git does."""
 
 from __future__ import annotations
 

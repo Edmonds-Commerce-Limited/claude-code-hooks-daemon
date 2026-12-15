@@ -1,4 +1,4 @@
-"""The no-value route for a REMOTE branch whose pull request closed unmerged (N763).
+"""The no-value route for an unmerged REMOTE branch (N763).
 
 Every fixture is a throwaway clone of a local bare ``origin`` under ``tmp_path``, and
 ``gh`` is a fake runner returning canned JSON, so nothing here reaches a real remote.

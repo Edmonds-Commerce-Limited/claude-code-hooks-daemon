@@ -8341,8 +8341,8 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
     if run_git(repo, "rev-parse", "--verify", "--quiet", tracking).returncode != 0:
         return
     print(
-        f"{branches.remote}/{name} exists. If its pull request was closed unmerged, its "
-        f"remote copy is reviewed with: hooks-daemon branch-reject request {name} --remote-only",
+        f"{branches.remote}/{name} exists. If it is unmerged, its remote copy is reviewed "
+        f"with: hooks-daemon branch-reject request {name} --remote-only",
         file=sys.stderr,
     )
 
@@ -16001,7 +16001,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Delete the named REMOTE branch(es) instead of local ones, each only when "
         "the remote-delete proof accepts it (merged into the default or an integration "
         "line), under a lease on the proven tip; "
-        "or, for a branch whose pull request closed unmerged, when a remote-scope "
+        "or, for an unmerged branch, when a remote-scope "
         f"no-value verdict (`branch-reject request <name> --remote-only {REASONS_ARGUMENT}`) covers exactly "
         "its remote tip",
     )
@@ -16061,8 +16061,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--remote-only",
         dest="remote_only",
         action="store_true",
-        help="Review the REMOTE copy (branches.remote) of a branch whose pull request was "
-        "closed unmerged with its head at the remote tip; refused when the PR state cannot "
+        help="Review the REMOTE copy (branches.remote) of an unmerged branch, whatever the "
+        "state of its pull requests, or with none; refused when the PR state cannot "
         "be read, the branch is merged or a worktree has it checked out. A no-value verdict "
         "for that exact tip lets `delete-branch --remote-only` delete it under a lease",
     )

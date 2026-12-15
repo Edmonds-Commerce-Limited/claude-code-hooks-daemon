@@ -1,4 +1,4 @@
-"""The no-value route for a REMOTE branch whose pull request closed unmerged (ledger N763).
+"""The no-value route for an unmerged REMOTE branch (ledger N763).
 
 A remote branch the remote-delete proof refuses (its work is found nowhere else) is
 otherwise deletable by no agent route. This module lets one go on the same two facts
@@ -7,8 +7,9 @@ verdict for exactly the remote tip, bound to it; no recovery copy is kept (Plan 
 Phase 4, D8). It adds what only a remote copy needs, every one re-read at request time
 AND at delete time:
 
-- the branch's pull request was CLOSED without being merged, and its head commit is
-  the remote tip (commits pushed after closing were never judged by anyone);
+- every pull request headed by the branch is read, in any state; a closed one headed
+  at the remote tip is recorded with the verdict, and none is required (no pull
+  request at all, or commits pushed after it closed);
 - no OPEN pull request uses the branch as its BASE (deleting it would close them);
 - every gh call names the repository of the remote's configured URL (``gh -R``);
 - the remote tip and the remote's default are what ``refs/remotes/<remote>/`` records,
