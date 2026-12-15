@@ -430,6 +430,29 @@ class TestPruneSparesUnheldDetachedHeads:
         assert wt in _records(main_repo)
         assert wt in outcome.unheld
 
+    def test_a_commit_held_only_through_an_unreadable_remote_is_spared(
+        self, main_repo: Path
+    ) -> None:
+        self._with_origin(main_repo)
+        wt, sha = _gone_detached(main_repo, "det-unread", commit=True)
+        _git(main_repo, "push", "-q", "origin", f"{sha}:refs/heads/x")
+        _git(main_repo, "fetch", "-q", "origin")
+        _git(main_repo, "remote", "set-url", "origin", str(main_repo.parent / "gone.git"))
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+
+    def test_tracking_refs_that_cannot_be_listed_spare_every_record_with_commits(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt, _ = _gone_detached(main_repo, "det-unlisted", commit=False)
+        monkeypatch.setattr(
+            worktree_side, "stale_tracking_refs", lambda *_a, **_k: "could not be listed"
+        )
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert any("could not be listed" in p and str(wt) in p for p in outcome.problems)
+
     def test_a_commit_the_live_remote_holds_is_pruned(self, main_repo: Path) -> None:
         self._with_origin(main_repo)
         wt, sha = _gone_detached(main_repo, "det-live", commit=True)
