@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import pytest
 
+from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import SecretFileGuardHandler
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 _PASSWORD_FILE = ".vault" + "-pass"
@@ -87,6 +89,62 @@ class TestTimeAndBangAreTransparent:
     def test_a_non_reader_behind_it_stays_denied(self, prefix: str) -> None:
         assert _encrypted_ok(f"{prefix}ansible-vault view {_ENC}") is False
         assert _encrypted_ok(f"{prefix}git diff {_ENC}") is False
+
+
+_ASSIGNMENTS = ("ANSIBLE_WARNINGS_FATAL=0 ", "A=1 B=two ", "PATH_HINT=/opt/bin ")
+
+
+class TestLeadingAssignmentsAreTransparent:
+    """GitHub #728: ``NAME=value cmd`` runs the same program with the same arguments."""
+
+    @pytest.mark.parametrize("prefix", _ASSIGNMENTS)
+    @pytest.mark.parametrize("command", _EXEMPT)
+    def test_the_exemption_holds(self, prefix: str, command: str) -> None:
+        assert sfm.is_exempt_invocation(prefix + command, _CONSUMERS) is True
+
+    @pytest.mark.parametrize("prefix", _ASSIGNMENTS)
+    @pytest.mark.parametrize("command", _NOT_EXEMPT)
+    def test_a_non_exempt_command_stays_denied(self, prefix: str, command: str) -> None:
+        assert sfm.is_exempt_invocation(prefix + command, _CONSUMERS) is False
+
+    def test_the_leading_cd_still_composes(self) -> None:
+        command = (
+            "cd infra && ANSIBLE_WARNINGS_FATAL=0 "
+            f"ansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml"
+        )
+        assert sfm.is_exempt_invocation(command, _CONSUMERS) is True
+
+    def test_the_guard_allows_the_reported_command(self) -> None:
+        """The whole handler, on the shape in the report, judges as it does without the prefix."""
+        bare = (
+            "ansible-playbook play.yml -i inv.yml --check "
+            f"--vault-password-file untracked/scratch/x/{_PASSWORD_FILE}"
+        )
+        decisions = []
+        for command in (bare, f"ANSIBLE_WARNINGS_FATAL=0 {bare}"):
+            hook_input = {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                "cwd": _CWD,
+            }
+            handler = SecretFileGuardHandler()
+            matched = handler.matches(hook_input)
+            decisions.append(handler.handle(hook_input).decision if matched else Decision.ALLOW)
+        assert decisions == [Decision.ALLOW, Decision.ALLOW]
+
+    def test_an_assignment_naming_a_protected_file_is_not_exempt(self) -> None:
+        command = f"ANSIBLE_VAULT_PASSWORD_FILE={_PASSWORD_FILE} ansible-playbook site.yml"
+        assert sfm.is_exempt_invocation(command, _CONSUMERS) is False
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ['X="$(id)" ', "X=$HOME ", "X=`id` ", "X='a b' "],
+        ids=["substitution", "expansion", "backtick", "quoted"],
+    )
+    def test_an_assignment_that_is_not_plain_withholds_the_exemption(self, prefix: str) -> None:
+        command = f"{prefix}ansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml"
+        assert sfm.is_exempt_invocation(command, _CONSUMERS) is False
 
 
 class TestCompoundOnlyWordsStayFailClosed:

@@ -8657,6 +8657,27 @@ def _strip_leading_cd(command: str, patterns: tuple[str, ...]) -> str | None:
     return remainder.strip() or None
 
 
+def _without_plain_leading_assignments(command: str, patterns: tuple[str, ...]) -> str | None:
+    """``command`` past its leading ``NAME=value`` words, or None when a value is protected.
+
+    GitHub #728: an assignment in front of a command runs the same program with
+    the same arguments, so ``NAME=value ansible-playbook --vault-password-file
+    <path>`` is the consumer shape the exemption is for. Only plain values are
+    looked past (``_PLAIN_LEADING_ASSIGNMENTS``: no quote, ``$``, backtick or
+    backslash); any other assignment leaves the command word unfound, so the
+    exemption is withheld. A value that is itself a protected path is a
+    mention outside flag position: None, never exempt.
+    """
+    found = _PLAIN_LEADING_ASSIGNMENTS.match(command)
+    if found is None:
+        return command
+    for word in found.group(0).split():
+        value = word.split("=", maxsplit=1)[1]
+        if value and path_is_protected(value, patterns):
+            return None
+    return command[found.end() :]
+
+
 def is_exempt_invocation(
     command: str,
     consumers: tuple[ConsumerSpec, ...],
@@ -8687,7 +8708,9 @@ def is_exempt_invocation(
     ``_strip_leading_cd``); everything after it faces the unchanged rule.
 
     A leading ``time`` or ``!`` is looked past (Plan 00422 N25): neither
-    changes which command runs or what it reads. ``then``, ``do`` and the
+    changes which command runs or what it reads. So are leading plain
+    ``NAME=value`` assignments (GitHub #728), unless a value is a protected
+    path (:func:`_without_plain_leading_assignments`). ``then``, ``do`` and the
     other compound-only reserved words are NOT, so a fragment of a compound
     command is never judged as the single command this exemption requires.
 
@@ -8700,7 +8723,10 @@ def is_exempt_invocation(
     if not stripped:
         return False
     stripped = _strip_leading_cd(stripped, patterns) or stripped
-    stripped = strip_transparent_reserved_words(stripped)
+    unassigned = _without_plain_leading_assignments(stripped, patterns)
+    if unassigned is None:
+        return False
+    stripped = strip_transparent_reserved_words(unassigned)
     if _PROCESS_SUBSTITUTION in stripped:
         return False
     if any(separator in stripped for separator in _COMMAND_SEPARATORS):
