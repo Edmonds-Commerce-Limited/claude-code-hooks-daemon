@@ -113,29 +113,35 @@ NO_CWDS_NOTE = (
 def liveness_unknown_reason(inputs: LivenessInputs) -> str:
     """Why the working-directory liveness signal proves nothing this sweep, or ''.
 
-    Empty cwds (no ``/proc``, another pid namespace) means "no process sits in
-    the entry" was never established (F-BYPS low). An unreadable pid does not:
-    on a desktop host our own non-dumpable processes (``systemd --user``) are
-    always there, so treating one as unknown held every entry for ever and the
-    disk filled (GitHub #617, #732). Such a process is named in a note
-    (:func:`unreadable_pids_note`) and an entry only it could be working in is
-    protected by its expiry age and idle window alone, as across a container
-    boundary (#652).
+    Empty cwds (no ``/proc``, another pid namespace) or an unreadable pid that
+    may hold more than our privileges means "no process sits in the entry" was
+    never established (F-BYPS low). An unreadable plain process of our own
+    (``unreadable_own_pids``) does not: on a desktop host our own non-dumpable
+    agents are always there, so treating one as unknown held every entry for
+    ever and the disk filled (GitHub #617, #732). Such a process is named in a
+    note (:func:`unreadable_pids_note`) and an entry only it could be working
+    in is protected by its expiry age alone, as across a container boundary
+    (#652).
     """
     if not inputs.cwds:
         return NO_CWDS_NOTE
+    if inputs.unreadable_pids:
+        count = len(inputs.unreadable_pids)
+        return (
+            f"{count} process(es) whose working directory could not be read, "
+            f"first pid {inputs.unreadable_pids[0]}"
+        )
     return ""
 
 
 def unreadable_pids_note(inputs: LivenessInputs) -> str:
-    """The note naming each of our own processes whose working directory could not be read."""
-    if not inputs.unreadable_pids:
+    """The note naming each plain process of our own whose working directory could not be read."""
+    if not inputs.unreadable_own_pids:
         return ""
-    pids = ", ".join(str(pid) for pid in inputs.unreadable_pids)
+    pids = ", ".join(str(pid) for pid in inputs.unreadable_own_pids)
     return (
-        f"{len(inputs.unreadable_pids)} process(es) of this user could not be read "
-        f"(pid {pids}): an entry only they work in is protected by its age and idle "
-        "window alone"
+        f"{len(inputs.unreadable_own_pids)} unprivileged process(es) of this user could not "
+        f"be read (pid {pids}): an entry only they work in is protected by its expiry age alone"
     )
 
 
@@ -1125,7 +1131,7 @@ def _judge_entry(
     proposal = propose(
         name,
         kind=stats.kind,
-        size=stats.bytes,
+        size=stats.apparent_bytes,
         verdict=judgement.verdict,
         protection=_protection(judgement.verdict, repos, git.tracked),
         plans=filing.plans,

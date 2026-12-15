@@ -95,6 +95,66 @@ class TestOtherUsersAreSkipped:
         assert reading.skipped_other_users == 0
 
 
+def _plain_own(proc: Path, pid: int, uid: int, cap_eff: str = "0000000000000000") -> None:
+    entry = _unreadable(proc, pid, None)
+    (entry / "status").write_text(
+        f"Name:\tagent\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nCapEff:\t{cap_eff}\n",
+        encoding="utf-8",
+    )
+
+
+class TestOnlyAPlainOwnProcessIsSetApart:
+    """GitHub #617/#732 and the #741 review: only an unprivileged process of ours is a note.
+
+    A desktop agent of our own that makes itself non-dumpable cannot be read,
+    and holding every entry for it left the sweep stuck for ever. A process
+    that may hold more than our privileges (any uid not ours, as under sudo or
+    a setuid program, or any effective capability, as for a setcap tool) may
+    be working in an entry where nothing else shows it, so it stays unknown.
+    """
+
+    def test_all_uids_ours_and_no_capabilities_is_set_apart(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _plain_own(proc, 31, _ME)
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == ()
+        assert reading.unreadable_own == (31,)
+
+    def test_an_effective_capability_stays_unknown(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _plain_own(proc, 32, _ME, cap_eff="0000000000000400")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (32,)
+        assert reading.unreadable_own == ()
+
+    def test_a_setuid_process_stays_unknown(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        entry = _unreadable(proc, 33, None)
+        (entry / "status").write_text(
+            f"Uid:\t{_ME}\t0\t0\t0\nCapEff:\t0000000000000000\n", encoding="utf-8"
+        )
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (33,)
+        assert reading.unreadable_own == ()
+
+    def test_a_status_without_capabilities_stays_unknown(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _unreadable(proc, 34, _ME)
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (34,)
+        assert reading.unreadable_own == ()
+
+    def test_a_checkout_owners_plain_process_stays_unknown(self, tmp_path: Path) -> None:
+        """Only our own user's: another owner's plain process is still a real doubt."""
+        proc = tmp_path / "proc"
+        _plain_own(proc, 35, _OTHER)
+        reading = read_process_cwds(
+            proc_root=proc, own_pid=999, euid=_ME, checkout_owners=frozenset({_OTHER})
+        )
+        assert reading.unreadable == (35,)
+        assert reading.unreadable_own == ()
+
+
 class TestEntryLivenessScalesWithProcesses:
     """The per-entry checks answer exactly as the plain containment test did."""
 

@@ -215,6 +215,7 @@ class ScratchSources:
             self.progress.note(
                 f"read {len(reading.cwds)} process working directories "
                 f"({len(reading.unreadable)} unreadable, "
+                f"{len(reading.unreadable_own)} of our own set apart, "
                 f"{reading.skipped_other_users} of other users skipped)"
             )
         resume_from = (
@@ -226,6 +227,7 @@ class ScratchSources:
             min_age_minutes=self.config.scratch.min_age_minutes,
             now=now,
             unreadable_pids=reading.unreadable,
+            unreadable_own_pids=reading.unreadable_own,
             open_paths=reading.open_paths,
             process_texts=reading.texts,
             skipped_other_users=reading.skipped_other_users,

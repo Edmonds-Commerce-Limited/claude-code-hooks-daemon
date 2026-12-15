@@ -76,6 +76,15 @@ class TestCounts:
         stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
         assert stats.bytes == on_disk
 
+    def test_the_apparent_size_is_kept_beside_the_disk_use(self, tree: ScratchTree) -> None:
+        """The filing check judges what git would store: the apparent size (#741 review)."""
+        tree.file("e/a.txt", b"abc")
+        sparse = tree.root / "e" / "sparse.img"
+        with sparse.open("wb") as handle:
+            handle.truncate(1 << 30)
+        stats = walk_entry(tree.root, "e", now=_now(), budget=_budget()).value
+        assert stats.apparent_bytes == 3 + (1 << 30)
+
     def test_node_paths_are_relative_to_the_root_and_include_the_entry(
         self, tree: ScratchTree
     ) -> None:

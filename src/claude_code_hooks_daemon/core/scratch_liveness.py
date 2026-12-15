@@ -66,6 +66,8 @@ class LivenessInputs:
     now: float
     #: pids whose working directory exists but could not be read: liveness is unknown.
     unreadable_pids: tuple[int, ...] = ()
+    #: Our own unprivileged pids that could not be read: named in a note, not unknown.
+    unreadable_own_pids: tuple[int, ...] = ()
     #: pid -> every path it holds open by a descriptor or a memory map.
     open_paths: Mapping[int, tuple[Path, ...]] = field(default_factory=dict)
     #: pid -> its command line and environment (``ProcessCwdReading.texts``).
@@ -132,6 +134,9 @@ class ProcessCwdReading:
     texts: Mapping[int, str] = field(default_factory=dict)
     #: Unreadable processes run by other users only, skipped (:func:`_runs_as_another_user`).
     skipped_other_users: int = 0
+    #: Unreadable processes of our own user holding no more than its privileges
+    #: (:func:`_is_plain_own`): they are named, never read as liveness unknown.
+    unreadable_own: tuple[int, ...] = ()
 
 
 #: Where the kernel lists processes.
@@ -178,8 +183,13 @@ def read_process_cwds(
     a process whose uid is in ``checkout_owners`` (the owners of the project
     root and its scratch directory, which differ across a bind mount) stays
     unknown. Our own user's unreadable processes are reported in
-    ``unreadable``, and as root nothing is skipped. The sweep names them and no
-    longer treats them as liveness unknown (GitHub #617, #732).
+    ``unreadable``, and as root nothing is skipped. Among them, one whose every
+    uid is ours and which holds no effective capability (:func:`_is_plain_own`)
+    goes in ``unreadable_own`` instead: a desktop agent that made itself
+    non-dumpable, which the sweep names but does not read as liveness unknown
+    (GitHub #617, #732). One that may hold more than our privileges, as under
+    sudo, a setuid program or a setcap tool, stays in ``unreadable``: its
+    children may run as root only, where nothing else would show the entry live.
 
     Blind spot (#652): inside a container the host's processes are not in this
     process table at all, so one working in a bind-mounted entry is never seen
@@ -196,6 +206,7 @@ def read_process_cwds(
     open_paths: dict[int, tuple[Path, ...]] = {}
     texts: dict[int, str] = {}
     unreadable: list[int] = []
+    unreadable_own: list[int] = []
     for entry in sorted(proc_root.iterdir()):
         if not entry.name.isdigit() or int(entry.name) == me:
             continue
@@ -230,8 +241,18 @@ def read_process_cwds(
                 )
                 skipped += 1
                 continue
+            if _is_plain_own(entry, reader):
+                unreadable_own.append(pid)
+                continue
             unreadable.append(pid)
-    return ProcessCwdReading(cwds, tuple(sorted(unreadable)), open_paths, texts, skipped)
+    return ProcessCwdReading(
+        cwds,
+        tuple(sorted(unreadable)),
+        open_paths,
+        texts,
+        skipped,
+        tuple(sorted(unreadable_own)),
+    )
 
 
 #: The ``/proc/<pid>/status`` line naming the real, effective, saved and filesystem uids.
@@ -270,6 +291,45 @@ def _runs_as_another_user(
                 return False
             return not ({int(value) for value in fields} & {reader, *checkout_owners})
     return False
+
+
+#: The ``/proc/<pid>/status`` line naming the effective capability set, in hex.
+_CAP_EFF_LINE = "CapEff:"
+
+
+def _is_plain_own(proc_entry: Path, reader: int) -> bool:
+    """True when every uid of the process is ``reader`` and it holds no effective capability.
+
+    Such a process can do nothing we could not, so it cannot be working where
+    our own processes would not show it. A status that cannot be read, or that
+    lacks either line, proves nothing: False, so the process stays unknown.
+    """
+    try:
+        text = (proc_entry / "status").read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{proc_entry}/status unreadable: its privileges are unknown",
+            level=logging.DEBUG,
+        )
+        return False
+    uids: list[str] | None = None
+    cap_eff: str | None = None
+    for line in text.splitlines():
+        if line.startswith(_UID_LINE):
+            uids = line[len(_UID_LINE) :].split()
+        elif line.startswith(_CAP_EFF_LINE):
+            cap_eff = line[len(_CAP_EFF_LINE) :].strip()
+    if not uids or uids != [str(reader)] * len(uids) or not cap_eff:
+        return False
+    try:
+        return int(cap_eff, 16) == 0
+    except ValueError as exc:
+        log_and_continue(
+            logger, exc, reason=f"{proc_entry}: capability set unparsed", level=logging.DEBUG
+        )
+        return False
 
 
 #: The ``/proc/<pid>`` files whose text may name a path a running job works in.

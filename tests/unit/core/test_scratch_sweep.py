@@ -66,6 +66,7 @@ def _sweep(
     scandir: Callable[[str], AbstractContextManager[Iterator[os.DirEntry[str]]]] | None = None,
     commands: tuple[str, ...] = (),
     process_texts: dict[int, str] | None = None,
+    unreadable_own: tuple[int, ...] = (),
 ) -> SweepReport:
     inputs = LivenessInputs(
         cwds={1: Path("/elsewhere")} if cwds is None else cwds,
@@ -73,6 +74,7 @@ def _sweep(
         min_age_minutes=30,
         now=now,
         unreadable_pids=unreadable,
+        unreadable_own_pids=unreadable_own,
         process_texts=process_texts or {},
     )
     config = config or ScratchConfig()
@@ -262,27 +264,37 @@ class TestRunSweep:
         assert row.verdict.value == "STUCK"
         assert any("liveness" in reason for reason in row.reasons)
 
-    def test_unreadable_pids_leave_a_due_entry_judged_as_without_them(
+    def test_unreadable_pids_make_due_entries_stuck(self, tmp_path: Path) -> None:
+        """A process that may run with other privileges (setuid, sudo) stays unknown."""
+        tree = build_scratch_tree(tmp_path)
+        tree.file("old.log")
+        report = _sweep(tree, now=_now(), unreadable=(41, 42))
+        assert not report.complete
+        assert any("2 process" in reason for reason in report.incomplete_reasons)
+        (row,) = report.rows
+        assert row.verdict.value == "STUCK"
+
+    def test_same_user_only_unreadable_pids_leave_a_due_entry_judged_as_without_them(
         self, tmp_path: Path
     ) -> None:
         """GitHub #617/#732: one non-dumpable process of our own must not hold every entry."""
         tree = build_scratch_tree(tmp_path)
         tree.file("old.log")
         baseline = _sweep(tree, now=_now())
-        report = _sweep(tree, now=_now(), unreadable=(41, 42))
+        report = _sweep(tree, now=_now(), unreadable_own=(41, 42))
         assert report.complete, report.incomplete_reasons
         (row,) = report.rows
         (expected,) = baseline.rows
         assert row.verdict == expected.verdict
         assert row.verdict.value not in {"STUCK", "LIVE"}
 
-    def test_the_report_names_each_unreadable_pid(self, tmp_path: Path) -> None:
+    def test_the_report_names_each_same_user_only_unreadable_pid(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)
         tree.file("old.log")
-        report = _sweep(tree, now=_now(), unreadable=(41, 42))
+        report = _sweep(tree, now=_now(), unreadable_own=(41, 42))
         (note,) = [note for note in report.notes if "could not be read" in note]
         assert "41" in note and "42" in note
-        assert "age" in note
+        assert "expiry age" in note
 
     def test_a_readable_process_still_holds_its_entry_beside_unreadable_pids(
         self, tmp_path: Path
@@ -291,10 +303,27 @@ class TestRunSweep:
         tree.directory("busy")
         tree.file("busy/old.log")
         holder = (tree.root / "busy").resolve()
-        report = _sweep(tree, now=_now(), cwds={7: holder}, unreadable=(41,))
+        report = _sweep(tree, now=_now(), cwds={7: holder}, unreadable_own=(41,))
         (row,) = report.rows
         assert row.verdict.value == "LIVE"
         assert any("process 7" in reason for reason in row.reasons)
+
+    def test_the_filing_check_is_given_the_apparent_size(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#741 review: git stores the apparent size, so that is what the filing cap judges."""
+        tree = build_scratch_tree(tmp_path)
+        tree.file("old.log", b"abc")
+        sizes: list[int] = []
+        real_propose = sweep_mod.propose
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            sizes.append(kwargs["size"])
+            return real_propose(*args, **kwargs)
+
+        monkeypatch.setattr(sweep_mod, "propose", spy)
+        _sweep(tree, now=_now())
+        assert sizes == [3]
 
     def test_unknown_liveness_leaves_an_entry_within_its_ttl_live(self, tmp_path: Path) -> None:
         tree = build_scratch_tree(tmp_path)
