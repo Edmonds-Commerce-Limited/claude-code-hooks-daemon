@@ -53,6 +53,7 @@ def test_the_computed_directory_change_pattern_keeps_its_matches(
     assert got == expected
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("separator", ["\t", " ", chr(0x1C), chr(0xA0)])
 def test_the_computed_directory_change_pattern_is_linear(separator: str) -> None:
     text = "cd" + separator + ("-!" + separator) * _LONG + "/fixed"
@@ -78,6 +79,7 @@ def test_the_quoted_string_reader_keeps_its_results(text: str, expected: list[st
     assert list(guard._quoted_string_bodies(text)) == expected
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("unit", [_B + "a", _B + _B + "a", _B])
 def test_the_quoted_string_reader_is_linear_on_an_unclosed_quote(unit: str) -> None:
     text = '"' + unit * _LONG

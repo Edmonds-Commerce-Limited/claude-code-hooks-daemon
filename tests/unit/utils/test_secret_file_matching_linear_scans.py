@@ -37,6 +37,7 @@ def test_the_leading_assignment_pattern_keeps_its_matches(text: str, expected: s
     assert (None if found is None else found.group(0)) == expected
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize("separator", [chr(0), chr(0x1C), chr(0xA0), " "])
 def test_the_leading_assignment_pattern_is_linear(separator: str) -> None:
     text = (separator + "A=") * _LONG
