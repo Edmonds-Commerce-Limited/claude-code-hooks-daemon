@@ -577,7 +577,7 @@ def _worktree_hold(marker: Path, project: ProjectGit) -> str:
             env=NESTED_GIT_ENV,
         )
 
-    return worktree_hold(run)
+    return worktree_hold(run, live_tracking=project.verified)
 
 
 def _locate(root: Path, entry: Path, marker: str, project: ProjectGit) -> _Repo:

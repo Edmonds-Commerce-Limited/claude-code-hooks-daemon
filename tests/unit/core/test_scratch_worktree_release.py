@@ -138,6 +138,33 @@ class TestOtherWorktreesStayProtected:
         git(target, "switch", "-q", "--detach", "main")
         assert _classify(gp, "wt").releasable_worktrees == ("wt",)
 
+    def test_a_head_only_a_stale_tracking_ref_holds_protects_it(self, gp: GitProject) -> None:
+        # The remote has no branch x: a later pruning fetch deletes the ref and the commit.
+        target = _detached(gp, "wt")
+        sha = commit_file(target, "work.txt", "stale\n", "stale-held")
+        git(gp.project, "update-ref", "refs/remotes/origin/x", sha)
+        findings = _classify(gp, "wt")
+        assert sha[:12] in " ".join(findings.protected)
+        assert findings.releasable_worktrees == ()
+
+    def test_a_reflog_commit_only_a_stale_tracking_ref_holds_protects_it(
+        self, gp: GitProject
+    ) -> None:
+        target = _detached(gp, "wt")
+        sha = commit_file(target, "work.txt", "stale\n", "stale-reflog")
+        git(gp.project, "update-ref", "refs/remotes/origin/x", sha)
+        git(target, "switch", "-q", "--detach", "main")
+        findings = _classify(gp, "wt")
+        assert "reflog" in " ".join(findings.protected)
+        assert findings.releasable_worktrees == ()
+
+    def test_a_head_the_live_remote_holds_releases_it(self, gp: GitProject) -> None:
+        target = _detached(gp, "wt")
+        sha = commit_file(target, "work.txt", "pushed\n", "pushed")
+        git(target, "push", "-q", "origin", f"{sha}:refs/heads/x")
+        git(gp.project, "fetch", "-q", "origin")
+        assert _classify(gp, "wt").releasable_worktrees == ("wt",)
+
     def test_a_worktree_with_no_reflog_is_released(self, gp: GitProject) -> None:
         target = _detached(gp, "wt")
         admin = Path(git(target, "rev-parse", "--absolute-git-dir"))
