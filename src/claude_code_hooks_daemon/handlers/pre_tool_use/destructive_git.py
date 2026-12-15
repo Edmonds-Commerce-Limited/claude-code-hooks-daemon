@@ -72,6 +72,8 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
+from claude_code_hooks_daemon.core.worktree_side import stale_tracking_refs
 from claude_code_hooks_daemon.core.worktree_side_guard import (
     SAFE_PRUNE_COMMAND,
     missing_registered_record,
@@ -937,6 +939,24 @@ class _ForceRemovalJudge:
         self._command = ""
         self._deletable: list[str] = []
         self._chained_rm: list[str] = []
+        self._stale: dict[Path, frozenset[str]] = {}
+
+    def _not_holders(self, directory: Path) -> frozenset[str]:
+        """The remote-tracking refs under ``directory`` not at their remote's live tip.
+
+        A tracking ref as last fetched is a memory of the remote: a later pruning fetch
+        deletes one the remote has dropped, and whatever only it held. An unread remote
+        leaves all its refs stale.
+
+        Raises:
+            _Unverifiable: When the tracking refs cannot be listed.
+        """
+        if directory not in self._stale:
+            stale = stale_tracking_refs(directory, Timeout.GIT_CONTEXT, LiveReads(directory))
+            if isinstance(stale, str):
+                raise _Unverifiable(f"what holds commits in {directory} could not be read: {stale}")
+            self._stale[directory] = frozenset(stale)
+        return self._stale[directory]
 
     def _delete_first_advice(self) -> str:
         """Tell the agent to delete ignored blockers on their own, since judging precedes running."""
@@ -1050,9 +1070,11 @@ class _ForceRemovalJudge:
         """Move every held tip no surviving ref contains onto ``_unheld``."""
         for held in self._held.values():
             tips = [h.tip for h in held if h.tip is not None]
+            # Every typed local delete is refused before this runs, so the only refs that do
+            # not hold are the tracking refs the live remote does not confirm.
+            not_holders = self._not_holders(held[0].directory)
             try:
-                # No ref is excluded: every typed local delete is refused before this runs.
-                stranded = uncontained_tips(held[0].directory, tips, set(), self._namespaces)
+                stranded = uncontained_tips(held[0].directory, tips, not_holders, self._namespaces)
             except ContainmentUnknown as exc:
                 labels = ", ".join(h.label for h in held)
                 raise _Unverifiable(f"what holds {labels} could not be read ({exc})") from exc
@@ -1062,7 +1084,9 @@ class _ForceRemovalJudge:
     def _describe(self, held: _HeldTip) -> str:
         if held.tip is None:
             return f"{held.label} (its tip could not be read)"
-        count = lost_commit_count(held.directory, held.tip, set(), self._namespaces)
+        count = lost_commit_count(
+            held.directory, held.tip, self._stale.get(held.directory, frozenset()), self._namespaces
+        )
         return f"{held.label} ({held.advice}) would lose {_lost_phrase(count)}"
 
     def judge(self, command: str) -> tuple[str, str] | None:

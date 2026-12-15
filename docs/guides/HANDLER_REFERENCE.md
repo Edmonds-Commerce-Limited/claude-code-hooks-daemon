@@ -1648,7 +1648,7 @@ handlers:
 
 **`gh auth token` in a pipe or `$(...)`** (`gh auth token | docker login --password-stdin`, `TOKEN=$(gh auth token)`) hands the value to another command rather than the transcript, and is allowed. A consumer that prints its input (`echo`, `printf`, `cat`, `tee`, `head`, `tail`, `grep`, `sort`, `xargs echo`...) puts it in the transcript, and is denied. A receiver that cannot be identified (a variable) is allowed.
 
-**Always allowed (owner ruling A6):** `git tag -d`, `git reset --keep`, `truncate -s 0`, `rm -rf`. Remote ref deletion (`git push --delete`) is human-only unless the branch is already merged, under [`destructive_git`](#destructive_git).
+**Always allowed (owner ruling A6):** `git tag -d`, `git reset --keep`, `truncate -s 0`, `rm -rf`. Remote ref deletion (`git push --delete`, in any spelling) is refused as typed under [`destructive_git`](#destructive_git) (`R-GIT-PUSH-DELETE-REMOTE`) and points at `hooks-daemon delete-branch --remote-only <name>`, which deletes only a branch proven against the live remote.
 
 **Options:** none beyond `enabled` and `priority`. No agent-side escape hatch: the human-only rows are lifted only by the human running the command, or by a config edit visible in review.
 

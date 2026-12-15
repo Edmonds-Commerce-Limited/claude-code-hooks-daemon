@@ -110,7 +110,11 @@ def _keep_reason(
     if unheld:
         return f"commit {unheld} is held only by its HEAD reflog"
     # Per-worktree refs and their reflogs go with the worktree too.
-    return unique_commit_reason(repo, path, timeout=Timeout.GIT_CONTEXT)
+    from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
+
+    return unique_commit_reason(
+        repo, path, timeout=Timeout.GIT_CONTEXT, live_heads_fn=LiveReads(repo)
+    )
 
 
 def reap_idle_agent_worktrees(

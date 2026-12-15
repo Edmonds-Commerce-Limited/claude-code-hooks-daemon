@@ -1,4 +1,4 @@
-"""A nested clone of ANOTHER repository is proven against its own remote (issue #608).
+"""A nested clone of ANOTHER repository holding any commit tip is kept for a person.
 
 Real repositories: the project pushed to its bare ``origin``, and a clone of an
 unrelated bare repository inside the scratch root.
@@ -56,18 +56,40 @@ def _classify(gp: GitProject, name: str) -> RepoFindings:
 
 
 class TestForeignCloneProof:
-    def test_a_clone_whose_tips_its_own_remote_holds_is_not_protected(self, gp: GitProject) -> None:
-        _foreign(gp, "aqc")
+    def test_a_clone_holding_a_tip_is_kept_even_when_its_own_refs_contain_it(
+        self, gp: GitProject
+    ) -> None:
+        """Its own tracking refs are a memory of the remote; the remote may have dropped it."""
+        target = _foreign(gp, "aqc")
+        tip = git(target, "rev-parse", "HEAD").strip()
         findings = _classify(gp, "aqc")
         assert findings.kinds == {"aqc/.git": RepoKind.RELATED}
-        assert findings.protected == ()
         assert findings.stuck == ()
+        text = " ".join(findings.protected)
+        assert "aqc/.git" in text
+        assert tip in text
+
+    def test_a_clone_whose_upstream_dropped_the_branch_is_kept(self, gp: GitProject) -> None:
+        target = _foreign(gp, "aqc")
+        git(target, "switch", "-q", "-c", "topic")
+        commit_file(target, "topic.txt", "pushed then dropped\n")
+        git(target, "push", "-q", "origin", "topic")
+        git(gp.tree.base / "other.git", "branch", "-D", "topic")
+        tip = git(target, "rev-parse", "HEAD").strip()
+        assert tip in " ".join(_classify(gp, "aqc").protected)
 
     def test_an_unpushed_commit_protects_it(self, gp: GitProject) -> None:
         target = _foreign(gp, "aqc")
         commit_file(target, "local.txt", "unpushed\n")
         text = " ".join(_classify(gp, "aqc").protected)
-        assert "its own remote-tracking refs" in text
+        assert git(target, "rev-parse", "HEAD").strip() in text
+
+
+def _only_its_tips(findings: RepoFindings) -> bool:
+    """The clone is kept for its commit tips alone, with no other finding."""
+    (entry,) = findings.protected
+    held = entry.split(" and holds ", 1)[1]
+    return held.startswith("1 commit tip(s) of a clone") and ";" not in held
 
 
 class TestAllowedConfig:
@@ -76,7 +98,7 @@ class TestAllowedConfig:
         git(target, "config", "remote.origin.gh-resolved", "base")
         findings = _classify(gp, "aqc")
         assert findings.stuck == ()
-        assert findings.protected == ()
+        assert _only_its_tips(findings)
 
     def test_a_partial_clone_config_does_not_make_it_stuck(self, gp: GitProject) -> None:
         target = _foreign(gp, "aqc")
@@ -85,7 +107,7 @@ class TestAllowedConfig:
         git(target, "config", "extensions.partialclone", "origin")
         findings = _classify(gp, "aqc")
         assert findings.stuck == ()
-        assert findings.protected == ()
+        assert _only_its_tips(findings)
 
 
 class TestForeignCloneUnproven:

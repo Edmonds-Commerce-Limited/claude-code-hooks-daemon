@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import ref_names
 from claude_code_hooks_daemon.core.ref_names import (
+    UnreadableRefError,
     branch_of_ref,
     destination_branch,
     literal_branch_of_ref,
@@ -142,6 +144,24 @@ def test_destination_branch_follows_git_for_a_bare_name(
     repo: Path, destination: str, expected: str | None
 ) -> None:
     assert destination_branch(repo, destination) == expected
+
+
+@pytest.mark.parametrize("returncode", [124, 128])
+@pytest.mark.parametrize("destination", ["both", "only-tag", "feature"])
+def test_a_branch_check_that_fails_is_never_read_as_no_branch(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, destination: str, returncode: int
+) -> None:
+    """Only git's exit 1 means the branch is absent; a timeout or error cannot be read."""
+    real_run_git = ref_names.run_git
+
+    def _branch_check_fails(cwd: Path, *args: str, **kwargs: object) -> object:
+        if args[-1].startswith("refs/heads/"):
+            return subprocess.CompletedProcess(["git", *args], returncode, "", "")
+        return real_run_git(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(ref_names, "run_git", _branch_check_fails)
+    with pytest.raises(UnreadableRefError):
+        destination_branch(repo, destination)
 
 
 def test_git_agrees_a_heads_destination_writes_the_branch(repo: Path) -> None:

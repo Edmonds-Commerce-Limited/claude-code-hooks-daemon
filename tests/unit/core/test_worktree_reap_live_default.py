@@ -126,8 +126,6 @@ def test_an_unreadable_remote_keeps_the_worktree(setup: Setup) -> None:
 
 def test_unique_commit_reason_counts_a_tracking_ref_only_at_the_live_tip(setup: Setup) -> None:
     setup.rewind_origin()
-    stale = unique_commit_reason(setup.work, setup.tree, timeout=30, live_heads_fn=None)
-    assert stale is None  # no live read asked: the historic behaviour
     live = unique_commit_reason(
         setup.work, setup.tree, timeout=30, live_heads_fn=lambda _remote: {"main": setup.base}
     )
@@ -148,3 +146,74 @@ def test_unique_commit_reason_accepts_a_tracking_ref_at_the_live_tip(setup: Setu
         setup.work, setup.tree, timeout=30, live_heads_fn=lambda _remote: {"main": setup.x}
     )
     assert reason is None
+
+
+@pytest.fixture
+def reflog_only(setup: Setup) -> Setup:
+    """X is named only by the worktree's HEAD reflog and the stale tracking ref.
+
+    The worktree's HEAD is back on the base, which the live default holds, so every
+    route's own HEAD check passes and only the removal's record check can keep X.
+    """
+    git(setup.tree, "checkout", "-q", "--detach", setup.base)
+    setup.rewind_origin()
+    assert git(setup.work, "rev-parse", "refs/remotes/origin/main") == setup.x
+    return setup
+
+
+def test_the_shared_removal_keeps_a_commit_only_a_stale_tracking_ref_holds(
+    reflog_only: Setup,
+) -> None:
+    """``branch_cleanup._remove_worktree``: the clean sweep, handover and idle-reaper removal."""
+    from claude_code_hooks_daemon.core.branch_cleanup import _remove_worktree
+
+    refusal = _remove_worktree(reflog_only.work, reflog_only.tree)
+    assert refusal is not None
+    assert reflog_only.x in refusal
+    assert reflog_only.tree.exists()
+
+
+def test_the_idle_reaper_keeps_a_commit_only_a_stale_tracking_ref_holds(
+    reflog_only: Setup,
+) -> None:
+    from claude_code_hooks_daemon.config.models import BranchesConfig
+    from claude_code_hooks_daemon.core.idle_agent_worktrees import _keep_reason
+
+    reason = _keep_reason(
+        reflog_only.work,
+        BranchesConfig(),
+        reflog_only.tree,
+        None,
+        reflog_only.base,
+        (),
+        lambda: {1: reflog_only.tmp_path / "elsewhere"},
+        float(10**12),
+    )
+    assert reason is not None
+    assert reflog_only.x in reason
+
+
+def test_the_worktree_remove_hook_keeps_a_commit_only_a_stale_tracking_ref_holds(
+    reflog_only: Setup,
+) -> None:
+    from claude_code_hooks_daemon.handlers.worktree_remove.worktree_remove_handler import (
+        WorktreeRemoveHandler,
+    )
+
+    WorktreeRemoveHandler().handle(
+        {"cwd": str(reflog_only.work), "worktree_path": str(reflog_only.tree)}
+    )
+    assert reflog_only.tree.exists()
+    assert git(reflog_only.tree, "cat-file", "-t", reflog_only.x) == "commit"
+
+
+def test_control_the_hook_removes_a_worktree_whose_reflog_the_live_default_holds(
+    setup: Setup,
+) -> None:
+    from claude_code_hooks_daemon.handlers.worktree_remove.worktree_remove_handler import (
+        WorktreeRemoveHandler,
+    )
+
+    git(setup.tree, "checkout", "-q", "--detach", setup.base)
+    WorktreeRemoveHandler().handle({"cwd": str(setup.work), "worktree_path": str(setup.tree)})
+    assert not setup.tree.exists()

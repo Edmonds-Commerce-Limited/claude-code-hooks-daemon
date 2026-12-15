@@ -191,9 +191,10 @@ class TestPruneSparingOtherSide:
         assert len(outcome.spared) == 6
         # listing (2) + the prune dry-run + the gone record's symbolic-ref, HEAD,
         # per-worktree refs, git version and reflog list (5) + HEAD's reflog entries and
-        # the id its oldest entry moved from (2) + one reachability check + re-listing
-        # (2) + the prune dry-run again + prune; the spared records add none.
-        assert len(latest_ends) == 15
+        # the id its oldest entry moved from (2) + the remote-tracking ref listing for
+        # the live holder read + one reachability check + re-listing (2) + the prune
+        # dry-run again + prune; the spared records add none.
+        assert len(latest_ends) == 16
         assert max(latest_ends) <= deadline
         assert all(_records(main_repo)[path] == (False, None) for path in foreign)
         assert gone not in _records(main_repo)
@@ -411,6 +412,55 @@ class TestPruneSparesUnheldDetachedHeads:
         _git(main_repo, "branch", "saved", sha)
         prune_sparing_other_side(main_repo, timeout=TIMEOUT)
         assert wt not in _records(main_repo)
+
+    @staticmethod
+    def _with_origin(repo: Path) -> Path:
+        origin = repo.parent / "origin.git"
+        _git(repo.parent, "init", "-q", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "-q", "origin", "main")
+        return origin
+
+    def test_a_commit_only_a_stale_tracking_ref_holds_is_spared(self, main_repo: Path) -> None:
+        """The remote no longer has the branch; a later pruning fetch would drop the ref."""
+        self._with_origin(main_repo)
+        wt, sha = _gone_detached(main_repo, "det-stale", commit=True)
+        _git(main_repo, "update-ref", "refs/remotes/origin/x", sha)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+
+    def test_a_commit_held_only_through_an_unreadable_remote_is_spared(
+        self, main_repo: Path
+    ) -> None:
+        self._with_origin(main_repo)
+        wt, sha = _gone_detached(main_repo, "det-unread", commit=True)
+        _git(main_repo, "push", "-q", "origin", f"{sha}:refs/heads/x")
+        _git(main_repo, "fetch", "-q", "origin")
+        _git(main_repo, "remote", "set-url", "origin", str(main_repo.parent / "gone.git"))
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+
+    def test_tracking_refs_that_cannot_be_listed_spare_every_record_with_commits(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt, _ = _gone_detached(main_repo, "det-unlisted", commit=False)
+        monkeypatch.setattr(
+            worktree_side, "stale_tracking_refs", lambda *_a, **_k: "could not be listed"
+        )
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert any("could not be listed" in p and str(wt) in p for p in outcome.problems)
+
+    def test_a_commit_the_live_remote_holds_is_pruned(self, main_repo: Path) -> None:
+        self._with_origin(main_repo)
+        wt, sha = _gone_detached(main_repo, "det-live", commit=True)
+        _git(main_repo, "push", "-q", "origin", f"{sha}:refs/heads/x")
+        _git(main_repo, "fetch", "-q", "origin")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+        assert outcome.unheld == ()
 
     def test_unreadable_head_is_spared(self, main_repo: Path) -> None:
         wt, _ = _gone_detached(main_repo, "det-bad", commit=False)

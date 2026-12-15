@@ -50,6 +50,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
 )
 from claude_code_hooks_daemon.core.branch_records import worktree_branch_deletable
 from claude_code_hooks_daemon.core.handler_bases import WorktreeRemoveHandlerBase
+from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
 from claude_code_hooks_daemon.core.worktree_side import (
     is_spare_lock,
     prune_sparing_other_side,
@@ -245,7 +246,12 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         # whole check to this slot; a spent deadline reads as unreadable and keeps it.
         unique_slot = clock.timeout(branch_metadata_timeout(), "the unique-commit check")
         with git_deadline(time.monotonic() + unique_slot):
-            unique = unique_commit_reason(record.path, record.path, timeout=unique_slot)
+            unique = unique_commit_reason(
+                record.path,
+                record.path,
+                timeout=unique_slot,
+                live_heads_fn=LiveReads(record.path, timeout=unique_slot),
+            )
         if unique is not None:
             logger.warning(
                 "worktree_remove: %s is left in place; %s. To recover, keep the work with "

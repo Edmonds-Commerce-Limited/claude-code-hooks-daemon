@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import ref_names
 from claude_code_hooks_daemon.core.ref_rewrite import ref_rewrite_refusal
 
 _IDENTITY = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
@@ -125,6 +126,23 @@ def test_a_branch_that_does_not_exist_or_is_no_reset_is_allowed(repo: Path, comm
 )
 def test_what_cannot_be_resolved_is_refused(repo: Path, command: str) -> None:
     assert ref_rewrite_refusal(command, repo) is not None
+
+
+@pytest.mark.parametrize("returncode", [124, 128])
+def test_a_forced_fetch_whose_branch_check_fails_is_refused(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, returncode: int
+) -> None:
+    """A branch and a tag share the name; the branch check times out or errors."""
+    _git(repo, "update-ref", "refs/tags/x", "main")
+    real_run_git = ref_names.run_git
+
+    def _branch_check_fails(cwd: Path, *args: str, **kwargs: object) -> object:
+        if args[:3] == ("show-ref", "--verify", "--quiet") and args[3] == "refs/heads/x":
+            return subprocess.CompletedProcess(["git", *args], returncode, "", "")
+        return real_run_git(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(ref_names, "run_git", _branch_check_fails)
+    assert ref_rewrite_refusal("git fetch -f . main:x", repo) is not None
 
 
 def test_the_directory_is_placed_by_dash_c(repo: Path, tmp_path: Path) -> None:

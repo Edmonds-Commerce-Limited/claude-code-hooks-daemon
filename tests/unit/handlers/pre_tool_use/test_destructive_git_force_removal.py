@@ -344,6 +344,47 @@ class TestWorktreeRemoveForce:
         _git(wt, "checkout", "--detach")
         assert _allowed(handler, f"git worktree remove -f {wt}", repo)
 
+    @staticmethod
+    def _detached_commit_on_origin(repo: Path, wt: Path, *, url: str | None = None) -> str:
+        origin = repo.parent / "origin.git"
+        _git(repo, "init", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "-q", "origin", "main")
+        _git(wt, "checkout", "--detach")
+        _commit(wt, "orphan")
+        sha = _git(wt, "rev-parse", "HEAD")
+        if url is not None:
+            _git(repo, "remote", "set-url", "origin", url)
+        return sha
+
+    @pytest.mark.parametrize("flags", ["", "-f"])
+    def test_a_head_only_a_stale_tracking_ref_holds_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, flags: str
+    ) -> None:
+        # The remote has no branch x: a later pruning fetch deletes the ref and the commit.
+        sha = self._detached_commit_on_origin(repo, wt)
+        _git(repo, "update-ref", "refs/remotes/origin/x", sha)
+        rule, reason = _deny(handler, f"git worktree remove {flags} {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "tag" in reason
+
+    def test_a_head_held_only_through_an_unreadable_remote_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, tmp_path: Path
+    ) -> None:
+        sha = self._detached_commit_on_origin(repo, wt, url=str(tmp_path / "gone.git"))
+        _git(repo, "update-ref", "refs/remotes/origin/x", sha)
+        rule, reason = _deny(handler, f"git worktree remove -f {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "tag" in reason
+
+    def test_a_head_the_live_remote_holds_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        sha = self._detached_commit_on_origin(repo, wt)
+        _git(repo, "push", "-q", "origin", f"{sha}:refs/heads/x")
+        _git(repo, "fetch", "-q", "origin")
+        assert _allowed(handler, f"git worktree remove -f {wt}", repo)
+
     def test_removing_and_deleting_its_branch_together_is_denied(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path
     ) -> None:
