@@ -74,9 +74,18 @@ Two independent whole-tree sweeps classified every "is this commit held" site: l
 - .2 merges `ff1950d24` `--no-ff` locally and holds its push and lanes until audit pass 5 says READY.
 - Ruling: no pushes to the fix branch unless something is found.
 
+## State (04:08Z)
+
+- Audit pass 5 on `ff1950d24`: class 1: 0. Of its two class-2 findings, C5-1 was ruled not a finding (untracked scratch files fall under the scratch TTL contract, N880, and Fable's O10). C5-2 (CHANGELOG :71 plus the `gh_delete_routes` module docstring) was fixed by .2 on its release chain.
+- Both of .2's lanes on `729c17e93`: green, except one `test_run_test_matrix` child timeout at 60 s, with a sibling hitting the same limit on rerun.
+  - Measured like for like, T3 adds about 3 modules to the import. An earlier claim of 191 extra modules was a measurement error and was corrected to the coordinator and .2.
+  - The timeout is environmental on that evidence. .2 times the release base `bb840f142` against ours to confirm.
+- Local, NOT pushed: `035b6c226` on the fix branch. The child limit becomes `scaled_cpu_seconds(Timeout.REQUEST_LONG)`, test-only, as the coordinator ruled. Push after 05:30Z, only on the coordinator's word, telling .2 first.
+  - The lazy-import change for T3 was built, shown to buy nothing, and reverted uncommitted.
+
 ## Next
 
-1. Answer audit pass 5 and .2's lane findings; tell the coordinator and .2 before any push to the fix branch.
+1. After 05:30Z: push `035b6c226` on the coordinator's word, telling .2 first. Answer .2's base-vs-ours timing and any lane findings; tell the coordinator and .2 before any push to the fix branch.
 2. Morning list (for the coordinator to put to the owner): whether Read and NotebookEdit should deny when the guard cannot judge the call (commit `feb4efb0c`, reverted), and whether #516's Write/Edit carve-out from A1 had the owner's approval (none found on record).
 3. After the release: the M3 deletes (Q23/Q25), and the scratch sweep through `housekeeping --run scratch-sweep-apply` only.
 4. Once 3.80.0 is installed, file the issue for the unused `PR_STATE_OPEN` constant in `core/gh_delete_routes.py`.
@@ -141,6 +150,8 @@ Two independent whole-tree sweeps classified every "is this commit held" site: l
 - The re-check 1 report `recheck1-no-automatic-loss-4e1f131b3.md` was written with a shell redirect instead of Write (a slip against the Write-tool rule).
 - A sub-agent left issue field files at the top of s2-g9's scratch instead of a session folder; reviewers left probe directories and one capture file next to their permitted probe folder. All are scratch and are swept.
 - Two Writes to existing scratch filenames failed (the file had not been read), and the send chained after them went ahead on the old files. Lesson: always use new filenames for message bodies, and never chain a send onto a Write's result.
+- Timing a coverage child by hand was refused by the write-protection guard: a `--cov=src/claude_code_hooks_daemon` argument was read as touching a protected file under that directory. I didn't respell it.
+- An import-cost comparison loaded the old module from a file, skipping its package `__init__`, and overstated T3's cost. It was corrected the same hour. Lesson: compare imports through the same import path.
 - A recursive search over tests was refused by the secret guard because a matched file has a secret-style name; it was narrowed, not worked around.
 - The coord-evidence edit (`recheck-d1d3-cbf93fe45.md`, the R10 private-detail section) stays uncommitted by ruling, because the store's pre-commit hook needs gitleaks (#708).
 
