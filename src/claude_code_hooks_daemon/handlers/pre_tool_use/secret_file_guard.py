@@ -341,23 +341,6 @@ _GAVE_UP_CAUSE: Final[str] = (
     "heredoc, `*`, `?` and `[` count as glob characters wherever they appear, code "
     "included: write the program to a file and run the file."
 )
-#: The pattern of a finding for authored script content whose scan gave up (GitHub #516).
-_SCRIPT_NOT_JUDGED_PATTERN: Final[str] = "<script-not-judged>"
-_SCRIPT_NOT_JUDGED_CAUSE: Final[str] = (
-    "Denied because the scan of this script stopped before it finished, so the guard "
-    "could not judge all of it. The content of a script is not judged again when it is "
-    "run, so a script the guard cannot judge in full is denied rather than written. "
-    "Split the script into smaller files, or run its commands directly with Bash, where "
-    "each command is judged on its own. When the deadline passed, the host may only be "
-    "busy: retry the same write once the load drops."
-)
-#: The pattern of a finding for a Write/Edit of a non-script whose path check gave up.
-_FILE_NOT_JUDGED_PATTERN: Final[str] = "<file-not-judged>"
-_FILE_NOT_JUDGED_CAUSE: Final[str] = (
-    "Denied because the check of this file's path stopped before it finished, so the "
-    "guard could not tell whether the file is protected. Retry the same write; if it "
-    "fails again, the daemon may be overloaded or faulty."
-)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
     "index of protected files is not available yet (the daemon has just started, or the "
@@ -365,8 +348,6 @@ _NO_INDEX_REASON: Final[str] = (
 )
 #: The deny cause of each finding whose word no protected pattern matched, by its pattern.
 _UNPLACED_CAUSES: Final[dict[str, str]] = {
-    _SCRIPT_NOT_JUDGED_PATTERN: _SCRIPT_NOT_JUDGED_CAUSE,
-    _FILE_NOT_JUDGED_PATTERN: _FILE_NOT_JUDGED_CAUSE,
     _UNRESOLVED_LINK_PATTERN: _UNRESOLVED_LINK_CAUSE,
     _UNSCANNED_WORD_PATTERN: _UNSCANNED_WORD_CAUSE,
     _STDIN_NOT_JUDGED_PATTERN: _STDIN_NOT_JUDGED_CAUSE,
@@ -539,12 +520,27 @@ _ADVISORY_HEADLINE: Final[str] = (
     "secret_file_guard could NOT fully judge this call, so it was ALLOWED. "
     "No protected path was found by the checks that did run."
 )
+
 _ADVISORY_CLOSING: Final[str] = (
     "A deny here would depend on something the guard cannot see, so it does not "
     "guess. The commit gate still blocks secrets from reaching git. If this call "
     "reads a protected file, that is yours to prevent: the contents must never "
     "enter context by any route."
 )
+
+
+def _is_authored_write(hook_input: dict[str, Any]) -> bool:
+    """True for a Write or Edit: a call the guard warns about, never denies, when it gives up."""
+    return hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT)
+
+
+def _script_not_judged(reason: str) -> str:
+    """What a Write/Edit of a script left unjudged when its scan gave up (GitHub #516)."""
+    return (
+        f"this script's path and content, because {reason}. The content of a script is "
+        "not judged again when it runs, so read it before running it; splitting it into "
+        "smaller files lets the guard judge each in full"
+    )
 
 
 def _rules_by_route() -> dict[str, Rule]:
@@ -1824,25 +1820,45 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 found = self._evaluate(hook_input)
         except UnscannedWordError as exc:
             logger.info("secret_file_guard: a word follows a move that could not be placed")
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "a word after a change of directory could not be placed"
+                )
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNSCANNED_WORD_PATTERN
             )
         except LinkUnresolvedError as exc:
             logger.info("secret_file_guard: a word could not be resolved through a link (%s)", exc)
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "a path could not be followed through a link"
+                )
             return self._unresolved_link_finding(hook_input, exc.token)
         except UncertainReadRootError as exc:
             logger.info("secret_file_guard: a recursive read could not be placed (%s)", exc)
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "where a recursive read starts could not be placed"
+                )
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNCERTAIN_READ_ROOT_PATTERN
             )
         except ResolutionFailedError:
-            logger.exception("secret_file_guard: placing the command's words raised; denying")
+            logger.exception("secret_file_guard: placing the command's words raised")
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "placing its words raised an error"
+                )
             return self._unresolved_finding(hook_input)
         except shell_expansion.SpanNestingTooDeepError:
-            # Not a give-up: the literal re-check that follows one expands no
-            # brace, so a brace-spelled read beside the deep span passed
-            # (PR 482 review). Before TooManyToEnumerateError, its base.
-            logger.info("secret_file_guard: spans nest past the scanner's bound; denying")
+            # Not a give-up for Bash: the literal re-check that follows one expands
+            # no brace, so a brace-spelled read beside the deep span passed (PR 482
+            # review). Before TooManyToEnumerateError, its base.
+            logger.info("secret_file_guard: spans nest past the scanner's bound")
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "its spans nest past the scanner's bound"
+                )
             return self._unresolved_finding(hook_input)
         except shell_expansion.UnresolvableBraceQuotingError as exc:
             logger.info("secret_file_guard: command not fully readable (%s)", type(exc).__name__)
@@ -1985,9 +2001,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if not patterns:
             return None
         if hook_input.get(HookInputField.TOOL_NAME) in (ToolName.WRITE, ToolName.EDIT):
-            # GitHub #516: an authored script's content is scanned on these tools, and
-            # nothing judges it again when it runs: fail closed. Any other file only
-            # had its path checked: fail closed too, in file wording.
+            # GitHub #516: the guard prevents accidental misuse, so a write it could not
+            # judge is allowed with a warning that names what went unjudged. A script's
+            # content is not judged again when it runs, which the warning says too.
             tool_input = hook_input.get(HookInputField.TOOL_INPUT)
             fields = tool_input if isinstance(tool_input, dict) else {}
             path = str(
@@ -1996,8 +2012,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 )
             )
             if self._is_script_like(path, fields):
-                return (_SCRIPT_NOT_JUDGED_PATTERN, reason, "script")
-            return (_FILE_NOT_JUDGED_PATTERN, reason, "read")
+                return (_NOT_JUDGED_PATTERN, _script_not_judged(reason), _ADVISORY_ROUTE)
+            return (_NOT_JUDGED_PATTERN, f"this file's path, because {reason}", _ADVISORY_ROUTE)
         found = self._literal_finding_or_advisory(hook_input, reason)
         if found is None or found[2] not in (_ADVISORY_ROUTE, _RECHECK_TIMED_OUT_ROUTE):
             return found
@@ -2622,12 +2638,6 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         rule_route = "read" if route == _SEARCH_ROUTE else route
         rule = _rules_by_route()[rule_route]
         message = self._disclosed(hook_input, rule)
-        if pattern in (_SCRIPT_NOT_JUDGED_PATTERN, _FILE_NOT_JUDGED_PATTERN):
-            return GatingResult(
-                decision=Decision.DENY,
-                reason=f"{message}\n\n{_UNPLACED_CAUSES[pattern]}\nNot judged: {token}.",
-                rule=rule.rule_id,
-            )
         if token in _CAUSE_BY_TOKEN:
             return GatingResult(
                 decision=Decision.DENY,

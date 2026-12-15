@@ -247,13 +247,14 @@ class TestOrdinaryReassignmentIsAllowed:
 
 
 class TestDeepNestingInAuthoredContent:
-    """Non-shell content nesting past the span bound is denied, as intended (issue 484).
+    """Non-shell content nesting past the span bound is allowed with a warning (issue 484, #516).
 
     The literal re-read that follows an unparseable span is not taken past the
-    depth bound: a span nested that deep is never re-read with the guard unsure.
+    depth bound: a span nested that deep is never re-read with the guard unsure,
+    so the write is allowed and the warning says it was not fully judged.
     """
 
-    def test_python_content_past_the_span_bound_is_denied(self, project: Path) -> None:
+    def test_python_content_past_the_span_bound_warns_and_is_allowed(self, project: Path) -> None:
         handler = SecretFileGuardHandler()
         hook_input: dict[str, Any] = {
             "tool_name": "Write",
@@ -264,7 +265,12 @@ class TestDeepNestingInAuthoredContent:
             "cwd": str(project),
         }
         assert handler.matches(hook_input) is True
-        assert handler.handle(hook_input).decision is Decision.DENY
+        result = handler.handle(hook_input)
+        assert result.decision is Decision.ALLOW
+        assert result.rule is None
+        text = " ".join(result.context or [])
+        assert "could NOT fully judge" in text
+        assert "its spans nest past the scanner's bound" in text
 
 
 class TestAnsiCNameInsideSubstitution:

@@ -118,6 +118,24 @@ def _both(command: str, cwd: Path) -> tuple[Decision, Decision]:
     return _bash(command, cwd), _write(f"{_SHEBANG}{command}\n", cwd)
 
 
+def _assert_write_warns(content: str, cwd: Path, reason: str) -> None:
+    """A Write the guard could not finish judging is ALLOWED, with a warning naming ``reason``."""
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(cwd / "plan.bash"), "content": content},
+        "cwd": str(cwd),
+    }
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    assert result.decision is Decision.ALLOW
+    assert result.rule is None
+    text = " ".join(result.context or [])
+    assert "could NOT fully judge" in text
+    assert f"because {reason}" in text
+    assert "not judged again when it runs" in text
+
+
 #: Words read from the project root that reach ``kit/bin/late`` by a glob after the first part.
 FROM_ROOT = [
     "kit/bin/late",
@@ -225,12 +243,17 @@ def test_a_quoted_glob_is_a_literal_and_allowed(project: Project) -> None:
 class TestFailsClosed:
     """An expansion that cannot finish is a finding, never "no match"."""
 
-    def test_more_linked_matches_than_the_cap_is_denied(self, project: Project) -> None:
+    def test_more_linked_matches_than_the_cap_is_denied_on_bash_and_warns_on_write(
+        self, project: Project
+    ) -> None:
         for number in range(4):
             (project.root / "many" / f"d{number}").mkdir(parents=True)
             (project.root / "many" / f"d{number}" / "x.txt").symlink_to(project.root / "r.md")
         with patch.object(sfm, "GLOB_WORD_MATCH_CAP", 2):
-            assert _both("cat many/*/x.txt", project.root) == (Decision.DENY, Decision.DENY)
+            assert _bash("cat many/*/x.txt", project.root) is Decision.DENY
+            _assert_write_warns(
+                f"{_SHEBANG}cat many/*/x.txt\n", project.root, "placing its words raised an error"
+            )
         assert _both("cat many/*/x.txt", project.root) == (Decision.ALLOW, Decision.ALLOW)
 
     def test_plain_matches_do_not_count_against_the_match_cap(self, project: Project) -> None:
@@ -269,18 +292,28 @@ class TestFailsClosed:
         assert str(hidden / "late") not in narrow.value
         assert _bash("shopt -s dotglob; cat kit/*/late", project.root) is Decision.DENY
 
-    def test_more_listings_than_the_cap_is_denied(self, project: Project) -> None:
+    def test_more_listings_than_the_cap_is_denied_on_bash_and_warns_on_write(
+        self, project: Project
+    ) -> None:
         for number in range(4):
             (project.root / "wide" / f"d{number}").mkdir(parents=True)
         with patch.object(sfm, "GLOB_LISTING_CAP", 2):
-            assert _both("cat wide/*/*/x", project.root) == (Decision.DENY, Decision.DENY)
+            assert _bash("cat wide/*/*/x", project.root) is Decision.DENY
+            _assert_write_warns(
+                f"{_SHEBANG}cat wide/*/*/x\n", project.root, "placing its words raised an error"
+            )
         assert _both("cat wide/*/*/x", project.root) == (Decision.ALLOW, Decision.ALLOW)
 
-    def test_more_paths_in_one_step_than_the_frontier_cap_is_denied(self, project: Project) -> None:
+    def test_more_paths_in_one_step_than_the_frontier_cap_warns_on_write_and_denies_bash(
+        self, project: Project
+    ) -> None:
         for number in range(4):
             (project.root / "wide" / f"d{number}").mkdir(parents=True)
         with patch.object(sfm, "GLOB_WORD_FRONTIER_CAP", 2):
-            assert _both("cat wide/*/x", project.root) == (Decision.DENY, Decision.DENY)
+            assert _bash("cat wide/*/x", project.root) is Decision.DENY
+            _assert_write_warns(
+                f"{_SHEBANG}cat wide/*/x\n", project.root, "placing its words raised an error"
+            )
 
     def test_a_directory_that_cannot_be_listed_is_denied(self, project: Project) -> None:
         real_scandir = os.scandir
@@ -399,7 +432,9 @@ class TestUnreadableIsAFinding:
 
         with patch.object(os, "scandir", side_effect=scandir):
             assert not sfm.expand_word_glob(str(project.root), "kit/bin/l*").complete
-            assert _write(f"{_SHEBANG}cat kit/bin/l*\n", project.root) is Decision.DENY
+            _assert_write_warns(
+                f"{_SHEBANG}cat kit/bin/l*\n", project.root, "placing its words raised an error"
+            )
             with patch.object(SecretFileGuardHandler, "_index", return_value=None):
                 assert _bash("cat kit/bin/l*", project.root) is Decision.DENY
 
@@ -435,7 +470,9 @@ class TestUnreadableIsAFinding:
 
         with patch.object(os, "scandir", side_effect=scandir):
             assert not sfm.expand_word_glob(str(project.root), "kit/bin/n*").complete
-            assert _write(f"{_SHEBANG}cat kit/bin/n*\n", project.root) is Decision.DENY
+            _assert_write_warns(
+                f"{_SHEBANG}cat kit/bin/n*\n", project.root, "placing its words raised an error"
+            )
 
     def test_an_unlistable_directory_stops_every_word_that_meets_it(self, project: Project) -> None:
         """A refusal is remembered as a refusal for the command, never as an empty listing."""

@@ -86,14 +86,13 @@ class TestAnErrorIsAnAdvisory:
         assert handler.matches(hook_input) is True
         assert "ValueError" in _advisory(handler.handle(hook_input))
 
-    def test_a_script_content_exception_denies(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """GitHub #516: a script whose scan failed is denied, not advised."""
+    def test_a_script_content_exception_is_advised(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """GitHub #516: a script whose scan failed is allowed with a warning, not denied."""
         monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(RuntimeError))
         handler = SecretFileGuardHandler()
         hook_input = _hook_input("Write", {"file_path": "scripts/x.py", "content": "print('hi')"})
-        result = handler.handle(hook_input)
-        assert result.decision == Decision.DENY
-        assert "an internal error (RuntimeError)" in str(result.reason)
+        assert handler.matches(hook_input) is True
+        assert "an internal error (RuntimeError)" in _advisory(handler.handle(hook_input))
 
     def test_a_directory_walk_exception_on_a_search_denies(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
