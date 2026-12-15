@@ -1,10 +1,12 @@
 """The shared ref-name resolver and short-flag reader, against real git for the DWIM cases."""
 
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import ref_names
 from claude_code_hooks_daemon.core.ref_names import (
     UnreadableRefError,
@@ -154,10 +156,16 @@ def test_a_branch_check_that_fails_is_never_read_as_no_branch(
     """Only git's exit 1 means the branch is absent; a timeout or error cannot be read."""
     real_run_git = ref_names.run_git
 
-    def _branch_check_fails(cwd: Path, *args: str, **kwargs: object) -> object:
+    def _branch_check_fails(
+        cwd: Path,
+        *args: str,
+        timeout: float = Timeout.GIT_CONTEXT,
+        env: Mapping[str, str] | None = None,
+        stdin_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         if args[-1].startswith("refs/heads/"):
             return subprocess.CompletedProcess(["git", *args], returncode, "", "")
-        return real_run_git(cwd, *args, **kwargs)
+        return real_run_git(cwd, *args, timeout=timeout, env=env, stdin_text=stdin_text)
 
     monkeypatch.setattr(ref_names, "run_git", _branch_check_fails)
     with pytest.raises(UnreadableRefError):

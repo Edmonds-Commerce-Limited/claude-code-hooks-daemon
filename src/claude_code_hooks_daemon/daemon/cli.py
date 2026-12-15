@@ -12176,20 +12176,20 @@ def cmd_worktree_reap(
         keys = [(state.name, state.branch) for state in states]
         chosen: set[int] = set()
         for name in only:
-            hits = resolve_only_name(name, keys)
-            if not hits:
-                # A typo that quietly does nothing reads exactly like success.
-                unmatched += 1
-                print(f"No agent worktree named {name!r}. Run without --only to list them.")
-            elif len(hits) > 1:
-                unmatched += 1
-                candidates = ", ".join(str(states[i].path) for i in hits)
-                print(
-                    f"{name!r} names more than one worktree, so none was selected: "
-                    f"{candidates}. Name one by its directory."
-                )
-            else:
-                chosen.add(hits[0])
+            match resolve_only_name(name, keys):
+                case ():
+                    # A typo that quietly does nothing reads exactly like success.
+                    unmatched += 1
+                    print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                case (hit,):
+                    chosen.add(hit)
+                case hits:
+                    unmatched += 1
+                    candidates = ", ".join(str(states[i].path) for i in hits)
+                    print(
+                        f"{name!r} names more than one worktree, so none was selected: "
+                        f"{candidates}. Name one by its directory."
+                    )
         states = tuple(state for i, state in enumerate(states) if i in chosen)
 
     # A live agent's worktree and branch are never reaped: a `running` work-queue

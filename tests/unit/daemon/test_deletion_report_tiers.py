@@ -19,9 +19,11 @@ _MERGED = (
 _NOT_MERGED = (branch_safety.TIER_REMOTE_HELD,)
 
 
-def _report(tier: str, **fields: str) -> DeletionReport:
+def _report(tier: str, *, proven_against: str) -> DeletionReport:
     return DeletionReport(
-        classifications=(BranchClassification(name="feat", tier=tier, tip=_TIP, **fields),),
+        classifications=(
+            BranchClassification(name="feat", tier=tier, tip=_TIP, proven_against=proven_against),
+        ),
         deleted=("feat",),
     )
 
