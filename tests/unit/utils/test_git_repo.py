@@ -26,6 +26,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_repo import (
     GIT_CANCELLED,
     GIT_TIMED_OUT,
+    PROCESS_UNAVAILABLE,
     RELOCATING_VARIABLES,
     GitRepo,
     IsolatedGitEnv,
@@ -34,6 +35,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     read_blobs,
     run_git,
     run_git_records,
+    run_ssh_config,
 )
 from tests.load_scaling import scaled_seconds
 from tests.support.git_fixtures import git_setup_timeout
@@ -1088,3 +1090,35 @@ class TestRunGitRecords:
                 status = run_git_records(tmp_git_repo, "ls-files", on_record=lambda record: None)
         assert status == GIT_TIMED_OUT
         popen.assert_not_called()
+
+
+class TestRunSshConfig:
+    """``ssh -G`` runs through the same spawn and failure handling as git."""
+
+    def test_the_argv_runs_unchanged_with_the_timeout_and_no_shell(self) -> None:
+        argv = ["ssh", "-G", "--", "work"]
+        with mock.patch("subprocess.run") as runner:
+            runner.return_value = subprocess.CompletedProcess(argv, 0, "hostname x\n", "")
+            result = run_ssh_config(argv, timeout=5)
+        assert result.stdout == "hostname x\n"
+        (called,), options = runner.call_args
+        assert called == argv
+        assert options["timeout"] == 5
+        assert not options.get("shell", False)
+
+    def test_a_timeout_is_reported_not_raised(self) -> None:
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired(["ssh"], 5)):
+            result = run_ssh_config(["ssh", "-G", "work"], timeout=5)
+        assert result.returncode == GIT_TIMED_OUT
+
+    def test_a_missing_binary_is_reported_with_its_error_type(self) -> None:
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError("ssh")):
+            result = run_ssh_config(["ssh", "-G", "work"], timeout=5)
+        assert result.returncode == PROCESS_UNAVAILABLE
+        assert result.stderr.startswith("FileNotFoundError")
+
+    @pytest.mark.parametrize("argv", [["git", "-G", "x"], ["ssh", "work"], []])
+    def test_anything_but_an_ssh_config_read_is_refused(self, argv: list[str]) -> None:
+        with mock.patch("subprocess.run") as runner, pytest.raises(ValueError):
+            run_ssh_config(argv, timeout=5)
+        runner.assert_not_called()

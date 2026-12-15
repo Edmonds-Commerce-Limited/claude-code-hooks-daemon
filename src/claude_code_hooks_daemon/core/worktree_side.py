@@ -33,7 +33,6 @@ import logging
 import os
 import re
 import shlex
-import subprocess
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -45,6 +44,7 @@ from typing import Final, Protocol
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
+    GitResult,
     WorktreeRecord,
     is_meta_worktree,
     load_meta_worktree_spec,
@@ -61,9 +61,7 @@ logger = logging.getLogger(__name__)
 _C_LOCALE: Final[dict[str, str]] = {"LC_ALL": "C", "LANGUAGE": ""}
 
 
-def run_git(
-    cwd: Path, *args: str, timeout: float, stdin_text: str | None = None
-) -> subprocess.CompletedProcess[str]:
+def run_git(cwd: Path, *args: str, timeout: float, stdin_text: str | None = None) -> GitResult:
     """:func:`claude_code_hooks_daemon.utils.git_repo.run_git` in the C locale."""
     return _run_git(cwd, *args, timeout=timeout, env=_C_LOCALE, stdin_text=stdin_text)
 
@@ -955,7 +953,7 @@ def _rev_list_unheld(
     commits: tuple[str, ...],
     timeout: float,
     not_holders: Sequence[str] = (),
-) -> subprocess.CompletedProcess[str]:
+) -> GitResult:
     """``git rev-list`` printing each of ``commits`` that no ordinary ref reaches.
 
     ``not_holders`` are full ref names that do not count as holders.

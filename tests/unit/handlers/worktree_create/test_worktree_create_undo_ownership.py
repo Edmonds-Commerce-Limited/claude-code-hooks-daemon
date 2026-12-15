@@ -11,7 +11,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
-    _UNDO_TOKEN_FILE,
+    _UNDO_MARKER_FILE,
     WorktreeCreateHandler,
 )
 from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
@@ -140,7 +140,7 @@ def test_an_unreadable_token_is_logged_and_is_not_this_runs(
     _git(repo, "worktree", "add", "--detach", str(path))
     admin = WorktreeCreateHandler._admin_dir(str(repo), path)
     assert admin is not None
-    (admin / _UNDO_TOKEN_FILE).mkdir()  # a directory: reading it raises OSError
+    (admin / _UNDO_MARKER_FILE).mkdir()  # a directory: reading it raises OSError
 
     with caplog.at_level("WARNING"):
         held = WorktreeCreateHandler._holds_token(str(repo), path, "tok")
