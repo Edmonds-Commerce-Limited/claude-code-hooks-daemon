@@ -2320,12 +2320,11 @@ sourcing. **Deny-by-default, not a list of bad readers** (the `sed_blocker`
 framing); there is no echo exemption and no commit-message exemption.
 Authoring a SCRIPT that references a protected path is denied too (the
 write-then-execute route); markdown/prose naming a protected file stays
-writable. A script the guard cannot place (a `cd "$R"` or `tar -C "${R}"`
-whose words it cannot follow while the link scan is unfinished) is denied
-too, because a script's content is not judged again when it is run; the
-denial names the directory change and the first such word with its line and
-column. Write the script with literal directories, or run the commands
-directly where the `Bash` route can judge them. `Glob` is never blocked — presence is the feature.
+writable. A `Write` or `Edit` whose scan the guard cannot finish (for example
+a `cd "$R"` whose words it cannot follow while the link scan is unfinished) is
+allowed with a warning that says what was not checked, like any other call the
+guard cannot judge (below); a literal protected path in the same content is
+still denied. `Glob` is never blocked — presence is the feature.
 
 Two sanctioned routes remain: the `hooks-daemon secret-meta <path>` CLI
 (existence, bucketed size, mtime, permissions with a `chmod 600` hygiene
