@@ -298,7 +298,28 @@ class TestRunSweep:
         report = _sweep(tree, now=_now(), unreadable_own=(41, 42))
         (note,) = [note for note in report.notes if "could not be read" in note]
         assert "41" in note and "42" in note
-        assert "expiry age" in note
+        assert "idle time" in note
+        assert "maximum lifetime" in note
+
+    def test_the_note_names_a_bounded_number_of_pids(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("old.log")
+        pids = tuple(range(100, 100 + sweep_mod.MAX_NAMED_UNREADABLE_PIDS + 7))
+        report = _sweep(tree, now=_now(), unreadable_own=pids)
+        (note,) = [note for note in report.notes if "could not be read" in note]
+        named = sweep_mod.MAX_NAMED_UNREADABLE_PIDS
+        assert f"{len(pids)} unprivileged" in note
+        assert str(pids[named - 1]) in note
+        assert str(pids[named]) not in note
+        assert "and 7 more" in note
+
+    def test_the_note_has_no_tail_when_every_pid_fits(self, tmp_path: Path) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("old.log")
+        pids = tuple(range(100, 100 + sweep_mod.MAX_NAMED_UNREADABLE_PIDS))
+        report = _sweep(tree, now=_now(), unreadable_own=pids)
+        (note,) = [note for note in report.notes if "could not be read" in note]
+        assert "more" not in note
 
     def test_the_reported_desktop_host_sweeps_its_expired_entries(self, tmp_path: Path) -> None:
         """GitHub #617/#732 end to end: a ``systemd --user`` status, as the kernel writes it.
@@ -443,6 +464,46 @@ class TestMaximumLifetimeBackstop:
         self._born(monkeypatch, now - 2 * 3600)
         (row,) = _sweep(tree, now=now).rows
         assert row.due is False
+
+    def test_an_entry_due_only_by_its_lifetime_is_held_while_an_own_pid_is_unreadable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unreadable agent of ours may be writing in it: only the TTL may release it."""
+        tree = build_scratch_tree(tmp_path)
+        tree.file("touched.txt")
+        now = time.time() + 3600
+        tree.set_tree_mtime("touched.txt", now - 60)
+        self._born(monkeypatch, now - 200 * 3600)
+        report = _sweep(tree, now=now, unreadable_own=(41,))
+        (row,) = report.rows
+        assert row.due is True
+        assert row.verdict.value == "STUCK"
+        assert any("41" in reason for reason in row.reasons)
+        assert report.complete, report.incomplete_reasons
+
+    def test_an_entry_past_its_ttl_is_still_judged_while_an_own_pid_is_unreadable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The TTL is what frees the space for #617/#732, so it keeps acting."""
+        tree = build_scratch_tree(tmp_path)
+        tree.file("old.log")
+        now = _now()
+        _old(tree, now)
+        self._born(monkeypatch, now - 200 * 3600)
+        (row,) = _sweep(tree, now=now, unreadable_own=(41,)).rows
+        assert row.verdict.value in {"DISPOSABLE", "UNCERTAIN"}
+
+    def test_a_lifetime_only_entry_is_judged_when_no_own_pid_is_unreadable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tree = build_scratch_tree(tmp_path)
+        tree.file("touched.txt")
+        now = time.time() + 3600
+        tree.set_tree_mtime("touched.txt", now - 60)
+        self._born(monkeypatch, now - 200 * 3600)
+        (row,) = _sweep(tree, now=now).rows
+        assert row.verdict.value in {"DISPOSABLE", "UNCERTAIN"}
+        assert row.lifetime_only is True
 
     def test_a_live_entry_past_its_lifetime_stays_live(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

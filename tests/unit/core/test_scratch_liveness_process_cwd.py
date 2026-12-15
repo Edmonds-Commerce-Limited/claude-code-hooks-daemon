@@ -82,12 +82,14 @@ class TestOnlyAProvenBaseReleases:
 
     def test_an_unreadable_environ_does_not_hide_a_cwd_inside_the_entry(self) -> None:
         """A process whose text could not be read still holds by its working directory."""
-        unreadable = ProcessCwdReading({7: ROOT / SESSION}, (7,), {}, {})
+        # As the real reader produces it: a pid with a readable cwd is not unreadable, and
+        # its text (environ) is absent. Only the cwd check can hold the entry.
+        no_text = ProcessCwdReading({7: ROOT / SESSION}, (), {}, {})
         held = entry_in_use(
             SESSION,
             root=ROOT,
             relative_root="untracked/scratch",
-            reading=unreadable,
+            reading=no_text,
             background=NO_BACKGROUND,
         )
         assert held is True

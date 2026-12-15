@@ -16,12 +16,13 @@ _Patch release: the scratch sweep frees space on desktop hosts again (#617, #732
 
 ### Fixed
 
-- The scratch sweep removed nothing on a desktop host: an unreadable process of your own (a non-dumpable desktop agent) marked every entry STUCK and `scratch-sweep-apply` refused the whole run. Such a process, when every uid it runs with is yours and it holds no capability (permitted or ambient), is now named in the sweep's notes and an entry only it could be working in is protected by its expiry age alone. An unreadable process that may hold more privilege (sudo, setuid, file capabilities) still leaves liveness unknown (#617, #732).
+- The scratch sweep removed nothing on a desktop host: an unreadable process of your own (a non-dumpable desktop agent) marked every entry STUCK and `scratch-sweep-apply` refused the whole run. Such a process, when every uid it runs with is yours and it holds no capability (permitted or ambient), is now named in the sweep's notes (up to five pids, then a count), and an entry only it could be working in is removed once its inactivity TTL expires; an entry due only because its maximum lifetime ran out is held as STUCK while such a process exists, at the sweep and again at `--apply`, so an entry still being written to is never removed. An unreadable process that may hold more privilege (sudo, setuid, file capabilities) still leaves liveness unknown (#617, #732).
 - Test: the owner merge record concurrency test asserted that every simultaneous writer lands, which the record's bounded lock wait does not promise on a loaded host. It now asserts that each writer either lands or logs its skip and the record holds nothing else, plus that with an unexhaustable wait every writer lands (#748).
 
 ### Internal
 
 - Release housekeeping: the vendored remote docs were refreshed for this release.
+- `secret_file_guard`: removed the deny path for a script whose words the guard could not place, which no `Write` or `Edit` can reach since the give-up warning (#516), with its helpers; corrected two docstrings that still described a deny. No behaviour change.
 
 ## [3.80.0] - 2026-12-13
 
