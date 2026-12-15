@@ -8,7 +8,8 @@ The owner's rulings for the night (2026-12-14): branch hygiene must be fully sol
 
 | Ref                            | Role                                           | State                                                                         |
 | ------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------------- |
-| `fix/s2-create-undo-ssh-proof` | the ONE hand-over branch for .2                | pushed; worktree `untracked/worktrees/s2-g9`; SHA `533b2fffb` sent 00:05Z     |
+| `fix/s2-create-undo-ssh-proof` | the ONE hand-over branch for .2                | pushed; worktree `untracked/worktrees/s2-g9`; fix SHA `ff1950d24` sent 00:44Z |
+| `533b2fffb`                    | the batch-2 SHA, superseded by `ff1950d24`     | not to be merged on its own                                                   |
 | `2df7c1dfc`                    | batch-1 hand-over SHA, the base of batch 2     | re-checked: re-check 1 FAIL (loss), re-check 2 FAIL, audit pass 3 NOT READY   |
 | `6679bd763`                    | an empty probe commit from a reviewer incident | left in history by ruling; no rewrite                                         |
 | `origin/feat`                  | the incident branch at `6679bd763`             | owner approval Q25; deleted through the approved route after v3.80.0 installs |
@@ -48,15 +49,36 @@ The owner's rulings for the night (2026-12-14): branch hygiene must be fully sol
 
 - `feb4efb0c` + `5180f41d9`: a Read/NotebookEdit not-judged change, reverted by the coordinator's ruling and held for an owner decision against owner ruling A1 (Plan 00483, `OWNER-RULINGS-261005.md`). Re-applying it is one revert of the revert.
 
-## State (00:05Z)
+## Fix SHA change map (533b2fffb..ff1950d24)
 
-The SHA `533b2fffb` went to the coordinator and .2 in three teamchat messages (the text is in `untracked/scratch/s-20261213T221121Z-437aabf5/b9/sha-[123].txt` in s2-g9). Every check at the tip is green apart from runner-only failures. Each was independently reviewed.
+The coordinator's rule for this round: one decision with live proof on every delete and removal route. A remote-tracking ref holds a commit only at its remote's live tip, an unread remote holds nothing, and anything unreadable keeps the item or refuses.
+
+- `4e1f131b3`: when the branch check fails for any reason other than "absent", it is no longer read as no branch; the forced-fetch refusal treats it as unresolved.
+- `1c28cdc87` (C4-1): `unique_commit_reason` requires the live read; the idle reaper, handover, the clean sweep's removal and the WorktreeRemove hook all pass it.
+- `785194543` (C4-2), `26c7c99ad` (A5, R10), `6062de262` (C3): docs and docstrings only.
+- `6e22feec0`: the automatic record prune excludes stale tracking refs.
+- `0857fbccd` (G1): a scratch clone of another repository that holds any commit tip is kept and reported.
+- `9520c3b28` (S2): the scratch worktree release counts tracking refs only at the sweep's live-verified tip.
+- `02e896c0a` (T3): a typed worktree removal excludes stale tracking refs; an unread remote or a failed listing refuses it.
+- `ff1950d24`: prune tests for an unreadable remote and a failed listing.
+
+Two independent whole-tree sweeps classified every "is this commit held" site: live-gated, a pre-filter followed by a live check, local-only, or not a delete path. The lists are in `subagent-reports/recheck1-live-holders-ff1950d24.md`.
+
+## State (00:47Z)
+
+- `ff1950d24` went to the coordinator and .2 in two parts (`b9/fix-sha-ff19-[12].txt` in s2-g9 scratch).
+  - An accidental re-send of the old `533b2fffb` message went out first.
+  - It was corrected at once (`b9/fix-correction.txt`), and the coordinator had already spotted it.
+- Re-check 1 on `6062de262..ff1950d24`: PASS. Wide regression: 5434 passed, 3 skipped, 0 failed.
+- The coordinator confirmed the SHA (193 ahead of release/3.80.0, 0 behind) and started audit pass 5.
+- .2 merges `ff1950d24` `--no-ff` locally and holds its push and lanes until audit pass 5 says READY.
+- Ruling: no pushes to the fix branch unless something is found.
 
 ## Next
 
-1. Re-checks 1 and 2, audit pass 4 (which reviews the QA rule change separately) and .2's lanes run on the SHA. Answer their findings and report each.
-2. File the follow-ups listed under Known limits, with neutral wording.
-3. Morning list (for the coordinator to put to the owner): whether Read and NotebookEdit should deny when the guard cannot judge the call (commit `feb4efb0c`, reverted), and whether #516's Write/Edit carve-out from A1 had the owner's approval (none found on record).
+1. Answer audit pass 5 and .2's lane findings; tell the coordinator and .2 before any push to the fix branch.
+2. Morning list (for the coordinator to put to the owner): whether Read and NotebookEdit should deny when the guard cannot judge the call (commit `feb4efb0c`, reverted), and whether #516's Write/Edit carve-out from A1 had the owner's approval (none found on record).
+3. After the release: the M3 deletes (Q23/Q25), and the scratch sweep through `housekeeping --run scratch-sweep-apply` only.
 
 ## Known limits for the hand-over
 
@@ -98,6 +120,9 @@ The SHA `533b2fffb` went to the coordinator and .2 in three teamchat messages (t
 - #700: a reference-transaction hook as the structural answer to command-spelling guards.
 - #701: the forwarder status-line tests depend on the checkout's relay binary.
 - #690, #691 and #692: secret-guard known limits, with detail in the evidence store.
+- #703 to #712: detached-HEAD wrapper coverage, error-hiding shadowing, budget checker, teardown re-wait, the kept branch not named, gitleaks provisioning, holder copies counted as holders, a timeout read as gone, log level, upgrade dispatch at the cap.
+- #713: proving a foreign scratch clone held by a live read of its own remote.
+- #714 to #719: re-check 1's not-blocking notes (refusal wording, an untested listing failure, the duplicated stale-ref helper, the G1 reason length, keep completion against a stale default, the hook's per-remote live read).
 
 ## Niggles to record
 
@@ -109,6 +134,11 @@ The SHA `533b2fffb` went to the coordinator and .2 in three teamchat messages (t
 - The installed v3.79 cleanup_after_merge deleted a branch in a probe repo while origin was rewound. Nothing was lost, and v3.80 refuses it.
 - The pre-push hook skips its merge-commit check when the plan worktree has no venv.
 - A builder wrote one block of a test fixture with a one-off Python rewrite instead of Edit/Write (disclosed; content reviewed).
+- The re-check 1 report `recheck1-no-automatic-loss-4e1f131b3.md` was written with a shell redirect instead of Write (a slip against the Write-tool rule).
+- A sub-agent left issue field files at the top of s2-g9's scratch instead of a session folder; reviewers left probe directories and one capture file next to their permitted probe folder. All are scratch and are swept.
+- Two Writes to existing scratch filenames failed (the file had not been read), and the send chained after them went ahead on the old files. Lesson: always use new filenames for message bodies, and never chain a send onto a Write's result.
+- A recursive search over tests was refused by the secret guard because a matched file has a secret-style name; it was narrowed, not worked around.
+- The coord-evidence edit (`recheck-d1d3-cbf93fe45.md`, the R10 private-detail section) stays uncommitted by ruling, because the store's pre-commit hook needs gitleaks (#708).
 
 ## Evidence
 
