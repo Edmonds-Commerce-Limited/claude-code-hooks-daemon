@@ -7,8 +7,13 @@ Only the recording session's own, fresh, well-formed entries are ever honoured.
 from __future__ import annotations
 
 import json
+import logging
+import threading
 from pathlib import Path
 
+import pytest
+
+from claude_code_hooks_daemon.core import owner_merge_record
 from claude_code_hooks_daemon.core.owner_merge_record import (
     MAX_AGE_SECONDS,
     MAX_ENTRIES,
@@ -86,23 +91,55 @@ def test_dropping_the_last_entry_leaves_nothing(tmp_path: Path) -> None:
     assert not list(tmp_path.rglob("*.json"))
 
 
-def test_concurrent_recordings_lose_no_entry(tmp_path: Path) -> None:
-    """The hook and the runner can overlap: the read-modify-write is serialised."""
-    import threading
+_WRITERS = [f"b{i}" for i in range(16)]
 
-    names = [f"b{i}" for i in range(16)]
-    start = threading.Barrier(len(names))
+
+def _record_all_at_once(tmp_path: Path) -> set[str]:
+    """Start every writer together and return the names the record holds afterwards."""
+    start = threading.Barrier(len(_WRITERS))
 
     def record(name: str) -> None:
         start.wait()
         record_merges(tmp_path, "s1", [_merge(name)])
 
-    threads = [threading.Thread(target=record, args=(name,)) for name in names]
+    threads = [threading.Thread(target=record, args=(name,)) for name in _WRITERS]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert {m.name for m in read_owned(tmp_path, "s1", now=NOW)} == set(names)
+    return {m.name for m in read_owned(tmp_path, "s1", now=NOW)}
+
+
+def _skips(caplog: pytest.LogCaptureFixture) -> int:
+    return sum(
+        1
+        for r in caplog.records
+        if r.name == owner_merge_record.__name__ and "this write is skipped" in r.getMessage()
+    )
+
+
+def test_concurrent_writers_each_land_or_log_their_skip(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The lock wait is bounded, so under load a writer may skip; none is lost silently.
+
+    A writer that took the lock must be in the record (the read-modify-write is
+    serialised), and every writer that did not must have logged its skip.
+    """
+    caplog.set_level(logging.WARNING, logger=owner_merge_record.__name__)
+    landed = _record_all_at_once(tmp_path)
+    assert landed <= set(_WRITERS)
+    assert len(landed) + _skips(caplog) == len(_WRITERS)
+
+
+def test_concurrent_writers_all_land_when_none_runs_out_of_time(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a wait no writer can exhaust, the serialised record keeps every entry."""
+    monkeypatch.setattr(owner_merge_record, "LOCK_WAIT_SECONDS", 600.0)
+    caplog.set_level(logging.WARNING, logger=owner_merge_record.__name__)
+    assert _record_all_at_once(tmp_path) == set(_WRITERS)
+    assert _skips(caplog) == 0
 
 
 def test_a_held_lock_makes_recording_return_promptly_without_writing(tmp_path: Path) -> None:
