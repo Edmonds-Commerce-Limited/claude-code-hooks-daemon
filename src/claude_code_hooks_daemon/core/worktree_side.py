@@ -980,7 +980,7 @@ def unique_commit_reason(
     worktree: Path,
     *,
     timeout: float,
-    live_heads_fn: LiveHeadsFn | None = None,
+    live_heads_fn: LiveHeadsFn,
 ) -> str | None:
     """Why removing a linked worktree could lose a commit, or None when it cannot.
 
@@ -990,10 +990,11 @@ def unique_commit_reason(
     does any commit they name lack a holder among the ordinary refs. Anything git
     cannot answer counts as a reason to keep the worktree.
 
-    With ``live_heads_fn`` a remote-tracking ref is a holder only when it equals its
-    remote's live tip; one that lags or leads the remote (a commit the remote has since
-    dropped) holds nothing, and an unread remote holds nothing. Without it every ref
-    counts, as before: a caller with no time for a network read.
+    A remote-tracking ref is a holder only when it equals its remote's live tip, read
+    through ``live_heads_fn``: one that lags or leads the remote (a commit the remote has
+    since dropped) holds nothing, and an unread remote holds nothing. Every removal route
+    passes it, because a later pruning fetch deletes a stale tracking ref and whatever
+    only it held.
     """
     found = run_git(worktree, "rev-parse", "--absolute-git-dir", timeout=timeout)
     admin = found.stdout.strip()
@@ -1010,12 +1011,9 @@ def unique_commit_reason(
         return f"its HEAD, reflog or per-worktree refs could not be read ({exc})"
     if not commits:
         return None
-    stale: tuple[str, ...] = ()
-    if live_heads_fn is not None:
-        found_stale = _stale_tracking_refs(repo, timeout, live_heads_fn)
-        if isinstance(found_stale, str):
-            return found_stale
-        stale = found_stale
+    stale = _stale_tracking_refs(repo, timeout, live_heads_fn)
+    if isinstance(stale, str):
+        return stale
     listed = _rev_list_unheld(repo, commits, timeout, stale)
     if listed.returncode != 0:
         return f"its commits could not be checked ({listed.stderr.strip()[:200]})"

@@ -1266,11 +1266,12 @@ def _remove_worktree(
             return (
                 f"it gained or still holds paths a removal would lose: {blockers_line(path, found)}"
             )
+    from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
     from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
 
     budget = scaled_timeout(Timeout.GIT_WORKTREE_REMOVE, Timeout.GIT_WORKTREE_REMOVE_MAX)
     # The removal deletes the worktree's own HEAD, reflog and per-worktree refs.
-    unique = unique_commit_reason(repo, path, timeout=budget)
+    unique = unique_commit_reason(repo, path, timeout=budget, live_heads_fn=LiveReads(repo))
     if unique is not None:
         return f"kept: {unique}"
     result = run_git(repo, *worktree_remove_argv(path), timeout=budget)
