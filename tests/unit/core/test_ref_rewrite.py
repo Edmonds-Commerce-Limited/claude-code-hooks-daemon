@@ -10,10 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.core import ref_names
 from claude_code_hooks_daemon.core.ref_rewrite import ref_rewrite_refusal
+from tests.support.git_fixtures import git_setup_timeout
 
+#: The fake run_git's default: a fixture's own git budget, never the hook-path one.
+_FAKE_GIT_TIMEOUT = git_setup_timeout()
 _IDENTITY = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
 
 
@@ -141,7 +143,7 @@ def test_a_forced_fetch_whose_branch_check_fails_is_refused(
     def _branch_check_fails(
         cwd: Path,
         *args: str,
-        timeout: float = Timeout.GIT_CONTEXT,
+        timeout: float = _FAKE_GIT_TIMEOUT,
         env: Mapping[str, str] | None = None,
         stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:

@@ -1099,26 +1099,26 @@ class TestRunSshConfig:
         argv = ["ssh", "-G", "--", "work"]
         with mock.patch("subprocess.run") as runner:
             runner.return_value = subprocess.CompletedProcess(argv, 0, "hostname x\n", "")
-            result = run_ssh_config(argv, timeout=Timeout.GIT_CONTEXT)
+            result = run_ssh_config(argv, timeout=git_setup_timeout())
         assert result.stdout == "hostname x\n"
         (called,), options = runner.call_args
         assert called == argv
-        assert options["timeout"] == Timeout.GIT_CONTEXT
+        assert options["timeout"] == git_setup_timeout()
         assert not options.get("shell", False)
 
     def test_a_timeout_is_reported_not_raised(self) -> None:
         with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired(["ssh"], 5)):
-            result = run_ssh_config(["ssh", "-G", "work"], timeout=Timeout.GIT_CONTEXT)
+            result = run_ssh_config(["ssh", "-G", "work"], timeout=git_setup_timeout())
         assert result.returncode == GIT_TIMED_OUT
 
     def test_a_missing_binary_is_reported_with_its_error_type(self) -> None:
         with mock.patch("subprocess.run", side_effect=FileNotFoundError("ssh")):
-            result = run_ssh_config(["ssh", "-G", "work"], timeout=Timeout.GIT_CONTEXT)
+            result = run_ssh_config(["ssh", "-G", "work"], timeout=git_setup_timeout())
         assert result.returncode == PROCESS_UNAVAILABLE
         assert result.stderr.startswith("FileNotFoundError")
 
     @pytest.mark.parametrize("argv", [["git", "-G", "x"], ["ssh", "work"], []])
     def test_anything_but_an_ssh_config_read_is_refused(self, argv: list[str]) -> None:
         with mock.patch("subprocess.run") as runner, pytest.raises(ValueError):
-            run_ssh_config(argv, timeout=Timeout.GIT_CONTEXT)
+            run_ssh_config(argv, timeout=git_setup_timeout())
         runner.assert_not_called()
