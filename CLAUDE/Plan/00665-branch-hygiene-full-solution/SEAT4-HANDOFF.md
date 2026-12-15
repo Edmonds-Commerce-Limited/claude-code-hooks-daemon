@@ -85,10 +85,11 @@ Two independent whole-tree sweeps classified every "is this commit held" site: l
 
 ## Next
 
-1. `035b6c226` was pushed at 05:32Z on the coordinator's 03:58Z word, and .2 and the coordinator were told. .2 merges it `--no-ff` and re-runs `test_run_test_matrix` plus unit-tooling in its venv. Answer that result and any lane findings; tell the coordinator and .2 before any further push to the fix branch.
-2. Morning list (for the coordinator to put to the owner): whether Read and NotebookEdit should deny when the guard cannot judge the call (commit `feb4efb0c`, reverted), and whether #516's Write/Edit carve-out from A1 had the owner's approval (none found on record).
-3. After the release: the M3 deletes (Q23/Q25), and the scratch sweep through `housekeeping --run scratch-sweep-apply` only.
-4. Once 3.80.0 is installed, file the issue for the unused `PR_STATE_OPEN` constant in `core/gh_delete_routes.py`.
+1. PR #721's CI failed pyright (11 errors in `src/` and `tests/`). `fb270a28c` fixes them at the cause and was pushed at 06:41Z, with the SHA sent to .2 and the coordinator. The whole tree is clean on pyright (0 errors; one warning that was already there), mypy, ruff and black, and the touched tests pass (296). The `checks docs` failure is .2's. Next: answer the CI re-run once .2 merges.
+2. `035b6c226` was pushed at 05:32Z on the coordinator's 03:58Z word, and .2 and the coordinator were told. .2 merges it `--no-ff` and re-runs `test_run_test_matrix` plus unit-tooling in its venv. Answer that result and any lane findings; tell the coordinator and .2 before any further push to the fix branch.
+3. Morning list (for the coordinator to put to the owner): whether Read and NotebookEdit should deny when the guard cannot judge the call (commit `feb4efb0c`, reverted), and whether #516's Write/Edit carve-out from A1 had the owner's approval (none found on record).
+4. After the release: the M3 deletes (Q23/Q25), and the scratch sweep through `housekeeping --run scratch-sweep-apply` only.
+5. Once 3.80.0 is installed, file the issue for the unused `PR_STATE_OPEN` constant in `core/gh_delete_routes.py`.
    - The fields are in `f2/n7-fields.json` in s2-g9 scratch.
    - Tonight the issue gate refuses the citation, because 3.79.0 has no such file.
    - The coordinator's ruling: don't remove the constant tonight.
