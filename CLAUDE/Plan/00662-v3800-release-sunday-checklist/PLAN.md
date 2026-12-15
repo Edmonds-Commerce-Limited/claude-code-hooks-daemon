@@ -1,6 +1,6 @@
 # Plan 00662: v3.80.0 release, Sunday checklist
 
-**Status**: Not Started
+**Status**: In Progress
 **Created**: 2026-12-12
 **Owner**: dev
 **Priority**: High
