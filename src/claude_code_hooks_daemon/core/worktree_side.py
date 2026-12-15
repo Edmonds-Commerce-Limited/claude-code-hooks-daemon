@@ -371,13 +371,16 @@ SPARE_LOCK_PREFIX: Final[str] = "hooks-daemon: may be live on the other side of 
 SPARE_LOCK_STALE_SECONDS: Final[float] = 600.0
 #: Below this per-call share of the deadline a prune is not started.
 _MIN_STEP_SECONDS: Final[float] = 0.5
+#: Calls the reachability check spends reading which remote-tracking refs still hold:
+#: the tracking-ref listing and the remote's live tips.
+_LIVE_HOLDER_CALLS: Final[int] = 2
 #: Git calls a sparing prune makes, whatever the record count: two listings of
-#: two calls each, two asks of what git would prune, one reachability check, then
-#: the prune. Locks are files, so they cost none.
-_GIT_CALLS: Final[int] = 8
-#: Calls left once every record's own check is done: the one reachability check, the
-#: second listing (2), the second dry-run and the prune.
-_AFTER_RECORDS_CALLS: Final[int] = 5
+#: two calls each, two asks of what git would prune, one reachability check with its
+#: live holder read, then the prune. Locks are files, so they cost none.
+_GIT_CALLS: Final[int] = 8 + _LIVE_HOLDER_CALLS
+#: Calls left once every record's own check is done: the one reachability check and
+#: its live holder read, the second listing (2), the second dry-run and the prune.
+_AFTER_RECORDS_CALLS: Final[int] = 5 + _LIVE_HOLDER_CALLS
 _WOULD_PRUNE_LINE: Final[re.Pattern[str]] = re.compile(r"^Removing worktrees/(?P<name>.+?): .*$")
 #: Sides a prune from here must spare: either may be live on the other side.
 _SPARED_SIDES: Final[frozenset[WorktreeSide]] = frozenset(
@@ -1038,7 +1041,9 @@ def _unheld_detached_heads(
     commit only they name would become unreachable. Each gone record's commits are
     asked of git (:func:`_admin_commits`), then all go to ONE ``git rev-list``
     excluding every ref under ``refs/`` except the per-worktree namespaces
-    (``--all`` would count the gone worktree's own HEAD). A record with a commit in
+    (``--all`` would count the gone worktree's own HEAD) and the remote-tracking refs
+    that are not at their remote's live tip (:func:`_stale_tracking_refs`; an unread
+    remote holds nothing, so a commit only its refs reach spares the record). A record with a commit in
     the output is returned (path -> why), as is any git cannot answer for, and all
     of them when the rev-list fails or times out. Each is named in ``problems`` with the
     ``git branch <name> <sha>`` that lets the next run prune it. The caller locks
@@ -1083,9 +1088,16 @@ def _unheld_detached_heads(
             if found:
                 commits[path] = found
     if commits:
+        from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
+
         step = budget.share(_AFTER_RECORDS_CALLS, "the reachability check")
+        stale = _stale_tracking_refs(repo, step, LiveReads(repo, timeout=step))
+        if isinstance(stale, str):
+            unheld.update(dict.fromkeys(commits, stale))
+            problems.extend(f"{path} spared, not pruned: {why}" for path, why in unheld.items())
+            return unheld
         every = tuple(dict.fromkeys(sha for shas in commits.values() for sha in shas))
-        result = _rev_list_unheld(repo, every, step)
+        result = _rev_list_unheld(repo, every, step, stale)
         if result.returncode != 0:
             why = f"its commits could not be checked ({result.stderr.strip()})"
             unheld.update(dict.fromkeys(commits, why))
