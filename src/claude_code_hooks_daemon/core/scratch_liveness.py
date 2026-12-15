@@ -193,7 +193,11 @@ def read_process_cwds(
 
     Blind spot (#652): inside a container the host's processes are not in this
     process table at all, so one working in a bind-mounted entry is never seen
-    and only the entry's expiry age protects it.
+    and only the entry's expiry age protects it. A second, of the same kind: a
+    setuid helper that starts a root-only child and then drops every privilege
+    for good stays non-dumpable and is set apart as plain, and its child is
+    skipped as another user's, so only the entry's age protects what the
+    child works in.
     No ``proc_root`` at all (a non-Linux host) reads nothing; the sweep treats
     an empty map as liveness unknown.
     """
@@ -293,16 +297,19 @@ def _runs_as_another_user(
     return False
 
 
-#: The ``/proc/<pid>/status`` line naming the effective capability set, in hex.
-_CAP_EFF_LINE = "CapEff:"
+#: The ``/proc/<pid>/status`` lines naming the capability sets, in hex, a
+#: process uses or can make effective at will: permitted, effective, ambient.
+_CAP_LINES = ("CapPrm:", "CapEff:", "CapAmb:")
 
 
 def _is_plain_own(proc_entry: Path, reader: int) -> bool:
-    """True when every uid of the process is ``reader`` and it holds no effective capability.
+    """True when every uid of the process is ``reader`` and it holds no capability it could use.
 
-    Such a process can do nothing we could not, so it cannot be working where
-    our own processes would not show it. A status that cannot be read, or that
-    lacks either line, proves nothing: False, so the process stays unknown.
+    Such a process holds no privilege beyond ours now and cannot raise one, so
+    it cannot start a child that runs as root only. A permitted or ambient
+    capability counts as well as an effective one, because the process can
+    make it effective at will (#741 review). A status that cannot be read, or
+    that lacks a line, proves nothing: False, so the process stays unknown.
     """
     try:
         text = (proc_entry / "status").read_text(encoding="utf-8", errors="replace")
@@ -315,16 +322,19 @@ def _is_plain_own(proc_entry: Path, reader: int) -> bool:
         )
         return False
     uids: list[str] | None = None
-    cap_eff: str | None = None
+    caps: dict[str, str] = {}
     for line in text.splitlines():
         if line.startswith(_UID_LINE):
             uids = line[len(_UID_LINE) :].split()
-        elif line.startswith(_CAP_EFF_LINE):
-            cap_eff = line[len(_CAP_EFF_LINE) :].strip()
-    if not uids or uids != [str(reader)] * len(uids) or not cap_eff:
+        for label in _CAP_LINES:
+            if line.startswith(label):
+                caps[label] = line[len(label) :].strip()
+    if not uids or uids != [str(reader)] * len(uids):
+        return False
+    if any(not caps.get(label) for label in _CAP_LINES):
         return False
     try:
-        return int(cap_eff, 16) == 0
+        return all(int(caps[label], 16) == 0 for label in _CAP_LINES)
     except ValueError as exc:
         log_and_continue(
             logger, exc, reason=f"{proc_entry}: capability set unparsed", level=logging.DEBUG

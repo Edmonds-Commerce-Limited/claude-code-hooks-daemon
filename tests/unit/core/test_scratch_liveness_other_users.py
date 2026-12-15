@@ -95,10 +95,21 @@ class TestOtherUsersAreSkipped:
         assert reading.skipped_other_users == 0
 
 
-def _plain_own(proc: Path, pid: int, uid: int, cap_eff: str = "0000000000000000") -> None:
+_NO_CAPS = "0000000000000000"
+
+
+def _plain_own(
+    proc: Path,
+    pid: int,
+    uid: int,
+    cap_eff: str = _NO_CAPS,
+    cap_prm: str = _NO_CAPS,
+    cap_amb: str = _NO_CAPS,
+) -> None:
     entry = _unreadable(proc, pid, None)
     (entry / "status").write_text(
-        f"Name:\tagent\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nCapEff:\t{cap_eff}\n",
+        f"Name:\tagent\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"
+        f"CapPrm:\t{cap_prm}\nCapEff:\t{cap_eff}\nCapAmb:\t{cap_amb}\n",
         encoding="utf-8",
     )
 
@@ -125,6 +136,22 @@ class TestOnlyAPlainOwnProcessIsSetApart:
         _plain_own(proc, 32, _ME, cap_eff="0000000000000400")
         reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
         assert reading.unreadable == (32,)
+        assert reading.unreadable_own == ()
+
+    @pytest.mark.parametrize("held", ["cap_prm", "cap_amb"])
+    def test_a_capability_it_can_raise_stays_unknown(self, tmp_path: Path, held: str) -> None:
+        """#741 re-review: a permitted or ambient capability can be made effective at will."""
+        proc = tmp_path / "proc"
+        _plain_own(proc, 36, _ME, **{held: "0000000000000080"})
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (36,)
+        assert reading.unreadable_own == ()
+
+    def test_an_unparseable_capability_set_stays_unknown(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _plain_own(proc, 37, _ME, cap_eff="not-hex")
+        reading = read_process_cwds(proc_root=proc, own_pid=999, euid=_ME)
+        assert reading.unreadable == (37,)
         assert reading.unreadable_own == ()
 
     def test_a_setuid_process_stays_unknown(self, tmp_path: Path) -> None:
