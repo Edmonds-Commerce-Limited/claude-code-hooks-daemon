@@ -29,12 +29,12 @@ def _key_path(tmp_path: Path) -> Path:
 
 class TestCollect:
     def test_missing_file_reports_exists_false(self, tmp_path: Path) -> None:
-        meta = sm.collect_secret_meta(tmp_path / "nope", key_path=_key_path(tmp_path))
+        meta = sm.protected_file_metadata(tmp_path / "nope", key_path=_key_path(tmp_path))
         assert meta["exists"] is False
 
     def test_existing_file_reports_metadata_without_content(self, tmp_path: Path) -> None:
         secret = _secret(tmp_path)
-        meta = sm.collect_secret_meta(secret, key_path=_key_path(tmp_path))
+        meta = sm.protected_file_metadata(secret, key_path=_key_path(tmp_path))
         assert meta["exists"] is True
         assert "mtime" in meta
         assert meta["mode"] == "0600"
@@ -43,34 +43,36 @@ class TestCollect:
 
     def test_size_is_bucketed_by_default(self, tmp_path: Path) -> None:
         secret = _secret(tmp_path)
-        meta = sm.collect_secret_meta(secret, key_path=_key_path(tmp_path))
+        meta = sm.protected_file_metadata(secret, key_path=_key_path(tmp_path))
         assert "size_bucket" in meta
         assert "size_bytes" not in meta
 
     def test_exact_size_and_sha256_only_with_plain_flag(self, tmp_path: Path) -> None:
         secret = _secret(tmp_path)
-        meta = sm.collect_secret_meta(secret, key_path=_key_path(tmp_path), allow_plain_hash=True)
+        meta = sm.protected_file_metadata(
+            secret, key_path=_key_path(tmp_path), allow_plain_hash=True
+        )
         assert meta["size_bytes"] == 8
         assert len(meta["sha256"]) == 64
 
     def test_hmac_digest_is_stable_under_same_key(self, tmp_path: Path) -> None:
         secret = _secret(tmp_path)
         key_path = _key_path(tmp_path)
-        first = sm.collect_secret_meta(secret, key_path=key_path)
-        second = sm.collect_secret_meta(secret, key_path=key_path)
+        first = sm.protected_file_metadata(secret, key_path=key_path)
+        second = sm.protected_file_metadata(secret, key_path=key_path)
         assert first["digest"] == second["digest"]
         assert len(first["digest"]) == 64
 
     def test_digest_differs_across_keys(self, tmp_path: Path) -> None:
         secret = _secret(tmp_path)
-        first = sm.collect_secret_meta(secret, key_path=tmp_path / "a" / "k1")
-        second = sm.collect_secret_meta(secret, key_path=tmp_path / "b" / "k2")
+        first = sm.protected_file_metadata(secret, key_path=tmp_path / "a" / "k1")
+        second = sm.protected_file_metadata(secret, key_path=tmp_path / "b" / "k2")
         assert first["digest"] != second["digest"]
 
     def test_key_file_is_created_owner_only(self, tmp_path: Path) -> None:
         secret = _secret(tmp_path)
         key_path = _key_path(tmp_path)
-        sm.collect_secret_meta(secret, key_path=key_path)
+        sm.protected_file_metadata(secret, key_path=key_path)
         assert key_path.exists()
         mode = stat.S_IMODE(key_path.stat().st_mode)
         assert mode == 0o600
@@ -79,9 +81,9 @@ class TestCollect:
         """A group/world-readable key is a compromised key — never sign with it."""
         secret = _secret(tmp_path)
         key_path = _key_path(tmp_path)
-        sm.collect_secret_meta(secret, key_path=key_path)
+        sm.protected_file_metadata(secret, key_path=key_path)
         key_path.chmod(0o644)
-        meta = sm.collect_secret_meta(secret, key_path=key_path)
+        meta = sm.protected_file_metadata(secret, key_path=key_path)
         assert meta["digest"] is None
         assert "key" in meta["digest_refused"].lower()
 
@@ -89,18 +91,18 @@ class TestCollect:
         """Task 6.1's cheaply-shippable OS-boundary piece: mode hygiene."""
         secret = _secret(tmp_path)
         secret.chmod(0o644)
-        meta = sm.collect_secret_meta(secret, key_path=_key_path(tmp_path))
+        meta = sm.protected_file_metadata(secret, key_path=_key_path(tmp_path))
         assert meta["permissions_ok"] is False
         assert "chmod 600" in meta["permissions_hint"]
 
     def test_owner_only_secret_passes_hygiene(self, tmp_path: Path) -> None:
         secret = _secret(tmp_path)
-        meta = sm.collect_secret_meta(secret, key_path=_key_path(tmp_path))
+        meta = sm.protected_file_metadata(secret, key_path=_key_path(tmp_path))
         assert meta["permissions_ok"] is True
 
     def test_directory_target_reports_clean_error(self, tmp_path: Path) -> None:
         """Review finding 7: a directory is reported, never a crash."""
-        meta = sm.collect_secret_meta(tmp_path, key_path=_key_path(tmp_path))
+        meta = sm.protected_file_metadata(tmp_path, key_path=_key_path(tmp_path))
         assert meta["exists"] is True
         assert "directory" in meta["error"]
 
@@ -115,7 +117,7 @@ class TestCollect:
             raise PermissionError("denied")
 
         monkeypatch.setattr(Path, "read_bytes", _raise_permission)
-        meta = sm.collect_secret_meta(secret, key_path=_key_path(tmp_path))
+        meta = sm.protected_file_metadata(secret, key_path=_key_path(tmp_path))
         assert "permission denied" in meta["error"]
         assert meta["mode"] == "0600"
 
@@ -139,6 +141,6 @@ class TestCollect:
             return real_open(path, flags, mode)
 
         monkeypatch.setattr(os, "open", _racing_open)
-        meta = sm.collect_secret_meta(secret, key_path=key_path)
+        meta = sm.protected_file_metadata(secret, key_path=key_path)
         assert meta["digest"] is not None
         assert key_path.read_bytes() == b"w" * 32

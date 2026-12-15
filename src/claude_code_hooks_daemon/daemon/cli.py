@@ -3699,8 +3699,11 @@ def _collect_secret_redaction_status_lines(project_path: Path) -> list[str]:
 
         options = handler_options(root_config.handlers.pre_tool_use.get("sensitive_content"))
         configured = options.get("secret_word_list_path")
-        message = secret_redaction.describe_secret_word_list_degradation(configured)
-        if message and message not in seen:
+        degradation = secret_redaction.describe_word_list_path_degradation(configured)
+        if degradation is None:
+            continue
+        message = f"{root}: {degradation}"
+        if message not in seen:
             seen.add(message)
             messages.append(message)
     return messages
@@ -9965,7 +9968,7 @@ def cmd_secret_meta(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.constants import HandlerID
     from claude_code_hooks_daemon.daemon.validation import load_config_safe
-    from claude_code_hooks_daemon.utils.secret_meta import KEY_FILE_NAME, collect_secret_meta
+    from claude_code_hooks_daemon.utils.secret_meta import KEY_FILE_NAME, protected_file_metadata
 
     # An explicit --project-root is trusted as-is (same precedent as plan-qa):
     # the helper needs only a config file and an untracked dir, not a full
@@ -9987,7 +9990,7 @@ def cmd_secret_meta(args: argparse.Namespace) -> int:
         allow_plain_hash = False
 
     key_path = _daemon_untracked_dir(project_root) / KEY_FILE_NAME
-    meta = collect_secret_meta(
+    meta = protected_file_metadata(
         Path(args.path), key_path=key_path, allow_plain_hash=allow_plain_hash
     )
     print(json.dumps(meta, indent=2))

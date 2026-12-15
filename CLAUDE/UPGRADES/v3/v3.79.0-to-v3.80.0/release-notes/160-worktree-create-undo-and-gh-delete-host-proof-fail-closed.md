@@ -17,5 +17,8 @@
 - The host proof above decides only whether a refusal can name the branch: a typed remote branch delete, through
   `git push` or `gh`, is refused in every spelling, the plain `git push <remote> --delete <branch>` included
   (callout 164).
+- The short suffix in a generated worktree name is now a truncated SHA-256. If a WorktreeCreate event for a worktree
+  made before the upgrade fires again, it gets a new directory beside the old one; nothing is lost, and normal
+  worktree hygiene handles the old one.
 - Delete a remote branch with `hooks-daemon delete-branch --remote-only <name>`, which proves the branch against the
   live remote and holds a lease on the proven tip.
