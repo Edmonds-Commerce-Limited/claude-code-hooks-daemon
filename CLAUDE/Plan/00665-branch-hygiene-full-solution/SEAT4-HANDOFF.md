@@ -94,6 +94,7 @@ Two independent whole-tree sweeps classified every "is this commit held" site: l
    - The fields are in `f2/n7-fields.json` in s2-g9 scratch.
    - Tonight the issue gate refuses the citation, because 3.79.0 has no such file.
    - The coordinator's ruling: don't remove the constant tonight.
+6. After the release, file a neutral issue. The protected-file mention guard refused a script that only generates test strings in memory, so add a supported route for regex-equivalence testing. Keep the public text free of patterns. Coordinator, 07:56Z.
 
 ## Known limits for the hand-over
 
@@ -120,6 +121,7 @@ Two independent whole-tree sweeps classified every "is this commit held" site: l
 - Run `git init` first. Before each block, check that `rev-parse --show-toplevel` prints the probe path.
 - No `git config`; set identity with `-c`. No network URL and no `gh`. Use `&&` chains only.
 - Never touch `/workspace` or any of its worktrees.
+- Every sub-agent brief must say this: a hook refusal comes back to the coordinator. Never re-spell it, never build the refused text at run time, and never reach the same end by another tool. Coordinator ruling, 07:56Z on 2026-12-15, after a reviewer built a refused word at run time. The ruling also covers read-only scripts.
 
 ## Working tips
 
