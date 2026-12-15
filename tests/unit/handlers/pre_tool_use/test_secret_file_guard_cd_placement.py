@@ -286,9 +286,30 @@ def _script_denial(project: Project, name: str, content: str) -> str | None:
     return result.reason if result.decision is Decision.DENY else None
 
 
+_NOT_FULLY_JUDGED = "could NOT fully judge"
+_PLACE_REASON = "a word after a change of directory could not be placed"
+
+
+def _script_warning(project: Project, name: str, content: str) -> str | None:
+    """The warning text when the guard ALLOWS the write but could not judge it, else None."""
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(project.root / name), "content": content},
+        "cwd": str(project.root),
+    }
+    if not handler.matches(hook_input):
+        return None
+    result = handler.handle(hook_input)
+    if result.decision is not Decision.ALLOW or not result.context:
+        return None
+    assert result.rule is None
+    return " ".join(result.context)
+
+
 @pytest.mark.parametrize("body", SCRIPT_DENIED)
 @pytest.mark.parametrize("name", ["run.sh", "run", "Makefile", "run.py"])
-def test_a_script_that_cannot_be_placed_is_still_denied(
+def test_a_script_that_cannot_be_placed_is_allowed_with_a_warning(
     unscanned: Project, name: str, body: str
 ) -> None:
     if name == "Makefile":
@@ -297,47 +318,44 @@ def test_a_script_that_cannot_be_placed_is_still_denied(
         content = f"import os\nos.system({body!r})\n"
     else:
         content = SHEBANG + body + "\n"
-    assert _script_denial(unscanned, name, content) is not None
+    text = _script_warning(unscanned, name, content)
+    assert text is not None
+    assert _NOT_FULLY_JUDGED in text
+    assert "Not judged:" in text
+    assert _PLACE_REASON in text
 
 
-def test_the_denial_names_the_word_its_line_and_the_computed_directory_change(
+def test_the_warning_names_what_was_not_judged_for_a_computed_directory_change(
     unscanned: Project,
 ) -> None:
     content = SHEBANG + '# collect the evidence\nR=$(mktemp -d)\ntar -cf - -C "${R}" evidence\n'
-    reason = _script_denial(unscanned, "run.sh", content)
-    assert reason is not None
-    assert "`evidence`" in reason
-    assert "line 5, column 21" in reason
-    assert 'tar -cf - -C "${R}" evidence' in reason
-    assert "line 5" in reason
-    assert "#!" not in reason
-    assert "line 3" not in reason
+    text = _script_warning(unscanned, "run.sh", content)
+    assert text is not None
+    assert _NOT_FULLY_JUDGED in text
+    assert "this script's path and content" in text
+    assert _PLACE_REASON in text
 
 
-def test_the_denial_names_a_cd_and_the_first_word_after_it(unscanned: Project) -> None:
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
-    assert reason is not None
-    assert "`notes`" in reason
-    assert "line 4, column 5" in reason
-    assert 'cd "$R"' in reason
-    assert "line 3" in reason
-    assert "#!" not in reason
-
-
-def test_a_directory_option_is_named_as_the_directory_change_it_is(unscanned: Project) -> None:
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'tar --directory="$R" -cf - evidence\n')
-    assert reason is not None
-    assert '--directory="$R"' in reason
-    assert "`evidence`" in reason
-
-
-def test_the_denial_explains_that_a_script_is_not_judged_again_when_run(
+def test_the_warning_for_a_cd_and_the_word_after_it_says_the_word_could_not_be_placed(
     unscanned: Project,
 ) -> None:
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
-    assert reason is not None
-    assert "not judged again" in reason
-    assert "literal directories" in reason
+    text = _script_warning(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert text is not None
+    assert _PLACE_REASON in text
+
+
+def test_a_directory_option_write_is_allowed_with_a_warning(unscanned: Project) -> None:
+    text = _script_warning(unscanned, "run.sh", SHEBANG + 'tar --directory="$R" -cf - evidence\n')
+    assert text is not None
+    assert _PLACE_REASON in text
+
+
+def test_the_warning_explains_that_a_script_is_not_judged_again_when_run(
+    unscanned: Project,
+) -> None:
+    text = _script_warning(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert text is not None
+    assert "not judged again when it runs" in text
 
 
 def test_a_plain_script_with_a_shebang_and_no_computed_cd_is_allowed(unscanned: Project) -> None:
@@ -384,20 +402,21 @@ def word_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.parametrize("body", SCRIPT_BODIES_WITH_A_TERM)
-def test_a_script_denial_never_quotes_a_secret_term(
+def test_a_script_warning_never_quotes_a_secret_term(
     unscanned: Project, word_list: Path, body: str
 ) -> None:
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + body)
-    assert reason is not None
-    assert _TERM not in reason.lower()
+    text = _script_warning(unscanned, "run.sh", SHEBANG + body)
+    assert text is not None
+    assert _NOT_FULLY_JUDGED in text
+    assert _TERM not in text.lower()
 
 
-def test_a_redacted_quote_keeps_its_line_and_column(unscanned: Project, word_list: Path) -> None:
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + f'cd "$R"\ncat {_TERM}\n')
-    assert reason is not None
-    assert _TERM not in reason
-    assert _REDACTED in reason
-    assert "line 4, column 5" in reason
+def test_the_warning_quotes_no_line_of_the_script(unscanned: Project, word_list: Path) -> None:
+    text = _script_warning(unscanned, "run.sh", SHEBANG + f'cd "$R"\ncat {_TERM}\n')
+    assert text is not None
+    assert _TERM not in text
+    assert "cat " not in text
+    assert "line 4" not in text
 
 
 def test_a_bash_denial_naming_an_unplaced_word_never_quotes_a_secret_term(
@@ -419,30 +438,31 @@ def test_a_loop_list_word_denial_never_quotes_a_secret_term(
 
 def test_a_quoted_line_is_one_short_line(unscanned: Project) -> None:
     long_line = 'cd "$R" && ' + "x" * 300
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + long_line + "\ncat notes\n")
-    assert reason is not None
-    assert "x" * 300 not in reason
+    text = _script_warning(unscanned, "run.sh", SHEBANG + long_line + "\ncat notes\n")
+    assert text is not None
+    assert "x" * 300 not in text
     assert guard_module._quoted("a\nb") == "a"
     assert len(guard_module._quoted(long_line)) <= (
         guard_module._QUOTE_MAX_CHARS + len(guard_module._QUOTE_ELLIPSIS)
     )
 
 
-def test_with_no_word_list_the_quote_is_unchanged(
+def test_with_no_word_list_the_warning_is_unchanged(
     unscanned: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sr, "_resolve_active_path", lambda: tmp_path / "absent-list")
     sr.reset_terms_cache()
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
-    assert reason is not None
-    assert "`notes`" in reason
+    text = _script_warning(unscanned, "run.sh", SHEBANG + 'cd "$R"\ncat notes\n')
+    assert text is not None
+    assert _PLACE_REASON in text
 
 
-def test_an_unreadable_word_list_withholds_the_quote_and_keeps_the_verdict(
+def test_an_unreadable_word_list_keeps_the_warning_and_quotes_nothing(
     unscanned: Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sr, "_resolve_active_path", lambda: tmp_path)
     sr.reset_terms_cache()
-    reason = _script_denial(unscanned, "run.sh", SHEBANG + f'cd "$R"\ncat {_TERM}\n')
-    assert reason is not None
-    assert _TERM not in reason
+    text = _script_warning(unscanned, "run.sh", SHEBANG + f'cd "$R"\ncat {_TERM}\n')
+    assert text is not None
+    assert _NOT_FULLY_JUDGED in text
+    assert _TERM not in text
