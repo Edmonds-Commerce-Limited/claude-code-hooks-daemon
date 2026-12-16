@@ -10,7 +10,7 @@ boundaries; documented in CLAUDE/HANDLER_DEVELOPMENT.md#priority-guide):
   ``cron_subagent_stop_enforcer``, ``teammate_reap_advisor``,
   ``subagent_report_path_verifier``, and the usage pause gates
   (``usage_pause_gate``, ``usage_pause_tool_gate``, ``usage_pause_stop_gate``)
-- 10-20: Safety and critical handlers (destructive operations, auto-approval)
+- 10-21: Safety and critical handlers (destructive operations, auto-approval)
 - 25-35: Code quality and QA enforcement
 - 36-55: Workflow and process enforcement
 - 56-65: Advisory and suggestions
@@ -43,7 +43,7 @@ class Priority:
     # one.
     TEST_HANDLER = 5
 
-    # Safety handlers (Priority: 10-20)
+    # Safety handlers (Priority: 10-21)
     DESTRUCTIVE_GIT = 10
     SED_BLOCKER = 10
     PIP_BREAK_SYSTEM = 10
@@ -497,6 +497,12 @@ class Priority:
     # chain, so a later slot would lose the warning on every denied call (an
     # ALLOW never ends the chain).
     BRANCH_POOL_PRESSURE_ADVISOR = 20
+
+    # Plan 00665: a commit on a detached HEAD is refused (a terminal deny). A
+    # safety-band git-workflow guard, so it shares 20 with GIT_BRANCH/GIT_STASH and
+    # runs after destructive_git (10): a destructive command is refused for its own,
+    # more specific reason first.
+    DETACHED_HEAD_COMMIT_GUARD = 20
 
     # Plan 00602: judges a foreground Bash call's length by shape. Same band
     # as the other Bash workflow guards; it shares no shapes with them.

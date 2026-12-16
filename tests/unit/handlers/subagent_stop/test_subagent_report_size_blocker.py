@@ -87,6 +87,29 @@ class TestMatching:
         assert handler.matches(hook_input) is False
 
 
+class TestBranchRejectReviewers:
+    """A reviewer's reply IS its verdict: a deny would make its second stop withdraw it."""
+
+    @pytest.mark.parametrize(
+        "agent_type",
+        [
+            "hooks-daemon-branch-reject-reviewer",
+            "hooks-daemon-branch-reject-decider",
+        ],
+    )
+    def test_an_over_cap_review_reply_is_allowed_to_stop(
+        self, handler: SubagentReportSizeBlockerHandler, agent_type: str
+    ) -> None:
+        hook_input = _subagent_stop_input("x" * 10_000, agent_type=agent_type)
+        assert handler.matches(hook_input) is False
+
+    def test_another_agent_type_over_the_cap_still_matches(
+        self, handler: SubagentReportSizeBlockerHandler
+    ) -> None:
+        hook_input = _subagent_stop_input("x" * 10_000, agent_type="general-purpose")
+        assert handler.matches(hook_input) is True
+
+
 class TestSizeThreshold:
     def test_allows_short_message(self, handler: SubagentReportSizeBlockerHandler) -> None:
         result = handler.handle(_subagent_stop_input("done, wrote report to disk"))

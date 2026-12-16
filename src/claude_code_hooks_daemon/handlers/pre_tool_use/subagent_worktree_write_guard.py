@@ -148,6 +148,9 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
     Terminal: a deny here is the final word on this tool call.
     """
 
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._bindings: OrderedDict[str, Checkout] = OrderedDict()

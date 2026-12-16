@@ -83,9 +83,9 @@ class WorktreeSeedReport:
         unconfigured: Repository candidates the config does not mention.
             Informational — the project may have decided against each one.
         missing: Configured required (non-optional) entries whose source no
-            longer exists; an absent optional entry is not listed. Urgent: the
-            seeding executor fails fast on exactly this, so each one will abort
-            the next worktree creation.
+            longer exists; an absent optional entry is not listed. Worktree
+            creation skips each one and names it in its output, so an agent
+            gets a worktree without that file rather than no worktree.
         seed_key_configured: Whether the ``seed`` option exists in the config at
             all. A project that configured an empty list has made a decision; a
             project with no key has never seen the option, and the two deserve
@@ -309,10 +309,9 @@ def format_report_for_llm(report: WorktreeSeedReport) -> str:
         lines.extend(f"  - {entry.path} ({entry.mode})" for entry in report.missing)
         lines.append("")
         lines.append(
-            "  These abort the NEXT worktree creation: seeding fails fast on an "
-            "absent source rather than handing an agent a worktree quietly "
-            "missing files it cannot know are absent. Remove each entry, or "
-            "restore the file."
+            "  Worktree creation SKIPPED these (and says so in its output); an "
+            "agent's worktree will lack each file until it is restored. Remove "
+            "an entry that is no longer wanted, or restore its file."
         )
         lines.append("")
 

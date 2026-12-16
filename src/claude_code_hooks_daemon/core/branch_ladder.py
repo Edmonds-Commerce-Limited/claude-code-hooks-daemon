@@ -27,7 +27,10 @@ from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchLadderConfig
-from claude_code_hooks_daemon.constants.branch_guard import POOL_PARK_CLAUSE
+from claude_code_hooks_daemon.constants.branch_guard import (
+    POOL_DETACHED_CLAUSE,
+    POOL_PARK_CLAUSE,
+)
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
@@ -216,10 +219,10 @@ def _headline(pressure: PoolPressure) -> str:
 def _first_to_close(pressure: PoolPressure) -> WorkGroup:
     """The branch to finish or remove first.
 
-    From the strong level up, the oldest comes first. A branch the snapshot knows
-    as merged or patch-equivalent is already in the merged pool, so every branch of
-    the open pool is unfinished. At warn the cheapest to close comes first, as the
-    deny list orders them.
+    From the strong level up, the oldest comes first. Only a branch the live default
+    holds by ancestry is in the merged pool; a patch-equivalent, content-preserved or
+    park-carried branch is open work, so every branch of the open pool is unfinished.
+    At warn the cheapest to close comes first, as the deny list orders them.
     """
     work = pressure.work
     if pressure.level >= LadderLevel.STRONG:
@@ -232,7 +235,7 @@ def _command(pressure: PoolPressure, work: WorkGroup) -> str:
     if pressure.pool == Pool.MERGED:
         return sweep_clean_command(remote=any(w.on_remote for w in pressure.work))
     if pressure.pool == Pool.PARKED:
-        return f"{park} {work.name} --clear, then merge it"
+        return f"{park} {work.name} --clear (local for an unpublished branch), then merge it"
     return str(work.label.get("action") or f"{park} {work.name} --reason ...")
 
 
@@ -254,7 +257,8 @@ def _exit_advice(pool: Pool) -> str:
     return (
         "A branch leaves the pool by being merged or, only when it holds no value, "
         "through the no-value verdict route of Plan 00620 once it ships "
-        f"(your own assertion never counts); {POOL_PARK_CLAUSE}."
+        f"(your own assertion never counts); {POOL_PARK_CLAUSE}. Note that "
+        f"{POOL_DETACHED_CLAUSE}."
     )
 
 

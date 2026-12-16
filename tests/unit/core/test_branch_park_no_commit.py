@@ -141,6 +141,7 @@ class TestNoPushPark:
         assert read_park_record(repo, "work") is not None
 
     def test_the_default_still_commits_and_pushes(self, repo: Path) -> None:
+        _git(repo, "push", "-q", "origin", "work")  # a park only updates a published branch
         result = park_branch(repo, "work", reason=_REASON, remote="origin")
         assert result.pushed is True and result.local_only is False
         assert _remote_has(repo, "work")

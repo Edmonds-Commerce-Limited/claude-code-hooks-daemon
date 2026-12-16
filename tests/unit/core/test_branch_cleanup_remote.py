@@ -1,7 +1,7 @@
 """``branch-sweep --clean --remote`` (Plan 00571 Task 2.2, issue #165).
 
 Deletes provably merged REMOTE branches as well as local ones, by the remote
-guard's own proof, printing a restore line per deleted branch. Real repositories with a
+guard's own proof, reporting one line per deleted branch (no restore command). Real repositories with a
 bare remote: the subject is what the remote actually holds afterwards.
 """
 
@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core import branch_cleanup
+from claude_code_hooks_daemon.core import branch_cleanup, branch_delete_exec
 from claude_code_hooks_daemon.core.branch_cleanup import CleanupReport, clean_sweep, render
 from tests.support import forwarded_socket
 
@@ -98,7 +98,7 @@ class TestRemoteClean:
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _pushed(repo, "feat", merge=True)
-        seen = forwarded_socket.spy_remote_env(monkeypatch, branch_cleanup, "push")
+        seen = forwarded_socket.spy_remote_env(monkeypatch, branch_delete_exec, "push")
         _sweep(repo, tmp_path)
         forwarded_socket.assert_forwarded(seen)
 
@@ -120,10 +120,10 @@ class TestRemoteClean:
         assert report.deleted_remote == ("origin/feat",)
         assert "feat" not in _remote_branches(bare)
 
-    def test_a_patch_equivalent_remote_branch_is_deleted(
+    def test_a_patch_equivalent_remote_branch_is_kept(
         self, repo: Path, bare: Path, tmp_path: Path
     ) -> None:
-        # Plan 00594 Task 3.1: the sweep no longer keeps a cherry-picked remote branch.
+        # Only ancestry proves a remote branch: a cherry-picked copy is another commit.
         _git(repo, "checkout", "-q", "-b", "picked")
         _commit(repo, "picked")
         _git(repo, "push", "--quiet", "origin", "picked")
@@ -132,8 +132,8 @@ class TestRemoteClean:
         _git(repo, "cherry-pick", "main..picked")
         _git(repo, "push", "--quiet", "origin", "main")
         report = _sweep(repo, tmp_path)
-        assert report.deleted_remote == ("origin/picked",)
-        assert "picked" not in _remote_branches(bare)
+        assert report.deleted_remote == ()
+        assert "picked" in _remote_branches(bare)
 
     def test_a_remote_only_merged_branch_is_deleted(
         self, repo: Path, bare: Path, tmp_path: Path
@@ -142,6 +142,26 @@ class TestRemoteClean:
         report = _sweep(repo, tmp_path)
         assert report.deleted_remote == ("origin/gone-local",)
         assert "gone-local" not in _remote_branches(bare)
+
+    def test_a_stale_tracking_ref_is_reported_as_gone_and_nothing_is_pushed(
+        self, repo: Path, bare: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _pushed(repo, "stale-one", merge=True, keep_local=False)
+        _git(bare, "branch", "-D", "stale-one")
+        pushes: list[tuple[str, ...]] = []
+        real = branch_cleanup.push_leased_deletes
+
+        def spy(repo_: Path, remote: str, tips: dict[str, str]) -> tuple[list[str], list[str]]:
+            pushes.append(tuple(tips))
+            return real(repo_, remote, tips)
+
+        monkeypatch.setattr(branch_cleanup, "push_leased_deletes", spy)
+        report = _sweep(repo, tmp_path)
+        assert report.deleted_remote == ()
+        assert any(
+            line.startswith("origin/stale-one: already gone from origin") for line in report.skipped
+        )
+        assert not any("stale-one" in names for names in pushes)
 
     def test_an_unmerged_remote_branch_is_kept(
         self, repo: Path, bare: Path, tmp_path: Path
@@ -163,7 +183,7 @@ class TestRemoteClean:
         report = _sweep(repo, tmp_path)
         assert report.deleted_remote == ()
         assert "feat" in _remote_branches(bare)
-        assert any("could not be confirmed" in line for line in report.skipped)
+        assert any("differs from its tracking ref" in line for line in report.skipped)
 
     def test_an_exempt_remote_branch_is_never_a_candidate(
         self, repo: Path, bare: Path, tmp_path: Path
@@ -184,24 +204,23 @@ class TestRemoteClean:
 
 
 class TestRemoteRecovery:
-    def test_the_remote_restore_line_pushes_the_tip_back(
+    def test_the_remote_delete_reports_one_line_and_no_restore_command(
         self, repo: Path, bare: Path, tmp_path: Path
     ) -> None:
         tip = _pushed(repo, "gone-local", merge=True, keep_local=False)
         report = _sweep(repo, tmp_path)
         assert "gone-local" not in _remote_branches(bare)
-        restore = f"git push origin {tip}:refs/heads/gone-local"
-        assert restore in report.commands
-        _git(repo, *restore.split()[1:])
-        assert _git(bare, "rev-parse", "refs/heads/gone-local").strip() == tip
+        assert f"origin/gone-local at {tip[:12]}, held by origin/main" in report.commands
+        assert not any("git push" in line or "git branch" in line for line in report.commands)
 
-    def test_local_and_remote_each_get_a_restore_line(
+    def test_local_and_remote_each_get_a_report_line(
         self, repo: Path, bare: Path, tmp_path: Path
     ) -> None:
         tip = _pushed(repo, "feat", merge=True)
         report = _sweep(repo, tmp_path)
-        assert f"git branch feat {tip}" in report.commands
-        assert f"git push origin {tip}:refs/heads/feat" in report.commands
+        assert f"feat at {tip[:12]}, held by origin/main" in report.commands
+        assert f"origin/feat at {tip[:12]}, held by origin/main" in report.commands
+        assert not any("git push" in line or "git branch" in line for line in report.commands)
 
     def test_render_names_the_deleted_remote_branches(self) -> None:
         text = "\n".join(render(CleanupReport(deleted_remote=("origin/a",))))

@@ -215,6 +215,7 @@ class ScratchSources:
             self.progress.note(
                 f"read {len(reading.cwds)} process working directories "
                 f"({len(reading.unreadable)} unreadable, "
+                f"{len(reading.unreadable_own)} of our own set apart, "
                 f"{reading.skipped_other_users} of other users skipped)"
             )
         resume_from = (
@@ -226,6 +227,7 @@ class ScratchSources:
             min_age_minutes=self.config.scratch.min_age_minutes,
             now=now,
             unreadable_pids=reading.unreadable,
+            unreadable_own_pids=reading.unreadable_own,
             open_paths=reading.open_paths,
             process_texts=reading.texts,
             skipped_other_users=reading.skipped_other_users,
@@ -358,7 +360,9 @@ def _delete_due_scratch(
     events = (sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME
     deletable = {Verdict.DISPOSABLE, Verdict.UNCERTAIN, Verdict.REFERENCED}
 
-    def live_in(root: Path, relative_root: str) -> Callable[[str], bool]:
+    def live_in(root: Path, relative_root: str, part: Any) -> Callable[[str], bool]:
+        lifetime_only = {row.name for row in part.rows if row.lifetime_only}
+
         def entry_live(name: str) -> bool:
             sources.discard_shared_reading()
             return entry_in_use(
@@ -367,6 +371,7 @@ def _delete_due_scratch(
                 relative_root=relative_root,
                 reading=sources.cwds(),
                 background=sources.background(),
+                lifetime_only=name in lifetime_only,
             )
 
         return entry_live
@@ -387,8 +392,8 @@ def _delete_due_scratch(
     skipped: list[tuple[str, str]] = []
     errors: list[str] = []
     freed = 0
-    passes: list[tuple[Path, str, str, list[str], dict[str, tuple[str, ...]]]] = [
-        (resolved, relative, "", due(report), holders(report))
+    passes: list[tuple[Path, str, str, Any, list[str], dict[str, tuple[str, ...]]]] = [
+        (resolved, relative, "", report, due(report), holders(report))
     ]
     for sub in report.sessions:
         name = Path(sub.root).name
@@ -399,12 +404,14 @@ def _delete_due_scratch(
             or sources.container_live(resolved, relative, name)
         ):
             continue
-        passes.append((resolved / name, f"{relative}/{name}", f"{name}/", due(sub), holders(sub)))
-    for root, relative_root, prefix, names, worktrees in passes:
+        passes.append(
+            (resolved / name, f"{relative}/{name}", f"{name}/", sub, due(sub), holders(sub))
+        )
+    for root, relative_root, prefix, part, names, worktrees in passes:
         summary = run_scratch_deletion(
             root,
             names,
-            in_use=live_in(root, relative_root),
+            in_use=live_in(root, relative_root, part),
             now=sources.wall_clock(),
             events_path=events,
             emit=emit,

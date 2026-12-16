@@ -84,6 +84,24 @@ class TestReadPoolsUnstarted:
         assert "fresh" in _names(repo, Pool.OPEN)
         assert "fresh" not in _names(repo, Pool.MERGED)
 
+    def test_a_young_branch_at_an_older_main_commit_is_merged_not_open(self, repo: Path) -> None:
+        """N951: main moved on, so the branch sits at a commit main already holds: finished."""
+        _git(repo, "branch", "finished")
+        _commit(repo, "advance")
+        assert "finished" in _names(repo, Pool.MERGED)
+        assert "finished" not in _names(repo, Pool.OPEN)
+
+    def test_the_inventory_reads_a_young_branch_at_an_older_main_commit_as_merged(
+        self, repo: Path
+    ) -> None:
+        _git(repo, "branch", "finished")
+        _git(repo, "branch", "fresh")
+        _commit(repo, "advance")
+        _git(repo, "branch", "fresh2")
+        records = build_inventory(repo, _CONFIG).records
+        assert pool_of(records["finished"].state) == Pool.MERGED
+        assert pool_of(records["fresh2"].state) == Pool.OPEN
+
     def test_past_the_window_it_is_merged(self, repo: Path) -> None:
         _git(repo, "branch", "old")
         age_branch_reflog(repo, "old", hours=25)
@@ -160,14 +178,16 @@ class TestInventoryAgreement:
         _git(repo, "branch", "old")
         age_branch_reflog(repo, "old", hours=25)
         _commit(repo, "advance")
-        _git(repo, "branch", "fresh")
-        _git(repo, "checkout", "-q", "rebased")
-        _git(repo, "rebase", "-q", "fresh")
-        _git(repo, "checkout", "-q", "main")
         _git(repo, "checkout", "-q", "-b", "worked")
         _commit(repo, "work")
         _git(repo, "checkout", "-q", "main")
         _git(repo, "merge", "-q", "--ff-only", "worked")
+        _commit(repo, "advance again")
+        # Created at main's current tip, so it is the only place a branch is still new.
+        _git(repo, "branch", "fresh")
+        _git(repo, "checkout", "-q", "rebased")
+        _git(repo, "rebase", "-q", "fresh")
+        _git(repo, "checkout", "-q", "main")
         expected = {
             "fresh": Pool.OPEN,
             "rebased": Pool.OPEN,
@@ -237,10 +257,10 @@ class TestInventoryAgreementWithoutAReflog:
 
     def test_pool_membership_agrees_for_reflog_less_branches(self, repo: Path) -> None:
         _commit(repo, "one")
-        _git(repo, "branch", "nolog-young")
         _commit(repo, "two")
         _git(repo, "branch", "nolog-old")
         _commit(repo, "three")
+        _git(repo, "branch", "nolog-young")
         _git(repo, "worktree", "add", "-q", "-b", "wt", str(repo.parent / "wt"), "main")
         for name in ("nolog-young", "nolog-old", "wt"):
             _drop_reflog(repo, name)

@@ -11,7 +11,6 @@ from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.command_evasion import GIT_INVOCATION, remove_word_quoting
 from claude_code_hooks_daemon.utils.command_position import command_position_argument_segments
-from claude_code_hooks_daemon.utils.escape_hatch import command_declares_hatch
 
 # Shared teaching content for the (only) deny path — preserves the deny-mode
 # block message verbatim (Plan 00116, Task 3.2).
@@ -19,11 +18,9 @@ _RULE_VERBOSE = (
     "Stashes get forgotten, lost, and block git pull. "
     "Use git commit instead — WIP commits are fine.\n\n"
     "DO THIS INSTEAD:\n"
-    "  git commit -m 'WIP: description'\n"
-    "  git pull --rebase\n\n"
-    "ESCAPE HATCH (if you truly must stash):\n"
-    '  MUST_STASH_BECAUSE="explain why commit won\'t work"; '
-    "git stash"
+    "  git commit -m 'WIP: description'\n\n"
+    "A stash is work outside every branch, so there is no override: "
+    "commit the work to a branch instead."
 )
 
 # Git accepts GLOBAL OPTIONS before the subcommand, so `git -C /path stash`
@@ -34,10 +31,6 @@ _RULE_VERBOSE = (
 # pattern tolerated global options, `git -C /path stash pop` would match "is a
 # stash command" while failing to match "is a recovery operation" — turning a
 # bypass into a false positive on the one form that RECOVERS work.
-
-# Escape hatch: MUST_STASH_BECAUSE="non-empty reason" before git stash
-# Requires a non-empty quoted reason to pass through.
-_ESCAPE_HATCH = "MUST_STASH_BECAUSE"
 
 # Recovery/query operations are allowed unconditionally: pop, apply, list, show
 # retrieve stashed work. drop/clear are blocked by DestructiveGitHandler.
@@ -62,12 +55,14 @@ class GitStashHandler(PreToolUseHandlerBase):
     """Block or warn about git stash based on mode configuration.
 
     Modes:
-        - "deny": Hard block unless escape hatch used (default)
+        - "deny": Hard block, no override (default)
         - "warn": Allow with advisory warnings
 
-    Escape hatch (deny mode only):
-        MUST_STASH_BECAUSE="reason"; git stash
+    A stash is work outside every branch, so no command text lifts the block.
     """
+
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
 
     def __init__(self) -> None:
         super().__init__(
@@ -122,10 +117,6 @@ class GitStashHandler(PreToolUseHandlerBase):
         if not any(_creates_a_stash(segment) for segment in segments):
             return False
 
-        # Escape hatch: MUST_STASH_BECAUSE="non-empty reason" bypasses block
-        if command_declares_hatch(command, _ESCAPE_HATCH):
-            return False
-
         return True
 
     def get_rules(self) -> list[Rule]:
@@ -161,8 +152,7 @@ class GitStashHandler(PreToolUseHandlerBase):
                     "Stashes get forgotten, lost, and block git pull. "
                     "Use git commit instead — WIP commits are fine.\n\n"
                     "DO THIS INSTEAD:\n"
-                    "  git commit -m 'WIP: description'\n"
-                    "  git pull --rebase"
+                    "  git commit -m 'WIP: description'"
                 ),
             )
 
@@ -177,13 +167,8 @@ class GitStashHandler(PreToolUseHandlerBase):
             "blocked like `git stash`.\n\n"
             "**Why**: stashes get forgotten, lost, and block `git pull`. "
             "Use `git commit -m 'WIP: ...'` instead — WIP commits are acceptable.\n\n"
-            "**Escape hatch** (when commit truly won't work):\n"
-            "```\n"
-            'MUST_STASH_BECAUSE="explain why"; git stash\n'
-            "```\n\n"
-            "The reason must be specific: an empty value or a placeholder such as "
-            "`because` or `n/a` is not honoured, and the block applies as if no "
-            "hatch were given.\n\n"
+            "**No override**: a stash is work outside every branch, so no comment or "
+            "command prefix lifts the block.\n\n"
             "Configure via `handlers.pre_tool_use.git_stash.options.mode: warn` "
             "for advisory-only mode."
         )
@@ -219,7 +204,7 @@ class GitStashHandler(PreToolUseHandlerBase):
                     expected_decision=Decision.DENY,
                     expected_message_patterns=[
                         r"BLOCKED",
-                        r"MUST_STASH_BECAUSE",
+                        r"git commit",
                     ],
                     safety_notes="Runs under bash -n -c, which only parses the command and never executes it",
                     test_type=TestType.BLOCKING,

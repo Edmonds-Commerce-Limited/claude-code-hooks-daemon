@@ -54,6 +54,7 @@ from claude_code_hooks_daemon.core.branch_sweep import (
     deprecation_line,
     effective_behind_threshold,
     effective_wip_cap,
+    remote_agent_orphans,
     report_json,
     session_summary,
     single_branch_lines,
@@ -279,6 +280,7 @@ class BranchSweepHandler(SessionStartHandlerBase):
             behind_threshold=effective_behind_threshold(self._branches, legacy),
             owned_hint=owned_hint,
             open_pool_reported=any(s.rule_id == RuleID.BRANCH_WIP_CAP for s in report.blockers),
+            orphans=remote_agent_orphans(root, inventory),
         )
         out = [f"{_ICON}  GIT BRANCHES:", *lines] if lines else []
         # The warning ladder (Plan 00619): every level, from the first warning up to the block.
@@ -306,8 +308,8 @@ class BranchSweepHandler(SessionStartHandlerBase):
             "## branch_sweep — branches that need attention\n\n"
             "At SessionStart the branch inventory is summarised: a branch whose commits no "
             "fetched remote-tracking ref holds is named on EVERY session start as "
-            "`CONTAINED NOWHERE`, with the `git push -u` that secures it (the summary makes no "
-            "network call, so a remote that holds it outside `refs/heads` is not seen; "
+            "`CONTAINED NOWHERE`, with the local routes that secure it (merge it, or the no-value vote; nothing is "
+            "published; the summary makes no network call, so a remote that holds it outside `refs/heads` is not seen; "
             "`branch-sweep` and `delete-branch` ask the remote once); on a new session it also names dormant "
             "branches, work branches more than `branches.sweep.behind_threshold` commits "
             "behind the default, the count of merged branches not yet deleted, and the "

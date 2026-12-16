@@ -16,12 +16,29 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from claude_code_hooks_daemon.core import scratch_inventory
 from claude_code_hooks_daemon.utils.session_action_items import (
     SessionActionItem,
     collect_session_action_items,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture(autouse=True)
+def _no_host_scratch_inventory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep the host's own scratch inventory out of these tests.
+
+    The scratch-sweep verifier reads the cached inventory of the checkout the
+    tests run in, so a working host with stuck scratch entries would put the
+    sweep on the must-do list whatever the code does (GitHub #771). Pointing
+    the inventory at a path with no file gives every run the same clean host.
+    """
+    monkeypatch.setattr(
+        scratch_inventory, "inventory_path", lambda _root: tmp_path / "no-inventory.json"
+    )
 
 
 class TestTheCliUsesThisCollector:

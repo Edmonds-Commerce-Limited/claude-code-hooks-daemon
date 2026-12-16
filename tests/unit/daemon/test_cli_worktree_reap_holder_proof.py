@@ -1,7 +1,7 @@
-"""A worktree whose branch is held only by a live remote holder ref is reaped (Plan 00656 R1).
+"""A reap accepts one proof only: the base holds the branch. Another ref holding it is no proof.
 
-The tip is in no integration line: it sits under ``refs/archive/*`` on the remote. A stale
-holder (deleted or moved on the live remote) proves nothing, so the worktree stays.
+The tip sits under ``refs/archive/*`` (or under a child branch) on the remote, never in
+the base. Held by another ref is not merged, so the worktree and its branch stay.
 """
 
 from __future__ import annotations
@@ -12,9 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core.branch_handover import live_holder_proof
-from claude_code_hooks_daemon.core.worktree_reaping import HELD_BY_REMOTE_BRANCH, landed_proof_fn
+from claude_code_hooks_daemon.core.worktree_reaping import landed_proof_fn
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
 pytestmark = pytest.mark.usefixtures("default_branch_is_main")
@@ -66,52 +64,42 @@ def _reap(repo: Path) -> int:
     )
 
 
-def _delete_holder_upstream(repo: Path) -> None:
-    _git(repo, "push", "-q", "origin", "--delete", "refs/archive/held")
+def test_a_tip_held_only_by_another_remote_ref_is_not_landed(repo: Path) -> None:
+    assert landed_proof_fn(repo, ("main",))(_NAME) is None
 
 
-def test_the_proof_names_the_live_holder(repo: Path) -> None:
-    proof = landed_proof_fn(
-        repo,
-        ("main",),
-        remote=None,
-        holder_fn=live_holder_proof(
-            repo, BranchesConfig(), "main", pr_lookup=lambda _repo: frozenset()
-        ),
-    )(_NAME)
+def test_a_tip_merged_into_a_base_only_this_clone_holds_is_not_landed(repo: Path) -> None:
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", _NAME)
+    assert landed_proof_fn(repo, ("main",))(_NAME) is None
+
+
+def test_a_tip_merged_into_the_pushed_base_is_landed(repo: Path) -> None:
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", _NAME)
+    _git(repo, "push", "-q", "origin", "main")
+    proof = landed_proof_fn(repo, ("main",))(_NAME)
     assert proof is not None
-    assert proof.tier == HELD_BY_REMOTE_BRANCH
     assert proof.tip == _git(repo, "rev-parse", _NAME)
 
 
-def test_no_holder_function_means_no_proof(repo: Path) -> None:
-    assert landed_proof_fn(repo, ("main",), remote=None)(_NAME) is None
+def test_the_proof_needs_a_target(repo: Path) -> None:
+    with pytest.raises(ValueError, match="at least one target"):
+        landed_proof_fn(repo, ())
 
 
-def test_a_stale_holder_proves_nothing(repo: Path) -> None:
-    _git(
-        repo, "fetch", "-q", "origin", "+refs/archive/*:refs/hooks-daemon/holders/origin/archive/*"
-    )
-    _delete_holder_upstream(repo)
-    proof = landed_proof_fn(
-        repo,
-        ("main",),
-        remote=None,
-        holder_fn=live_holder_proof(
-            repo, BranchesConfig(), "main", pr_lookup=lambda _repo: frozenset()
-        ),
-    )(_NAME)
-    assert proof is None
+def test_reap_keeps_a_worktree_held_only_by_another_remote_ref(repo: Path) -> None:
+    _reap(repo)
+    assert (repo / ".claude" / "worktrees" / _NAME).exists()
+    assert _git(repo, "branch", "--list", _NAME) != ""
 
 
-def test_reap_removes_a_worktree_held_only_by_another_remote_ref(repo: Path) -> None:
-    assert _reap(repo) == 0
-    assert not (repo / ".claude" / "worktrees" / _NAME).exists()
-    assert _git(repo, "branch", "--list", _NAME) == ""
-
-
-def test_reap_keeps_the_worktree_when_the_holder_is_gone(repo: Path) -> None:
-    _delete_holder_upstream(repo)
+def test_reap_keeps_a_worktree_held_only_by_a_child_branch(repo: Path) -> None:
+    _git(repo, "push", "-q", "origin", "--delete", "refs/archive/held")
+    child = repo.parent / "child"
+    _git(repo, "worktree", "add", "-q", "-b", "child", str(child), _NAME)
+    (child / "more.txt").write_text("more\n", encoding="utf-8")
+    _git(child, "add", "more.txt")
+    _git(child, "commit", "-q", "-m", "more")
+    _git(repo, "push", "-q", "origin", "child")
     _reap(repo)
     assert (repo / ".claude" / "worktrees" / _NAME).exists()
     assert _git(repo, "branch", "--list", _NAME) != ""

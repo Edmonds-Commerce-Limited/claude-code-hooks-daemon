@@ -1323,9 +1323,9 @@ CHILD_WT=/workspace/untracked/worktrees/worktree-child-plan-NNNNN-task-a
 $CHILD_WT/bin/hooks-daemon stop 2>/dev/null || true
 
 git worktree remove untracked/worktrees/worktree-child-plan-NNNNN-task-a
-git branch -d worktree-child-plan-NNNNN-task-a  # merged, so -d is enough
+hooks-daemon delete-branch worktree-child-plan-NNNNN-task-a  # proves it merged
 git worktree remove untracked/worktrees/worktree-plan-NNNNN
-git branch -d worktree-plan-NNNNN  # main merged it, so -d is enough
+hooks-daemon delete-branch worktree-plan-NNNNN  # main merged it, so it proves
 
 # ===================================================================
 # STEP 9: FINAL VERIFICATION
@@ -1808,12 +1808,12 @@ for CHILD in handler-a handler-b handler-c handler-d; do
   CWT=/workspace/untracked/worktrees/worktree-child-plan-00028-$CHILD
   $CWT/bin/hooks-daemon stop 2>/dev/null || true
   git worktree remove untracked/worktrees/worktree-child-plan-00028-$CHILD
-  git branch -d worktree-child-plan-00028-$CHILD
+  hooks-daemon delete-branch worktree-child-plan-00028-$CHILD
 done
 WT=/workspace/untracked/worktrees/worktree-plan-00028
 $WT/bin/hooks-daemon stop 2>/dev/null || true
 git worktree remove untracked/worktrees/worktree-plan-00028
-git branch -d worktree-plan-00028
+hooks-daemon delete-branch worktree-plan-00028
 
 # Clean up team
 TeamDelete()

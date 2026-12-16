@@ -8,8 +8,8 @@ an empty allow. What it did, and what it left, goes to the daemon log.
    A path git does not list as a linked worktree is never removed.
 2. Remove the worktree only when :func:`worktree_blockers` finds nothing a
    removal would lose: ``git worktree remove`` deletes ignored files, the
-   scratch notes among them (issue #155). ``--force`` is added only when HEAD is
-   also contained in another ref (DESIGN.md section 11). A detached worktree
+   scratch notes among them (issue #155). The removal is never forced: git itself
+   refuses a worktree with a modified or untracked file. A detached worktree
    whose HEAD no other ref holds is left too: git removes a clean one without
    complaint and would orphan those commits. A blocked worktree is left and its
    blocking paths logged.
@@ -44,16 +44,18 @@ from claude_code_hooks_daemon.core import AdvisoryResult
 from claude_code_hooks_daemon.core.branch_cleanup import (
     CleanupReport,
     delete_if_merged,
+    removal_blockers,
     render,
     split_check_failures,
-    worktree_blockers,
 )
 from claude_code_hooks_daemon.core.branch_records import worktree_branch_deletable
 from claude_code_hooks_daemon.core.handler_bases import WorktreeRemoveHandlerBase
+from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
 from claude_code_hooks_daemon.core.worktree_side import (
     is_spare_lock,
     prune_sparing_other_side,
     release_spare_lock,
+    unique_commit_reason,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -64,6 +66,7 @@ from claude_code_hooks_daemon.utils.git_repo import (
     load_meta_worktree_spec,
     parse_worktree_porcelain,
     run_git,
+    worktree_remove_argv,
 )
 from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout, scaled_timeout
@@ -115,7 +118,7 @@ def _linked_record(records: Sequence[WorktreeRecord], path: Path) -> WorktreeRec
 def _contained_elsewhere(record: WorktreeRecord, clock: _Clock) -> bool:
     """Whether the worktree's HEAD is reachable from a ref other than its own branch.
 
-    A git failure reads as not contained, so ``--force`` is withheld.
+    A git failure reads as not contained, so a detached worktree is then left.
     """
     listing = run_git(
         record.path,
@@ -171,9 +174,12 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         # worktrees are dropped regardless of how the directory went away,
         # sparing every record the other side of a shared checkout may own.
         if clock.left() > 0:
-            # The whole sparing prune fits the one metadata slot the bare
-            # prune had, so the event budget is unchanged.
-            slot = min(branch_metadata_timeout(), clock.left())
+            # The whole sparing prune fits the one metadata slot the bare prune had, at
+            # that slot's ceiling, so the event budget is unchanged. It makes ten or more
+            # git calls (two listings, a dry-run pair, a reachability check, the prune),
+            # each needing a share of the deadline, so the load-scaled base (5 s on an
+            # idle host) leaves too little: it would find no time and prune nothing.
+            slot = min(float(Timeout.GIT_BRANCH_METADATA_MAX), clock.left())
             outcome = prune_sparing_other_side(
                 Path(cwd), timeout=slot, deadline=time.monotonic() + slot
             )
@@ -203,12 +209,22 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
         if is_meta_worktree(record.path, record.branch, load_meta_worktree_spec(records[0].path)):
             logger.warning("worktree_remove: %s is the plans meta worktree; it is left alone", path)
             return
+        contained = _contained_elsewhere(record, clock)
+        if record.branch is None and not contained:
+            # Plain `git worktree remove` succeeds on a clean detached worktree and
+            # would orphan the commits only its HEAD holds.
+            logger.warning(
+                "worktree_remove: %s is left in place; its detached HEAD holds commits "
+                "no other ref contains (orphan work)",
+                record.path,
+            )
+            return
+        # The loss check is the last read before the removal (N734), and the spare lock
+        # is released only after it, so a kept worktree still carries its lock.
         slot = clock.timeout(branch_metadata_timeout(), "the loss check")
         # The status retry (60 s) must not outrun this slot of the event's handler budget.
         with git_deadline(time.monotonic() + slot):
-            blockers = worktree_blockers(
-                record.path, self._branches.cleanup_after_merge.regenerable
-            )
+            blockers = removal_blockers(record.path)
         if blockers:
             lost, unchecked = split_check_failures(blockers)
             if lost:
@@ -224,14 +240,24 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                     failure,
                 )
             return
-        contained = _contained_elsewhere(record, clock)
-        if record.branch is None and not contained:
-            # Plain `git worktree remove` succeeds on a clean detached worktree and
-            # would orphan the commits only its HEAD holds.
-            logger.warning(
-                "worktree_remove: %s is left in place; its detached HEAD holds commits "
-                "no other ref contains (orphan work)",
+        # The removal deletes the worktree's own HEAD, reflog and per-worktree refs,
+        # so a commit only they hold (or a record git cannot read) keeps it, lock and all.
+        # Its several git calls each carry a full timeout, so one deadline bounds the
+        # whole check to this slot; a spent deadline reads as unreadable and keeps it.
+        unique_slot = clock.timeout(branch_metadata_timeout(), "the unique-commit check")
+        with git_deadline(time.monotonic() + unique_slot):
+            unique = unique_commit_reason(
                 record.path,
+                record.path,
+                timeout=unique_slot,
+                live_heads_fn=LiveReads(record.path, timeout=unique_slot),
+            )
+        if unique is not None:
+            logger.warning(
+                "worktree_remove: %s is left in place; %s. To recover, keep the work with "
+                "`git branch <name> <commit>` from inside it, then remove it once it is held",
+                record.path,
+                unique,
             )
             return
         if is_spare_lock(record.lock_reason):
@@ -241,13 +267,11 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
             release_spare_lock(
                 cwd, record, timeout=clock.timeout(branch_metadata_timeout(), "the unlock")
             )
-        args = ["worktree", "remove"]
-        if contained:
-            args.append("--force")
+        # Never forced: git itself refuses a worktree still holding a modified or
+        # untracked file, so it backstops a gate bug. A refusal keeps the worktree.
         removed = run_git(
             cwd,
-            *args,
-            str(record.path),
+            *worktree_remove_argv(record.path),
             timeout=clock.timeout(
                 scaled_timeout(Timeout.GIT_WORKTREE, Timeout.GIT_WORKTREE_REMOVE_EVENT_MAX),
                 "the removal",

@@ -1,7 +1,7 @@
 """Deny creating a branch while the open work branches are past the cap (Plan 00558 Task 4.2).
 
-The deny starts at ``branches.wip.cap`` plus ``wip.creation_grace``; at the cap
-itself the guard only warns.
+The deny starts at ``branches.wip.cap`` plus ``wip.creation_grace``; below that the
+guard only warns, so with a grace of 0 it denies at the cap itself.
 
 Two routes create a branch from a tool call: a git command (``switch -c``,
 ``checkout -b``, ``branch <n>``, ``worktree add``, or ``scripts/setup_worktree.sh <n>``,
@@ -17,14 +17,18 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
+
+from pydantic import ValidationError
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.branch_guard import (
     POOL_DELETE_CONDITION,
     POOL_PARK_CLAUSE,
+    VOTE_REQUEST_LINE,
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.tools import SUBAGENT_DISPATCH_TOOL_NAMES
@@ -33,20 +37,30 @@ from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     CreationVerdict,
     creation_verdict,
+    ledger_reserved_creation,
     open_work_charge,
     read_labels,
 )
-from claude_code_hooks_daemon.core.branch_inventory import is_work_branch
 from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
 )
+from claude_code_hooks_daemon.core.dispatch_write_capability import dispatch_may_create_branch
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.handlers.pre_tool_use.branch_reject_dispatch_gate import (
+    BranchRejectDispatchGateHandler,
+)
+from claude_code_hooks_daemon.handlers.registry import (
+    build_handler_config_mapping,
+    handler_is_enabled,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.config_cache import default_config, load_config_cached
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_WORKTREE,
@@ -73,8 +87,11 @@ _JOURNAL_FLAG = "--journal"
 
 
 class BranchCreationGuardHandler(PreToolUseHandlerBase):
-    """Hold the open work branches to ``branches.wip.cap`` (``wip.creation_grace`` past it
-    the deny starts; at the cap it warns); warn on likely duplicates."""
+    """Hold the open work branches to ``branches.wip.cap`` (the deny starts ``wip.creation_grace``
+    past it, so at a grace of 0 at the cap; below that it warns); warn on likely duplicates."""
+
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
 
     def __init__(self) -> None:
         super().__init__(
@@ -84,10 +101,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         )
         self._branches: BranchesConfig = BranchesConfig()
         self._project_root_override: Path | None = None
+        #: The (directory, name) creations the current call judged, for the ledger write.
+        self._created: list[tuple[Path, str]] = []
         self._rule = Rule(
             rule_id=RuleID.BRANCH_WIP_CAP,
             blocked="creating a branch while the open work branches are past `branches.wip.cap` "
-            "plus `wip.creation_grace` (at the cap itself it only warns)",
+            "plus `wip.creation_grace` (it only warns below that point, so with a grace of 0 "
+            "it denies at the cap)",
             why="Work that is started and never finished piles up as branches nobody "
             "returns to; the cap makes an agent finish before it starts",
             fix=f"Finish (merge) one of the listed branches, {POOL_PARK_CLAUSE}, or delete it "
@@ -95,8 +115,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             verbose=(
                 "WHY:\n"
                 "  Every open branch is work someone must finish, park or delete.\n"
-                "  The list below puts the cheapest to close first: merged and\n"
-                "  patch-equivalent branches carry their delete command."
+                "  The list below puts the cheapest to close first: only a branch the\n"
+                "  default holds by ancestry is merged and carries its delete command;\n"
+                "  patch-equivalent work is open and counts toward the cap."
             ),
         )
         self._dormant_rule = Rule(
@@ -136,8 +157,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="A merged branch is finished work: it is deleted, or kept on purpose with a "
             "reason, so merged branches never pile up unexplained",
             fix="Run the `branch-sweep --clean` line below (it deletes only what its proof shows "
-            "loses nothing; a branch it will not delete goes through `branch-reject request "
-            "<name>`; your own assertion never counts), or keep a branch with `branch-keep <name> --reason ...`",
+            f"loses nothing; a branch it will not delete goes through `{VOTE_REQUEST_LINE}`; "
+            "your own assertion never counts), or keep a branch with `branch-keep <name> --reason ...`",
             verbose=(
                 "WHY:\n"
                 "  An unkept merged branch is stale from day 0; a keep lapses after\n"
@@ -194,11 +215,46 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE
         )
 
-    @staticmethod
-    def _is_new_work(hook_input: dict[str, Any]) -> bool:
-        """A sub-agent dispatch, or a command that scaffolds a new plan (Plan 00656 R3)."""
+    def _is_admitted_removal_vote(self, hook_input: dict[str, Any]) -> bool:
+        """True for a removal-vote dispatch the reject dispatch gate would admit.
+
+        The vote is the route for clearing an over-cap pool, so the cap must not refuse
+        it (#747, #712). The judgement is the gate's own; it writes nothing, the gate
+        records the dispatch when it runs.
+        """
+        if not self._vote_gate_enabled():
+            return False
+        return BranchRejectDispatchGateHandler(self._branches).would_admit(hook_input)
+
+    def _vote_gate_enabled(self) -> bool:
+        """Whether the registry runs the reject dispatch gate under this project's config.
+
+        With the gate off nothing records a vote's dispatch, so its verdict never counts
+        and the vote must not be waved through the cap. An unreadable config reads as
+        the defaults, as the registry's own fallback does.
+        """
+        try:
+            config = load_config_cached(self._project_root() / ".claude" / "hooks-daemon.yaml")
+        except (ValidationError, OSError, ValueError, RuntimeError) as exc:
+            logger.debug("branch_creation_guard: config unavailable: %s", exc)
+            config = default_config()
+        return handler_is_enabled(
+            build_handler_config_mapping(config).get("pre_tool_use"),
+            HandlerID.BRANCH_REJECT_DISPATCH_GATE.config_key,
+            BranchRejectDispatchGateHandler.TAGS,
+            default_enabled=True,
+        )
+
+    def _is_new_work(self, hook_input: dict[str, Any]) -> bool:
+        """A sub-agent dispatch that can create a branch, or a command that scaffolds a plan.
+
+        A dispatch of a read-only agent type without worktree isolation creates no
+        branch and is not new work (Plan 00665 G9a); an unknown type still counts.
+        """
         if hook_input.get(HookInputField.TOOL_NAME) in SUBAGENT_DISPATCH_TOOL_NAMES:
-            return True
+            return dispatch_may_create_branch(
+                hook_input, self._project_root()
+            ) and not self._is_admitted_removal_vote(hook_input)
         command = get_bash_command(hook_input)
         return (
             command is not None and bool(_MKPLAN.search(command)) and (_JOURNAL_FLAG not in command)
@@ -213,7 +269,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         wip = self._branches.wip
         if wip.mode != "block":
             return []
-        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        cwd = self._pool_cwd(hook_input)
         try:
             labels = read_labels(self._project_root() / LABELS_RELATIVE_PATH)
             count = open_work_charge(cwd, self._branches, labels=labels)
@@ -248,10 +304,31 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         command = get_bash_command(hook_input)
         return command is not None and bool(created_branches(command))
 
+    def _is_foreign(self, directory: Path) -> bool:
+        """True when ``directory`` belongs to another repository than the project (#614).
+
+        A nested clone of a different repository has pools of its own, never this
+        project's. Either side unreadable counts as the project, so the guard still judges.
+        """
+        ours = self._common_dir(self._project_root())
+        theirs = self._common_dir(directory)
+        return ours is not None and theirs is not None and theirs != ours
+
+    def _pool_cwd(self, hook_input: dict[str, Any]) -> Path:
+        """The directory whose pools new work is counted against: the project's own.
+
+        The session's cwd when it is in this repository (or unreadable), else the
+        project root: an agent dispatched from inside a nested clone is still this
+        project's work.
+        """
+        cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
+        return self._project_root() if self._is_foreign(cwd) else cwd
+
     def _verdicts(self, hook_input: dict[str, Any]) -> list[CreationVerdict]:
         cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
         labels = read_labels(self._project_root() / LABELS_RELATIVE_PATH)
         if self._is_isolated_dispatch(hook_input):
+            cwd = self._pool_cwd(hook_input)
             tool_input = hook_input.get(HookInputField.TOOL_INPUT) or {}
             name = tool_input.get(_NAME_KEY)
             return [
@@ -266,10 +343,31 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         verdicts: list[CreationVerdict] = []
         for creation in created_branches(get_bash_command(hook_input) or ""):
             directory = self._creation_directory(creation.invocation, cwd)
+            if self._is_foreign(directory):
+                continue
+            if self._is_authorised_release(creation.name):
+                continue
             verdicts.append(
                 creation_verdict(directory, self._branches, creation.name, labels=labels)
             )
+            if creation.name:
+                self._created.append((directory, creation.name))
         return verdicts
+
+    def _ledger_failure(self) -> str | None:
+        """Ledger each allowed creation under a reserved name; the first failure, else None."""
+        for directory, name in self._created:
+            failure = ledger_reserved_creation(directory, self._branches, name)
+            if failure is not None:
+                return failure
+        return None
+
+    def _is_authorised_release(self, name: str | None) -> bool:
+        """True when on-disk release state authorises creating ``release/<version>`` (C3)."""
+        reason = authorised_release_reason(self._project_root(), name, int(time.time() * 1000))
+        if reason is not None:
+            logger.info("branch_creation_guard: %s is exempt: %s", name, reason)
+        return reason is not None
 
     @staticmethod
     def _creation_directory(run: GitInvocation, cwd: Path) -> Path:
@@ -305,9 +403,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
     def _single_branch_refusals(self, hook_input: dict[str, Any]) -> list[str]:
         """The new work-branch names a Bash command creates in this repository.
 
-        A creation in another repository, a name the config never counts (default,
-        exempt, protected, integration) and a name already in ``refs/heads`` (a
-        reset) are not refused. A directory git cannot read is refused: the mode
+        A creation in another repository, the default branch and a name already in
+        ``refs/heads`` (a reset) are not refused; a protected, line or exempt name
+        is judged like any other. A directory git cannot read is refused: the mode
         fails closed, as feature mode's pools do.
         """
         cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
@@ -322,7 +420,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             if name and theirs is not None:
                 exists = run_git(directory, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
                 default = resolve_default_branch(self._branches, directory)
-                if exists.returncode == 0 or not is_work_branch(name, self._branches, default):
+                if exists.returncode == 0 or name == default:
                     continue
             refused.append(name or "a new branch")
         return refused
@@ -358,10 +456,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 ]
             )
             return GatingResult(decision=Decision.DENY, reason=reason)
+        self._created = []
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)
-        worst = max((verdict.decision for verdict in verdicts), key=_SEVERITY.__getitem__)
+        worst = max(
+            (verdict.decision for verdict in verdicts), key=_SEVERITY.__getitem__, default="allow"
+        )
         if worst == "deny":
             denying = next(verdict for verdict in verdicts if verdict.decision == "deny")
             rule = self._rules_by_id.get(denying.rule_id or "", self._rule)
@@ -375,6 +476,10 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 ]
             )
             return GatingResult(decision=Decision.DENY, reason=reason)
+        failure = self._ledger_failure()
+        if failure is not None:
+            reason = "\n".join([self._formatter.headline(self._rule), "", failure])
+            return GatingResult(decision=Decision.DENY, reason=reason)
         return GatingResult(decision=Decision.ALLOW, context=list(dict.fromkeys([*lines, *advice])))
 
     def get_claude_md(self) -> str | None:
@@ -383,13 +488,14 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "Creating a branch (`git switch -c`, `checkout -b`, `branch <name>`, "
             '`worktree add`, `scripts/setup_worktree.sh <name>`, or an Agent dispatch with `isolation: "worktree"`) is '
             "denied while a pool is full: OPEN work at `branches.wip.cap` plus "
-            "`branches.wip.creation_grace` (the cap itself only warns; the stop gate and "
-            "session start carry that pressure), PARKED "
+            "`branches.wip.creation_grace` (below that it only warns, so with a grace of 0 it "
+            "denies at the cap; the stop gate holds a stop only past the same point, and "
+            "session start carries the pressure), PARKED "
             "branches past `branches.parked.cap` (or one parked past "
             "`branches.parked.max_age_days`), MERGED branches past `branches.merged.cap` "
             "(at either cap itself it only warns; or one unkept or kept past `branches.merged.max_age_days`). Each pool "
             "has `mode: block|warn|off`. Merge an open branch, or delete it only when the guard proves "
-            "nothing is lost or the three votes agreed (`branch-reject request <name>`); "
+            f"nothing is lost or the three votes agreed (`{VOTE_REQUEST_LINE}`); "
             "parking is a short, bounded "
             "pause. Clear a park with `branch-park <name> --clear` or re-park with a NEW reason; "
             "clear merged branches with `branch-sweep --clean` or keep one with "
@@ -403,8 +509,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "reset, never a creation. A name close to an existing branch's draws a "
             "duplicate warning naming it; that never blocks. Advisory only: a branch named "
             "like a recovery copy (`rescue/*`, `recovery/*`, `backup/*`, `*-rescue`, "
-            "`*-backup`) is told to archive under `refs/archive/<name>` "
-            "instead, since pools count only branches; a worktree created inside "
+            "`*-backup`) is told to merge its work or file it for the no-value vote "
+            f"(`{VOTE_REQUEST_LINE}`), since no backup is kept; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
             "nested. While the OPEN pool is over `branches.wip.cap` (block mode), starting new "
             "work is refused too: any Agent/Task dispatch and a new plan "
@@ -433,8 +539,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             ),
             AcceptanceTest(
                 title="an uncited kept branch is named at creation",
-                command="bash -n -c 'git switch -c acceptance-kept-new'",
-                dispatch_as_bash=True,
+                command="git switch -c acceptance-kept-new",
                 description=(
                     "A branch vote 3 kept (a completion record) whose work is not yet cited "
                     "to a plan task or issue is named as 'kept, no completion work' with the "
@@ -446,32 +551,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     r"acceptance-kept-probe: kept, no completion work",
                     r"branch-reject cite acceptance-kept-probe",
                 ],
-                safety_notes=(
-                    "bash -n -c only parses the command. Setup writes one scratch branch and "
-                    "one completion record bound to its tip (a record with no tip names no work, so it is "
-                    "read as ended); cleanup points the branch at HEAD and deletes it with -d"
-                ),
-                setup_commands=[
-                    "git branch acceptance-kept-probe "
-                    '"$(git commit-tree "HEAD^{tree}" -p HEAD -m acceptance-kept-probe)"',
-                    'd="$(git rev-parse --path-format=absolute --git-common-dir)/../'
-                    'untracked/branch-reject-state/completions" && mkdir -p "$d" && '
-                    't="$(git rev-parse refs/heads/acceptance-kept-probe)" && '
-                    'printf \'%s\' \'{"schema": 1, "verdict_id": "ace00000000000000000000000004a44", '
-                    '"branch": "acceptance-kept-probe", "tip": "\'"$t"\'", '
-                    '"commits": ["\'"$t"\'"], "remote": "", "recorded_at": '
-                    '\'"$(date +%s)"\', "citation": "", "extended_at": null, '
-                    '"extension_reason": ""}\' > "$d/ace00000000000000000000000004a44.json"',
-                ],
-                cleanup_commands=[
-                    'rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/../'
-                    'untracked/branch-reject-state/completions/ace00000000000000000000000004a44.json"',
-                    "git branch -f acceptance-kept-probe HEAD",
-                    "git branch -d acceptance-kept-probe",
-                ],
+                safety_notes="Never run: the harness cannot produce it",
                 test_type=TestType.ADVISORY,
-                recommended_model=RecommendedModel.HAIKU,
-                requires_main_thread=False,
+                harness_cannot_produce=(
+                    "A kept branch must hold unmerged work, which real cleanup cannot remove "
+                    "under the ancestry-only delete rule. Covered by the TestKeptBranches "
+                    "unit tests"
+                ),
             ),
             AcceptanceTest(
                 title="a named branch is refused in a single-branch repository",

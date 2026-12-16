@@ -1,16 +1,18 @@
-"""Creating a name that is never a work branch cannot raise the work count.
+"""Only the default branch is a free name to create; every other name counts toward the cap.
 
 `git branch -f main main` in a checkout with no local `main` (a CI pull-request
-checkout is detached) creates `refs/heads/main`. The default branch, an exempt
-name and a protected name are never counted as open work, so the cap and
-dormancy have nothing to say about creating one; denying it blocked the
-playbook's own probe whenever the repository sat at the cap.
+checkout is detached) creates `refs/heads/main`: denying it blocked the
+playbook's own probe whenever the repository sat at the cap. An exempt, line,
+bot-owned or protected name an agent creates is counted like any other (a release
+authorisation, applied by the creation guard, is the one exemption).
 """
 
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_creation import creation_verdict
@@ -57,9 +59,22 @@ def test_a_work_branch_at_the_cap_is_still_denied(tmp_path: Path) -> None:
     assert verdict.decision == "deny", verdict
 
 
-def test_an_exempt_name_at_the_cap_is_allowed(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "extra, name",
+    [
+        ({"exempt": ["users/*"]}, "users/me"),
+        ({"integration_lines": ["epic/*"]}, "epic/big"),
+        ({"bot_owned": ["dependabot/*"]}, "dependabot/npm"),
+        ({}, "develop"),
+        ({}, "trunk"),
+    ],
+)
+def test_a_never_work_name_an_agent_creates_at_the_cap_is_denied(
+    tmp_path: Path, extra: dict[str, list[str]], name: str
+) -> None:
+    """Creating an exempt, line, bot-owned or protected name is counted, not a free pass."""
     repo = _repo_at_cap(tmp_path, cap=2)
     config = BranchesConfig.model_validate(
-        {"wip": {"cap": 2}, "default": "main", "exempt": ["release/*"]}
+        {"wip": {"cap": 2, "creation_grace": 0}, "default": "main", **extra}
     )
-    assert creation_verdict(repo, config, "release/9.9.9").decision == "allow"
+    assert creation_verdict(repo, config, name).decision == "deny"

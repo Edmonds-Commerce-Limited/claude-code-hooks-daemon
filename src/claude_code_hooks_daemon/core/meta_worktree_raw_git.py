@@ -19,6 +19,7 @@ import logging
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.core.ref_names import branch_of_ref
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, git_invocations
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
@@ -74,9 +75,9 @@ def _is_meta_worktree_checkout(directory: Path, spec: MetaWorktreeSpec) -> bool:
 
 
 def _refspec_destination(refspec: str) -> str:
-    """The ref a push refspec writes to, without ``+`` or ``refs/heads/``."""
+    """The ref a push refspec writes to: its branch name when it names one, else the ref."""
     destination = refspec.lstrip("+").rsplit(":", 1)[-1]
-    return destination.removeprefix("refs/heads/")
+    return branch_of_ref(destination) or destination
 
 
 def _push_names_branch(run: GitInvocation, branch: str) -> bool:

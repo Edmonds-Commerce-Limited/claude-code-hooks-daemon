@@ -17,7 +17,9 @@ import pytest
 from claude_code_hooks_daemon.core.worktree_reaping import RunGit
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
-pytestmark = pytest.mark.usefixtures("default_branch_is_main", "listed_paths_exist")
+pytestmark = pytest.mark.usefixtures(
+    "default_branch_is_main", "listed_paths_exist", "worktree_record_holds_no_unique_commit"
+)
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _LISTING = """worktree /repo
@@ -53,6 +55,8 @@ class _FakeGit:
         self._listing = listing
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        # An automatic removal leads with a `-c <setting>` pair; the fake reads the subcommand.
+        args = args[2:] if args[:1] == ("-c",) else args
         self.calls.append(args)
         dirty = "agent-dirty-2" in str(cwd)
         if args[0] == "worktree" and args[1] == "list":
@@ -139,6 +143,25 @@ def git() -> _FakeGit:
     return _FakeGit()
 
 
+@pytest.fixture
+def branch_deletes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Branch deletes the reap asked for.
+
+    A branch goes through the one delete decision and its conditional executor, which
+    read the real repository; the fake git here has none, so the seam is recorded.
+    """
+    deleted: list[str] = []
+
+    def _record(repo_root: Path, branch: str) -> str | None:
+        deleted.append(branch)
+        return None
+
+    monkeypatch.setattr(
+        "claude_code_hooks_daemon.core.worktree_reaping.decided_branch_delete", _record
+    )
+    return deleted
+
+
 class TestTheDefaultChangesNothing:
     def test_no_worktree_or_branch_is_removed_without_the_flag(
         self, git: _FakeGit, capsys: pytest.CaptureFixture[str]
@@ -179,19 +202,21 @@ class TestActingRequiresTheFlag:
         _reap(_args(reap=True), run_fn=git)
         assert not any("agent-dirty-2" in " ".join(call) for call in git.mutations)
 
-    def test_its_branch_goes_too(self, git: _FakeGit, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_its_branch_goes_too(
+        self, git: _FakeGit, branch_deletes: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
         _reap(_args(reap=True), run_fn=git)
-        assert any(call[0] == "branch" and "-d" in call for call in git.mutations)
+        assert "agent-clean-1" in branch_deletes
 
     def test_a_branch_another_worktree_still_holds_is_kept(
-        self, capsys: pytest.CaptureFixture[str]
+        self, branch_deletes: list[str], capsys: pytest.CaptureFixture[str]
     ) -> None:
         shared = _LISTING + (
             "\nworktree /elsewhere/hidden\nHEAD ddd\nbranch refs/heads/agent-clean-1\n"
         )
         git = _FakeGit(shared)
         _reap(_args(reap=True), run_fn=git)
-        assert not any(call[0] == "branch" and "-d" in call for call in git.mutations)
+        assert "agent-clean-1" not in branch_deletes
         assert "kept the branch agent-clean-1" in capsys.readouterr().out
 
     def test_the_audit_line_names_the_proof_the_removal_rested_on(
@@ -253,6 +278,7 @@ class _RefusingGit(_FakeGit):
         self._failure = subprocess.CompletedProcess([], returncode, "", stderr)
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        args = args[2:] if args[:1] == ("-c",) else args
         if args[0] == "worktree" and args[1] == "remove":
             self.calls.append(args)
             return self._failure
@@ -307,12 +333,11 @@ class TestTheWorktreeIsAddressedWhereGitSaidItIs:
         assert "/repo/.claude/worktrees/agent-clean-1" not in out
 
     def test_the_branch_deleted_is_the_one_the_worktree_had_checked_out(
-        self, capsys: pytest.CaptureFixture[str]
+        self, branch_deletes: list[str], capsys: pytest.CaptureFixture[str]
     ) -> None:
         git = _FakeGit(listing=_UNTRACKED_ROOT_LISTING)
         _reap(_args(reap=True), run_fn=git)
-        deleted = [call for call in git.mutations if call[0] == "branch"]
-        assert [call[-1] for call in deleted] == ["wip/renamed-branch"]
+        assert branch_deletes == ["wip/renamed-branch"]
 
 
 class TestARepositoryWithNoAgentWorktrees:

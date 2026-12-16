@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-import warnings
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -54,7 +54,7 @@ from claude_code_hooks_daemon.daemon.playbook_harness import (
     wrapper_unreachable_reason,
 )
 from claude_code_hooks_daemon.daemon.server import NoDaemonIdentity, daemon_socket_identity
-from tests.acceptance.conftest import wrapper_subprocess_env
+from tests.acceptance.playbook_fixture import PrivateDaemon, build_fixture_repo, private_daemon
 from tests.load_scaling import scaled_seconds
 from tests.usage_ceiling import exempt_from_usage_ceiling
 
@@ -72,12 +72,12 @@ class _DaemonUnreachable(Exception):
 class _EnvironmentBlocked(str):
     """A probe the repository's branch state refused before its handler spoke.
 
-    Listed in a warning, never scored: see ``environment_blocked``.
+    Impossible against the fixture, which is why the gate scores it as a
+    failure: see ``environment_blocked``.
     """
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-HOOKS_DIR = REPO_ROOT / ".claude" / "hooks"
 DAEMON_CLI = REPO_ROOT / "bin" / "hooks-daemon"
 
 #: Generous next to a hook dispatch: this subprocess imports every handler
@@ -95,18 +95,36 @@ _RUN_ID = uuid.uuid4().hex[:8]
 #: event string so an event the harness has no wrapper for fails loudly here
 #: instead of silently running nothing.
 _WRAPPERS = {
-    "PreToolUse": HOOKS_DIR / "pre-tool-use",
-    "PostToolUse": HOOKS_DIR / "post-tool-use",
+    "PreToolUse": "pre-tool-use",
+    "PostToolUse": "post-tool-use",
 }
 
 
-#: `daemon_running`/`daemon_socket` (socket discovery + Plan 00371 staleness
-#: check) live in tests/acceptance/conftest.py, shared across every
-#: acceptance file that dispatches through the live daemon socket.
+#: This file does not use the shared `daemon_running`/`daemon_socket` fixtures:
+#: those find the CHECKOUT's daemon, whose HEAD and branch pool are exactly what
+#: a probe's verdict must not depend on. It starts its own, rooted at a fixture.
 
 
 @pytest.fixture(scope="module")
-def playbook(daemon_running: None) -> list[dict]:
+def fixture_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The repository every probe is judged in: built here, never the checkout.
+
+    HEAD, the branch pool and the ledgers a handler consults are this
+    repository's own, so a probe's verdict cannot depend on whether the suite
+    runs on a detached release lane or against a pool at its cap.
+    """
+    return build_fixture_repo(tmp_path_factory.mktemp("playbook") / "fixture", REPO_ROOT)
+
+
+@pytest.fixture(scope="module")
+def private(fixture_root: Path) -> Iterator[PrivateDaemon]:
+    """A daemon guarding the fixture, running this checkout's source."""
+    with private_daemon(fixture_root, REPO_ROOT / "src") as daemon:
+        yield daemon
+
+
+@pytest.fixture(scope="module")
+def playbook() -> list[dict]:
     """Every block, from the production generator.
 
     Generated into memory rather than read from `untracked/playbook.md`: that
@@ -128,23 +146,25 @@ def playbook(daemon_running: None) -> list[dict]:
 
 @pytest.fixture(scope="module")
 def partitioned(
-    playbook: list[dict], daemon_socket: Path
+    playbook: list[dict], fixture_root: Path, private: PrivateDaemon
 ) -> tuple[list[ExecutableProbe], list[SkippedProbe]]:
-    """Plan against the project the answering daemon guards, as it says itself.
+    """Plan against the fixture the private daemon guards, as it says itself.
 
-    A linked worktree's own daemon guards the worktree, not the main checkout,
-    so a `$MAIN_CHECKOUT_DIR` probe is skipped there (see `plan_probe`).
+    The fixture is its own main checkout, so a `$MAIN_CHECKOUT_DIR` probe
+    resolves to it and is judged rather than skipped (see `plan_probe`).
     """
-    identity = daemon_socket_identity(daemon_socket)
+    identity = daemon_socket_identity(private.socket_path)
     if isinstance(identity, NoDaemonIdentity):
         pytest.fail(
-            f"the daemon on {daemon_socket} did not say which project it guards: "
+            f"the daemon on {private.socket_path} did not say which project it guards: "
             f"{identity.reason}"
         )
-    return split_playbook(playbook, REPO_ROOT, daemon_root=Path(identity.project_root))
+    return split_playbook(playbook, fixture_root, daemon_root=Path(identity.project_root))
 
 
-def _dispatch(probe: ExecutableProbe, env: dict[str, str]) -> tuple[str, str, str | None]:
+def _dispatch(
+    probe: ExecutableProbe, env: dict[str, str], root: Path
+) -> tuple[str, str, str | None]:
     """Send one probe to the production wrapper; return (decision, text, error).
 
     Both the SUBPROCESS and the EVENT are rooted at the repository: the wrapper
@@ -164,7 +184,7 @@ def _dispatch(probe: ExecutableProbe, env: dict[str, str]) -> tuple[str, str, st
     shell blocks is what exposed the cost — see `build_event`, which now owns
     the choice so this caller cannot make it wrongly.
     """
-    wrapper = _WRAPPERS[probe.event_type]
+    wrapper = root / ".claude" / "hooks" / _WRAPPERS[probe.event_type]
     event = build_event(probe, _RUN_ID)
     with exempt_from_usage_ceiling(str(event["session_id"])):
         result = subprocess.run(
@@ -172,7 +192,7 @@ def _dispatch(probe: ExecutableProbe, env: dict[str, str]) -> tuple[str, str, st
             input=json.dumps(event),
             capture_output=True,
             text=True,
-            cwd=str(REPO_ROOT),
+            cwd=str(root),
             timeout=PROBE_DISPATCH_TIMEOUT_SECONDS,
             check=False,
             env=env,
@@ -194,7 +214,7 @@ def _dispatch(probe: ExecutableProbe, env: dict[str, str]) -> tuple[str, str, st
     return response_decision(payload), response_text(payload), daemon_error(payload)
 
 
-def _is_removable_probe_target(target: Path) -> bool:
+def _is_removable_probe_target(target: Path, root: Path) -> bool:
     """Only ever clear a path the probe itself is entitled to own.
 
     The harness deletes a leftover target so a PreToolUse event is not
@@ -205,12 +225,12 @@ def _is_removable_probe_target(target: Path) -> bool:
     playbook's own path. Never the human scratch directory (Plan 00422 N11),
     where a delete could take an agent's working notes.
     """
-    probe_root = REPO_ROOT / ProjectPath.ACCEPTANCE_DIR
+    probe_root = root / ProjectPath.ACCEPTANCE_DIR
     temp_root = Path(tempfile.gettempdir())
     return target.is_relative_to(probe_root) or target.is_relative_to(temp_root)
 
 
-def _perform(actions: list[FixtureAction]) -> None:
+def _perform(actions: list[FixtureAction], root: Path) -> None:
     """Establish (or clear) a probe's fixtures, as plain filesystem calls.
 
     No shell. `vet_probe_commands` has already translated each declared command
@@ -220,7 +240,7 @@ def _perform(actions: list[FixtureAction]) -> None:
     is closed: a shape nobody has mapped to an operation is a shape nobody runs.
     """
     for action in actions:
-        if not _is_removable_probe_target(action.path):
+        if not _is_removable_probe_target(action.path, root):
             raise AssertionError(f"vetting let through an out-of-bounds path: {action.path}")
         if action.kind == "mkdir":
             action.path.mkdir(parents=True, exist_ok=True)
@@ -237,7 +257,7 @@ def _perform(actions: list[FixtureAction]) -> None:
 
 
 def _run_probe(
-    probe: ExecutableProbe, env: dict[str, str]
+    probe: ExecutableProbe, env: dict[str, str], root: Path
 ) -> str | InconclusiveProbe | _EnvironmentBlocked | None:
     """Dispatch one probe, making the world match what its event claims.
 
@@ -248,9 +268,9 @@ def _run_probe(
     created: Path | None = None
     target = Path(probe.file_path) if probe.file_path else None
 
-    _perform(probe.setup_actions)
+    _perform(probe.setup_actions, root)
 
-    if target is not None and _is_removable_probe_target(target):
+    if target is not None and _is_removable_probe_target(target, root):
         if probe.requires_existing_file:
             target.parent.mkdir(parents=True, exist_ok=True)
             content = probe.tool_input.get("content") or probe.tool_input.get("new_string") or ""
@@ -261,7 +281,7 @@ def _run_probe(
             # clobber rather than the new write the event claims.
             target.unlink()
     try:
-        decision, text, error = _dispatch(probe, env)
+        decision, text, error = _dispatch(probe, env, root)
         if error is not None:
             return f"the daemon rejected the event, so no handler ran: {error}"
         blocked = environment_blocked(probe, decision, text)
@@ -280,7 +300,7 @@ def _run_probe(
         # Measured, not hypothetical — #148 passed on an `authored.py` a human
         # left in the fixture tree two days earlier, because `lint_on_edit._is_lintable`
         # ends at `Path(file_path).exists()` and does not care who wrote it.
-        _perform(probe.cleanup_actions)
+        _perform(probe.cleanup_actions, root)
 
 
 class TestThePlaybookIsReachable:
@@ -327,7 +347,8 @@ class TestTheDeclaredProbesBehaveAsDeclared:
     def test_every_executable_probe_matches_its_expected_decision_and_reason(
         self,
         partitioned: tuple[list[ExecutableProbe], list[SkippedProbe]],
-        daemon_socket: Path,
+        fixture_root: Path,
+        private: PrivateDaemon,
     ) -> None:
         """The gate: dispatch all of them, report every mismatch at once.
 
@@ -338,19 +359,19 @@ class TestTheDeclaredProbesBehaveAsDeclared:
         have read as a real defect.
         """
         executable, _ = partitioned
-        env = wrapper_subprocess_env(daemon_socket)
+        env = private.wrapper_env()
         failures = []
         inconclusive: list[InconclusiveProbe] = []
         branch_state: list[str] = []
         for probe in executable:
             try:
-                outcome = _run_probe(probe, env)
+                outcome = _run_probe(probe, env, fixture_root)
             except _DaemonUnreachable as unreachable:
                 pytest.fail(
                     f"The wrapper could not reach a daemon, so probe "
                     f"#{probe.test_number} judged nothing and neither would any "
                     f"probe after it: {unreachable}. The socket these fixtures "
-                    f"resolved and passed to it was {daemon_socket}."
+                    f"resolved and passed to it was {private.socket_path}."
                 )
             if isinstance(outcome, InconclusiveProbe):
                 inconclusive.append(outcome)
@@ -359,13 +380,10 @@ class TestTheDeclaredProbesBehaveAsDeclared:
             elif outcome is not None:
                 failures.append(f"#{probe.test_number} {probe.handler_name}: {outcome}")
 
-        if branch_state:
-            warnings.warn(
-                f"{len(branch_state)} probe(s) were refused by the repository's branch "
-                "state before their handler answered, so they were not scored:\n"
-                + "\n".join(branch_state),
-                stacklevel=1,
-            )
+        # The fixture holds one branch on an attached HEAD, so a branch-state
+        # refusal here is a defect in the fixture, never a fact about the
+        # checkout: it is scored as a failure rather than waved through.
+        failures.extend(branch_state)
         assert not failures, (
             f"{len(failures)} of {len(executable)} declared probes did not "
             "behave as the playbook says:\n" + "\n".join(failures)

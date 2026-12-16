@@ -7,7 +7,8 @@ loose files deleted with the entry, when nothing about it can be lost:
 
 - no branch is checked out (a branch is ``branch-sweep``'s to remove once merged);
 - its HEAD commit, and every commit its HEAD reflog names, is reachable from a shared
-  ref, so no commit goes with the record (the reflog is deleted with it);
+  ref, so no commit goes with the record (the reflog is deleted with it); a
+  remote-tracking ref counts only at the tip the live remote confirmed;
 - git has not locked it (``git worktree lock``);
 - no tracked file has a staged or unstaged change, and none is a gitlink (whose state
   ``status`` does not report);
@@ -20,10 +21,10 @@ permanently with the entry, and the daemon's own runtime stores in it are regene
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -35,6 +36,20 @@ from claude_code_hooks_daemon.utils.git_repo import GitResult
 
 #: Runs git in the worktree: ``run("status", ...)``.
 WorktreeGit = Callable[..., GitResult]
+
+
+class ReflogGitResult(Protocol):
+    """The two fields the reflog question reads off a finished git command."""
+
+    @property
+    def returncode(self) -> int: ...
+
+    @property
+    def stdout(self) -> str: ...
+
+
+#: Runs git in the worktree for the reflog question; ``worktree-reap``'s runner fits too.
+ReflogGit = Callable[..., ReflogGitResult]
 #: Whether git has locked the worktree record in a directory; raises ``OSError`` if unreadable.
 LockReader = Callable[[Path], bool]
 
@@ -42,6 +57,7 @@ LockReader = Callable[[Path], bool]
 _REFLOG_BATCH: Final[int] = 500
 
 _HEADS: Final[str] = "refs/heads/"
+_REMOTES: Final[str] = "refs/remotes/"
 _SHORT_SHA: Final[int] = 12
 _GITLINK_MODE: Final[str] = "160000 "
 #: Ref namespaces git stores in the worktree's own record, so they go when it is pruned.
@@ -88,32 +104,62 @@ POINTER_HOLD: Final[str] = (
 )
 
 
-def _reflog_hold(run: WorktreeGit) -> str:
-    """A hold when a commit only the worktree's HEAD reflog keeps would go with its record."""
+def unheld_reflog_commit(run: ReflogGit) -> str | None:
+    """The newest commit only the worktree's HEAD reflog holds, "" when none, None if unreadable.
+
+    The reflog is deleted with the worktree's record, so such a commit goes with it. The
+    scratch sweep's release and ``worktree-reap`` (#677) both ask this one question.
+    """
+    return _reflog_scan(run)[0]
+
+
+def _reflog_scan(run: ReflogGit, not_holders: Sequence[str] = ()) -> tuple[str | None, str]:
+    """:func:`unheld_reflog_commit`'s answer, and which read failed when it is None.
+
+    ``not_holders`` are full ref names that do not count as holders.
+    """
     reflog = run("log", "-g", "--format=%H", "HEAD")
     if reflog.returncode != 0:
-        return UNREADABLE_HOLD.format(what="log -g HEAD")
+        return None, "log -g HEAD"
     shas = list(dict.fromkeys(line for line in reflog.stdout.split() if line))
     # The runner takes arguments only, so the commits go in bounded batches: one command
     # line holding every entry of a long reflog could overflow the OS argument limit.
     # The reflog is newest first, so the first batch with a loss names the newest tip.
     for start in range(0, len(shas), _REFLOG_BATCH):
         batch = shas[start : start + _REFLOG_BATCH]
-        lost = _unreachable(run, batch)
+        lost = _unreachable(run, batch, not_holders)
         if lost is None:
-            return UNREADABLE_HOLD.format(what="rev-list of the HEAD reflog")
+            return None, "rev-list of the HEAD reflog"
         if lost:
-            return REFLOG_HOLD.format(sha=lost[0][:_SHORT_SHA])
+            return lost[0], ""
+    return "", ""
+
+
+def _reflog_hold(run: WorktreeGit, not_holders: Sequence[str]) -> str:
+    """A hold when a commit only the worktree's HEAD reflog keeps would go with its record."""
+    lost, failed = _reflog_scan(run, not_holders)
+    if lost is None:
+        return UNREADABLE_HOLD.format(what=failed)
+    if lost:
+        return REFLOG_HOLD.format(sha=lost[:_SHORT_SHA])
     return ""
 
 
-def _unreachable(run: WorktreeGit, shas: list[str]) -> list[str] | None:
+def _unreachable(
+    run: ReflogGit, shas: list[str], not_holders: Sequence[str] = ()
+) -> list[str] | None:
     """The commits among ``shas`` no shared ref reaches, newest first; None when unreadable.
 
     A reflog entry whose object is gone holds nothing that could be lost, so it is
-    dropped; any other failure of git is unreadable.
+    dropped; any other failure of git is unreadable. ``not_holders`` are full ref names
+    that do not count as holders.
     """
-    command = ("--not", *(f"--exclude={prefix}*" for prefix in _PER_WORKTREE_REFS), "--all")
+    command = (
+        "--not",
+        *(f"--exclude={prefix}*" for prefix in _PER_WORKTREE_REFS),
+        *(f"--exclude={ref}" for ref in not_holders),
+        "--all",
+    )
     unheld = run("rev-list", *shas, *command)
     if unheld.returncode == 0:
         return unheld.stdout.split()
@@ -122,7 +168,20 @@ def _unreachable(run: WorktreeGit, shas: list[str]) -> list[str] | None:
         return None
     if not present:
         return []
-    return _unreachable(run, present)
+    return _unreachable(run, present, not_holders)
+
+
+def _stale_tracking_refs(run: WorktreeGit, live_tracking: Mapping[str, str]) -> list[str] | None:
+    """The remote-tracking refs not at a live-verified tip; None when they cannot be listed."""
+    listing = run("for-each-ref", "--format=%(objectname) %(refname)", _REMOTES)
+    if listing.returncode != 0:
+        return None
+    stale: list[str] = []
+    for line in listing.stdout.splitlines():
+        sha, _, ref = line.partition(" ")
+        if ref and live_tracking.get(ref) != sha:
+            stale.append(ref)
+    return stale
 
 
 def _lock_present(admin: Path) -> bool:
@@ -138,11 +197,19 @@ def _lock_present(admin: Path) -> bool:
     return True
 
 
-def worktree_hold(run: WorktreeGit, read_lock: LockReader = _lock_present) -> str:
+def worktree_hold(
+    run: WorktreeGit,
+    read_lock: LockReader = _lock_present,
+    *,
+    live_tracking: Mapping[str, str],
+) -> str:
     """What holds the worktree ``run`` operates in, or ``""`` when the sweep may release it.
 
     ``read_lock`` answers whether git has locked a worktree record; one that raises
-    ``OSError`` (a lock state that cannot be read) holds the worktree.
+    ``OSError`` (a lock state that cannot be read) holds the worktree. ``live_tracking``
+    maps each remote-tracking ref the live remote confirmed to its sha: any other
+    tracking ref, or one at another sha, holds nothing, because a later pruning fetch
+    deletes it and whatever only it held.
     """
     head = run("symbolic-ref", "-q", "HEAD")
     if head.returncode == 0:
@@ -162,16 +229,21 @@ def worktree_hold(run: WorktreeGit, read_lock: LockReader = _lock_present) -> st
     sha = revision.stdout.strip()
     if revision.returncode != 0 or not sha:
         return UNREADABLE_HOLD.format(what="rev-parse HEAD")
+    stale = _stale_tracking_refs(run, live_tracking)
+    if stale is None:
+        return UNREADABLE_HOLD.format(what=f"for-each-ref {_REMOTES}")
     holders = run("for-each-ref", "--contains", sha, "--format=%(refname)")
     if holders.returncode != 0:
         return UNREADABLE_HOLD.format(what="for-each-ref --contains")
     # Run on the worktree's record, git also lists the refs kept inside it, which the prune
     # deletes with the record: only a shared ref keeps the commit.
+    not_holding = set(stale)
     if not any(
-        ref and not ref.startswith(_PER_WORKTREE_REFS) for ref in holders.stdout.splitlines()
+        ref and not ref.startswith(_PER_WORKTREE_REFS) and ref not in not_holding
+        for ref in holders.stdout.splitlines()
     ):
         return UNHELD_HEAD_HOLD.format(sha=sha[:_SHORT_SHA])
-    unheld = _reflog_hold(run)
+    unheld = _reflog_hold(run, stale)
     if unheld:
         return unheld
     status = run("status", "--porcelain=v1", "-z", "--untracked-files=no")

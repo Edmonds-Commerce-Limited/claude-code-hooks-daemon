@@ -156,6 +156,14 @@ class TestBatchReflogs:
             "b/c": (ReflogEntry(1500, ""),),
         }
 
+    def test_a_selector_may_carry_the_entry_commit(self) -> None:
+        sha = "a" * 40
+        out = _Out(0, f"refs/heads/a@{{1000}} {sha}\tbranch: Created from m\n")
+        assert parse_reflogs(out) == {"a": (ReflogEntry(1000, "branch: Created from m", sha),)}
+
+    def test_args_ask_for_the_entry_commit(self) -> None:
+        assert "--format=%gD %H%x09%gs" in reflogs_args(["a"])
+
     def test_a_ref_with_no_entries_is_absent(self) -> None:
         assert parse_reflogs(_Out(0, "")) == {}
 

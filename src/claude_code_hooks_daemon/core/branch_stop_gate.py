@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
@@ -32,7 +32,16 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
 )
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
-from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
+from claude_code_hooks_daemon.core.branch_open_pr_record import (
+    OPEN_PR_RECORD_FILENAME,
+    read_open_pr_record,
+)
+from claude_code_hooks_daemon.core.branch_stop_guard import (
+    FilingOutcome,
+    StopCheck,
+    StopFinding,
+    judge_stop,
+)
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_load import (
@@ -43,6 +52,9 @@ from claude_code_hooks_daemon.utils.session_load import (
 )
 from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
 from claude_code_hooks_daemon.utils.transcript_tail import subagents_dir
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.branch_removal_request import FiledRemoval
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +80,7 @@ _WORKTREES_KEY: Final[str] = "worktrees_last"
 _UNPUSHED_KEY: Final[str] = "unpushed"
 _UNPUSHED_RECORD: Final[str] = "left unpushed"
 _UNPUSHED_TRUTH: Final[str] = (
-    "The work is intact locally; what is missing is a push, or a branch-park with a reason."
+    "The work is intact locally; what is missing is a merge, or a branch-park with a reason."
 )
 #: State key: the branches the last stop let through as in flight with a live agent.
 _IN_FLIGHT_KEY: Final[str] = "in_flight"
@@ -421,6 +433,53 @@ def _without_cited_over_cap(
     return [f for f in blocking if f.check != StopCheck.OVER_CAP]
 
 
+def file_removal(repo: Path, branches: BranchesConfig, name: str) -> FiledRemoval:
+    """File ``name`` for the removal vote; imported late so handler discovery stays light.
+
+    ``branch_removal_request`` imports ``branch_reject``, which discovery must not load.
+    """
+    from claude_code_hooks_daemon.core import branch_removal_request
+
+    return branch_removal_request.file_removal(repo, branches, name)
+
+
+def _removal_filer(repo: Path, branches: BranchesConfig) -> Callable[[str], FilingOutcome]:
+    """The stopping sub-agent's way to file a branch for the removal vote (Plan 00665 F1).
+
+    Filing stores a request and deletes nothing. A refusal or a fact git cannot read is an
+    outcome, not an error: the guard then keeps its push finding for that branch.
+    """
+
+    def file_branch(name: str) -> FilingOutcome:
+        from claude_code_hooks_daemon.core.branch_removal_request import RemovalNotFiled
+
+        try:
+            filed = file_removal(repo, branches, name)
+        except RemovalNotFiled as exc:
+            return FilingOutcome(False, str(exc))
+        verb = "already on file" if filed.already_filed else f"vote {filed.vote} filed"
+        return FilingOutcome(
+            True,
+            f"{verb} for the no-value removal vote (request {', '.join(n[:8] for n in filed.nonces)});"
+            " nothing is pushed or deleted before the vote ends",
+        )
+
+    return file_branch
+
+
+def _unjudged_line(reason: str) -> str:
+    """The context line for a stop the guard could not fully judge (N652).
+
+    A guard that cannot judge allows the stop: holding a session on the guard's own
+    failure would trap it. The allowance is stated, with its reason, never silent.
+    """
+    return (
+        f"Branch stop guard: some branches could not be judged ({reason}); the stop is "
+        "allowed rather than held on a failure to judge, so check `git branch -vv` and "
+        "`git status` yourself"
+    )
+
+
 def decide_stop(
     repo: Path,
     branches: BranchesConfig,
@@ -458,7 +517,7 @@ def decide_stop(
             reason="branch_stop_guard: the branches cannot be listed, so none can be judged; "
             "the stop is allowed rather than held on a git failure",
         )
-        return allow
+        return StopDecision(None, (_unjudged_line(f"the branches cannot be listed ({exc})"),))
     judgement = judge_stop(
         repo,
         inventory,
@@ -467,6 +526,8 @@ def decide_stop(
         agent_id=agent_id,
         handoff=handoff,
         agent_cwd=agent_cwd,
+        file_removal=_removal_filer(repo, branches) if agent_id is not None else None,
+        handed=read_open_pr_record(untracked / OPEN_PR_RECORD_FILENAME, now=now),
     )
     state_file = state_path(untracked, session_id, STATE_KIND, agent_id or _MAIN_KEY)
     state = read_state(state_file)
@@ -499,10 +560,12 @@ def decide_stop(
     if branches.stop_guard.mode != "warn" and blocks < MAX_STOP_BLOCKS:
         blocking = _without_cited_over_cap(blocking, waiting_headlines)
     context: list[str] = [
-        f"Branch left behind (advisory): {f.branch}: {f.check.value}"
-        + (f" ({f.note})" if f.note else "")
+        f"Branch {'handed over' if f.check == StopCheck.HANDED_TO_PR else 'left behind (advisory)'}"
+        f": {f.branch}: {f.check.value}" + (f" ({f.note})" if f.note else "")
         for f in advisory
     ]
+    if judgement.incomplete:
+        context.append(_unjudged_line(judgement.incomplete_reason or "it did not finish"))
     context.extend(_in_flight_line(name, agents) for name, agents in flying.items())
     state_changed = _record_in_flight(state, flying)
     reason: str | None = None

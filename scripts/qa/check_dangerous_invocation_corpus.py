@@ -41,7 +41,9 @@ Exit codes:
 from __future__ import annotations
 
 import json
+import shutil
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -118,8 +120,45 @@ def _text(row: dict[str, object], key: str) -> str:
     return "" if value is None else str(value).strip()
 
 
-def real_chain_verdict() -> VerdictFn:
+#: The branch the fixture repo checks out, so guards that read HEAD see a branch.
+_FIXTURE_BRANCH: Final[str] = "work/corpus-fixture"
+#: The fixture's origin: the project context requires one, and it is never contacted.
+_FIXTURE_ORIGIN: Final[str] = "https://example.invalid/fixture.git"
+
+
+def attached_fixture_repo(parent: Path, source_root: Path = _REPO_ROOT) -> Path:
+    """Build a repo under ``parent`` that carries ``source_root``'s daemon config and
+    has a branch checked out, and return its path.
+
+    The chain is judged here rather than in the checkout running the check: some
+    guards read HEAD, and a CI checkout is detached, so a verdict taken there would
+    describe the runner's checkout instead of the daemon.
+    """
+    from claude_code_hooks_daemon.utils.git_repo import run_git
+
+    repo = parent / "repo"
+    (repo / ".claude").mkdir(parents=True)
+    shutil.copy(source_root / ".claude" / "hooks-daemon.yaml", repo / ".claude")
+    env = {"HOME": str(repo), "GIT_CEILING_DIRECTORIES": str(parent), "GIT_CONFIG_NOSYSTEM": "1"}
+    identity = ("-c", "user.name=corpus", "-c", "user.email=corpus@example.invalid")
+    for step in (
+        ("init", "-q", "-b", "main"),
+        ("add", "."),
+        ("commit", "-q", "-m", "seed"),
+        ("remote", "add", "origin", _FIXTURE_ORIGIN),
+        ("switch", "-q", "-c", _FIXTURE_BRANCH),
+    ):
+        result = run_git(repo, *identity, *step, env=env)
+        if result.returncode != 0:
+            raise RuntimeError(f"fixture repo: git {step[0]} failed: {result.stderr.strip()}")
+    return repo
+
+
+def real_chain_verdict(repo_root: Path = _REPO_ROOT) -> VerdictFn:
     """Build the project's REAL configured chain and return a verdict function.
+
+    ``repo_root`` is the repository the chain reads its config and HEAD from; a
+    test passes a fixture repo so the verdict never depends on the checkout's HEAD.
 
     Deliberately the configured set rather than the defaults: a corpus scored
     against default-enabled handlers would describe a daemon nobody runs.
@@ -134,7 +173,7 @@ def real_chain_verdict() -> VerdictFn:
     from claude_code_hooks_daemon.handlers.registry import HandlerRegistry
     from claude_code_hooks_daemon.utils.usage_pause import synthetic_session_exemption
 
-    config_path = _REPO_ROOT / ".claude" / "hooks-daemon.yaml"
+    config_path = repo_root / ".claude" / "hooks-daemon.yaml"
     if not ProjectContext.is_initialized():
         ProjectContext.initialize(config_path)
     config = Config.model_validate(ConfigLoader.load(config_path))
@@ -144,7 +183,7 @@ def real_chain_verdict() -> VerdictFn:
     registry.register_all(
         router,
         config=_build_handler_config_mapping(config),
-        workspace_root=_REPO_ROOT,
+        workspace_root=repo_root,
         project_languages=config.daemon.languages,
         project_exclude_paths=config.daemon.exclude_paths,
         plan_workflow=config.plan_workflow,
@@ -164,7 +203,7 @@ def real_chain_verdict() -> VerdictFn:
                     "tool_name": "Bash",
                     "tool_input": {"command": command},
                     "session_id": _SESSION_ID,
-                    "cwd": str(_REPO_ROOT),
+                    "cwd": str(repo_root),
                 },
             )
         return outcome.result.decision is not Decision.ALLOW, outcome.decided_by or ""
@@ -270,7 +309,8 @@ def main() -> int:
         if arg == "--corpus" and index + 1 < len(args):
             corpus_path = Path(args[index + 1]).resolve()
 
-    violations = scan(corpus_path, real_chain_verdict())
+    with tempfile.TemporaryDirectory(prefix="corpus-fixture-") as scratch:
+        violations = scan(corpus_path, real_chain_verdict(attached_fixture_repo(Path(scratch))))
     counts = count_rows(corpus_path)
 
     # Keys are spelled out rather than spread from `counts`: the repo-wide

@@ -1,10 +1,10 @@
-"""GitHub #516: a script whose scan cannot finish is denied, never written unjudged.
+"""GitHub #516: a Write or Edit whose scan cannot finish is allowed, with a warning.
 
-The content of a script is not judged again when it runs, and the Bash route's
-literal re-check never reads a Write or Edit. So a scan of authored script
-content that gives up (its deadline passed, a size limit, text it could not
-read, an internal error) has judged nothing, and the guard fails CLOSED.
-The deadline is simulated by setting it in the past.
+The guard's threat model is accidental misuse, not a hostile model, so a scan
+that gives up (its deadline passed, a size limit, text it could not read, an
+internal error) never blocks the write: it is allowed and the agent is told
+what was not judged. For a script the warning also says that its content is not
+judged again when it runs. The deadline is simulated by setting it in the past.
 """
 
 from __future__ import annotations
@@ -20,6 +20,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import shell_expansion
+from claude_code_hooks_daemon.utils.resolution_failure import (
+    LinkUnresolvedError,
+    ResolutionFailedError,
+    UncertainReadRootError,
+    UnscannedWordError,
+)
 
 #: The issue's benign tail: nothing in it reaches a protected file.
 _BENIGN_SCRIPT = (
@@ -32,7 +38,8 @@ _BENIGN_SCRIPT = (
     '  echo "item ${count}: ${item}"\n'
     "done\n"
 )
-_SCRIPT_RULE = "R-SECRET-SCRIPT-AUTHOR"
+_NOT_FULLY_JUDGED = "could NOT fully judge"
+_NOT_JUDGED_AT_RUN = "not judged again when it runs"
 
 
 def _write(path: Path, content: str) -> dict[str, Any]:
@@ -62,46 +69,47 @@ def _verdict(hook_input: dict[str, Any]) -> tuple[str, str, str | None]:
 
 
 class TestAnAuthoredScriptWhoseScanGivesUp:
-    """The script route fails closed on every way its scan can give up."""
+    """Every way the scan can give up allows the write and says what was not judged."""
 
-    def test_the_script_is_allowed_when_judged_in_full(self, tmp_path: Path) -> None:
+    def test_the_script_is_allowed_silently_when_judged_in_full(self, tmp_path: Path) -> None:
         decision, text, _rule = _verdict(_write(tmp_path / "ok.bash", _BENIGN_SCRIPT))
         assert decision == Decision.ALLOW, text
-        assert "could NOT fully judge" not in text
+        assert _NOT_FULLY_JUDGED not in text
 
-    def test_a_passed_deadline_denies_the_write(
+    def test_a_passed_deadline_allows_the_write_with_a_warning(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text, rule = _verdict(_write(tmp_path / "b.bash", _BENIGN_SCRIPT))
-        assert decision == Decision.DENY, text
-        assert rule == _SCRIPT_RULE
-        assert "could NOT fully judge" not in text
+        assert decision == Decision.ALLOW, text
+        assert rule is None
+        assert _NOT_FULLY_JUDGED in text
+        assert "the scan deadline passed" in text
 
-    def test_the_deny_names_the_deadline_and_what_to_do(
+    def test_the_script_warning_says_the_content_is_not_judged_when_run(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         _decision, text, _rule = _verdict(_write(tmp_path / "b.bash", _BENIGN_SCRIPT))
-        assert "the scan deadline passed" in text
-        assert "smaller" in text
-        assert "retry" in text.lower()
-        assert "No protected pattern matched" not in text
+        assert "this script" in text
+        assert _NOT_JUDGED_AT_RUN in text
 
-    def test_a_passed_deadline_denies_an_edit(
+    def test_a_passed_deadline_allows_an_edit_with_a_warning(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text, rule = _verdict(_edit(tmp_path / "b.sh", _BENIGN_SCRIPT))
-        assert decision == Decision.DENY, text
-        assert rule == _SCRIPT_RULE
+        assert decision == Decision.ALLOW, text
+        assert rule is None
+        assert _NOT_JUDGED_AT_RUN in text
 
-    def test_a_passed_deadline_denies_a_shebang_script_without_an_extension(
+    def test_a_shebang_script_without_an_extension_is_warned_about_as_a_script(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text, _rule = _verdict(_write(tmp_path / "run", _BENIGN_SCRIPT))
-        assert decision == Decision.DENY, text
+        assert decision == Decision.ALLOW, text
+        assert _NOT_JUDGED_AT_RUN in text
 
     @pytest.mark.parametrize(
         ("raised", "named"),
@@ -111,7 +119,7 @@ class TestAnAuthoredScriptWhoseScanGivesUp:
             (RuntimeError("synthetic failure"), "an internal error (RuntimeError)"),
         ],
     )
-    def test_every_give_up_on_a_script_denies(
+    def test_every_give_up_on_a_script_allows_with_a_warning(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -123,11 +131,12 @@ class TestAnAuthoredScriptWhoseScanGivesUp:
 
         monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
         decision, text, rule = _verdict(_write(tmp_path / "b.bash", _BENIGN_SCRIPT))
-        assert decision == Decision.DENY, text
-        assert rule == _SCRIPT_RULE
+        assert decision == Decision.ALLOW, text
+        assert rule is None
         assert named in text
+        assert _NOT_JUDGED_AT_RUN in text
 
-    def test_unreadable_brace_quoting_on_a_script_denies_as_not_parsed(
+    def test_unreadable_brace_quoting_on_a_script_warns_it_was_not_parsed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def give_up(*_args: object, **_kwargs: object) -> None:
@@ -135,11 +144,11 @@ class TestAnAuthoredScriptWhoseScanGivesUp:
 
         monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
         decision, text, rule = _verdict(_write(tmp_path / "b.bash", _BENIGN_SCRIPT))
-        assert decision == Decision.DENY, text
-        assert rule == _SCRIPT_RULE
+        assert decision == Decision.ALLOW, text
+        assert rule is None
         assert "could not be parsed" in text
 
-    def test_an_internal_error_on_a_non_script_write_denies_in_file_wording(
+    def test_an_internal_error_on_a_non_script_write_warns_in_file_wording(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def give_up(*_args: object, **_kwargs: object) -> None:
@@ -147,11 +156,53 @@ class TestAnAuthoredScriptWhoseScanGivesUp:
 
         monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
         decision, text, rule = _verdict(_write(tmp_path / "notes.txt", "plain text\n"))
-        assert decision == Decision.DENY, text
-        assert rule != _SCRIPT_RULE
+        assert decision == Decision.ALLOW, text
+        assert rule is None
+        assert _NOT_FULLY_JUDGED in text
         assert "this script" not in text
-        assert "this file" in text
+        assert "this file's path" in text
         assert "an internal error (RuntimeError)" in text
+
+    @pytest.mark.parametrize(
+        "raised",
+        [
+            UnscannedWordError("word", "synthetic"),
+            LinkUnresolvedError("word", "synthetic"),
+            UncertainReadRootError("word", "synthetic"),
+            ResolutionFailedError("synthetic"),
+            shell_expansion.SpanNestingTooDeepError("synthetic"),
+        ],
+        ids=lambda exc: type(exc).__name__,
+    )
+    @pytest.mark.parametrize("make_call", [_write, _edit], ids=["write", "edit"])
+    def test_a_word_the_scan_could_not_place_warns_on_a_script(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        raised: Exception,
+        make_call: Any,
+    ) -> None:
+        def give_up(*_args: object, **_kwargs: object) -> None:
+            raise raised
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
+        decision, text, rule = _verdict(make_call(tmp_path / "b.bash", _BENIGN_SCRIPT))
+        assert decision == Decision.ALLOW, text
+        assert rule is None
+        assert _NOT_FULLY_JUDGED in text
+        assert _NOT_JUDGED_AT_RUN in text
+
+    def test_a_word_the_scan_could_not_place_warns_on_a_non_script_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def give_up(*_args: object, **_kwargs: object) -> None:
+            raise ResolutionFailedError("synthetic")
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", give_up)
+        decision, text, rule = _verdict(_write(tmp_path / "notes.txt", "plain text\n"))
+        assert decision == Decision.ALLOW, text
+        assert rule is None
+        assert "this file's path" in text
 
     def test_a_non_script_write_is_not_scanned_so_a_deadline_cannot_deny_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

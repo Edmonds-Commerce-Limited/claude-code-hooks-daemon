@@ -1,0 +1,69 @@
+# Added at the v3.80.0 release documentation review (Step 7): Plans 00655, 00657
+# and 00665 changed how work lands, how branches are deleted and how scratch is
+# cleaned, all of which a project's own docs are likely to assert.
+version: "3.80.0"
+
+truth_changes:
+  - topic: git-workflow
+    id: default-branch-landing
+    was: >
+      Work can land on the default branch by a squash merge, a rebase merge, a
+      fast-forward or a cherry-pick, and `MUST_SQUASH_BECAUSE` lets an agent
+      squash when it states a reason.
+    now: >
+      Every landing on the default branch is a merge commit: land work with
+      `git merge --no-ff` or `gh pr merge --merge`. Squash, rebase,
+      fast-forward and cherry-pick landings are refused from the shell, from
+      `gh` and by the installed `pre-push` hook, and `MUST_SQUASH_BECAUSE` has no
+      effect. A repository whose owner agrees to direct commits sets
+      `allow_direct_commits: true`.
+
+  - topic: git-safety
+    id: remote-branch-delete
+    was: >
+      A merged remote branch is deleted by typing `git push origin --delete
+      <branch>` (or `gh pr merge --delete-branch`, or a `gh api` DELETE on
+      the ref).
+    now: >
+      Every typed remote branch delete is refused, merged or not, in every
+      spelling. Run `hooks-daemon delete-branch --remote-only <name>`, which
+      proves the branch against the live remote, holds a lease on the proven tip
+      and deletes only that tip.
+
+  - topic: git-safety
+    id: local-branch-delete
+    was: >
+      A merged local branch is deleted with `git branch -d <name>` (or
+      `git branch -D`).
+    now: >
+      A typed `git branch -d`, `-D`, `--delete` or `git update-ref -d
+      refs/heads/<name>` is refused. Run `hooks-daemon delete-branch <name>`,
+      which proves the branch against the live tip of the default and deletes
+      only the proven tip.
+
+  - topic: git-safety
+    id: detached-head-authoring
+    was: >
+      Work can be committed on a detached HEAD and moved onto a branch later.
+    now: >
+      A detached HEAD is read-only: commits, merges, cherry-picks, reverts and
+      starting a rebase or pull are refused there. Create a branch to author.
+
+  - topic: git-safety
+    id: stash-override
+    was: >
+      `git stash` is allowed when `MUST_STASH_BECAUSE` states a reason.
+    now: >
+      `git stash`, `git stash push` and `git stash save` are refused with no
+      override. Set work aside as a WIP commit on a branch.
+
+  - topic: daemon-cli
+    id: scratch-archiving
+    was: >
+      Due scratch is archived by `hooks-daemon scratch-sweep --apply`, or
+      through `scratch-sweep request` and `scratch-sweep apply --reviewed` with
+      the `hooks-daemon-scratch-sweep-reviewer` agent.
+    now: >
+      Due scratch is deleted outright, and the archive store is retired. Only
+      `restore`, `keep`, `status`, `references` and `purge-archives` remain
+      under `scratch-sweep`.

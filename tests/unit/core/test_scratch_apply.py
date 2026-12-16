@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core import scratch_archive_facts
+from claude_code_hooks_daemon.core import scratch_archive_facts, scratch_sweep
 from claude_code_hooks_daemon.core.scratch_apply import (
     SCRATCH_AUTO_APPLY_MAX_INODES,
     SCRATCH_AUTO_APPLY_SECONDS,
@@ -27,8 +27,10 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     project_config,
 )
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused
+from claude_code_hooks_daemon.core.scratch_liveness import ProcessCwdReading
 from claude_code_hooks_daemon.core.scratch_session import ensure_session_dir
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+from claude_code_hooks_daemon.utils.birth_time import BirthStamp
 from tests.support.scratch_tree import ScratchTree, build_git_project
 
 _DAY = 86400.0
@@ -107,6 +109,60 @@ def test_an_entry_that_turns_live_just_before_its_deletion_is_skipped_with_the_r
     assert result.removed == ()
     assert result.skipped == (("old", "in use"),)
     assert (tree.root / "old").exists()
+
+
+class TestALifetimeOnlyEntryWithAnUnreadableOwnProcess:
+    """An entry due only by its maximum lifetime is never deleted while one of our own
+    processes cannot be read: the unreadable agent may be writing in it."""
+
+    def _lifetime_only(self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch) -> float:
+        tree.file("busy/a.txt", b"alpha")
+        now = time.time() + 3600
+        tree.set_tree_mtime("busy", now - 60)
+        tree.set_tree_mtime("busy/a.txt", now - 60)
+
+        def stamp(_fd: int, _name: str) -> BirthStamp:
+            return BirthStamp(birth_ns=int((now - 200 * 3600) * 1_000_000_000), ino=1, dev=1)
+
+        monkeypatch.setattr(scratch_sweep, "birth_stamp", stamp)
+        return now
+
+    def _readings(self, monkeypatch: pytest.MonkeyPatch, *, unreadable_from_call: int) -> list[int]:
+        calls: list[int] = []
+
+        def cwds(_self: ScratchSources) -> ProcessCwdReading:
+            calls.append(1)
+            own = (41,) if len(calls) >= unreadable_from_call else ()
+            return ProcessCwdReading({1: Path("/elsewhere")}, (), unreadable_own=own)
+
+        monkeypatch.setattr(ScratchSources, "cwds", cwds)
+        return calls
+
+    def test_it_is_deleted_when_every_own_process_is_readable(
+        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = self._lifetime_only(tree, monkeypatch)
+        self._readings(monkeypatch, unreadable_from_call=10_000)
+        assert _apply(tree, now).removed == ("busy",)
+
+    def test_it_is_left_when_an_unreadable_own_process_is_there_from_the_start(
+        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = self._lifetime_only(tree, monkeypatch)
+        self._readings(monkeypatch, unreadable_from_call=1)
+        result = _apply(tree, now)
+        assert result.removed == ()
+        assert (tree.root / "busy").exists()
+
+    def test_it_is_skipped_when_one_appears_after_the_classification(
+        self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = self._lifetime_only(tree, monkeypatch)
+        self._readings(monkeypatch, unreadable_from_call=2)
+        result = _apply(tree, now)
+        assert result.removed == ()
+        assert result.skipped == (("busy", "in use"),)
+        assert (tree.root / "busy").exists()
 
 
 def test_a_removal_that_fails_is_an_error_in_the_result_not_output(
