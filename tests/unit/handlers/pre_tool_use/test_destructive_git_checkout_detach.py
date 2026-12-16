@@ -129,6 +129,87 @@ class TestACleanDetachedWorktreeMayBeSwitched:
         _denied(handler, "git checkout --detach main", worktree)
 
 
+class TestCleanlinessIsJudgedWhereTheCommandRuns:
+    """The tree judged is the one the command's own `cd` or `-C` reaches, not the hook's cwd."""
+
+    @pytest.fixture
+    def sha(self, worktree: Path) -> str:
+        return _git(worktree, "rev-parse", "--short", "main")
+
+    @pytest.fixture
+    def dirty_main(self, worktree: Path) -> Path:
+        main = worktree.parent / "main"
+        (main / "f.txt").write_text("uncommitted work in the main checkout\n")
+        return main
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "cd {wt} && git checkout -q --detach {sha}",
+            "cd {wt} && git status --porcelain | head -n 3; git checkout -q --detach {sha} && true",
+            "git -C {wt} checkout --detach {sha}",
+            "cd {wt} && git status --porcelain; git checkout -q --detach {sha}",
+            "cd {wt} && git status --porcelain | head -n 3; git checkout -q --detach {sha} "
+            "&& python -m pytest tests/unit/test_x.py -p no:cacheprovider --no-cov -q",
+        ],
+    )
+    def test_a_clean_target_is_allowed_from_a_dirty_cwd(
+        self,
+        handler: DestructiveGitHandler,
+        worktree: Path,
+        dirty_main: Path,
+        sha: str,
+        template: str,
+    ) -> None:
+        command = template.format(wt=worktree, sha=sha)
+        assert _verdict(handler, command, dirty_main) == (Decision.ALLOW, "")
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "cd {wt} && git checkout -q --detach {sha}",
+            "cd {wt} && git status --porcelain | head -n 3; git checkout -q --detach {sha} && true",
+            "git -C {wt} checkout --detach {sha}",
+        ],
+    )
+    def test_a_dirty_target_is_denied_from_a_clean_cwd(
+        self,
+        handler: DestructiveGitHandler,
+        worktree: Path,
+        tmp_path: Path,
+        sha: str,
+        template: str,
+    ) -> None:
+        (worktree / "f.txt").write_text("my unsaved edit\n")
+        clean = worktree.parent / "main"
+        command = template.format(wt=worktree, sha=sha)
+        decision, _ = _verdict(handler, command, clean)
+        assert decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "cd {wt} && git checkout -q --detach {sha} | make",
+            "cd {wt} && git checkout -q --detach {sha} & make",
+            "cd {wt} && (git checkout -q --detach {sha}; true) | make",
+            "cd {wt} && make | git checkout -q --detach {sha}",
+        ],
+    )
+    def test_a_statement_that_runs_beside_the_switch_keeps_it_denied(
+        self, handler: DestructiveGitHandler, worktree: Path, sha: str, template: str
+    ) -> None:
+        """`make` may move HEAD or a ref while the switch runs, so the reading is stale."""
+        decision, _ = _verdict(handler, template.format(wt=worktree, sha=sha), worktree)
+        assert decision == Decision.DENY
+
+    def test_a_commit_chosen_at_run_time_stays_denied(
+        self, handler: DestructiveGitHandler, worktree: Path, dirty_main: Path
+    ) -> None:
+        command = f"cd {worktree} && for c in $(git rev-list main); do git checkout -q --detach $c; done"
+        decision, _ = _verdict(handler, command, dirty_main)
+        assert decision == Decision.DENY
+
+
 class TestLocalStateStaysDenied:
     def test_a_modified_tracked_file_is_denied(
         self, handler: DestructiveGitHandler, worktree: Path

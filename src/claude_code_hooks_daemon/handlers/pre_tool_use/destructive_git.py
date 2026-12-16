@@ -2057,7 +2057,14 @@ def _may_change_what_a_switch_reads(step: SimpleCommand) -> bool:
     return True
 
 
-def _stale_readings(steps: list[SimpleCommand], *, hidden: bool) -> dict[int, bool]:
+# A subshell, a brace group or a background `&` (not `&&`, `>&`, `&>`): the flattened steps
+# then hide which statements run beside each other.
+_GROUPING_OR_BACKGROUND: Final[re.Pattern[str]] = re.compile(r"[(){}]|(?<![&<>])&(?![&>])")
+
+
+def _stale_readings(
+    steps: list[SimpleCommand], *, hidden: bool, grouped: bool = True
+) -> dict[int, bool]:
     """For each step of one parse (keyed by ``id``), whether a switch there would be read
     against state another statement may change first.
 
@@ -2067,19 +2074,31 @@ def _stale_readings(steps: list[SimpleCommand], *, hidden: bool) -> dict[int, bo
     (fifth review). Otherwise a switch is stale after any statement that may change state.
     When the command runs anything at the same time (``&``, a pipe), the flattened steps no
     longer say which statements share a compound (``( ...; git checkout x ) & git branch
-    x f``), so then any OTHER statement that may change state makes it stale. Under
+    x f``), so then any OTHER statement that may change state makes it stale; ``grouped``
+    False (the text holds no grouping and no background ``&``) narrows that to the
+    statements joined to the switch by pipes. Under
     ``_ANY_STATEMENT``: the answer for a run found only by re-parsing a segment, whose
     place in the order is not known.
     """
     changes = [_may_change_what_a_switch_reads(step) for step in steps]
     concurrent = any(step.operator in _CONCURRENT_OPERATORS for step in steps)
     changed_after = [False] * (len(steps) + 1)
+    # Without grouping or `&`, only the statements joined to a step by pipes run beside it:
+    # `git status | head; git checkout x && make` runs `make` after the checkout.
+    # `changed_in_pipeline[i]`: a step after `i` in its own pipeline may change state.
+    changed_in_pipeline = [False] * (len(steps) + 1)
     for index in range(len(steps) - 1, -1, -1):
         changed_after[index] = changed_after[index + 1] or changes[index]
+        joined = index + 1 < len(steps) and steps[index + 1].operator in _CONCURRENT_OPERATORS
+        changed_in_pipeline[index] = joined and (
+            changes[index + 1] or changed_in_pipeline[index + 1]
+        )
     stale: dict[int, bool] = {_ANY_STATEMENT: hidden or any(changes)}
     changed_before = False
     for index, step in enumerate(steps):
-        beside = concurrent and changed_after[index + 1]
+        beside = (
+            concurrent and changed_after[index + 1] if grouped else changed_in_pipeline[index]
+        )
         stale[id(step)] = hidden or changed_before or beside
         changed_before = changed_before or changes[index]
     return stale
@@ -3521,7 +3540,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return []
         found: set[str] = set()
         steps = simple_commands(blanked)
-        stale = _stale_readings(steps, hidden=hidden)
+        stale = _stale_readings(
+            steps, hidden=hidden, grouped=bool(_GROUPING_OR_BACKGROUND.search(blanked))
+        )
         # A segment is parsed with no `cd` before it, so its copy of a run the full parse
         # already holds (in the directory the chain reached) is not read a second time.
         parsed_words = {step.words for step in steps}
