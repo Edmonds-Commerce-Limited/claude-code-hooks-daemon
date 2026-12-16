@@ -9,17 +9,21 @@ is on the remote (a pushed branch or tag) and is not itself removed in the same 
 from __future__ import annotations
 
 import logging
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_delete_decision
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     DeleteDecision,
     Scope,
     decide_deletions,
     live_heads,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from tests.unit.core.test_branch_delete_decision import World, git
 
 
@@ -270,3 +274,55 @@ def test_the_decision_and_the_log_name_the_holder(
     assert "origin/other" in verdict.proof_detail()
     assert "patch-equivalent" in verdict.proof_detail()
     assert any("feat" in r.getMessage() and "origin/other" in r.getMessage() for r in caplog.records)
+
+
+def _two_holders_each_holding_one_commit(world: World) -> None:
+    """``feat`` has two commits; ``one`` holds the first and ``two`` the second, both padded."""
+    world.branch("feat", "main", "a.txt", "b.txt")
+    for holder, picked in (("one", "feat~1"), ("two", "feat")):
+        git(world.work, "checkout", "-b", holder, "main")
+        for padding in range(4):
+            world.commit(f"{holder}-pad{padding}.txt")
+        git(world.work, "cherry-pick", picked)
+        git(world.work, "push", "-u", "origin", holder)
+        git(world.work, "checkout", "main")
+
+
+def test_the_branch_side_is_diffed_once_and_only_equivalent_holder_commits_are(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_holders_each_holding_one_commit(world)
+    real = run_git
+    diffed: list[int] = []
+
+    def counting(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:1] == ("diff-tree",):
+            diffed.append(len(kwargs["stdin_text"].split()))
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(branch_delete_decision, "run_git", counting)
+    verdict = world.decide(["feat"])["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert verdict.proof == "superseded"
+    # One diff of feat's two commits, then one commit from each holder: never a holder's padding.
+    assert sorted(diffed) == [1, 1, 2]
+
+
+def test_an_exhausted_time_budget_refuses_and_says_so(world: World) -> None:
+    world.branch("feat", "main", "a.txt")
+    _hold(world, "other", "feat")
+    git(world.work, "fetch", "origin", "--prune")
+    config = BranchesConfig()
+    verdict = decide_deletions(
+        world.work,
+        config,
+        "main",
+        ["feat"],
+        scope=Scope.LOCAL,
+        live_tips=live_heads(world.work, config.remote),
+        refusals=(),
+        budget=0.0,
+    )["feat"]
+    assert not verdict.allowed
+    assert verdict.unproven
+    assert "time budget" in (verdict.refusal or "")

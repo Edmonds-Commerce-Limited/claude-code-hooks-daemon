@@ -27,6 +27,7 @@ Work proven only by a holder stays on that holder.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -41,6 +42,7 @@ from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
 from claude_code_hooks_daemon.utils.git_repo import (
     HEADS_PREFIX,
+    git_deadline,
     parse_worktree_porcelain,
     run_git,
     run_worktree_status,
@@ -373,8 +375,13 @@ def decide_deletions(
     live_check: LiveCheck | None = None,
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    budget: float = Timeout.CHAIN_DEADLINE_DEFAULT,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
+
+    ``budget`` is the seconds the superseded proofs of the whole batch may spend between
+    them (``clock`` times it); a branch the budget leaves unproven is refused and says so.
 
     ``ignore_checkouts`` skips the worktree refusals for a DEFAULT proof. It exists
     only so a refusal can say what would prove the branch once its checkout is gone;
@@ -424,6 +431,7 @@ def decide_deletions(
         return {name: _refuse(name, "the remote could not be read live") for name in names}
     check = live_check or _process_live_check
     batch = set(names)
+    deadline = clock() + budget
     return {
         name: _decide_one(
             repo,
@@ -442,6 +450,8 @@ def decide_deletions(
             live_check=check,
             refusals=refusals,
             ignore_checkouts=ignore_checkouts,
+            deadline=deadline,
+            clock=clock,
         )
         for name in names
     }
@@ -492,6 +502,8 @@ def _decide_one(
     live_check: LiveCheck,
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    deadline: float,
+    clock: Callable[[], float],
 ) -> DeleteDecision:
     never = never_a_candidate(name, config, default)
     if never is not None:
@@ -546,18 +558,35 @@ def _decide_one(
             proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
     if proof is None and until_merged is not None:
         return _refuse(name, f"{name} {until_merged}", tip)
-    if (
-        proof is None
-        and live_tips is not None
-        and default_fresh
-        and name not in held_names
-        and (
-            held := _superseded(
-                repo, config, name, tip, default_ref, batch, tracking, live_tips, scope
+    held: _Held | None = None
+    if proof is None and live_tips is not None and default_fresh and name not in held_names:
+        try:
+            held = _superseded(
+                repo,
+                config,
+                name,
+                tip,
+                default_ref,
+                batch,
+                tracking,
+                live_tips,
+                scope,
+                deadline,
+                clock,
             )
-        )
-        is not None
-    ):
+        except SupersededOutOfTime:
+            return DeleteDecision(
+                name=name,
+                allowed=False,
+                tip=tip,
+                refusal=(
+                    f"{name} is not proven held: the superseded proof ran out of its time "
+                    "budget before it found every commit on another branch; retry, or "
+                    "prove it another way"
+                ),
+                unproven=True,
+            )
+    if held is not None:
         decision = DeleteDecision(
             name,
             True,
@@ -632,8 +661,13 @@ def _holder(
 #: stays refused (fails closed), so a remote with hundreds of refs costs a bounded number
 #: of ``git cherry`` calls per branch.
 MAX_SUPERSEDED_HOLDERS: Final[int] = 100
+_EQUIVALENT_MARK: Final[str] = "="
 
 _PEELED: Final[str] = "^{}"
+
+
+class SupersededOutOfTime(Exception):
+    """The superseded proof used its whole time budget without finding a holder."""
 
 
 @dataclass(frozen=True)
@@ -735,16 +769,45 @@ def _verbatim_ids(repo: Path, commits: Collection[str]) -> dict[str, str] | None
     return ids
 
 
-def _inexact(repo: Path, ref: str, tip: str, equivalent: set[str]) -> set[str]:
-    """The ``-`` commits with no whitespace-exact counterpart in ``tip..ref``; all on doubt."""
+def _exact_counterparts(repo: Path, ref: str, tip: str) -> set[str] | None:
+    """Whitespace-exact patch ids of ``ref``'s commits that git marks equivalent to ``tip``'s.
+
+    Only the commits ``git rev-list --cherry-mark`` marks ``=`` are diffed, never the whole
+    ``tip..ref`` range, so the cost follows the branch's own size and not the holder's
+    history. None when git cannot say.
+    """
+    marked = run_git(
+        repo,
+        "rev-list",
+        "--cherry-mark",
+        "--right-only",
+        "--no-merges",
+        f"{tip}...{ref}",
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if marked.returncode != 0:
+        return None
+    equal = {
+        line.removeprefix(_EQUIVALENT_MARK).strip()
+        for line in marked.stdout.splitlines()
+        if line.startswith(_EQUIVALENT_MARK)
+    }
+    ids = _verbatim_ids(repo, equal)
+    return None if ids is None else set(ids.values())
+
+
+def _inexact(
+    repo: Path, ref: str, tip: str, equivalent: set[str], ours: Mapping[str, str] | None
+) -> set[str]:
+    """The ``-`` commits with no whitespace-exact counterpart on ``ref``; all on doubt.
+
+    ``ours`` is the branch's own verbatim patch ids, computed once by the caller.
+    """
     if not equivalent:
         return set()
-    theirs = _rev_list(repo, "--no-merges", ref, f"^{tip}")
-    ours = _verbatim_ids(repo, equivalent)
-    held = None if theirs is None else _verbatim_ids(repo, theirs)
-    if ours is None or held is None:
+    exact = None if ours is None else _exact_counterparts(repo, ref, tip)
+    if ours is None or exact is None:
         return set(equivalent)
-    exact = set(held.values())
     return {sha for sha in equivalent if ours.get(sha) not in exact}
 
 
@@ -777,6 +840,8 @@ def _superseded(
     tracking: Mapping[str, str],
     live_tips: Mapping[str, str],
     scope: Scope,
+    deadline: float,
+    clock: Callable[[], float],
 ) -> _Held | None:
     """The surviving refs holding all of ``name``'s work as patch-equivalents, or None.
 
@@ -803,7 +868,34 @@ def _superseded(
     branch merely contains is not a proof for it (only the default, a declared line or a
     ``release/*`` branch holds by ancestry, see :func:`_holder_allowed`), so there a
     merge commit never counts and refuses.
+
+    The whole search runs inside :func:`git_deadline` (``deadline`` is an absolute reading of
+    ``clock``): each git call is cut by what remains. A search the deadline cut short raises
+    :class:`SupersededOutOfTime`, so the refusal says so; doubt never proves.
     """
+    with git_deadline(deadline, clock):
+        held = _search_holders(
+            repo, config, name, tip, default_ref, batch, tracking, live_tips, scope, clock, deadline
+        )
+    if held is None and clock() >= deadline:
+        raise SupersededOutOfTime
+    return held
+
+
+def _search_holders(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    default_ref: str,
+    batch: Collection[str],
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str],
+    scope: Scope,
+    clock: Callable[[], float],
+    deadline: float,
+) -> _Held | None:
+    """:func:`_superseded`'s search; the caller bounds it with a git deadline."""
     unique = _rev_list(repo, "--no-merges", tip, f"^{default_ref}")
     merges = _rev_list(repo, "--merges", tip, f"^{default_ref}")
     if unique is None or merges is None or not (unique or merges):
@@ -830,13 +922,18 @@ def _superseded(
     remaining, loose_merges = set(unique), set(merges)
     branches: list[str] = []
     labels: list[str] = []
-    for ref, label, branch in candidates[:MAX_SUPERSEDED_HOLDERS]:
+    held_ids = candidates[:MAX_SUPERSEDED_HOLDERS]
+    # The branch's own patch ids are the same for every holder: diff them once.
+    ours = _verbatim_ids(repo, unique) if held_ids else {}
+    for ref, label, branch in held_ids:
+        if clock() >= deadline:
+            return None
         verdict = _cherry(repo, ref, tip)
         unheld = _rev_list(repo, "--merges", tip, f"^{default_ref}", f"^{ref}")
         if verdict is None or unheld is None:
             continue
         plus, equivalent = verdict
-        equivalent = equivalent - _inexact(repo, ref, tip, equivalent)
+        equivalent = equivalent - _inexact(repo, ref, tip, equivalent, ours)
         covered = remaining & equivalent
         if scope is Scope.LOCAL:
             # A local delete also accepts a commit the holder contains by identity.
