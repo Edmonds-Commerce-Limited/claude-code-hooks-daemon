@@ -99,6 +99,25 @@ def _commit_dated(repo: Path, rel_path: str, text: str, date: str) -> str:
     return _sha(repo, "HEAD")
 
 
+def _committed_after(repo: Path, earlier: str, *git_args: str, seconds: int = 3600) -> str:
+    """Run ``git <git_args>`` with a committer date ``seconds`` after ``earlier``'s; return HEAD."""
+    stamp = int(
+        subprocess.run(
+            ["git", "-C", str(repo), "log", "-1", "--format=%ct", earlier],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), *git_args],
+        check=True,
+        capture_output=True,
+        env={**os.environ, "GIT_COMMITTER_DATE": f"@{stamp + seconds} +0000"},
+    )
+    return _sha(repo, "HEAD")
+
+
 def _other_clone(repo: Path, branch: str) -> Path:
     """A second clone of the origin on ``branch``, as another machine would push from."""
     other = repo.parent / "other"
@@ -353,6 +372,88 @@ class TestRelandedCommits:
         run_git(clone, "checkout", _DEFAULT)
         run_git(clone, "cherry-pick", "-x", "topic")
         assert [r.original for r in _reading(clone).relandings] == [original]
+
+    def test_landing_the_originals_is_not_refused_by_a_later_copy_elsewhere(
+        self, clone: Path
+    ) -> None:
+        """Issue #793: the originals land; a probe branch holds a LATER cherry-picked copy.
+
+        Patch-id and author match both ways round, so only the commit time tells
+        which is the copy: the probe's commit was made after the original, so the
+        pushed commit is the original and nothing is re-landed.
+        """
+        original = _topic(clone, "feature")
+        run_git(clone, "checkout", "-b", "probe", _DEFAULT)
+        _commit_file(clone, "docs/probe-base.md", "probe base")
+        _committed_after(clone, original, "cherry-pick", "-x", "feature")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "feature")
+        assert _reading(clone).relandings == ()
+
+    def test_a_later_copy_cherry_picked_without_a_trailer_is_known_by_the_reflog(
+        self, clone: Path
+    ) -> None:
+        """Issue #793 without ``-x``: the probe branch's reflog records the cherry-pick."""
+        original = _topic(clone, "feature")
+        run_git(clone, "checkout", "-b", "probe", _DEFAULT)
+        _commit_file(clone, "docs/probe-base.md", "probe base")
+        _committed_after(clone, original, "cherry-pick", "feature")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "feature")
+        assert _reading(clone).relandings == ()
+
+    def test_an_original_rewritten_after_its_copy_still_refuses_the_copy(self, clone: Path) -> None:
+        """Commit order alone is not proof: the topic is rebased AFTER a copy of it was made.
+
+        The rewritten original is now the newer commit, but nothing marks it as a
+        copy of the pushed one, so the copy landing is still a re-landing.
+        """
+        first = _topic(clone, "topic")
+        run_git(clone, "checkout", "-b", "main-merge-branch", _DEFAULT)
+        copy = _committed_after(clone, first, "cherry-pick", "topic")
+        run_git(clone, "checkout", _DEFAULT)
+        _commit_file(clone, "docs/moved-on.md", "main moved on")
+        run_git(clone, "checkout", "topic")
+        rewritten = _committed_after(clone, copy, "rebase", "--force-rebase", _DEFAULT)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "main-merge-branch")
+        assert [(r.sha, r.original) for r in _reading(clone).relandings] == [(copy, rewritten)]
+
+    def test_a_copy_made_in_the_same_second_is_still_refused(self, clone: Path) -> None:
+        original = _topic(clone, "topic")
+        run_git(clone, "checkout", "-b", "main-merge-branch", _DEFAULT)
+        copy = _committed_after(clone, original, "cherry-pick", "-x", "topic", seconds=0)
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "main-merge-branch")
+        assert [(r.sha, r.original) for r in _reading(clone).relandings] == [(copy, original)]
+
+    def test_a_later_copy_does_not_excuse_an_original_held_elsewhere(self, clone: Path) -> None:
+        """Two held commits share the patch: a later probe copy AND the true original.
+
+        The probe copy names the pushed commit, but the true original is older
+        and on its own branch, so the pushed commit is still a re-landing of it.
+        """
+        original = _topic(clone, "topic")
+        run_git(clone, "checkout", "-b", "main-merge-branch", _DEFAULT)
+        copy = _committed_after(clone, original, "cherry-pick", "topic")
+        run_git(clone, "checkout", "-b", "probe", _DEFAULT)
+        _commit_file(clone, "docs/probe-base.md", "probe base")
+        _committed_after(clone, copy, "cherry-pick", "-x", "main-merge-branch")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "main-merge-branch")
+        assert [(r.sha, r.original) for r in _reading(clone).relandings] == [(copy, original)]
+
+    def test_landing_a_later_copy_is_still_refused(self, clone: Path) -> None:
+        """Regression pin for #793's other direction: a later copy landing is a re-landing.
+
+        It passes with or without the fix; it guards the fix from going too far.
+        """
+        original = _topic(clone, "feature")
+        run_git(clone, "checkout", "-b", "main-merge-branch", _DEFAULT)
+        copy = _committed_after(clone, original, "cherry-pick", "-x", "feature")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "main-merge-branch")
+        assert [(r.sha, r.original) for r in _reading(clone).relandings] == [(copy, original)]
 
     def test_empty_commits_are_not_matched(self, clone: Path) -> None:
         run_git(clone, "checkout", "-b", "topic", _DEFAULT)
