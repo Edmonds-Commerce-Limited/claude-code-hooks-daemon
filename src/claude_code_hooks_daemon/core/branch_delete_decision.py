@@ -5,9 +5,10 @@ holder: another remote branch whose live tip (``git ls-remote``) equals its trac
 ref and contains the tip. On top of that:
 
 * A branch checked out in the main checkout is refused. One checked out in a linked
-  worktree is refused when only a holder proves it, and when the default proves it only
-  while the worktree is not live and is clean apart from ignored files: it is then
-  detached at the same commit (:func:`detach_for_delete`) and judged again.
+  worktree may be proven only by the default or by the live remote copy of a declared
+  integration line (an ordinary holder is refused), and then only while the worktree is
+  not live and is clean apart from ignored files: it is then detached at the same
+  commit (:func:`detach_for_delete`) and judged again.
 * A holder is never a candidate of the same run, so two branches holding each other, or
   a chain, prove nothing: the decision is made over the WHOLE batch.
 * The default, protected and exempt names, declared integration lines and ``release/*``
@@ -463,8 +464,8 @@ def _decide_one(
         )
 
     until_merged = until_merged_reason(name, config)
-    # A checked-out branch is never holder-proven, even when the checkout is ignored
-    # for the default proof: only a default proof may earn a worktree branch a delete.
+    # A checked-out branch needs a holder as durable as the default: the live remote copy
+    # of a declared integration line (owner ruling Q33), never an ordinary branch.
     held_names = checkouts if scope is Scope.LOCAL else {}
     proof: str | None = None
     holder: str | None = None
@@ -473,26 +474,24 @@ def _decide_one(
     if default_fresh and default_tip is not None and _is_ancestor(repo, tip, default_ref):
         proof, holder, holder_tip = "default", default, default_tip
     elif until_merged is None and live_tips is not None:
-        found = _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
-        if found is not None and name in held_names:
-            # A checked-out branch needs a holder as durable as the default: a pushed,
-            # declared integration line (owner ruling Q33), never an ordinary branch.
-            found = _holder(
-                repo,
-                config,
+        checked_out = name in held_names
+        lines = config.integration_lines if checked_out else None
+        found = _holder(
+            repo, config, name, tip, scope, prefix, batch, tracking, live_tips, lines=lines
+        )
+        if (
+            found is None
+            and checked_out
+            and _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
+            is not None
+        ):
+            # Searched again only to word the refusal: an ordinary branch holds it.
+            return _refuse(
                 name,
+                f"{name} is checked out; only the default or a pushed, declared integration "
+                "line may prove it",
                 tip,
-                scope,
-                prefix,
-                batch,
-                tracking,
-                live_tips,
-                lines=config.integration_lines,
             )
-            if found is None:
-                return _refuse(
-                    name, f"{name} is checked out; only a default proof may delete it", tip
-                )
         if found is not None:
             proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
     if proof is None and until_merged is not None:
@@ -578,7 +577,9 @@ def _read_oid(path: Path, ref: str) -> str | None:
 def detach_for_delete(repo: Path, decision: DeleteDecision) -> str | None:
     """Detach the worktree holding an allowed branch at the same commit; None, or why not.
 
-    Only a default-proven decision carrying a ``checkout`` is acted on. HEAD must still
+    Only an allowed decision carrying a ``checkout`` is acted on; the decision allows a
+    checked-out branch only on a default proof or a pushed, declared integration line
+    holding it, so either proof qualifies here. HEAD must still
     be the branch tip and the tree still clean; no file is touched. The caller decides
     again afterwards, so a change after the detach deletes nothing.
     """
@@ -586,8 +587,8 @@ def detach_for_delete(repo: Path, decision: DeleteDecision) -> str | None:
     path = decision.checkout
     if path is None or decision.tip is None:
         return "nothing to detach"
-    if decision.proof != "default":
-        return "only a branch proven by the default is detached"
+    if not decision.allowed or decision.proof not in ("default", "holder"):
+        return "only a branch the delete decision allows is detached"
     if _read_oid(path, f"{HEADS_PREFIX}{decision.name}") != decision.tip:
         return "the branch moved since it was proven"
     if _read_oid(path, "HEAD") != decision.tip or not _tree_is_clean(path):

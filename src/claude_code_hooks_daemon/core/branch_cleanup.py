@@ -1391,11 +1391,12 @@ def release_kept_branch(
 
     The removal gate keeps a worktree that holds an environment, and its merged branch would
     stay checked out, so counted and undeletable. This is the one place that frees it. The
-    one delete decision must allow the branch with the remote ``default`` as its proof, in a
-    linked, unlocked, idle, clean checkout (no modified, staged or untracked-but-not-ignored
-    path): HEAD is detached at that same tip (:func:`detach_for_delete`), the decision is
-    made again, and only then is the branch deleted. A branch only a holder proves, an
-    active-wip branch and any doubt delete nothing. No file is touched. The report names
+    one delete decision must allow the branch, proven by the remote ``default`` or by the
+    live remote copy of a declared integration line, in a linked, unlocked, idle, clean
+    checkout (no modified, staged or untracked-but-not-ignored path): HEAD is detached at
+    that same tip (:func:`detach_for_delete`), the decision is made again, and only then is
+    the branch deleted. A branch only an ordinary holder proves, an active-wip branch and
+    any doubt delete nothing. No file is touched. The report names
     the one command that removes the kept worktree.
     """
     from claude_code_hooks_daemon.core.merged_worktree_disposal import live_refusal
@@ -1426,7 +1427,7 @@ def release_kept_branch(
         )[branch]
 
     decision = decide()
-    if not decision.allowed or decision.proof != "default" or decision.checkout is None:
+    if not decision.allowed or decision.checkout is None:
         return None
     if decision.checkout.resolve() != path.resolve():
         return None
