@@ -606,11 +606,35 @@ def _decide_one(
         logger.info("branch delete decision: %s", decision.proof_detail())
         return decision
     if proof is None:
+        in_batch = (
+            _batch_holder(
+                repo,
+                config,
+                name,
+                tip,
+                default_ref,
+                batch,
+                tracking,
+                live_tips,
+                scope,
+                prefix,
+                held_names,
+                default_fresh and default_note is None,
+                deadline,
+                clock,
+            )
+            if live_tips is not None and default_note is None and len(batch) > 1
+            else None
+        )
         return DeleteDecision(
             name=name,
             allowed=False,
             tip=tip,
-            refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
+            refusal=(
+                _batch_holder_reason(name, in_batch)
+                if in_batch is not None
+                else _unproven_reason(name, scope, live_tips, batch, default_note)
+            ),
             unproven=True,
         )
 
@@ -969,6 +993,57 @@ def _search_holders(
     return None
 
 
+def _batch_holder(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    default_ref: str,
+    batch: Collection[str],
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str],
+    scope: Scope,
+    prefix: str,
+    held_names: Collection[str],
+    superseded_possible: bool,
+    deadline: float,
+    clock: Callable[[], float],
+) -> str | None:
+    """The name of this run that holds ``name``'s work, or None.
+
+    Only worded into a refusal, never a proof: it re-runs the two holder searches without
+    excluding the batch (``batch=()``), reusing :func:`_holder` and :func:`_superseded`,
+    and keeps a holder only when it is a name of this run. A holder outside the run would
+    already have proven the branch.
+    """
+    if name in held_names:
+        # A checked-out branch is proven only by a declared line; its own refusal says so.
+        return None
+    found = _holder(repo, config, name, tip, scope, prefix, (), tracking, live_tips)
+    if found is not None and found in batch:
+        return found
+    if not superseded_possible:
+        return None
+    try:
+        held = _superseded(
+            repo, config, name, tip, default_ref, (), tracking, live_tips, scope, deadline, clock
+        )
+    except SupersededOutOfTime:
+        return None
+    if held is None:
+        return None
+    return next((b for b in held.branches if b in batch), None)
+
+
+def _batch_holder_reason(name: str, holder: str) -> str:
+    """The refusal for a name held only by another name of the same run."""
+    return (
+        f"{name} is held by {holder}, which is in this same run; a branch and its only "
+        f"holder are never deleted together: delete {name} on its own and keep {holder}, "
+        "or keep both"
+    )
+
+
 def _unproven_reason(
     name: str,
     scope: Scope,
@@ -983,7 +1058,8 @@ def _unproven_reason(
     if scope is Scope.REMOTE:
         return (
             f"{name} is neither merged into the default nor held by a declared "
-            "integration line or release/* branch"
+            "integration line or release/* branch, nor are all its commits held as "
+            "patch-equivalents on other remote branches"
         )
     others = "; the other branches of this run never hold it" if len(batch) > 1 else ""
     return f"{name} is neither merged into the default nor held by a live remote branch{others}"

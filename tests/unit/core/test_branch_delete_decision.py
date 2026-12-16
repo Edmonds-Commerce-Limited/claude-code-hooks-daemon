@@ -282,7 +282,7 @@ def test_holder_in_the_same_batch_is_refused(world: World) -> None:
     out = world.decide(["a", "b"])
     assert not out["a"].allowed
     assert not out["b"].allowed
-    assert "this run" in (out["a"].refusal or "")
+    assert "held by b, which is in this same run" in (out["a"].refusal or "")
 
 
 def test_mutual_holders_prove_neither(world: World) -> None:
