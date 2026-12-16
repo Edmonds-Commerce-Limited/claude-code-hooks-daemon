@@ -65,9 +65,15 @@ def _declared_tools(definition: Path) -> frozenset[str] | None:
     front_lines = lines[1:end]
     try:
         front: Any = yaml.safe_load("\n".join(front_lines))
-    except yaml.YAMLError:
+    except yaml.YAMLError as exc:
         # Claude Code reads agent frontmatter as plain `key: value` lines, so prose such
         # as a description holding ": " is valid there while strict YAML rejects it.
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"{definition} frontmatter is not strict YAML; reading its tools line",
+            level=logging.DEBUG,
+        )
         front = {_TOOLS_KEY: _lenient_tools(front_lines)} if _has_tools_line(front_lines) else {}
     if not isinstance(front, dict) or _TOOLS_KEY not in front:
         return None

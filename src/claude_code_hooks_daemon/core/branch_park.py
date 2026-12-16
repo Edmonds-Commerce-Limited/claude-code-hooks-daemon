@@ -29,6 +29,7 @@ from pathlib import Path
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
     run_git_config_write,
@@ -1262,7 +1263,10 @@ def _finished_holder(
         proof = default_merged_commit_proof(branches, default)
         if proof(repo, local_tip) is None:
             return f"{default} or a declared integration line"
-    except GIT_COMMAND_ERRORS:
+    except GIT_COMMAND_ERRORS as exc:
+        log_and_continue(
+            logger, exc, reason=f"git could not prove {name} finished, so the park goes ahead"
+        )
         return None
     return None
 

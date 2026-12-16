@@ -40,6 +40,7 @@ from typing import Final
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     HEADS_PREFIX,
     git_deadline,
@@ -1071,7 +1072,12 @@ def _batch_holder(
         held = _superseded(
             repo, config, name, tip, default_ref, (), tracking, live_tips, scope, deadline, clock
         )
-    except SupersededOutOfTime:
+    except SupersededOutOfTime as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"no time left to name the in-run holder of {name}; refusal unworded",
+        )
         return None
     if held is None:
         return None
