@@ -528,6 +528,29 @@ def _scratch_expired(worktree: Path, scratch: ScratchConfig | None, now: float |
     return _expired_scratch(worktree, scratch, now) is not None
 
 
+def scratch_keeper(
+    worktree: Path, scratch: ScratchConfig | None, now: float | None = None
+) -> str | None:
+    """The words saying scratch keeps ``worktree``, or None when scratch keeps nothing.
+
+    The same verdict :func:`dispose_leftovers` gives (``_expired_scratch``), so a report
+    can name the keeper the disposal would name, ahead of the leftovers it would delete.
+    """
+    if _expired_scratch(worktree, scratch, now) is not None:
+        return None
+    ttl = None
+    if scratch is not None:
+        try:
+            ttl = scratch.ttl_hours_for(_SCRATCH_TTL_KEY)
+        except ValueError as exc:
+            log_and_continue(
+                _LOG, exc, reason=f"{worktree}: the scratch TTL is unusable, so it is not named"
+            )
+    if ttl is None:
+        return f"{_SCRATCH_RELATIVE}/ is kept: its TTL never expires, or it holds a symlink"
+    return f"{_SCRATCH_RELATIVE}/ is inside its {ttl:g}h TTL (or holds a symlink or keep marker)"
+
+
 def _marker_only_session(name: str, nodes: Sequence[Node]) -> bool:
     """True for a session directory ``s-*`` holding nothing but its own manifest.
 

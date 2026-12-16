@@ -534,7 +534,7 @@ def worktree_verdict_of(
             problems=(),
             problems_text="",
             blockers=lambda: worktree_blockers(path, regenerable),
-            describe_blockers=lambda found: blockers_line(path, found),
+            describe_blockers=lambda found: blockers_line(path, found, scratch),
             unstarted=lambda: None,
             unpushed=lambda: False,
             disposable=lambda found: merged_leftovers_disposable(path, found, scratch=scratch),
@@ -1251,14 +1251,30 @@ def _proof_words(tier: str | None, holder: str) -> str:
     return f"proven {tier} against {holder}"
 
 
-def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
-    """Why a worktree is not removed: the paths a removal would lose."""
+def blockers_line(
+    held_by: Path, blockers: Sequence[str], scratch: ScratchConfig | None = None
+) -> str:
+    """Why a worktree is not removed: the paths a removal would lose.
+
+    What keeps the worktree is named first: fresh scratch (when ``scratch`` is given) and
+    then the paths that are not regenerable output; the caches a removal would delete
+    come last, so a long list of them cannot hide the keeper.
+    """
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        builtin_regenerable,
+        scratch_keeper,
+    )
+
     paths, failures = split_check_failures(blockers)
     parts = []
+    keeper = scratch_keeper(held_by, scratch) if scratch is not None else None
+    if keeper is not None:
+        parts.append(keeper)
     if paths:
+        ordered = sorted(paths, key=lambda each: builtin_regenerable(held_by, each))
         parts.append(
             f"the worktree {held_by} holds {len(paths)} path(s) a removal "
-            f"would lose: {preview_paths(paths)}"
+            f"would lose: {preview_paths(ordered)}"
         )
     parts.extend(failures)
     return "; ".join(parts)
@@ -1326,7 +1342,7 @@ def dispose_proven_leftovers(
         return _kept_with_release(
             repo,
             path,
-            blockers_line(path, blockers),
+            blockers_line(path, blockers, scratch),
             config=config,
             default=default,
             process_cwds=process_cwds,
@@ -1624,7 +1640,7 @@ def clean_sweep(
         if held_by is not None:
             worktree = worktree_verdict_of(held_by, removal_regenerable(), scratch)
             if worktree.blockers and not worktree.dispose_first:
-                skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers)}")
+                skipped.append(f"{name}: {blockers_line(held_by, worktree.blockers, scratch)}")
                 continue
             # What the removal rests on, read now and compared again at the removal.
             proof = read_proof(held_by)
@@ -1922,7 +1938,7 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
                 outcome.commands.append(f"deleted the untracked leftovers of {held_by} (permanent)")
             remaining = worktree_verdict_of(held_by, regenerable, scratch).blockers
             if remaining:
-                outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining)}")
+                outcome.skipped.append(f"{name}: {blockers_line(held_by, remaining, scratch)}")
                 continue
             proof = refreshed or plan.proofs.get(name)
             if proof is None:
