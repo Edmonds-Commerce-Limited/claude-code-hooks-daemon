@@ -24,6 +24,7 @@ _Hotfix release: branch and worktree hygiene fixes found by dogfooding (the remo
 - Secret guard: a leading environment assignment no longer hides a trusted secret consumer such as `ansible-playbook --vault-password-file`; assignments that can steer execution or carry a protected path still deny (#728).
 - The branch removal vote (`hooks-daemon branch-reject request <branch>`) runs over the cap (#747, #712), and read-only reviewer dispatches are no longer refused by the cap (#780).
 - A merged worktree holding only regenerable leftovers is reaped with its branch (#760, #596).
+- `worktree-reap` proves work merged into a pushed, declared integration line: a detached worktree by its commit, and a reaped worktree's branch by the same declared-line holder the reap judged.
 - The remote-delete rule no longer refuses read-only `gh` statements or `gh` text in a search pattern; `gh release delete --cleanup-tag` is now refused (#757).
 - `git checkout --ours/--theirs` on an untouched conflicted file mid-merge is no longer refused.
 - The pre-push landing check runs from a linked worktree with no venv of its own (#784).
