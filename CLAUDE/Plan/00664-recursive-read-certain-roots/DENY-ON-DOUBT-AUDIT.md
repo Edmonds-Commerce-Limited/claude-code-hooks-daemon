@@ -4,8 +4,8 @@
 
 ## Method (repeatable)
 
-1. List every test file under `tests/` on the audited ref that exercises the secret-file guard: `git grep -lE 'SecretFileGuardHandler|secret_file_guard' <ref> -- tests/`.
-2. In those files, list every test that asserts a deny: `Decision.DENY`, `is Decision.DENY`, or a helper that asserts one (for example `assert_denied_once_the_deadline_passes`). A parametrised test counts once, and every helper's callers count.
+1. List every test file under `tests/` on the audited ref that exercises the secret-file guard: `git grep -lE 'SecretFileGuardHandler|secret_file_guard' <ref> -- tests/ ':!tests/fixtures/cyber-flag'` (the exclusion keeps the search clear of the flaggable fixture tree, which the content-channel guard refuses).
+2. In those files, list every test that asserts a deny: `Decision.DENY` (`==` or `is`); a comparison against the string `"deny"`, directly or through a constant such as a module-level `_DENY = "deny"`; a negated allow (`!= ALLOW`, `is not ALLOW`, `!= Decision.ALLOW`, `is not Decision.ALLOW`); or a helper that asserts one (for example `assert_denied_once_the_deadline_passes`). A parametrised test counts once, and every helper's callers count.
 3. Classify each by its trigger:
    - **Doubt** (becomes advisory): a deadline passed or a clock skewed; a cap or bound reached or lowered; an injected raise; an index cold, unbuilt, overflowed or not loadable; a link, a moved-to directory or a word that cannot be placed; an unplaceable read root.
    - **Positive finding** (stays deny): a literal protected path or name in the input, or a placed path, glob or recursive read that reaches a protected file in the fixture.
