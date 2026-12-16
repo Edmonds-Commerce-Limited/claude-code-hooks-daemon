@@ -7930,6 +7930,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
                 None if branches.parked.mode == "off" else branches.effective_pool_max_age("parked")
             ),
             superseded_by=getattr(args, "superseded_by", None),
+            branches=branches,
         )
     except BranchParkSameReason as e:
         print(f"ERROR: branch-park: {e}", file=sys.stderr)
@@ -7937,6 +7938,14 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
     except BranchParkError as e:
         print(f"ERROR: branch-park: {e}", file=sys.stderr)
         return 1
+    if result.finished_by is not None:
+        print(
+            f"{args.name} is already merged into {result.finished_by}: its park record was "
+            "cleared in this clone and no commit was written. Delete the branch with "
+            f"`bin/hooks-daemon delete-branch {args.name}`, or let `bin/hooks-daemon "
+            "worktree-reap` remove it and its worktree."
+        )
+        return 0
     verb = "Unparked" if args.clear else "Parked"
     print(f"{verb} {args.name} at {result.sha[:12]}.")
     if not args.clear:

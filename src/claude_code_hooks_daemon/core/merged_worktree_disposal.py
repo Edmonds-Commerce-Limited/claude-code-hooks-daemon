@@ -732,21 +732,20 @@ def non_scratch_blocker(worktree: Path, blockers: Sequence[str]) -> str | None:
     )
 
 
-def default_merged_proof(
+def default_merged_commit_proof(
     config: BranchesConfig,
     default: str,
     *,
     run_fn: Callable[..., Any] = run_git,
     live_fn: Callable[[Path, str], Mapping[str, str] | None] | None = None,
-) -> Callable[[Path], str | None]:
-    """A proof, read at the moment of deletion, that a worktree's HEAD is finished work.
+) -> Callable[[Path, str], str | None]:
+    """A proof, read at the moment of use, that a commit is finished work.
 
-    The returned callable gives the reason a worktree is NOT proven, or None. Its HEAD
-    commit must be an ancestor of ``refs/remotes/<remote>/<default>``, or of the remote
+    The returned callable takes a repository path and a commit and gives the reason the
+    commit is NOT proven, or None. The commit must be an ancestor of ``refs/remotes/<remote>/<default>``, or of the remote
     copy of a declared integration line (owner ruling Q33: a merge into a declared line
     is finished work), and the ref that holds it must equal the live tip of that branch
-    (one ``ls-remote``; unread means unproven). An undeclared line proves nothing. A
-    worktree whose branch is the default or an integration line is never proven.
+    (one ``ls-remote``; unread means unproven). An undeclared line proves nothing.
     """
     from claude_code_hooks_daemon.core.branch_delete_decision import live_heads
     from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
@@ -789,23 +788,10 @@ def default_merged_proof(
                 return name
         return None
 
-    def prove(worktree: Path) -> str | None:
-        head = run_fn(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
-        # Exit 1 alone says HEAD is not a symbolic ref (detached); an error or a timeout
-        # says nothing about the branch, so it cannot skip the default/line refusal.
-        if head.returncode not in (0, _NOT_A_SYMBOLIC_REF):
-            return "git could not say which branch its HEAD is on"
-        branch = head.stdout.strip() if head.returncode == 0 else None
-        if branch is not None and (
-            branch == default or matches_any_glob(branch, config.integration_lines)
-        ):
-            return f"its branch {branch} is the default or an integration line"
-        tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", "HEAD")
-        if tip.returncode != 0 or not tip.stdout.strip():
-            return "its HEAD could not be read"
-        ancestor = run_fn(worktree, "merge-base", "--is-ancestor", tip.stdout.strip(), target)
+    def prove_commit(worktree: Path, sha: str) -> str | None:
+        ancestor = run_fn(worktree, "merge-base", "--is-ancestor", sha, target)
         if ancestor.returncode == 1:
-            if holding_line(worktree, tip.stdout.strip()) is not None:
+            if holding_line(worktree, sha) is not None:
                 return None
             return (
                 f"its HEAD is not merged into {target} nor into the live remote copy "
@@ -822,6 +808,42 @@ def default_merged_proof(
         if live.get(default) != target_tip.stdout.strip():
             return f"{target} is not the live {default}; fetch before merged work is disposed of"
         return None
+
+    return prove_commit
+
+
+def default_merged_proof(
+    config: BranchesConfig,
+    default: str,
+    *,
+    run_fn: Callable[..., Any] = run_git,
+    live_fn: Callable[[Path, str], Mapping[str, str] | None] | None = None,
+) -> Callable[[Path], str | None]:
+    """A proof, read at the moment of deletion, that a worktree's HEAD is finished work.
+
+    The returned callable gives the reason a worktree is NOT proven, or None: its HEAD
+    must pass :func:`default_merged_commit_proof`. A worktree whose branch is the
+    default or an integration line is never proven.
+    """
+    from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
+
+    prove_commit = default_merged_commit_proof(config, default, run_fn=run_fn, live_fn=live_fn)
+
+    def prove(worktree: Path) -> str | None:
+        head = run_fn(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
+        # Exit 1 alone says HEAD is not a symbolic ref (detached); an error or a timeout
+        # says nothing about the branch, so it cannot skip the default/line refusal.
+        if head.returncode not in (0, _NOT_A_SYMBOLIC_REF):
+            return "git could not say which branch its HEAD is on"
+        branch = head.stdout.strip() if head.returncode == 0 else None
+        if branch is not None and (
+            branch == default or matches_any_glob(branch, config.integration_lines)
+        ):
+            return f"its branch {branch} is the default or an integration line"
+        tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", "HEAD")
+        if tip.returncode != 0 or not tip.stdout.strip():
+            return "its HEAD could not be read"
+        return prove_commit(worktree, tip.stdout.strip())
 
     return prove
 

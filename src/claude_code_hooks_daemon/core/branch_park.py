@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.utils.git_config_write import (
@@ -134,6 +135,8 @@ class ParkResult:
     local_only: bool = False
     #: Why nothing was pushed, when the park chose not to (never published, no push remote).
     note: str | None = None
+    #: The branch that holds a finished branch's work, when an unpark found it finished.
+    finished_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1212,6 +1215,87 @@ def _require_superseding_proof(
         )
 
 
+def _finished_holder(
+    repo: Path, name: str, local_tip: str | None, branches: BranchesConfig
+) -> str | None:
+    """The default or declared line whose live remote copy holds the branch; None when none does.
+
+    The branch's remote copy must be the live remote tip and (when a local branch exists)
+    the local tip, so the proof is about the commit a park would move. Anything that
+    cannot be read, or a refused decision of any kind, reads as not finished: a pause
+    loses nothing, so doubt never blocks a park.
+    """
+    from claude_code_hooks_daemon.core.branch_delete_decision import (
+        Scope,
+        decide_deletions,
+        live_heads,
+        never_a_candidate,
+    )
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        default_merged_commit_proof,
+    )
+    from claude_code_hooks_daemon.utils.git_repo import GIT_COMMAND_ERRORS
+    from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+
+    default = resolve_default_branch(branches, repo)
+    if default is None or never_a_candidate(name, branches, default) is not None:
+        return None
+    try:
+        decision = decide_deletions(
+            repo, branches, default, [name], scope=Scope.REMOTE, refusals=[]
+        ).get(name)
+        if (
+            decision is not None
+            and decision.allowed
+            and decision.holder is not None
+            and (local_tip is None or decision.tip == local_tip)
+        ):
+            return decision.holder
+        if local_tip is None:
+            return None
+        # Only when the live remote has no copy of the branch (deleted after the merge, or
+        # never pushed) is the local tip proved against the live default and declared
+        # lines; a live copy may hold newer work, and doubt never blocks a park.
+        live = live_heads(repo, branches.remote)
+        if live is None or name in live:
+            return None
+        proof = default_merged_commit_proof(branches, default)
+        if proof(repo, local_tip) is None:
+            return f"{default} or a declared integration line"
+    except GIT_COMMAND_ERRORS:
+        return None
+    return None
+
+
+def _checkout_of(repo: Path, name: str) -> Path | None:
+    """The worktree (or the main checkout) that has ``name`` checked out; None when none."""
+    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain
+
+    listing = run_git(repo, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return None
+    for record in parse_worktree_porcelain(listing.stdout):
+        if record.branch == name:
+            return record.path
+    return None
+
+
+def _refuse_finished(name: str, holder: str, checkout: Path | None) -> BranchParkError:
+    """The refusal of a park of finished work: what holds it and the valid routes."""
+    routes = (
+        f"it is checked out at {checkout}, which a delete refuses: switch away from it first, "
+        "or let `bin/hooks-daemon worktree-reap` remove the worktree and the branch"
+        if checkout is not None
+        else f"delete it with `bin/hooks-daemon delete-branch {name}`, or let "
+        "`bin/hooks-daemon worktree-reap` remove it and its worktree"
+    )
+    return BranchParkError(
+        f"{name} is already finished work: its tip is merged into {holder}. Parking it would "
+        f"write a marker commit that moves the tip off the merged line; {routes}. "
+        "Nothing was changed."
+    )
+
+
 def park_branch(
     repo: Path,
     name: str,
@@ -1223,8 +1307,13 @@ def park_branch(
     push: bool = True,
     max_age_days: int | None = None,
     superseded_by: str | None = None,
+    branches: BranchesConfig | None = None,
 ) -> ParkResult:
     """Park (or, with ``clear``, unpark) branch ``name`` and push it.
+
+    With ``branches`` given, a branch that is already finished work (its tip an ancestor
+    of the live remote default or of a declared integration line) is refused, and
+    nothing is written or pushed; an unpark of it drops the record and writes no commit.
 
     A branch with no local ref but a ``<remote>/<name>`` tracking ref is parked on
     the remote alone (no local branch is created).
@@ -1250,6 +1339,14 @@ def park_branch(
     ref = f"{_HEADS}{name}"
     verified = run_git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
     remote_ref = f"{_REMOTES}{remote}/{name}"
+    local_tip = verified.stdout.strip() if verified.returncode == 0 else None
+    holder = _finished_holder(repo, name, local_tip, branches) if branches is not None else None
+    if holder is not None:
+        if not clear:
+            raise _refuse_finished(name, holder, _checkout_of(repo, name))
+        tip = local_tip or run_git(repo, "rev-parse", f"{remote_ref}^{{commit}}").stdout.strip()
+        clear_park_record(repo, name)
+        return ParkResult(tip, False, None, None, local_only=True, finished_by=holder)
     if verified.returncode != 0:
         if not commit and not clear:
             raise BranchParkError(
