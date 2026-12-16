@@ -10,6 +10,7 @@ from typing import Any, Final
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.branch_guard import VALID_ROUTES
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
@@ -173,6 +174,12 @@ class TestReportAndVerdictAgree:
         text = "\n".join(render_creation_report(report))
         for fix in report.blockers[0].fixes:
             assert fix in text
+
+    @pytest.mark.parametrize("state", BLOCKED_STATES)
+    def test_every_blocker_lists_the_valid_routes(self, repo: Path, state: str) -> None:
+        config, labels = _blocked_repo(repo, state)
+        report = creation_report(repo, config, "fresh", labels=labels, now=NOW)
+        assert VALID_ROUTES in "\n".join(render_creation_report(report))
 
     def test_a_clean_repository_has_no_blockers(self, repo: Path) -> None:
         report = creation_report(repo, _config(), "fresh", now=NOW)
