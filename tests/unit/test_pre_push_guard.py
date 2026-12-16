@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.pre_push_guard import (
     PRE_PUSH_REFUSED_EXIT,
     install_pre_push_hook,
 )
+from claude_code_hooks_daemon.version import __version__
 from tests.support.git_fixtures import git_setup_timeout
 
 _IDENTITY = ("user.email", "pre-push-tester@test.invalid"), ("user.name", "Pre Push Tester")
@@ -429,6 +430,13 @@ class TestRealPush:
         assert "landing check was skipped" in result.stderr
 
 
+def _daemon_hook_text(body: str, version: str | None = None) -> str:
+    """A hook as a daemon writes its header, with ``body`` after it (and a version line)."""
+    header = pre_push_guard._HOOK_TEXT.split("\n")[:2]
+    lines = [*header, f"# hooks-daemon version: {version}"] if version else header
+    return "\n".join(lines) + "\n" + body
+
+
 _NO_VENV_LAUNCHER = "#!/bin/sh\necho 'resolve_venv: no usable venv found' >&2\nexit 5\n"
 
 
@@ -520,12 +528,66 @@ class TestLinkedWorktreeWithoutOwnVenv:
         assert result.returncode == 0, result.stderr
         assert "landing check was skipped" in result.stderr
 
-    def test_an_installed_older_hook_is_refreshed(self, project: Path) -> None:
+    def test_a_hook_without_a_version_is_refreshed_with_one(self, project: Path) -> None:
         hook = project / ".git" / "hooks" / "pre-push"
-        hook.write_text("#!/bin/sh\n# hooks-daemon pre-push (Plan 00655): old\nexit 0\n")
+        hook.write_text(_daemon_hook_text("exit 0\n"))
         assert install_pre_push_hook(project) == "installed"
         assert "git-common-dir" in hook.read_text()
+        assert f"# hooks-daemon version: {__version__}\n" in hook.read_text()
         assert install_pre_push_hook(project) == "present"
+
+    def test_an_older_daemons_hook_is_refreshed(self, project: Path) -> None:
+        hook = project / ".git" / "hooks" / "pre-push"
+        hook.write_text(_daemon_hook_text("exit 0\n", version="0.0.1"))
+        assert install_pre_push_hook(project) == "installed"
+        assert f"# hooks-daemon version: {__version__}\n" in hook.read_text()
+
+    def test_a_newer_daemons_hook_is_not_downgraded(self, project: Path) -> None:
+        hook = project / ".git" / "hooks" / "pre-push"
+        newer = _daemon_hook_text("exit 0\n", version="999.0.0")
+        hook.write_text(newer)
+        assert install_pre_push_hook(project) == "present"
+        assert hook.read_text() == newer
+
+    def test_a_user_hook_that_mentions_the_marker_is_untouched(self, project: Path) -> None:
+        hook = project / ".git" / "hooks" / "pre-push"
+        mine = "#!/bin/sh\necho 'see # hooks-daemon pre-push for the daemon check'\nexit 0\n"
+        hook.write_text(mine)
+        assert install_pre_push_hook(project) == "present"
+        assert hook.read_text() == mine
+        assert not (hook.parent / "pre-push.local").exists()
+
+    def test_the_hook_is_replaced_atomically(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hook = project / ".git" / "hooks" / "pre-push"
+        hook.write_text(_daemon_hook_text("exit 0\n", version="0.0.1"))
+        replaced: list[tuple[str, str]] = []
+        real_replace = os.replace
+
+        def spy(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+            replaced.append((str(source), str(target)))
+            assert os.access(source, os.X_OK)
+            real_replace(source, target)
+
+        monkeypatch.setattr(pre_push_guard.os, "replace", spy)
+        assert install_pre_push_hook(project) == "installed"
+        assert [target for _, target in replaced] == [str(hook)]
+        assert (
+            sorted(path.name for path in hook.parent.iterdir() if path.name.startswith(".")) == []
+        )
+        assert os.access(hook, os.X_OK)
+
+    def test_an_inherited_tried_variable_does_not_skip_the_worktrees_launcher(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        install_pre_push_hook(project)
+        worktree = _linked_worktree(project, tmp_path)
+        _real_launcher(worktree)
+        monkeypatch.setenv("TRIED", "1")
+        result = _push_topic_to_main(worktree)
+        assert result.returncode != 0
+        assert "was skipped" not in result.stderr
 
 
 class TestRepair:
