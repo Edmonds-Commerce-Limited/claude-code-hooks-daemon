@@ -547,6 +547,23 @@ def _default_targets(config: BranchesConfig, refs: list[_Ref], default: str | No
     ]
 
 
+def _pushed_line_targets(config: BranchesConfig, refs: list[_Ref]) -> list[str]:
+    """The remote copies of the declared integration lines, merge targets beside the default.
+
+    A merge into a declared integration line finishes a branch as a merge into the
+    default does (owner ruling Q33). Only the remote's copy of a line proves it: a
+    merge made only in a local line can still be lost. The inventory also accepts a
+    local line with no remote copy; the creation guard does not, so it never counts
+    less open work than a pushed line proves.
+    """
+    return [
+        ref.refname
+        for ref in refs
+        if ref.refname.startswith(f"{_REMOTES}{config.remote}/")
+        and matches_any_glob(ref.name, config.integration_lines)
+    ]
+
+
 def _merged_refnames(
     repo: Path,
     config: BranchesConfig,
@@ -565,15 +582,7 @@ def _merged_refnames(
     if not targets:
         return set()
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
-    # A merge into a declared integration line finishes a branch as a merge into the
-    # default does (owner ruling Q33). Only the remote's copy of a line proves it: a
-    # merge made only in a local line can still be lost.
-    lines = [
-        ref.refname
-        for ref in refs
-        if ref.refname.startswith(f"{_REMOTES}{config.remote}/")
-        and matches_any_glob(ref.name, config.integration_lines)
-    ]
+    lines = _pushed_line_targets(config, refs)
     # A tip held by a copy of a remote holder ref (any configured non-branch namespace, refreshed
     # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
     # ``holders`` comes from the one :func:`_read_refs` listing.
@@ -642,13 +651,13 @@ def _unstarted_refnames(
 
     The inventory's rule (:func:`branch_reflog.judge_branch`), read through the one
     batched ``git log -g`` its reflog read uses: a local branch with no commit of its
-    own, younger than ``unstarted_grace_hours``, sits at the default tip and so lists
-    as merged until its first commit. Remote refs are never unstarted. A failed
+    own, younger than ``unstarted_grace_hours``, sits at the tip of the default or of a
+    pushed integration line and so lists as merged until its first commit. Remote refs are never unstarted. A failed
     reflog call leaves the batch unreadable, which ages every candidate by its
     creation time instead, so it is held open only while young: the guard over-counts
     open work rather than under-counting it, the direction this module already takes.
     """
-    target_refs = set(_default_targets(config, refs, default))
+    target_refs = {*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)}
     target_tips = {ref.tip for ref in refs if ref.refname in target_refs}
     candidates = {
         ref.name: ref

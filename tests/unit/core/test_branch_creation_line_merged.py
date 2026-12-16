@@ -88,6 +88,29 @@ def test_a_branch_merged_into_an_undeclared_branch_stays_open(repo: Path) -> Non
     assert _open(repo, _NO_LINES) >= {"feat", "other"}
 
 
+def test_a_branch_just_cut_from_a_pushed_line_is_open_work(repo: Path) -> None:
+    """A new branch at the line's tip has no commit yet, so it is work about to start."""
+    _git(repo, "push", "-q", "origin", "release/1.0")
+    _git(repo, "branch", "fix/new", "origin/release/1.0")
+    assert "fix/new" in _open(repo, _LINES)
+
+
+def test_a_local_branch_named_like_a_line_is_never_counted(repo: Path) -> None:
+    _git(repo, "push", "-q", "origin", "release/1.0")
+    pools = read_pools(repo, _LINES).groups
+    counted = {name for groups in pools.values() for work in groups for name in work.names}
+    assert "release/1.0" not in counted
+
+
+def test_a_line_on_another_remote_proves_nothing(repo: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(other))
+    _git(repo, "remote", "add", "upstream", str(other))
+    _git(repo, "push", "-q", "upstream", "release/1.0")
+    _git(repo, "fetch", "-q", "upstream")
+    assert _open(repo, _LINES) == {"feat", "other"}
+
+
 def test_a_branch_with_commits_past_the_line_stays_open(repo: Path) -> None:
     _git(repo, "push", "-q", "origin", "release/1.0")
     _git(repo, "checkout", "-q", "feat")
