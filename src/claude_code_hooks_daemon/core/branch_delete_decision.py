@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -438,7 +438,8 @@ def decide_deletions(
     check = live_check or _process_live_check
     batch = set(names)
     deadline = clock() + budget
-    return {
+    wording: dict[str, Callable[[], str | None]] = {}
+    decisions = {
         name: _decide_one(
             repo,
             config,
@@ -458,9 +459,21 @@ def decide_deletions(
             ignore_checkouts=ignore_checkouts,
             deadline=deadline,
             clock=clock,
+            wording=wording,
         )
         for name in names
     }
+    # Second pass: every verdict is made. Wording may only use the time that is left, and
+    # never re-decides: the refusal text alone changes.
+    for name, search in wording.items():
+        if clock() >= deadline:
+            break
+        in_batch = search()
+        if in_batch is not None:
+            decisions[name] = replace(
+                decisions[name], refusal=_batch_holder_reason(name, in_batch)
+            )
+    return decisions
 
 
 def _stale_default_note(
@@ -510,8 +523,9 @@ def _decide_one(
     ignore_checkouts: bool = False,
     deadline: float,
     clock: Callable[[], float],
+    wording: dict[str, Callable[[], str | None]],
 ) -> DeleteDecision:
-    never = never_a_candidate(name, config, default)
+    never =never_a_candidate(name, config, default)
     if never is not None:
         return _refuse(name, f"{name} {never}")
     for refusal in refusals:
@@ -606,8 +620,10 @@ def _decide_one(
         logger.info("branch delete decision: %s", decision.proof_detail())
         return decision
     if proof is None:
-        in_batch = (
-            _batch_holder(
+        if live_tips is not None and default_note is None and len(batch) > 1:
+            # Wording only: searched after every verdict is made, on the time left over.
+            tips = live_tips
+            wording[name] = lambda: _batch_holder(
                 repo,
                 config,
                 name,
@@ -615,7 +631,7 @@ def _decide_one(
                 default_ref,
                 batch,
                 tracking,
-                live_tips,
+                tips,
                 scope,
                 prefix,
                 held_names,
@@ -623,18 +639,11 @@ def _decide_one(
                 deadline,
                 clock,
             )
-            if live_tips is not None and default_note is None and len(batch) > 1
-            else None
-        )
         return DeleteDecision(
             name=name,
             allowed=False,
             tip=tip,
-            refusal=(
-                _batch_holder_reason(name, in_batch)
-                if in_batch is not None
-                else _unproven_reason(name, scope, live_tips, batch, default_note)
-            ),
+            refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
             unproven=True,
         )
 
