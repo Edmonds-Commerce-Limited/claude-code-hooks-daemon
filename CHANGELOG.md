@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The merged-branch pool names a stale member of a same-tip group, with that member's own `branch-keep` remedy, instead of the alphabetically first member, which may be kept or checked out in a worktree and so could never clear the line (#730).
+
 ## [3.80.1] - 2026-12-15
 
 _Patch release: the scratch sweep frees space on desktop hosts again (#617, #732), the secret guard warns instead of denying a `Write` or `Edit` it could not finish judging (#516), and a worker seat may send a branch with no creator record to the removal vote (#764). No breaking changes, no config changes, no handlers removed or renamed._
