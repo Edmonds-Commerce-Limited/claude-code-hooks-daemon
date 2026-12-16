@@ -142,8 +142,12 @@ class TestLeadingAssignmentsAreTransparent:
         [
             f"FOO={_PASSWORD_FILE} ansible-playbook site.yml",
             f"FOO={_PASSWORD_FILE} ansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml",
+            f"FOO=a:{_PASSWORD_FILE} ansible-playbook --vault-password-file {_PASSWORD_FILE} x.yml",
+            f"FOO=a,{_PASSWORD_FILE} ansible-playbook --vault-password-file {_PASSWORD_FILE} x.yml",
+            f"FOO=--x={_PASSWORD_FILE} ansible-playbook --vault-password-file {_PASSWORD_FILE} x.yml",
+            f"FOO=u@{_PASSWORD_FILE} ansible-playbook --vault-password-file {_PASSWORD_FILE} x.yml",
         ],
-        ids=["value-only", "value-and-flag"],
+        ids=["value-only", "value-and-flag", "in-colon-list", "in-comma-list", "in-flag", "after-at"],
     )
     def test_a_protected_value_under_an_ordinary_name_is_not_exempt(self, command: str) -> None:
         """The value check stands on its own: the name here is on no steering list."""
@@ -167,6 +171,8 @@ class TestLeadingAssignmentsAreTransparent:
             "IFS=x ",
             "PAGER=cat ",
             "EDITOR=x ",
+            "VISUAL=x ",
+            "MANPAGER=x ",
             "SHELL=/x ",
             "PYTHONPATH=/x ",
             "PYTHONSTARTUP=/x ",
@@ -180,6 +186,8 @@ class TestLeadingAssignmentsAreTransparent:
             "ANSIBLE_VAULT_PASSWORD_FILE=x ",
             "ANSIBLE_VAULT_IDENTITY_LIST=x ",
             "ANSIBLE_VAULT_ID_MATCH=1 ",
+            "ANSIBLE_BECOME_PASSWORD_FILE=x ",
+            "ANSIBLE_CONNECTION_PASSWORD_FILE=x ",
             "ANSIBLE_ROLES_PATH=/x ",
             "ANSIBLE_COLLECTIONS_PATH=/x ",
             "ANSIBLE_COLLECTIONS_PATHS=/x ",
@@ -196,8 +204,8 @@ class TestLeadingAssignmentsAreTransparent:
 
     @pytest.mark.parametrize(
         "prefix",
-        ['X="$(id)" ', "X=$HOME ", "X=`id` ", "X='a b' "],
-        ids=["substitution", "expansion", "backtick", "quoted"],
+        ['X="$(id)" ', "X=$HOME ", "X=`id` ", "X='a' ", 'X="a" ', "X=a\\ b "],
+        ids=["substitution", "expansion", "backtick", "single-quoted", "double-quoted", "backslash"],
     )
     def test_an_assignment_that_is_not_plain_withholds_the_exemption(self, prefix: str) -> None:
         command = f"{prefix}ansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml"

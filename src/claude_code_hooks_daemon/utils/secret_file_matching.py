@@ -8700,6 +8700,15 @@ _INERT_LEADING_ASSIGNMENTS: Final = re.compile(
 _EXECUTION_STEERING_NAME: Final = re.compile(
     "|".join(f"(?:{pattern})" for pattern, _reason in EXECUTION_STEERING_ASSIGNMENTS)
 )
+#: What joins several paths, or a flag and its path, inside one assignment value
+#: (``a:b``, ``a,b``, ``--x=b``, ``user@b``): each piece is checked on its own.
+_VALUE_PIECE_SEPARATORS: Final = re.compile(r"[:,@=]")
+
+
+def _value_names_a_protected_path(value: str, patterns: tuple[str, ...]) -> bool:
+    """Whether ``value``, or any piece of it, is a protected path."""
+    pieces = [value, *_VALUE_PIECE_SEPARATORS.split(value)]
+    return any(piece and path_is_protected(piece, patterns) for piece in pieces)
 
 
 def _without_plain_leading_assignments(command: str, patterns: tuple[str, ...]) -> str | None:
@@ -8713,8 +8722,8 @@ def _without_plain_leading_assignments(command: str, patterns: tuple[str, ...]) 
     second command from the separator checks that run after this); any other
     assignment leaves the command word unfound, so the
     exemption is withheld. A name that can steer execution
-    (``EXECUTION_STEERING_ASSIGNMENTS``) or a value that is itself a protected
-    path: None, never exempt.
+    (``EXECUTION_STEERING_ASSIGNMENTS``), or a value that is a protected path or
+    holds one in a list or flag (``a:<path>``, ``--x=<path>``): None, never exempt.
     """
     found = _INERT_LEADING_ASSIGNMENTS.match(command)
     if found is None:
@@ -8723,7 +8732,7 @@ def _without_plain_leading_assignments(command: str, patterns: tuple[str, ...]) 
         name, value = word.split("=", maxsplit=1)
         if _EXECUTION_STEERING_NAME.fullmatch(name):
             return None
-        if value and path_is_protected(value, patterns):
+        if _value_names_a_protected_path(value, patterns):
             return None
     return command[found.end() :]
 
