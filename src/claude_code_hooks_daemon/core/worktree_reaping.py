@@ -324,6 +324,9 @@ def live_base_ref(
     return tip if known.returncode == 0 else None
 
 
+#: The :attr:`DeleteDecision.proof` of a branch held by a remote branch (a declared line here).
+_HOLDER_TIER: Final[str] = "holder"
+
 #: Deletes a branch and returns None, or returns the reason it was kept.
 DeleteBranchFn = Callable[[Path, str], "str | None"]
 
@@ -916,8 +919,12 @@ def reap_worktree(
     proof: WorktreeProof | None = None,
     delete_branch_fn: DeleteBranchFn | None = None,
     live_heads_fn: LiveHeadsFn | None = None,
+    branches: BranchesConfig | None = None,
 ) -> ReapOutcome:
     """Remove one worktree and its branch, if the predicate cleared it.
+
+    ``branches`` is the configuration a run already read; without it the project's is
+    loaded when a landed branch is deleted.
 
     A remote-tracking ref holds a commit only while it equals its remote's live tip
     (``live_heads_fn``, a fresh :class:`LiveReads` by default; a run passes its own so
@@ -1002,11 +1009,9 @@ def reap_worktree(
             )
     # The removal deletes the worktree's own HEAD, reflog and per-worktree refs, so a
     # commit only they hold is read last, the way a prune reads it, and keeps it.
+    read_live = live_heads_fn if live_heads_fn is not None else LiveReads(repo_root)
     unique = unique_commit_reason(
-        repo_root,
-        state.path,
-        timeout=removal_budget,
-        live_heads_fn=live_heads_fn if live_heads_fn is not None else LiveReads(repo_root),
+        repo_root, state.path, timeout=removal_budget, live_heads_fn=read_live
     )
     if unique is not None:
         return ReapOutcome(
@@ -1086,7 +1091,18 @@ def reap_worktree(
             detail=f"removed {state.path}{audit}, but kept the branch {state.branch}: {held}",
         )
     if state.landed is not None:
-        return _delete_landed_branch(repo_root, state, state.landed, audit)
+        return _delete_landed_branch(
+            repo_root,
+            state,
+            state.landed,
+            audit,
+            (
+                branches
+                if branches is not None
+                else Config.load_or_default(Config.project_config_path(repo_root)).branches
+            ),
+            read_live,
+        )
     refusal = (delete_branch_fn or decided_branch_delete)(repo_root, state.branch)
     if refusal is not None:
         return ReapOutcome(
@@ -1112,8 +1128,82 @@ def _delete_suffix(report: DeletionReport) -> str:
     return f" ({'; '.join(parts)})" if parts else ""
 
 
+def _delete_held_branch(
+    repo_root: Path,
+    state: WorktreeState,
+    landed: LandedProof,
+    audit: str,
+    branches: BranchesConfig,
+    live_heads_fn: LiveHeadsFn,
+) -> ReapOutcome:
+    """Delete a branch the reap judged held by a declared line, on the same reading of it.
+
+    The worktree was cleared while it held the branch, so only a pushed, declared
+    integration line could be its holder (owner ruling Q33). With the worktree gone the
+    decision is asked again of the same remote reading, still restricted to those lines,
+    and the delete is conditional on the tip the reap proved.
+    """
+    branch = state.branch or ""
+    kept = f"removed {state.path}{audit}, but kept the branch {branch}"
+    live = live_heads_fn(branches.remote)
+    default = landed.targets[-1].removeprefix(f"refs/remotes/{branches.remote}/")
+    if live is None:
+        return ReapOutcome(
+            state.name,
+            removed=True,
+            branch_removed=False,
+            detail=f"{kept}: the remote could not be read live",
+        )
+    try:
+        decision = decide_deletions(
+            repo_root,
+            branches,
+            default,
+            [branch],
+            scope=Scope.LOCAL,
+            live_tips=live,
+            refusals=standard_refusals(repo_root, remote=branches.remote),
+            holder_lines=branches.integration_lines,
+        ).get(branch)
+    except GIT_COMMAND_ERRORS as exc:
+        return ReapOutcome(
+            state.name, removed=True, branch_removed=False, detail=f"{kept}: git failed ({exc})"
+        )
+    if (
+        decision is None
+        or not decision.allowed
+        or decision.proof != _HOLDER_TIER
+        or decision.tip != landed.tip
+    ):
+        reason = (decision.refusal if decision else None) or (
+            "no pushed, declared integration line holds the tip the reap proved"
+        )
+        return ReapOutcome(
+            state.name, removed=True, branch_removed=False, detail=f"{kept}: {reason}"
+        )
+    refusal = delete_local_branch(repo_root, branch, landed.tip)
+    if refusal is not None:
+        return ReapOutcome(
+            state.name, removed=True, branch_removed=False, detail=f"{kept}: {refusal}"
+        )
+    return ReapOutcome(
+        state.name,
+        removed=True,
+        branch_removed=True,
+        detail=(
+            f"removed {state.path} and its branch {branch}, proven {landed.tier} "
+            f"(held by {decision.holder}){audit}; restore: git branch {branch} {landed.tip}"
+        ),
+    )
+
+
 def _delete_landed_branch(
-    repo_root: Path, state: WorktreeState, landed: LandedProof, audit: str
+    repo_root: Path,
+    state: WorktreeState,
+    landed: LandedProof,
+    audit: str,
+    branches: BranchesConfig,
+    live_heads_fn: LiveHeadsFn,
 ) -> ReapOutcome:
     """Delete a reaped worktree's branch through `delete-branch`'s engine (#596).
 
@@ -1125,9 +1215,8 @@ def _delete_landed_branch(
     """
     branch = state.branch or ""
     kept = f"removed {state.path}{audit}, but kept the branch {branch}"
-    # The remote is offered so the engine reads its live heads and can name a declared
-    # integration line as the holder, as the proof that cleared the reap did (Q33).
-    remote = Config.load_or_default(Config.project_config_path(repo_root)).branches.remote
+    if landed.tier == _HOLDER_TIER:
+        return _delete_held_branch(repo_root, state, landed, audit, branches, live_heads_fn)
     try:
         report = delete_branches(
             repo_root,
@@ -1135,7 +1224,6 @@ def _delete_landed_branch(
             protected_ref=landed.targets[0],
             targets=landed.targets,
             content_tier=False,
-            remote=remote,
         )
     except GIT_COMMAND_ERRORS as exc:
         return ReapOutcome(

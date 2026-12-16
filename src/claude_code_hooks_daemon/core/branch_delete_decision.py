@@ -376,10 +376,15 @@ def decide_deletions(
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
     word_stale_default: bool = True,
+    holder_lines: Sequence[str] | None = None,
     budget: float = Timeout.CHAIN_DEADLINE_DEFAULT,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
+
+    ``holder_lines``, when given, admits only a holder matching those globs, as a checked-out
+    branch always does: a caller deleting a branch whose checkout it has just removed asks
+    for the same durable holder the checkout was judged on.
 
     ``word_stale_default`` puts the stale-default note (#731) into an unproven
     refusal. A caller that words the stale default itself, with the live and tracking
@@ -457,6 +462,7 @@ def decide_deletions(
             live_check=check,
             refusals=refusals,
             ignore_checkouts=ignore_checkouts,
+            holder_lines=holder_lines,
             deadline=deadline,
             clock=clock,
             wording=wording,
@@ -519,6 +525,7 @@ def _decide_one(
     live_check: LiveCheck,
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    holder_lines: Sequence[str] | None = None,
     deadline: float,
     clock: Callable[[], float],
     wording: dict[str, Callable[[], str | None]],
@@ -555,7 +562,7 @@ def _decide_one(
         proof, holder, holder_tip = "default", default, default_tip
     elif until_merged is None and live_tips is not None:
         checked_out = name in held_names
-        lines = config.integration_lines if checked_out else None
+        lines = config.integration_lines if checked_out else holder_lines
         found = _holder(
             repo, config, name, tip, scope, prefix, batch, tracking, live_tips, lines=lines
         )
