@@ -1711,10 +1711,6 @@ branches:
   # Owner ruling Q33 (2026-12-16): a fix merged into a release batch branch counts as
   # finished, so release/* is a merge target, not open work.
   integration_lines: ["release/*"]
-  wip:
-    # Owner ruling Q34 (2026-12-16): 14 until the v3.80.2 hotfix release merges,
-    # then back to the default 10 (the release checklist's final step).
-    cap: 14
   cleanup_after_merge:
     mode: act
   parked:
