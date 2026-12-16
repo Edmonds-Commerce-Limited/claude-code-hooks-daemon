@@ -138,6 +138,23 @@ class TestLeadingAssignmentsAreTransparent:
         assert sfm.is_exempt_invocation(command, _CONSUMERS) is False
 
     @pytest.mark.parametrize(
+        "command",
+        [
+            f"FOO={_PASSWORD_FILE} ansible-playbook site.yml",
+            f"FOO={_PASSWORD_FILE} ansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml",
+        ],
+        ids=["value-only", "value-and-flag"],
+    )
+    def test_a_protected_value_under_an_ordinary_name_is_not_exempt(self, command: str) -> None:
+        """The value check stands on its own: the name here is on no steering list."""
+        assert sfm.is_exempt_invocation(command, _CONSUMERS) is False
+
+    def test_an_assignment_on_its_own_line_is_not_looked_past(self) -> None:
+        """A newline is a separator, so the assignment and the consumer are two commands."""
+        command = f"A=1\nansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml"
+        assert sfm.is_exempt_invocation(command, _CONSUMERS) is False
+
+    @pytest.mark.parametrize(
         "prefix",
         [
             "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=x ",

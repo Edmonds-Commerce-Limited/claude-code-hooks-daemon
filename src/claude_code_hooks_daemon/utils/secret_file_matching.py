@@ -8684,7 +8684,7 @@ EXECUTION_STEERING_ASSIGNMENTS: Final[tuple[tuple[str, str], ...]] = (
     (
         r"ANSIBLE_CONFIG|ANSIBLE_\w*_PLUGINS|ANSIBLE_LIBRARY|ANSIBLE_MODULE_UTILS"
         r"|ANSIBLE_ROLES_PATH|ANSIBLE_COLLECTIONS_PATHS?|ANSIBLE_INVENTORY"
-        r"|ANSIBLE_\w*PASSWORD_FILE|ANSIBLE_VAULT_IDENTITY\w*|ANSIBLE_VAULT_ID\w*",
+        r"|ANSIBLE_\w*PASSWORD_FILE|ANSIBLE_VAULT_ID\w*",
         "ansible loads code or reads another secret from this",
     ),
 )
@@ -8692,9 +8692,10 @@ EXECUTION_STEERING_ASSIGNMENTS: Final[tuple[tuple[str, str], ...]] = (
 #: past. Stricter than ``_PLAIN_LEADING_ASSIGNMENTS``: a value also holds no ``;``, ``&``,
 #: ``|``, ``<``, ``>``, ``(`` or ``)``, because the exemption strips these words BEFORE its
 #: separator and process-substitution checks, and such a character would hide a second
-#: command (``A=1;head<F consumer ...``) from them.
+#: command (``A=1;head<F consumer ...``) from them. Only blanks separate the words:
+#: a newline is a separator, so an assignment on a line of its own is never looked past.
 _INERT_LEADING_ASSIGNMENTS: Final = re.compile(
-    r"""\A\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\;&|<>()]*+\s++)+"""
+    r"""\A[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\;&|<>()]*+[ \t]++)+"""
 )
 _EXECUTION_STEERING_NAME: Final = re.compile(
     "|".join(f"(?:{pattern})" for pattern, _reason in EXECUTION_STEERING_ASSIGNMENTS)
@@ -8758,8 +8759,9 @@ def is_exempt_invocation(
 
     A leading ``time`` or ``!`` is looked past (Plan 00422 N25): neither
     changes which command runs or what it reads. So are leading plain
-    ``NAME=value`` assignments (GitHub #728), unless a value is a protected
-    path (:func:`_without_plain_leading_assignments`). ``then``, ``do`` and the
+    ``NAME=value`` assignments (GitHub #728), unless a name can steer what runs
+    (``EXECUTION_STEERING_ASSIGNMENTS``) or a value is a protected path
+    (:func:`_without_plain_leading_assignments`). ``then``, ``do`` and the
     other compound-only reserved words are NOT, so a fragment of a compound
     command is never judged as the single command this exemption requires.
 
