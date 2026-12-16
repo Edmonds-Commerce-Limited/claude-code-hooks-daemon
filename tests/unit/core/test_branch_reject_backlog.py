@@ -12,8 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.config.models import BranchRejectConfig
+from claude_code_hooks_daemon.config.models import (
+    BranchesConfig,
+    BranchRejectConfig,
+    BranchWipConfig,
+)
 from claude_code_hooks_daemon.core.branch_reject import (
+    ConsumedRecord,
     LedgerLine,
     RejectDeferredError,
     RejectRoute,
@@ -25,6 +30,8 @@ from claude_code_hooks_daemon.core.branch_reject import (
     record_removal,
     used_state,
 )
+from claude_code_hooks_daemon.core.branch_removal_request import open_pool_reader
+from claude_code_hooks_daemon.daemon.branch_safety import delete_branches
 from tests.unit.core.test_branch_reject import (
     HOUR,
     NOW,
@@ -50,7 +57,7 @@ class _Pool:
     def __init__(self, count: int | None) -> None:
         self.count = count
 
-    def read(self) -> tuple[int, int] | None:
+    def read(self, branch: str, remote: str) -> tuple[int, int] | None:
         return None if self.count is None else (self.count, CAP)
 
     def removed(self) -> None:
@@ -247,3 +254,158 @@ class TestPerRemoteScope:
             for remote in ("origin", "upstream", "")
         }
         assert counts == {"origin": 4, "upstream": 7, "": 0}
+
+
+def _park_branch(repo: Path, name: str) -> None:
+    """A branch whose tip carries the park trailer, so the pools read it as parked."""
+    _git(repo, "switch", "-q", "-c", name, "main")
+    _commit(repo, f"src/{name}.py", "x = 0\n", f"park {name}\n\nParked-Reason: waiting")
+    _git(repo, "switch", "-q", "main")
+
+
+@pytest.fixture
+def over_cap(repo: Path) -> BranchesConfig:
+    """A real repository whose open pool (``feat`` and three more) is over a cap of 1."""
+    _make_branches(repo, 3)
+    _park_branch(repo, "parked")
+    return BranchesConfig(default="main", wip=BranchWipConfig(cap=1))
+
+
+class TestTheRealPoolReader:
+    def test_a_branch_in_the_open_pool_is_read_against_the_cap(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
+        reading = open_pool_reader(repo, over_cap)("old0", "")
+        assert reading is not None
+        count, cap = reading
+        assert cap == 1
+        assert count > cap
+
+    def test_a_parked_branch_is_not_a_removal_from_the_open_pool(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
+        assert open_pool_reader(repo, over_cap)("parked", "") is None
+
+    def test_a_branch_the_pools_do_not_hold_is_not_read(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
+        assert open_pool_reader(repo, over_cap)("no-such-branch", "") is None
+
+    def test_a_ref_of_another_remote_is_not_read(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
+        assert open_pool_reader(repo, over_cap)("old0", "elsewhere") is None
+
+    def test_a_pool_whose_mode_is_off_is_not_read(self, repo: Path, over_cap: BranchesConfig) -> None:
+        off = over_cap.model_copy(update={"wip": BranchWipConfig(cap=1, mode="off")})
+        assert open_pool_reader(repo, off)("old0", "") is None
+
+    def test_a_local_branch_whose_remote_copy_stays_is_not_read(
+        self, repo: Path, over_cap: BranchesConfig, tmp_path: Path
+    ) -> None:
+        origin = tmp_path / "origin.git"
+        _git(repo, "init", "-q", "--bare", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "-q", "origin", "old0")
+        _git(repo, "fetch", "-q", "origin")
+        reader = open_pool_reader(repo, over_cap)
+        assert reader("old0", "") is None
+        assert reader("old0", "origin") is None
+        assert reader("old1", "") is not None
+
+    def test_an_unreadable_repository_leaves_the_removal_counted(
+        self, tmp_path: Path, over_cap: BranchesConfig
+    ) -> None:
+        assert open_pool_reader(tmp_path / "missing", over_cap)("old0", "") is None
+
+
+class TestBacklogOnARealPool:
+    def _route(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig, branches: BranchesConfig
+    ) -> RejectRoute:
+        return RejectRoute(
+            store=store,
+            ledger_path=repo / config.ledger_path,
+            config=config,
+            now=NOW,
+            open_pool=open_pool_reader(repo, branches),
+        )
+
+    def test_a_parked_branch_counts_and_an_open_one_is_backlog(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig, over_cap: BranchesConfig
+    ) -> None:
+        route = self._route(repo, store, config, over_cap)
+        _issue(repo, store, branch="parked", reviewer=_reviewer(agent_id="agent-parked"))
+        _issue(repo, store, branch="old0", reviewer=_reviewer(agent_id="agent-old0"))
+        parked = approve_removal(repo, "parked", _tip(repo, "parked"), route, default_ref="main")
+        opened = approve_removal(repo, "old0", _tip(repo, "old0"), route, default_ref="main")
+        assert parked.backlog is False
+        assert opened.backlog is True
+
+    def test_a_parked_branch_is_braked_while_the_pool_stays_over_its_cap(
+        self, repo: Path, store: RejectStore, over_cap: BranchesConfig
+    ) -> None:
+        tight = BranchRejectConfig(refuse_after=1)
+        route = self._route(repo, store, tight, over_cap)
+        append_ledger(route.ledger_path, _ledger_line(branch="old", removed_at=NOW - HOUR))
+        _issue(repo, store, branch="parked", reviewer=_reviewer(agent_id="agent-parked"))
+        with pytest.raises(RejectDeferredError):
+            approve_removal(repo, "parked", _tip(repo, "parked"), route, default_ref="main")
+
+    def test_a_ledger_line_edited_to_backlog_does_not_override_the_shared_record(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        names = _make_branches(repo, 1)
+        pool = _Pool(count=CAP - 1)
+        route = _route(repo, store, config, pool)
+        line = _remove_voted(repo, store, route, names[0], pool)
+        assert line.backlog is False
+        (shared,) = store.consumed()
+        assert isinstance(shared, ConsumedRecord)
+        assert shared.backlog is False
+        edited = [replace(line, backlog=True)]
+        assert used_state(edited, store, now=NOW, config=config).removals == 1
+
+    def test_a_shared_backlog_record_is_the_one_that_clears_the_count(
+        self, repo: Path, store: RejectStore, config: BranchRejectConfig
+    ) -> None:
+        names = _make_branches(repo, 1)
+        pool = _Pool(count=CAP + 5)
+        route = _route(repo, store, config, pool)
+        line = _remove_voted(repo, store, route, names[0], pool)
+        assert line.backlog is True
+        (shared,) = store.consumed()
+        assert shared.backlog is True
+        assert used_state([line], store, now=NOW, config=config).removals == 0
+
+
+class TestTheDeleteBatchWiring:
+    def test_a_batch_over_the_cap_is_not_braked_by_its_own_removals(
+        self, repo: Path, store: RejectStore, over_cap: BranchesConfig
+    ) -> None:
+        tight = BranchRejectConfig(refuse_after=1)
+        route = RejectRoute(
+            store=store,
+            ledger_path=repo / tight.ledger_path,
+            config=tight,
+            now=NOW,
+            open_pool=open_pool_reader(repo, over_cap),
+        )
+        for name in ("old0", "old1"):
+            _issue(repo, store, branch=name, reviewer=_reviewer(agent_id=f"agent-{name}"))
+        report = delete_branches(repo, ["old0", "old1"], protected_ref="main", reject_route=route)
+        assert report.deleted == ("old0", "old1")
+        assert all(line.backlog for line in read_ledger(route.ledger_path))
+
+    def test_a_batch_on_a_pool_with_no_reader_is_braked_after_the_limit(
+        self, repo: Path, store: RejectStore, over_cap: BranchesConfig
+    ) -> None:
+        tight = BranchRejectConfig(refuse_after=1)
+        route = RejectRoute(
+            store=store, ledger_path=repo / tight.ledger_path, config=tight, now=NOW
+        )
+        for name in ("old0", "old1"):
+            _issue(repo, store, branch=name, reviewer=_reviewer(agent_id=f"agent-{name}"))
+        report = delete_branches(repo, ["old0", "old1"], protected_ref="main", reject_route=route)
+        assert report.refused is True
+        assert report.deleted == ()

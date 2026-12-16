@@ -250,6 +250,8 @@ class _Work:
     committed: float
     #: A remote ref is among the refs that join this work.
     on_remote: bool = False
+    #: A local branch is among the refs that join this work.
+    on_local: bool = True
     #: OPEN if any ref is open work, else PARKED if any is parked, else MERGED.
     #: None: a park marker over work the default holds, in no pool.
     pool: Pool | None = Pool.OPEN
@@ -823,6 +825,7 @@ def _work_groups(
                 names=frozenset(ref.name for ref in group),
                 committed=max(ref.committed for ref in group),
                 on_remote=any(not ref.local for ref in group),
+                on_local=any(ref.local for ref in group),
                 pool=_group_pool(
                     [
                         _ref_pool(ref, merged or set(), carried or set(), labels or {})

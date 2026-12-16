@@ -1106,10 +1106,11 @@ class RejectRoute:
     #: Days a vote-3 ``complete`` stays final before its completion work is overdue: the
     #: keep date rule (``branches.merged.max_age_days``, Plan 00641; D7).
     completion_days: int = field(default_factory=lambda: completion_days(BranchesConfig()))
-    #: Reads the open branch pool as ``(count, cap)``, or None when it cannot be read.
-    #: A removal made while ``count`` is over ``cap`` is a backlog removal. None (no
-    #: reader) and a failed read both leave every removal counted.
-    open_pool: Callable[[], tuple[int, int] | None] | None = None
+    #: Reads the open branch pool for the removal of ``(branch, remote)`` as
+    #: ``(count, cap)``, or None when it cannot be read or the removal would not shrink
+    #: the pool. A removal made while ``count`` is over ``cap`` is a backlog removal.
+    #: None (no reader) and a None reading both leave the removal counted.
+    open_pool: Callable[[str, str], tuple[int, int] | None] | None = None
 
 
 # --- the inventory -------------------------------------------------------------------
@@ -3197,7 +3198,15 @@ def counted_removals(
         for record in shared
         if record.removal not in cancelled and record.removal not in ledger_keys
     }
-    found = [(line.remote, line.removed_at) for line in lines if not line.backlog]
+    # The shared marker is the authority on the flag: the checkout's ledger file is
+    # editable and never un-counts a removal the shared record counted.
+    shared_by_removal = {record.removal: record for record in shared}
+
+    def is_backlog(line: LedgerLine) -> bool:
+        record = shared_by_removal.get(line.verdict_ids[0]) if line.verdict_ids else None
+        return line.backlog if record is None else record.backlog
+
+    found = [(line.remote, line.removed_at) for line in lines if not is_backlog(line)]
     found += [
         (record.remote, record.removed_at) for record in shared_only.values() if not record.backlog
     ]
@@ -3264,15 +3273,15 @@ class RemovalApproval:
     backlog: bool = False
 
 
-def _over_cap(route: RejectRoute, *, removed: int) -> bool:
-    """True when the open pool, less ``removed`` branches already approved, is over its cap.
+def _over_cap(route: RejectRoute, branch: str, remote: str, *, removed: int) -> bool:
+    """True when removing ``branch`` shrinks an open pool that, less ``removed``, is over its cap.
 
-    A pool that cannot be read (no reader, or a reader that returns None) is not over
-    its cap, so the removal counts as it always did.
+    A pool that cannot be read, or a removal that leaves it as it is (no reader, or a
+    reader that returns None), is not over its cap: the removal counts as it always did.
     """
     if route.open_pool is None:
         return False
-    reading = route.open_pool()
+    reading = route.open_pool(branch, remote)
     if reading is None:
         return False
     count, cap = reading
@@ -3469,7 +3478,7 @@ def approve_removal(
             "no reasons were stated for removing this branch (its request predates vote 1); "
             "lodge a fresh branch-reject request that states why it should go"
         )
-    backlog = _over_cap(route, removed=pending + pending_backlog)
+    backlog = _over_cap(route, branch, remote, removed=pending + pending_backlog)
     if not backlog and used.removals >= route.config.refuse_after:
         reopens = window_reopens_at(used.removal_times, pending, now=route.now, config=route.config)
         for verdict in valid:

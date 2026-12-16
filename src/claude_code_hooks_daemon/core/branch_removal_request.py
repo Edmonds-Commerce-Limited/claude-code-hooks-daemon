@@ -22,11 +22,17 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
-from claude_code_hooks_daemon.core.branch_creation import open_work_charge
+from claude_code_hooks_daemon.core.branch_creation import (
+    LABELS_RELATIVE_PATH,
+    WorkGroup,
+    read_labels,
+    read_pools,
+)
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     never_a_candidate,
     standard_refusals,
 )
+from claude_code_hooks_daemon.core.branch_inventory import Pool
 from claude_code_hooks_daemon.core.branch_records import (
     creator_names_session,
     has_creator_record,
@@ -67,17 +73,50 @@ class FiledRemoval:
     already_filed: bool = False
 
 
-def open_pool_reader(repo: Path, branches: BranchesConfig) -> Callable[[], tuple[int, int] | None]:
-    """A reader of the open branch pool as ``(count, cap)``: what the creation guard judges.
+def _removal_shrinks_open_pool(
+    work: tuple[WorkGroup, ...], branch: str, remote: str, branches: BranchesConfig
+) -> bool:
+    """True when removing the ref ``branch`` (of scope ``remote``) takes its work out of the pool.
 
-    The count is :func:`branch_creation.open_work_charge` and the cap is
-    ``branches.wip.cap`` as :meth:`BranchesConfig.effective_wip_cap` resolves it. The
-    reader answers None when the refs cannot be read, so the removal then counts.
+    The work must be a member of the open pool, and the ref must be the only ref that
+    joins it: a name or a same-tip alias that stays, or a twin on the other side
+    (a remote copy of a local branch, or the reverse), keeps the work open.
+    """
+    if remote and remote != branches.remote:
+        return False
+    for group in work:
+        if branch not in group.names:
+            continue
+        if group.names != {branch}:
+            return False
+        return not group.on_remote if not remote else group.on_remote and not group.on_local
+    return False
+
+
+def open_pool_reader(
+    repo: Path, branches: BranchesConfig
+) -> Callable[[str, str], tuple[int, int] | None]:
+    """A reader of the open branch pool for one removal, as ``(count, cap)``.
+
+    The pool is read as the creation guard reads it (:func:`branch_creation.read_pools`,
+    with the same labels snapshot) and the cap is ``branches.wip.cap`` as
+    :meth:`BranchesConfig.effective_wip_cap` resolves it. The reader answers None, so
+    the removal counts toward the brake, when the refs cannot be read, when the pool is
+    not counted (``wip.mode: off``) and when the removal would not shrink the open pool
+    (:func:`_removal_shrinks_open_pool`).
     """
 
-    def read() -> tuple[int, int] | None:
+    def read(branch: str, remote: str) -> tuple[int, int] | None:
         try:
-            return open_work_charge(repo, branches), branches.effective_wip_cap()
+            if branches.wip.mode == "off":
+                return None
+            labels = read_labels(repo / LABELS_RELATIVE_PATH)
+            reading = read_pools(repo, branches, labels=labels)
+            if not _removal_shrinks_open_pool(
+                tuple(reading.groups[Pool.OPEN]), branch, remote, branches
+            ):
+                return None
+            return reading.counts[Pool.OPEN], branches.effective_wip_cap()
         except Exception as exc:  # an unreadable pool must leave the removal counted, not fail it
             log_and_continue(
                 logger,
