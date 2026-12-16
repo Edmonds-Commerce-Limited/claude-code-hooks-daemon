@@ -206,17 +206,20 @@ def test_a_squash_merged_branch_is_not_merged(world: World) -> None:
         assert verdict.unproven
 
 
-def test_a_patch_equivalent_branch_is_not_merged(world: World) -> None:
+def test_a_patch_equivalent_branch_is_superseded_not_merged(world: World) -> None:
     world.branch("pick", "main", "a.txt", "b.txt")
     git(world.work, "commit", "--allow-empty", "-m", "interleaved")
     git(world.work, "cherry-pick", "pick~1", "pick")
     git(world.work, "push", "origin", "main")
     verdict = world.decide(["pick"])["pick"]
-    assert not verdict.allowed
-    assert verdict.unproven
+    # Not an ancestor of the default, but the owner's rule (#628) holds its work safe.
+    assert verdict.allowed
+    assert verdict.proof == "superseded"
 
 
-def test_a_branch_squash_merged_only_into_a_feature_is_not_proven(world: World) -> None:
+def test_a_branch_squash_merged_into_a_feature_is_held_only_when_the_patch_is_equal(
+    world: World,
+) -> None:
     world.branch("sq", "main", "a.txt")
     world.branch("feature/holder", "main")
     git(world.work, "checkout", "feature/holder")
@@ -224,9 +227,21 @@ def test_a_branch_squash_merged_only_into_a_feature_is_not_proven(world: World) 
     git(world.work, "commit", "-m", "squash sq into the feature")
     git(world.work, "push", "origin", "feature/holder")
     git(world.work, "checkout", "main")
+    # One commit squashed is the same patch, so the owner's rule (#628) holds it.
     verdict = world.decide(["sq"])["sq"]
-    assert not verdict.allowed
-    assert verdict.unproven
+    assert verdict.allowed
+    assert verdict.proof == "superseded"
+    assert verdict.holders == ("origin/feature/holder",)
+    # Two commits squashed into one are NOT patch-equivalent to either.
+    world.branch("sq2", "main", "b.txt", "c.txt")
+    git(world.work, "checkout", "feature/holder")
+    git(world.work, "merge", "--squash", "sq2")
+    git(world.work, "commit", "-m", "squash sq2 into the feature")
+    git(world.work, "push", "origin", "feature/holder")
+    git(world.work, "checkout", "main")
+    two = world.decide(["sq2"])["sq2"]
+    assert not two.allowed
+    assert two.unproven
 
 
 def test_a_stale_tracking_ref_for_a_typed_holder_is_refused(world: World) -> None:
