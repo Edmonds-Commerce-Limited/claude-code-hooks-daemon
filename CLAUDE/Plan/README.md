@@ -30,7 +30,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 
-- [00664: recursive read certain roots](00664-recursive-read-certain-roots/PLAN.md) - Not Started, High (phase two, next minor; phase one shipped in v3.80.0 as the deny version: turn v3.80.0's refusals of unplaceable Bash recursive-read roots and passed deadlines back into warnings per owner ruling A1, deny only a placed root reaching a protected file; cases RR-01 to RR-12; release note reversing v3.80.0 note 012)
+- [00664: recursive read certain roots](00664-recursive-read-certain-roots/PLAN.md) - Not Started, High (phase two, first in the next secret-guard hotfix; phase one shipped in v3.80.0 as the deny version: turn the secret guard's denies on doubt (unplaceable roots, deadline, cap, internal error, unbuilt index; Bash and the Grep tool) back into warnings per owner ruling A1, deny only a positive finding; 15 cases RR-01 to RR-12 with RR-10a-d; release note reversing v3.80.0 note 012)
 
 - [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
