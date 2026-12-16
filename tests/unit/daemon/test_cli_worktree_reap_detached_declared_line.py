@@ -120,6 +120,37 @@ def test_an_unpushed_detached_tip_is_kept(repo: Path, capsys: pytest.CaptureFixt
     assert "KEEP" in _reap(repo, capsys)
 
 
+def test_a_detached_tip_held_by_a_declared_line_is_kept_when_its_reflog_holds_an_unheld_commit(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = repo / ".claude" / "worktrees" / _NAME
+    tip = _tip(repo)
+    (tree / "orphan.txt").write_text("orphan\n", encoding="utf-8")
+    _git(tree, "add", "orphan.txt")
+    _git(tree, "commit", "-q", "-m", "held by no ref")
+    _git(tree, "checkout", "-q", "--detach", tip)
+    assert _tip(repo) == tip
+    assert "KEEP" in _reap(repo, capsys)
+
+
+def test_a_detached_tip_held_only_by_a_tag_named_like_the_line_is_kept(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(repo, "push", "-q", "origin", f"{_tip(repo)}:refs/tags/{_LINE}")
+    _git(repo, "push", "-q", "origin", "--delete", f"refs/heads/{_LINE}")
+    _git(repo, "fetch", "-q", "--prune", "origin")
+    assert "KEEP" in _reap(repo, capsys)
+
+
+def test_a_detached_tip_held_only_by_a_local_line_branch_is_kept(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(repo, "branch", _LINE, _tip(repo))
+    _git(repo, "push", "-q", "origin", "--delete", _LINE)
+    _git(repo, "fetch", "-q", "--prune", "origin")
+    assert "KEEP" in _reap(repo, capsys)
+
+
 def test_a_dirty_detached_worktree_held_by_a_declared_line_is_kept(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
