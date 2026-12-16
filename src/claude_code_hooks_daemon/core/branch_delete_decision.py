@@ -368,6 +368,7 @@ def decide_deletions(
     be a holder: no pair or chain of candidates vouches for each other.
     """
     names = sorted(set(candidates))
+    default_note: str | None = None
     prefix = f"{_TRACKING}{config.remote}/"
     tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
     if tracking is None:
@@ -391,7 +392,10 @@ def decide_deletions(
         live_tips = live_tips if live_tips is not None else live_heads(repo, config.remote)
         if live_tips is None:
             return {name: _refuse(name, "the remote could not be read live") for name in names}
-        default_fresh = default_tip is not None and live_tips.get(default) == default_tip
+        live_default = live_tips.get(default)
+        default_fresh = default_tip is not None and live_default == default_tip
+        if not default_fresh:
+            default_note = _stale_default_note(config.remote, default, live_default)
     if live_tips is None and scope is Scope.REMOTE:
         return {name: _refuse(name, "the remote could not be read live") for name in names}
     check = live_check or _process_live_check
@@ -409,6 +413,7 @@ def decide_deletions(
             live_tips=live_tips,
             default_ref=default_ref,
             default_fresh=default_fresh,
+            default_note=default_note,
             checkouts=checkouts,
             live_check=check,
             refusals=refusals,
@@ -416,6 +421,22 @@ def decide_deletions(
         )
         for name in names
     }
+
+
+def _stale_default_note(remote: str, default: str, live_default: str | None) -> str:
+    """Why the default proof was skipped: the tracking copy is not the live default.
+
+    Never a proof: a stale tracking ref proves nothing, so this only words the refusal.
+    """
+    if live_default is None:
+        return (
+            f"the live tip of {default} could not be read from {remote}, "
+            "so the default proof was skipped"
+        )
+    return (
+        f"{remote}/{default} has moved since the last fetch, so the default proof was "
+        f"skipped; run `git fetch {remote}` and retry"
+    )
 
 
 def _holder_allowed(holder: str, config: BranchesConfig, scope: Scope) -> bool:
@@ -438,6 +459,7 @@ def _decide_one(
     live_tips: Mapping[str, str] | None,
     default_ref: str,
     default_fresh: bool,
+    default_note: str | None = None,
     checkouts: Mapping[str, tuple[Path, bool, bool]],
     live_check: LiveCheck,
     refusals: Sequence[Callable[[str], str | None]],
@@ -501,7 +523,7 @@ def _decide_one(
             name=name,
             allowed=False,
             tip=tip,
-            refusal=_unproven_reason(name, scope, live_tips, batch),
+            refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
             unproven=True,
         )
 
@@ -555,10 +577,16 @@ def _holder(
 
 
 def _unproven_reason(
-    name: str, scope: Scope, live_tips: Mapping[str, str] | None, batch: Collection[str]
+    name: str,
+    scope: Scope,
+    live_tips: Mapping[str, str] | None,
+    batch: Collection[str],
+    default_note: str | None = None,
 ) -> str:
     if live_tips is None:
         return f"{name} is not an ancestor of the default and the remote was not read live"
+    if default_note is not None:
+        return f"{name} is not proven merged: {default_note}"
     if scope is Scope.REMOTE:
         return (
             f"{name} is neither merged into the default nor held by a declared "
