@@ -489,6 +489,8 @@ def _merged_tracking_tips(
             scope=Scope.REMOTE,
             live_tips=live,
             refusals=standard_refusals(directory, remote=remote),
+            # The stale default is worded below by _staleness_note, with both shas.
+            word_stale_default=False,
         )
         for name in list(tips):
             decision = decisions[name]

@@ -349,8 +349,14 @@ def decide_deletions(
     live_check: LiveCheck | None = None,
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    word_stale_default: bool = True,
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
+
+    ``word_stale_default`` puts the stale-default note (#731) into an unproven
+    refusal. A caller that words the stale default itself, with the live and tracking
+    shas (:func:`remote_branch_proof.prove_remote_merged`), passes False, so the
+    refusal it extends says it once. Text only: the verdict is the same either way.
 
     ``ignore_checkouts`` skips the worktree refusals for a DEFAULT proof. It exists
     only so a refusal can say what would prove the branch once its checkout is gone;
@@ -394,7 +400,7 @@ def decide_deletions(
             return {name: _refuse(name, "the remote could not be read live") for name in names}
         live_default = live_tips.get(default)
         default_fresh = default_tip is not None and live_default == default_tip
-        if not default_fresh:
+        if not default_fresh and word_stale_default:
             default_note = _stale_default_note(config.remote, default, live_default, default_tip)
     if live_tips is None and scope is Scope.REMOTE:
         return {name: _refuse(name, "the remote could not be read live") for name in names}
