@@ -1225,33 +1225,69 @@ def _finished_holder(
     cannot be read, or a refused decision of any kind, reads as not finished: a pause
     loses nothing, so doubt never blocks a park.
     """
-    from claude_code_hooks_daemon.core.branch_delete_decision import Scope, decide_deletions
+    from claude_code_hooks_daemon.core.branch_delete_decision import (
+        Scope,
+        decide_deletions,
+        never_a_candidate,
+    )
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        default_merged_commit_proof,
+    )
     from claude_code_hooks_daemon.utils.git_repo import GIT_COMMAND_ERRORS
     from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
 
     default = resolve_default_branch(branches, repo)
-    if default is None:
+    if default is None or never_a_candidate(name, branches, default) is not None:
         return None
     try:
         decision = decide_deletions(
             repo, branches, default, [name], scope=Scope.REMOTE, refusals=[]
         ).get(name)
+        if (
+            decision is not None
+            and decision.allowed
+            and decision.holder is not None
+            and (local_tip is None or decision.tip == local_tip)
+        ):
+            return decision.holder
+        if local_tip is None:
+            return None
+        # No live remote copy of the branch (deleted after the merge, or never pushed):
+        # the local tip itself is proved against the live default and declared lines.
+        proof = default_merged_commit_proof(branches, default)
+        if proof(repo, local_tip) is None:
+            return f"{default} or a declared integration line"
     except GIT_COMMAND_ERRORS:
         return None
-    if decision is None or not decision.allowed or decision.holder is None:
-        return None
-    if local_tip is not None and decision.tip != local_tip:
-        return None
-    return decision.holder
+    return None
 
 
-def _refuse_finished(name: str, holder: str) -> BranchParkError:
+def _checkout_of(repo: Path, name: str) -> Path | None:
+    """The worktree (or the main checkout) that has ``name`` checked out; None when none."""
+    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain
+
+    listing = run_git(repo, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return None
+    for record in parse_worktree_porcelain(listing.stdout):
+        if record.branch == name:
+            return record.path
+    return None
+
+
+def _refuse_finished(name: str, holder: str, checkout: Path | None) -> BranchParkError:
     """The refusal of a park of finished work: what holds it and the valid routes."""
+    routes = (
+        f"it is checked out at {checkout}, which a delete refuses: switch away from it first, "
+        "or let `bin/hooks-daemon worktree-reap` remove the worktree and the branch"
+        if checkout is not None
+        else f"delete it with `bin/hooks-daemon delete-branch {name}`, or let "
+        "`bin/hooks-daemon worktree-reap` remove it and its worktree"
+    )
     return BranchParkError(
         f"{name} is already finished work: its tip is merged into {holder}. Parking it would "
-        "write a marker commit that moves the tip off the merged line. Delete it with "
-        f"`bin/hooks-daemon delete-branch {name}`, or let `bin/hooks-daemon worktree-reap` "
-        "remove it and its worktree. Nothing was changed."
+        f"write a marker commit that moves the tip off the merged line; {routes}. "
+        "Nothing was changed."
     )
 
 
@@ -1302,7 +1338,7 @@ def park_branch(
     holder = _finished_holder(repo, name, local_tip, branches) if branches is not None else None
     if holder is not None:
         if not clear:
-            raise _refuse_finished(name, holder)
+            raise _refuse_finished(name, holder, _checkout_of(repo, name))
         tip = local_tip or run_git(repo, "rev-parse", f"{remote_ref}^{{commit}}").stdout.strip()
         clear_park_record(repo, name)
         return ParkResult(tip, False, None, None, local_only=True, finished_by=holder)

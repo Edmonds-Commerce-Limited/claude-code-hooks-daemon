@@ -132,6 +132,80 @@ class TestFinishedBranchIsRefused:
         assert _remote_tip(repo, "work") == tip
 
 
+def _local_branch(root: Path, name: str) -> str:
+    """Create ``name`` with one commit and never push it; return to main."""
+    _git(root, "checkout", "-q", "-b", name, "main")
+    (root / f"{name}.txt").write_text("x")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", f"work on {name}")
+    _git(root, "checkout", "-q", "main")
+    return _git(root, "rev-parse", name)
+
+
+class TestNoLiveRemoteCopy:
+    def test_merged_then_remote_branch_deleted_refuses_without_recreating_it(
+        self, repo: Path
+    ) -> None:
+        tip = _work_branch(repo, "work")
+        _merge_into(repo, "main", "work")
+        _git(repo, "push", "-q", "origin", "--delete", "work")
+        _git(repo, "fetch", "-q", "--prune", "origin")
+
+        with pytest.raises(BranchParkError) as caught:
+            _park(repo, "work", BranchesConfig())
+
+        assert "delete-branch work" in str(caught.value)
+        assert _git(repo, "rev-parse", "work") == tip
+        assert _git(repo, "ls-remote", "origin", "refs/heads/work") == ""
+
+    def test_never_pushed_with_tip_in_the_default_refuses(self, repo: Path) -> None:
+        tip = _local_branch(repo, "work")
+        _merge_into(repo, "main", "work")
+
+        with pytest.raises(BranchParkError):
+            _park(repo, "work", BranchesConfig())
+
+        assert _git(repo, "rev-parse", "work") == tip
+        assert _git(repo, "ls-remote", "origin", "refs/heads/work") == ""
+
+    def test_never_pushed_unmerged_parks_as_today(self, repo: Path) -> None:
+        tip = _local_branch(repo, "work")
+
+        result = _park(repo, "work", BranchesConfig())
+
+        assert result.sha != tip
+        assert read_park_record(repo, "work") is not None
+
+    def test_clear_of_a_merged_branch_with_no_remote_copy_writes_no_commit(
+        self, repo: Path
+    ) -> None:
+        tip = _work_branch(repo, "work")
+        _merge_into(repo, "main", "work")
+        _git(repo, "push", "-q", "origin", "--delete", "work")
+        _git(repo, "fetch", "-q", "--prune", "origin")
+
+        result = _park(repo, "work", BranchesConfig(), clear=True)
+
+        assert result.sha == tip
+        assert result.finished_by is not None
+        assert _git(repo, "rev-parse", "work") == tip
+
+
+class TestCheckedOutRefusal:
+    def test_a_checked_out_branch_is_pointed_at_reap_or_switching_away(self, repo: Path) -> None:
+        _work_branch(repo, "work")
+        _merge_into(repo, "main", "work")
+        _git(repo, "checkout", "-q", "work")
+
+        with pytest.raises(BranchParkError) as caught:
+            _park(repo, "work", BranchesConfig())
+
+        message = str(caught.value)
+        assert "checked out" in message
+        assert "switch away" in message
+        assert "worktree-reap" in message
+
+
 class TestUnfinishedBranchParksAsToday:
     def test_merged_into_an_undeclared_line_only_parks(self, repo: Path) -> None:
         tip = _work_branch(repo, "work")
