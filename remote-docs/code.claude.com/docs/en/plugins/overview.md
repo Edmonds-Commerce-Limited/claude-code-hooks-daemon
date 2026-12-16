@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/overview
-fetched_at: '2026-12-11T19:51:02.395075+00:00'
+fetched_at: '2026-12-15T15:57:46.243472+00:00'
 fidelity: converted
-source_sha256: 859ebc14522424a04b1300f0480d6c8f20195188f143793369dca178e2498452
+source_sha256: cd412d744ddb351ac0aee89a9e0bba0aa7ef9d0d6d1bcc4ad0a4fece5f66893c
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -84,7 +84,7 @@ A marketplace is a repository or directory with a `.claude-plugin/marketplace.js
 >
 > A plugin marketplace isn't [Claude Marketplace](https://claude.com/marketplace). Claude Marketplace is the website at claude.com/marketplace where you browse plugins, connectors, partner products, and service partners. It isn't a marketplace you add with `/plugin marketplace add`.
 
-Claude Code adds Anthropic's official marketplace the first time you start an interactive terminal session, unless a [managed policy](https://code.claude.com/docs/en/plugins/org.md#allow-the-official-marketplace-and-your-own) blocks it. Claude Code doesn't add Anthropic's community marketplace on its own. To distinguish Anthropic's marketplaces, read [Anthropic's marketplaces](https://code.claude.com/docs/en/plugins/anthropic-marketplaces.md). To see what the official one lists, open the **Discover** tab of `/plugin` in a session or browse [Claude Marketplace](https://claude.com/marketplace/plugins).
+Claude Code adds Anthropic's official marketplace the first time you start an interactive terminal session, unless a [managed policy](https://code.claude.com/docs/en/plugins/org.md#allow-the-official-marketplace-and-your-own) blocks it. For topic-specific and deprecated marketplaces, see [Anthropic's marketplaces](https://code.claude.com/docs/en/plugins/anthropic-marketplaces.md). To see what the official one lists, open the **Discover** tab of `/plugin` in a session or browse [Claude Marketplace](https://claude.com/marketplace/plugins).
 
 This diagram shows the path from a marketplace to your session. A marketplace lists a plugin, you install that plugin, and Claude Code loads its components.
 

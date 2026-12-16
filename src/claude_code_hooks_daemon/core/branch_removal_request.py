@@ -5,9 +5,10 @@ nothing else disposes of: it files the request of Plan 00620's route (``branch-r
 request``) instead of demanding a push. Filing deletes nothing: the vote does, later.
 
 :func:`requester_refusal` is the seat rule of the same request (owner ruling O5): the
-coordinator may request any branch; a worker seat only a branch whose creator record names
-that seat or its sub-agents (:func:`core.branch_records.creator_names_session`). A seat
-that cannot be determined is told to retry, never that it is "not a coordinator".
+coordinator may request any branch; a worker seat a branch whose creator record names
+that seat or its sub-agents (:func:`core.branch_records.creator_names_session`), or a
+branch with no creator record at all (#764). A seat that cannot be determined is told to
+retry, never that it is "not a coordinator".
 """
 
 from __future__ import annotations
@@ -23,7 +24,10 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     never_a_candidate,
     standard_refusals,
 )
-from claude_code_hooks_daemon.core.branch_records import creator_names_session
+from claude_code_hooks_daemon.core.branch_records import (
+    creator_names_session,
+    has_creator_record,
+)
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     ROLE_COORDINATOR,
@@ -143,8 +147,11 @@ def requester_refusal(repo: Path, name: str, *, session_id: str, seat: SeatConte
     """Why this seat may not request the removal of ``name``; None when it may (ruling O5).
 
     No team means no seat rule (any session may ask, as before). A coordinator in any
-    held team may ask for any branch. A worker, or any other declared role, only for a
-    branch whose creator record names its session. A probe that gave no answer, or a
+    held team may ask for any branch. A worker, or any other declared role, for a branch
+    whose creator record names its session, or for a branch with no creator record at all
+    (#764: the record is lost with the local branch and was never written for older
+    branches, and the vote that follows is unchanged, so nobody's branch is left without
+    a route). A branch recorded to another seat stays refused. A probe that gave no answer, or a
     role that cannot be read, refuses with :data:`SEAT_UNDETERMINED`: it says nothing
     about the seat being a worker.
     """
@@ -158,12 +165,14 @@ def requester_refusal(repo: Path, name: str, *, session_id: str, seat: SeatConte
     if any(answer.kind is RoleKind.UNKNOWN for answer in answers):
         return SEAT_UNDETERMINED
     try:
-        owned = creator_names_session(repo, name, session_id)
+        recorded = has_creator_record(repo, name)
+        owned = recorded and creator_names_session(repo, name, session_id)
     except RuntimeError as exc:
         return f"could not read the creator record of {name} ({exc}), retry"
-    if owned:
+    if not recorded or owned:
         return None
     return (
-        f"this seat is not a coordinator and no creator record of {name} names this seat or "
-        "its sub-agents; a worker seat may request the removal only of its own branches"
+        f"this seat is not a coordinator and the creator record of {name} names another seat; "
+        "a worker seat may request the removal only of its own branches or of a branch with "
+        "no creator record"
     )

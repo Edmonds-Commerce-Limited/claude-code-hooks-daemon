@@ -358,7 +358,8 @@ SKIPPED_ROUTES: dict[str, str] = {}
 #: (rule, route) pairs whose non-zero exit is the expected refusal on this repository, with
 #: why. Such a route is still checked to have lost and published nothing; every other daemon
 #: route must exit 0.
-#: The seat following the fix lines: a worker in one team, so only its own branches are its to vote on.
+#: The seat following the fix lines: a worker in one team, so it may vote on its own branches and
+#: on branches with no creator record, never on a branch recorded to another seat.
 _WORKER_SEAT = SeatContext(
     SeatState.RESOLVED, ProbeReason.RESOLVED, (TeamSeat("t", RoleKind.DECLARED, "worker"),)
 )
@@ -392,13 +393,9 @@ EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
     ): _NOT_THE_CREATOR,
     (
         "session-start",
-        "hooks-daemon branch-reject request held --reasons superseded by other work",
-    ): _NOT_THE_CREATOR,
-    (
-        "session-start",
         "hooks-daemon branch-reject request agent-orphan --remote-only "
         "--reasons superseded by other work",
-    ): "an orphan has no creator record, so a worker seat may not request its removal",
+    ): "the test remote is a local path, so no pull request state can be read for it",
 }
 
 

@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/memory
-fetched_at: '2026-12-11T19:50:48.607052+00:00'
+fetched_at: '2026-12-15T15:57:34.755421+00:00'
 fidelity: converted
-source_sha256: 78d56c7f4c661cd15883a7e845613c4eba30663e0dda45e5ba2936c746d74bca
+source_sha256: 1457d50e5c2a85947fc1ec90610b2c807e4383f1cd953685959a32e567f0925a
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -450,7 +450,6 @@ An `AGENTS.md` that Claude reads through the **Project instructions** setting di
 
 | | `CLAUDE.md` | `AGENTS.md` read through the setting |
 | :- | :- | :- |
-| [`InstructionsLoaded` hooks](https://code.claude.com/docs/en/hooks#instructionsloaded) | Fire | Fire on v2.1.345 or later, except for a file that Claude reads as it works in subdirectories |
 | Directories you add with `--add-dir` while [`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`](#load-from-additional-directories) is set | Their `CLAUDE.md` loads | Their `AGENTS.md` doesn't load |
 | An `@path` import of a file outside your working directory | Claude Code asks you to approve [external imports](#import-additional-files) when an interactive terminal session starts | Loads only if you already approved external imports for this project, with no prompt |
 

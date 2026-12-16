@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.80.1] - 2026-12-15
+
+_Patch release: the scratch sweep frees space on desktop hosts again (#617, #732), the secret guard warns instead of denying a `Write` or `Edit` it could not finish judging (#516), and a worker seat may send a branch with no creator record to the removal vote (#764). No breaking changes, no config changes, no handlers removed or renamed._
+
+### Changed
+
+- `secret_file_guard`: a `Write` or `Edit` the guard could not finish judging is allowed with a "could NOT fully judge" warning that names what went unjudged, instead of being denied as `R-SECRET-SCRIPT-AUTHOR` (scripts) or `R-SECRET-READ` (other files). The cases are: the scan deadline passed, a size limit was reached, text could not be read or parsed, the scan failed internally, or a word could not be placed (after a computed change of directory, behind a link that could not be followed, at an uncertain recursive-read root, or inside spans nested too deep). For a script the warning adds that its content is not judged again when it runs. A write in which the guard finds a protected path is still denied; fully judged writes and Bash commands are unchanged (#516).
+- The scratch sweep counts real disk use against the bytes cap, so sparse files no longer hold it at block over an almost empty disk; the filing hint still judges apparent size (#617, #732).
+
+### Fixed
+
+- The scratch sweep removed nothing on a desktop host: an unreadable process of your own (a non-dumpable desktop agent) marked every entry STUCK and `scratch-sweep-apply` refused the whole run. Such a process, when every uid it runs with is yours and it holds no capability (permitted or ambient), is now named in the sweep's notes (up to five pids, then a count), and an entry only it could be working in is removed once its inactivity TTL expires; an entry due only because its maximum lifetime ran out is held as STUCK while such a process exists, at the sweep and again at `--apply`, so an entry still being written to is never removed. An unreadable process that may hold more privilege (sudo, setuid, file capabilities) still leaves liveness unknown (#617, #732).
+- Test: the owner merge record concurrency test asserted that every simultaneous writer lands, which the record's bounded lock wait does not promise on a loaded host. It now asserts that each writer either lands or logs its skip and the record holds nothing else, plus that with an unexhaustable wait every writer lands (#748).
+- `branch-reject request` refused a worker seat for a branch with no creator record (a remote-only branch, whose record went with the local branch, or one made before records were written), so such a branch could reach the vote only through a coordinator in the same repository. A worker seat may now request it; a branch recorded to another seat is still refused, and the vote is unchanged (#764).
+
+### Internal
+
+- Release housekeeping: the vendored remote docs were refreshed for this release.
+- `secret_file_guard`: removed the deny path for a script whose words the guard could not place, which no `Write` or `Edit` can reach since the give-up warning (#516), with its helpers; corrected two docstrings that still described a deny. No behaviour change.
+
 ## [3.80.0] - 2026-12-13
 
 _Branch hygiene made whole (Plans 00656, 00665): a merged branch, its remote copy and its idle worktree are removed by the daemon only once a loss check, read last, proves nothing would be lost; a typed branch delete (git or `gh`) is refused and every delete goes through `delete-branch`, which applies one merged proof; and the branch pools count exactly what the guards enforce. Also: merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (Plan 00655, #629), due scratch deleted outright with the archive store retired (Plan 00657, #632), a multi-user-safe scratch sweep (#617), recursive reads judged with certainty (Plan 00664), `human_approval_check` disabled by default (Plan 00634), a daemon that never commits CLAUDE.md (Plan 00660, #648), single-branch repository mode (Plan 00654, #616), agent worktrees seeded from the fetched remote default (Plan 00661, #655), and release authorisation consumed only at Stage 0, with standing grants (#646). The default `branches.wip.stack_max_depth` drops from 5 to 2; a config that sets it keeps its value. No config change breaks an existing config; no handlers removed or renamed._

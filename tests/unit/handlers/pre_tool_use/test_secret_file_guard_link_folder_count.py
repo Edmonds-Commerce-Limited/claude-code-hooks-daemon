@@ -48,6 +48,10 @@ _REPO = '"$repo"'
 #: A pattern list no file in the fixture matches.
 _NOTHING_MATCHES = ["*.nomatch-zz-" + "fixture*"]
 
+#: What a Write's warning names when a path could not be followed, or its words could not be placed.
+_LINK_REASON = "a path could not be followed through a link"
+_RAISED_REASON = "placing its words raised an error"
+
 #: Two folders hold links (the control), or more than the walkers resolve one by one.
 FOLDER_COUNTS = [2, sfm.LINK_DIRECTORY_CAP + 4]
 
@@ -78,8 +82,10 @@ REACHING = [
     f"{_CD} {_REPO} && cat shellscripts/outward/{_PROTECTED}",
     'env -C "${repo}" cat shellscripts/late',
     f"{_CD} {_REPO} && cat shellscripts/l*",
-    f"{_CD} {_REPO} && cat shellscripts/../shellscripts/late",
 ]
+
+#: A reaching word holding ``..``: past the cap the guard cannot follow it.
+_DOTDOT_REACHING = f"{_CD} {_REPO} && cat shellscripts/../shellscripts/late"
 
 
 @dataclass(frozen=True)
@@ -167,6 +173,32 @@ def _both(command: str, cwd: Path, patterns: list[str] | None = None) -> tuple[D
     return _bash(command, cwd, patterns), _write(f"{_SHEBANG}{command}\n", cwd, patterns)
 
 
+def _write_warning(content: str, cwd: Path) -> str:
+    """The warning of a Write the guard ALLOWED without fully judging; fails if there is none."""
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(cwd / "build.bash"), "content": content},
+        "cwd": str(cwd),
+    }
+    handler = _handler(None)
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    assert result.decision is Decision.ALLOW
+    assert result.rule is None
+    text = " ".join(result.context or [])
+    assert "could NOT fully judge" in text, text
+    assert "Not judged:" in text
+    assert "not judged again when it runs" in text
+    return text
+
+
+def _bash_denied_write_warned(command: str, cwd: Path, reason: str) -> None:
+    """Bash denies the command; a Write of it as a script is allowed with a warning naming ``reason``."""
+    assert _bash(command, cwd) is Decision.DENY
+    text = _write_warning(f"{_SHEBANG}{command}\n", cwd)
+    assert reason in text
+
+
 def _add_reaching_links(project: Project) -> None:
     (project.root / "shellscripts" / "late").symlink_to(project.outside / _PROTECTED)
     (project.root / "shellscripts" / "outward").symlink_to(project.outside)
@@ -205,6 +237,22 @@ def test_a_word_reaching_the_protected_file_through_a_link_is_denied(
     assert _both(command, project.root) == (Decision.DENY, Decision.DENY)
 
 
+def test_a_reaching_word_with_dotdot_is_denied_where_it_can_be_followed(
+    project: Project,
+) -> None:
+    """Under the cap the word is followed to the protected file: a real match on both tools.
+
+    Past the cap the guard cannot follow a ``..`` word (no protected pattern
+    matches it), so Bash still denies it and a Write of it warns instead
+    (GitHub #516: a Write the guard could not judge is allowed with a warning).
+    """
+    _add_reaching_links(project)
+    if sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
+        _bash_denied_write_warned(_DOTDOT_REACHING, project.root, _LINK_REASON)
+    else:
+        assert _both(_DOTDOT_REACHING, project.root) == (Decision.DENY, Decision.DENY)
+
+
 def test_a_read_through_a_link_in_the_last_holding_folder_is_denied(project: Project) -> None:
     _add_reaching_links(project)
     assert _both(f"{_CD} {_REPO} && cat .bin/late", project.root) == (
@@ -214,13 +262,15 @@ def test_a_read_through_a_link_in_the_last_holding_folder_is_denied(project: Pro
 
 
 @pytest.mark.parametrize("word", ["t2", "t2/x"])
-def test_a_link_loop_past_the_cap_is_still_denied(project: Project, word: str) -> None:
-    """A loop resolves nowhere, so past the cap it stays a finding (as N709's tests require)."""
+def test_a_link_loop_past_the_cap_is_denied_on_bash_and_warns_on_write(
+    project: Project, word: str
+) -> None:
+    """A loop resolves nowhere, so past the cap bash denies it and a write is not fully judged."""
     (project.root / "shellscripts" / "t2").symlink_to(project.root / "shellscripts" / "chat")
     (project.root / "shellscripts" / "chat").symlink_to(project.root / "shellscripts" / "t2")
     if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
         pytest.skip("under the cap a loop is judged by its realpath, as before")
-    assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+    _bash_denied_write_warned(f"{_CD} {_REPO} && cat {word}", project.root, _LINK_REASON)
 
 
 def test_a_path_through_a_link_to_a_file_not_yet_made_is_allowed(project: Project) -> None:
@@ -618,13 +668,10 @@ def test_an_extglob_reaching_a_protected_file_is_denied(project: Project, word: 
     assert _both(f"shopt -s extglob\ncat {word}", project.root) == (Decision.DENY, Decision.DENY)
 
 
-def test_a_globstar_past_the_cap_is_denied(project: Project) -> None:
+def test_a_globstar_past_the_cap_is_denied_on_bash_and_warns_on_write(project: Project) -> None:
     if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
         pytest.skip("only the past-the-cap walk expands from every folder")
-    assert _both(f"{_CD} {_REPO} && cat shellscripts/**", project.root) == (
-        Decision.DENY,
-        Decision.DENY,
-    )
+    _bash_denied_write_warned(f"{_CD} {_REPO} && cat shellscripts/**", project.root, _LINK_REASON)
 
 
 def test_a_glob_reaching_through_the_last_holding_folder_is_denied(project: Project) -> None:
@@ -632,24 +679,25 @@ def test_a_glob_reaching_through_the_last_holding_folder_is_denied(project: Proj
     assert _both(f"{_CD} {_REPO} && cat .bin/l*", project.root) == (Decision.DENY, Decision.DENY)
 
 
-def test_a_glob_past_the_match_limit_is_denied(project: Project) -> None:
-    """An expansion that cannot finish is a finding, under the cap and past it alike."""
+def test_a_glob_past_the_match_limit_is_denied_on_bash_and_warns_on_write(
+    project: Project,
+) -> None:
+    """An expansion that cannot finish is a bash finding, and a write not fully judged."""
     _add_suite(project)
     with patch.object(sfm, "GLOB_WORD_MATCH_CAP", 0):
-        assert _both(f"{_CD} {_REPO} && cat tests/*", project.root) == (
-            Decision.DENY,
-            Decision.DENY,
-        )
+        _bash_denied_write_warned(f"{_CD} {_REPO} && cat tests/*", project.root, _RAISED_REASON)
 
 
 @pytest.mark.parametrize("word", ["../*", "t*", "t2/*"])
-def test_a_glob_past_the_cap_still_fails_closed(project: Project, word: str) -> None:
-    """``..``, and a glob meeting a link loop, stay findings past the cap."""
+def test_a_glob_past_the_cap_is_denied_on_bash_and_warns_on_write(
+    project: Project, word: str
+) -> None:
+    """``..``, and a glob meeting a link loop: bash denies past the cap, a write is not judged."""
     (project.root / "shellscripts" / "t2").symlink_to(project.root / "shellscripts" / "chat")
     (project.root / "shellscripts" / "chat").symlink_to(project.root / "shellscripts" / "t2")
     if not sfm.effective_cwds(f"{_CD} {_REPO}", str(project.root)).overflowed:
         pytest.skip("under the cap these are judged by their expansions, as before")
-    assert _both(f"{_CD} {_REPO} && cat {word}", project.root) == (Decision.DENY, Decision.DENY)
+    _bash_denied_write_warned(f"{_CD} {_REPO} && cat {word}", project.root, _LINK_REASON)
 
 
 def test_a_glob_past_the_cap_in_an_unlistable_directory_denies(project: Project) -> None:

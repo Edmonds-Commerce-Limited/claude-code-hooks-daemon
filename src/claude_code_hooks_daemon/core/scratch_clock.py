@@ -36,6 +36,9 @@ class EntryAge:
     #: None when there is no birth time to measure the lifetime from.
     lifetime_exceeded: bool | None
     notes: tuple[str, ...] = ()
+    #: True when the entry is due by its maximum lifetime alone: its TTL (idle time)
+    #: has not run out, so something may still be working in it.
+    lifetime_only: bool = False
 
 
 def entry_age(
@@ -55,7 +58,7 @@ def entry_age(
     if birth is None:
         return EntryAge(age_seconds, due, None, (NO_BIRTH_NOTE,))
     exceeded = now - birth >= max_lifetime_hours * _SECONDS_PER_HOUR
-    return EntryAge(age_seconds, due or exceeded, exceeded)
+    return EntryAge(age_seconds, due or exceeded, exceeded, lifetime_only=exceeded and not due)
 
 
 __all__ = ["NO_BIRTH_NOTE", "EntryAge", "entry_age"]

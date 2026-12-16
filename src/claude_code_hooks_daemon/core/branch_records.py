@@ -357,9 +357,9 @@ def branch_identities(
 def _isolation_branch_of(branch: str, agent_id: str) -> bool:
     """Whether ``branch`` is the isolation branch Claude Code made for this agent.
 
-    Touching is not making: an agent that touches another agent's unrecorded branch must
-    not become its creator, or a worker seat could then request the removal of work its
-    session never made (Plan 00665 A7).
+    Touching is not making: an agent that touches another agent's branch must not become
+    its creator, or the record would name a session that never made the work and give that
+    seat a removal request the real maker's record should decide (Plan 00665 A7).
     """
     match = _AGENT_BRANCH_NAME.fullmatch(branch)
     return match is not None and match.group("agent") == agent_id

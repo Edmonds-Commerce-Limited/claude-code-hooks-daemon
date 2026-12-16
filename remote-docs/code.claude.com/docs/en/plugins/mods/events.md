@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/events
-fetched_at: '2026-12-11T19:50:58.070076+00:00'
+fetched_at: '2026-12-15T15:57:41.637121+00:00'
 fidelity: converted
 source_sha256: a1f497e619bfdc391fb11d0f5f950be16af4b8d9397be23566ca74777546c03b
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

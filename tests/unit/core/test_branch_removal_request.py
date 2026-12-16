@@ -123,9 +123,26 @@ class TestRequesterRefusal:
         assert "worker seat may request" in refusal
         assert "retry" not in refusal
 
-    def test_a_worker_may_not_request_a_branch_with_no_creator_record(self, repo: Path) -> None:
+    def test_a_worker_may_request_a_branch_with_no_creator_record(self, repo: Path) -> None:
+        """#764 decision B: a branch nobody recorded is anyone's to send to the vote."""
         _git(repo, "branch", "b")
-        assert removal.requester_refusal(repo, "b", session_id="s1", seat=_seat("worker"))
+        assert removal.requester_refusal(repo, "b", session_id="s1", seat=_seat("worker")) is None
+
+    def test_a_worker_may_request_a_remote_only_branch_with_no_record(self, repo: Path) -> None:
+        """The record lives with the local branch, so a remote-only branch has none."""
+        head = _git(repo, "rev-parse", "HEAD").strip()
+        _git(repo, "update-ref", "refs/remotes/origin/gone", head)
+        assert (
+            removal.requester_refusal(repo, "gone", session_id="s1", seat=_seat("worker")) is None
+        )
+
+    def test_a_worker_with_no_session_may_request_an_unrecorded_branch(self, repo: Path) -> None:
+        _git(repo, "branch", "b")
+        assert removal.requester_refusal(repo, "b", session_id="", seat=_seat("worker")) is None
+
+    def test_a_worker_with_no_session_may_not_request_a_recorded_branch(self, repo: Path) -> None:
+        self._creator(repo, "b", "other:a9")
+        assert removal.requester_refusal(repo, "b", session_id="", seat=_seat("worker"))
 
     def test_a_probe_with_no_answer_says_retry(self, repo: Path) -> None:
         seat = SeatContext.unresolved(ProbeReason.COMMAND_TIMEOUT)

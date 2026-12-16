@@ -190,10 +190,33 @@ class TestStillDenied:
     """None of this weakens a real finding."""
 
     @pytest.mark.parametrize("word", ["t2", "chat", "t*"])
-    def test_a_word_naming_the_loop_links_is_denied(self, looped: Project, word: str) -> None:
-        command = f"{_MOVE} && cat {word}"
-        assert _bash(looped, command) is Decision.DENY
-        assert _write(looped, f"{_SHEBANG}{command}\n") is Decision.DENY
+    def test_a_word_naming_the_loop_links_is_denied_on_the_bash_route(
+        self, looped: Project, word: str
+    ) -> None:
+        assert _bash(looped, f"{_MOVE} && cat {word}") is Decision.DENY
+
+    @pytest.mark.parametrize("word", ["t2", "chat", "t*"])
+    def test_a_word_naming_the_loop_links_warns_on_the_write_route(
+        self, looped: Project, word: str
+    ) -> None:
+        """The loop cannot be followed, so the write is allowed and says it was not judged."""
+        hook_input: dict[str, Any] = {
+            "tool_name": "Write",
+            "tool_input": {
+                "file_path": str(looped.root / "plan.bash"),
+                "content": f"{_SHEBANG}{_MOVE} && cat {word}\n",
+            },
+            "cwd": str(looped.root),
+        }
+        handler = SecretFileGuardHandler()
+        assert handler.matches(hook_input)
+        result = handler.handle(hook_input)
+        assert result.decision is Decision.ALLOW
+        assert result.rule is None
+        text = " ".join(result.context or [])
+        assert "could NOT fully judge" in text
+        assert "Not judged:" in text
+        assert "not judged again when it runs" in text
 
     @pytest.mark.parametrize("word", ["late", "bin/late"])
     def test_a_link_beside_the_loop_to_the_protected_dummy_is_denied(
