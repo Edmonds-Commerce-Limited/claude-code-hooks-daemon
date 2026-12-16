@@ -10,9 +10,12 @@ protected; no tag of the same name; a remote-tracking ref that is merged by the
 evidence that holds, which is ANCESTRY only (``branch_delete_decision``): the tip is an
 ancestor of the REMOTE-tracking default (never the local branch, whose commits may be
 unpushed: Plan 00626) or, for an ordinary branch, of a live remote holder that is a
-declared integration line or a ``release/*`` branch. A squash merge, a cherry-pick or a
-patch-id match proves nothing: the owner bans squash, and a copy of a commit is not the
-commit. Each holder relied on is a live-tip anchor, re-read against the live listing.
+declared integration line or a ``release/*`` branch. A squash merge proves nothing: the
+owner bans squash. A branch whose every unique commit is patch-equivalent (``git cherry``)
+to a commit on a surviving pushed branch is also proven, because as long as the work
+survives somewhere removing the branch is not destructive (the owner's rule, issue #628;
+``branch_delete_decision._superseded``). Each holder relied on is a live-tip anchor,
+re-read against the live listing.
 Every git call runs from the repository top level.
 Results are written to the inventory cache by algorithm version, tip and remote
 default sha, for the offline branch-creation count; only a cached ``unproven`` is
@@ -492,6 +495,19 @@ def _merged_tracking_tips(
         )
         for name in list(tips):
             decision = decisions[name]
+            if decision.allowed and decision.proof == "superseded":
+                # Only the branch holders are re-read live below; a tag is not.
+                if not decision.holder_anchors:
+                    problems[name] = (
+                        f"`{name}` is held only by {', '.join(decision.holders)}, which the "
+                        "remote delete's live re-check does not read; delete it locally"
+                    )
+                    del tips[name]
+                    continue
+                evidence[name] = TIER_MERGED
+                anchors[name] = dict(decision.holder_anchors)
+                logger.info("remote branch proof: %s", decision.proof_detail())
+                continue
             if not decision.allowed or decision.holder is None or decision.holder_tip is None:
                 problems[name] = decision.refusal or f"`{name}` is not proven deletable"
                 if decision.unproven:

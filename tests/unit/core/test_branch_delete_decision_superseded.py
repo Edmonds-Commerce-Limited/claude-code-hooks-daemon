@@ -1,0 +1,201 @@
+"""The superseded proof: every unique commit has a patch-equivalent on a surviving remote ref.
+
+The owner's rule (issue #628): a branch whose work is held on another branch must be
+removable. Every commit of the branch that is not on the default branch must be
+patch-equivalent, as ``git cherry`` judges it, to a commit on another surviving ref that
+is on the remote (a pushed branch or tag) and is not itself removed in the same pass.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_delete_decision import (
+    DeleteDecision,
+    Scope,
+    decide_deletions,
+    live_heads,
+)
+from tests.unit.core.test_branch_delete_decision import World, git
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    """A fresh world."""
+    return World(tmp_path)
+
+
+def _hold(world: World, holder: str, work: str, *, push: bool = True) -> None:
+    """Make ``holder`` (branched from main) carry ``work``'s commits as cherry-picks."""
+    git(world.work, "checkout", "-b", holder, "main")
+    # A different parent, so the pick is a new commit even within the same second.
+    world.commit(f"{holder}-own.txt")
+    git(world.work, "cherry-pick", f"main..{work}")
+    if push:
+        git(world.work, "push", "-u", "origin", holder)
+    git(world.work, "checkout", "main")
+
+
+def test_a_branch_cherry_picked_onto_a_pushed_branch_is_deletable_and_names_it(
+    world: World,
+) -> None:
+    world.branch("feat", "main", "a.txt", "b.txt")
+    _hold(world, "other", "feat")
+    for scope in (Scope.LOCAL, Scope.REMOTE):
+        verdict = world.decide(["feat"], scope)["feat"]
+        assert verdict.allowed, verdict.refusal
+        assert verdict.proof == "superseded"
+        assert verdict.holder == "other"
+        assert verdict.holders == ("origin/other",)
+
+
+def test_a_holder_that_is_only_local_does_not_prove_it(world: World) -> None:
+    world.branch("feat", "main", "a.txt")
+    _hold(world, "other", "feat", push=False)
+    verdict = world.decide(["feat"])["feat"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_two_branches_holding_each_others_work_in_one_pass_clear_neither(world: World) -> None:
+    world.branch("feat", "main", "a.txt")
+    world.branch("other", "main", "b.txt")
+    git(world.work, "checkout", "other")
+    git(world.work, "cherry-pick", "main..feat")
+    git(world.work, "push", "origin", "other")
+    git(world.work, "checkout", "feat")
+    git(world.work, "cherry-pick", "main..other~1")
+    git(world.work, "push", "origin", "feat")
+    git(world.work, "checkout", "main")
+    both = world.decide(["feat", "other"])
+    assert not both["feat"].allowed
+    assert not both["other"].allowed
+    # Alone, either is held by the survivor.
+    assert world.decide(["feat"])["feat"].proof == "superseded"
+
+
+def test_one_unique_commit_without_an_equivalent_refuses(world: World) -> None:
+    world.branch("feat", "main", "a.txt", "b.txt")
+    git(world.work, "checkout", "-b", "other", "main")
+    git(world.work, "cherry-pick", "feat~1")
+    git(world.work, "push", "-u", "origin", "other")
+    git(world.work, "checkout", "main")
+    verdict = world.decide(["feat"])["feat"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_the_work_split_across_two_surviving_branches_is_covered(world: World) -> None:
+    world.branch("feat", "main", "a.txt", "b.txt")
+    git(world.work, "checkout", "-b", "one", "main")
+    git(world.work, "cherry-pick", "feat~1")
+    git(world.work, "push", "-u", "origin", "one")
+    git(world.work, "checkout", "-b", "two", "main")
+    git(world.work, "cherry-pick", "feat")
+    git(world.work, "push", "-u", "origin", "two")
+    git(world.work, "checkout", "main")
+    verdict = world.decide(["feat"])["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert set(verdict.holders) == {"origin/one", "origin/two"}
+
+
+def test_a_branch_cherry_picked_onto_the_default_afterwards_is_deletable(world: World) -> None:
+    world.branch("pick", "main", "a.txt", "b.txt")
+    git(world.work, "commit", "--allow-empty", "-m", "interleaved")
+    git(world.work, "cherry-pick", "pick~1", "pick")
+    git(world.work, "push", "origin", "main")
+    for scope in (Scope.LOCAL, Scope.REMOTE):
+        verdict = world.decide(["pick"], scope)["pick"]
+        assert verdict.allowed, verdict.refusal
+        assert verdict.proof == "superseded"
+        assert verdict.holders == ("origin/main",)
+
+
+def test_a_stale_tracking_copy_of_the_holder_refuses(world: World) -> None:
+    world.branch("feat", "main", "a.txt")
+    _hold(world, "other", "feat")
+    git(world.work, "fetch", "origin", "--prune")
+    git(world.root, "clone", str(world.origin), str(world.other))
+    git(world.other, "checkout", "other")
+    world.commit("late.txt", cwd=world.other)
+    git(world.other, "push", "origin", "other")
+    verdict = decide_deletions(
+        world.work,
+        BranchesConfig(),
+        "main",
+        ["feat"],
+        scope=Scope.LOCAL,
+        live_tips=live_heads(world.work, "origin"),
+        refusals=(),
+    )["feat"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_a_tag_on_the_remote_holds_the_work(world: World) -> None:
+    world.branch("feat", "main", "a.txt")
+    git(world.work, "checkout", "-b", "scratch", "main")
+    git(world.work, "cherry-pick", "main..feat")
+    git(world.work, "tag", "-a", "-m", "release", "v1")
+    git(world.work, "push", "origin", "v1")
+    git(world.work, "checkout", "main")
+    git(world.work, "branch", "-D", "scratch")
+    verdict = world.decide(["feat"])["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert verdict.proof == "superseded"
+    assert verdict.holders == ("tag v1",)
+    assert verdict.holder is None
+
+
+def test_a_tag_that_exists_only_locally_does_not_hold_the_work(world: World) -> None:
+    world.branch("feat", "main", "a.txt")
+    git(world.work, "checkout", "-b", "scratch", "main")
+    git(world.work, "cherry-pick", "main..feat")
+    git(world.work, "tag", "v1")
+    git(world.work, "checkout", "main")
+    git(world.work, "branch", "-D", "scratch")
+    assert not world.decide(["feat"])["feat"].allowed
+
+
+def test_a_merge_commit_the_holder_lacks_refuses(world: World) -> None:
+    world.branch("side", "main", "s.txt")
+    world.branch("feat", "main", "a.txt")
+    git(world.work, "checkout", "feat")
+    git(world.work, "merge", "--no-ff", "-m", "merge side", "side")
+    git(world.work, "push", "origin", "feat")
+    git(world.work, "checkout", "-b", "other", "main")
+    git(world.work, "cherry-pick", "main..feat^1", "main..feat^2")
+    git(world.work, "push", "-u", "origin", "other")
+    git(world.work, "checkout", "main")
+    git(world.work, "branch", "-D", "side")
+    git(world.work, "push", "origin", "--delete", "side")
+    verdict = world.decide(["feat"])["feat"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_a_branch_checked_out_in_a_worktree_is_not_proven_by_a_superseding_branch(
+    world: World,
+) -> None:
+    world.branch("feat", "main", "a.txt")
+    _hold(world, "other", "feat")
+    world.worktree("feat")
+    verdict = world.decide(["feat"])["feat"]
+    assert not verdict.allowed
+
+
+def test_the_decision_and_the_log_name_the_holder(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.branch("feat", "main", "a.txt")
+    _hold(world, "other", "feat")
+    with caplog.at_level(logging.INFO):
+        verdict = world.decide(["feat"])["feat"]
+    assert isinstance(verdict, DeleteDecision)
+    assert "origin/other" in verdict.proof_detail()
+    assert "patch-equivalent" in verdict.proof_detail()
+    assert any("feat" in r.getMessage() and "origin/other" in r.getMessage() for r in caplog.records)

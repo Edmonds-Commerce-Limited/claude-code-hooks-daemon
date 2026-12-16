@@ -1166,12 +1166,18 @@ def delete_decided(
     The delete engine re-reads every tip against that holder, so a branch that moved since
     the decision stays. Nothing else may delete a local branch from a cleanup route.
     """
-    holders = sorted({f"{_REMOTES}{config.remote}/{d.holder}" for d in decisions if d.holder})
+    holders = sorted(
+        {
+            f"{_REMOTES}{config.remote}/{d.holder}"
+            for d in decisions
+            if d.holder and d.proof != "superseded"
+        }
+    )
     return delete_branches(
         repo,
         [d.name for d in decisions],
         protected_names=_never_work(config, default),
-        targets=holders,
+        targets=holders or None,
         content_tier=False,
         skip_refused=True,
         remote=config.remote,
@@ -1636,7 +1642,11 @@ def clean_sweep(
                 )
             if held_by is not None:
                 commands.append(f"would remove the worktree {held_by}")
-            commands.append(f"would delete {name} (proven merged into {decision.holder})")
+            commands.append(
+                f"would delete {name} ({decision.proof_detail()})"
+                if decision.proof == "superseded"
+                else f"would delete {name} (proven merged into {decision.holder})"
+            )
         proven.append(name)
 
     remote_tips: dict[str, str] = {}

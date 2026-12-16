@@ -958,6 +958,15 @@ def classify_branch(
             refusal=REFUSAL_UNMERGED_LINE,
             detail=f"is an integration line not yet merged into the default branch ({', '.join(bases)})",
         )
+    if decision.allowed and decision.proof == "superseded" and listing is not None:
+        held_by = f"{listing.remote}: {', '.join(decision.holders)}"
+        return BranchClassification(
+            name=name,
+            tier=TIER_REMOTE_HELD,
+            detail=f"the work is held on the remote: {decision.proof_detail()}",
+            tip=tip,
+            held_by=held_by,
+        )
     if (
         decision.allowed
         and decision.proof == "holder"
