@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Branch removal vote: a reviewer or decider dispatch whose Agent call the harness rejects (for example "agent type not found") no longer leaves its nonce recorded as dispatched forever. A new silent `post_tool_use_failure` handler, `branch_reject_dispatch_releaser` (on by default), and the `branch_reject_agent_binder` on a result that names no agent, release the unbound dispatch record, so the same printed prompt is admitted again. A dispatch whose agent started (bound to an agent id, or whose reviewer has stopped) keeps its one-agent-per-nonce guarantee (#753).
+
 ## [3.80.1] - 2026-12-15
 
 _Patch release: the scratch sweep frees space on desktop hosts again (#617, #732), the secret guard warns instead of denying a `Write` or `Edit` it could not finish judging (#516), and a worker seat may send a branch with no creator record to the removal vote (#764). No breaking changes, no config changes, no handlers removed or renamed._

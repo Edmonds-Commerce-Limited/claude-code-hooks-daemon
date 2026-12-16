@@ -1356,7 +1356,8 @@
      },
      "post_tool_use_failure": {
       "handler_names": [
-       "agent_terminated_early_failure_detector"
+       "agent_terminated_early_failure_detector",
+       "branch_reject_dispatch_releaser"
       ],
       "kind": "map",
       "nullable": true,

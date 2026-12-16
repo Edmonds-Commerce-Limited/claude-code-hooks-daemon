@@ -1150,6 +1150,9 @@ handlers:
     agent_terminated_early_failure_detector:  # Dogfood: a foreground Agent/Task dispatch killed by a usage limit surfaces here, not PostToolUse (Plan 00466 N46 review 2)
       enabled: true  # On by default (opt-out); advisory-only, never blocks.
       priority: 10
+    branch_reject_dispatch_releaser:  # Releases a branch-reject dispatch whose Agent call the harness rejected, so the prompt can run again (GitHub #753); silent
+      enabled: true
+      priority: 20
 
   # SessionStart handlers (run when session starts)
   session_start:

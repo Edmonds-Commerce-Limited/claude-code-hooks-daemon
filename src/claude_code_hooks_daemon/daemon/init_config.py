@@ -448,6 +448,7 @@ class ConfigTemplate:
             "  # PostToolUseFailure - After a tool call fails\n"
             "  post_tool_use_failure:\n"
             "    agent_terminated_early_failure_detector: {enabled: true, priority: 10}  # A foreground Agent/Task dispatch killed by a usage limit surfaces here (its error field), never on PostToolUse (opt-out)\n"
+            "    branch_reject_dispatch_releaser: {enabled: true, priority: 20}  # Release a branch-reject dispatch whose Agent call the harness rejected, so its prompt can run again; silent (opt-out)\n"
             "\n"
             "  # PermissionRequest - Auto-approve decisions\n"
             "  permission_request:\n"

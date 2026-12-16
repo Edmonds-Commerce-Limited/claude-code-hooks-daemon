@@ -176,18 +176,8 @@ class TestBinds:
 
 
 class TestDoesNotBind:
-    @pytest.mark.parametrize(
-        "response",
-        [
-            {"status": "completed"},
-            {"status": "completed", "agentId": ""},
-            {"status": "completed", "agentId": 42},
-            {"status": "completed", "agentId": None},
-            "not a dict",
-            None,
-        ],
-    )
-    def test_no_usable_agent_id(
+    @pytest.mark.parametrize("response", ["not a dict", None])
+    def test_an_unreadable_response_neither_binds_nor_releases(
         self, handler: BranchRejectAgentBinderHandler, root: Path, response: Any
     ) -> None:
         nonce = _dispatched(root)
@@ -218,6 +208,48 @@ class TestDoesNotBind:
     ) -> None:
         assert handler.handle(_event(new_id())).decision == Decision.ALLOW
         assert _files(root) == []
+
+
+class TestReleasesAnAgentlessResult:
+    """A result that names no agent started none, so the dispatch is released (#753)."""
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            {"status": "completed"},
+            {"status": "completed", "agentId": ""},
+            {"status": "completed", "agentId": 42},
+            {"status": "completed", "agentId": None},
+        ],
+    )
+    def test_no_usable_agent_id_releases_the_dispatch(
+        self, handler: BranchRejectAgentBinderHandler, root: Path, response: Any
+    ) -> None:
+        nonce = _dispatched(root)
+        assert handler.handle(_event(nonce, response=response)).decision == Decision.ALLOW
+        assert _store(root).read_dispatch(nonce) is None
+
+    def test_a_stopped_reviewer_is_not_released(
+        self, handler: BranchRejectAgentBinderHandler, root: Path
+    ) -> None:
+        nonce = _dispatched(root)
+        _store(root).mark_stop(nonce)
+        handler.handle(_event(nonce, response={"status": "completed"}))
+        assert _store(root).read_dispatch(nonce) is not None
+
+    def test_another_call_releases_nothing(
+        self, handler: BranchRejectAgentBinderHandler, root: Path
+    ) -> None:
+        nonce = _dispatched(root)
+        handler.handle(_event(nonce, response={"status": "completed"}, tool_use_id="toolu_2"))
+        assert _store(root).read_dispatch(nonce) is not None
+
+    def test_a_bound_dispatch_is_not_released_by_a_later_agentless_result(
+        self, handler: BranchRejectAgentBinderHandler, root: Path
+    ) -> None:
+        nonce = _dispatched(root, agent_id="agent-first")
+        handler.handle(_event(nonce, response={"status": "completed"}))
+        assert _agent_id(root, nonce) == "agent-first"
 
 
 class TestFailsQuietly:
