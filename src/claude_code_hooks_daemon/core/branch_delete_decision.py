@@ -1066,7 +1066,8 @@ def _batch_holder(
     found = _holder(repo, config, name, tip, scope, prefix, (), tracking, live_tips)
     if found is not None and found in batch:
         return found
-    if not superseded_possible:
+    if not superseded_possible or clock() >= deadline:
+        # Wording runs on leftover time: once it is spent, the rest go unworded quietly.
         return None
     try:
         held = _superseded(

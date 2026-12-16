@@ -20,9 +20,15 @@ from claude_code_hooks_daemon.core.branch_creation import labels_snapshot
 from claude_code_hooks_daemon.core.branch_delete_decision import Scope, SupersededOutOfTime
 from claude_code_hooks_daemon.core.dispatch_write_capability import _declared_tools
 
+_CORE = "claude_code_hooks_daemon.core."
 
-def _warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+def _warnings(caplog: pytest.LogCaptureFixture, module: str = "") -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and r.name.startswith(_CORE + module)
+    ]
 
 
 class TestLabelsSnapshot:
@@ -40,11 +46,38 @@ class TestLabelsSnapshot:
         bad.write_text("{not json", encoding="utf-8")
         caplog.set_level(logging.DEBUG)
         assert labels_snapshot(bad) is None
-        assert _warnings(caplog)
+        assert _warnings(caplog, "branch_creation")
+
+    def test_a_failing_existence_check_is_none_with_a_warning(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        with patch.object(Path, "exists", side_effect=PermissionError("denied")):
+            assert labels_snapshot(tmp_path / "labels.json") is None
+        assert _warnings(caplog, "branch_creation")
+
+
+def _batch_holder(tmp_path: Path, deadline: float) -> str | None:
+    return branch_delete_decision._batch_holder(
+        tmp_path,
+        BranchesConfig(),
+        "feature/x",
+        "a" * 40,
+        "origin/main",
+        ("feature/y",),
+        {},
+        {},
+        Scope.REMOTE,
+        "origin/",
+        (),
+        True,
+        deadline,
+        lambda: 0.0,
+    )
 
 
 class TestBatchHolderOutOfTime:
-    def test_out_of_time_names_no_holder_and_logs_it(
+    def test_running_out_mid_search_names_no_holder_and_logs_it(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level(logging.DEBUG)
@@ -52,24 +85,23 @@ class TestBatchHolderOutOfTime:
             patch.object(branch_delete_decision, "_holder", return_value=None),
             patch.object(branch_delete_decision, "_superseded", side_effect=SupersededOutOfTime()),
         ):
-            found = branch_delete_decision._batch_holder(
-                tmp_path,
-                BranchesConfig(),
-                "feature/x",
-                "a" * 40,
-                "origin/main",
-                ("feature/y",),
-                {},
-                {},
-                Scope.REMOTE,
-                "origin/",
-                (),
-                True,
-                0.0,
-                lambda: 0.0,
-            )
+            found = _batch_holder(tmp_path, deadline=10.0)
         assert found is None
-        assert _warnings(caplog)
+        warned = _warnings(caplog, "branch_delete_decision")
+        assert warned and "feature/x" in warned[0].getMessage()
+
+    def test_a_spent_deadline_skips_the_search_quietly(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        with (
+            patch.object(branch_delete_decision, "_holder", return_value=None),
+            patch.object(branch_delete_decision, "_superseded") as superseded,
+        ):
+            found = _batch_holder(tmp_path, deadline=0.0)
+        assert found is None
+        superseded.assert_not_called()
+        assert _warnings(caplog) == []
 
 
 class TestFinishedHolderGitFailure:
@@ -91,7 +123,8 @@ class TestFinishedHolderGitFailure:
         ):
             holder = branch_park._finished_holder(tmp_path, "feature/x", None, BranchesConfig())
         assert holder is None
-        assert _warnings(caplog)
+        warned = _warnings(caplog, "branch_park")
+        assert warned and "feature/x" in warned[0].getMessage()
 
 
 class TestDeclaredToolsLenientRead:

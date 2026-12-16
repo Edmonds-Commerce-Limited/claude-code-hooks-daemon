@@ -359,9 +359,9 @@ def labels_snapshot(path: Path) -> dict[str, dict[str, str | None]] | None:
     A snapshot that is present and empty is ``{}``: callers that must tell the two
     apart (a label may be what marks a branch cleanable) read it here.
     """
-    if not path.exists():
-        return None
     try:
+        if not path.exists():
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         log_and_continue(
