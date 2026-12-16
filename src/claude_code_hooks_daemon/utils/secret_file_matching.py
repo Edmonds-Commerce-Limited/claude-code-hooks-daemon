@@ -8657,6 +8657,90 @@ def _strip_leading_cd(command: str, patterns: tuple[str, ...]) -> str | None:
     return remainder.strip() or None
 
 
+#: Leading-assignment names that can steer what the consumer executes or which
+#: secret it reads (GitHub #728). Such an assignment is never looked past, so
+#: the exemption is withheld; every other plain assignment is transparent.
+#: Owner's threat model: accidents, not malice, so this names the families a
+#: careless command could trip, not every variable a program reads. Each entry
+#: is a name pattern (full match) and the reason it is here.
+EXECUTION_STEERING_ASSIGNMENTS: Final[tuple[tuple[str, str], ...]] = (
+    # GIT_CONFIG_* sets core.fsmonitor, core.pager and the like, which run a
+    # command; GIT_EXEC_PATH, GIT_SSH_COMMAND, GIT_DIR and the rest pick the
+    # program or the repository git acts on.
+    (r"GIT_\w*", "git reads its configuration and its programs from these"),
+    # The dynamic loader injects a library into whatever runs next.
+    (r"(?:LD|DYLD)_\w*", "the dynamic loader loads code named here"),
+    # A shell started by the consumer runs this file, or splits words on it.
+    (r"BASH_ENV|ENV|IFS|SHELL", "a shell the command starts runs or parses by this"),
+    # Which program a bare name runs.
+    (r"PATH", "it decides which program a bare command name runs"),
+    # Programs a consumer hands output or a file to.
+    (r"PAGER|MANPAGER|EDITOR|VISUAL", "a consumer runs the program named here"),
+    # Interpreter options and module paths load or run code before the program.
+    (r"PYTHON\w*|PERL\w*|RUBY\w*|NODE_OPTIONS", "the interpreter loads or runs code from this"),
+    # Ansible: a config file can set anything; plugin, library, module, role and
+    # collection paths (and ANSIBLE_HOME, their default root) load code; an
+    # inventory can be a script that runs; the ssh and become executables choose
+    # a program; the vault and password-file names choose another secret source.
+    (
+        r"ANSIBLE_CONFIG|ANSIBLE_\w*_PLUGINS|ANSIBLE_LIBRARY|ANSIBLE_MODULE_UTILS"
+        r"|ANSIBLE_ROLES_PATH|ANSIBLE_COLLECTIONS_PATHS?|ANSIBLE_INVENTORY|ANSIBLE_HOME"
+        r"|ANSIBLE_SSH_EXECUTABLE|ANSIBLE_BECOME_EXE"
+        r"|ANSIBLE_\w*PASSWORD_FILE|ANSIBLE_VAULT_ID\w*",
+        "ansible loads code or reads another secret from this",
+    ),
+)
+#: The leading ``NAME=value`` words :func:`_without_plain_leading_assignments` may look
+#: past. Stricter than ``_PLAIN_LEADING_ASSIGNMENTS``: a value also holds no ``;``, ``&``,
+#: ``|``, ``<``, ``>``, ``(`` or ``)``, because the exemption strips these words BEFORE its
+#: separator and process-substitution checks, and such a character would hide a second
+#: command (``A=1;head<F consumer ...``) from them. Only blanks separate the words:
+#: a newline is a separator, so an assignment on a line of its own is never looked past.
+#: A change to what counts as a plain value here should be weighed against
+#: ``_PLAIN_LEADING_ASSIGNMENTS`` too, and the other way round.
+_INERT_LEADING_ASSIGNMENTS: Final = re.compile(
+    r"""\A[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\;&|<>()]*+[ \t]++)+"""
+)
+_EXECUTION_STEERING_NAME: Final = re.compile(
+    "|".join(f"(?:{pattern})" for pattern, _reason in EXECUTION_STEERING_ASSIGNMENTS)
+)
+#: What joins several paths, or a flag and its path, inside one assignment value
+#: (``a:b``, ``a,b``, ``--x=b``, ``user@b``): each piece is checked on its own.
+_VALUE_PIECE_SEPARATORS: Final = re.compile(r"[:,@=]")
+
+
+def _value_names_a_protected_path(value: str, patterns: tuple[str, ...]) -> bool:
+    """Whether ``value``, or any piece of it, is a protected path."""
+    pieces = [value, *_VALUE_PIECE_SEPARATORS.split(value)]
+    return any(piece and path_is_protected(piece, patterns) for piece in pieces)
+
+
+def _without_plain_leading_assignments(command: str, patterns: tuple[str, ...]) -> str | None:
+    """``command`` past its leading ``NAME=value`` words, or None when a value is protected.
+
+    GitHub #728: an assignment in front of a command runs the same program with
+    the same arguments, so ``NAME=value ansible-playbook --vault-password-file
+    <path>`` is the consumer shape the exemption is for. Only plain values are
+    looked past (``_INERT_LEADING_ASSIGNMENTS``: no quote, ``$``, backtick,
+    backslash, separator, redirect or parenthesis, so a value can never hide a
+    second command from the separator checks that run after this); any other
+    assignment leaves the command word unfound, so the
+    exemption is withheld. A name that can steer execution
+    (``EXECUTION_STEERING_ASSIGNMENTS``), or a value that is a protected path or
+    holds one in a list or flag (``a:<path>``, ``--x=<path>``): None, never exempt.
+    """
+    found = _INERT_LEADING_ASSIGNMENTS.match(command)
+    if found is None:
+        return command
+    for word in found.group(0).split():
+        name, value = word.split("=", maxsplit=1)
+        if _EXECUTION_STEERING_NAME.fullmatch(name):
+            return None
+        if _value_names_a_protected_path(value, patterns):
+            return None
+    return command[found.end() :]
+
+
 def is_exempt_invocation(
     command: str,
     consumers: tuple[ConsumerSpec, ...],
@@ -8687,7 +8771,11 @@ def is_exempt_invocation(
     ``_strip_leading_cd``); everything after it faces the unchanged rule.
 
     A leading ``time`` or ``!`` is looked past (Plan 00422 N25): neither
-    changes which command runs or what it reads. ``then``, ``do`` and the
+    changes which command runs or what it reads. So are leading plain
+    ``NAME=value`` assignments (GitHub #728), in any order with ``time`` and
+    ``!``, unless a name can steer what runs
+    (``EXECUTION_STEERING_ASSIGNMENTS``) or a value is a protected path
+    (:func:`_without_plain_leading_assignments`). ``then``, ``do`` and the
     other compound-only reserved words are NOT, so a fragment of a compound
     command is never judged as the single command this exemption requires.
 
@@ -8700,7 +8788,14 @@ def is_exempt_invocation(
     if not stripped:
         return False
     stripped = _strip_leading_cd(stripped, patterns) or stripped
-    stripped = strip_transparent_reserved_words(stripped)
+    while True:
+        unassigned = _without_plain_leading_assignments(stripped, patterns)
+        if unassigned is None:
+            return False
+        unwrapped = strip_transparent_reserved_words(unassigned)
+        if unwrapped == stripped:
+            break
+        stripped = unwrapped
     if _PROCESS_SUBSTITUTION in stripped:
         return False
     if any(separator in stripped for separator in _COMMAND_SEPARATORS):
