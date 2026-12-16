@@ -8678,13 +8678,23 @@ EXECUTION_STEERING_ASSIGNMENTS: Final[tuple[tuple[str, str], ...]] = (
     (r"PAGER|MANPAGER|EDITOR|VISUAL", "a consumer runs the program named here"),
     # Interpreter options and module paths load or run code before the program.
     (r"PYTHON\w*|PERL\w*|RUBY\w*|NODE_OPTIONS", "the interpreter loads or runs code from this"),
-    # Ansible: a config file can set anything; plugin, library and module
-    # paths load code; the vault names choose another password source.
+    # Ansible: a config file can set anything; plugin, library, module, role and
+    # collection paths load code; an inventory can be a script that runs; the
+    # vault names choose another password source.
     (
         r"ANSIBLE_CONFIG|ANSIBLE_\w*_PLUGINS|ANSIBLE_LIBRARY|ANSIBLE_MODULE_UTILS"
+        r"|ANSIBLE_ROLES_PATH|ANSIBLE_COLLECTIONS_PATHS?|ANSIBLE_INVENTORY"
         r"|ANSIBLE_\w*PASSWORD_FILE|ANSIBLE_VAULT_IDENTITY\w*|ANSIBLE_VAULT_ID\w*",
         "ansible loads code or reads another secret from this",
     ),
+)
+#: The leading ``NAME=value`` words :func:`_without_plain_leading_assignments` may look
+#: past. Stricter than ``_PLAIN_LEADING_ASSIGNMENTS``: a value also holds no ``;``, ``&``,
+#: ``|``, ``<``, ``>``, ``(`` or ``)``, because the exemption strips these words BEFORE its
+#: separator and process-substitution checks, and such a character would hide a second
+#: command (``A=1;head<F consumer ...``) from them.
+_INERT_LEADING_ASSIGNMENTS: Final = re.compile(
+    r"""\A\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\;&|<>()]*+\s++)+"""
 )
 _EXECUTION_STEERING_NAME: Final = re.compile(
     "|".join(f"(?:{pattern})" for pattern, _reason in EXECUTION_STEERING_ASSIGNMENTS)
@@ -8697,13 +8707,15 @@ def _without_plain_leading_assignments(command: str, patterns: tuple[str, ...]) 
     GitHub #728: an assignment in front of a command runs the same program with
     the same arguments, so ``NAME=value ansible-playbook --vault-password-file
     <path>`` is the consumer shape the exemption is for. Only plain values are
-    looked past (``_PLAIN_LEADING_ASSIGNMENTS``: no quote, ``$``, backtick or
-    backslash); any other assignment leaves the command word unfound, so the
+    looked past (``_INERT_LEADING_ASSIGNMENTS``: no quote, ``$``, backtick,
+    backslash, separator, redirect or parenthesis, so a value can never hide a
+    second command from the separator checks that run after this); any other
+    assignment leaves the command word unfound, so the
     exemption is withheld. A name that can steer execution
     (``EXECUTION_STEERING_ASSIGNMENTS``) or a value that is itself a protected
     path: None, never exempt.
     """
-    found = _PLAIN_LEADING_ASSIGNMENTS.match(command)
+    found = _INERT_LEADING_ASSIGNMENTS.match(command)
     if found is None:
         return command
     for word in found.group(0).split():

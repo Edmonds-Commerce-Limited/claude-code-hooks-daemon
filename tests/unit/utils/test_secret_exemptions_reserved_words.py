@@ -163,6 +163,10 @@ class TestLeadingAssignmentsAreTransparent:
             "ANSIBLE_VAULT_PASSWORD_FILE=x ",
             "ANSIBLE_VAULT_IDENTITY_LIST=x ",
             "ANSIBLE_VAULT_ID_MATCH=1 ",
+            "ANSIBLE_ROLES_PATH=/x ",
+            "ANSIBLE_COLLECTIONS_PATH=/x ",
+            "ANSIBLE_COLLECTIONS_PATHS=/x ",
+            "ANSIBLE_INVENTORY=/x ",
             "ANSIBLE_WARNINGS_FATAL=0 LD_PRELOAD=/x.so ",
         ],
     )
@@ -179,6 +183,25 @@ class TestLeadingAssignmentsAreTransparent:
         ids=["substitution", "expansion", "backtick", "quoted"],
     )
     def test_an_assignment_that_is_not_plain_withholds_the_exemption(self, prefix: str) -> None:
+        command = f"{prefix}ansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml"
+        assert sfm.is_exempt_invocation(command, _CONSUMERS) is False
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [
+            f"A=1;head<{_PASSWORD_FILE} ",
+            f"A=1&&head<{_PASSWORD_FILE} ",
+            f"A=1||head<{_PASSWORD_FILE} ",
+            f"A=1|cat<{_PASSWORD_FILE} ",
+            f"A=1&cat<{_PASSWORD_FILE} ",
+            f"A=1>{_PASSWORD_FILE} ",
+            f"A=1<{_PASSWORD_FILE} ",
+            "A=(x) ",
+        ],
+        ids=["semicolon", "and", "or", "pipe", "background", "write", "read", "paren"],
+    )
+    def test_a_value_carrying_shell_syntax_is_not_looked_past(self, prefix: str) -> None:
+        """Review of #744: a separator or redirect inside a looked-past value hid a second command."""
         command = f"{prefix}ansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml"
         assert sfm.is_exempt_invocation(command, _CONSUMERS) is False
 
