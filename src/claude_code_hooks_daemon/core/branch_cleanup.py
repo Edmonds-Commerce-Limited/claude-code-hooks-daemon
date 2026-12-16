@@ -1672,9 +1672,13 @@ def clean_sweep(
         ]
     apply_command = sweep_clean_command(remote=remote)
     if dry_run:
+        proven_by = {
+            name: _line_name(config.remote, remote_holders.get(name), default)
+            for name in remote_tips
+        }
         commands += [
             f"would delete remote {config.remote}/{name} (tip {tip[:_TIP_PREVIEW]}, "
-            f"{_proof_words(remote_evidence.get(name), _line_name(config.remote, remote_holders.get(name), default))})"
+            f"{_proof_words(remote_evidence.get(name), proven_by[name])})"
             for name, tip in remote_tips.items()
         ]
         with live_read_run():
