@@ -626,11 +626,11 @@ class TestBeforeTheVersionBumpTheGuardOnlyAdvises:
         assert RELEASE_STEP_VERSION_BUMP == 3
 
     def test_hotfix_at_step_one_advises_without_blocking(self, tmp_path: Path) -> None:
-        result = _handled(tmp_path, version="3.80.2", mode="hotfix", last_completed_step=1)
+        result = _handled(tmp_path, version="9.8.7", mode="hotfix", last_completed_step=1)
 
         assert result.decision == Decision.ALLOW
         advisory = "\n".join(result.context)
-        assert "3.80.2" in advisory
+        assert "9.8.7" in advisory
         assert "step 1" in advisory
         assert "RELEASING.md" in advisory
 
