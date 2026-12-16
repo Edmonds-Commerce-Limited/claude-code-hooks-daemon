@@ -34,7 +34,8 @@ VALID_ROUTES: Final[str] = (
     "holds no value; "
     "(4) park it with a reason, as a short bounded pause "
     "(`hooks-daemon branch-park <name> --reason ...`); "
-    "(5) on a genuine need, ask the owner to raise the limit (`branches.wip.cap`)."
+    "(5) only the project owner may raise the limit (`branches.wip.cap`), and only on "
+    "genuine need; an agent does not change it."
 )
 
 BRANCH_LIMIT_PRINCIPLE: Final[str] = (

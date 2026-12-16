@@ -82,6 +82,7 @@ from claude_code_hooks_daemon.core.worktree_side_guard import (
     worktree_side_denial,
 )
 from claude_code_hooks_daemon.utils import linear_shlex
+from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_INVOCATION,
@@ -1649,7 +1650,11 @@ def _merge_labels(directory: Path, diff3: bool) -> tuple[str, str]:
     """The (base, theirs) labels of a stopped ``git merge`` of one named branch."""
     heads = _git_text(directory, "rev-parse", "--verify", "-q", "MERGE_HEAD^{commit}")
     located = _git_text(directory, "rev-parse", "--git-path", "MERGE_MSG")
-    message_path = Path(located) if Path(located).is_absolute() else directory / located
+    message_path = (
+        Path(located) if Path(located).is_absolute() else directory / located
+    ).absolute()
+    if sfm.path_is_protected(str(message_path), sfm.resolve_configured_patterns()):
+        raise _CheckoutUnproven("the merge message is a protected path, so it is not read")
     first = message_path.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0]
     named = _MERGE_BRANCH_MESSAGE.fullmatch(first)
     if named is None or named.group(1).startswith("-"):

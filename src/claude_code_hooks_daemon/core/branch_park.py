@@ -29,6 +29,7 @@ from pathlib import Path
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
@@ -1286,12 +1287,13 @@ def _checkout_of(repo: Path, name: str) -> Path | None:
 
 def _refuse_finished(name: str, holder: str, checkout: Path | None) -> BranchParkError:
     """The refusal of a park of finished work: what holds it and the valid routes."""
+    reap = daemon_cli_command_for_docs("worktree-reap")
     routes = (
         f"it is checked out at {checkout}, which a delete refuses: switch away from it first, "
-        "or let `bin/hooks-daemon worktree-reap` remove the worktree and the branch"
+        f"or let `{reap}` remove the worktree and the branch"
         if checkout is not None
-        else f"delete it with `bin/hooks-daemon delete-branch {name}`, or let "
-        "`bin/hooks-daemon worktree-reap` remove it and its worktree"
+        else f"delete it with `{daemon_cli_command_for_docs('delete-branch', name)}`, or let "
+        f"`{reap}` remove it and its worktree"
     )
     return BranchParkError(
         f"{name} is already finished work: its tip is merged into {holder}. Parking it would "
