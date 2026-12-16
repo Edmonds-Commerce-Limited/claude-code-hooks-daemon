@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.constants.branch_guard import (
     POOL_DELETE_CONDITION,
     POOL_PARK_CLAUSE,
+    VALID_ROUTES,
     VOTE_REQUEST_LINE,
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -289,7 +290,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             f"Starting new work (a sub-agent dispatch or a new plan) is refused while the open "
             f"pool is over its cap: {count} open, cap {cap}. Finish (merge) one, "
             f"{POOL_PARK_CLAUSE}, or delete it ({POOL_DELETE_CONDITION}); every other tool "
-            "call still passes."
+            f"call still passes. {VALID_ROUTES}"
         ]
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
