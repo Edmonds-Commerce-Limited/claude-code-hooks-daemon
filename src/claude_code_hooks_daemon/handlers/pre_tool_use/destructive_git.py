@@ -1460,6 +1460,9 @@ def _checkout_restore_loss(
     if problem is not None:
         return problem
     directory = invocation_directory(run, cwd)
+    if any(word in _SIDE_OPTIONS for word in run.arguments):
+        with git_deadline(clock() + _CHECKOUT_PROOF_BUDGET, clock):
+            return _side_checkout_loss(run, directory)
     dashed = _OPTIONS_END in run.arguments
     if dashed:
         split = run.arguments.index(_OPTIONS_END)
@@ -1496,6 +1499,299 @@ def _checkout_restore_loss(
             if ambiguity is not None:
                 return ambiguity
         return _checkout_paths_loss(directory, paths)
+
+
+_SIDE_OPTIONS: Final[frozenset[str]] = frozenset({"--ours", "--theirs"})
+
+
+# Files in the git directory that exist only while an operation stopped on a conflict.
+_OPERATION_STATE_NAMES: Final[tuple[str, ...]] = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+)
+# Attributes and settings that change the bytes a checkout writes for a path. Any of them
+# set means the conflict text cannot be reproduced from the index stages alone.
+_CONTENT_ATTRIBUTES: Final[tuple[str, ...]] = (
+    "merge",
+    "conflict-marker-size",
+    "text",
+    "eol",
+    "filter",
+    "ident",
+    "working-tree-encoding",
+)
+_ATTRIBUTE_UNSPECIFIED: Final[str] = "unspecified"
+# Each setting maps to the values that leave the written bytes alone. `core.autocrlf=input`
+# converts only on add, never on checkout, so it cannot change what a checkout writes.
+_CONVERSION_SETTINGS: Final[dict[str, frozenset[str]]] = {
+    "core.autocrlf": frozenset({"false", "input"}),
+    "core.eol": frozenset({"false"}),
+    "merge.renormalize": frozenset({"false"}),
+}
+_UNMERGED_TAG: Final[str] = "M"
+_OURS_STAGE: Final[str] = "2"
+_THEIRS_STAGE: Final[str] = "3"
+_BASE_STAGE: Final[str] = "1"
+_UNMERGED_STAGES: Final[frozenset[str]] = frozenset({_BASE_STAGE, _OURS_STAGE, _THEIRS_STAGE})
+_OBJECT_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40,64}")
+# `git merge-file` exits with the number of conflicts, and 128 or more is an error.
+_MERGE_FILE_MAX_CONFLICTS: Final[int] = 127
+# The label git gives the current side of every conflict, whatever the operation.
+_OURS_LABEL: Final[str] = "HEAD"
+# Unused by `git merge-file` unless the conflict style prints a base section.
+_UNUSED_BASE_LABEL: Final[str] = "base"
+_KNOWN_CONFLICT_STYLES: Final[frozenset[str]] = frozenset({"merge", "diff3", "zdiff3"})
+# The first line `git merge` leaves in MERGE_MSG for one plainly named branch.
+_MERGE_BRANCH_MESSAGE: Final[re.Pattern[str]] = re.compile(
+    r"Merge (?:remote-tracking )?branch '(\S+)'(?: into \S+)?"
+)
+
+
+def _side_checkout_loss(run: GitInvocation, directory: Path) -> str | None:
+    """Why ``git checkout --ours|--theirs <paths>`` may lose content, or None.
+
+    It loses none when an operation is stopped on a conflict, every operand is one
+    literal unmerged file, and each file holds exactly the conflict text git's own
+    three-way merge of the index stages produces, so nothing hand-edited is in it.
+    """
+    arguments = list(run.arguments)
+    sides = [word for word in arguments if word in _SIDE_OPTIONS]
+    if len(sides) != 1:
+        return "it names both `--ours` and `--theirs`"
+    arguments.remove(sides[0])
+    if _OPTIONS_END in arguments:
+        split = arguments.index(_OPTIONS_END)
+        if split:
+            return "it names something before `--`, so it is not a plain side checkout"
+        paths = arguments[1:]
+    else:
+        paths = arguments
+    if not paths:
+        return "it names no path"
+    for name in paths:
+        if name.startswith("-"):
+            return f"`{name}` changes what `git checkout` overwrites"
+        if _NOT_A_LITERAL_PATH.search(name) or name.startswith(_PATH_SEPARATOR):
+            return f"`{name}` is not one literal relative path"
+        if any(part in _NON_NAMING_COMPONENTS for part in name.split(_PATH_SEPARATOR)):
+            return f"`{name}` is not one literal relative path"
+    try:
+        return _side_checkout_proof(
+            directory, tuple(dict.fromkeys(paths)), dashed=_OPTIONS_END in run.arguments
+        )
+    except _CheckoutUnproven as unproven:
+        return str(unproven)
+    except OSError as error:
+        return f"a named path could not be read ({error.strerror or type(error).__name__})"
+
+
+def _operations_in_progress(directory: Path) -> list[str]:
+    """The state names of the merge, cherry-pick, revert or rebase stopped in this repository.
+
+    `rebase-apply` is reported as itself so the label derivation can refuse it.
+    """
+    found: list[str] = []
+    for name in _OPERATION_STATE_NAMES:
+        located = run_git(directory, "rev-parse", "--git-path", name, timeout=Timeout.GIT_CONTEXT)
+        if located.returncode != 0 or not located.stdout.strip():
+            raise _CheckoutUnproven("git could not say whether an operation is in progress")
+        state = Path(located.stdout.strip())
+        if path_exists(state if state.is_absolute() else directory / state, unreadable_means=True):
+            found.append(name)
+    return found
+
+
+def _conversion_problem(directory: Path, name: str) -> str | None:
+    """Why git may write ``name`` through a driver or conversion this proof cannot reproduce."""
+    for setting, harmless in _CONVERSION_SETTINGS.items():
+        configured = run_git(directory, "config", "--get", setting, timeout=Timeout.GIT_CONTEXT)
+        if configured.returncode == 0 and configured.stdout.strip().lower() not in harmless:
+            return f"`{setting}` is set, so the written bytes may differ from the stages"
+        if configured.returncode not in (0, 1):
+            return f"git could not read `{setting}`"
+    attributes = run_git(
+        directory,
+        "check-attr",
+        "-z",
+        *_CONTENT_ATTRIBUTES,
+        _OPTIONS_END,
+        name,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    fields = attributes.stdout.split(_RECORD_SEPARATOR)
+    if attributes.returncode != 0 or len(fields) != len(_CONTENT_ATTRIBUTES) * 3 + 1:
+        return f"git could not read the attributes of `{name}`"
+    for value in fields[2:-1:3]:
+        if value != _ATTRIBUTE_UNSPECIFIED:
+            return f"`{name}` has a merge or conversion attribute this proof cannot reproduce"
+    return None
+
+
+def _git_text(directory: Path, *arguments: str) -> str:
+    """The stripped output of one git read, or :class:`_CheckoutUnproven` if git fails."""
+    done = run_git(directory, *arguments, timeout=Timeout.GIT_CONTEXT)
+    if done.returncode != 0 or not done.stdout.strip():
+        raise _CheckoutUnproven(f"git could not state `{arguments[0]}` for the conflict labels")
+    return done.stdout.strip()
+
+
+def _commit_label(directory: Path, commit: str) -> str:
+    """``<short sha> (<subject>)``, how git names a picked or reverted commit in a marker."""
+    short = _git_text(directory, "rev-parse", "--short", commit)
+    subject = _git_text(directory, "log", "-1", "--format=%s", commit, _OPTIONS_END)
+    return f"{short} ({subject})"
+
+
+def _merge_labels(directory: Path, diff3: bool) -> tuple[str, str]:
+    """The (base, theirs) labels of a stopped ``git merge`` of one named branch."""
+    heads = _git_text(directory, "rev-parse", "--verify", "-q", "MERGE_HEAD^{commit}")
+    located = _git_text(directory, "rev-parse", "--git-path", "MERGE_MSG")
+    message_path = Path(located) if Path(located).is_absolute() else directory / located
+    first = message_path.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0]
+    named = _MERGE_BRANCH_MESSAGE.fullmatch(first)
+    if named is None or named.group(1).startswith("-"):
+        raise _CheckoutUnproven(
+            "the merge was not of one plainly named branch, so its label is unknown"
+        )
+    branch = named.group(1)
+    if _git_text(directory, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}") != heads:
+        raise _CheckoutUnproven(f"`{branch}` is not the commit being merged")
+    if not diff3:
+        return _UNUSED_BASE_LABEL, branch
+    bases = _git_text(directory, "merge-base", "--all", "HEAD", "MERGE_HEAD").split("\n")
+    if len(bases) != 1:
+        raise _CheckoutUnproven(
+            "the merge has several common ancestors, so the base label is unknown"
+        )
+    return _git_text(directory, "rev-parse", "--short", bases[0]), branch
+
+
+def _expected_labels(directory: Path, operations: list[str]) -> tuple[str, str, str]:
+    """The (ours, base, theirs) marker labels git writes, derived from git's own state.
+
+    Never read from the file: whatever is in the file is what the proof must not trust.
+    Any operation or conflict style whose labels cannot be derived with certainty is
+    refused with :class:`_CheckoutUnproven`.
+    """
+    if len(operations) != 1:
+        raise _CheckoutUnproven("more than one operation is in progress, so the labels are unknown")
+    style = "merge"
+    configured = run_git(
+        directory, "config", "--get", "merge.conflictStyle", timeout=Timeout.GIT_CONTEXT
+    )
+    if configured.returncode == 0:
+        style = configured.stdout.strip().lower() or style
+    elif configured.returncode != 1:
+        raise _CheckoutUnproven("git could not read `merge.conflictStyle`")
+    if style not in _KNOWN_CONFLICT_STYLES:
+        raise _CheckoutUnproven(
+            f"`merge.conflictStyle={style}` is a style this proof does not know"
+        )
+    operation = operations[0]
+    if operation == "MERGE_HEAD":
+        base, theirs = _merge_labels(directory, style != "merge")
+    elif operation == "CHERRY_PICK_HEAD":
+        theirs = _commit_label(
+            directory, _git_text(directory, "rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD")
+        )
+        base = f"parent of {theirs}"
+    elif operation == "REVERT_HEAD":
+        base = _commit_label(
+            directory, _git_text(directory, "rev-parse", "--verify", "-q", "REVERT_HEAD")
+        )
+        theirs = f"parent of {base}"
+    elif operation == "rebase-merge":
+        theirs = _commit_label(
+            directory, _git_text(directory, "rev-parse", "--verify", "-q", "REBASE_HEAD")
+        )
+        base = f"parent of {theirs}"
+    else:
+        raise _CheckoutUnproven("this kind of rebase writes labels this proof cannot derive")
+    return _OURS_LABEL, base, theirs
+
+
+def _conflict_text_problem(
+    directory: Path,
+    name: str,
+    entries: "list[_IndexEntry]",
+    present: Path,
+    labels: tuple[str, str, str],
+) -> str | None:
+    """Why ``name`` does not hold exactly git's merge of its stages, or None when it does."""
+    stages = {entry.stage: entry for entry in entries}
+    if not {_BASE_STAGE, _OURS_STAGE, _THEIRS_STAGE} <= stages.keys():
+        return f"`{name}` was added or deleted on one side, so a side checkout is not proven"
+    modes = {entry.mode for entry in entries}
+    if len(modes) != 1 or not modes <= _REGULAR_FILE_MODES.keys():
+        return f"`{name}` is not one regular file in every stage"
+    if not path_is_file(present, unreadable_means=False) or present.is_symlink():
+        return f"`{name}` is not one regular file"
+    merged = run_git(
+        directory,
+        "merge-file",
+        "--object-id",
+        "-L",
+        labels[0],
+        "-L",
+        labels[1],
+        "-L",
+        labels[2],
+        stages[_OURS_STAGE].object_id,
+        stages[_BASE_STAGE].object_id,
+        stages[_THEIRS_STAGE].object_id,
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    produced = merged.stdout.strip()
+    if merged.returncode > _MERGE_FILE_MAX_CONFLICTS or not _OBJECT_ID.fullmatch(produced):
+        return f"git could not reproduce the conflict text of `{name}`"
+    hashed = run_git(
+        directory, "hash-object", "--no-filters", _OPTIONS_END, name, timeout=Timeout.GIT_CONTEXT
+    )
+    if hashed.returncode != 0 or hashed.stdout.strip() != produced:
+        return f"`{name}` holds content other than the conflict text git wrote"
+    return None
+
+
+def _side_checkout_proof(directory: Path, paths: tuple[str, ...], *, dashed: bool) -> str | None:
+    """:func:`_side_checkout_loss` once the operands are known to be literal names."""
+    top = run_git(directory, "rev-parse", "--show-toplevel", timeout=Timeout.GIT_CONTEXT)
+    if top.returncode != 0 or not top.stdout.strip():
+        return f"`{directory}` is not in a git working tree git could read"
+    top_level = Path(top.stdout.strip()).resolve()
+    base = directory.resolve()
+    if not dashed and _resolves(directory, paths[0], "tree"):
+        return f"`{paths[0]}` is also a commit, so git may read it as one"
+    operations = _operations_in_progress(directory)
+    if not operations:
+        return "no merge, cherry-pick, revert or rebase is in progress"
+    labels = _expected_labels(directory, operations)
+    index = _index_records_by_name(
+        directory, [*paths, *(parent for name in paths for parent in _parents(name))]
+    )
+    for name in paths:
+        target = directory / name
+        parent_problem = _parent_problem(directory, name, index)
+        if parent_problem is not None:
+            return parent_problem
+        if target.is_symlink() or target.resolve() != base / name:
+            return f"`{name}` is a symlink or passes through one"
+        if not path_is_relative_to(base / name, top_level):
+            return f"`{name}` is outside the repository"
+        entries = index[name]
+        if not entries or any(
+            entry.path != name or entry.tag != _UNMERGED_TAG or entry.stage not in _UNMERGED_STAGES
+            for entry in entries
+        ):
+            return f"`{name}` is not one unmerged file"
+        problem = _conversion_problem(directory, name) or _conflict_text_problem(
+            directory, name, entries, target, labels
+        )
+        if problem is not None:
+            return problem
+    return None
 
 
 def _reading_problem(run: GitInvocation, cwd: Path) -> str | None:
@@ -1850,7 +2146,14 @@ def _may_change_what_a_switch_reads(step: SimpleCommand) -> bool:
     return True
 
 
-def _stale_readings(steps: list[SimpleCommand], *, hidden: bool) -> dict[int, bool]:
+# A subshell, a brace group or a background `&` (not `&&`, `>&`, `&>`): the flattened steps
+# then hide which statements run beside each other.
+_GROUPING_OR_BACKGROUND: Final[re.Pattern[str]] = re.compile(r"[(){}]|(?<![&<>])&(?![&>])")
+
+
+def _stale_readings(
+    steps: list[SimpleCommand], *, hidden: bool, grouped: bool = True
+) -> dict[int, bool]:
     """For each step of one parse (keyed by ``id``), whether a switch there would be read
     against state another statement may change first.
 
@@ -1860,19 +2163,29 @@ def _stale_readings(steps: list[SimpleCommand], *, hidden: bool) -> dict[int, bo
     (fifth review). Otherwise a switch is stale after any statement that may change state.
     When the command runs anything at the same time (``&``, a pipe), the flattened steps no
     longer say which statements share a compound (``( ...; git checkout x ) & git branch
-    x f``), so then any OTHER statement that may change state makes it stale. Under
+    x f``), so then any OTHER statement that may change state makes it stale; ``grouped``
+    False (the text holds no grouping and no background ``&``) narrows that to the
+    statements joined to the switch by pipes. Under
     ``_ANY_STATEMENT``: the answer for a run found only by re-parsing a segment, whose
     place in the order is not known.
     """
     changes = [_may_change_what_a_switch_reads(step) for step in steps]
     concurrent = any(step.operator in _CONCURRENT_OPERATORS for step in steps)
     changed_after = [False] * (len(steps) + 1)
+    # Without grouping or `&`, only the statements joined to a step by pipes run beside it:
+    # `git status | head; git checkout x && make` runs `make` after the checkout.
+    # `changed_in_pipeline[i]`: a step after `i` in its own pipeline may change state.
+    changed_in_pipeline = [False] * (len(steps) + 1)
     for index in range(len(steps) - 1, -1, -1):
         changed_after[index] = changed_after[index + 1] or changes[index]
+        joined = index + 1 < len(steps) and steps[index + 1].operator in _CONCURRENT_OPERATORS
+        changed_in_pipeline[index] = joined and (
+            changes[index + 1] or changed_in_pipeline[index + 1]
+        )
     stale: dict[int, bool] = {_ANY_STATEMENT: hidden or any(changes)}
     changed_before = False
     for index, step in enumerate(steps):
-        beside = concurrent and changed_after[index + 1]
+        beside = concurrent and changed_after[index + 1] if grouped else changed_in_pipeline[index]
         stale[id(step)] = hidden or changed_before or beside
         changed_before = changed_before or changes[index]
     return stale
@@ -3314,7 +3627,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return []
         found: set[str] = set()
         steps = simple_commands(blanked)
-        stale = _stale_readings(steps, hidden=hidden)
+        stale = _stale_readings(
+            steps, hidden=hidden, grouped=bool(_GROUPING_OR_BACKGROUND.search(blanked))
+        )
         # A segment is parsed with no `cd` before it, so its copy of a run the full parse
         # already holds (in the directory the chain reached) is not read a second time.
         parsed_words = {step.words for step in steps}
