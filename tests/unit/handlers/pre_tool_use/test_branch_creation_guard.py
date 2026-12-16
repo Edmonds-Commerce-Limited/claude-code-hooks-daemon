@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -25,11 +26,30 @@ from claude_code_hooks_daemon.core.branch_creation import (
     write_labels,
 )
 from claude_code_hooks_daemon.core.branch_keep import CompletionKeep
-from claude_code_hooks_daemon.core.branch_reject import RejectStore, main_checkout, new_id
+from claude_code_hooks_daemon.core.branch_reject import (
+    DispatchRecord,
+    Inventory,
+    RejectRequest,
+    RejectStore,
+    compose_prompt,
+    main_checkout,
+    new_id,
+    prompt_digest,
+)
+from claude_code_hooks_daemon.core.branch_reject_markers import REVIEWER_AGENT_TYPE
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
+)
+from claude_code_hooks_daemon.handlers.pre_tool_use.branch_reject_dispatch_gate import (
+    BranchRejectDispatchGateHandler,
+)
+from claude_code_hooks_daemon.install.agent_assets import (
+    BRANCH_REJECT_REVIEWER_AGENT_NAME,
+    deployed_agent_path,
+    spec_by_name,
+    spec_source_path,
 )
 
 
@@ -618,3 +638,116 @@ class TestMainCheckoutResolution:
         allowed = handler.handle(_bash("git switch -c release/3.80.0", linked))
         assert allowed.decision == Decision.ALLOW
         assert handler.handle(_bash("git switch -c ordinary", linked)).decision == Decision.DENY
+
+
+class TestRemovalVoteDispatchOverTheCap:
+    """The vote that clears an over-cap pool is not itself refused by the cap (#747, #712)."""
+
+    @pytest.fixture
+    def vote_repo(
+        self, repo: Path, handler: BranchCreationGuardHandler, monkeypatch: pytest.MonkeyPatch
+    ) -> Path:
+        _branch(repo, "three")  # three open branches against a cap of two
+        spec = spec_by_name(BRANCH_REJECT_REVIEWER_AGENT_NAME)
+        target = deployed_agent_path(spec, repo)
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(spec_source_path(spec), target)
+        untracked = repo / "untracked" / "daemon"
+        untracked.mkdir(parents=True)
+        monkeypatch.setattr(
+            BranchRejectDispatchGateHandler, "_project_root", staticmethod(lambda: repo)
+        )
+        monkeypatch.setattr(
+            BranchRejectDispatchGateHandler, "_untracked_dir", staticmethod(lambda: untracked)
+        )
+        return repo
+
+    @staticmethod
+    def _request(repo: Path) -> tuple[str, str]:
+        nonce = new_id()
+        prompt = compose_prompt(
+            nonce=nonce,
+            branch="one",
+            tip="1" * 40,
+            default_sha="2" * 40,
+            commits=(("3" * 40, "add feature"),),
+            paths=("src/feature.py",),
+            keep_reasons=(),
+            reasons="superseded by the merged rewrite",
+        )
+        RejectStore(repo / BranchesConfig().reject.state_dir).write_request(
+            RejectRequest(
+                nonce=nonce,
+                branch="one",
+                tip="1" * 40,
+                default_sha="2" * 40,
+                inventory=Inventory(commits=("3" * 40,), paths=("src/feature.py",)),
+                reviewers_required=1,
+                prompt_sha256=prompt_digest(prompt),
+                created_at=1_800_000_000.0,
+            )
+        )
+        return nonce, prompt
+
+    @staticmethod
+    def _dispatch(repo: Path, prompt: str, subagent_type: str) -> dict[str, Any]:
+        return {
+            "session_id": "s1",
+            "tool_use_id": "toolu_1",
+            "tool_name": "Agent",
+            "cwd": str(repo),
+            "tool_input": {
+                "subagent_type": subagent_type,
+                "description": "branch review",
+                "prompt": prompt,
+            },
+        }
+
+    def test_the_printed_prompt_with_a_live_nonce_is_allowed_over_the_cap(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        _nonce, prompt = self._request(vote_repo)
+        event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
+        assert handler.matches(event) is False
+
+    def test_the_check_records_nothing(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        _nonce, prompt = self._request(vote_repo)
+        handler.matches(self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE))
+        assert not (vote_repo / BranchesConfig().reject.state_dir / "dispatches").exists()
+
+    def test_an_unknown_nonce_is_refused_over_the_cap(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        _nonce, prompt = self._request(vote_repo)
+        stale = prompt.replace(_nonce, new_id())
+        event = self._dispatch(vote_repo, stale, REVIEWER_AGENT_TYPE)
+        assert handler.matches(event) is True
+        assert handler.handle(event).decision == Decision.DENY
+
+    def test_a_dispatched_nonce_is_refused_over_the_cap(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        nonce, prompt = self._request(vote_repo)
+        RejectStore(vote_repo / BranchesConfig().reject.state_dir).create_dispatch(
+            DispatchRecord(nonce=nonce, session_id="s0", tool_use_id="t0", agent_id="")
+        )
+        event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
+        assert handler.matches(event) is True
+        assert handler.handle(event).decision == Decision.DENY
+
+    def test_the_prompt_under_another_type_is_refused_over_the_cap(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        _nonce, prompt = self._request(vote_repo)
+        event = self._dispatch(vote_repo, prompt, "unlisted-writer")
+        assert handler.matches(event) is True
+        assert handler.handle(event).decision == Decision.DENY
+
+    def test_an_ordinary_dispatch_is_refused_over_the_cap(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        event = self._dispatch(vote_repo, "do some work", "unlisted-writer")
+        assert handler.matches(event) is True
+        assert handler.handle(event).decision == Decision.DENY

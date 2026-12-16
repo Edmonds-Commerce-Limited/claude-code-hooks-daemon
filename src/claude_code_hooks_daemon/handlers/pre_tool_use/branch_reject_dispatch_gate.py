@@ -156,6 +156,24 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         prompt = _text(tool_input, _PROMPT_FIELD)
         return is_reviewer_dispatch(subagent_type, prompt)
 
+    def would_admit(self, hook_input: dict[str, Any]) -> bool:
+        """True when :meth:`handle` would admit this dispatch; records nothing.
+
+        The same judgement as ``handle`` (``dispatch_problems`` is the check
+        ``admit_dispatch`` runs before it writes), so another guard can ask whether a
+        dispatch is a legitimate removal vote without writing the dispatch record. A
+        dependency that raises is not an admission.
+        """
+        from claude_code_hooks_daemon.core.branch_reject import dispatch_problems
+
+        if not self.matches(hook_input):
+            return False
+        try:
+            call, store = self._judge_inputs(hook_input)
+            return not dispatch_problems(call, store)
+        except (OSError, RuntimeError, ValueError, KeyError):
+            return False
+
     def get_rules(self) -> list[Rule]:
         """The single Rule backing this handler's deny."""
         return [_RULE]

@@ -50,6 +50,9 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.handlers.pre_tool_use.branch_reject_dispatch_gate import (
+    BranchRejectDispatchGateHandler,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_branch_creation import (
@@ -205,6 +208,17 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE
         )
 
+    def _is_admitted_removal_vote(self, hook_input: dict[str, Any]) -> bool:
+        """True for a removal-vote dispatch the reject dispatch gate would admit.
+
+        The vote is the route for clearing an over-cap pool, so the cap must not refuse
+        it (#747, #712). The judgement is the gate's own; it writes nothing, the gate
+        records the dispatch when it runs.
+        """
+        gate = BranchRejectDispatchGateHandler()
+        gate._branches = self._branches
+        return gate.would_admit(hook_input)
+
     def _is_new_work(self, hook_input: dict[str, Any]) -> bool:
         """A sub-agent dispatch that can create a branch, or a command that scaffolds a plan.
 
@@ -212,7 +226,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         branch and is not new work (Plan 00665 G9a); an unknown type still counts.
         """
         if hook_input.get(HookInputField.TOOL_NAME) in SUBAGENT_DISPATCH_TOOL_NAMES:
-            return dispatch_may_create_branch(hook_input, self._project_root())
+            return dispatch_may_create_branch(
+                hook_input, self._project_root()
+            ) and not self._is_admitted_removal_vote(hook_input)
         command = get_bash_command(hook_input)
         return (
             command is not None and bool(_MKPLAN.search(command)) and (_JOURNAL_FLAG not in command)

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The branch removal vote (`hooks-daemon branch-reject request <branch>`) runs at the branch cap: the cap guard no longer refuses the reviewer or decider dispatch that the reject dispatch gate would admit, so an over-cap pool can be cleared (#747, #712).
+
 ## [3.80.1] - 2026-12-15
 
 _Patch release: the scratch sweep frees space on desktop hosts again (#617, #732), the secret guard warns instead of denying a `Write` or `Edit` it could not finish judging (#516), and a worker seat may send a branch with no creator record to the removal vote (#764). No breaking changes, no config changes, no handlers removed or renamed._
