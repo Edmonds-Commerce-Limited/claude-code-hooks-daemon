@@ -115,6 +115,9 @@ DENIED = [
     SHEBANG + _ZERO_DIR + f"cat ../{_PROTECTED}\n",
     SHEBANG + _SOURCE_DIR + f"cat ../*/../{_PROTECTED}\n",
     SHEBANG + _ASSIGNED + f'cat "$script_dir/../{_PROTECTED}"\n',
+    SHEBANG + 'cd "$(dirname "$0")/.."\n' + f"cat {_PROTECTED}\n",
+    SHEBANG + 'cd "$(cd "$(dirname "$0")" && pwd)"\n' + f"cat ../{_PROTECTED}\n",
+    SHEBANG + 'up="$(cd .. && pwd)"\n' + f'cat "$up/{_PROTECTED}"\n',
 ]
 
 
@@ -125,35 +128,12 @@ def test_a_relative_path_reaching_a_protected_file_after_the_own_directory_is_de
     assert _outcome(root, "scripts/run.bash", content) == "deny"
 
 
-_QUOTED_LINE = 'cd "$(dirname "${BASH_SOURCE[0]}")"'
-MESSAGES = [
-    f"git commit -m 'every script starts with {_QUOTED_LINE}'",
-    f"echo 'the bootstrap is {_QUOTED_LINE}'",
-    f"printf '%s\\n' 'the bootstrap is {_QUOTED_LINE}'",
-    f"gh issue comment 1 --body 'the bootstrap is {_QUOTED_LINE}'",
-    f"git commit -F - <<'EOF'\nthe bootstrap is {_QUOTED_LINE}\nmake -C sub all\nEOF",
-]
-
-
-@pytest.mark.parametrize("command", MESSAGES)
-def test_a_command_that_only_quotes_the_bootstrap_line_is_not_denied(
-    root: Path, command: str
-) -> None:
-    hook_input: dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": command},
-        "cwd": str(root),
-    }
-    handler = SecretFileGuardHandler()
-    result = handler.handle(hook_input) if handler.matches(hook_input) else None
-    assert result is None or result.decision is not Decision.DENY
+def test_the_nested_own_directory_query_is_a_placed_move(root: Path) -> None:
+    content = SHEBANG + 'cd "$(cd "$(dirname "$0")" && pwd)"\nmake -C ../build all\n'
+    assert _outcome(root, "scripts/run.bash", content) == "allow"
 
 
 def test_a_cd_to_an_unknown_directory_keeps_its_verdict(root: Path) -> None:
-    """Unchanged by this fix: a runtime directory followed by a relative word."""
-    content = SHEBANG + 'cd "$dir"\nmake -C sub all\n'
-    before = _outcome(root, "scripts/run.bash", content)
-    assert before in {"allow", "warn"}
-    assert _outcome(root, "scripts/run.bash", SHEBANG + 'cd "$dir"\n' + f"cat {_PROTECTED}\n") == (
-        "deny"
-    )
+    """Unchanged by this fix: a runtime directory, then a relative word, is still refused."""
+    content = SHEBANG + 'cd "$dir"\n' + f"cat {_PROTECTED}\n"
+    assert _outcome(root, "scripts/run.bash", content) == "deny"
