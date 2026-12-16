@@ -22,7 +22,12 @@ from unittest.mock import patch
 
 from claude_code_hooks_daemon.core import Decision
 
-from .release_blocker import RELEASE_STEP_VERSION_BUMP, RULE_ID, ReleaseBlockerHandler
+from .release_blocker import (
+    RELEASE_STEP_GUARD_FROM,
+    RELEASE_STEP_VERSION_BUMP,
+    RULE_ID,
+    ReleaseBlockerHandler,
+)
 
 #: Repo-relative folder the block message points the reader at. Relative on
 #: purpose: it is joined to a root derived from ``__file__``, so the assertion
@@ -644,6 +649,18 @@ class TestBeforeTheVersionBumpTheGuardOnlyAdvises:
         assert result.decision == Decision.ALLOW
         assert len(result.context) == 1
         assert "\n" not in result.context[0]
+
+    def test_the_guard_starts_at_the_step_before_the_bump(self) -> None:
+        assert RELEASE_STEP_GUARD_FROM == RELEASE_STEP_VERSION_BUMP - 1
+
+    def test_step_two_blocks_because_step_three_may_be_mid_bump(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, last_completed_step=2).decision == Decision.DENY
+
+    def test_hotfix_step_two_blocks(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, mode="hotfix", last_completed_step=2).decision == Decision.DENY
+
+    def test_step_one_still_advises(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, last_completed_step=1).decision == Decision.ALLOW
 
     def test_the_bump_step_blocks(self, tmp_path: Path) -> None:
         result = _handled(tmp_path, last_completed_step=RELEASE_STEP_VERSION_BUMP)

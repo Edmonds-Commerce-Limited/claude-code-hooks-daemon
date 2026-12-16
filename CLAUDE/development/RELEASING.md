@@ -164,9 +164,10 @@ A release on the [Hotfix fast path](#hotfix-fast-path) also carries
 `"mode": "hotfix"`, written with the file at Step 1a. No `mode` means the
 standard pipeline. The `release_blocker` stop guard reads it and tells a
 resumed session which pipeline it is on; an unrecognised value gets the
-standard pipeline. Before the version bump (`last_completed_step` below 3) the
-guard only advises; from the bump on it blocks every stop. A missing or
-non-integer step, or an unknown `mode`, keeps it blocking.
+standard pipeline. While `last_completed_step` is below 2 the guard only advises
+(a stop leaves only pushed, resumable state); the bump happens inside Step 3, so
+from `last_completed_step` 2 on it blocks every stop. A missing or non-integer
+step, or an unknown `mode`, keeps it blocking.
 
 The `ci` record's four fields are required and no others are allowed; while the run is still
 going, `conclusion` is `pending`. The record is written as soon as the pull
@@ -216,8 +217,8 @@ agent spawned — so there is no authorisation to preserve across a compaction.
 
 Writing it first instead manufactures a deadlock, which is not hypothetical
 (Plan 00407 N1): Step 1a's exit `2` tells you to stop with
-`[awaiting-human] the release slate is not clean`, and `release_blocker` then
-DENIES that stop because a state file exists at `last_completed_step: 0`. Its
+`[awaiting-human] the release slate is not clean`, and an earlier `release_blocker`
+DENIED that stop because a state file existed at `last_completed_step: 0`. Its
 only route out is deleting the file, which it correctly calls the ABORT action
 — so the gate's documented outcome, "a human decides and re-invokes with
 `accept-wip`", can only be reported as an abort, with the recorded

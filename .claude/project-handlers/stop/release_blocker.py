@@ -44,12 +44,15 @@ every recorded step until Step 15 verification deletes the state file. There is
 no stand-down after Step 13 to ask a human "yes, publish".
 
 BEFORE the bump the guard only advises. A release assembling at an early step
-(a hotfix batch can sit there for hours) has bumped nothing and moved no
-UNRELEASED/ directory, so a stop abandons nothing. The phase comes from the
-state file's `last_completed_step` against `RELEASE_STEP_VERSION_BUMP` (Step 3,
-"Version Update", which the Hotfix fast path's "2-5" row shares). A missing,
-non-integer or negative step, or an unrecognised `mode`, is doubt and keeps the
-guard blocking.
+(a hotfix batch can sit there for hours) has still done things: Step 1b cuts and
+pushes release/X.Y.Z with an active-wip ledger entry, and 1H commits housekeeping
+to it. Those states are pushed and resumable from the recorded step, not the
+broken tree this guard exists for. From the bump on, a stop can leave a bumped
+version and moved UNRELEASED/ directories. The bump happens INSIDE Step 3
+(`RELEASE_STEP_VERSION_BUMP`; the Hotfix fast path's "2-5" row shares it), while
+`last_completed_step` still reads 2, so the guard blocks from
+`RELEASE_STEP_GUARD_FROM` (the step before). A missing, non-integer or negative
+step, or an unrecognised `mode`, is doubt and keeps the guard blocking.
 
 WHAT THIS TRADES AWAY. RELEASING.md also documents a "Manual Release (Bypass
 Skill)" sequence that writes no state file, and on that path this handler is
@@ -102,6 +105,10 @@ RULE_ID: Final[str] = "R-RELEASE-IN-PROGRESS"
 # nothing is bumped and no UNRELEASED/ directory has moved.
 RELEASE_STEP_VERSION_BUMP: Final[int] = 3
 
+# The bump happens INSIDE Step 3, while last_completed_step still reads 2, so the
+# guard must already block once Step 2 is the last step completed.
+RELEASE_STEP_GUARD_FROM: Final[int] = RELEASE_STEP_VERSION_BUMP - 1
+
 _RULE: Final[Rule] = Rule(
     rule_id=RULE_ID,
     blocked="ending the session while `untracked/release-state.json` records an unfinished release",
@@ -109,8 +116,9 @@ _RULE: Final[Rule] = Rule(
     fix="Resume from the recorded last_completed_step and finish the release (RELEASING.md); to abort a failed gate, delete the state file and report which gate failed",
     verbose=(
         "The state file is the authority on whether a release is in flight (RELEASING.md).\n"
-        "Before the version bump (Step 3 completed) the guard only advises; from the bump\n"
-        "on it holds until Step 15 verification deletes the file.\n"
+        "Before the bump a stop leaves only pushed, resumable state, so the guard only advises;\n"
+        "from the bump on (Step 3 may be mid-bump once Step 2 completes) it holds until\n"
+        "Step 15 verification deletes the file.\n"
         "The block message names the version, the last completed step and the abort route."
     ),
 )
@@ -335,14 +343,16 @@ class ReleaseBlockerHandler(Handler):
         step = state.get(cls._FIELD_LAST_COMPLETED_STEP)
         if isinstance(step, bool) or not isinstance(step, int):
             return False
-        return 0 <= step < RELEASE_STEP_VERSION_BUMP
+        return 0 <= step < RELEASE_STEP_GUARD_FROM
 
     def handle(self, hook_input: dict) -> HookResult:
         """Advise while a release is assembling, otherwise block the Stop.
 
         Before the version-bump step has completed nothing is bumped and no
-        UNRELEASED/ directory has moved, so a stop abandons nothing: the result
-        is an ALLOW carrying a one-line advisory. From the bump step on, or
+        UNRELEASED/ directory has moved, so everything a stop leaves behind is
+        pushed and resumable: the result is an ALLOW carrying a one-line
+        advisory. From the step before the bump on (the bump happens inside
+        Step 3), or
         whenever the step order cannot be read reliably, the Stop is denied.
 
         Args:
@@ -361,9 +371,10 @@ class ReleaseBlockerHandler(Handler):
                 decision=Decision.ALLOW,
                 context=[
                     f"A release of version {version} is assembling (last completed "
-                    f"step {last_step}, before the version bump at step "
+                    f"step {last_step}, before the version bump in step "
                     f"{RELEASE_STEP_VERSION_BUMP}); resume from RELEASING.md. "
-                    "The Stop guard blocks from the version bump on."
+                    "The Stop guard blocks once step "
+                    f"{RELEASE_STEP_GUARD_FROM} has completed."
                 ],
             )
 
