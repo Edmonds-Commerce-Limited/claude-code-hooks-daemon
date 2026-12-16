@@ -52,7 +52,7 @@ Gap list: [JOURNAL/2026-12-12/043659Z-decision-16558b.md](JOURNAL/2026-12-12/043
 - [x] ✅ **Task 1.9**: Independent review, then a pull request titled "DO NOT MERGE until after v3.80.0" (#674). Four review rounds:
   - The first three requested changes, each fixed test-first at 9423a35e3, 57024a174 and d47222fa6: a create allowed when a push lookup failed first, attached flags, `--repo`/`GH_REPO`, compound commands, the urgent escape after a heredoc, and unplaced directories.
   - The fourth approved at d47222fa6. Its suggestions were applied at 76012d9e6: a word-boundary pre-filter, unplaced creates judged in the hook's directory, and the known limits written into the docstring.
-  - Following a coordinator ruling, an invalid settings file fails closed to `unconditional`.
+  - Following a later coordinator ruling, an invalid settings file fails open to the default `conditional` mode with a visible warning, and only QUEUED, IN_PROGRESS and PENDING checks count as busy.
 
 ### Phase 2: Dogfood
 

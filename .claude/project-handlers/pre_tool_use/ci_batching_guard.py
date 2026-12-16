@@ -9,10 +9,13 @@ re-ran CI on them again (evidence in the plan folder).
 
 What it does, on a Bash command:
 
-* `gh pr create` whose head is not `batch/*` or `release/*`, aimed at `main`,
+* `gh pr create` whose head is not `batch/*` or `release/*`, aimed at `main`:
+  DENY, with the merge to run instead. Two modes, chosen by `mode:` in the
+  settings file beside this module: `conditional` (the default) denies only
   while another non-release pull request to `main` has CI queued or in
-  progress: DENY, naming the busy pull request and the open `batch/*` one if
-  there is one, with the merge to run instead.
+  progress, and names it and the open `batch/*` one if there is one;
+  `unconditional` denies always, with no `gh` call. An invalid settings file
+  falls back to `conditional` with a visible warning and notice.
 * `git push` to a branch with an open pull request to `main` (not `batch/*` or
   `release/*`): ADVISE that each push is a full CI run, so batch the fixes.
 
@@ -86,8 +89,9 @@ _QA_DOC: Final[str] = 'CLAUDE/QA.md, "The Batched Integration Gate"'
 _RULE: Final[Rule] = Rule(
     rule_id=RULE_ID,
     blocked=(
-        "`gh pr create` for a branch that is not `batch/*` or `release/*` while another "
-        "pull request to main has CI queued or in progress"
+        "`gh pr create` to main for a branch that is not `batch/*` or `release/*`: "
+        "always in `unconditional` mode, and in `conditional` mode (the default) while "
+        "another pull request to main has CI queued or in progress"
     ),
     why=(
         "Every per-ticket pull request, and every push to it, is a full CI run; parallel "
@@ -119,10 +123,12 @@ FAILURE_MEMORY_SECONDS: Final[float] = 60.0
 #: The most busy pull requests a deny names.
 _MAX_NAMED: Final[int] = 3
 
-#: Check-run statuses and status-context states that mean CI has not finished.
-_BUSY_STATES: Final[frozenset[str]] = frozenset(
-    {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED", "EXPECTED"}
-)
+#: Check-run statuses and status-context states that mean CI is genuinely running
+#: or queued for a runner. EXPECTED (a required check that never reported), WAITING
+#: and REQUESTED are deliberately absent: they can persist indefinitely on an
+#: abandoned pull request, and counting them would deny every ticket PR with no
+#: time limit. Excluding them is simpler and safer than a start-time bound.
+_BUSY_STATES: Final[frozenset[str]] = frozenset({"QUEUED", "IN_PROGRESS", "PENDING"})
 
 #: The marker at the start of a trailing shell comment (see `_trailing_comment`).
 _URGENT: Final[re.Pattern[str]] = re.compile(r"\A#\s*ci-urgent:(.*)\Z", re.DOTALL)
@@ -199,19 +205,19 @@ def _read_mode(path: Path) -> str:
 def _load_mode(path: Path) -> tuple[str, str | None]:
     """The mode to run, and the notice to show when the settings are invalid.
 
-    An invalid settings file fails CLOSED: the guard runs in its strictest mode,
-    ``unconditional``, a deliberate and visible choice. The problem is logged as an
-    error and returned as a notice that rides every command the guard judges.
+    An invalid settings file fails OPEN to the default ``conditional`` mode, so a
+    typo can never deny every ticket PR. The problem is logged as a warning and
+    returned as a notice that rides every command the guard judges.
     """
     try:
         return _read_mode(path), None
     except ValueError as exc:
         notice = (
             f"{_GUARD}: settings file {path} is invalid ({exc}); the guard is running "
-            f"in `{_UNCONDITIONAL}` mode until it is fixed."
+            f"in the default `{_CONDITIONAL}` mode until it is fixed."
         )
-        logger.error(notice)
-        return _UNCONDITIONAL, notice
+        logger.warning(notice)
+        return _CONDITIONAL, notice
 
 
 @dataclass(frozen=True)
@@ -588,7 +594,7 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Deny a per-ticket PR while CI is busy; advise on a CI-rerunning push.
 
-        When the settings file is invalid the guard runs ``unconditional`` and the
+        When the settings file is invalid the guard runs ``conditional`` and the
         result carries a notice naming the file, so the problem is seen.
         """
         memo = self._memo
@@ -711,9 +717,10 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
             )
         else:
             target = (
-                "There is no open batch/* pull request. Create the integration branch from "
-                "main (batch/<next-version>), then:\n"
-                f"  git merge --no-ff {branch}   # run on the batch branch\n"
+                "There is no open batch/* pull request. If finished, reviewed work belongs "
+                "in an open release/* branch, merge it there. Otherwise create the "
+                "integration branch from main (batch/<next-version>), then:\n"
+                f"  git merge --no-ff {branch}   # run on the release or batch branch\n"
                 "and open ONE pull request for the batch."
             )
         return (

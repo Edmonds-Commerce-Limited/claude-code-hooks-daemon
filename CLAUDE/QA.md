@@ -224,6 +224,12 @@ Owner ruling, 2026-12-16: the project runs at **conditional**, the default;
 genuine hotfix can append `# ci-urgent: <specific reason>` to the
 command; the command is then allowed and logged.
 
+Only queued, in-progress and pending checks count as CI being busy; a check
+left `EXPECTED`, `WAITING` or `REQUESTED` on an abandoned pull request does not.
+An invalid settings file fails **open**: the guard runs `conditional`, logs a
+warning, and every command it judges carries a notice naming the file, so a
+typo cannot deny every ticket pull request.
+
 The coordinator, never a sub-agent:
 
 1. Creates ONE integration branch and worktree from current `main`. In an

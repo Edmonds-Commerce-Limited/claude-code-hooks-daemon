@@ -214,6 +214,16 @@ class TestPrCreate:
         )
         assert result.decision == Decision.DENY
 
+    @pytest.mark.parametrize("state", ["EXPECTED", "WAITING", "REQUESTED"])
+    def test_a_check_that_is_not_running_does_not_count_as_busy(
+        self, state: str, tmp_path: Path
+    ) -> None:
+        stale = {"__typename": "StatusContext", "context": "required-ci", "state": state}
+        waiting = _check(state)
+        gh = FakeGh([_pr(601, "agent-stale", stale), _pr(602, "agent-waiting", waiting)])
+        result = _handler(gh).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+
     def test_cd_to_other_repo_is_judged_there(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -383,25 +393,29 @@ class TestMode:
             "mode: [unclosed\n",
         ],
     )
-    def test_invalid_settings_load_unconditional_and_say_so(
+    def test_invalid_settings_fail_open_to_conditional_and_say_so(
         self, text: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         path = _settings(tmp_path, text)
-        with caplog.at_level(logging.ERROR):
-            handler = CiBatchingGuardHandler(runner=FakeGh([]), settings_path=path)
-        assert handler.mode == "unconditional"
-        assert any(str(path) in r.getMessage() for r in caplog.records if r.levelname == "ERROR")
+        with caplog.at_level(logging.WARNING):
+            handler = CiBatchingGuardHandler(runner=FakeGh([DONE_TICKET]), settings_path=path)
+        assert handler.mode == "conditional"
+        assert any(str(path) in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+        result = handler.handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+        notice = "\n".join(result.context)
+        assert str(path) in notice
+        assert "invalid" in notice
+
+    def test_invalid_settings_still_deny_while_ci_is_busy_with_the_notice(
+        self, tmp_path: Path
+    ) -> None:
+        path = _settings(tmp_path, "mode: sometimes\n")
+        handler = CiBatchingGuardHandler(runner=FakeGh([BUSY_TICKET]), settings_path=path)
         result = handler.handle(_input("gh pr create --fill", tmp_path))
         assert result.decision == Decision.DENY
-        assert str(path) in (result.reason or "")
-        assert "invalid" in (result.reason or "")
-
-    def test_invalid_settings_value_is_named(self, tmp_path: Path) -> None:
-        handler = CiBatchingGuardHandler(
-            runner=FakeGh([]), settings_path=_settings(tmp_path, "mode: sometimes\n")
-        )
-        result = handler.handle(_input("gh pr create --fill", tmp_path))
         assert "sometimes" in (result.reason or "")
+        assert str(path) in (result.reason or "")
 
     def test_invalid_settings_notice_rides_an_allowed_push(self, tmp_path: Path) -> None:
         handler = CiBatchingGuardHandler(
@@ -409,11 +423,11 @@ class TestMode:
         )
         result = handler.handle(_input("git push origin HEAD", tmp_path))
         assert result.decision == Decision.ALLOW
-        assert any("invalid" in line and "unconditional" in line for line in result.context)
+        assert any("invalid" in line and "conditional" in line for line in result.context)
 
-    def test_unreadable_settings_load_unconditional(self, tmp_path: Path) -> None:
+    def test_unreadable_settings_load_conditional(self, tmp_path: Path) -> None:
         handler = CiBatchingGuardHandler(settings_path=tmp_path)  # a directory
-        assert handler.mode == "unconditional"
+        assert handler.mode == "conditional"
 
 
 class TestUnconditional:
