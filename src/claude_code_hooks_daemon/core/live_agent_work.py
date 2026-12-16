@@ -49,7 +49,9 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    sits_at_a_target_tip,
 )
+from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
@@ -174,7 +176,35 @@ def default_sources(
             if record.locked
         )
 
+    def behind_the_target(name: str) -> bool:
+        """True for a branch at an older commit the default already holds (N951, #752).
+
+        The inventory and the creation guard exempt such a branch from the unstarted
+        rule before they judge its age; this asks the same question
+        (:func:`sits_at_a_target_tip`) so the sweep cannot hold it open either.
+        """
+        default = git_sync.resolve_default_branch(config, repo)
+        if default is None:
+            return False
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}")
+        if tip.returncode != 0:
+            return False
+        target_tips: set[str] = set()
+        for ref in (f"refs/remotes/{config.remote}/{default}", f"refs/heads/{default}"):
+            found = run_git(repo, "rev-parse", "--verify", "-q", ref)
+            if found.returncode == 0:
+                target_tips.add(found.stdout.strip())
+        sha = tip.stdout.strip()
+        if not target_tips or sits_at_a_target_tip(sha, target_tips):
+            return False
+        return any(
+            run_git(repo, "merge-base", "--is-ancestor", sha, held).returncode == 0
+            for held in target_tips
+        )
+
     def unstarted(name: str) -> bool:
+        if behind_the_target(name):
+            return False
         timeout = branch_metadata_timeout()
         reflogs = parse_reflogs(run_git(repo, *reflogs_args([name]), timeout=timeout))
         common = read_common_dir(repo, timeout=timeout)

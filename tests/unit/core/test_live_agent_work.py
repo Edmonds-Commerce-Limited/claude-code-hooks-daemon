@@ -158,6 +158,18 @@ class TestDefaultSources:
         age_branch_reflog(repo, "fresh")
         assert sources.unstarted("fresh") is False
 
+    def test_a_branch_behind_the_default_is_not_unstarted(self, repo: Path) -> None:
+        """#752: the default moved on after the branch was cut, so it is merged, not new."""
+        _git(repo, "branch", "behind")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "default moves on")
+        sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
+        assert sources.unstarted("behind") is False
+
+    def test_a_branch_at_the_default_tip_is_still_unstarted(self, repo: Path) -> None:
+        _git(repo, "branch", "fresh")
+        sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
+        assert sources.unstarted("fresh") is True
+
     def test_a_locked_worktree_is_listed(self, repo: Path, tmp_path: Path) -> None:
         tree = tmp_path / "wt"
         _git(repo, "worktree", "add", "-q", "-b", "feat", str(tree), "main")
