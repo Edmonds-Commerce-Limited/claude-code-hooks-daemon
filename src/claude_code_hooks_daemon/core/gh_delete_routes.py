@@ -19,7 +19,8 @@ the command non-canonical and prints the canonical commands.
 
 The one widening is a plain list or loop: with no substitution, subshell or redirection,
 it is read statement by statement. A ``gh`` statement is judged on its own words (a
-``for`` variable over literal words is read as each of its values), a statement of a
+``for`` variable over literal words, read only inside double quotes, is read as each
+of its values), a statement of a
 data-only program (:data:`_DATA_ONLY_PROGRAMS`) is data, and anything else that names
 ``gh``, or receives a pipe, is refused as before.
 
@@ -1107,7 +1108,7 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
         word and set(word) <= _PUNCTUATION and word not in _LIST_OPERATORS for word in words
     ):
         raise _non_canonical(reason, *_words_kind(words))
-    return _judge_statements(words, steps, reason)
+    return _judge_statements(text, words, steps, reason)
 
 
 #: Programs that read their arguments as data and never run them, so ``gh`` text in a
@@ -1169,20 +1170,45 @@ def _runs_its_arguments(program: str, arguments: Sequence[str]) -> bool:
     return False
 
 
-def _rebinds(name: str, words: Sequence[str]) -> bool:
-    """Whether ``words`` name the variable ``name`` other than to read it (assign, read, declare)."""
-    assigns = re.compile(rf"(?<![\w$]){name}\+?=|\$\{{{name}[:]?=")
-    return any(word == name or assigns.search(word) for word in words)
+def _only_read_double_quoted(text: str, name: str) -> bool:
+    """Whether every use of the variable ``name`` in ``text`` is inside double quotes.
+
+    A double-quoted value never splits into more words, so what it holds cannot add an
+    option to the command it is given to; the quoting is read here, as the shell words no
+    longer carry it. A quoting form this scan does not follow (``$'...'``, ``$"..."``) is
+    not trusted.
+    """
+    if "$'" in text or '$"' in text:
+        return False
+    use = re.compile(rf"\$(?:{name}(?!\w)|\{{{name}\b)")
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "$" and use.match(text, index):
+            return False
+        index += 1
+    return True
 
 
-def _loop_bindings(steps: Sequence[SimpleCommand]) -> dict[str, tuple[str, ...]]:
+def _loop_bindings(steps: Sequence[SimpleCommand], text: str) -> dict[str, tuple[str, ...]]:
     """The loop variables whose every value is known: ``for NAME in <literal words>``.
 
-    A variable another statement names, or a loop that lists anything but plain literal
-    words (an expansion, a glob, many items), is left out, as its value cannot be known.
+    A variable is bound only when it is read solely inside double quotes (see
+    :func:`_only_read_double_quoted`), so a value it is given later cannot change which
+    words the command is made of. A loop that lists anything but plain literal words (an
+    expansion, a glob, many items) is left out, as its values cannot be known.
     """
     bindings: dict[str, tuple[str, ...]] = {}
-    for position, step in enumerate(steps):
+    for step in steps:
         words = step.words
         if len(words) < 3 or words[0] != "for" or words[2] != "in":
             continue
@@ -1191,9 +1217,7 @@ def _loop_bindings(steps: Sequence[SimpleCommand]) -> dict[str, tuple[str, ...]]
             _LOOP_NAME.fullmatch(name)
             and 0 < len(items) <= _MAX_LOOP_ITEMS
             and all(_LOOP_ITEM.fullmatch(item) for item in items)
-            and not any(
-                _rebinds(name, other.words) for index, other in enumerate(steps) if index != position
-            )
+            and _only_read_double_quoted(text, name)
         ):
             bindings[name] = tuple(items)
     return bindings
@@ -1280,6 +1304,19 @@ def _plain_get_of_a_plain_endpoint(arguments: Sequence[str]) -> bool:
     )
 
 
+def _only_the_endpoint_is_bound(statement: Sequence[str], bound: Sequence[str]) -> bool:
+    """Whether ``bound`` (``statement`` with loop values put in) is ref-free whatever those hold.
+
+    The words that changed are replaced by a neutral one, so a loop value that stands in a
+    subcommand, a verb, a method, a field or an input option (where a value of another kind
+    would delete or write) fails, while one in an endpoint or an argument does not.
+    """
+    neutral = [
+        "x" if original != value else value for original, value in zip(statement, bound, strict=True)
+    ]
+    return _is_ref_free_gh(neutral)
+
+
 def _is_ref_free_gh(statement: Sequence[str]) -> bool:
     """Whether a ``gh`` statement is of a kind that cannot delete or move a ref.
 
@@ -1300,6 +1337,7 @@ def _is_ref_free_gh(statement: Sequence[str]) -> bool:
 
 
 def _judge_statements(
+    text: str,
     words: Sequence[str],
     steps: Sequence[SimpleCommand],
     reason: str,
@@ -1319,7 +1357,7 @@ def _judge_statements(
     refusal = _non_canonical(reason, *_words_kind(words))
     if _pipes_into_a_program(words):
         raise refusal
-    bindings = _loop_bindings(steps)
+    bindings = _loop_bindings(steps, text)
     for step in steps:
         statement = _without_leading_keywords(step.words)
         if not statement:
@@ -1331,6 +1369,8 @@ def _judge_statements(
             continue
         if head == _GH:
             for bound in _bound_words(statement, bindings):
+                if bound != statement and not _only_the_endpoint_is_bound(statement, bound):
+                    raise refusal
                 _require_harmless(bound, refusal)
         elif _GH_TOKEN.search(" ".join(statement)) or _has_gh_word(statement):
             raise refusal
