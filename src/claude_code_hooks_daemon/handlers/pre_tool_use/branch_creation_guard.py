@@ -206,13 +206,15 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             logger.debug("ProjectContext not initialised; no labels snapshot for the guard")
             return Path.cwd()
 
-    @staticmethod
-    def _is_isolated_dispatch(hook_input: dict[str, Any]) -> bool:
+    def _is_isolated_dispatch(self, hook_input: dict[str, Any]) -> bool:
+        """An isolated dispatch that can add a branch (a no-write vote agent cannot)."""
         if hook_input.get(HookInputField.TOOL_NAME) not in SUBAGENT_DISPATCH_TOOL_NAMES:
             return False
         tool_input = hook_input.get(HookInputField.TOOL_INPUT)
-        return isinstance(tool_input, dict) and (
-            tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE
+        return (
+            isinstance(tool_input, dict)
+            and tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE
+            and dispatch_may_create_branch(hook_input, self._project_root())
         )
 
     def _is_admitted_removal_vote(self, hook_input: dict[str, Any]) -> bool:
