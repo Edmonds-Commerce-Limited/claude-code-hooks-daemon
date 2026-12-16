@@ -1948,6 +1948,25 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
     tips = _remote_tips_still_allowed(
         plan, {name: plan.remote_tips[name] for name in batch if name in plan.remote_tips}, outcome
     )
+    # The remote copies go first: a local agent branch is refused while its remote copy
+    # stands (a local-only delete would orphan it), so the local verdict below must read
+    # the state after these deletes, as the dry run already assumes. A delete that failed
+    # leaves its tracking ref, so that local branch is still refused.
+    if tips:
+        gone, push_refusals = push_leased_deletes(repo, config.remote, tips)
+        outcome.skipped += push_refusals
+        outcome.deleted_remote += [f"{config.remote}/{name}" for name in gone]
+        outcome.remaining += [name for name in tips if name not in gone]
+        outcome.commands += [
+            _remote_delete_line(
+                config.remote,
+                name,
+                tips[name],
+                plan.remote_evidence.get(name),
+                plan.remote_holders.get(name),
+            )
+            for name in gone
+        ]
     deleted: tuple[str, ...] = ()
     if local:
         before = _park_snapshot(repo, local)
@@ -1981,21 +2000,6 @@ def _run_batch(plan: _BulkPlan, batch: Sequence[str], outcome: _Outcome) -> None
             ]
     outcome.deleted += deleted
     outcome.remaining += [name for name in local if name not in deleted]
-    if tips:
-        gone, push_refusals = push_leased_deletes(repo, config.remote, tips)
-        outcome.skipped += push_refusals
-        outcome.deleted_remote += [f"{config.remote}/{name}" for name in gone]
-        outcome.remaining += [name for name in tips if name not in gone]
-        outcome.commands += [
-            _remote_delete_line(
-                config.remote,
-                name,
-                tips[name],
-                plan.remote_evidence.get(name),
-                plan.remote_holders.get(name),
-            )
-            for name in gone
-        ]
     with live_read_run():
         for name in deleted:
             advice = remote_delete_advice(repo, config, plan.default, name)
