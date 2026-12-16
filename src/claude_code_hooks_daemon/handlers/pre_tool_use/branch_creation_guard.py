@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.branch_guard import (
@@ -53,7 +55,12 @@ from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_reject_dispatch_gate import (
     BranchRejectDispatchGateHandler,
 )
+from claude_code_hooks_daemon.handlers.registry import (
+    build_handler_config_mapping,
+    handler_is_enabled,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.config_cache import default_config, load_config_cached
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_WORKTREE,
@@ -215,9 +222,28 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         it (#747, #712). The judgement is the gate's own; it writes nothing, the gate
         records the dispatch when it runs.
         """
-        gate = BranchRejectDispatchGateHandler()
-        gate._branches = self._branches
-        return gate.would_admit(hook_input)
+        if not self._vote_gate_enabled():
+            return False
+        return BranchRejectDispatchGateHandler(self._branches).would_admit(hook_input)
+
+    def _vote_gate_enabled(self) -> bool:
+        """Whether the registry runs the reject dispatch gate under this project's config.
+
+        With the gate off nothing records a vote's dispatch, so its verdict never counts
+        and the vote must not be waved through the cap. An unreadable config reads as
+        the defaults, as the registry's own fallback does.
+        """
+        try:
+            config = load_config_cached(self._project_root() / ".claude" / "hooks-daemon.yaml")
+        except (ValidationError, OSError, ValueError, RuntimeError) as exc:
+            logger.debug("branch_creation_guard: config unavailable: %s", exc)
+            config = default_config()
+        return handler_is_enabled(
+            build_handler_config_mapping(config).get("pre_tool_use"),
+            HandlerID.BRANCH_REJECT_DISPATCH_GATE.config_key,
+            BranchRejectDispatchGateHandler.TAGS,
+            default_enabled=True,
+        )
 
     def _is_new_work(self, hook_input: dict[str, Any]) -> bool:
         """A sub-agent dispatch that can create a branch, or a command that scaffolds a plan.

@@ -27,6 +27,8 @@ from claude_code_hooks_daemon.core.branch_creation import (
 )
 from claude_code_hooks_daemon.core.branch_keep import CompletionKeep
 from claude_code_hooks_daemon.core.branch_reject import (
+    VOTE_DECIDE,
+    VOTE_DEFEND,
     DispatchRecord,
     Inventory,
     RejectRequest,
@@ -36,7 +38,10 @@ from claude_code_hooks_daemon.core.branch_reject import (
     new_id,
     prompt_digest,
 )
-from claude_code_hooks_daemon.core.branch_reject_markers import REVIEWER_AGENT_TYPE
+from claude_code_hooks_daemon.core.branch_reject_markers import (
+    DECIDER_AGENT_TYPE,
+    REVIEWER_AGENT_TYPE,
+)
 from claude_code_hooks_daemon.core.dispatch_write_capability import dispatch_may_create_branch
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
@@ -47,6 +52,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.branch_reject_dispatch_gate 
     BranchRejectDispatchGateHandler,
 )
 from claude_code_hooks_daemon.install.agent_assets import (
+    BRANCH_REJECT_DECIDER_AGENT_NAME,
     BRANCH_REJECT_REVIEWER_AGENT_NAME,
     deployed_agent_path,
     spec_by_name,
@@ -649,10 +655,11 @@ class TestRemovalVoteDispatchOverTheCap:
         self, repo: Path, handler: BranchCreationGuardHandler, monkeypatch: pytest.MonkeyPatch
     ) -> Path:
         _branch(repo, "three")  # three open branches against a cap of two
-        spec = spec_by_name(BRANCH_REJECT_REVIEWER_AGENT_NAME)
-        target = deployed_agent_path(spec, repo)
-        target.parent.mkdir(parents=True)
-        shutil.copyfile(spec_source_path(spec), target)
+        for name in (BRANCH_REJECT_REVIEWER_AGENT_NAME, BRANCH_REJECT_DECIDER_AGENT_NAME):
+            spec = spec_by_name(name)
+            target = deployed_agent_path(spec, repo)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(spec_source_path(spec), target)
         untracked = repo / "untracked" / "daemon"
         untracked.mkdir(parents=True)
         monkeypatch.setattr(
@@ -664,7 +671,7 @@ class TestRemovalVoteDispatchOverTheCap:
         return repo
 
     @staticmethod
-    def _request(repo: Path) -> tuple[str, str]:
+    def _request(repo: Path, vote: int = VOTE_DEFEND) -> tuple[str, str]:
         nonce = new_id()
         prompt = compose_prompt(
             nonce=nonce,
@@ -686,6 +693,7 @@ class TestRemovalVoteDispatchOverTheCap:
                 reviewers_required=1,
                 prompt_sha256=prompt_digest(prompt),
                 created_at=1_800_000_000.0,
+                vote=vote,
             )
         )
         return nonce, prompt
@@ -750,6 +758,36 @@ class TestRemovalVoteDispatchOverTheCap:
         self, handler: BranchCreationGuardHandler, vote_repo: Path
     ) -> None:
         event = self._dispatch(vote_repo, "do some work", "unlisted-writer")
+        assert handler.matches(event) is True
+        assert handler.handle(event).decision == Decision.DENY
+
+    def test_a_decider_dispatch_with_a_live_nonce_is_allowed_over_the_cap(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        _nonce, prompt = self._request(vote_repo, VOTE_DECIDE)
+        event = self._dispatch(vote_repo, prompt, DECIDER_AGENT_TYPE)
+        assert handler.matches(event) is False
+
+    def test_the_reviewer_type_with_a_decider_prompt_is_refused_over_the_cap(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        _nonce, prompt = self._request(vote_repo, VOTE_DECIDE)
+        event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
+        assert handler.matches(event) is True
+        assert handler.handle(event).decision == Decision.DENY
+
+    def test_a_disabled_dispatch_gate_gives_the_vote_no_exemption(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        """With the gate off nothing records the dispatch, so its verdict could never count."""
+        config = vote_repo / ".claude" / "hooks-daemon.yaml"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(
+            "version: '1.0'\nhandlers:\n  pre_tool_use:\n"
+            "    branch_reject_dispatch_gate:\n      enabled: false\n"
+        )
+        _nonce, prompt = self._request(vote_repo)
+        event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
         assert handler.matches(event) is True
         assert handler.handle(event).decision == Decision.DENY
 

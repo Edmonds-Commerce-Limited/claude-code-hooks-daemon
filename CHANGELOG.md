@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The branch removal vote (`hooks-daemon branch-reject request <branch>`) runs at the branch cap: the cap guard no longer refuses the reviewer or decider dispatch that the reject dispatch gate would admit, so an over-cap pool can be cleared (#747, #712).
+- The branch removal vote (`hooks-daemon branch-reject request <branch>`) runs over the cap: the cap guard no longer refuses the reviewer or decider dispatch that the reject dispatch gate would admit while that gate is enabled, so a checkout over its branch cap can free a slot without creating a new branch (#747, #712).
 
 ## [3.80.1] - 2026-12-15
 

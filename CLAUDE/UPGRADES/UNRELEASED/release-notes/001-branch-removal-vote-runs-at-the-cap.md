@@ -1,5 +1,7 @@
-# Callout: the branch removal vote now runs at the branch cap
+# Callout: the branch removal vote now runs over the cap
 
 **Audience**: every project that sets `branches.wip.cap`
 
-With the open branch pool over its cap, the cap guard (R-BRANCH-WIP-CAP) refused every sub-agent dispatch, including the reviewer and decider of the branch removal vote, which is the route for clearing the pool. A checkout over its cap could therefore never free a slot. The vote (`hooks-daemon branch-reject request <branch>`) now runs at the cap: a dispatch that the reject dispatch gate would admit (the printed prompt, unchanged, with a live nonce and the matching agent type) is no longer counted as new work. Any other dispatch, including the same prompt with a stale nonce or another agent type, is still refused over the cap, and the cap guard records nothing for the vote (GitHub #747, #712).
+A checkout over its branch cap can always free a slot without creating a new branch, because the removal vote (`hooks-daemon branch-reject request <branch>`) now runs over the cap.
+
+Before, with the open branch pool over its cap, the cap guard (R-BRANCH-WIP-CAP) refused every sub-agent dispatch, including the reviewer and decider of that vote, which is the route for clearing the pool. The pool could never be cleared from over the cap. A dispatch that the reject dispatch gate would admit (the printed prompt, unchanged, with a live nonce and the matching agent type) is no longer counted as new work. Any other dispatch is still refused over the cap, including the same prompt with a stale nonce or another agent type. The exemption applies only while the `branch_reject_dispatch_gate` handler is enabled, because with it off nothing records the dispatch and the verdict would never count (GitHub #747, #712).

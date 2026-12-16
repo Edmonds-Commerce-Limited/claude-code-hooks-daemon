@@ -123,15 +123,20 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
     #: The refusal names no way to switch the guard off.
     advertises_disable = False
 
-    def __init__(self) -> None:
+    #: The gate's tags, here so a caller asking whether the registry would run it reads
+    #: the tags the handler is registered with.
+    TAGS: Final[tuple[str, ...]] = (HandlerTag.SAFETY, HandlerTag.BLOCKING, HandlerTag.WORKFLOW)
+
+    def __init__(self, branches: BranchesConfig | None = None) -> None:
         super().__init__(
             handler_id=HandlerID.BRANCH_REJECT_DISPATCH_GATE,
             priority=Priority.BRANCH_REJECT_DISPATCH_GATE,
             terminal=True,
-            tags=[HandlerTag.SAFETY, HandlerTag.BLOCKING, HandlerTag.WORKFLOW],
+            tags=list(self.TAGS),
         )
-        # The registry injects the project's own ``branches`` config here.
-        self._branches: BranchesConfig = BranchesConfig()
+        # The registry injects the project's own ``branches`` config here; a caller that
+        # builds the gate itself passes it.
+        self._branches: BranchesConfig = branches if branches is not None else BranchesConfig()
 
     def get_default_enabled(self) -> bool:
         """Opt-OUT: on by default. Off fails closed (no dispatch record, no verdict)."""
