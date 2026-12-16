@@ -748,7 +748,7 @@ class TestOnlyNarrowOutputGoesNotReports:
         assert report.read_text() == "evidence"
         assert (worktree / _SCRATCH_FILE).exists()
 
-    def test_a_nested_cache_keeps_the_worktree_and_so_the_top_level_dependencies(
+    def test_a_nested_cache_is_regenerable_output_like_the_top_level_dependencies(
         self, worktree: Path, tmp_path: Path
     ) -> None:
         (worktree / "node_modules" / "p").mkdir(parents=True)
@@ -763,9 +763,9 @@ class TestOnlyNarrowOutputGoesNotReports:
         result = dispose_leftovers(
             worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
         )
-        assert result.deleted is False
-        assert (worktree / "node_modules" / "p" / "i.js").read_text() == "x"
-        assert (worktree / "pkg" / "__pycache__" / "m.pyc").read_text() == "x"
+        assert result.deleted is True
+        assert not (worktree / "node_modules").exists()
+        assert not (worktree / "pkg" / "__pycache__").exists()
 
 
 class TestALiveWorktreeIsKept:
