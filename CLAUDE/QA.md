@@ -219,9 +219,9 @@ The project handler `ci_batching_guard` (Plan 00653) enforces this on
 - **unconditional**: every pull request to `main` from outside `batch/*` and
   `release/*` is denied, whatever CI is doing.
 
-Which level the project runs at is pending the owner's ruling. It is not
-decided, so the setting stays at the default until the owner chooses. Either
-way, a genuine hotfix can append `# ci-urgent: <specific reason>` to the
+Owner ruling, 2026-12-16: the project runs at **conditional**, the default;
+**unconditional** stays available for a project that wants it. Either way, a
+genuine hotfix can append `# ci-urgent: <specific reason>` to the
 command; the command is then allowed and logged.
 
 The coordinator, never a sub-agent:
