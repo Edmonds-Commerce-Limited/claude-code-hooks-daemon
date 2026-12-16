@@ -475,7 +475,24 @@ def _decide_one(
     elif until_merged is None and live_tips is not None:
         found = _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
         if found is not None and name in held_names:
-            return _refuse(name, f"{name} is checked out; only a default proof may delete it", tip)
+            # A checked-out branch needs a holder as durable as the default: a pushed,
+            # declared integration line (owner ruling Q33), never an ordinary branch.
+            found = _holder(
+                repo,
+                config,
+                name,
+                tip,
+                scope,
+                prefix,
+                batch,
+                tracking,
+                live_tips,
+                lines=config.integration_lines,
+            )
+            if found is None:
+                return _refuse(
+                    name, f"{name} is checked out; only a default proof may delete it", tip
+                )
         if found is not None:
             proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
     if proof is None and until_merged is not None:
@@ -514,8 +531,13 @@ def _holder(
     batch: Collection[str],
     tracking: Mapping[str, str],
     live_tips: Mapping[str, str],
+    *,
+    lines: Sequence[str] | None = None,
 ) -> str | None:
-    """The first holder (by name) that contains ``tip`` and is live, or None."""
+    """The first holder (by name) that contains ``tip`` and is live, or None.
+
+    ``lines``, when given, admits only holders matching those globs.
+    """
     containing = _containing(repo, tip, prefix)
     if containing is None:
         return None
@@ -524,6 +546,8 @@ def _holder(
         if holder in (name, "HEAD") or holder in batch:
             continue
         if not _holder_allowed(holder, config, scope):
+            continue
+        if lines is not None and not _glob(holder, lines):
             continue
         if live_tips.get(holder) != tracking.get(ref):
             continue

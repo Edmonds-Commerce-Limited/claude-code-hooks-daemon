@@ -412,7 +412,11 @@ def landed_proof_fn(
             return None
         return LandedProof(
             tier=decision.proof,
-            detail=f"an ancestor of the remote default {decision.holder}",
+            detail=(
+                f"an ancestor of the remote default {decision.holder}"
+                if decision.proof == "default"
+                else f"held by the live remote branch {decision.holder}"
+            ),
             tip=decision.tip,
             targets=tuple(targets),
         )

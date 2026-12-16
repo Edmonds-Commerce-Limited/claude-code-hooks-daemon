@@ -406,6 +406,55 @@ def test_default_proven_live_worktree_is_refused(world: World) -> None:
     assert "live" in (out.refusal or "")
 
 
+_LINES = BranchesConfig(integration_lines=["release/*"])
+
+
+def _busy(_branch: str, _tree: Path | None) -> str | None:
+    """A liveness check that finds an agent running."""
+    return "a live agent"
+
+
+def _line_held_worktree(world: World) -> Path:
+    """``feat`` checked out in a worktree, merged into the pushed line ``release/1``."""
+    world.branch("feat", "main", "f.txt")
+    world.branch("release/1", "feat", "r.txt")
+    return world.worktree("feat")
+
+
+def test_a_worktree_branch_held_by_a_pushed_declared_line_may_go(world: World) -> None:
+    """A merge into a declared integration line finishes a branch (owner ruling Q33)."""
+    _line_held_worktree(world)
+    verdict = world.decide(["feat"], live_check=_idle, config=_LINES)["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert (verdict.proof, verdict.holder) == ("holder", "release/1")
+
+
+def test_a_line_holder_is_found_past_an_ordinary_holder(world: World) -> None:
+    _line_held_worktree(world)
+    world.branch("another", "feat", "x.txt")
+    verdict = world.decide(["feat"], live_check=_idle, config=_LINES)["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert verdict.holder == "release/1"
+
+
+def test_an_undeclared_line_does_not_prove_a_worktree_branch(world: World) -> None:
+    _line_held_worktree(world)
+    verdict = world.decide(["feat"], live_check=_idle)["feat"]
+    assert not verdict.allowed
+    assert "checked out; only a default proof may delete it" in (verdict.refusal or "")
+
+
+def test_a_dirty_worktree_held_by_a_line_is_refused(world: World) -> None:
+    tree = _line_held_worktree(world)
+    (tree / "scratch.txt").write_text("work")
+    assert not world.decide(["feat"], live_check=_idle, config=_LINES)["feat"].allowed
+
+
+def test_a_live_worktree_held_by_a_line_is_refused(world: World) -> None:
+    _line_held_worktree(world)
+    assert not world.decide(["feat"], live_check=_busy, config=_LINES)["feat"].allowed
+
+
 def test_holder_proven_worktree_is_refused_even_when_idle(world: World) -> None:
     world.branch("feat", "main", "f.txt")
     world.branch("other", "feat", "o.txt")
