@@ -1228,6 +1228,7 @@ def _finished_holder(
     from claude_code_hooks_daemon.core.branch_delete_decision import (
         Scope,
         decide_deletions,
+        live_heads,
         never_a_candidate,
     )
     from claude_code_hooks_daemon.core.merged_worktree_disposal import (
@@ -1252,8 +1253,12 @@ def _finished_holder(
             return decision.holder
         if local_tip is None:
             return None
-        # No live remote copy of the branch (deleted after the merge, or never pushed):
-        # the local tip itself is proved against the live default and declared lines.
+        # Only when the live remote has no copy of the branch (deleted after the merge, or
+        # never pushed) is the local tip proved against the live default and declared
+        # lines; a live copy may hold newer work, and doubt never blocks a park.
+        live = live_heads(repo, branches.remote)
+        if live is None or name in live:
+            return None
         proof = default_merged_commit_proof(branches, default)
         if proof(repo, local_tip) is None:
             return f"{default} or a declared integration line"

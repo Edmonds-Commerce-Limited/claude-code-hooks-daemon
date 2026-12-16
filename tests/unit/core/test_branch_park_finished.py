@@ -168,6 +168,27 @@ class TestNoLiveRemoteCopy:
         assert _git(repo, "rev-parse", "work") == tip
         assert _git(repo, "ls-remote", "origin", "refs/heads/work") == ""
 
+    def test_stale_merged_tip_with_a_live_remote_copy_is_not_refused(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """A live remote copy with newer commits means the work is not finished: park."""
+        tip = _work_branch(repo, "work")
+        _merge_into(repo, "main", "work")
+        other = tmp_path / "other"
+        _git(repo, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+        _git(other, "config", "user.email", "o@example.com")
+        _git(other, "config", "user.name", "Other")
+        _git(other, "checkout", "-q", "work")
+        (other / "more.txt").write_text("more")
+        _git(other, "add", "-A")
+        _git(other, "commit", "-q", "-m", "newer unmerged work")
+        _git(other, "push", "-q", "origin", "work")
+
+        result = _park(repo, "work", BranchesConfig())
+
+        assert result.sha != tip
+        assert read_park_record(repo, "work") is not None
+
     def test_never_pushed_unmerged_parks_as_today(self, repo: Path) -> None:
         tip = _local_branch(repo, "work")
 
