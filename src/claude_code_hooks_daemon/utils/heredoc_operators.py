@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from claude_code_hooks_daemon.utils.ansi_c import ansi_c_string
+from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 
 #: Characters after which an unquoted ``#`` starts a WORD, and so a comment.
@@ -245,7 +246,7 @@ def substitution_end(text: str, open_paren: int) -> int | None:
     return scanner.run_to_close()
 
 
-def remove_line_continuations(command: str) -> str:
+def remove_line_continuations(command: str, *, keep_quoted: bool = False) -> str:
     """``command`` with each backslash-newline in ``scan.continuations`` removed.
 
     Derived from the scan, so a rescan of the result finds the same heredocs,
@@ -260,10 +261,14 @@ def remove_line_continuations(command: str) -> str:
     read as commands, and a pattern split across lines must be seen whole.
     Two stay, because joining either would undo the stop in the rescan: one a
     quoted body kept to keep its closer, and a glue past the join bound.
+
+    With ``keep_quoted`` a backslash-newline inside single quotes, ANSI-C quotes
+    or a quoted heredoc body is kept, as bash keeps it, for a caller that judges
+    the text a shell later runs from it.
     """
     if _CONTINUATION not in command:
         return command
-    scanner = _Scanner(command, join_glue=True)
+    scanner = _Scanner(command, join_glue=True, keep_quoted=keep_quoted)
     scan = scanner.run()
     text = scanner.text
     removed = dict.fromkeys(scan.continuations, len(_CONTINUATION))
@@ -302,9 +307,11 @@ class _Scanner:
         start: int = 0,
         outer: _Frame | None = None,
         join_glue: bool = False,
+        keep_quoted: bool = False,
     ) -> None:
         self._text = text
         self._join_glue = join_glue
+        self._keep_quoted = keep_quoted
         self._glue_joins = 0
         #: Quoted-body continuations kept because removing one moves a closer.
         self.kept: set[int] = set()
@@ -319,6 +326,11 @@ class _Scanner:
         self._heredocs: list[Heredoc] = []
         self._breaks: list[int] = []
         self._stopped_at: int | None = None
+        #: ``keep_quoted``: the quoting a shell running the quoted body being read is in.
+        self._body_quoting = _ScriptQuoting()
+        #: The last recorded quoted-body continuation and the closing view of the
+        #: normalised line through it, carried to the line it joins.
+        self._joined_through: tuple[int, str] | None = None
 
     @property
     def text(self) -> str:
@@ -327,8 +339,12 @@ class _Scanner:
         return self._text
 
     def run(self) -> HeredocScan:
+        steps = 0
         while self._step():
-            pass
+            steps += 1
+            if steps % CHECK_STRIDE == 0:
+                # A guard's evaluation deadline, when one is bound (a no-op otherwise).
+                check_evaluation_deadline()
         return self._finish()
 
     def run_to_close(self) -> int | None:
@@ -745,17 +761,22 @@ class _Scanner:
 
         Removing them moves no boundary and lets a pattern read ``'git
         pu\\⏎sh'`` handed to ``bash -c`` as the command it becomes. In an
-        ANSI-C string ``\\\\`` is one escape, so pairs are walked.
+        ANSI-C string ``\\\\`` is one escape, so pairs are walked. With
+        ``keep_quoted`` none is recorded.
         """
+        if self._keep_quoted:
+            return
         text = self._text
-        index = start
-        while index < end:
-            if text[index] == _BACKSLASH:
-                if text.startswith(_CONTINUATION, index) and index + 1 < end:
-                    self._continuations.add(index)
-                index += 2 if escapes else 1
-            else:
-                index += 1
+        found = text.find(_CONTINUATION, start, end)
+        while found >= 0:
+            # Jumped to with `find`, so a long span costs no Python step per character.
+            # With escapes, a backslash after an odd run of them is the second of a pair.
+            before = found
+            while escapes and before > start and text[before - 1] == _BACKSLASH:
+                before -= 1
+            if (found - before) % 2 == 0:
+                self._continuations.add(found)
+            found = text.find(_CONTINUATION, found + 2, end)
 
     # -- heredocs ----------------------------------------------------------
 
@@ -798,7 +819,13 @@ class _Scanner:
         """Read one body from the cursor; None when the scan had to stop."""
         text = self._text
         body_start = cursor = self._index
+        self._body_quoting = _ScriptQuoting()
+        lines = 0
         while cursor < limit:
+            lines += 1
+            if lines % CHECK_STRIDE == 0:
+                # One body is read inside a single scan step: the deadline is checked here.
+                check_evaluation_deadline()
             logical, line_end, joined = self._body_line(
                 operator, cursor, limit, inside_substitution
             )
@@ -864,18 +891,28 @@ class _Scanner:
         """Record the backslash-newline ending this quoted-body line, unless
         removing it would change which line closes the body."""
         text = self._text
-        if not text.startswith(_CONTINUATION, line_end - 1) or line_end >= limit:
+        if self._keep_quoted:
+            # The body is a script a shell may run: it joins a backslash-newline as
+            # bash does (outside the body's own single quotes and comments) and keeps
+            # any other, which the shell then reads as a newline.
+            continued = _ends_in_script_continuation(text[cursor:line_end], self._body_quoting)
+            if not continued or line_end >= limit:
+                if text.startswith(_CONTINUATION, line_end - 1) and line_end < limit:
+                    self.kept.add(line_end - 1)
+                return
+        elif not text.startswith(_CONTINUATION, line_end - 1) or line_end >= limit:
             return
         next_end = _line_end(text, line_end + 1, limit)
-        # The normalised line this one belongs to: back over the lines
-        # already joined into it.
-        start = cursor
-        while start >= 2 and (start - 2) in self._continuations:
-            start = text.rfind(_NEWLINE, 0, start - 1) + 1
-        joined = (text[start : line_end - 1] + text[line_end + 1 : next_end]).replace(
-            _CONTINUATION, ""
-        )
         next_line = text[line_end + 1 : next_end]
+        # Only a bounded prefix of the normalised line decides whether it closes.
+        cap = len(operator.delimiter) + len(_SUBSTITUTION_CLOSE) + 1
+        through_this = _closing_view(
+            self._joined_prefix(cursor, operator.strip_tabs, cap),
+            text[cursor : line_end - 1],
+            operator.strip_tabs,
+            cap,
+        )
+        joined = _closing_view(through_this, next_line, operator.strip_tabs, cap)
 
         def closes(line: str) -> bool:
             candidate = line.lstrip(_TAB) if operator.strip_tabs else line
@@ -889,6 +926,29 @@ class _Scanner:
             self.kept.add(line_end - 1)
         else:
             self._continuations.add(line_end - 1)
+            self._joined_through = (line_end - 1, through_this)
+
+    def _joined_prefix(self, cursor: int, strip_tabs: bool, cap: int) -> str:
+        """The closing view of the normalised line before ``cursor``'s line joins it.
+
+        The previous quoted-body line's view is carried forward, so a run of
+        continuation lines is read once (linear). Only a line whose joined
+        predecessor was recorded elsewhere is walked back over, once.
+        """
+        if not (cursor >= 2 and (cursor - 2) in self._continuations):
+            return ""
+        carried = self._joined_through
+        if carried is not None and carried[0] == cursor - 2:
+            return carried[1]
+        text = self._text
+        start = cursor
+        steps = 0
+        while start >= 2 and (start - 2) in self._continuations:
+            start = text.rfind(_NEWLINE, 0, start - 1) + 1
+            steps += 1
+            if steps % CHECK_STRIDE == 0:
+                check_evaluation_deadline()
+        return _closing_view("", text[start:cursor].replace(_CONTINUATION, ""), strip_tabs, cap)
 
     def _redirection(self, frame: _Frame) -> bool:
         text, start = self._text, self._index
@@ -1019,8 +1079,74 @@ def _line_end(text: str, start: int, limit: int) -> int:
     return limit if end < 0 else end
 
 
+def _closing_view(prefix: str, piece: str, strip_tabs: bool, cap: int) -> str:
+    """The first ``cap`` characters a closer test sees of ``prefix`` joined to ``piece``.
+
+    ``prefix`` is already such a view. A ``<<-`` body strips the joined line's
+    leading tabs, which may run on into ``piece`` while ``prefix`` is empty.
+    Comparing the view to a delimiter shorter than ``cap`` decides the same as
+    comparing the whole line: a view ``cap`` long is longer than the delimiter.
+    """
+    if strip_tabs and not prefix:
+        piece = piece.lstrip(_TAB)
+    return (prefix + piece[:cap])[:cap]
+
+
 def _odd_trailing_backslashes(line: str) -> bool:
     return (len(line) - len(line.rstrip(_BACKSLASH))) % 2 == 1
+
+
+@dataclass
+class _ScriptQuoting:
+    """Where a shell reading a script line by line stands: its open quote, if any
+    (``'``, ``$'`` or ``"``), and the character before the cursor."""
+
+    quote: str = ""
+    previous: str = _NEWLINE
+
+
+_SINGLE: Final[str] = "'"
+_ANSI_C: Final[str] = "$'"
+_DOUBLE_QUOTE: Final[str] = '"'
+_COMMENT: Final[str] = "#"
+
+
+def _ends_in_script_continuation(line: str, state: _ScriptQuoting) -> bool:
+    """Does a shell running ``line`` (one line of a script) join it to the next?
+
+    Bash removes a backslash-newline outside single quotes, ANSI-C quotes and
+    comments, and keeps any other. ``state`` carries the quoting from line to
+    line and is advanced past ``line``. One linear pass.
+    """
+    index, length = 0, len(line)
+    while index < length:
+        char = line[index]
+        quote = state.quote
+        if char == _BACKSLASH and quote != _SINGLE:
+            if index + 1 == length:
+                # An unescaped backslash ending the line: joined, except in ANSI-C text.
+                return quote != _ANSI_C
+            index += 2
+            state.previous = line[index - 1]
+            continue
+        if quote in (_SINGLE, _ANSI_C):
+            if char == _SINGLE:
+                state.quote = ""
+        elif quote == _DOUBLE_QUOTE:
+            if char == _DOUBLE_QUOTE:
+                state.quote = ""
+        elif char == _COMMENT and state.previous in COMMENT_PRECEDERS:
+            state.previous = _NEWLINE
+            return False
+        elif line.startswith(_ANSI_C, index):
+            state.quote = _ANSI_C
+            index += 1
+        elif char in (_SINGLE, _DOUBLE_QUOTE):
+            state.quote = char
+        state.previous = line[index]
+        index += 1
+    state.previous = _NEWLINE
+    return False
 
 
 def _verbatim_span_end(text: str, start: int) -> int:

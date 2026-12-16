@@ -134,7 +134,7 @@ def test_the_force_push_rule_still_wins_when_both_apply(handler: DestructiveGitH
         "git push origin feature-d",
         "git push origin my-delete-branch",
         "git tag -d v1",
-        "git branch -d merged-feature",
+        "git branch --list merged-feature",
         "git reset --keep HEAD~1",
         "git reset --soft HEAD~1",
         "git push origin main; echo --delete",

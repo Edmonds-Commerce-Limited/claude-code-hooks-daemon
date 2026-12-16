@@ -99,6 +99,10 @@ class Handler(ABC):
     #: ran is a guard switched off.
     drives_autonomy: ClassVar[bool] = False
 
+    #: Whether a refusal from this handler ends with the "To disable" line. ``False``
+    #: for a rule the owner alone may relax, so its refusal names no way to switch it off.
+    advertises_disable: ClassVar[bool] = True
+
     #: The defect class this handler defends, or ``None`` for an action guard
     #: (Plan 00484, owner ruling C1). The content gates and commit gates are the
     #: Defence Before Fix Defence set; the action guards are outside it. A

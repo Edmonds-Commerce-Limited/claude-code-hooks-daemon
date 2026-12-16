@@ -73,6 +73,19 @@ class TestToolHandler:
             git(root, "update-ref", "-d", f"refs/heads/work-{index:02d}")
         assert handler.matches(TOOL) is False
 
+    def test_an_injected_pool_reader_replaces_the_live_read(self, tmp_path: Path) -> None:
+        calls: list[Path] = []
+
+        def reader(repo: Path, config: BranchesConfig, **_: Any) -> list[str]:
+            calls.append(repo)
+            return ["injected notice"]
+
+        handler = _handler(tmp_path / "nowhere")
+        handler._notice_reader = reader
+        assert handler.matches(TOOL) is True
+        assert handler.handle(TOOL).context == ["injected notice"]
+        assert calls == [tmp_path / "nowhere"]
+
     def test_silent_outside_a_repository(self, tmp_path: Path) -> None:
         handler = BranchPoolPressureAdvisorHandler()
         handler._branches = CONFIG

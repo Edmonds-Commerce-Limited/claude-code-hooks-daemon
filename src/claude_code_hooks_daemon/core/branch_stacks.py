@@ -21,10 +21,15 @@ counts on its own. That over-counts, which is the safe direction for a cap.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from claude_code_hooks_daemon.core.active_wip import (
+    ACTIVE_WIP_REF,
+    ActiveWipError,
+    read_active_wip,
+)
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
@@ -78,9 +83,74 @@ def stack_charge(depth: int, max_depth: int) -> int:
     return 1 + max(0, depth - max_depth)
 
 
-def open_work_charge(stacks: Iterable[WorkStack], max_depth: int) -> int:
-    """The open-work count: the ONE function the sweep, preflight, guard and ladder read."""
-    return sum(stack_charge(stack.depth, max_depth) for stack in stacks)
+def open_work_charge(stacks: Iterable[WorkStack], max_depth: int, *, ledger_extra: int = 0) -> int:
+    """The open-work count: the ONE function the sweep, preflight, guard and ladder read.
+
+    ``ledger_extra`` is the active-wip ledger's share (:attr:`LedgerCharge.extra`):
+    ledgered branches the streams do not already count.
+    """
+    return ledger_extra + sum(stack_charge(stack.depth, max_depth) for stack in stacks)
+
+
+@dataclass(frozen=True)
+class LedgerCharge:
+    """What the active-wip ledger adds to the open count.
+
+    ``entries`` is every ledgered branch; ``extra`` those not already counted as
+    open work; ``stale`` marks a count read from the last local copy, or not at all.
+    """
+
+    entries: int
+    extra: int
+    stale: bool
+    #: The ledgered branch names themselves.
+    names: frozenset[str] = frozenset()
+    #: The ledger could not be read at all, so the count is unknown, not zero. Creation
+    #: fails CLOSED on it (:func:`unreadable_ledger_reason`).
+    unreadable: bool = False
+    #: Why it could not be read.
+    error: str | None = None
+
+
+def unreadable_ledger_reason(charge: LedgerCharge) -> str:
+    """The deny text for a creation judged against a ledger that cannot be read."""
+    return (
+        f"the active-wip ledger cannot be read ({charge.error}), so how many branches are held "
+        "open is unknown and one more is not created; restore access to the ledger "
+        f"({ACTIVE_WIP_REF}) or the remote, then retry"
+    )
+
+
+def ledger_charge(
+    repo: Path, remote: str, counted: Collection[str], *, fetch: bool = False
+) -> LedgerCharge:
+    """The ledger's charge against the open cap; ``counted`` are the open branch names.
+
+    A ledgered name with no branch anywhere is held wip and still counts. A ledger that
+    cannot be read at all is marked ``unreadable`` (count unknown): a creation then fails
+    CLOSED, while a failed fetch alone counts the last local copy and marks it stale.
+    ``fetch`` asks the remote first (preflight); the creation guard reads the local copy.
+    """
+    try:
+        reading = read_active_wip(repo, remote=remote, fetch=fetch)
+    except (ActiveWipError, OSError, ValueError) as exc:
+        logger.info("branch_stacks: active-wip ledger unreadable: %s", exc)
+        return LedgerCharge(0, 0, True, unreadable=True, error=str(exc))
+    if reading.unreadable:
+        return LedgerCharge(0, 0, True, unreadable=True, error=reading.error)
+    held = {entry.branch for entry in reading.entries}
+    return LedgerCharge(len(held), len(held - set(counted)), reading.stale, frozenset(held))
+
+
+def active_wip_line(charge: LedgerCharge, cap: int) -> str:
+    """The preflight line: how much active wip is held, against the cap."""
+    stale = " (possibly stale)" if charge.stale else ""
+    return f"active wip: {charge.entries} (of cap {cap}){stale}"
+
+
+def active_wip_json(charge: LedgerCharge, cap: int) -> dict[str, object]:
+    """The preflight JSON form of :func:`active_wip_line`."""
+    return {"count": charge.entries, "cap": cap, "stale": charge.stale}
 
 
 def read_tip_ancestry(

@@ -28,6 +28,7 @@ _WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
 #: runs the playbook harness against a live daemon.
 _HARNESS_JOBS = (
     ("qa.yml", "targeted", "Targeted QA (docs tier)"),
+    ("qa.yml", "full-tools", "Targeted QA tools (the code tier's set)"),
     ("test-shards.yml", "tests", "Run the shards"),
 )
 
@@ -35,9 +36,22 @@ _HARNESS_JOBS = (
 _WARMED_TOOLS = ("swiftc", "go vet", "kotlinc")
 
 
+def _expanded(steps: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The job's steps, with each local composite action replaced by its own steps."""
+    flat: list[dict[str, object]] = []
+    for step in steps:
+        uses = str(step.get("uses", ""))
+        if uses.startswith("./"):
+            action = yaml.safe_load((_REPO_ROOT / uses / "action.yml").read_text(encoding="utf-8"))
+            flat.extend(action["runs"]["steps"])
+        else:
+            flat.append(step)
+    return flat
+
+
 def _steps(workflow: str, job: str) -> list[dict[str, object]]:
     loaded = yaml.safe_load((_WORKFLOWS / workflow).read_text(encoding="utf-8"))
-    return list(loaded["jobs"][job]["steps"])
+    return _expanded(list(loaded["jobs"][job]["steps"]))
 
 
 @pytest.mark.parametrize(("workflow", "job", "test_step"), _HARNESS_JOBS)

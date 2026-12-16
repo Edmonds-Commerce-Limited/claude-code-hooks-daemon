@@ -122,6 +122,30 @@ else:
     fi
 fi
 
+# #657: the route is recorded here, by the script, so Step 13 can compare the
+# agent-written state file with it. Only a fresh start records (a resume keeps
+# the record of the release it resumes; a refused token exits above). A run with
+# no token never replaces a teamchat route whose approval is still pending: it
+# carries that route on, so the Stage 0 consume cannot be dropped by re-running.
+MAIN_ROOT_FOR_ROUTE=""
+if ROUTE_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+    MAIN_ROOT_FOR_ROUTE="$(dirname "${ROUTE_COMMON_DIR}")"
+fi
+if [[ -n "${MAIN_ROOT_FOR_ROUTE}" && ! -e "${MAIN_ROOT_FOR_ROUTE}/untracked/release-state.json" ]]; then
+    ROUTE_FILE="${MAIN_ROOT_FOR_ROUTE}/untracked/release-route"
+    PENDING_FILE="${MAIN_ROOT_FOR_ROUTE}/untracked/release-authorisation.json"
+    if [[ "${AUTHORISED_BY}" == "terminal" && -f "${ROUTE_FILE}" && -f "${PENDING_FILE}" ]]; then
+        RECORDED_ROUTE="$(head -n 1 "${ROUTE_FILE}")"
+        if [[ "${RECORDED_ROUTE}" == teamchat:* ]] \
+            && grep -qF -- "\"${RECORDED_ROUTE#teamchat:}\"" "${PENDING_FILE}"; then
+            echo "${RECORDED_ROUTE} kept: its approval is still pending, so this release stays on it" >&2
+            AUTHORISED_BY="${RECORDED_ROUTE}"
+        fi
+    fi
+    mkdir -p "${MAIN_ROOT_FOR_ROUTE}/untracked"
+    printf '%s\n' "${AUTHORISED_BY}" >"${ROUTE_FILE}"
+fi
+
 SLATE_ACCEPT_FLAG=""
 if [[ "${WIP_MODE}" == "accept-wip" || "${RELEASE_MODE}" == "hotfix" ]]; then
     SLATE_ACCEPT_FLAG=" --accept"

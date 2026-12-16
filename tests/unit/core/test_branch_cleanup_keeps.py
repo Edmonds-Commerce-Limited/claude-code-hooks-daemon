@@ -74,8 +74,8 @@ def _merged(repo: Path, name: str, *, push: bool = False) -> str:
         _git(repo, "push", "-q", "origin", name)
     _git(repo, "checkout", "-q", "main")
     _git(repo, "merge", "--no-ff", "-q", "-m", f"Merge {name}", name)
-    if push:
-        _git(repo, "push", "-q", "origin", "main")
+    # The remote default holds the merge: it is the one proof a delete accepts.
+    _git(repo, "push", "-q", "origin", "main")
     return _git(repo, "rev-parse", f"refs/heads/{name}")
 
 
@@ -183,7 +183,8 @@ class TestRemoteKeeps:
         _merged(repo, "feat", push=True)
         _git(repo, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
         report = _sweep(repo, tmp_path, remote=True)
-        assert report.deleted == ("feat",)
+        # The unreadable remote also hides the active-wip ledger, so nothing goes locally either.
+        assert report.deleted == ()
         assert report.deleted_remote == ()
         assert "feat" in _remote_heads(bare)
         assert any(

@@ -23,7 +23,7 @@ Why ``pipe_blocker`` does not catch this: it allowlists ``grep``/``find`` as
 but a producer that matches nothing never writes, so it never receives SIGPIPE
 and runs to completion across the whole disk.
 
-Escape hatch (mirrors git_stash's ``MUST_STASH_BECAUSE=``):
+Escape hatch:
     MUST_SCAN_ROOT_BECAUSE="reason"; grep -rl x /
 """
 

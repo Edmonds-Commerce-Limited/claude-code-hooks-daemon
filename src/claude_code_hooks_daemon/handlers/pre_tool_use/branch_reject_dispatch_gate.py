@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.constants import (
     HookInputField,
     Priority,
 )
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, GatingResult, ProjectContext
 from claude_code_hooks_daemon.core.branch_reject_markers import (
@@ -79,8 +80,8 @@ _RULE: Final[Rule] = Rule(
         "of the shipped definition"
     ),
     fix=(
-        "Run `hooks-daemon branch-reject request <branch>` and dispatch the agent type it "
-        f"names ({REVIEWER_AGENT_TYPE} for vote 2, {DECIDER_AGENT_TYPE} for vote 3) with the "
+        f"Run `hooks-daemon branch-reject request <branch> {REASONS_ARGUMENT}` and dispatch "
+        f"the agent type it names ({REVIEWER_AGENT_TYPE} for vote 2, {DECIDER_AGENT_TYPE} for vote 3) with the "
         "printed prompt, byte for byte, and no model parameter"
     ),
     verbose=(
@@ -92,7 +93,7 @@ _RULE: Final[Rule] = Rule(
         f"`{REVIEWER_AGENT_TYPE}` (vote 2) or `{DECIDER_AGENT_TYPE}` (vote 3) type the\n"
         "request names, on Opus or above, as a fresh agent.\n\n"
         "DO INSTEAD:\n"
-        "  - Run `hooks-daemon branch-reject request <branch>` and pass each printed\n"
+        f"  - Run `hooks-daemon branch-reject request <branch> {REASONS_ARGUMENT}` and pass each printed\n"
         "    prompt to its own Agent call, byte for byte, with no `model` parameter.\n"
         "  - A nonce dispatches once. If a dispatch was refused or lost, run the\n"
         "    request again for a fresh prompt.\n"
@@ -119,15 +120,23 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
     which is why the gate sits after every other handler that can deny an Agent call.
     """
 
-    def __init__(self) -> None:
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
+    #: The gate's tags, here so a caller asking whether the registry would run it reads
+    #: the tags the handler is registered with.
+    TAGS: Final[tuple[str, ...]] = (HandlerTag.SAFETY, HandlerTag.BLOCKING, HandlerTag.WORKFLOW)
+
+    def __init__(self, branches: BranchesConfig | None = None) -> None:
         super().__init__(
             handler_id=HandlerID.BRANCH_REJECT_DISPATCH_GATE,
             priority=Priority.BRANCH_REJECT_DISPATCH_GATE,
             terminal=True,
-            tags=[HandlerTag.SAFETY, HandlerTag.BLOCKING, HandlerTag.WORKFLOW],
+            tags=list(self.TAGS),
         )
-        # The registry injects the project's own ``branches`` config here.
-        self._branches: BranchesConfig = BranchesConfig()
+        # The registry injects the project's own ``branches`` config here; a caller that
+        # builds the gate itself passes it.
+        self._branches: BranchesConfig = branches if branches is not None else BranchesConfig()
 
     def get_default_enabled(self) -> bool:
         """Opt-OUT: on by default. Off fails closed (no dispatch record, no verdict)."""
@@ -151,6 +160,24 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         subagent_type = _text(tool_input, _SUBAGENT_TYPE_FIELD)
         prompt = _text(tool_input, _PROMPT_FIELD)
         return is_reviewer_dispatch(subagent_type, prompt)
+
+    def would_admit(self, hook_input: dict[str, Any]) -> bool:
+        """True when :meth:`handle` would admit this dispatch; records nothing.
+
+        The same judgement as ``handle`` (``dispatch_problems`` is the check
+        ``admit_dispatch`` runs before it writes), so another guard can ask whether a
+        dispatch is a legitimate removal vote without writing the dispatch record. A
+        dependency that raises is not an admission.
+        """
+        from claude_code_hooks_daemon.core.branch_reject import dispatch_problems
+
+        if not self.matches(hook_input):
+            return False
+        try:
+            call, store = self._judge_inputs(hook_input)
+            return not dispatch_problems(call, store)
+        except (OSError, RuntimeError, ValueError, KeyError):
+            return False
 
     def get_rules(self) -> list[Rule]:
         """The single Rule backing this handler's deny."""
@@ -222,8 +249,8 @@ class BranchRejectDispatchGateHandler(PreToolUseHandlerBase):
         return (
             "## branch_reject_dispatch_gate — a branch-reject reviewer runs on the daemon's prompt\n\n"
             "To have a branch whose work no proof clears reviewed for removal, run "
-            "`hooks-daemon branch-reject request <branch>` and dispatch the agent type it "
-            f"names (`{REVIEWER_AGENT_TYPE}` for vote 2, `{DECIDER_AGENT_TYPE}` for vote 3) "
+            f"`hooks-daemon branch-reject request <branch> {REASONS_ARGUMENT}` and dispatch the "
+            f"agent type it names (`{REVIEWER_AGENT_TYPE}` for vote 2, `{DECIDER_AGENT_TYPE}` for vote 3) "
             "with each printed prompt, byte for byte, in its own Agent call and with no "
             "`model` parameter. A vote that ends with no verdict is dispatched again by "
             "running the request again. A review prompt under the other type or any other "

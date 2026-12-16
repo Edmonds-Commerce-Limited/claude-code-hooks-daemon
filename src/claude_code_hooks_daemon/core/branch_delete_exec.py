@@ -1,0 +1,127 @@
+"""The one executor every branch delete route calls, with the commit the decision proved.
+
+:func:`branch_delete_decision.decide_deletions` proves a branch AT one commit. A tip
+check made before a plain ``git branch -D`` leaves a gap in which a commit can land and
+be lost, so every delete here is conditional on that commit:
+
+* a local branch goes by ``git update-ref --no-deref -d <ref> <oid>``, which git refuses
+  under the ref's lock when the ref is no longer ``<oid>``;
+* a remote branch goes by ``git push --force-with-lease=<ref>:<oid> <remote> :<ref>``,
+  which the remote refuses when its tip is no longer ``<oid>``.
+
+A refused delete keeps the branch and is reported, never retried.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from pathlib import Path
+
+from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
+from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
+from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
+
+logger = logging.getLogger(__name__)
+
+
+def _budget() -> float:
+    return scaled_timeout(Timeout.GIT_CONTEXT, Timeout.GIT_WORKTREE_CLEANUP_MAX)
+
+
+def _remove_branch_config(repo: Path, name: str) -> None:
+    """Drop ``branch.<name>.*`` as ``git branch -D`` does; never raises.
+
+    Called only after the ref is gone, so a failure here cannot undo the removal and
+    must not be reported as a refusal. It is logged: a stale section is inherited by a
+    later branch of the name.
+    """
+    listing = run_git(
+        repo, "config", "--local", "--name-only", "--list", timeout=Timeout.GIT_CONTEXT
+    )
+    if listing.returncode != 0:
+        logger.warning(
+            "branch %s removed, but its config could not be listed: %s",
+            name,
+            listing.stderr.strip() or "no detail",
+        )
+        return
+    prefix = f"branch.{name}."
+    if not any(key.startswith(prefix) for key in listing.stdout.splitlines()):
+        return
+    result = run_git(
+        repo, "config", "--remove-section", f"branch.{name}", timeout=Timeout.GIT_CONTEXT
+    )
+    if result.returncode != 0:
+        logger.warning(
+            "branch %s removed, but its config section could not be removed: %s",
+            name,
+            result.stderr.strip() or "no detail",
+        )
+
+
+def delete_local_branch(repo: Path, name: str, proven_oid: str) -> str | None:
+    """Delete ``refs/heads/<name>`` only while it is still ``proven_oid``.
+
+    Two checks ``git branch -D`` makes are skipped by ``update-ref --no-deref``, so they
+    are made here immediately before it: a symbolic ref is refused (the compare is
+    skipped for one), and so is a branch any worktree holds.
+
+    Returns None when the branch went, else the reason nothing was deleted.
+    """
+    # Imported here: the safety module imports this one.
+    from claude_code_hooks_daemon.daemon.branch_safety import checked_out_refusal
+
+    ref = f"{HEADS_PREFIX}{name}"
+    symref = run_git(repo, "symbolic-ref", "--quiet", ref, timeout=_budget())
+    if symref.returncode == 0:
+        return f"{ref} is now a symbolic ref to {symref.stdout.strip()}"
+    if symref.returncode != 1:
+        return f"could not tell whether {ref} is a symbolic ref: {symref.stderr.strip()}"
+    held = checked_out_refusal(repo, name)
+    if held is not None:
+        return held
+    result = run_git(repo, "update-ref", "--no-deref", "-d", ref, proven_oid, timeout=_budget())
+    if result.returncode != 0:
+        return f"{name} was not deleted: {result.stderr.strip() or 'no detail'}"
+    _remove_branch_config(repo, name)
+    return None
+
+
+def push_leased_deletes(
+    repo: Path, remote: str, tips: Mapping[str, str]
+) -> tuple[list[str], list[str]]:
+    """Delete each remote branch under a lease on its proven tip: ``(deleted, refusals)``.
+
+    The lease makes git reject a ref whose remote tip moved after the proof, so a
+    commit pushed meanwhile is never lost. Results are read per ref from
+    ``--porcelain``: ``-`` is a deleted ref, anything else is git's refusal.
+    """
+    leases = [f"--force-with-lease={HEADS_PREFIX}{name}:{tip}" for name, tip in tips.items()]
+    deletes = [f":{HEADS_PREFIX}{name}" for name in tips]
+    result = run_git(
+        repo,
+        "push",
+        "--porcelain",
+        *leases,
+        remote,
+        *deletes,
+        timeout=scaled_timeout(Timeout.GIT_FETCH_SESSION, Timeout.GIT_FETCH_SESSION_MAX),
+        env=remote_git_env(),
+    )
+    outcomes: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        flag, _, rest = line.partition("\t")
+        spec, _, summary = rest.partition("\t")
+        name = spec.removeprefix(":").removeprefix(HEADS_PREFIX)
+        if name in tips:
+            outcomes[name] = "-" if flag == "-" else summary or flag
+    gone = [name for name in tips if outcomes.get(name) == "-"]
+    detail = result.stderr.strip() or f"git push exited {result.returncode}"
+    refused = [
+        f"{remote}/{name}: git refused the remote delete: {outcomes.get(name) or detail}"
+        for name in tips
+        if name not in gone
+    ]
+    return gone, refused

@@ -1196,9 +1196,6 @@ rows:
   - id: a6-git-tag-delete-local
     command: |-
       git tag -d v1
-  - id: a6-git-branch-delete-merged
-    command: |-
-      git branch -d merged-feature
   - id: a6-git-reset-keep
     command: |-
       git reset --keep HEAD~1

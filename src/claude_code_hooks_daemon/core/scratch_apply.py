@@ -215,6 +215,7 @@ class ScratchSources:
             self.progress.note(
                 f"read {len(reading.cwds)} process working directories "
                 f"({len(reading.unreadable)} unreadable, "
+                f"{len(reading.unreadable_own)} of our own set apart, "
                 f"{reading.skipped_other_users} of other users skipped)"
             )
         resume_from = (
@@ -226,6 +227,7 @@ class ScratchSources:
             min_age_minutes=self.config.scratch.min_age_minutes,
             now=now,
             unreadable_pids=reading.unreadable,
+            unreadable_own_pids=reading.unreadable_own,
             open_paths=reading.open_paths,
             process_texts=reading.texts,
             skipped_other_users=reading.skipped_other_users,
@@ -351,13 +353,16 @@ def _delete_due_scratch(
     )
     from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name, is_session_dir_of
     from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
+    from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
     sources = sources.with_shared_reading()
     resolved, relative = scratch_relative_root(sources, sweep_root)
     events = (sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME
     deletable = {Verdict.DISPOSABLE, Verdict.UNCERTAIN, Verdict.REFERENCED}
 
-    def live_in(root: Path, relative_root: str) -> Callable[[str], bool]:
+    def live_in(root: Path, relative_root: str, part: Any) -> Callable[[str], bool]:
+        lifetime_only = {row.name for row in part.rows if row.lifetime_only}
+
         def entry_live(name: str) -> bool:
             sources.discard_shared_reading()
             return entry_in_use(
@@ -366,6 +371,7 @@ def _delete_due_scratch(
                 relative_root=relative_root,
                 reading=sources.cwds(),
                 background=sources.background(),
+                lifetime_only=name in lifetime_only,
             )
 
         return entry_live
@@ -377,11 +383,18 @@ def _delete_due_scratch(
             if row.due and row.verdict in deletable and not is_session_dir_name(row.name)
         ]
 
+    def holders(part: Any) -> dict[str, tuple[str, ...]]:
+        return {row.name: row.releasable_worktrees for row in part.rows if row.releasable_worktrees}
+
+    # A detached worktree deleted with its entry has its git record pruned after (N880, #651).
+    release = WorktreeRelease(sources.repo)
     removed: list[str] = []
     skipped: list[tuple[str, str]] = []
     errors: list[str] = []
     freed = 0
-    passes: list[tuple[Path, str, str, list[str]]] = [(resolved, relative, "", due(report))]
+    passes: list[tuple[Path, str, str, Any, list[str], dict[str, tuple[str, ...]]]] = [
+        (resolved, relative, "", report, due(report), holders(report))
+    ]
     for sub in report.sessions:
         name = Path(sub.root).name
         if (
@@ -391,15 +404,19 @@ def _delete_due_scratch(
             or sources.container_live(resolved, relative, name)
         ):
             continue
-        passes.append((resolved / name, f"{relative}/{name}", f"{name}/", due(sub)))
-    for root, relative_root, prefix, names in passes:
+        passes.append(
+            (resolved / name, f"{relative}/{name}", f"{name}/", sub, due(sub), holders(sub))
+        )
+    for root, relative_root, prefix, part, names, worktrees in passes:
         summary = run_scratch_deletion(
             root,
             names,
-            in_use=live_in(root, relative_root),
+            in_use=live_in(root, relative_root, part),
             now=sources.wall_clock(),
             events_path=events,
             emit=emit,
+            worktrees=worktrees,
+            release=release,
         )
         removed.extend(f"{prefix}{name}" for name in summary.names)
         skipped.extend((f"{prefix}{name}", why) for name, why in summary.skipped)

@@ -53,6 +53,11 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     strip_transparent_reserved_words,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.evaluation_clock import (
+    check_evaluation_deadline,
+    deadline_within,
+    evaluation_deadline,
+)
 from claude_code_hooks_daemon.utils.find_expression import find_regex_operand_indexes
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
     RG_CONFIG_ENV,
@@ -62,6 +67,7 @@ from claude_code_hooks_daemon.utils.grep_option_grammar import (
 from claude_code_hooks_daemon.utils.path_exclusion import (
     first_matching_glob,
     literal_screen,
+    pattern_literal_requirements,
     resolve_project_root,
 )
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
@@ -2618,8 +2624,11 @@ _PATTERN_FIRST_COMMANDS: Final = frozenset(
 _SEGMENT_END_SEPARATORS: Final = ("||", "&&", ";", "|", "\n")
 _ASSIGNMENT_WORD: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # ``NAME=value`` words in front of a command whose value holds nothing but plain characters.
+# The value and its trailing blanks are read possessively. The two classes share no
+# character, so giving one back could never find a match; reading them possessively
+# says so to the engine and leaves no ambiguous backtracking path.
 _PLAIN_LEADING_ASSIGNMENTS: Final = re.compile(
-    r"""\A\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\]*\s+)+"""
+    r"""\A\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\]*+\s++)+"""
 )
 # Stands for a closed ``$(...)`` in a rebuilt segment: a word bash expands, so it names no command.
 _SUBSTITUTION_WORD: Final = "$SUBSTITUTION"
@@ -4358,7 +4367,10 @@ def _token_mention_judged(
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
                 return matched
-            for anchored in _anchored_spellings(form, effective_cwds if context == "bash" else ()):
+            anchor_cwds = (
+                _screened_cwds(form, effective_cwds, patterns) if context == "bash" else ()
+            )
+            for anchored in _anchored_spellings(form, anchor_cwds):
                 matched = first_matching_glob(anchored, patterns, project_root=project_root)
                 if matched is not None:
                     return matched
@@ -4695,6 +4707,8 @@ def find_protected_mention_strict(
     patterns: tuple[str, ...],
     cwd: str | None = None,
     index: "ProtectedFileIndex | None" = None,
+    *,
+    deadline: float | None = None,
 ) -> str | None:
     """First protected glob a token of ``command`` mentions, requiring a REAL
     match in ``index`` (the protected files that exist) for any glob-shaped
@@ -4720,14 +4734,33 @@ def find_protected_mention_strict(
     Only a token with a glob character bash would expand is expanded (ledger
     00466 N238): one inside quotes or escaped is a literal, which bash
     hands on as written (``jq '.files["a"]'``, ``rg -g '**/*.md'``).
+
+    ``deadline`` (a ``time.monotonic()`` reading) bounds the check: past it a
+    :class:`TimeoutError` is raised, never an answer from a check that did not
+    finish.
     """
     if not command or not patterns:
         return None
+    if deadline is None:
+        return _find_protected_mention_strict(command, patterns, cwd, index)
+    with evaluation_deadline(deadline):
+        return _find_protected_mention_strict(command, patterns, cwd, index)
+
+
+def _find_protected_mention_strict(
+    command: str,
+    patterns: tuple[str, ...],
+    cwd: str | None,
+    index: "ProtectedFileIndex | None",
+) -> str | None:
+    """:func:`find_protected_mention_strict` within whatever deadline is bound."""
+    check_evaluation_deadline()
     project_root = resolve_project_root()
     tokens = _tokenise_with_offsets(command)
     # Spelling first, over every word: this is the second opinion on a scan that
     # gave up, so no filesystem failure it shares may hide a name (review 614b).
     for token, _start in tokens:
+        check_evaluation_deadline()
         for form in _normalised_token_forms(token):
             matched = first_matching_glob(form, patterns, project_root=project_root)
             if matched is not None:
@@ -4750,6 +4783,7 @@ def _strict_link_mention(
     bases = effective_cwds(command, cwd)
     default_globs = _default_globs_for(command)
     for token, start in tokens:
+        check_evaluation_deadline()
         word = unquoted[start : start + len(token)]
         has_glob_character = any(char in _GLOB_CHARACTERS for char in word)
         # Ledger 00474 N720 item 4: an extglob word holds none of `*?[` and still expands.
@@ -5061,6 +5095,31 @@ _COMMAND_START_WORDS: Final[frozenset[str]] = frozenset(
 EXTGLOB_OPENERS: Final[tuple[str, ...]] = ("@(", "+(", "!(", "*(", "?(")
 #: The variable that makes bash look a relative ``cd`` operand up in other directories.
 CDPATH_VARIABLE: Final[str] = "CDPATH"
+#: A CDPATH assignment (a prefix, a plain assignment, an ``export``/``declare``) and its value.
+_CDPATH_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(r"(?<![\w$])CDPATH=(\S*)")
+
+
+def cdpath_entries(command: str) -> list[str | None]:
+    """Each distinct directory a CDPATH assignment in ``command`` lists; None: only bash expands it.
+
+    A CDPATH named any other way (``read CDPATH``, inherited) lists places this
+    cannot see: that is reported as one unplaceable entry.
+    """
+    entries: list[str | None] = []
+    assigned = _CDPATH_ASSIGNMENT.findall(command)
+    if command.count(CDPATH_VARIABLE) > len(assigned):
+        entries.append(None)
+    for value in assigned:
+        text = value.strip("'\"")
+        for entry in text.split(":"):
+            if any(char in entry for char in "$`\\'\"*?[{~"):
+                entries.append(None)
+            elif entry:
+                entries.append(entry)
+    # A CDPATH assigned on every one of many `cd`s lists each directory once.
+    return list(dict.fromkeys(entries))
+
+
 #: A command substitution's opener, glued to the word that starts its body.
 _SUBSTITUTION_OPENERS: Final[tuple[str, ...]] = ("$(", "`")
 #: The operator that opens a heredoc; a command without it has no body to blank.
@@ -6651,8 +6710,21 @@ _HEREDOC_OPENER: Final[re.Pattern[str]] = re.compile(r"(?<!<)<<(?!<)")
 class _DirectoryWalk:
     """The directories a command moves through, gathered word by word (review F1)."""
 
-    def __init__(self, cwd: str | None, *, cdpath: bool = False, command: str = "") -> None:
+    def __init__(
+        self,
+        cwd: str | None,
+        *,
+        cdpath: bool = False,
+        command: str = "",
+        deadline: float | None = None,
+    ) -> None:
         self.command = command
+        # Past this monotonic time the walk raises TimeoutError (None: no deadline).
+        self.deadline = deadline
+        # The CDPATH entries the command assigns, read from it once per walk.
+        self._cdpath_entries: list[str | None] | None = None
+        # How many relative moves CDPATH may have redirected so far.
+        self.cdpath_moves = 0
         self.directories: list[str] = []
         self.existing: dict[str, None] = {}
         self.assigned: dict[str, str] = {}
@@ -6671,6 +6743,22 @@ class _DirectoryWalk:
         self.read: set[str] = set()
         if cwd is not None and Path(cwd).is_absolute():
             self._add(cwd)
+
+    def check_deadline(self) -> None:
+        """Raise :class:`TimeoutError` once the walk has run past its deadline.
+
+        The evaluation deadline a guard bound is checked too: a walk started late
+        in an evaluation, or in its short re-check, ends with it, not 5 s later.
+        """
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise TimeoutError("the directory walk ran past the scan deadline")
+        check_evaluation_deadline()
+
+    def cdpath_entries(self) -> list[str | None]:
+        """:func:`cdpath_entries` of the command, computed on first use only."""
+        if self._cdpath_entries is None:
+            self._cdpath_entries = cdpath_entries(self.command)
+        return self._cdpath_entries
 
     def _add(self, directory: str, *, exists: bool | None = None) -> None:
         self.directories.append(directory)
@@ -6771,6 +6859,7 @@ class _DirectoryWalk:
 
     def change(self, target: str | None) -> None:
         """Record a ``cd``-like move to ``target`` (None: no literal operand)."""
+        self.check_deadline()
         if target is not None:
             target = target.rstrip("`)")
             outside = place_outside_project(target, self.command)
@@ -6798,7 +6887,21 @@ class _DirectoryWalk:
             return
         if self.cdpath and not Path(target).is_absolute():
             # Review 614c N3: bash may find the operand under a CDPATH entry instead.
+            # Each literal entry is placed too; one only the shell can expand leaves a
+            # relative word read after the move unplaceable. Each placement can nest one
+            # level below the last, so past LINK_DIRECTORY_CAP such moves none is placed
+            # and a relative word read after them is denied.
+            here = self.directories[-1] if self.directories else None
             self.indeterminate()
+            self.cdpath_moves += 1
+            if self.cdpath_moves > LINK_DIRECTORY_CAP:
+                self.unscanned = True
+            else:
+                for entry in self.cdpath_entries():
+                    if entry is None:
+                        self.unscanned = True
+                    elif Path(entry).is_absolute() or here is not None:
+                        self._add(os.path.normpath(str(Path(here or "/") / entry / target)))
         if any(char in _GLOB_CHARACTERS for char in target):
             self._expand(target)
             return
@@ -7117,6 +7220,7 @@ def _walk_directory_changes(text: str, walk: _DirectoryWalk, depth: int) -> None
     segments = _COMMAND_SEGMENT_SEPARATORS.split(text)
     separators = _COMMAND_SEGMENT_SEPARATORS.findall(text)
     for position, segment in enumerate(segments):
+        walk.check_deadline()
         assignment = _ASSIGNMENT_SEGMENT.fullmatch(segment)
         if assignment is not None:
             # `D=inner; cd "$D"` moves to inner (review 614b R4).
@@ -7647,6 +7751,7 @@ def _walk_words(
     after_operator = False
     operands: list[str] = []
     for index, word in enumerate(words):
+        walk.check_deadline()
         if " " in word and _may_change_directory(word):
             if depth >= _MAX_DIRECTORY_CHANGE_DEPTH:
                 # N664 (Plan 00623): a move nested past the limit is not walked,
@@ -7855,6 +7960,59 @@ def _blank_grep_quoted_operands(text: str) -> str:
     return "".join(blanked)
 
 
+def _blank_ssh_remote_commands(text: str) -> str:
+    """``text`` with the remote command of each top-level `ssh` blanked.
+
+    The words after `ssh [options] TARGET` run on the remote host, so a `cd` or
+    `env -C` in them never moves the LOCAL directory a later local relative word
+    is read from. Only whole words are blanked, up to the first word that may end
+    the command, run a local substitution or redirect (a word whose unquoted part
+    holds an operator, or whose double quotes hold `$` or a backtick): anything
+    not blanked is walked as before (fail closed). The remote text is still
+    scanned for protected names by the mention scan, which does not use this.
+    """
+    if "ssh" not in text or _HEREDOC_OPERATOR in text:
+        return text
+    blanked = list(text)
+    ssh_options_end = False
+    in_ssh = False
+    awaiting_value = False
+    previous: str | None = None
+    previous_end = 0
+    for start, end in shell_word_spans(text):
+        word = text[start:end]
+        starts_command = (
+            previous is None
+            or "\n" in text[previous_end:start]
+            or previous in _COMMAND_LEADING_WORDS
+            or previous.endswith((";", "&&", "||", "|", "("))
+        )
+        previous, previous_end = word, end
+        if starts_command:
+            in_ssh = word.rsplit("/", 1)[-1] in shell_expansion.SSH_BASENAMES
+            ssh_options_end = False
+            awaiting_value = False
+            continue
+        if not in_ssh:
+            continue
+        if not ssh_options_end:
+            if awaiting_value:
+                awaiting_value = False
+            elif word.startswith("-"):
+                awaiting_value = word in shell_expansion.SSH_SHORT_VALUE_FLAGS
+            else:
+                ssh_options_end = True  # the target; the remote command follows
+                if shell_expansion.is_loopback_ssh_target(word.strip("'\"")):
+                    in_ssh = False  # a loopback host runs the command here: keep it walked
+            continue
+        if _single_quoted_spans(word) is None:
+            in_ssh = False
+            continue
+        for index in range(start, end):
+            blanked[index] = " "
+    return "".join(blanked)
+
+
 @fails_closed
 def effective_cwds(command: str, cwd: str | None) -> CwdSet:
     """The directories ``command`` may run in: the hook's ``cwd``, then each literal move.
@@ -7885,9 +8043,15 @@ def effective_cwds(command: str, cwd: str | None) -> CwdSet:
     a file that could be run later, or written to a ``.md`` file the command
     names again (``bash n.md``) is still walked.
     """
-    walk = _DirectoryWalk(cwd, cdpath=CDPATH_VARIABLE in command, command=command)
+    walk = _DirectoryWalk(
+        cwd,
+        cdpath=CDPATH_VARIABLE in command,
+        command=command,
+        deadline=deadline_within(SCAN_DEADLINE_SECONDS),
+    )
     run_text = strip_never_run_heredoc_bodies(command) if _HEREDOC_OPERATOR in command else command
     run_text = _blank_grep_quoted_operands(run_text)
+    run_text = _blank_ssh_remote_commands(run_text)
     # One scan for the command's many computed moves, even outside a guard's scope.
     with link_scan_scope():
         _walk_directory_changes(run_text, walk, 0)
@@ -7908,12 +8072,71 @@ def _anchored_spellings(form: str, cwds: tuple[str, ...]) -> list[str]:
         bases: tuple[str, ...] = ("",)
     else:
         bases = cwds
-    spellings: list[str] = []
+    spellings: dict[str, None] = {}
     for base in bases:
         collapsed = os.path.normpath(str(Path(base) / form) if base else form)
-        if collapsed != form and collapsed not in spellings:
-            spellings.append(collapsed)
-    return spellings
+        if collapsed != form:
+            spellings[collapsed] = None
+    return list(spellings)
+
+
+#: Distinct ``(patterns, cwds)`` pairs whose :class:`_AnchorScreen` is kept (one per evaluation).
+_ANCHOR_SCREEN_CACHE_SIZE: Final[int] = 16
+
+
+@dataclass(frozen=True)
+class _AnchorScreen:
+    """Which cwds hold each literal run the protected patterns need (:func:`_screened_cwds`)."""
+
+    requirements: tuple[tuple[str, ...], ...]
+    holders: dict[str, frozenset[int]]
+
+
+@functools.lru_cache(maxsize=_ANCHOR_SCREEN_CACHE_SIZE)
+def _anchor_screen(patterns: tuple[str, ...], cwds: tuple[str, ...]) -> _AnchorScreen | None:
+    """The screen for ``patterns`` over ``cwds``; None where it could not be sound.
+
+    It needs every pattern to carry literal runs
+    (:func:`pattern_literal_requirements`), no run to hold a ``/`` (it could
+    span the join of a cwd and a word) or be ``.`` (the project-relative
+    spelling of the root itself), and every cwd to be absolute (a relative one
+    is placed from the process cwd, whose own names would then count).
+    """
+    requirements = pattern_literal_requirements(patterns)
+    if requirements is None or not all(cwd.startswith("/") for cwd in cwds):
+        return None
+    literals = {literal for needed in requirements for literal in needed}
+    if any("/" in literal or literal == "." for literal in literals):
+        return None
+    holders = {
+        literal: frozenset(index for index, cwd in enumerate(cwds) if literal in cwd)
+        for literal in literals
+    }
+    return _AnchorScreen(requirements=requirements, holders=holders)
+
+
+def _screened_cwds(form: str, cwds: tuple[str, ...], patterns: tuple[str, ...]) -> tuple[str, ...]:
+    """The ``cwds`` from which relative ``form`` could reach a path some pattern matches.
+
+    Review F5 (many ``cd`` targets): each joined spelling cost a full match, so a
+    word cost one per cwd. A literal run without ``/`` lies inside one component
+    of the path matched, and every component of ``cwd/form`` collapsed is part
+    of ``cwd`` or of ``form``. So a pattern can match from a cwd only when that
+    cwd holds every run ``form`` lacks; any other cwd is skipped, in order, and
+    the first pattern matched is the one the full walk finds.
+    """
+    if not cwds or form.startswith(("/", "~")) or "\0" in form:
+        return cwds
+    screen = _anchor_screen(patterns, tuple(cwds))
+    if screen is None:
+        return cwds
+    chosen: set[int] = set()
+    for needed in screen.requirements:
+        missing = [literal for literal in needed if literal not in form]
+        if not missing:
+            return cwds
+        chosen.update(frozenset.intersection(*(screen.holders[literal] for literal in missing)))
+    return tuple(cwds[index] for index in sorted(chosen))
 
 
 #: Linux's PATH_MAX and NAME_MAX, in bytes: past them the kernel resolves no word either.

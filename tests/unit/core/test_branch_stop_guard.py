@@ -17,7 +17,11 @@ from claude_code_hooks_daemon.core import branch_stop_guard as stop_guard_module
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_keep import CompletionKeep, keep_branch
 from claude_code_hooks_daemon.core.branch_park import park_branch, park_history_for
-from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY, touched_by_session
+from claude_code_hooks_daemon.core.branch_records import (
+    CREATOR_KEY,
+    TOUCHED_KEY,
+    touched_by_session,
+)
 from claude_code_hooks_daemon.core.branch_reject import (
     Inventory,
     RejectRequest,
@@ -30,6 +34,7 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
     StopJudgement,
     judge_stop,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from tests.support.git_fixtures import age_branch_reflog
 
@@ -45,6 +50,11 @@ def _git(repo: Path, *args: str) -> str:
 
 def _touch(repo: Path, branch: str, agent: str = "") -> None:
     _git(repo, "config", "--add", f"branch.{branch}.{TOUCHED_KEY}", f"{SESSION}:{agent}")
+    # The touch recorder names the first agent to touch a branch as its creator (Plan 00665 F2).
+    key = f"branch.{branch}.{CREATOR_KEY}"
+    absent = subprocess.run(["git", "-C", str(repo), "config", "--get", key], check=False)
+    if agent and absent.returncode != 0:
+        _git(repo, "config", key, f"{SESSION}:{agent}")
 
 
 @pytest.fixture
@@ -331,8 +341,31 @@ class TestUnpushed:
         judgement = _judge(repo)
         assert _checks(judgement) == {("work", StopCheck.UNPUSHED)}
         finding = judgement.findings[0]
-        assert any("git push -u origin work" in c for c in finding.commands)
+        assert any("git merge --no-ff work" in c for c in finding.commands)
+        assert any("branch-reject request work" in c for c in finding.commands)
+        assert not any("push" in c for c in finding.commands)
         assert not finding.advisory
+
+    @staticmethod
+    def _published_then_advanced(repo: Path) -> None:
+        _branch(repo, "work")
+        _git(repo, "push", "-q", "origin", "work")
+        _git(repo, "branch", "-q", "--set-upstream-to=origin/work", "work")
+        _git(repo, "checkout", "-q", "work")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "more work")
+        _git(repo, "checkout", "-q", "main")
+        _touch(repo, "work")
+
+    def test_a_branch_with_an_upstream_may_also_be_pushed(self, repo: Path) -> None:
+        self._published_then_advanced(repo)
+        finding = _judge(repo).findings[0]
+        assert "git push origin work" in finding.commands
+
+    def test_a_push_remote_block_removes_the_push_line(self, repo: Path) -> None:
+        self._published_then_advanced(repo)
+        _git(repo, "config", "branch.work.pushRemote", "no-public-push")
+        finding = _judge(repo).findings[0]
+        assert not any("push" in c for c in finding.commands)
 
     def test_a_branch_touched_then_switched_away_from_is_still_judged(self, repo: Path) -> None:
         _git(repo, "checkout", "-q", "-b", "work")
@@ -498,8 +531,10 @@ class TestMerged:
         judgement = _judge(repo)
         assert _checks(judgement) == {("work", StopCheck.MERGED)}
         commands = " ".join(judgement.findings[0].commands)
-        assert "git branch -d work" in commands
-        assert "git push origin --delete work" in commands
+        assert daemon_cli_command_for_docs("delete-branch", "work") in commands
+        assert "git branch -d" not in commands
+        assert daemon_cli_command_for_docs("delete-branch", "--remote-only", "work") in commands
+        assert "git push" not in commands
 
     def test_merged_branch_checked_out_in_the_main_worktree_is_not_a_finding(
         self, repo: Path

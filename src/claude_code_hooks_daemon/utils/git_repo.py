@@ -24,13 +24,16 @@ means the protected-path check cannot drift between the two routes.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import selectors
 import signal
+import stat as stat_module
 import subprocess  # nosec B404 — only ever runs the trusted system ``git`` binary
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -83,12 +86,51 @@ _REAL_OBJECTS_ENV: Final[Mapping[str, str]] = {
     "GIT_GRAFT_FILE": "/dev/null/no-grafts",
 }
 
+#: Git starts its own automatic maintenance or gc after some commands, and that
+#: runs ``git worktree prune`` with none of this daemon's loss checks. No daemon
+#: git call may trigger it, so every spawned git carries these settings.
+GIT_NO_AUTO_MAINTENANCE_ARGS: Final[tuple[str, ...]] = (
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+)
+#: ``git fetch`` also takes the setting as a flag (git 2.29 and later).
+NO_AUTO_MAINTENANCE_FETCH_FLAG: Final[str] = "--no-auto-maintenance"
+_FETCH_FLAG_NAME: Final[str] = "no-auto-maintenance"
+_FETCH: Final[str] = "fetch"
+#: Exit status git gives an option it does not know.
+_GIT_USAGE_ERROR: Final[int] = 129
+
 #: Every ``git diff`` or ``git status`` that decides whether work would be lost
 #: passes this. Without it git drops a submodule's row when the TRACKED
 #: ``.gitmodules`` says ``ignore = all`` or any config level sets
 #: ``diff.ignoreSubmodules = all``, so a pointer change reads as no change. The
 #: flag outranks both. ``git cherry`` takes no such flag: its patch-ids stay blind.
 SEE_SUBMODULES: Final[str] = "--ignore-submodules=none"
+
+#: Every ``git status`` that decides whether work would be lost passes this too: the
+#: repository setting ``status.showUntrackedFiles=no`` otherwise hides untracked files,
+#: so a tree holding work never added reads as clean. The flag outranks the setting.
+SEE_UNTRACKED: Final[str] = "--untracked-files=all"
+
+
+def worktree_remove_argv(path: Path | str, *, force: bool = False) -> tuple[str, ...]:
+    """The argv of an automatic ``git worktree remove`` of ``path``.
+
+    ``git worktree remove`` obeys ``status.showUntrackedFiles=no`` and then deletes
+    untracked files instead of refusing, so the no-force backstop would fail under that
+    setting. The leading ``-c`` outranks it. Every automatic removal builds its argv here.
+    """
+    return (
+        "-c",
+        "status.showUntrackedFiles=all",
+        "worktree",
+        "remove",
+        *(("--force",) if force else ()),
+        str(path),
+    )
+
 
 #: Each of these points git at a repository, work tree or index other than the
 #: one ``-C <cwd>`` names. Shared with ``git_invocation_directory``, which denies
@@ -124,15 +166,20 @@ class IsolatedGitEnv(Mapping[str, str]):
         return len(self._values)
 
 
-#: Reported when git could not be run at all (absent binary). Mirrors the
-#: shell's "command not found" so callers branching on ``returncode`` need no
+#: Reported when git (or ``ssh -G``) could not be run at all (absent binary). Mirrors
+#: the shell's "command not found" so callers branching on ``returncode`` need no
 #: special case for it.
-_GIT_UNAVAILABLE: Final[int] = 127
+PROCESS_UNAVAILABLE: Final[int] = 127
+_GIT_UNAVAILABLE: Final[int] = PROCESS_UNAVAILABLE
 
 #: Reported when git ran out of time. Mirrors ``timeout(1)``'s status, and is
 #: its own value so a gate that fails closed can tell "retry, the host is
 #: loaded" from "git is absent or said no" (ledger 00474 N346).
 GIT_TIMED_OUT: Final[int] = 124
+
+_SSH: Final[str] = "ssh"
+#: ``ssh -G`` prints the resolved configuration for a host and connects to nothing.
+_SSH_PRINT_CONFIG: Final[str] = "-G"
 
 #: What running git can raise (non-zero exit, timeout, missing binary), so callers need not import subprocess.
 GIT_COMMAND_ERRORS: Final[tuple[type[BaseException], ...]] = (OSError, subprocess.SubprocessError)
@@ -384,14 +431,64 @@ def run_git(
     ``stdin_text`` is written to git's standard input (a ``--stdin`` listing, or
     a diff for ``git patch-id``); with None, git reads no input.
     """
-    argv = ["git", "-C", str(cwd), *args]
     child_env = _child_environment(env)
     active = _DEADLINE.get()
     if active is not None:
         remaining = active[0] - active[1]()
         if remaining <= 0:
-            return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", "git deadline exhausted")
+            return subprocess.CompletedProcess(
+                _git_argv(cwd, args), GIT_TIMED_OUT, "", "git deadline exhausted"
+            )
         timeout = min(timeout, remaining)
+    if args[:1] == (_FETCH,):
+        guarded = (_FETCH, NO_AUTO_MAINTENANCE_FETCH_FLAG, *args[1:])
+        result = _spawn_git(cwd, guarded, stdin_text, timeout, child_env)
+        # A git older than 2.29 does not know the flag; ``gc.auto=0`` still holds there.
+        if result.returncode == _GIT_USAGE_ERROR and _FETCH_FLAG_NAME in result.stderr:
+            return _spawn_git(cwd, args, stdin_text, timeout, child_env)
+        return result
+    return _spawn_git(cwd, args, stdin_text, timeout, child_env)
+
+
+def _git_argv(cwd: Path, args: Sequence[str]) -> list[str]:
+    """``git`` with automatic maintenance off, then ``-C <cwd>`` and ``args``."""
+    return ["git", *GIT_NO_AUTO_MAINTENANCE_ARGS, "-C", str(cwd), *args]
+
+
+def _spawn_git(
+    cwd: Path,
+    args: Sequence[str],
+    stdin_text: str | None,
+    timeout: float,
+    child_env: Mapping[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git -C <cwd> <args>``; a failure to run is reported, never raised."""
+    return _spawn(_git_argv(cwd, args), stdin_text, timeout, child_env)
+
+
+def run_ssh_config(argv: Sequence[str], *, timeout: float) -> GitResult:
+    """Run an ``ssh -G`` configuration read, which prints settings and opens no connection.
+
+    It shares git's one spawn site, so it never raises: a timeout is ``GIT_TIMED_OUT``
+    and an ssh that cannot run is ``PROCESS_UNAVAILABLE``, with the error's type
+    leading ``stderr``. It inherits the caller's environment, as ssh needs its own.
+
+    Raises:
+        ValueError: If ``argv`` is not an ``ssh`` call carrying ``-G``; this runs
+            nothing else.
+    """
+    if not argv or argv[0] != _SSH or _SSH_PRINT_CONFIG not in argv:
+        raise ValueError(f"run_ssh_config only runs `ssh ... -G ...`, not {list(argv)!r}")
+    return _spawn(list(argv), None, timeout, None)
+
+
+def _spawn(
+    argv: list[str],
+    stdin_text: str | None,
+    timeout: float,
+    child_env: Mapping[str, str] | None,
+) -> subprocess.CompletedProcess[str]:
+    """The one place this module starts a process; a failure to run is reported, never raised."""
     try:
         return subprocess.run(  # nosec B603 B607 — fixed argv, no shell, trusted binary
             argv,
@@ -406,7 +503,9 @@ def run_git(
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(argv, GIT_TIMED_OUT, "", str(exc))
     except (OSError, subprocess.SubprocessError) as exc:
-        return subprocess.CompletedProcess(argv, _GIT_UNAVAILABLE, "", str(exc))
+        return subprocess.CompletedProcess(
+            argv, PROCESS_UNAVAILABLE, "", f"{type(exc).__name__}: {exc}"
+        )
 
 
 #: Bytes read from a streamed git listing at a time.
@@ -438,7 +537,7 @@ def run_git_records(
     stdout pipe cannot keep this call blocked. Setting ``cancel`` stops git and
     returns promptly with a non-zero status.
     """
-    argv = ["git", "-C", str(cwd), *args]
+    argv = _git_argv(cwd, args)
     active = _DEADLINE.get()
     if active is not None:
         timeout = min(timeout, active[0] - active[1]())
@@ -584,7 +683,9 @@ def run_worktree_status(run_fn: Callable[..., _StatusResult], path: Path) -> _St
     second timeout is returned as is (``GIT_TIMED_OUT``) for the caller to
     refuse on, never to count as a path. Any other failure is not retried.
     """
-    result = run_fn(path, "status", "--porcelain", SEE_SUBMODULES, timeout=Timeout.GIT_CONTEXT)
+    result = run_fn(
+        path, "status", "--porcelain", SEE_SUBMODULES, SEE_UNTRACKED, timeout=Timeout.GIT_CONTEXT
+    )
     if result.returncode != GIT_TIMED_OUT:
         return result
     return run_fn(
@@ -592,6 +693,7 @@ def run_worktree_status(run_fn: Callable[..., _StatusResult], path: Path) -> _St
         "status",
         "--porcelain",
         SEE_SUBMODULES,
+        SEE_UNTRACKED,
         timeout=Timeout.GIT_WORKTREE_STATUS_RETRY,
     )
 
@@ -617,7 +719,7 @@ def read_blobs(
     """
     if not shas:
         return {}
-    argv = ["git", "-C", str(cwd), "cat-file", "--batch"]
+    argv = _git_argv(cwd, ("cat-file", "--batch"))
     child_env = _child_environment(env)
     request = "".join(f"{sha}\n" for sha in shas).encode("utf-8")
     try:
@@ -921,12 +1023,8 @@ def meta_worktree_spec_from_config(
     )
 
 
-def load_plan_workflow_config(main_checkout: Path) -> PlanWorkflowConfig:
-    """The ``plan_workflow`` block of ``main_checkout``'s config (the default when absent).
-
-    Only that block is validated: every branch sweep and worktree listing reads
-    this, so a block of the config this version cannot validate must not stop
-    them (or hide the meta branch from them).
+def _parse_plan_workflow(path: Path) -> PlanWorkflowConfig:
+    """Parse ``path`` and validate only its ``plan_workflow`` block (the default when absent).
 
     Raises:
         ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
@@ -934,17 +1032,29 @@ def load_plan_workflow_config(main_checkout: Path) -> PlanWorkflowConfig:
     # Imported here: config imports this module's neighbours, so a top-level import cycles.
     import yaml
 
+    from claude_code_hooks_daemon.config.models import PlanWorkflowConfig
+    from claude_code_hooks_daemon.config.yaml_loading import safe_load_yaml
+
+    try:
+        document = safe_load_yaml(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
+    block = document.get(_PLAN_WORKFLOW_KEY) if isinstance(document, dict) else None
+    return PlanWorkflowConfig() if block is None else PlanWorkflowConfig.model_validate(block)
+
+
+def load_plan_workflow_config(main_checkout: Path) -> PlanWorkflowConfig:
+    """The ``plan_workflow`` block of ``main_checkout``'s config (the default when absent).
+
+    Raises:
+        ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
+    """
     from claude_code_hooks_daemon.config.models import Config, PlanWorkflowConfig
 
     path = Config.project_config_path(main_checkout)
     if not path.is_file():
         return PlanWorkflowConfig()
-    try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
-    block = document.get(_PLAN_WORKFLOW_KEY) if isinstance(document, dict) else None
-    return PlanWorkflowConfig() if block is None else PlanWorkflowConfig.model_validate(block)
+    return _parse_plan_workflow(path)
 
 
 def main_checkout_of(checkout: Path) -> Path:
@@ -969,15 +1079,6 @@ def load_plan_workflow_for_checkout(checkout: Path) -> PlanWorkflowConfig:
     return load_plan_workflow_config(main_checkout_of(checkout))
 
 
-def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
-    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage.
-
-    Raises:
-        ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
-    """
-    return meta_worktree_spec_from_config(main_checkout, load_plan_workflow_config(main_checkout))
-
-
 def is_mounted_worktree(worktree: Path, *, timeout: float = 10.0) -> bool:
     """True when ``worktree`` is itself a git work tree top level (the plans worktree is mounted).
 
@@ -989,6 +1090,121 @@ def is_mounted_worktree(worktree: Path, *, timeout: float = 10.0) -> bool:
         return False
     probe = run_git(worktree, "rev-parse", "--show-toplevel", timeout=timeout)
     return probe.returncode == 0 and Path(probe.stdout.strip()).resolve() == worktree.resolve()
+
+
+#: How many config files' parsed specs are remembered. A daemon serves one project
+#: (plus its worktrees' main checkout), so a handful is generous.
+META_SPEC_CACHE_LIMIT: Final[int] = 8
+
+#: A file stamped this recently is never reused: coarse filesystems (and ``os.utime``) let a
+#: same-size edit land in the same timestamp tick, so 2 s covers a 2 s FAT-style granularity.
+META_SPEC_RACY_WINDOW_NS: Final[int] = 2_000_000_000
+
+
+#: The errnos ``Path.is_file`` treats as "not there"; every other stat failure is real.
+_ABSENT_ERRNOS: Final[frozenset[int]] = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP}
+)
+
+
+def _stat_config(path: Path) -> os.stat_result:
+    """Stat the config file; a seam so tests can simulate a coarse-timestamp filesystem."""
+    return path.stat()
+
+
+def _now_ns() -> int:
+    """The wall clock in nanoseconds, a seam so tests can inject the time."""
+    return time.time_ns()
+
+
+#: A file's identity as the cache sees it: ``(st_mtime_ns, st_size, st_ino, st_ctime_ns)``.
+#: ``st_ctime_ns`` is the kernel's own change time and cannot be set from user space,
+#: so it catches the same-size edit whose mtime was restored with ``os.utime`` or that
+#: landed inside one mtime tick, which ``(mtime, size, inode)`` alone would miss.
+_FileSignature = tuple[int, int, int, int]
+
+# A separate cache from ``utils.config_cache``: that one holds the FULL validated
+# ``Config`` (and fails when any block is invalid), whereas this reader deliberately
+# validates only ``plan_workflow`` so an unrelated bad block cannot hide the meta branch.
+_META_SPEC_CACHE: OrderedDict[tuple[Path, Path], tuple[_FileSignature, MetaWorktreeSpec | None]] = (
+    OrderedDict()
+)
+_META_SPEC_LOCK: Final[threading.Lock] = threading.Lock()
+
+
+def reset_meta_worktree_spec_cache() -> None:
+    """Drop every cached spec. For tests and a deliberate in-process reload."""
+    with _META_SPEC_LOCK:
+        _META_SPEC_CACHE.clear()
+
+
+def meta_worktree_spec_cache_size() -> int:
+    """How many config files currently have a cached spec."""
+    with _META_SPEC_LOCK:
+        return len(_META_SPEC_CACHE)
+
+
+def _parse_meta_worktree_spec(main_checkout: Path, path: Path) -> MetaWorktreeSpec | None:
+    """Parse ``path`` and build the spec, validating only the ``plan_workflow`` block."""
+    return meta_worktree_spec_from_config(main_checkout, _parse_plan_workflow(path))
+
+
+def load_meta_worktree_spec(main_checkout: Path) -> MetaWorktreeSpec | None:
+    """The meta worktree ``main_checkout``'s config names, or None in ``tree`` storage.
+
+    Only that block is validated: every branch sweep and worktree listing reads
+    this, so a block of the config this version cannot validate must not stop
+    them (or hide the meta branch from them).
+
+    The parsed result is cached per config file and rebuilt whenever the file's
+    signature changes (see ``_FileSignature``). The spec is a frozen dataclass, so
+    sharing it between callers is safe. A failure is never cached: it raises again
+    on the next call.
+
+    On NFS a client may serve cached attributes for up to ``acregmax``, so an edit
+    made from another host can take that long to be seen here.
+
+    Raises:
+        ValueError: The config is not YAML, or its ``plan_workflow`` block is invalid.
+        OSError: The config cannot be stat'ed for any reason other than being absent
+            (permissions, I/O), so a caller fails closed instead of seeing "no spec".
+    """
+    from claude_code_hooks_daemon.config.models import Config
+
+    path = Config.project_config_path(main_checkout)
+    stat: os.stat_result | None = None
+    try:
+        stat = _stat_config(path)
+    except OSError as exc:
+        # Only "no such file" shapes mean no config (the contract of ``Path.is_file``);
+        # EACCES, EIO and the rest re-raise so the caller fails closed, not open.
+        if exc.errno not in _ABSENT_ERRNOS:
+            raise
+    # An absent config is the documented answer: ``tree`` storage, no meta worktree.
+    if stat is None or not stat_module.S_ISREG(stat.st_mode):
+        return None
+    signature: _FileSignature = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns)
+    # Git's racy-clean rule: a file stamped within the window of now may still be edited
+    # inside the same timestamp tick, which no signature can show, so it is never reused.
+    racy = _now_ns() - max(stat.st_mtime_ns, stat.st_ctime_ns) < META_SPEC_RACY_WINDOW_NS
+    # The checkout as given is part of the key: the spec's worktree path is built from it,
+    # so two spellings of one config file must not share a spec.
+    key = (main_checkout, path.resolve())
+    # The parse runs under the lock so concurrent first callers parse once, not once each.
+    with _META_SPEC_LOCK:
+        cached = _META_SPEC_CACHE.get(key)
+        if not racy and cached is not None and cached[0] == signature:
+            _META_SPEC_CACHE.move_to_end(key)
+            return cached[1]
+        if racy:
+            _META_SPEC_CACHE.pop(key, None)
+            return _parse_meta_worktree_spec(main_checkout, path)
+        spec = _parse_meta_worktree_spec(main_checkout, path)
+        _META_SPEC_CACHE[key] = (signature, spec)
+        _META_SPEC_CACHE.move_to_end(key)
+        while len(_META_SPEC_CACHE) > META_SPEC_CACHE_LIMIT:
+            _META_SPEC_CACHE.popitem(last=False)
+        return spec
 
 
 def meta_worktree_for_checkout(checkout: Path) -> Path | None:

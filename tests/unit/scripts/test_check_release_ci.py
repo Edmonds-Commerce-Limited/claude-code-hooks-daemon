@@ -212,24 +212,115 @@ class TestFetchLiveRun:
             check.fetch_live_run(55)
 
 
+def _surfaces(
+    root: Path, version: str = "3.60.0", released: str | None = "{}", current: str = "{}"
+) -> Path:
+    surfaces = root / "config_surfaces"
+    surfaces.mkdir(parents=True, exist_ok=True)
+    (surfaces / "current.json").write_text(current, encoding="utf-8")
+    if released is not None:
+        (surfaces / f"v{version}.json").write_text(released, encoding="utf-8")
+    return surfaces
+
+
+class TestReleaseSurface:
+    """The release's config surface is the tree's current one when it is tagged.
+
+    After a release, main keeps the version while current.json moves on, so only
+    the pre-tag gate can demand the two agree: merges are frozen then.
+    """
+
+    def test_a_snapshot_equal_to_current_passes(self, tmp_path: Path) -> None:
+        check.check_release_surface(_state(), _surfaces(tmp_path))
+
+    def test_a_snapshot_behind_current_refuses(self, tmp_path: Path) -> None:
+        surfaces = _surfaces(tmp_path, released='{"a": 1}', current='{"a": 1, "b": 2}')
+        with pytest.raises(check.ReleaseCiError, match="surface-stale: v3.60.0.json"):
+            check.check_release_surface(_state(), surfaces)
+
+    def test_a_missing_snapshot_refuses(self, tmp_path: Path) -> None:
+        surfaces = _surfaces(tmp_path, released=None)
+        with pytest.raises(check.ReleaseCiError, match="surface-missing: v3.60.0.json"):
+            check.check_release_surface(_state(), surfaces)
+
+    def test_a_state_without_a_version_refuses(self, tmp_path: Path) -> None:
+        state = _state()
+        del state["version"]
+        with pytest.raises(check.ReleaseCiError, match="surface-unchecked"):
+            check.check_release_surface(state, _surfaces(tmp_path))
+
+    def test_a_missing_current_surface_refuses_without_a_traceback(self, tmp_path: Path) -> None:
+        surfaces = _surfaces(tmp_path)
+        (surfaces / "current.json").unlink()
+        with pytest.raises(check.ReleaseCiError, match="surface-unreadable: current.json"):
+            check.check_release_surface(_state(), surfaces)
+
+    def test_an_unreadable_snapshot_refuses_without_a_traceback(self, tmp_path: Path) -> None:
+        surfaces = _surfaces(tmp_path)
+        (surfaces / "v3.60.0.json").unlink()
+        (surfaces / "v3.60.0.json").mkdir()
+        with pytest.raises(
+            check.ReleaseCiError, match="surface-(unreadable|missing): v3.60.0.json"
+        ):
+            check.check_release_surface(_state(), surfaces)
+
+    def test_a_snapshot_differing_only_in_line_endings_is_stale(self, tmp_path: Path) -> None:
+        surfaces = _surfaces(tmp_path, released='{\r\n"a": 1\r\n}', current='{\n"a": 1\n}')
+        with pytest.raises(check.ReleaseCiError, match="surface-stale"):
+            check.check_release_surface(_state(), surfaces)
+
+
 class TestMain:
-    def _write(self, tmp_path: Path, state: dict[str, Any]) -> Path:
-        path = tmp_path / "release-state.json"
+    def _write(self, tmp_path: Path, state: dict[str, Any], route: str = "terminal") -> Path:
+        path = tmp_path / "untracked" / "release-state.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(state))
+        (tmp_path / check.ROUTE_FILE).write_text(route + "\n", encoding="utf-8")
+        _surfaces(tmp_path)
         return path
+
+    def test_a_route_mismatch_exits_nonzero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = self._write(tmp_path, _state(_record()), route="teamchat:$evt1")
+        code = check.main(["--state-file", str(path)], head_resolver=lambda: SHA, fetch_run=_live())
+        assert code == 1
+        assert "route-mismatch" in capsys.readouterr().err
 
     def test_green_exits_zero(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         path = self._write(tmp_path, _state(_record()))
-        code = check.main(["--state-file", str(path)], head_resolver=lambda: SHA, fetch_run=_live())
+        code = check.main(
+            ["--state-file", str(path)],
+            head_resolver=lambda: SHA,
+            fetch_run=_live(),
+            surfaces_dir=tmp_path / "config_surfaces",
+        )
         assert code == 0
         assert "release-ci: ok" in capsys.readouterr().out
+
+    def test_a_stale_surface_exits_nonzero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = self._write(tmp_path, _state(_record()))
+        _surfaces(tmp_path, released="{}", current='{"b": 2}')
+        code = check.main(
+            ["--state-file", str(path)],
+            head_resolver=lambda: SHA,
+            fetch_run=_live(),
+            surfaces_dir=tmp_path / "config_surfaces",
+        )
+        assert code == 1
+        assert "release-ci: surface-stale" in capsys.readouterr().err
 
     def test_mismatch_exits_nonzero_with_one_line_reason(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         path = self._write(tmp_path, _state(_record()))
         code = check.main(
-            ["--state-file", str(path)], head_resolver=lambda: OTHER_SHA, fetch_run=_live()
+            ["--state-file", str(path)],
+            head_resolver=lambda: OTHER_SHA,
+            fetch_run=_live(),
+            surfaces_dir=tmp_path / "config_surfaces",
         )
         err = capsys.readouterr().err.strip().splitlines()
         assert code == 1
@@ -374,8 +465,35 @@ class TestAuthorisationConsumed:
         state_file.write_text(
             json.dumps(_state(_record(), authorised_by=f"teamchat:{self.EVENT}")), encoding="utf-8"
         )
+        (tmp_path / check.ROUTE_FILE).write_text(f"teamchat:{self.EVENT}\n", encoding="utf-8")
         code = check.main(
             ["--state-file", str(state_file)], head_resolver=lambda: SHA, fetch_run=_live()
         )
         assert code == 1
         assert "authorisation-not-consumed" in capsys.readouterr().err
+
+
+class TestRouteRecorded:
+    """#657: the state file's route must match the one invoke.sh recorded itself."""
+
+    def _route(self, root: Path, text: str) -> None:
+        path = root / check.ROUTE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_a_matching_terminal_route_passes(self, tmp_path: Path) -> None:
+        self._route(tmp_path, "terminal\n")
+        check.check_route_recorded(_state(), tmp_path)
+
+    def test_a_matching_teamchat_route_passes(self, tmp_path: Path) -> None:
+        self._route(tmp_path, "teamchat:$evt1\n")
+        check.check_route_recorded(_state(authorised_by="teamchat:$evt1"), tmp_path)
+
+    def test_a_missing_record_refuses(self, tmp_path: Path) -> None:
+        with pytest.raises(check.ReleaseCiError, match="no-route-record"):
+            check.check_route_recorded(_state(), tmp_path)
+
+    def test_a_teamchat_start_reported_as_terminal_refuses(self, tmp_path: Path) -> None:
+        self._route(tmp_path, "teamchat:$evt1\n")
+        with pytest.raises(check.ReleaseCiError, match="route-mismatch"):
+            check.check_route_recorded(_state(), tmp_path)

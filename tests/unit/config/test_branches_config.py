@@ -35,7 +35,13 @@ class TestTopLevelDefaults:
         assert config.exempt == []
 
     def test_protected_names_default(self) -> None:
-        assert BranchesConfig().protected_names == ["main", "master", "develop", "trunk"]
+        assert BranchesConfig().protected_names == [
+            "main",
+            "master",
+            "develop",
+            "trunk",
+        ]
+        assert "release/*" not in BranchesConfig().protected_names
 
     def test_branch_safety_reads_the_model_default(self) -> None:
         """The model is the single source of the protected names."""
@@ -72,7 +78,7 @@ class TestNestedDefaults:
         config = BranchesConfig()
         assert config.force_removal.mode == "block"
         assert config.evacuation.mode == "block"
-        assert config.cleanup_after_merge.mode == "advise"
+        assert config.cleanup_after_merge.mode == "act"
 
     def test_cleanup_regenerable_defaults_to_the_shared_list(self) -> None:
         regenerable = BranchesConfig().cleanup_after_merge.regenerable

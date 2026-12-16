@@ -1,0 +1,32 @@
+## project git log --graph main
+*   10cd06f Land live-run sub-agent branch
+|\  
+| * 48fbb62 Live run: add live-run.txt
+|/  
+* 0ad5d09 Track untracked/.gitignore
+* 10b292a Initial client install with branches.mode single-branch
+## bare remote git log --graph main
+*   10cd06f Land live-run sub-agent branch
+|\  
+| * 48fbb62 Live run: add live-run.txt
+|/  
+* 0ad5d09 Track untracked/.gitignore
+* 10b292a Initial client install with branches.mode single-branch
+## git branch -a
+* main
+  remotes/origin/HEAD -> origin/main
+  remotes/origin/main
+## git worktree list
+/workspace/untracked/dummy-client-repo  10cd06f [main]
+## git for-each-ref refs/heads
+10cd06fa770b6e6dfc521e1bc27071f10d45c536 commit	refs/heads/main
+## git remote -v
+origin	/workspace/untracked/dummy-client-project-remote.git (fetch)
+origin	/workspace/untracked/dummy-client-project-remote.git (push)
+## worktree dir exists?
+ls: cannot access '.claude/worktrees/agent-live00654-2290bad6': No such file or directory
+## git show --stat HEAD
+10cd06fa770b6e6dfc521e1bc27071f10d45c536 0ad5d09f96a48668de365ee57e883d040fc28b4d 48fbb62164af44d529b3a050aca9fcb2b611c88f Land live-run sub-agent branch
+
+ live-run.txt | 1 +
+ 1 file changed, 1 insertion(+)

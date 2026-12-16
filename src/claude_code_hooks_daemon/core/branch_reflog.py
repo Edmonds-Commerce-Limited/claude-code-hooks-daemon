@@ -14,7 +14,7 @@ reflog tells the two apart. Two predicates read it, with opposite safe defaults:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -59,10 +59,14 @@ class Unstarted(StrEnum):
 
 @dataclass(frozen=True)
 class ReflogEntry:
-    """One reflog line: when it was written (unix seconds) and its subject."""
+    """One reflog line: when it was written (unix seconds), its subject, and the commit it set.
+
+    ``sha`` is empty when the read did not ask for it.
+    """
 
     at: int
     subject: str
+    sha: str = ""
 
 
 def reflog_args(name: str) -> tuple[str, ...]:
@@ -97,10 +101,10 @@ def reflogs_args(names: Sequence[str]) -> tuple[str, ...]:
     "unreadable".
     """
     refs = tuple(f"refs/heads/{name}" for name in names)
-    return ("log", "-g", "--date=unix", "--format=%gD%x09%gs", *refs, "--")
+    return ("log", "-g", "--date=unix", "--format=%gD %H%x09%gs", *refs, "--")
 
 
-_BATCH_SELECTOR = re.compile(r"^refs/heads/(.+)@\{(\d+)\}$")
+_BATCH_SELECTOR = re.compile(r"^refs/heads/(.+)@\{(\d+)\}(?: ([0-9a-f]{40,64}))?$")
 
 
 def parse_reflogs(result: GitOutcome | None) -> dict[str, tuple[ReflogEntry, ...]] | None:
@@ -117,7 +121,9 @@ def parse_reflogs(result: GitOutcome | None) -> dict[str, tuple[ReflogEntry, ...
         found = _BATCH_SELECTOR.match(selector)
         if found is None:
             return None
-        grouped.setdefault(found.group(1), []).append(ReflogEntry(int(found.group(2)), subject))
+        grouped.setdefault(found.group(1), []).append(
+            ReflogEntry(int(found.group(2)), subject, found.group(3) or "")
+        )
     return {name: tuple(entries) for name, entries in grouped.items()}
 
 
@@ -192,6 +198,17 @@ def made_commits(entries: tuple[ReflogEntry, ...]) -> bool:
 def created_at(entries: tuple[ReflogEntry, ...]) -> int | None:
     """When the oldest entry was written, or None when there is none."""
     return entries[-1].at if entries else None
+
+
+def sits_at_a_target_tip(tip: str, target_tips: Collection[str]) -> bool:
+    """True when ``tip`` is a merge target's CURRENT tip: the only place a branch is just created.
+
+    A branch sitting at an older commit the target already holds is not new work: the
+    target moved on after it was cut, so it is merged and never held open by the
+    unstarted rule (N951). The inventory and the creation guard both ask this before
+    they judge a branch's age, so they cannot disagree about it.
+    """
+    return tip in target_tips
 
 
 def judge_unstarted(

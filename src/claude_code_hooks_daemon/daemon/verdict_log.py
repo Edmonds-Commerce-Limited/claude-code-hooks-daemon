@@ -106,8 +106,8 @@ _TEXT_FIELDS: tuple[str, ...] = ("command", "content", "new_string")
 
 # Shared shape of the daemon's MUST_..._BECAUSE escape-hatch convention.
 # Two flavours exist across handlers, both matched by this looser shared
-# pattern: a shell assignment (git_stash's MUST_STASH_BECAUSE="reason";
-# command, root_recursion_guard's MUST_SCAN_ROOT_BECAUSE="...") and an
+# pattern: a shell assignment (root_recursion_guard's
+# MUST_SCAN_ROOT_BECAUSE="reason"; command) and an
 # inline colon annotation (comment_size's
 # MUST_EXCEED_COMMENT_SIZE_BECAUSE: reason, plan_qa_edit's
 # MUST_EXCEED_PLAN_SIZE_BECAUSE: reason). Matching both is what lets

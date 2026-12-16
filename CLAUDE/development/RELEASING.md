@@ -79,6 +79,13 @@ file never authorises a second release. A consume that refuses (file
 missing, unreadable or for another event) makes the check exit `1`, which
 ABORTS.
 
+`invoke.sh` also records the route it decided in `untracked/release-route` at
+the main checkout, on every fresh start (not on a resume, and not when it
+refuses a token), so the record is the script's, never the agent's (#657). A
+run without a token does not replace a recorded `teamchat:<event-id>` route
+whose `release-authorisation.json` still names that event: it prints and keeps
+that route, so re-running without the token cannot drop the Stage 0 consume.
+
 `authorised_by: terminal` means only that no teamchat authorisation was used. It
 is not a verified check that a human typed the command in a terminal.
 
@@ -171,9 +178,14 @@ release branch starts a new run. Two things read it:
   reason unless the conclusion is `success`, `head_sha` equals the commit at
   HEAD, and `gh run view <run_id>` still reports the same conclusion and head
   commit. It also reads `authorised_by` (required: `terminal` or
-  `teamchat:<event-id>`) and, on the teamchat route, refuses unless
+  `teamchat:<event-id>`), refuses unless it equals the route `invoke.sh`
+  recorded in `untracked/release-route` (`no-route-record`,
+  `route-mismatch`; #657), and, on the teamchat route, refuses unless
   `untracked/release-authorisation.used.json` names that event, so a release
   whose Stage 0 skipped `--consume` never reaches merge or tag (#646).
+  Last, it refuses unless `config_surfaces/v<version>.json` matches
+  `current.json` byte for byte: main keeps the version after a release while
+  `current.json` moves on, so only this pre-tag gate can catch a stale snapshot.
 
 Rules for reading it:
 
@@ -587,7 +599,14 @@ pull request whose head branch starts with `release/`.
 
 ```bash
 git -C /workspace switch -c release/X.Y.Z main
+bin/hooks-daemon active-wip add release/X.Y.Z --seat release --reason "release in progress"
 ```
+
+The second command ledgers the release branch as active wip, so it counts against
+`branches.wip.cap` and every cleanup route keeps it. A failure to write the ledger
+is reported (with the push retry command) and never stops the release: carry on.
+The ledger ref is pushed to the hosting service, so the seat and reason are public
+there. The entry is cleared after the merge (Step 13.4), and branch cleanup clears it too.
 
 Every commit of Steps 1H to 12 goes on this branch; `main` does not move until
 Step 13 merges the pull request. Then the release agent verifies: clean git
@@ -1366,6 +1385,15 @@ git -C /workspace switch main
 git -C /workspace pull --ff-only origin main
 ```
 
+The release branch is merged, so release it from the ledger (Step 1b added it):
+
+```bash
+bin/hooks-daemon active-wip clear release/X.Y.Z
+```
+
+A failure to clear is reported and never stops the release: carry on. Branch cleanup
+also clears the entry of any merged branch it meets, so a missed clear is repaired.
+
 Set `last_completed_step` to 13.
 
 ## Step 14: Tag the Merge Commit & GitHub Release
@@ -1507,8 +1535,8 @@ git tag -l vX.Y.Z
 gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,url \
   --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, url: .url}'
 # Expected: draft=false, prerelease=false
-git -C /workspace push origin --delete release/X.Y.Z   # merged, so allowed
-git -C /workspace branch -d release/X.Y.Z
+bin/hooks-daemon delete-branch --remote-only release/X.Y.Z   # leased: proves the branch, deletes only that tip
+bin/hooks-daemon delete-branch release/X.Y.Z   # a typed `git branch -d` is refused
 ```
 
 Then delete `untracked/release-state.json`: the release is finished, and the
@@ -1576,13 +1604,13 @@ gate judge the result.
 An abort is reported to the human with the gate that failed; the actions below
 only undo what was done.
 
-| State                            | Action                                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Before Step 8a (branch is local) | `git switch main`; delete the state file; the local `release/X.Y.Z` branch may stay for inspection (`git branch -d` needs the human if unmerged) |
-| Pull request open, not merged    | `gh pr close <N> --comment "Release vX.Y.Z aborted: <gate>"`, then delete the state file (this lifts the merge freeze). `main` never moved       |
-| Merged, not tagged               | Do not tag. Tell the human: `main` now carries the release commit; the next release supersedes it, or they revert the merge                      |
-| Tag created                      | `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z && gh release delete vX.Y.Z --yes` (ONLY on explicit human instruction)                  |
-| Published                        | Create an immediate patch release (NEVER force-push tags)                                                                                        |
+| State                            | Action                                                                                                                                                                                                                           |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before Step 8a (branch is local) | `git switch main`; delete the state file; the local `release/X.Y.Z` branch may stay for inspection (`bin/hooks-daemon delete-branch release/X.Y.Z` deletes it only once it is proven merged; a typed `git branch -d` is refused) |
+| Pull request open, not merged    | `gh pr close <N> --comment "Release vX.Y.Z aborted: <gate>"`, then delete the state file (this lifts the merge freeze). `main` never moved                                                                                       |
+| Merged, not tagged               | Do not tag. Tell the human: `main` now carries the release commit; the next release supersedes it, or they revert the merge                                                                                                      |
+| Tag created                      | `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z && gh release delete vX.Y.Z --yes` (ONLY on explicit human instruction)                                                                                                  |
+| Published                        | Create an immediate patch release (NEVER force-push tags)                                                                                                                                                                        |
 
 ## Manual Release (Bypass Skill)
 

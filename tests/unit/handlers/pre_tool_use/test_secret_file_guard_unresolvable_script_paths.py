@@ -87,6 +87,34 @@ def _denied(project: Project, tool: str, name: str, content: str) -> bool:
     return handler.handle(hook_input).decision is Decision.DENY
 
 
+def _warned(project: Project, name: str, content: str) -> bool:
+    """True when a Write is ALLOWED with the not-fully-judged warning (never a deny)."""
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(project.root / name), "content": content},
+        "cwd": str(project.root),
+    }
+    handler = SecretFileGuardHandler()
+    if not handler.matches(hook_input):
+        return False
+    result = handler.handle(hook_input)
+    assert result.decision is Decision.ALLOW
+    assert result.rule is None
+    text = " ".join(result.context or [])
+    assert "could NOT fully judge" in text
+    assert "a word after a change of directory could not be placed" in text
+    assert "not judged again when it runs" in text
+    return True
+
+
+def _unplaced_only_when_the_link_scan_is_unfinished(
+    project: Project, name: str, content: str
+) -> None:
+    """Never denied; warned about exactly when the link scan could not finish."""
+    assert not _denied(project, "Write", name, content)
+    assert _warned(project, name, content) is (project.variant == "unscanned")
+
+
 ALLOWED_CONTENT = [
     ("Edit", "lib/run.inc.bash", 'tool_run </dev/null >"${output}" 2>&1\n'),
     ("Write", "scripts/test-a.bash", SHEBANG + 'cd "$dir"\ngit -C "$dir" status\n'),
@@ -163,14 +191,13 @@ def test_other_process_view_paths_are_still_refused(tail: str) -> None:
         refuse_process_view(f"{_PROC_SELF}/{tail}")
 
 
-def test_a_word_read_after_a_computed_cd_stays_denied_when_it_is_also_a_name(
+def test_a_word_read_after_a_computed_cd_warns_when_it_is_also_a_name(
     project: Project,
 ) -> None:
-    """`status` is a git subcommand in one place and a path read in another: the read wins."""
+    """`status` is a git subcommand in one place and a path read in another: the read counts."""
     content = SHEBANG + 'cd "$dir"\ngit -C "$dir" status\ncat status\n'
-    denied = _denied(project, "Write", "scripts/test-y.bash", content)
-    # Only the unfinished link scan cannot tell where `status` leads: the others place it.
-    assert denied is (project.variant == "unscanned")
+    # Only the unfinished link scan cannot tell where `status` leads: it warns, the others place it.
+    _unplaced_only_when_the_link_scan_is_unfinished(project, "scripts/test-y.bash", content)
 
 
 def test_a_redirect_target_after_a_computed_cd_is_still_a_read_of_an_unplaced_word(
@@ -178,18 +205,14 @@ def test_a_redirect_target_after_a_computed_cd_is_still_a_read_of_an_unplaced_wo
 ) -> None:
     """`printf` opens no argument, but its redirect target is opened (and may be a link)."""
     content = SHEBANG + 'cd "$dir"\nprintf "%s" "$x" > out.txt\n'
-    assert _denied(project, "Write", "scripts/test-z.bash", content) is (
-        project.variant == "unscanned"
-    )
+    _unplaced_only_when_the_link_scan_is_unfinished(project, "scripts/test-z.bash", content)
 
 
 def test_a_substituted_command_name_is_not_a_read_but_its_arguments_still_are(
     project: Project,
 ) -> None:
     content = SHEBANG + 'cd "$dir"\nn="$(cat notes.txt)"\n'
-    assert _denied(project, "Write", "scripts/test-w.bash", content) is (
-        project.variant == "unscanned"
-    )
+    _unplaced_only_when_the_link_scan_is_unfinished(project, "scripts/test-w.bash", content)
 
 
 @pytest.mark.parametrize(
@@ -208,9 +231,7 @@ def test_a_word_that_opens_a_file_after_a_computed_cd_is_still_unplaced(
 ) -> None:
     """A substituted command's argument, a `>&`/`>|` target and a `--no-index` path are reads."""
     content = SHEBANG + 'cd "$dir"\n' + line + "\n"
-    assert _denied(project, "Write", "scripts/test-v.bash", content) is (
-        project.variant == "unscanned"
-    )
+    _unplaced_only_when_the_link_scan_is_unfinished(project, "scripts/test-v.bash", content)
 
 
 @pytest.mark.parametrize(
@@ -223,9 +244,7 @@ def test_printed_words_piped_into_a_runner_after_a_computed_cd_are_still_unplace
 ) -> None:
     """A shell or `xargs` reading the printed text opens it, so its words are reads again."""
     content = SHEBANG + 'cd "$dir"\n' + line + "\n"
-    assert _denied(project, "Write", "scripts/test-u.bash", content) is (
-        project.variant == "unscanned"
-    )
+    _unplaced_only_when_the_link_scan_is_unfinished(project, "scripts/test-u.bash", content)
 
 
 def test_printed_words_reaching_no_runner_after_a_computed_cd_are_allowed(

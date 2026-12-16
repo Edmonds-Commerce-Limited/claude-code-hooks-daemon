@@ -144,7 +144,7 @@ class TestPruneSparingOtherSide:
             real_place(admin_dir, reason)
 
         def no_prune(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "prune"):
+            if args == ("worktree", "prune"):
                 raise AssertionError("prune must not run after a failed lock")
             return real_git(cwd, *args, timeout=timeout)
 
@@ -176,19 +176,25 @@ class TestPruneSparingOtherSide:
         real = worktree_side.run_git
         latest_ends: list[float] = []
 
-        def recording(cwd: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        def recording(
+            cwd: Path, *args: str, timeout: float, **kwargs: Any
+        ) -> subprocess.CompletedProcess[str]:
             # The latest this call could end: when it starts plus its timeout.
             latest_ends.append(time.monotonic() + timeout)
-            return real(cwd, *args, timeout=TIMEOUT)
+            return real(cwd, *args, timeout=TIMEOUT, **kwargs)
 
         monkeypatch.setattr(worktree_side, "run_git", recording)
-        window = 5.0
+        window = 8.0
         deadline = time.monotonic() + window
         outcome = prune_sparing_other_side(main_repo, timeout=window, deadline=deadline)
         assert outcome.pruned is True
         assert len(outcome.spared) == 6
-        # listing (2) + re-listing (2) + prune.
-        assert len(latest_ends) == 5
+        # listing (2) + the prune dry-run + the gone record's symbolic-ref, HEAD,
+        # per-worktree refs, git version and reflog list (5) + HEAD's reflog entries and
+        # the id its oldest entry moved from (2) + the remote-tracking ref listing for
+        # the live holder read + one reachability check + re-listing (2) + the prune
+        # dry-run again + prune; the spared records add none.
+        assert len(latest_ends) == 16
         assert max(latest_ends) <= deadline
         assert all(_records(main_repo)[path] == (False, None) for path in foreign)
         assert gone not in _records(main_repo)
@@ -341,7 +347,7 @@ class TestPruneSparingOtherSide:
                 listings[0] += 1
                 if listings[0] == 2:
                     late.append(_foreign(main_repo, "wt-late-arrival"))
-            if args[:2] == ("worktree", "prune"):
+            if args == ("worktree", "prune"):
                 raise AssertionError("the prune must be cancelled")
             return real(cwd, *args, timeout=timeout)
 
@@ -369,6 +375,178 @@ class TestPruneSparingOtherSide:
         assert outcome.pruned is False
         assert any("prune broke" in p for p in outcome.problems)
         assert _records(main_repo)[recorded] == (False, None)
+
+
+def _gone_detached(repo: Path, name: str, *, commit: bool) -> tuple[Path, str]:
+    """A marked detached worktree, optionally with a commit of its own, then removed."""
+    wt = repo / "wts" / name
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    mark_origin(wt, repo)
+    if commit:
+        (wt / "work.txt").write_text(name)
+        _git(wt, "add", "work.txt")
+        _git(wt, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", name)
+    sha = _git(wt, "rev-parse", "HEAD").strip()
+    shutil.rmtree(wt)
+    return wt, sha
+
+
+class TestPruneSparesUnheldDetachedHeads:
+    def test_unreferenced_detached_head_is_spared_and_named(self, main_repo: Path) -> None:
+        wt, sha = _gone_detached(main_repo, "det-lost", commit=True)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert outcome.pruned is True
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+        assert any(sha in p and str(wt) in p for p in outcome.problems)
+        assert _records(main_repo)[wt] == (False, None)
+
+    def test_detached_head_held_by_a_branch_is_pruned(self, main_repo: Path) -> None:
+        wt, _ = _gone_detached(main_repo, "det-held", commit=False)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+        assert outcome.unheld == ()
+
+    def test_detached_head_held_by_a_later_branch_is_pruned(self, main_repo: Path) -> None:
+        wt, sha = _gone_detached(main_repo, "det-saved", commit=True)
+        _git(main_repo, "branch", "saved", sha)
+        prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+
+    @staticmethod
+    def _with_origin(repo: Path) -> Path:
+        origin = repo.parent / "origin.git"
+        _git(repo.parent, "init", "-q", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "-q", "origin", "main")
+        return origin
+
+    def test_a_commit_only_a_stale_tracking_ref_holds_is_spared(self, main_repo: Path) -> None:
+        """The remote no longer has the branch; a later pruning fetch would drop the ref."""
+        self._with_origin(main_repo)
+        wt, sha = _gone_detached(main_repo, "det-stale", commit=True)
+        _git(main_repo, "update-ref", "refs/remotes/origin/x", sha)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+
+    def test_a_commit_held_only_through_an_unreadable_remote_is_spared(
+        self, main_repo: Path
+    ) -> None:
+        self._with_origin(main_repo)
+        wt, sha = _gone_detached(main_repo, "det-unread", commit=True)
+        _git(main_repo, "push", "-q", "origin", f"{sha}:refs/heads/x")
+        _git(main_repo, "fetch", "-q", "origin")
+        _git(main_repo, "remote", "set-url", "origin", str(main_repo.parent / "gone.git"))
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+
+    def test_tracking_refs_that_cannot_be_listed_spare_every_record_with_commits(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt, _ = _gone_detached(main_repo, "det-unlisted", commit=False)
+        monkeypatch.setattr(
+            worktree_side, "stale_tracking_refs", lambda *_a, **_k: "could not be listed"
+        )
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert any("could not be listed" in p and str(wt) in p for p in outcome.problems)
+
+    def test_a_commit_the_live_remote_holds_is_pruned(self, main_repo: Path) -> None:
+        self._with_origin(main_repo)
+        wt, sha = _gone_detached(main_repo, "det-live", commit=True)
+        _git(main_repo, "push", "-q", "origin", f"{sha}:refs/heads/x")
+        _git(main_repo, "fetch", "-q", "origin")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+        assert outcome.unheld == ()
+
+    def test_unreadable_head_is_spared(self, main_repo: Path) -> None:
+        wt, _ = _gone_detached(main_repo, "det-bad", commit=False)
+        (main_repo / ".git" / "worktrees" / "det-bad" / "HEAD").write_text("garbage\n")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+
+    def test_missing_head_file_is_spared(self, main_repo: Path) -> None:
+        wt, _ = _gone_detached(main_repo, "det-nohead", commit=False)
+        (main_repo / ".git" / "worktrees" / "det-nohead" / "HEAD").unlink()
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in outcome.unheld
+
+    def test_branch_registration_is_pruned_as_before(self, main_repo: Path) -> None:
+        wt = _gone_marked(main_repo, "on-branch")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+        assert outcome.unheld == ()
+
+    def test_a_commit_only_the_registration_reflog_holds_is_spared(self, main_repo: Path) -> None:
+        # HEAD moved back onto main, so HEAD is held; the commit made before is
+        # only in the registration's logs/HEAD, which the prune deletes.
+        wt, lost = _gone_detached(main_repo, "det-moved", commit=True)
+        admin = main_repo / ".git" / "worktrees" / "det-moved"
+        (admin / "HEAD").write_text(_git(main_repo, "rev-parse", "main").strip() + "\n")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+        assert any(lost in p for p in outcome.problems)
+
+    def test_a_symbolic_head_naming_a_deleted_branch_is_spared(self, main_repo: Path) -> None:
+        # Git cannot read a reflog through a HEAD that names no commit, so the
+        # record is spared rather than pruned unchecked.
+        wt, _ = _gone_detached(main_repo, "det-sym", commit=True)
+        admin = main_repo / ".git" / "worktrees" / "det-sym"
+        (admin / "HEAD").write_text("ref: refs/heads/deleted-branch\n")
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
+        assert any(
+            "git branch deleted-branch <sha>" in p and "git worktree prune" in p
+            for p in outcome.problems
+        )
+
+    def test_the_warning_names_the_recovery_and_it_works(self, main_repo: Path) -> None:
+        wt, lost = _gone_detached(main_repo, "det-recover", commit=True)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert any(f"git branch <name> {lost}" in p for p in outcome.problems)
+        _git(main_repo, "branch", "rescued", lost)
+        prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt not in _records(main_repo)
+
+    def test_every_registration_is_judged_by_one_rev_list(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for n in range(3):
+            _gone_detached(main_repo, f"det-many{n}", commit=True)
+        real = worktree_side.run_git
+        rev_lists: list[tuple[str, ...]] = []
+
+        def recording(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if "rev-list" in args:
+                rev_lists.append(args)
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(worktree_side, "run_git", recording)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert len(outcome.unheld) == 3
+        assert len(rev_lists) == 1
+
+    def test_a_failed_reachability_check_spares(
+        self, main_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt, _ = _gone_detached(main_repo, "det-slow", commit=False)
+        real = worktree_side.run_git
+
+        def failing(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if "rev-list" in args:
+                return subprocess.CompletedProcess(args, 124, "", "timed out")
+            return real(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(worktree_side, "run_git", failing)
+        outcome = prune_sparing_other_side(main_repo, timeout=TIMEOUT)
+        assert wt in _records(main_repo)
+        assert wt in outcome.unheld
 
 
 def _record_of(repo: Path, path: Path) -> WorktreeRecord:

@@ -17,10 +17,17 @@ in `diff`/`comm`, and plain pipes -- that must all stay ALLOWED.
 from typing import Any
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
+
+
+@pytest.fixture(autouse=True)
+def _host_independent_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Crossing a deadline is a fail-closed deny, so no ALLOW here may depend on host speed."""
+    lengthen_deadlines(monkeypatch)
 
 
 def _hook_input(command: str) -> dict[str, Any]:

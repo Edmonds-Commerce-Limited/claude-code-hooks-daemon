@@ -620,3 +620,42 @@ class TestSubstitutionEnd:
     def test_an_uncertain_substitution_has_no_end(self) -> None:
         text = "x $(cat ${y:-<<E\n)\nE\n) y"
         assert substitution_end(text, text.index("(")) is None
+
+
+class TestQuotedBodyContinuationsKept:
+    """``keep_quoted``: a quoted heredoc body is a script a shell may run, so its
+    backslash-newlines follow bash's own rules for script text: joined outside
+    the body's single quotes, ANSI-C quotes and comments, kept inside them."""
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("a \\\nb", "a b"),
+            ('echo "a \\\nb"', 'echo "a b"'),
+            ("echo 'a \\\nb'", "echo 'a \\\nb'"),
+            ("echo $'a \\\nb'", "echo $'a \\\nb'"),
+            ("# c \\\nb", "# c \\\nb"),
+            ("x # c \\\nb", "x # c \\\nb"),
+            ("x\\\\\nb", "x\\\\\nb"),
+            ("echo 'a\nb' \\\nc", "echo 'a\nb' c"),
+            ("echo a#b \\\nc", "echo a#b c"),
+            ("echo \\' \\\nc", "echo \\' c"),
+        ],
+    )
+    def test_a_body_line_is_joined_as_bash_joins_script_text(
+        self, body: str, expected: str
+    ) -> None:
+        script = f"bash <<'E'\n{body}\nE\n"
+        assert remove_line_continuations(script, keep_quoted=True) == (
+            f"bash <<'E'\n{expected}\nE\n"
+        )
+
+    def test_a_continuation_before_the_closer_is_kept(self) -> None:
+        script = "bash <<'E'\na \\\nE\n"
+        assert remove_line_continuations(script, keep_quoted=True) == script
+
+    def test_quoting_does_not_leak_into_the_next_body(self) -> None:
+        script = "bash <<'E'\necho 'a\nE\nbash <<'F'\nb \\\nc\nF\n"
+        assert remove_line_continuations(script, keep_quoted=True) == (
+            "bash <<'E'\necho 'a\nE\nbash <<'F'\nb c\nF\n"
+        )

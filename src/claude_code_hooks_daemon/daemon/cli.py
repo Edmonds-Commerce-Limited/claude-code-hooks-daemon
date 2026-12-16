@@ -30,6 +30,7 @@ import asyncio
 import datetime
 import difflib
 import fcntl
+import functools
 import importlib.util
 import json
 import logging
@@ -46,7 +47,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Final, Literal, TextIO, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, ParamSpec, TextIO, cast
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ from claude_code_hooks_daemon.config.models import (
 )
 from claude_code_hooks_daemon.config.release_call import read_release_call
 from claude_code_hooks_daemon.constants import DaemonPath, HandlerID, Timeout
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT, VOTE_REQUEST_LINE
 from claude_code_hooks_daemon.constants.dbf import DefectClass, DefenceBeforeFix
 from claude_code_hooks_daemon.constants.modes import DaemonMode, SessionModeIPC
 from claude_code_hooks_daemon.constants.permissions import FileMode
@@ -251,6 +253,7 @@ from claude_code_hooks_daemon.utils.settings_repair import repair_settings_regis
 from .init_config import generate_config
 
 if TYPE_CHECKING:
+    from claude_code_hooks_daemon.core.branch_approved_delete import ReadLine
     from claude_code_hooks_daemon.core.branch_cleanup import WorktreeBlockersFn
     from claude_code_hooks_daemon.core.branch_reject import (
         Digest,
@@ -265,6 +268,7 @@ if TYPE_CHECKING:
         SlateReport,
     )
     from claude_code_hooks_daemon.core.worktree_reaping import ProcessCwdsFn, RunGit, WorktreeAgeFn
+    from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport
     from claude_code_hooks_daemon.daemon.controller import DaemonController
     from claude_code_hooks_daemon.daemon.docs_generator import CollectedHandler, DocsGenerator
     from claude_code_hooks_daemon.daemon.project_handler_health import (
@@ -272,6 +276,7 @@ if TYPE_CHECKING:
     )
     from claude_code_hooks_daemon.daemon.tracemalloc_profile import TracemallocProfiler
     from claude_code_hooks_daemon.rule_explain.checks import CheckEntry
+    from claude_code_hooks_daemon.utils.teamchat_seat import SeatContextResolver
 
 # Test-runner module ``test-project-handlers`` shells out to. It is a dev-only
 # extra (see pyproject ``[project.optional-dependencies].dev``), so it is
@@ -3694,8 +3699,11 @@ def _collect_secret_redaction_status_lines(project_path: Path) -> list[str]:
 
         options = handler_options(root_config.handlers.pre_tool_use.get("sensitive_content"))
         configured = options.get("secret_word_list_path")
-        message = secret_redaction.describe_secret_word_list_degradation(configured)
-        if message and message not in seen:
+        degradation = secret_redaction.describe_word_list_path_degradation(configured)
+        if degradation is None:
+            continue
+        message = f"{root}: {degradation}"
+        if message not in seen:
             seen.add(message)
             messages.append(message)
     return messages
@@ -7001,6 +7009,25 @@ def _branches_config(repo: Path) -> BranchesConfig:
     return Config.load_or_default(Config.project_config_path(repo)).branches
 
 
+_CommandParams = ParamSpec("_CommandParams")
+
+
+def _one_live_read_run(
+    command: Callable[_CommandParams, int],
+) -> Callable[_CommandParams, int]:
+    """Run ``command`` inside one live-read run, so it asks the remote once however many
+    branches or worktrees it judges."""
+    from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run
+
+    @functools.wraps(command)
+    def run(*args: _CommandParams.args, **kwargs: _CommandParams.kwargs) -> int:
+        with live_read_run():
+            return command(*args, **kwargs)
+
+    return run
+
+
+@_one_live_read_run
 def cmd_branch_sweep(args: argparse.Namespace) -> int:
     """Report every branch by state, actionable groups first (Plan 00558 Task 2.2).
 
@@ -7019,6 +7046,7 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
     )
     from claude_code_hooks_daemon.core.branch_block import announce_ended_blocks, default_lookups
     from claude_code_hooks_daemon.core.branch_park import announce_ended_parks
+    from claude_code_hooks_daemon.core.other_remotes import collect_other_remotes
     from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 
     repo = get_project_path(getattr(args, "project_root", None))
@@ -7062,12 +7090,36 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
             print(line)
     # A runnable remote delete is printed only for what the remote-delete guard's proof accepts.
     proven = branch_cleanup.proven_remote_only(repo, branches, inventory)
+    orphans = branch_sweep.remote_agent_orphans(repo, inventory)
+    from claude_code_hooks_daemon.core.ledger_hygiene import (
+        hygiene_json,
+        hygiene_lines,
+        read_ledger_hygiene,
+    )
+
+    hygiene = read_ledger_hygiene(repo, branches.remote, default_ref=inventory.default_ref)
     if args.json:
         document = branch_sweep.report_json(
-            inventory, cap=cap, config=branches, remote_proven=proven
+            inventory,
+            cap=cap,
+            config=branches,
+            remote_proven=proven,
+            other_remotes=collect_other_remotes(repo, branches, inventory.default_ref),
+            orphans=orphans,
         )
+        document["ledger_hygiene"] = hygiene_json(hygiene)
         print(json.dumps(document, indent=2))
         return 0
+    from claude_code_hooks_daemon.core import branch_handover
+    from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
+
+    held: dict[str, str] = {}
+    default_name = resolve_remote_default_branch(branches, repo, remote=branches.remote)
+    if default_name:
+        try:
+            held = branch_handover.held_by_remote_branches(repo, branches, default_name)
+        except branch_handover.HandoverReadError as e:
+            print(f"WARNING: handed-over stack bottoms not judged: {e}", file=sys.stderr)
     for line in branch_sweep.render_report(
         inventory,
         branches,
@@ -7075,8 +7127,14 @@ def cmd_branch_sweep(args: argparse.Namespace) -> int:
         show_all=args.all,
         remote_proven=proven,
         ownership_hints=ownership.config_hints_enabled(config.claude_md),
+        other_remotes=collect_other_remotes(repo, branches, inventory.default_ref),
+        held_by=held,
+        open_prs=branch_handover.read_open_pr_state(repo) if held else None,
+        orphans=orphans,
     ):
         print(line)
+    for hygiene_line in hygiene_lines(hygiene):
+        print(hygiene_line)
     notice = branch_sweep.deprecation_line(branches, legacy)
     if notice is not None:
         print(notice)
@@ -7787,19 +7845,39 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
         read_labels,
         render_creation_report,
     )
+    from claude_code_hooks_daemon.core.branch_stacks import (
+        active_wip_json,
+        active_wip_line,
+        ledger_charge,
+    )
+    from claude_code_hooks_daemon.core.ledger_hygiene import (
+        hygiene_json,
+        hygiene_lines,
+        read_ledger_hygiene,
+    )
     from claude_code_hooks_daemon.utils.git_repo import run_git
 
     repo = get_project_path(getattr(args, "project_root", None))
     if run_git(repo, "rev-parse", "--git-dir").returncode != 0:
         print(f"ERROR: branch-preflight: {repo} is not a git repository", file=sys.stderr)
         return 1
+    config = _branches_config(repo)
     report = creation_report(
-        repo, _branches_config(repo), args.name, labels=read_labels(repo / LABELS_RELATIVE_PATH)
+        repo, config, args.name, labels=read_labels(repo / LABELS_RELATIVE_PATH)
     )
     code = 0 if report.may_create else EXIT_CREATION_REFUSED
+    held = ledger_charge(repo, config.remote, (), fetch=True)
+    cap = config.effective_wip_cap()
+    hygiene = read_ledger_hygiene(repo, config.remote)
     if args.json:
-        print(json.dumps(creation_report_json(report), indent=2))
+        document = creation_report_json(report)
+        document["active_wip"] = active_wip_json(held, cap)
+        document["ledger_hygiene"] = hygiene_json(hygiene)
+        print(json.dumps(document, indent=2))
         return code
+    print(active_wip_line(held, cap))
+    for hygiene_line in hygiene_lines(hygiene):
+        print(hygiene_line)
     if report.may_create:
         print("A branch may be created: no pool refuses it.")
     else:
@@ -7828,6 +7906,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         BranchParkSameReason,
         park_branch,
         read_park_record,
+        resolve_push_target,
     )
 
     if args.clear and args.reason:
@@ -7850,6 +7929,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
             max_age_days=(
                 None if branches.parked.mode == "off" else branches.effective_pool_max_age("parked")
             ),
+            superseded_by=getattr(args, "superseded_by", None),
         )
     except BranchParkSameReason as e:
         print(f"ERROR: branch-park: {e}", file=sys.stderr)
@@ -7863,12 +7943,22 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         clear_label_stage(repo / LABELS_RELATIVE_PATH, args.name)
     if cleared_record is not None:
         print(f"Park record cleared: {args.name} ({cleared_record.reason})")
+    if result.note is not None:
+        print(
+            f"Note: {result.note}. The {'unpark' if args.clear else 'park'} stands in this clone only."
+        )
+        return 0
     if result.local_only:
         if not args.clear:
+            target, why_not = resolve_push_target(repo, args.name, branches.remote)
+            later = (
+                f"Push later: git push {target} {args.name}"
+                if target is not None
+                else f"No push command is offered: {why_not}"
+            )
             print(
                 f"Note: not pushed by choice: this park is recorded in this clone only and "
-                f"is invisible to other checkouts. Push later: git push {branches.remote} "
-                f"{args.name}"
+                f"is invisible to other checkouts. {later}"
             )
         return 0
     if not result.pushed:
@@ -8057,7 +8147,7 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
         print(f"ERROR: branch-sweep --clean could not run for {repo}: {e}", file=sys.stderr)
         return 1
     lines = branch_cleanup.render(report)
-    for line in lines or ["Nothing to clean: no merged or patch-equivalent local branch."]:
+    for line in lines or ["Nothing to clean: no merged local branch."]:
         print(line)
     return 0
 
@@ -8072,29 +8162,60 @@ def _delete_reject_route(
     delete runs without the route, which refuses every ``unproven`` branch exactly as
     it did before the route existed (Plan 00620).
     """
-    from claude_code_hooks_daemon.core import branch_reject
+    from claude_code_hooks_daemon.core import branch_removal_request
 
-    config = branches.reject
+    return branch_removal_request.reject_route(repo, branches, default_ref)
+
+
+def _requester_seat_resolver(repo: Path) -> "SeatContextResolver":
+    """The shared seat resolver for the project's ``team_seat`` block (ValueError when invalid)."""
+    from claude_code_hooks_daemon.daemon.team_seat_cli import load_team_seat_config
+    from claude_code_hooks_daemon.utils.teamchat_seat import shared_resolver
+
+    return shared_resolver(load_team_seat_config(repo))
+
+
+def _requester_refusal(repo: Path, name: str) -> str | None:
+    """Why this seat may not request the removal of ``name`` (Plan 00665 A7); None when it may.
+
+    The seat is read from the session's own teamchat environment. A failure to read the
+    ``team_seat`` block is not a seat verdict: the answer is "could not determine the seat".
+    """
+    from claude_code_hooks_daemon.core import branch_removal_request
+    from claude_code_hooks_daemon.utils.teamchat_seat import SessionSignals
+
     try:
-        store_root = branch_reject.main_checkout(repo) / config.state_dir
-    except branch_reject.RejectError as exc:
-        return None, str(exc)
-    route = branch_reject.RejectRoute(
-        store=branch_reject.RejectStore(store_root),
-        ledger_path=repo / config.ledger_path,
-        config=config,
-        now=time.time(),
-        default_ref=default_ref,
-        completion_days=branch_reject.completion_days(branches),
+        resolver = _requester_seat_resolver(repo)
+    except ValueError as exc:
+        return f"{branch_removal_request.SEAT_UNDETERMINED} ({exc})"
+    seat = resolver.resolve(SessionSignals.from_environ(os.environ))
+    return branch_removal_request.requester_refusal(
+        repo,
+        name,
+        session_id=os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip(),
+        seat=seat,
     )
-    return route, ""
 
 
 def _delete_protected_names(
     branches: BranchesConfig, protected_ref: str, resolved_default: str
 ) -> tuple[str, ...]:
-    """The names ``delete-branch`` refuses outright, whatever the proof says."""
-    return (*branches.protected_names, *branches.exempt, protected_ref, resolved_default)
+    """The names ``delete-branch`` refuses outright, whatever the proof says.
+
+    The patterns of the one delete decision's never-a-candidate rules (the default,
+    protected and exempt names), plus the proof ref. Integration lines and ``release/*``
+    are not here: they are kept only until merged into the default (:func:`_delete_line_names`).
+    """
+    from claude_code_hooks_daemon.core.branch_delete_decision import never_candidate_patterns
+
+    return (*never_candidate_patterns(branches, resolved_default), protected_ref)
+
+
+def _delete_line_names(branches: BranchesConfig) -> list[str]:
+    """The globs the delete keeps until the default holds them: integration lines, release/*."""
+    from claude_code_hooks_daemon.core.branch_delete_decision import RELEASE_GLOB
+
+    return [*branches.integration_lines, RELEASE_GLOB]
 
 
 def _print_review_prompts(issued: "Sequence[IssuedRequest]") -> None:
@@ -8139,6 +8260,10 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
     repo = get_project_path(getattr(args, "project_root", None))
     branches = _branches_config(repo)
     name: str = args.branch
+    seat_refusal = _requester_refusal(repo, name)
+    if seat_refusal is not None:
+        print(f"REFUSED: {name}: {seat_refusal}", file=sys.stderr)
+        return 1
     if getattr(args, "remote_only", False):
         return _branch_reject_request_remote(args, repo, branches, name)
     resolved_default = git_sync.resolve_default_branch(branches, repo)
@@ -8151,7 +8276,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         protected_ref=resolved_default,
         protected_names=_delete_protected_names(branches, resolved_default, resolved_default),
         dry_run=True,
-        line_names=branches.integration_lines,
+        line_names=_delete_line_names(branches),
         line_targets=branch_cleanup.default_targets(repo, branches, resolved_default),
         remote=branches.remote,
         reject_route=None,
@@ -8219,8 +8344,8 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
     if run_git(repo, "rev-parse", "--verify", "--quiet", tracking).returncode != 0:
         return
     print(
-        f"{branches.remote}/{name} exists. If its pull request was closed unmerged, its "
-        f"remote copy is reviewed with: hooks-daemon branch-reject request {name} --remote-only",
+        f"{branches.remote}/{name} exists. If it is unmerged, its remote copy is reviewed "
+        f"with: hooks-daemon branch-reject request {name} --remote-only",
         file=sys.stderr,
     )
 
@@ -8515,13 +8640,15 @@ def cmd_branch_reject_report(args: argparse.Namespace) -> int:
     return 0
 
 
+@_one_live_read_run
 def cmd_delete_branch(args: argparse.Namespace) -> int:
     """Delete local branches only when their safety can be proven (Plan 00206).
 
     The sanctioned alternative to the force branch delete that
     ``destructive_git`` blocks. It performs strictly MORE verification than that
     flag: blocking preconditions first, then a tiered proof, then an
-    all-or-nothing deletion that prints a restore line per branch.
+    deletion of every proven name that prints a restore line per branch. A refused
+    name is reported with its reason and left alone; it does not stop the others.
 
     Returns:
         0 if the requested branches were deleted (or dry-run classified), 1 if
@@ -8545,6 +8672,11 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if getattr(args, "approval", None) is not None:
+        if not getattr(args, "remote_only", False):
+            print("ERROR: --approval applies only with --remote-only", file=sys.stderr)
+            return 2
+        return _delete_approved_remote(repo, branches, resolved_default, args)
     if getattr(args, "remote_only", False):
         return _delete_remote_branches(repo, branches, resolved_default, args)
     protected_ref: str = resolved_default
@@ -8578,10 +8710,11 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
             protected_ref=protected_ref,
             protected_names=protected_names,
             dry_run=args.dry_run,
-            line_names=branches.integration_lines,
+            line_names=_delete_line_names(branches),
             line_targets=line_targets,
             remote=branches.remote,
             reject_route=reject_route,
+            skip_refused=True,
         )
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -8608,6 +8741,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
                 {
                     "refused": report.refused,
                     "deleted": list(report.deleted),
+                    "deleted_held_by": list(report.report_lines),
                     "restore": list(report.restore_commands),
                     "blockers": list(report.blockers),
                     "classifications": [
@@ -8650,8 +8784,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         # deleted branch survived (Plan 00253).
         if report.deleted:
             print(
-                f"\nPARTIALLY REFUSED — {len(report.deleted)} branch(es) were "
-                f"deleted before the refusal: {', '.join(report.deleted)}",
+                f"\nPARTIALLY REFUSED — deleted {len(report.deleted)} branch(es): "
+                f"{', '.join(report.deleted)}; the blockers below were kept",
                 file=sys.stderr,
             )
         else:
@@ -8659,12 +8793,12 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         print("Blockers:", file=sys.stderr)
         for blocker in report.blockers:
             print(f"  - {blocker}", file=sys.stderr)
-        _print_restore_lines(report.restore_commands, file=sys.stderr)
+        _print_deleted_lines(report, file=sys.stderr)
         if any(c.tier == TIER_UNPROVEN for c in report.classifications):
             print(
                 "\nA branch whose content cannot be proven recoverable is deleted by "
                 "this command only through the no-value route: an independent "
-                "reviewer's verdict (`hooks-daemon branch-reject request <name>`, "
+                f"reviewer's verdict (`hooks-daemon {VOTE_REQUEST_LINE}`, "
                 "stating why it should go). Otherwise finish "
                 "the work (merge it) or park it with a reason.",
                 file=sys.stderr,
@@ -8680,7 +8814,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         print("\nDry run — nothing was deleted.")
         return 0
 
-    _print_restore_lines(report.restore_commands, file=sys.stdout)
+    _print_deleted_lines(report, file=sys.stdout)
     print(f"Deleted {len(report.deleted)} branch(es).")
     return 0
 
@@ -8691,21 +8825,36 @@ def _delete_remote_branches(
     """``delete-branch --remote-only``: the leased route to a proven remote delete.
 
     The proof target is always the default and the declared integration lines, and
-    the proof is judged afresh, so ``--protected-ref`` and ``--dry-run`` (which would
-    skip the lease) have no meaning here and are a usage error.
+    the proof is judged afresh, so ``--protected-ref`` has no meaning here and is a usage
+    error. ``--dry-run`` runs that same proof and prints each branch's verdict; nothing is
+    pushed. A refused name never stops a proven one from being deleted.
 
     Returns:
-        0 when every named branch was deleted, 1 when any was refused, 2 on a usage error.
+        0 when every named branch was deleted (or would be), 1 when any was refused,
+        2 on a usage error.
     """
     from claude_code_hooks_daemon.core import branch_cleanup
 
-    if args.protected_ref is not None or args.dry_run:
+    if args.protected_ref is not None:
         print(
             "ERROR: --remote-only judges against the default branch and declared "
-            "integration lines only; --protected-ref and --dry-run do not apply",
+            "integration lines only; --protected-ref does not apply",
             file=sys.stderr,
         )
         return 2
+    if args.dry_run:
+        proof, refused_lines = branch_cleanup.judge_remote_branches(
+            repo, branches, default, args.branches
+        )
+        voted, refused_lines = _dry_run_remote_verdicts(
+            repo, branches, default, args.branches, proof.tips, refused_lines
+        )
+        for line in branch_cleanup.would_delete_lines(branches, proof) + voted:
+            print(line)
+        for line in refused_lines:
+            print(f"Refused {line}", file=sys.stderr)
+        print("\nDry run — nothing was deleted.")
+        return 1 if refused_lines else 0
     from dataclasses import replace
 
     from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
@@ -8762,6 +8911,114 @@ def _delete_remote_branches(
     return 0
 
 
+def _approval_reader() -> "ReadLine":
+    """The bus read for ``--approval``: the session's own teamchat, via ``human_approval_check``'s verifier."""
+    from claude_code_hooks_daemon.core import branch_approved_delete
+    from claude_code_hooks_daemon.utils.teamchat_seat import SessionSignals
+
+    return branch_approved_delete.bus_reader(SessionSignals.from_environ(os.environ))
+
+
+def _delete_approved_remote(
+    repo: Path, branches: BranchesConfig, default: str, args: argparse.Namespace
+) -> int:
+    """``delete-branch --remote-only --approval``: one unmerged published branch, on a human's line.
+
+    Exactly one branch, with the approval's team. The tip comes from the thread headline
+    the human replied ``delete <branch>`` to, or from a top-level ``approve-delete`` post's
+    text; ``--tip`` is optional and must match. The branch is deleted under a lease on that tip; no ref, restore line or
+    archive is made.
+
+    Returns:
+        0 when the branch was deleted, 1 when the approval was refused, 2 on a usage error.
+    """
+    from claude_code_hooks_daemon.core import branch_approved_delete
+    from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
+    from claude_code_hooks_daemon.utils.human_approval import parse_cite
+
+    team, tip = getattr(args, "approval_team", None), getattr(args, "approved_tip", None)
+    if len(args.branches) != 1 or team is None or args.protected_ref is not None or args.dry_run:
+        print(
+            "ERROR: --approval needs exactly one branch and --approval-team; "
+            "--protected-ref and --dry-run do not apply",
+            file=sys.stderr,
+        )
+        return 2
+    cite = parse_cite(team, args.approval)
+    if cite is None:
+        print(
+            "ERROR: --approval must be a questions-room event id ($ and 43 characters) "
+            "and --approval-team a team name",
+            file=sys.stderr,
+        )
+        return 2
+    name = branch_name(args.branches[0])
+    try:
+        removal = branch_approved_delete.delete_approved_unmerged(
+            repo,
+            branches,
+            default,
+            name,
+            tip=tip,
+            cite=cite,
+            read_line=_approval_reader(),
+            ledger=branch_approved_delete.approval_ledger(
+                branch_approved_delete.shared_ledger_directory(repo)
+            ),
+        )
+    except branch_approved_delete.ApprovalRefusedError as exc:
+        print(f"Skipped {branches.remote}/{name}: nothing deleted; {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Deleted remote branch {removal.remote}/{removal.name} at {removal.tip[:12]} "
+        "(verified human approval of that exact branch and tip)"
+    )
+    return 0
+
+
+def _dry_run_remote_verdicts(
+    repo: Path,
+    branches: BranchesConfig,
+    default: str,
+    requested: Sequence[str],
+    proven: Mapping[str, str],
+    refused_lines: list[str],
+) -> tuple[list[str], list[str]]:
+    """The dry run's view of the no-value route: ``(would-delete lines, refusal lines)``.
+
+    A name the proof refused but a remote verdict names is judged by every precondition of
+    the real delete (:func:`branch_reject_remote.check_rejected_remote`), with nothing
+    deleted or recorded. Its proof refusal line is replaced by the route's verdict.
+    """
+    from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+    from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
+
+    reject_route = _delete_reject_route(repo, branches, default)
+    route, unavailable = reject_route
+    names = [
+        name
+        for name in dict.fromkeys(branch_name(n) for n in requested)
+        if name not in proven and _has_remote_verdict(route, branches, name)
+    ]
+    voted: list[str] = []
+    kept = list(refused_lines)
+    for name in names:
+        label = f"{branches.remote}/{name}"
+        kept = [line for line in kept if not line.startswith(f"{label}: ")]
+        if route is None:
+            kept.append(f"{label}: the no-value route is unavailable here: {unavailable}")
+            continue
+        try:
+            subject, _scoped, _approval = branch_reject_remote.check_rejected_remote(
+                repo, branches, default, name, route, branch_reject_remote.pr_runner(repo)
+            )
+        except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
+            kept.append(f"{label}: the no-value route refused: {exc}")
+            continue
+        voted.append(f"Would delete {label} at {subject.tip[:12]} (no-value verdict)")
+    return voted, kept
+
+
 def _has_remote_verdict(route: "RejectRoute | None", branches: BranchesConfig, name: str) -> bool:
     """Whether any remote-scope verdict names ``name``: only then is the route consulted.
 
@@ -8808,6 +9065,15 @@ def _delete_rejected_remotes(
         except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
             refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
     return removed, refused
+
+
+def _print_deleted_lines(report: "DeletionReport", *, file: TextIO) -> None:
+    """One report line per merged delete (branch, tip, holder), then a restore line per other delete."""
+    if report.report_lines:
+        print("\nDeleted (the content is held by the ref named):", file=file)
+        for line in report.report_lines:
+            print(f"  {line}", file=file)
+    _print_restore_lines(report.restore_commands, file=file)
 
 
 def _print_restore_lines(commands: Sequence[str], *, file: TextIO) -> None:
@@ -9702,7 +9968,7 @@ def cmd_secret_meta(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.constants import HandlerID
     from claude_code_hooks_daemon.daemon.validation import load_config_safe
-    from claude_code_hooks_daemon.utils.secret_meta import KEY_FILE_NAME, collect_secret_meta
+    from claude_code_hooks_daemon.utils.secret_meta import KEY_FILE_NAME, protected_file_metadata
 
     # An explicit --project-root is trusted as-is (same precedent as plan-qa):
     # the helper needs only a config file and an untracked dir, not a full
@@ -9724,7 +9990,7 @@ def cmd_secret_meta(args: argparse.Namespace) -> int:
         allow_plain_hash = False
 
     key_path = _daemon_untracked_dir(project_root) / KEY_FILE_NAME
-    meta = collect_secret_meta(
+    meta = protected_file_metadata(
         Path(args.path), key_path=key_path, allow_plain_hash=allow_plain_hash
     )
     print(json.dumps(meta, indent=2))
@@ -11750,6 +12016,7 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+@_one_live_read_run
 def cmd_worktree_reap(
     args: argparse.Namespace,
     *,
@@ -11783,16 +12050,20 @@ def cmd_worktree_reap(
         0 when every worktree was reapable (or there are none), 1 when at least
         one needs a human. The refusals are the actionable output.
     """
+    from claude_code_hooks_daemon.config.models import ScratchConfig
     from claude_code_hooks_daemon.core import agent_ownership, branch_cleanup
     from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        default_merged_proof,
         dispose_leftovers,
         merged_leftovers_disposable,
+        project_scratch_config,
     )
     from claude_code_hooks_daemon.core.worktree_judging import (
         facts_for_state,
         is_other_side,
         unstarted_refusal,
     )
+    from claude_code_hooks_daemon.core.worktree_paths import resolve_only_name
     from claude_code_hooks_daemon.core.worktree_reaping import (
         PruneOutcome,
         WorktreeState,
@@ -11840,14 +12111,7 @@ def cmd_worktree_reap(
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
     proof_base = proof_base_ref(repo_root, base_branch, remote=reap_config.remote)
-    from claude_code_hooks_daemon.core.branch_handover import live_holder_proof
-
-    landed_fn = landed_proof_fn(
-        repo_root,
-        tuple(dict.fromkeys((proof_base, base_branch))),
-        remote=reap_config.remote,
-        holder_fn=live_holder_proof(repo_root, reap_config, base_branch),
-    )
+    landed_fn = landed_proof_fn(repo_root, tuple(dict.fromkeys((proof_base, base_branch))))
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
@@ -11916,19 +12180,30 @@ def cmd_worktree_reap(
         # Naming some narrows the TARGETS; it never overrides the predicate, so a
         # named worktree that is not reapable is still refused below. A name that
         # matches nothing is reported on its own and the others carry on.
-        listed = {state.name for state in states}
+        keys = [(state.name, state.branch) for state in states]
+        chosen: set[int] = set()
         for name in only:
-            if name not in listed:
-                # A typo that quietly does nothing reads exactly like success.
-                unmatched += 1
-                print(f"No agent worktree named {name!r}. Run without --only to list them.")
-        states = tuple(state for state in states if state.name in only)
+            match resolve_only_name(name, keys):
+                case ():
+                    # A typo that quietly does nothing reads exactly like success.
+                    unmatched += 1
+                    print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                case (hit,):
+                    chosen.add(hit)
+                case hits:
+                    unmatched += 1
+                    candidates = ", ".join(str(states[i].path) for i in hits)
+                    print(
+                        f"{name!r} names more than one worktree, so none was selected: "
+                        f"{candidates}. Name one by its directory."
+                    )
+        states = tuple(state for i, state in enumerate(states) if i in chosen)
 
     # A live agent's worktree and branch are never reaped: a `running` work-queue
     # record or a git lock marks them, whatever the predicate below says.
-    def read_holds() -> tuple[agent_ownership.RunningHolds, frozenset[Path] | None]:
-        """The running holds and git-locked paths; None for the locks when git cannot list."""
-        read = agent_ownership.running_holds(_daemon_untracked_dir(repo_root), repo_root)
+    def read_holds() -> tuple[agent_ownership.RunningHolds | None, frozenset[Path] | None]:
+        """The running holds and git-locked paths; None for either that cannot be read."""
+        read = agent_ownership.read_running_holds(_daemon_untracked_dir(repo_root), repo_root)
         listing = git(repo_root, "worktree", "list", "--porcelain")
         if listing.returncode != 0:
             return read, None
@@ -11936,16 +12211,24 @@ def cmd_worktree_reap(
             record.path for record in parse_worktree_porcelain(listing.stdout) if record.locked
         )
 
+    scratch_cache: list[ScratchConfig | None] = []
+
+    def project_scratch(repo: Path) -> ScratchConfig | None:
+        """The project's scratch config, read once per run; None keeps scratch."""
+        if not scratch_cache:
+            scratch_cache.append(project_scratch_config(repo))
+        return scratch_cache[0]
+
     def blockers_of(path: Path) -> Sequence[str]:
         # `is_reapable` reads `git status`, which lists no ignored file, and git
         # deletes ignored files on a plain remove: scratch would go with it.
         return (blockers_fn or branch_cleanup.worktree_blockers)(
-            path, reap_config.cleanup_after_merge.regenerable
+            path, branch_cleanup.removal_regenerable()
         )
 
     def verdict_of(
         state: WorktreeState,
-        holds: agent_ownership.RunningHolds,
+        holds: agent_ownership.RunningHolds | None,
         locked_paths: frozenset[Path] | None,
     ) -> WorktreeVerdict:
         """The one verdict (Plan 00646 Task 2.1); an empty process read is liveness unknown."""
@@ -11964,7 +12247,7 @@ def cmd_worktree_reap(
                 liveness_known=bool((process_cwds_fn or default_process_cwds)()),
                 blockers=blockers_of,
                 disposable_fn=lambda path, found: merged_leftovers_disposable(
-                    path, found, run_fn=git
+                    path, found, run_fn=git, scratch=project_scratch(repo_root)
                 ),
                 unstarted=lambda: unstarted_refusal(
                     repo_root,
@@ -12023,7 +12306,9 @@ def cmd_worktree_reap(
                 dispose_leftovers(
                     state.path,
                     events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
+                    prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
                     run_fn=git,
+                    scratch=project_scratch(repo_root),
                 )
                 if reap
                 else None
@@ -12066,7 +12351,7 @@ def cmd_worktree_reap(
             blockers_fn=blockers_of,
             dry_run=not reap,
             proof=proof,
-            **collect_kwargs,
+            run_fn=git,
         )
         if outcome.blocked:
             refused += 1
@@ -12082,6 +12367,12 @@ def cmd_worktree_reap(
         holds, _locked = read_holds()
     unmerged = 0
     for branch in orphans:
+        if holds is None:
+            print(
+                f"ORPHAN  {branch.name}: the work queue could not be read, so a running agent "
+                "cannot be ruled out; left alone"
+            )
+            continue
         if branch.name in holds.branches:
             print(f"ORPHAN  {branch.name}: a running work-queue agent owns it; left alone")
             continue
@@ -15685,7 +15976,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_delete_branch = subparsers.add_parser(
         "delete-branch",
         help="Delete local branches only when their safety can be proven "
-        "(try 'git branch -d' first — this is the fallback for when it refuses)",
+        "(the one supported way to delete a branch; a typed `git branch -d` is refused)",
     )
     parser_delete_branch.add_argument(
         "branches",
@@ -15716,10 +16007,37 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Delete the named REMOTE branch(es) instead of local ones, each only when "
         "the remote-delete proof accepts it (merged into the default or an integration "
-        "line, or holding no file found nowhere else), under a lease on the proven tip; "
-        "or, for a branch whose pull request closed unmerged, when a remote-scope "
-        "no-value verdict (`branch-reject request <name> --remote-only`) covers exactly "
+        "line), under a lease on the proven tip; "
+        "or, for an unmerged branch, when a remote-scope "
+        f"no-value verdict (`branch-reject request <name> --remote-only {REASONS_ARGUMENT}`) covers exactly "
         "its remote tip",
+    )
+    parser_delete_branch.add_argument(
+        "--approval",
+        dest="approval",
+        default=None,
+        metavar="EVENT_ID",
+        help="With --remote-only: the questions-room line ($id) in which a declared human "
+        "of --approval-team replied `delete <branch>` to a thread whose headline names the "
+        "remote, the branch and the full 40-hex tip (or posted `approve-delete <remote> "
+        "<branch> <40-hex tip>`). Deletes that one unmerged published "
+        "branch at exactly that tip, once, under a lease on that tip; no "
+        "backup ref is made",
+    )
+    parser_delete_branch.add_argument(
+        "--approval-team",
+        dest="approval_team",
+        default=None,
+        metavar="TEAM",
+        help="The team whose questions room holds the --approval line",
+    )
+    parser_delete_branch.add_argument(
+        "--tip",
+        dest="approved_tip",
+        default=None,
+        metavar="SHA",
+        help="The full 40-hex tip; optional, because the approval names it, and when given "
+        "it must match",
     )
     parser_delete_branch.set_defaults(func=cmd_delete_branch)
 
@@ -15750,8 +16068,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--remote-only",
         dest="remote_only",
         action="store_true",
-        help="Review the REMOTE copy (branches.remote) of a branch whose pull request was "
-        "closed unmerged with its head at the remote tip; refused when the PR state cannot "
+        help="Review the REMOTE copy (branches.remote) of an unmerged branch, whatever the "
+        "state of its pull requests, or with none; refused when the PR state cannot "
         "be read, the branch is merged or a worktree has it checked out. A no-value verdict "
         "for that exact tip lets `delete-branch --remote-only` delete it under a lease",
     )
@@ -15867,7 +16185,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser_branch_sweep.add_argument(
         "--clean",
         action="store_true",
-        help="Plan the removal of every merged and patch-equivalent branch: prints each one "
+        help="Plan the removal of every merged branch: prints each one "
         "with its proof and deletes nothing. Add --apply to delete",
     )
     parser_branch_sweep.add_argument(
@@ -16056,6 +16374,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser_branch_park.add_argument("name", help="Branch to park (local, or remote-only)")
     parser_branch_park.add_argument("--reason", help="Why the branch is parked (one line)")
     parser_branch_park.add_argument(
+        "--superseded-by",
+        help="The ref that supersedes the branch; required when the reason says the branch is "
+        "superseded, and refused unless that ref holds all of the branch's work",
+    )
+    parser_branch_park.add_argument(
         "--clear",
         action="store_true",
         help="Unpark: write an Unparked commit so the dormancy clock runs again",
@@ -16113,6 +16436,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Lift the keep on the branch instead of adding one (exit 2 when it is not kept)",
     )
     parser_branch_keep.set_defaults(func=cmd_branch_keep)
+
+    # active-wip command: the parser and handler live in daemon/active_wip_cli.py
+    from claude_code_hooks_daemon.daemon.active_wip_cli import register_active_wip_command
+
+    register_active_wip_command(subparsers)
 
     # release-notes command
     parser_release_notes = subparsers.add_parser(

@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     ClassifiedWorktree,
     write_origin_marker,
 )
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord, run_git
 from claude_code_hooks_daemon.utils.stale_checkouts import (
     StaleWorktree,
@@ -93,7 +94,10 @@ class TestForeignSideIsNeverStale:
         _truly_gone_worktree(repo, "gone")
         found = _find(repo)
         assert len(found) == 1
-        assert found[0].commands == ("git worktree prune", "git branch -d gone")
+        assert found[0].commands == (
+            "git worktree prune",
+            daemon_cli_command_for_docs("delete-branch", "gone"),
+        )
 
     def test_no_bare_prune_while_a_foreign_record_exists(self, repo: Path) -> None:
         _foreign_worktree(repo, "far")
@@ -103,7 +107,7 @@ class TestForeignSideIsNeverStale:
         remove, delete = found[0].commands
         assert remove.startswith("git worktree remove ")
         assert remove.endswith("/wts/gone")
-        assert delete == "git branch -d gone"
+        assert delete == daemon_cli_command_for_docs("delete-branch", "gone")
         assert "would also drop" in " ".join(found[0].reasons)
 
 

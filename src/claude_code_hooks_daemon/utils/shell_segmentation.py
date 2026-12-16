@@ -43,6 +43,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     git_subcommand_index,
     strip_reserved_word_prefix,
 )
+from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
 from claude_code_hooks_daemon.utils.heredoc_operators import (
     COMMENT_PRECEDERS,
     Heredoc,
@@ -781,7 +782,7 @@ _DUPLICATE_OPERATORS: frozenset[str] = frozenset({">&", "<&"})
 #: Quoting the value was enough to avoid it, which is why the bypass survived
 #: the suite -- every test quoted.
 _MESSAGE_BODY_PATTERN = re.compile(
-    r"(?P<flag>(?<![\w-])(?:-m|--message|-F|--file|-b|--body))"
+    r"(?P<flag>(?<![\w-])(?:-m|--message|-F|--file|-b|--body-file|--body|-t|--title))"
     r"(?P<sep>=|\s+)"
     r"(?P<value>"
     r"\"\$\(cat\s+<<-?\s*(?P<dq>['\"]?)(?P<delim>[^\s'\"\\;&|<>()]+)(?P=dq)"
@@ -794,6 +795,9 @@ _MESSAGE_BODY_PATTERN = re.compile(
 
 #: What an inert message value is replaced with.
 _MESSAGE_BODY_PLACEHOLDER = "<REDACTED>"
+#: The word a caller that parses the stripped text puts in the placeholder's place, as
+#: the placeholder's angle brackets would read as a redirection.
+MESSAGE_BODY_WORD: Final[str] = _MESSAGE_BODY_PLACEHOLDER.strip("<>")
 
 #: Commands whose `-m`/`--message`/`-F`/`--file` argument is human-authored
 #: PROSE rather than an operand (Plan 00222); `-b`/`--body` is prose for `gh`
@@ -1009,6 +1013,8 @@ def shell_word_spans(text: str) -> list[tuple[int, int]]:
                 return spans
             index = end
         spans.append((start, index))
+        if len(spans) % CHECK_STRIDE == 0:
+            check_evaluation_deadline()
 
 
 def _quoted_span_end(text: str, index: int, depth: int = 0) -> int | None:
@@ -1184,9 +1190,28 @@ COMMAND_WRAPPERS: Final[dict[str, CommandWrapper]] = {
     # `-D`/`--chdir` take a directory: without them `sudo -D d cmd` was read as running `d`.
     "sudo": CommandWrapper(
         value_flags=frozenset(
-            {"-u", "-g", "-p", "-D", "--chdir", "-R", "--chroot", "-C", "-T", "-U", "-r", "-t"}
+            {
+                "-u",
+                "--user",
+                "-g",
+                "--group",
+                "-p",
+                "-D",
+                "--chdir",
+                "-R",
+                "--chroot",
+                "-C",
+                "-T",
+                "-U",
+                "-r",
+                "-t",
+            }
         )
     ),
+    # A sudo equivalent: `-u` names the user and `-C` the config file.
+    "doas": CommandWrapper(value_flags=frozenset({"-u", "-C"})),
+    # `exec -a NAME cmd` runs cmd under another argv[0]; `-c` and `-l` take nothing.
+    "exec": CommandWrapper(value_flags=frozenset({"-a"})),
     "env": CommandWrapper(
         value_flags=frozenset({"-u", "--unset", "-C", "--chdir"}), lone_dash_is_flag=True
     ),
@@ -1331,7 +1356,7 @@ def _is_message_heredoc_idiom(value: str) -> bool:
 
 
 @request_memoised()
-def strip_message_bodies(command: str) -> str:
+def strip_message_bodies(command: str, *, gh_bodies: bool = True) -> str:
     """Blank every ``-m``/``--message``/``-F``/``--file`` VALUE bash cannot run,
     and the ``-b``/``--body`` value of ``gh pr|issue|release|gist|api``.
 
@@ -1353,6 +1378,8 @@ def strip_message_bodies(command: str) -> str:
 
     Args:
         command: The raw Bash command string.
+        gh_bodies: Whether a ``gh`` ``-b``/``--body`` value is blanked too; False leaves
+            every ``gh`` word visible, for a caller that reads the ``gh`` command itself.
 
     Returns:
         ``command`` with each inert message value replaced by a placeholder.
@@ -1365,17 +1392,23 @@ def strip_message_bodies(command: str) -> str:
     def _blank_if_inert(match: re.Match[str]) -> str:
         binary, subcommand = tracker.binary_and_subcommand(match.start())
         if binary == _GH_COMMAND:
+            if not gh_bodies:
+                return match.group(0)
             # Only the `gh` verbs whose `-b/--body` is prose; `gh api`, `gh alias`
             # and the rest keep the value visible. (The heredoc sink rule,
             # `_gh_reads_body_as_data`, is a different question and uses the
             # wider `_GH_DATA_SUBCOMMANDS`.)
             if match.group(
                 "flag"
-            ) not in _GH_BODY_FLAGS or tracker.action not in _GH_BODY_PROSE_ACTIONS.get(
+            ) not in _GH_PROSE_FLAGS or tracker.action not in _GH_BODY_PROSE_ACTIONS.get(
                 subcommand, frozenset()
             ):
                 return match.group(0)
-        elif binary not in _MESSAGE_TAKING_COMMANDS or match.group("flag") in _GH_BODY_FLAGS:
+        elif (
+            binary not in _MESSAGE_TAKING_COMMANDS
+            or match.group("flag") in _GH_BODY_FLAGS
+            or match.group("flag") not in _MESSAGE_FLAGS
+        ):
             return match.group(0)
         else:
             allowed = _MESSAGE_TAKING_SUBCOMMANDS.get(binary)
@@ -1547,16 +1580,19 @@ def is_wholly_inert_command(command: str) -> bool:
     return not (head.group(1) == _PRINTF_HEAD and arguments[0].startswith(_OPTION_PREFIX))
 
 
-def strip_unrun_heredoc_bodies(command: str) -> str:
+def strip_unrun_heredoc_bodies(command: str, extra_sinks: frozenset[str] = frozenset()) -> str:
     """Blank every quoted-delimiter heredoc body nothing runs, now or later.
 
     Narrower than :func:`strip_quoted_heredoc_bodies`, which blanks a body
     ``cat > t.sh`` writes: that script may be run by the next statement. Here a
     body is blanked only when every command it reaches reads it as text (the
     ``text_readers_only`` contract), publishes it as a ``gh`` body, or writes
-    it only to ``.md`` files.
+    it only to ``.md`` files. ``extra_sinks`` names further receivers a caller
+    knows to read their input as text.
     """
-    return strip_quoted_heredoc_bodies(command, text_readers_only=True, prose_sinks=True)
+    return strip_quoted_heredoc_bodies(
+        command, text_readers_only=True, prose_sinks=True, extra_sinks=extra_sinks
+    )
 
 
 def strip_never_run_heredoc_bodies(command: str) -> str:
@@ -1603,7 +1639,11 @@ def _without_heredoc_operators(command: str) -> str:
 
 @request_memoised()
 def strip_quoted_heredoc_bodies(
-    command: str, *, text_readers_only: bool = False, prose_sinks: bool = False
+    command: str,
+    *,
+    text_readers_only: bool = False,
+    prose_sinks: bool = False,
+    extra_sinks: frozenset[str] = frozenset(),
 ) -> str:
     """Blank the body of every quoted-delimiter heredoc fed to a DATA SINK.
 
@@ -1648,6 +1688,8 @@ def strip_quoted_heredoc_bodies(
         prose_sinks: With ``text_readers_only``, also blank a body a ``gh``
             command publishes or that is written only to ``.md`` files: prose
             no command runs (:func:`strip_unrun_heredoc_bodies`).
+        extra_sinks: Receivers a caller adds to :data:`DATA_SINKS` (and, with
+            ``text_readers_only``, to :data:`TEXT_READING_SINKS`) for this call only.
 
     Returns:
         ``command`` with each sink-fed quoted-delimiter heredoc body replaced by
@@ -1684,10 +1726,11 @@ def strip_quoted_heredoc_bodies(
             fds_may_run,
             text_readers_only,
             prose_sinks,
+            extra_sinks,
         ):
             continue
         if not _downstream_is_all_data_sinks(
-            _opener_tail(command, heredoc), fds_may_run, text_readers_only, prose_sinks
+            _opener_tail(command, heredoc), fds_may_run, text_readers_only, prose_sinks, extra_sinks
         ):
             continue
         # Only the body lines are replaced. Everything else on the opener
@@ -1725,6 +1768,7 @@ def _receiver_is_data_sink(
     fds_may_run: bool,
     text_readers_only: bool = False,
     prose_sinks: bool = False,
+    extra_sinks: frozenset[str] = frozenset(),
 ) -> bool:
     """Does the command feeding ``heredoc`` only READ it?
 
@@ -1768,7 +1812,9 @@ def _receiver_is_data_sink(
     receiving_stage = segment + " " + split_unquoted(opener_tail, ("|", *_PIPELINE_TERMINATORS))[0]
     if not text_readers_only and _segment_command_word(receiving_stage) == _LOOP_END_WORD:
         return _loop_only_prints_its_input(command[:opener_start], receiving_stage, fds_may_run)
-    return _stage_is_inert_sink(receiving_stage, fds_may_run, text_readers_only, prose_sinks)
+    return _stage_is_inert_sink(
+        receiving_stage, fds_may_run, text_readers_only, prose_sinks, extra_sinks
+    )
 
 
 #: The word that closes a loop; a heredoc after it is the loop's standard input.
@@ -1860,7 +1906,11 @@ def _loop_only_prints_its_input(prefix: str, receiving_stage: str, fds_may_run: 
 
 
 def _stage_is_inert_sink(
-    stage: str, fds_may_run: bool, text_readers_only: bool = False, prose_sinks: bool = False
+    stage: str,
+    fds_may_run: bool,
+    text_readers_only: bool = False,
+    prose_sinks: bool = False,
+    extra_sinks: frozenset[str] = frozenset(),
 ) -> bool:
     """Does ``stage`` run a :data:`DATA_SINKS` command whose every argument
     only reads the body (Plan 00466 N101 round 10, S1)?
@@ -1892,10 +1942,10 @@ def _stage_is_inert_sink(
     word = _segment_command_word(stage)
     if word == _GH_COMMAND and (prose_sinks or not text_readers_only):
         return _gh_reads_body_as_data(stage, fds_may_run)
-    if word is None or word not in DATA_SINKS:
+    if word is None or (word not in DATA_SINKS and word not in extra_sinks):
         return False
     if text_readers_only and (
-        (word not in TEXT_READING_SINKS and word != "git")
+        (word not in TEXT_READING_SINKS and word != "git" and word not in extra_sinks)
         or any(marker in stage for marker in _REROUTING_MARKERS)
     ):
         return False
@@ -1923,6 +1973,12 @@ _GH_COMMAND = "gh"
 
 #: The `gh` flags whose value is the human-authored body of a PR, issue or comment.
 _GH_BODY_FLAGS: frozenset[str] = frozenset({"-b", "--body"})
+
+#: The flags a non-``gh`` command takes a message through.
+_MESSAGE_FLAGS: frozenset[str] = frozenset({"-m", "--message", "-F", "--file", "-b", "--body"})
+
+#: Every ``gh`` flag whose value is prose (a body or title) or the path of a body file.
+_GH_PROSE_FLAGS: frozenset[str] = _GH_BODY_FLAGS | frozenset({"-t", "--title", "--body-file", "-F"})
 
 #: The `gh` command groups that read a heredoc as a body, comment, notes or
 #: JSON input (`--body-file -`, `-F -`, `--input -`). Built-in names, which a
@@ -2385,6 +2441,7 @@ def _downstream_is_all_data_sinks(
     fds_may_run: bool,
     text_readers_only: bool = False,
     prose_sinks: bool = False,
+    extra_sinks: frozenset[str] = frozenset(),
 ) -> bool:
     """Does every command the body is PIPED ON to also just read it?
 
@@ -2409,7 +2466,7 @@ def _downstream_is_all_data_sinks(
     """
     pipeline = split_unquoted(opener_tail, _PIPELINE_TERMINATORS)[0]
     return all(
-        _stage_is_inert_sink(stage, fds_may_run, text_readers_only, prose_sinks)
+        _stage_is_inert_sink(stage, fds_may_run, text_readers_only, prose_sinks, extra_sinks)
         for stage in split_unquoted(pipeline, ("|",))[1:]
     )
 
@@ -3098,8 +3155,13 @@ def split_unquoted_spans(
     # empty separator matches anywhere and keeps the full scan.
     first_chars = frozenset(sep[0] for sep in separators if sep)
     all_nonempty = all(separators)
+    steps = 0
 
     while index < len(text):
+        steps += 1
+        if steps % CHECK_STRIDE == 0:
+            # A guard's evaluation deadline, when one is bound (a no-op otherwise).
+            check_evaluation_deadline()
         char = text[index]
         unquoted = not in_single and not in_double
         may_separate = char in first_chars or not all_nonempty

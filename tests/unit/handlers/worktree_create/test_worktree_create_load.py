@@ -27,6 +27,13 @@ _LOADAVG = "claude_code_hooks_daemon.utils.load_scaling.os.getloadavg"
 _RunGit = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
+def _tip(repo: Path) -> str:
+    """The commit a branch made from HEAD starts at."""
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
@@ -296,7 +303,9 @@ class TestUnregisteredPartialDirectory:
         path.mkdir(parents=True)
         (path / "partial.txt").write_text("x", encoding="utf-8")
 
-        assert WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False) == ""
+        assert (
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo)) == ""
+        )
         assert not path.exists()
 
     def test_a_directory_git_still_owns_is_never_deleted(self, repo: Path) -> None:
@@ -309,12 +318,12 @@ class TestUnregisteredPartialDirectory:
         def remove_refused(
             cwd: Path, *args: str, timeout: float = 5.0
         ) -> subprocess.CompletedProcess[str]:
-            if args[:2] == ("worktree", "remove"):
+            if args[2:4] == ("worktree", "remove"):
                 return subprocess.CompletedProcess(["git", *args], 1, "", "refused")
             return real_run_git(cwd, *args, timeout=timeout)
 
         with patch(f"{_HANDLER_MODULE}.run_git", side_effect=remove_refused):
-            left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+            left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
 
         assert (path / "README.md").is_file()
         assert str(path) in left
@@ -332,7 +341,7 @@ class TestUnregisteredPartialDirectory:
             return real_run_git(cwd, *args, timeout=timeout)
 
         with patch(f"{_HANDLER_MODULE}.run_git", side_effect=list_fails):
-            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
 
         assert (path / "partial.txt").is_file()
 
@@ -340,12 +349,172 @@ class TestUnregisteredPartialDirectory:
         path = repo / ".claude" / "worktrees" / "w"
         path.mkdir(parents=True)
         with patch(f"{_HANDLER_MODULE}.shutil.rmtree", side_effect=OSError("busy")):
-            left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False)
+            left = WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
         assert str(path) in left
+
+    def test_a_directory_that_existed_before_the_add_is_never_deleted(self, repo: Path) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        path.mkdir(parents=True)
+        (path / "hand-written.txt").write_text("mine", encoding="utf-8")
+
+        left = WorktreeCreateHandler._undo_failed_add(
+            str(repo), path, "wb", False, _tip(repo), directory_preexisted=True
+        )
+
+        assert (path / "hand-written.txt").read_text(encoding="utf-8") == "mine"
+        assert str(path) in left
+
+    def test_a_failed_add_into_an_unregistered_existing_directory_keeps_it(
+        self, repo: Path
+    ) -> None:
+        """git refuses a non-empty path, and the undo of that refusal must not delete it."""
+        path = repo / ".claude" / "worktrees" / "w"
+        path.mkdir(parents=True)
+        (path / "hand-written.txt").write_text("mine", encoding="utf-8")
+
+        with pytest.raises(subprocess.CalledProcessError):
+            WorktreeCreateHandler._git_worktree_add(str(repo), path, "wb")
+
+        assert (path / "hand-written.txt").read_text(encoding="utf-8") == "mine"
+
+    def test_a_directory_made_by_the_add_itself_is_still_cleared(self, repo: Path) -> None:
+        """The control: a path that was absent before the add is debris once it fails."""
+        path = repo / ".claude" / "worktrees" / "w"
+        path.parent.mkdir(parents=True)
+        with (
+            patch(f"{_HANDLER_MODULE}.run_git", side_effect=_timed_out_add),
+            pytest.raises(subprocess.CalledProcessError),
+        ):
+            WorktreeCreateHandler._git_worktree_add(str(repo), path, "wb")
+        assert not path.exists()
 
     def test_a_missing_directory_is_not_an_error(self, repo: Path) -> None:
         path = repo / ".claude" / "worktrees" / "never-made"
-        assert WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False) == ""
+        assert (
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo)) == ""
+        )
+
+
+class TestForcedUndoRechecksOwnership:
+    """The forced removal runs only after the plain one failed, and only for a proven registration."""
+
+    def test_a_registration_added_after_a_successful_plain_remove_is_not_forced(
+        self, repo: Path
+    ) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+        tip = _tip(repo)
+        forced: list[tuple[str, ...]] = []
+
+        def remove_then_other_adds(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            result = real_run_git(cwd, *args, timeout=timeout)
+            if args[2:4] == ("worktree", "remove"):
+                if "--force" in args:
+                    forced.append(args)
+                else:
+                    subprocess.run(
+                        ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "other", str(path)],
+                        check=True,
+                    )
+                    (path / "work.txt").write_text("uncommitted", encoding="utf-8")
+            return result
+
+        with patch(f"{_HANDLER_MODULE}.run_git", side_effect=remove_then_other_adds):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, tip)
+
+        assert forced == []
+        assert (path / "work.txt").is_file()
+
+    def test_ownership_lost_between_the_plain_and_the_forced_remove_blocks_force(
+        self, repo: Path
+    ) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+        forced: list[tuple[str, ...]] = []
+
+        def remove_refused(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            if args[2:4] == ("worktree", "remove"):
+                if "--force" in args:
+                    forced.append(args)
+                return subprocess.CompletedProcess(["git", *args], 1, "", "refused")
+            return real_run_git(cwd, *args, timeout=timeout)
+
+        with (
+            patch(f"{_HANDLER_MODULE}.run_git", side_effect=remove_refused),
+            patch.object(WorktreeCreateHandler, "_owns_registration", side_effect=[True, False]),
+        ):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
+
+        assert forced == []
+
+    def test_a_re_registration_at_the_same_path_and_commit_without_the_token_is_not_forced(
+        self, repo: Path
+    ) -> None:
+        """The plain remove drops our registration then reports a failure (a timeout); another
+        add at the same path from the same commit registers a worktree this run never marked."""
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+        forced: list[tuple[str, ...]] = []
+
+        def dropped_then_replaced(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            if args[2:4] == ("worktree", "remove"):
+                if "--force" in args:
+                    forced.append(args)
+                    return real_run_git(cwd, *args, timeout=timeout)
+                real_run_git(cwd, *args, timeout=timeout)
+                subprocess.run(
+                    ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "other", str(path)],
+                    check=True,
+                )
+                (path / "work.txt").write_text("uncommitted", encoding="utf-8")
+                return subprocess.CompletedProcess(["git", *args], 1, "", "timed out")
+            return real_run_git(cwd, *args, timeout=timeout)
+
+        with patch(f"{_HANDLER_MODULE}.run_git", side_effect=dropped_then_replaced):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
+
+        assert forced == []
+        assert (path / "work.txt").is_file()
+
+    def test_the_token_is_gone_once_the_worktree_is_removed(self, repo: Path) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+        WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
+        assert not path.exists()
+        admin = repo / ".git" / "worktrees"
+        assert not admin.exists() or not any(admin.rglob("*undo*"))
+
+    def test_a_refused_plain_remove_is_forced_while_ownership_holds(self, repo: Path) -> None:
+        path = repo / ".claude" / "worktrees" / "w"
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wb", str(path)], check=True
+        )
+
+        def plain_refused(
+            cwd: Path, *args: str, timeout: float = 5.0
+        ) -> subprocess.CompletedProcess[str]:
+            if args[2:4] == ("worktree", "remove") and "--force" not in args:
+                return subprocess.CompletedProcess(["git", *args], 1, "", "refused")
+            return real_run_git(cwd, *args, timeout=timeout)
+
+        with patch(f"{_HANDLER_MODULE}.run_git", side_effect=plain_refused):
+            WorktreeCreateHandler._undo_failed_add(str(repo), path, "wb", False, _tip(repo))
+
+        assert not path.exists()
 
 
 _REFUSAL_TEXT = (

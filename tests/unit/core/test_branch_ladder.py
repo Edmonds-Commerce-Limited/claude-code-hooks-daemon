@@ -343,6 +343,18 @@ class TestPerPoolExitAdvice:
         assert "no-value verdict" in text
         assert "park it only" in text
 
+    @pytest.mark.parametrize("level", [LadderLevel.STRONG, LadderLevel.VERY_STRONG])
+    def test_open_pool_marks_detached_checkouts_read_only(self, level: LadderLevel) -> None:
+        text = self._text(Pool.OPEN, level)
+        assert "read-only only (tests, reviews)" in text
+        for route in (
+            "git worktree add --detach",
+            "git worktree add -d",
+            "git switch --detach",
+            "git checkout --detach",
+        ):
+            assert route in text
+
     def test_first_branch_to_close_is_the_oldest(self) -> None:
         text = self._text(Pool.OPEN, LadderLevel.STRONG)
         first = next(line for line in text.splitlines() if "Finish or remove first" in line)

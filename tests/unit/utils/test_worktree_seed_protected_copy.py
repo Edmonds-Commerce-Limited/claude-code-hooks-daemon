@@ -299,10 +299,10 @@ class TestBehaviourThatIsUnchanged:
         message = _refusal(
             root,
             [
-                SeedEntry(path=".env.missing", mode=SEED_MODE_SYMLINK),
+                SeedEntry(path="../outside.env", mode=SEED_MODE_SYMLINK),
                 SeedEntry(path=VAULT, mode=SEED_MODE_COPY),
             ],
             _defaults,
         )
-        assert ".env.missing" in message
+        assert "../outside.env" in message
         assert "seed entry #2" in message

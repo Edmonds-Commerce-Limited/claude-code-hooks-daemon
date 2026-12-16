@@ -39,6 +39,7 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils import link_index
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.evaluation_clock import deadline_within
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 
 logger = logging.getLogger(__name__)
@@ -191,7 +192,7 @@ def reached_through_links(
     if follow is LinkFollow.NONE or not index.patterns:
         return None
     fail_closed = index.patterns[0]
-    deadline = time.monotonic() + DEADLINE_SECONDS
+    deadline = deadline_within(DEADLINE_SECONDS)
     links = _Links(index.project_root, deadline)
     try:
         return _judge(root, follow, index, links, is_exempt, deadline)

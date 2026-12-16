@@ -109,6 +109,9 @@ def _created_directories(tool_input: object, cwd: object) -> list[str]:
 class ScratchUnownedEntryHandler(PreToolUseHandlerBase):
     """Advise (or block) a write creating an entry directly in a scratch root."""
 
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
     def __init__(self) -> None:
         super().__init__(
             handler_id=HandlerID.SCRATCH_UNOWNED_ENTRY,

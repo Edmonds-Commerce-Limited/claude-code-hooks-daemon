@@ -1,0 +1,17 @@
+# Added at the v3.80.1 release documentation review (Step 7): issue #516 changed
+# what the secret guard does with a Write or Edit it cannot finish judging,
+# which a project's own docs are likely to assert.
+version: "3.80.1"
+
+truth_changes:
+  - topic: secret-guard
+    id: secret-guard-write-give-up
+    was: >
+      A Write or Edit that the secret file guard cannot finish judging (an
+      unresolved directory change in a script, an unfinished link scan, a scan
+      deadline) is denied, and the denial names what it could not place.
+    now: >
+      A Write or Edit that the secret file guard cannot finish judging is
+      allowed with a warning that says what was not checked. A literal
+      protected path or name in the content is still denied. Bash commands are
+      not affected by this change.

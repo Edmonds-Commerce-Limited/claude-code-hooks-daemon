@@ -417,7 +417,7 @@ class TestRealPush:
         result = _push(project)
         assert result.returncode == 0, result.stderr
 
-    def test_warn_mode_allows_and_says_so(self, project: Path) -> None:
+    def test_a_warn_mode_option_does_not_soften_the_refusal(self, project: Path) -> None:
         install_pre_push_hook(project)
         _real_launcher(project)
         config = project / ".claude" / "hooks-daemon.yaml"
@@ -428,7 +428,7 @@ class TestRealPush:
         )
         tip = _commit(project, "src/direct.py", "direct")
         result = _push(project)
-        assert result.returncode == 0, result.stderr
+        assert result.returncode != 0, result.stderr
         assert tip[:7] in result.stderr
 
     def test_failing_chained_hook_aborts_and_sees_stdin(self, project: Path) -> None:

@@ -9,6 +9,7 @@ the handler.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from claude_code_hooks_daemon.core.worktree_naming import (
@@ -54,6 +55,11 @@ class TestWorktreeDirName:
         assert prefix == "refactor-auth"
         assert len(suffix) == HASH_SUFFIX_LENGTH
         assert all(c in "0123456789abcdef" for c in suffix)
+
+    def test_the_suffix_is_a_truncated_sha256_of_the_identifying_fields(self) -> None:
+        expected = hashlib.sha256(b"Refactor Auth|pid-123|sid-456").hexdigest()
+        suffix = worktree_dir_name("Refactor Auth", "pid-123", "sid-456").rpartition("-")[2]
+        assert suffix == expected[:HASH_SUFFIX_LENGTH]
 
     def test_is_deterministic(self) -> None:
         a = worktree_dir_name("foo", "pid", "sid")

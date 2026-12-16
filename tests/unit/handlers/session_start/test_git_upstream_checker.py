@@ -163,13 +163,13 @@ class TestGoneBranchAdvisory:
             result = _make().handle(_session_start_input())
         text = "\n".join(result.context)
         assert "DELETED on the remote" in text
-        assert "git branch -d feature" in text
+        assert "delete-branch feature" in text
         assert "Nothing was pruned or deleted automatically" in text
         # Optional cleanup guidance includes pruning the stale remote-tracking refs.
         assert "git fetch --prune" in text
         # Never recommend force-delete.
-        assert "git branch -D" in text  # only in the "Never use" warning
-        assert "Never use `git branch -D`" in text
+        assert "git branch -D" not in text
+        assert "Never force-delete a branch" in text
 
     def test_unmerged_gone_advises_branch_reject_request(self) -> None:
         with (
@@ -195,7 +195,7 @@ class TestGoneBranchAdvisory:
             result = _make(mode="warn").handle(_session_start_input())
         text = "\n".join(result.context)
         assert "git pull" in text  # behind advisory
-        assert "git branch -d feature" in text  # gone advisory
+        assert "delete-branch feature" in text  # gone advisory
 
     def test_gone_detection_gated_behind_auto_fetch(self) -> None:
         with (
@@ -344,7 +344,7 @@ class TestDefensivePaths:
         assert result.decision == Decision.ALLOW
         assert result.context == []
 
-    def test_agent_pull_diverged_mentions_rebase(self) -> None:
+    def test_agent_pull_diverged_suggests_no_rebase(self) -> None:
         with (
             patch(_ROOT, return_value=_FAKE_ROOT),
             patch(_FETCH, return_value=True),
@@ -353,7 +353,7 @@ class TestDefensivePaths:
             result = _make(mode="agent-pull").handle(_session_start_input())
         text = "\n".join(result.context).lower()
         assert "diverged" in text
-        assert "rebase" in text
+        assert "rebase" not in text
 
     def test_auto_pull_success_includes_nonstandard_detail(self) -> None:
         with (

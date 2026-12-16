@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,6 @@ import pytest
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.branch_safety import (
     TIER_MERGED,
-    TIER_MERGED_NOT_IN_HEAD,
     TIER_MERGED_UNPUSHED,
     TIER_UNPROVEN,
     BranchClassification,
@@ -93,35 +93,99 @@ def _args(repo: Path, **overrides: Any) -> argparse.Namespace:
 
 
 def _line_repo(tmp_path: Path, *, merged: bool) -> Path:
-    """A repo declaring `release/*` as an integration line, with `release/1` on it."""
+    """A repo declaring `line/*` as an integration line, with `line/1` on it.
+
+    (``release/*`` is protected outright, so it is no line a delete can take.) The
+    remote is real: with none reachable the active-wip ledger cannot be read and every
+    branch is kept.
+    """
     path = tmp_path / "linerepo"
     path.mkdir()
     (path / ".claude" / "hooks-daemon").mkdir(parents=True)
     (path / ".claude" / "hooks-daemon.yaml").write_text(
-        "version: '2.0'\nbranches:\n  integration_lines: ['release/*']\n", encoding="utf-8"
+        "version: '2.0'\nbranches:\n  integration_lines: ['line/*']\n", encoding="utf-8"
     )
     _git(path, "init", "-b", "main")
-    _git(path, "remote", "add", "origin", "https://example.invalid/repo.git")
+    bare = tmp_path / "linerepo-origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+    _git(path, "remote", "add", "origin", str(bare))
     _commit(path, "base.txt", "base\n", "Initial commit")
-    _git(path, "checkout", "-b", "release/1")
-    _commit(path, "rel.txt", "release\n", "Release work")
+    _git(path, "push", "-q", "origin", "main")
+    _git(path, "checkout", "-b", "line/1")
+    _commit(path, "rel.txt", "line\n", "Line work")
     _git(path, "checkout", "main")
     if merged:
-        _git(path, "merge", "--no-ff", "-m", "Merge release/1", "release/1")
+        _git(path, "merge", "--no-ff", "-m", "Merge line/1", "line/1")
+        _git(path, "push", "-q", "origin", "main")
     return path
 
 
+class TestTheRouteARefusedTypedDeleteNamesWorks:
+    """`git branch -d merged-feature` is refused and points here; this must delete it."""
+
+    def test_an_ordinary_merged_feature_branch_is_deleted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("sys.stdin", io.StringIO())
+        repo = tmp_path / "featurerepo"
+        repo.mkdir()
+        (repo / ".claude" / "hooks-daemon").mkdir(parents=True)
+        _git(repo, "init", "-b", "main")
+        bare = tmp_path / "featurerepo-origin.git"
+        _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
+        _git(repo, "remote", "add", "origin", str(bare))
+        _commit(repo, "base.txt", "base\n", "Initial commit")
+        _git(repo, "checkout", "-b", "merged-feature")
+        _commit(repo, "feature.txt", "feature\n", "Feature work")
+        _git(repo, "checkout", "main")
+        _git(repo, "merge", "--no-ff", "-m", "Merge merged-feature", "merged-feature")
+        _git(repo, "push", "-q", "origin", "main")
+
+        exit_code = cmd_delete_branch(_args(repo, branches=["merged-feature"]))
+
+        assert exit_code == 0
+        assert "merged-feature" not in _git(repo, "branch", "--list")
+
+
 class TestIntegrationLines:
-    """An integration line merged into the default is deletable; an unmerged one is not."""
+    """A declared integration line or release/* branch is kept until the default holds it."""
 
     def test_a_merged_line_is_deleted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO())
         repo = _line_repo(tmp_path, merged=True)
+        exit_code = cmd_delete_branch(_args(repo, branches=["line/1"]))
+        assert exit_code == 0
+        assert "line/1" not in _git(repo, "branch", "--list")
+
+    def test_a_release_branch_merged_into_the_default_is_deleted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("sys.stdin", io.StringIO())
+        repo = _line_repo(tmp_path, merged=True)
+        _git(repo, "branch", "release/1", "main")
         exit_code = cmd_delete_branch(_args(repo, branches=["release/1"]))
         assert exit_code == 0
         assert "release/1" not in _git(repo, "branch", "--list")
+
+    def test_an_unmerged_release_branch_is_refused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setattr("sys.stdin", io.StringIO())
+        repo = _line_repo(tmp_path, merged=True)
+        _git(repo, "checkout", "-b", "release/2")
+        (repo / "r2.txt").write_text("r2\n", encoding="utf-8")
+        _git(repo, "add", "r2.txt")
+        _git(repo, "commit", "-m", "release only")
+        _git(repo, "checkout", "main")
+        exit_code = cmd_delete_branch(_args(repo, branches=["release/2"]))
+        assert exit_code == _EXIT_REFUSED
+        assert "release/2" in _git(repo, "branch", "--list")
+        assert "not yet merged" in capsys.readouterr().err
 
     def test_an_unmerged_line_is_refused(
         self,
@@ -131,10 +195,10 @@ class TestIntegrationLines:
     ) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO())
         repo = _line_repo(tmp_path, merged=False)
-        exit_code = cmd_delete_branch(_args(repo, branches=["release/1"]))
+        exit_code = cmd_delete_branch(_args(repo, branches=["line/1"]))
         assert exit_code == _EXIT_REFUSED
-        assert "release/1" in _git(repo, "branch", "--list")
-        assert "not yet merged into" in capsys.readouterr().err
+        assert "line/1" in _git(repo, "branch", "--list")
+        assert "not yet merged" in capsys.readouterr().err
 
     def test_an_unmerged_line_is_refused_whatever_protected_ref_names_another_line(
         self,
@@ -144,23 +208,21 @@ class TestIntegrationLines:
     ) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO())
         repo = _line_repo(tmp_path, merged=False)
-        _git(repo, "branch", "release/2", "release/1")
-        exit_code = cmd_delete_branch(
-            _args(repo, branches=["release/1"], protected_ref="release/2")
-        )
+        _git(repo, "branch", "line/2", "line/1")
+        exit_code = cmd_delete_branch(_args(repo, branches=["line/1"], protected_ref="line/2"))
         assert exit_code == _EXIT_REFUSED
-        assert "release/1" in _git(repo, "branch", "--list")
-        assert "not yet merged into" in capsys.readouterr().err
+        assert "line/1" in _git(repo, "branch", "--list")
+        assert "not yet merged" in capsys.readouterr().err
 
     def test_an_unmerged_line_is_refused_when_protected_ref_is_its_own_sha(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO())
         repo = _line_repo(tmp_path, merged=False)
-        own_sha = _git(repo, "rev-parse", "release/1").strip()
-        exit_code = cmd_delete_branch(_args(repo, branches=["release/1"], protected_ref=own_sha))
+        own_sha = _git(repo, "rev-parse", "line/1").strip()
+        exit_code = cmd_delete_branch(_args(repo, branches=["line/1"], protected_ref=own_sha))
         assert exit_code == _EXIT_USAGE
-        assert "release/1" in _git(repo, "branch", "--list")
+        assert "line/1" in _git(repo, "branch", "--list")
 
     def test_every_line_is_refused_when_the_default_cannot_be_resolved(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -171,9 +233,9 @@ class TestIntegrationLines:
             "claude_code_hooks_daemon.daemon.cli.git_sync.resolve_default_branch",
             lambda *_a, **_k: None,
         )
-        exit_code = cmd_delete_branch(_args(repo, branches=["release/1"], protected_ref="main"))
+        exit_code = cmd_delete_branch(_args(repo, branches=["line/1"], protected_ref="main"))
         assert exit_code == _EXIT_USAGE
-        assert "release/1" in _git(repo, "branch", "--list")
+        assert "line/1" in _git(repo, "branch", "--list")
 
     def test_the_default_branch_is_still_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -217,7 +279,10 @@ class TestAgentsCannotAbandonWork:
 
         stderr = capsys.readouterr().err
         assert "--allow-unproven" not in stderr
-        assert "--reason" not in stderr
+        # The removed delete-branch flag, as a whole option: the refusal does name
+        # the no-value vote, whose `branch-reject request ... --reasons` is the
+        # route through an independent verdict, not around the proof.
+        assert re.search(r"--reason(?![\w-])", stderr) is None
 
     def test_the_flags_that_declared_intent_no_longer_exist(self) -> None:
         with pytest.raises(SystemExit):
@@ -354,18 +419,18 @@ class TestAPartialBatchIsReportedHonestly:
         assert "shipped" in err
         assert "PARTIALLY REFUSED" in err
 
-    def test_it_prints_the_restore_line_for_the_branch_that_went(
+    def test_it_prints_one_report_line_for_the_branch_that_went_and_no_restore(
         self,
         repo_with_abandoned_branch: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """The exact line that puts back the branch that WAS deleted."""
+        """The branch that WAS deleted, its tip and its holder; never a command."""
         self._run(monkeypatch, repo_with_abandoned_branch, self._partial())
 
         err = capsys.readouterr().err
-        assert f"git branch shipped {_TIP}" in err
-        assert "git branch stuck" not in err
+        assert f"shipped at {_TIP[:12]}, held by " in err
+        assert "git branch" not in err
 
     def test_it_names_no_unproven_route_for_a_git_refusal(
         self,
@@ -447,25 +512,26 @@ class TestAPartialBatchIsReportedHonestly:
         _commit(repo, "stuck.txt", "stuck\n", "Add stuck")
         _git(repo, "checkout", "main")
         _git(repo, "merge", "--no-ff", "-m", "Merge stuck", "stuck")
+        # With a remote configured the default is proven only through its tracking ref.
+        _git(repo, "push", "--quiet", "origin", "main")
         _git(repo, "checkout", "-b", "elsewhere", "HEAD~2")
 
-        real_argv = branch_safety.delete_argv_for_tier
+        real_delete = branch_safety.delete_local_branch
 
-        def safe_delete_for_the_head_tier_only(tier: str | None) -> tuple[str, ...]:
-            """Only `stuck` gets the argv git refuses; `shipped` keeps its own."""
-            if tier == TIER_MERGED_NOT_IN_HEAD:
-                return ("branch", "--delete")
-            return real_argv(tier)
+        def refuse_stuck_only(repo_arg: Path, name: str, proven_oid: str) -> str | None:
+            """Only `stuck` is refused; `shipped` is deleted for real."""
+            if name == "stuck":
+                return "the ref moved"
+            return real_delete(repo_arg, name, proven_oid)
 
-        with patch.object(
-            branch_safety, "delete_argv_for_tier", safe_delete_for_the_head_tier_only
-        ):
+        with patch.object(branch_safety, "delete_local_branch", refuse_stuck_only):
             report = branch_safety.delete_branches(repo, ["shipped", "stuck"])
 
         assert report.refused is True, "the forced argv must make git decline `stuck`"
         assert report.deleted == ("shipped",), "and the other branch must be gone"
-        assert len(report.restore_commands) == 1, "a restore line is owed for what went"
-        assert report.restore_commands[0].startswith("git branch shipped ")
+        assert report.restore_commands == (), "a merged delete is owed no restore line"
+        assert len(report.report_lines) == 1, "a report line is owed for what went"
+        assert report.report_lines[0].startswith("shipped at ")
 
 
 class TestADeletionMainNeverHeldIsRefused:
@@ -494,4 +560,4 @@ class TestADeletionMainNeverHeldIsRefused:
         captured = capsys.readouterr()
         assert exit_code == _EXIT_REFUSED
         assert _git(repo, "rev-parse", "refs/heads/doomed").strip() == tip
-        assert "net change" in captured.out + captured.err
+        assert "is not merged into" in captured.out + captured.err

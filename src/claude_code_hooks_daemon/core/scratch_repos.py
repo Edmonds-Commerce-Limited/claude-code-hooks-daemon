@@ -284,7 +284,7 @@ class RepoFindings:
     #: Roots of every other repository: P7 stops at the deepest root holding a path.
     other_roots: tuple[str, ...] = ()
     #: Roots (from the scratch root) of the DETACHED_WORKTREE repositories: once the entry
-    #: is archived the apply step removes their registrations.
+    #: is deleted the apply step prunes their registrations.
     releasable_worktrees: tuple[str, ...] = ()
 
 
@@ -577,7 +577,7 @@ def _worktree_hold(marker: Path, project: ProjectGit) -> str:
             env=NESTED_GIT_ENV,
         )
 
-    return worktree_hold(run)
+    return worktree_hold(run, live_tracking=project.verified)
 
 
 def _locate(root: Path, entry: Path, marker: str, project: ProjectGit) -> _Repo:
@@ -771,21 +771,6 @@ def _shares_history(repo: _Repo, project: ProjectGit, refs: Mapping[str, str]) -
     if present is None:
         raise _Broken("the project's object lookup was unparseable")
     return bool(present)
-
-
-def _held_by_own_remote(sha: str, repo: _Repo, project: ProjectGit) -> bool:
-    """Whether a remote-tracking ref of the clone ITSELF contains ``sha`` (issue #608).
-
-    A clone of another repository can never be proved against the project's remote.
-    Its own ``refs/remotes/`` record what its remote held at the last fetch; this
-    asks git inside the clone, under the nested isolation, so nothing is fetched.
-    """
-    result = _nested(
-        repo, project, "for-each-ref", "--contains", sha, "--format=%(refname)", _REMOTES
-    )
-    return result.returncode == 0 and any(
-        line and not line.endswith("/HEAD") for line in result.stdout.splitlines()
-    )
 
 
 def _local_remote_path(url: str, base: Path) -> Path | None:
@@ -1130,8 +1115,9 @@ def _related_problems(
 ) -> list[str]:
     """R6: why a related repository holds work that exists nowhere else.
 
-    A ``foreign`` clone (its history is not the project's) is proved against its own
-    remote-tracking refs instead of the project's live-verified remote.
+    A ``foreign`` clone (its history is not the project's) cannot be proved against the
+    project's live-verified remote, and its own remote-tracking refs record only what its
+    remote held at its last fetch, so any commit tip it holds keeps it for a person, named.
     """
     problems = _dirty_problems(repo, project, root)
     if _STASH_REF in refs:
@@ -1151,12 +1137,11 @@ def _related_problems(
         raise _Broken(f"{repo.marker}: HEAD could not be read ({head.returncode})")
     if len(tips) > MAX_TIPS:
         problems.append(f"{len(tips)} ref tips, more than {MAX_TIPS} are proved")
-    elif foreign:
-        unheld = [sha for sha in sorted(tips) if not _held_by_own_remote(sha, repo, project)]
-        if unheld:
-            problems.append(
-                f"{len(unheld)} commit tip(s) none of its own remote-tracking refs contains"
-            )
+    elif foreign and tips:
+        problems.append(
+            f"{len(tips)} commit tip(s) of a clone of another repository, which nothing "
+            f"here proves its remote still holds: {', '.join(sorted(tips))}"
+        )
     elif not project.verified:
         problems.append(f"no live-verified remote tip ({project.verified_note or 'none'})")
     else:

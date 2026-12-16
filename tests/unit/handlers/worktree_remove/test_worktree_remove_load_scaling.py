@@ -58,7 +58,9 @@ def _run_recording(main_repo: Path, load: tuple[float, float, float]) -> dict[st
 
     def recorder(prefix: str) -> Any:
         def recording(cwd: Path, *args: str, timeout: float = 0, **kwargs: Any) -> Any:
-            seen.setdefault(prefix + " ".join(args[:2]), []).append(timeout)
+            # The removal leads with a `-c <setting>` pair; the label is the subcommand.
+            subcommand = args[2:] if args[:1] == ("-c",) else args
+            seen.setdefault(prefix + " ".join(subcommand[:2]), []).append(timeout)
             return real_run_git(cwd, *args, timeout=timeout, **kwargs)
 
         return recording

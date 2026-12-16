@@ -147,11 +147,9 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
         report, advisory = handler.pre_push_judgement(project_root, lines)
         if advisory is not None:
             print(f"hooks-daemon pre-push: WARNING: {advisory}", file=sys.stderr)
-        if report is not None and not handler.warns_only:
+        if report is not None:
             print(f"hooks-daemon pre-push: push refused. {report}", file=sys.stderr)
             return PRE_PUSH_REFUSED_EXIT
-        if report is not None:
-            print(f"hooks-daemon pre-push: WARNING (mode: warn): {report}", file=sys.stderr)
     # Last, and only for a push that goes ahead: the landing verdict above is
     # already given whatever happens here, and a refused push publishes nothing.
     _publish_stamped_plans(project_root, lines)

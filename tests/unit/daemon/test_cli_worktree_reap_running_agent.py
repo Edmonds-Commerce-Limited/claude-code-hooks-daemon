@@ -72,7 +72,33 @@ def _run(**overrides: object) -> int:
 @pytest.fixture
 def running(monkeypatch: pytest.MonkeyPatch) -> None:
     holds = RunningHolds(branches=frozenset({"agent-live", "agent-q"}), worktrees=frozenset())
-    monkeypatch.setattr(agent_ownership, "running_holds", lambda _untracked, _root=None: holds)
+    monkeypatch.setattr(agent_ownership, "read_running_holds", lambda _untracked, _root=None: holds)
+
+
+@pytest.fixture
+def unreadable_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agent_ownership, "read_running_holds", lambda _untracked, _root=None: None)
+
+
+def test_an_unreadable_queue_keeps_every_worktree(
+    unreadable_queue: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(reap=True)
+    out = capsys.readouterr().out
+    for name in ("agent-live", "agent-locked"):
+        line = next(line for line in out.splitlines() if name in line)
+        assert line.startswith("KEEP")
+    assert not any(line.startswith("REAPED") for line in out.splitlines())
+
+
+def test_an_unreadable_queue_prunes_no_orphan_branch(
+    unreadable_queue: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(reap_branches=True)
+    out = capsys.readouterr().out
+    line = next(line for line in out.splitlines() if "agent-q" in line)
+    assert not line.startswith("PRUNED")
+    assert "work queue" in line
 
 
 def test_a_running_queue_worktree_is_kept(

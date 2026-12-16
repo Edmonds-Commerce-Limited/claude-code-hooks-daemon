@@ -91,10 +91,17 @@ class TestSingleBranchMode:
         )
         assert result.decision == Decision.ALLOW
 
-    def test_an_exempt_name_is_not_refused(self, repo: Path) -> None:
+    @pytest.mark.parametrize("name", ["plans/meta", "develop"])
+    def test_a_reserved_name_is_judged_like_any_other(self, repo: Path, name: str) -> None:
         guard = _guard(repo, "single-branch")
         guard._branches = guard._branches.model_copy(update={"exempt": ["plans/*"]})
-        result = guard.handle(_bash("git branch plans/meta", repo))
+        result = guard.handle(_bash(f"git branch {name}", repo))
+        assert result.decision == Decision.DENY
+
+    def test_the_default_branch_is_not_refused(self, repo: Path) -> None:
+        _git(repo, "checkout", "-q", "--detach")
+        _git(repo, "branch", "-D", "main")
+        result = _guard(repo, "single-branch").handle(_bash("git branch main", repo))
         assert result.decision == Decision.ALLOW
 
     def test_resetting_an_existing_branch_is_not_a_creation(self, repo: Path) -> None:

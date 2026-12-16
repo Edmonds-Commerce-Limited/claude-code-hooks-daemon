@@ -213,7 +213,9 @@ class TestReport:
             text.index("Parked"),
         ]
         assert order == sorted(order)
-        assert "git push -u origin lost" in text
+        assert "git merge --no-ff lost" in text
+        assert "branch-reject request lost" in text
+        assert "git push" not in text
         assert "bin/hooks-daemon delete-branch merged-a" in text
         assert "branch -D" not in text
         assert "Open work: 3 of 10 (branches.wip.cap)" in text
@@ -289,7 +291,8 @@ class TestSessionSummary:
     def test_new_session_reports_everything(self, inventory: BranchInventory) -> None:
         text = "\n".join(branch_sweep.session_summary(inventory, _CONFIG, cap=10, new_session=True))
         assert "CONTAINED NOWHERE: lost" in text
-        assert "git push -u origin lost" in text
+        assert "git merge --no-ff lost" in text
+        assert "git push" not in text
         assert "1 merged branch" in text
         assert "bin/hooks-daemon branch-sweep" in text
         assert "Dormant: idle-pushed: advisory, 9d old" in text
@@ -366,6 +369,11 @@ class TestBehindDefault:
             _inventory(*records), _CONFIG, cap=10, new_session=True
         )
         assert not any("commits behind" in line for line in lines)
+
+    def test_a_park_carried_branch_far_behind_is_open_work_and_is_named(self) -> None:
+        far = _inventory(_record("carried", BranchState.PARK_CARRIED, behind=80))
+        lines = branch_sweep.session_summary(far, _CONFIG, cap=10, new_session=True)
+        assert any("Behind main: carried is 80 commits behind" in line for line in lines)
 
     def test_behind_lines_share_the_line_cap(self) -> None:
         many = [_record(f"b{i:02d}", BranchState.LIVE, behind=99) for i in range(30)]

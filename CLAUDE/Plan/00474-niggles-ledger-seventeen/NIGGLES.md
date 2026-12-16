@@ -11053,3 +11053,125 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. A clash forces a renumbering commit before a push and leaves cross-references wrong until it is fixed.
 
 **Status**: ⬜ Open. Wanted: a niggle number is reserved when it is written, against every remote branch's ledger (and a local reservation record for unpushed work), not only main's.
+
+### N966 — hooks that edit tool input may be judged differently once auto mode's built-in safety check ends
+
+**Source**: v3.80.0 Claude Code changelog review, 11 December 2026 (Plan 00474).
+
+**Evidence**: Claude Code 2.1.339 warns about what will change for hooks that edit tool input after auto mode's built-in safety check ends. `bash_safe_mode` returns `updatedInput` (it prepends a safety prelude to a sequenced command). Separately, the memory page now states a 40,000-character per-file warning size for a 200K context window, which the instruction contract does not yet carry as a fact.
+
+**Severity**: LOW. Nothing breaks today; the change lands when the server-side check replaces the built-in one.
+
+**Status**: ⬜ Open. Wanted: confirm `bash_safe_mode`'s edited command is still accepted in auto mode once the check ends, and add the per-file size as a G4 fact on the next contract refresh.
+
+### N963 — the daemon runs `gh` against a remote that is not on GitHub, and logs the expected failure as a traceback
+
+**Source**: Plan 00654 live run, 12 December 2026 (client fixture with a local bare remote).
+
+**Evidence**: with the project's only remote a local path, the fixture daemon ran `gh` itself twice: `forge_settings_advisor` at SessionStart, and branch hygiene's `gh pr list`. Both failed with "none of the git remotes configured for this repository point to a known GitHub host", and branch hygiene logged a full traceback at WARNING for that case (`CLAUDE/Plan/Completed/00654-single-branch-repo-mode/evidence/live-run-261212/`).
+
+**Severity**: LOW. Wasted subprocess calls on every session start and hygiene pass in a project hosted anywhere but GitHub, and a WARNING traceback that reads like a fault for a normal setup.
+
+**Status**: ⬜ Open. Wanted: the `gh` callers check the remote is a GitHub host before running `gh`, and a non-GitHub remote is a quiet skip (one DEBUG line), not a WARNING traceback.
+
+### N964 — in single-branch mode the stop guard counts the regenerated CLAUDE.md block as a dirty tree: should it?
+
+**Source**: Plan 00654 live run, 12 December 2026; worded as a question by the coordinator.
+
+**Evidence**: in `branches.mode: single-branch` the stop guard judges the default branch, and `_is_dirty` (`core/branch_stop_guard.py`) counts any `git status --porcelain` output. Plan 00660 makes the daemon write the regenerated guidance block into CLAUDE.md and never commit it (owner rule, issue #648). So after a regeneration on main, the stop guard asks the agent to commit CLAUDE.md, which recreates the generated-churn commits Plan 00660 stopped, only made by the agent instead of the daemon. Against that, 00660's own decision table (row "A home branch, `branches.mode: single-branch`") reads "Written, uncommitted; SessionStart says to commit it", so the stop guard's ask matches 00660 as written; the question is whether that row is what #648 intends.
+
+**Severity**: LOW to MEDIUM. Every regeneration in a single-branch project turns into an agent commit of generated content, against 00660's intent.
+
+**Status**: ⬜ Open, a question for the owner. Should a change confined to the generated `<hooksdaemon>` block count as dirty for the stop guard? Options: (a) yes, as today, so the agent commits it; (b) the stop guard ignores a diff confined to the generated block, so it stays uncommitted as in feature-branch mode; (c) something else 00660's owner prefers. No behaviour change before the v3.80.0 release (coordinator, 12 December 2026).
+
+### N965 — the plan index statistics drift from the tree: Completed is 3 over the folder count and Total lags the counter
+
+**Source**: review of PR 669 (the 00654 and 00660 archive), 12 December 2026.
+
+**Evidence**: `plan-qa --sweep`'s stats-recount gave Completed 552 on that branch, but the reviewer counted 549 `Completed/` folders on the branch and 547 on main, against main's stated 550: an offset of 3 that predates the PR. `Total Plans Created: 652` in the same section lags the `hooksdaemon.latestPlanNumber` counter, which is at 661 or above, and the folder-to-number reconciliation paragraph still sums the old figures.
+
+**Severity**: LOW. A reader can't trust the statistics, and each archiving commit copies the recount's number without a way to see that it disagrees with the tree.
+
+**Status**: ⬜ Open. Wanted: one counting rule shared by the stats-recount check and the README's stated method (decide whether the recount includes something the folder count does not), Total taken from the counter, and the reconciliation paragraph regenerated or dropped.
+
+### N971 — two test_run_test_matrix coverage tests fail on this dev host only
+
+**Source**: N957 work, 11 December 2026 (Plan 00474).
+
+**Evidence**: `tests/unit/qa/test_run_test_matrix.py::TestThePluginLoadsAfterCoverageStarts`: both `*_plugin_arguments_leave_import_time_code_measured` tests fail locally with ChildPytestError (the child pytest under `--cov` exits 3). They fail identically on an unchanged checkout of main (ad433acb4), and CI passes them. A November report (`subagent-reports/261124-pr250-ci-fix.md`) saw the same two failures and called them local-environment failures without recording a niggle.
+
+**Severity**: LOW. A known-red pair in a targeted local run teaches readers to discount real failures, and each new investigator re-derives that it is environmental.
+
+**Status**: ⬜ Open. Wanted: find what the child coverage run lacks on this host (interpreter, plugin or coverage config) and either fix it or skip with a stated reason that names the missing piece.
+
+### N972 — two niggles carry the number N944
+
+**Source**: agent-branch review for the v3.80.0 slate, 11 December 2026 (Plan 00474).
+
+**Evidence**: Main's ledger has N944 for the apply pass's per-entry liveness re-check. An unmerged agent branch from 9 December, which carries the release-command work now tracked in #658, adds a different N944 (the release command found anywhere in a message). Each branch took the next number from its own copy of the ledger, so neither saw the other's entry.
+
+**Severity**: LOW. A link or STATUS-INDEX row naming N944 is ambiguous, and a merge of that branch would put two headings with one anchor in the file.
+
+**Related**: N962 (the general cause: niggle numbers are reserved against main alone).
+
+**Status**: ⬜ Open. Wanted: a ledger number taken from one shared counter (as plan numbers are), or a commit-time check that refuses a duplicate N heading. The branch's own N944 is not to be merged: its work moves to #658.
+
+### N973 — the scratch sweep's apply pass stalls on a single entry
+
+**Source**: an authorised `housekeeping --run scratch-sweep-apply` run, 12 December 2026 (Plan 00474).
+
+**Evidence**: The run judged 12 entries of the main checkout's scratch root and deleted none. Its progress output showed 2 of 12 judged almost at once, then a long stall before the next line, which reported 5 of 12. The session-start inventory also reports walk deadlines reached on the same tree. The command outlived the shell tool's timeout and had to be followed as a background task.
+
+**Severity**: LOW. A routine cleanup outlives the usual command timeout, and its output gives no sign of which entry is slow.
+
+**Status**: ⬜ Open. Wanted: progress output that names any entry whose judgement runs long; then a fix for the slow judgement, likely a walk over a large tree with no deadline of its own.
+
+### N974 — the release-route record is as agent-writable as the state file it checks
+
+**Source**: review of #668 (Addresses #657), 12 December 2026 (Plan 00474).
+
+**Evidence**: Step 13 now compares the state file's `authorised_by` with `untracked/release-route`, which `.claude/skills/release/invoke.sh` writes on a fresh start. Nothing stops an agent writing that record with `Write`, `Edit` or a shell redirect, so the check holds by convention, not by enforcement.
+
+**Severity**: LOW. Forging the record is a deliberate deviation on top of the one the check already catches.
+
+**Status**: ⬜ Open. Wanted: a `write_protected_paths` entry for `untracked/release-route`, so only invoke.sh's own write reaches it.
+
+### N975 — a mistyped /release argument is refused without naming the closest valid one, and "auto" is refused
+
+**Source**: triage of #658 (the retired a4f065f0 branch's ideas), 12 December 2026 (Plan 00474).
+
+**Evidence**: Since #656, `parse_release_args` refuses `/release majro`, `/release 3.78`, `/release MINOR` and `/release accept-wip minor` with the same "unrecognised word" text, so #658's headline (a typo authorising an auto bump) no longer holds. Two asks remain. The refusal does not name the argument the human most likely meant (within two edits of a bump or mode, or a version missing its patch number). `/release auto` is refused, although "auto" is the release skill's own default and means the same as no bump.
+
+**Severity**: LOW. Every case refuses safely; the cost is one extra message from the human.
+
+**Status**: ✅ Done locally, to push after the v3.80.0 release. The refusal names the closest valid line (2edb0f8ad), and "auto" now parses as no bump, spelt exactly and standing alone as the bump; a near miss of it names "/release auto". Tests: TestAutoMeansNoBump.
+
+### N976 — a release line ending in a thinking emoji is accepted, while one ending in "?" is refused
+
+**Source**: triage of #658, 12 December 2026 (Plan 00474).
+
+**Evidence**: `/release minor?` is refused as a question, but `/release minor 🤔` and `/release minor :)` authorise a minor release, because only "?" and alphanumeric words count after the arguments. A thinking or questioning emoji says the same thing as "?".
+
+**Severity**: LOW. It takes a human to append the emoji to a line they otherwise typed as a command.
+
+**Status**: ✅ Done locally, to push after the v3.80.0 release. Decision, fail-closed: after the arguments only separator punctuation (. , ; : ! - and the en and em dashes) is accepted; an emoji, an emoticon such as ":)" or any other symbol refuses, naming the line to send. Tests: TestASymbolAfterTheArgumentsRefuses.
+
+### N977 — commits only a detached worktree holds go unflagged at stop, and worktree-reap removes them with the worktree once HEAD has moved off them
+
+**Source**: seat .2's w651 stack, 12 December 2026 (Plan 00474).
+
+**Evidence**: the w651 worktree was created detached, and seven commits (the #651 prune, N963 to N965 records, the surface-gate draft and the N964 hint) were made on that detached HEAD over several hours. Only the worktree's own HEAD reflog held them. The branch stop guard reported unpushed work on named branches only, so nothing flagged them, and they surfaced when the seat looked for the stack's branch. Branch hygiene did not cause it: the branch it removed that morning was a different, merged one. The commits are now held by a backup ref.
+
+**Severity**: HIGH (raised by the coordinator's reap check). Silent loss: `worktree-reap` judges a detached worktree by `rev-list <base>..HEAD` and `git cherry` alone and never reads its HEAD reflog. A worktree whose HEAD carries an unheld commit is kept (UNMERGED), but once HEAD moves back onto the base (a `checkout --detach main`), the same commit is held only by the reflog, and the verdict is reapable: `--reap` removes the worktree, its reflog goes with the record, and the commit is gone. Reproduced on a throwaway repo through `collect_worktree_states` and `reap_refusal_reason`: same commit, no ref holding it; "HEAD carries it" refused, "only the HEAD reflog holds it" REAPABLE. The reap runs only on an explicit `--reap`, not automatically. Not affected: the scratch sweep, which holds a detached worktree whose HEAD or any HEAD-reflog commit no shared ref holds (`scratch_worktree_release.py`, UNHELD_HEAD_HOLD and REFLOG_HOLD), and merged-worktree disposal, which needs a proven-merged branch.
+
+**Status**: 🔄 In progress. Half (1), the reaper, is merged as #678: `worktree-reap` keeps a detached worktree whose HEAD reflog alone holds a commit, or whose reflog is unreadable, through the scratch sweep's own `unheld_reflog_commit`. Half (2), the stop guard, is on `refs/backup/n977-stop-guard` for after the 3.80.0 release (Plan 00662 Task 3.4). It is advisory, because no touch record says whose a detached worktree is. Originally wanted, both: (1) `worktree-reap` refuses a detached worktree while any commit its HEAD reflog names is held by no shared ref, reusing the scratch sweep's reflog check rather than a second copy; (2) the stop guard (main thread and sub-agent) reports a worktree whose detached HEAD or HEAD reflog carries commits no branch or remote ref holds, and asks for a branch or backup ref before the stop.
+
+### N978 — work held only in `refs/backup/*` is invisible to the branch pools
+
+**Source**: coordinator review of seat .2's post-release split, 12 December 2026 (Plan 00474).
+
+**Evidence**: during the 3.80.0 freeze, seat .2 held four finished units (Plan 00662 Phase 3) as `refs/backup/*` refs on origin instead of local branches, because unpushed local branches hold the stop and the parked pool was at its cap. Branch hygiene, the pools and the stop guard read `refs/heads` and `refs/remotes` only (`_held_by_remote` scans `refs/remotes/`), so that work counts toward no pool and is named by no stop. The namespace was picked for that reason: hygiene doesn't read it as a holder. It is also a way round the open-pool cap.
+
+**Severity**: LOW (no loss: the refs hold the commits on origin; the gap is in accounting, not safety).
+
+**Status**: ⬜ Open. Decide whether `refs/backup/*` counts toward a pool (the open pool, or a backup pool with its own cap and age), and whether the stop guard names an agent's own backup refs as work still to land. Until then, the convention is to delete each backup ref as soon as its unit becomes a pull request (Plan 00662 Task 3.5).

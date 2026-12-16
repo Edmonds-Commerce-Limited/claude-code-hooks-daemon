@@ -1,0 +1,7 @@
+2026-12-12 02:09:48,217 [INFO] claude_code_hooks_daemon.daemon.controller: Agent assets: hooks-daemon-branch-reject-reviewer already at v1.2.1 (kept)
+2026-12-12 02:09:48,217 [INFO] claude_code_hooks_daemon.daemon.controller: Agent assets: hooks-daemon-branch-reject-decider already at v1.1.0 (kept)
+2026-12-12 02:09:48,234 [INFO] claude_code_hooks_daemon.daemon.controller: pre-push hook: present
+2026-12-12 02:10:12,290 [WARNING] claude_code_hooks_daemon.core.branch_hygiene_runner: branch hygiene: the open pull requests could not be read; every branch is kept: gh exited 1: none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`
+  File "/workspace/untracked/dummy-client-repo/.claude/hooks-daemon/src/claude_code_hooks_daemon/core/branch_hygiene_runner.py", line 138, in sweep_handed_over
+  File "/workspace/untracked/dummy-client-repo/.claude/hooks-daemon/src/claude_code_hooks_daemon/core/branch_handover.py", line 403, in open_pr_branches
+2026-12-12 02:11:32,287 [WARNING] claude_code_hooks_daemon.handlers.worktree_remove.worktree_remove_handler: worktree_remove: agent-live00654-2290bad6 (made by WorktreeCreate): Deleted branch(es): agent-live00654-2290bad6; Commands:;   git branch agent-live00654-2290bad6 48fbb62164af44d529b3a050aca9fcb2b611c88f

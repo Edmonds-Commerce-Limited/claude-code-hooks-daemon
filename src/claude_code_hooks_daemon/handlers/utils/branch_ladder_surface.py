@@ -12,6 +12,7 @@ Context only: nothing in this mixin denies, and a failure of any kind is silence
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,8 @@ class BranchLadderSurface:
         self._project_root_override: Path | None = None
         self._throttle: LadderThrottle = SESSION_THROTTLE
         self._cache: PressureCache = PRESSURE_CACHE
+        # The pool reader: the live ladder by default; a test may set a fixed one.
+        self._notice_reader: Callable[..., list[str]] = ladder_notice
         self._due: list[str] = []
 
     def _project_root(self) -> Path:
@@ -61,7 +64,7 @@ class BranchLadderSurface:
         self._due = []
         try:
             session = hook_input.get(HookInputField.SESSION_ID)
-            self._due = ladder_notice(
+            self._due = self._notice_reader(
                 self._project_root(),
                 self._branches,
                 session_id=session if isinstance(session, str) else None,

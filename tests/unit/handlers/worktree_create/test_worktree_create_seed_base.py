@@ -22,6 +22,8 @@ from claude_code_hooks_daemon.handlers.worktree_create import worktree_create_ha
 from claude_code_hooks_daemon.handlers.worktree_create.worktree_create_handler import (
     WorktreeCreateHandler,
 )
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -167,7 +169,7 @@ def test_seed_from_head_keeps_the_local_head_and_never_fetches(repo: Path) -> No
     handler = WorktreeCreateHandler()
     handler._seed_from = "head"
     seen: list[tuple[str, ...]] = []
-    real = wch.run_git
+    real = run_git
 
     def spy(cwd: Path, *args: str, **kwargs: Any) -> Any:
         seen.append(args)
@@ -219,16 +221,31 @@ def test_unresolvable_default_falls_back_and_warns(repo: Path) -> None:
     assert "default branch" in result.guidance
 
 
-def test_fetch_is_bounded_by_the_seed_fetch_timeout(repo: Path) -> None:
+def _fetch_timeouts_at_load(repo: Path, load: float) -> list[float]:
+    """The timeouts the seed fetch ran with when the host load average is ``load`` on one CPU."""
     seen: list[tuple[tuple[str, ...], float]] = []
-    real = wch.run_git
+    real_run_git = run_git
+    real_scaled = scaled_timeout
 
     def spy(cwd: Path, *args: str, timeout: float = 0, **kwargs: Any) -> Any:
         seen.append((args, timeout))
-        return real(cwd, *args, timeout=timeout, **kwargs)
+        return real_run_git(cwd, *args, timeout=timeout, **kwargs)
 
-    with patch.object(wch, "run_git", spy):
+    def fixed_load(base: float, ceiling: float) -> float:
+        return real_scaled(base, ceiling, load_averages=(load, load, load), cpu_count=1)
+
+    with patch.object(wch, "run_git", spy), patch.object(wch, "scaled_timeout", fixed_load):
         WorktreeCreateHandler().handle(_input(repo))
-    fetches = [timeout for args, timeout in seen if args and args[0] == "fetch"]
+    return [timeout for args, timeout in seen if args and args[0] == "fetch"]
+
+
+def test_fetch_timeout_on_an_idle_host_is_the_seed_fetch_base(repo: Path) -> None:
+    fetches = _fetch_timeouts_at_load(repo, 0.0)
     assert fetches
-    assert all(0 < timeout <= Timeout.GIT_WORKTREE_SEED_FETCH for timeout in fetches)
+    assert all(timeout == Timeout.GIT_WORKTREE_SEED_FETCH for timeout in fetches)
+
+
+def test_fetch_timeout_under_heavy_load_is_capped_at_the_seed_deadline(repo: Path) -> None:
+    fetches = _fetch_timeouts_at_load(repo, 1000.0)
+    assert fetches
+    assert all(timeout == Timeout.GIT_WORKTREE_SEED_BASE for timeout in fetches)

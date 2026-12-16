@@ -59,12 +59,12 @@ def slugify(name: str) -> str:
 def _short_hash(name: str | None, prompt_id: str | None, session_id: str | None) -> str:
     """Return a short, stable hex hash of the identifying fields.
 
-    MD5 is used for a short directory-identifier only, never for security
-    (``usedforsecurity=False``). Distinct ``(name, prompt_id, session_id)`` tuples
-    yield distinct suffixes so two identically-named agents never collide.
+    A truncated SHA-256: a short directory identifier, not a security boundary.
+    Distinct ``(name, prompt_id, session_id)`` tuples yield distinct suffixes so
+    two identically-named agents never collide.
     """
     material = "|".join(part or "" for part in (name, prompt_id, session_id))
-    digest = hashlib.md5(material.encode("utf-8"), usedforsecurity=False)
+    digest = hashlib.sha256(material.encode("utf-8"))
     return digest.hexdigest()[:HASH_SUFFIX_LENGTH]
 
 
