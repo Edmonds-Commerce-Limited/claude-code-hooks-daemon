@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shlex
+import string
 import subprocess  # nosec B404 - argv only, never a shell
 import time
 from collections.abc import Callable
@@ -336,7 +337,10 @@ def _parse_grant_line(line: str) -> Grant:
 def _is_withdraw_line(line: str) -> bool:
     """True for ``/release withdraw`` followed by nothing but punctuation."""
     tokens = line.split()
-    if len(tokens) < 2 or tokens[1] != _WITHDRAW_WORD:
+    if len(tokens) < 2:
+        return False
+    word = tokens[1].rstrip(string.punctuation)
+    if word != _WITHDRAW_WORD:
         return False
     return not any(any(char.isalnum() for char in token) for token in tokens[2:])
 
