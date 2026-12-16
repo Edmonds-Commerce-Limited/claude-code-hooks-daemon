@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -438,7 +438,8 @@ def decide_deletions(
     check = live_check or _process_live_check
     batch = set(names)
     deadline = clock() + budget
-    return {
+    wording: dict[str, Callable[[], str | None]] = {}
+    decisions = {
         name: _decide_one(
             repo,
             config,
@@ -458,9 +459,19 @@ def decide_deletions(
             ignore_checkouts=ignore_checkouts,
             deadline=deadline,
             clock=clock,
+            wording=wording,
         )
         for name in names
     }
+    # Second pass: every verdict is made. Wording may only use the time that is left, and
+    # never re-decides: the refusal text alone changes.
+    for name, search in wording.items():
+        if clock() >= deadline:
+            break
+        in_batch = search()
+        if in_batch is not None:
+            decisions[name] = replace(decisions[name], refusal=_batch_holder_reason(name, in_batch))
+    return decisions
 
 
 def _stale_default_note(
@@ -510,6 +521,7 @@ def _decide_one(
     ignore_checkouts: bool = False,
     deadline: float,
     clock: Callable[[], float],
+    wording: dict[str, Callable[[], str | None]],
 ) -> DeleteDecision:
     never = never_a_candidate(name, config, default)
     if never is not None:
@@ -606,6 +618,25 @@ def _decide_one(
         logger.info("branch delete decision: %s", decision.proof_detail())
         return decision
     if proof is None:
+        if live_tips is not None and default_note is None and len(batch) > 1:
+            # Wording only: searched after every verdict is made, on the time left over.
+            tips = live_tips
+            wording[name] = lambda: _batch_holder(
+                repo,
+                config,
+                name,
+                tip,
+                default_ref,
+                batch,
+                tracking,
+                tips,
+                scope,
+                prefix,
+                held_names,
+                default_fresh and default_note is None,
+                deadline,
+                clock,
+            )
         return DeleteDecision(
             name=name,
             allowed=False,
@@ -967,6 +998,57 @@ def _search_holders(
     return None
 
 
+def _batch_holder(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    default_ref: str,
+    batch: Collection[str],
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str],
+    scope: Scope,
+    prefix: str,
+    held_names: Collection[str],
+    superseded_possible: bool,
+    deadline: float,
+    clock: Callable[[], float],
+) -> str | None:
+    """The name of this run that holds ``name``'s work, or None.
+
+    Only worded into a refusal, never a proof: it re-runs the two holder searches without
+    excluding the batch (``batch=()``), reusing :func:`_holder` and :func:`_superseded`,
+    and keeps a holder only when it is a name of this run. A holder outside the run would
+    already have proven the branch.
+    """
+    if name in held_names:
+        # A checked-out branch is proven only by a declared line; its own refusal says so.
+        return None
+    found = _holder(repo, config, name, tip, scope, prefix, (), tracking, live_tips)
+    if found is not None and found in batch:
+        return found
+    if not superseded_possible:
+        return None
+    try:
+        held = _superseded(
+            repo, config, name, tip, default_ref, (), tracking, live_tips, scope, deadline, clock
+        )
+    except SupersededOutOfTime:
+        return None
+    if held is None:
+        return None
+    return next((b for b in held.branches if b in batch), None)
+
+
+def _batch_holder_reason(name: str, holder: str) -> str:
+    """The refusal for a name held only by another name of the same run."""
+    return (
+        f"{name} is held by {holder}, which is in this same run; a branch and its only "
+        f"holder are never deleted together: delete {name} on its own and keep {holder}, "
+        "or keep both"
+    )
+
+
 def _unproven_reason(
     name: str,
     scope: Scope,
@@ -981,7 +1063,8 @@ def _unproven_reason(
     if scope is Scope.REMOTE:
         return (
             f"{name} is neither merged into the default nor held by a declared "
-            "integration line or release/* branch"
+            "integration line or release/* branch, nor are all its commits held as "
+            "patch-equivalents on other remote branches"
         )
     others = "; the other branches of this run never hold it" if len(batch) > 1 else ""
     return f"{name} is neither merged into the default nor held by a live remote branch{others}"

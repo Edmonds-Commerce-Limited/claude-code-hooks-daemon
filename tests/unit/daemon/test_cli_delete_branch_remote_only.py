@@ -93,6 +93,33 @@ def test_an_unproven_branch_is_refused_with_exit_one(
     assert "refs/heads/novel" in _heads(clone)
 
 
+def test_a_batch_refusal_names_the_holder_in_the_same_run(
+    clone: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """backup-2 carries backup-1's work as a cherry-pick, so the pair is refused together (#779)."""
+    run_git(clone, "checkout", "-q", "-b", "backup-1", "main")
+    (clone / "x.txt").write_text("x\n", encoding="utf-8")
+    run_git(clone, "add", "x.txt")
+    run_git(clone, "commit", "-m", "x")
+    run_git(clone, "push", "-u", "origin", "backup-1")
+    run_git(clone, "checkout", "-q", "-b", "backup-2", "main")
+    (clone / "y.txt").write_text("y\n", encoding="utf-8")
+    run_git(clone, "add", "y.txt")
+    run_git(clone, "commit", "-m", "y")
+    run_git(clone, "cherry-pick", "main..backup-1")
+    run_git(clone, "push", "-u", "origin", "backup-2")
+    run_git(clone, "checkout", "-q", "main")
+    run_git(clone, "fetch", "origin")
+    assert cmd_delete_branch(_args(clone, ["backup-1", "backup-2"])) == _EXIT_REFUSED
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    assert "delete backup-1 on its own and keep backup-2" in text
+    assert "refs/heads/backup-1" in _heads(clone)
+    capsys.readouterr()
+    assert cmd_delete_branch(_args(clone, ["backup-1"])) == 0
+    assert "refs/heads/backup-1" not in _heads(clone)
+
+
 def test_protected_ref_has_no_meaning_here_and_is_a_usage_error(clone: Path) -> None:
     assert cmd_delete_branch(_args(clone, ["dup"], protected_ref="main")) == _EXIT_USAGE
     assert "refs/heads/dup" in _heads(clone)
