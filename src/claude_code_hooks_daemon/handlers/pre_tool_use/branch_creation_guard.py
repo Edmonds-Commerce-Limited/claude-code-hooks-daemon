@@ -112,7 +112,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="Work that is started and never finished piles up as branches nobody "
             "returns to; the cap makes an agent finish before it starts",
             fix=f"Finish (merge) one of the listed branches, {POOL_PARK_CLAUSE}, or delete it "
-            f"({POOL_DELETE_CONDITION}); only then start new work",
+            f"({POOL_DELETE_CONDITION}); only then start new work. {VALID_ROUTES}",
             verbose=(
                 "WHY:\n"
                 "  Every open branch is work someone must finish, park or delete.\n"
@@ -129,7 +129,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="A branch nobody has touched for weeks is work that is being forgotten; "
             "new work waits until each one is finished, parked or deleted",
             fix=f"Merge it, {POOL_PARK_CLAUSE} (`hooks-daemon branch-park <name> --reason ...`), "
-            f"or `delete-branch` it ({POOL_DELETE_CONDITION})",
+            f"or `delete-branch` it ({POOL_DELETE_CONDITION}). {VALID_ROUTES}",
             verbose=(
                 "WHY:\n"
                 "  Dormancy ages a branch from its tip's commit date. Parked and merged\n"
@@ -143,7 +143,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="Parking is a pause, not a place to leave work for ever; an un-cleared "
             "park is dormant work with a reason attached",
             fix=f"Merge it, `branch-park <name> --clear`, delete it ({POOL_DELETE_CONDITION}), "
-            "or re-park it with a NEW reason (a same-reason re-park is refused)",
+            f"or re-park it with a NEW reason (a same-reason re-park is refused). {VALID_ROUTES}",
             verbose=(
                 "WHY:\n"
                 "  A park commit ages the branch from the day it was written. The list\n"
@@ -159,7 +159,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "reason, so merged branches never pile up unexplained",
             fix="Run the `branch-sweep --clean` line below (it deletes only what its proof shows "
             f"loses nothing; a branch it will not delete goes through `{VOTE_REQUEST_LINE}`; "
-            "your own assertion never counts), or keep a branch with `branch-keep <name> --reason ...`",
+            "your own assertion never counts), or keep a branch with "
+            f"`branch-keep <name> --reason ...`. {VALID_ROUTES}",
             verbose=(
                 "WHY:\n"
                 "  An unkept merged branch is stale from day 0; a keep lapses after\n"

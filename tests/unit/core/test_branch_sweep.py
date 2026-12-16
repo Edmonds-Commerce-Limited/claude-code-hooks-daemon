@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE, VALID_ROUTES
 from claude_code_hooks_daemon.core import branch_sweep
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
 from claude_code_hooks_daemon.core.branch_inventory import (
@@ -308,6 +308,7 @@ class TestSessionSummary:
     def test_over_cap_is_reported(self, inventory: BranchInventory) -> None:
         text = "\n".join(branch_sweep.session_summary(inventory, _CONFIG, cap=3, new_session=True))
         assert "Open work: 3 of 3" in text
+        assert VALID_ROUTES in text
 
     def test_output_is_capped(self) -> None:
         many = [

@@ -131,5 +131,4 @@ def test_the_parked_pool_refusal_and_preflight_report_list_the_routes(tmp_path: 
 )
 def test_no_rule_fix_offers_a_destructive_route(rule_id: str) -> None:
     by_id = {rule.rule_id: rule for rule in BranchCreationGuardHandler().get_rules()}
-    for word in FORBIDDEN:
-        assert word not in by_id[rule_id].fix
+    _assert_routes(by_id[rule_id].fix)
