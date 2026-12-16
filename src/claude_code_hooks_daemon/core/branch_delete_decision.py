@@ -395,7 +395,7 @@ def decide_deletions(
         live_default = live_tips.get(default)
         default_fresh = default_tip is not None and live_default == default_tip
         if not default_fresh:
-            default_note = _stale_default_note(config.remote, default, live_default)
+            default_note = _stale_default_note(config.remote, default, live_default, default_tip)
     if live_tips is None and scope is Scope.REMOTE:
         return {name: _refuse(name, "the remote could not be read live") for name in names}
     check = live_check or _process_live_check
@@ -423,15 +423,19 @@ def decide_deletions(
     }
 
 
-def _stale_default_note(remote: str, default: str, live_default: str | None) -> str:
+def _stale_default_note(
+    remote: str, default: str, live_default: str | None, tracking_default: str | None
+) -> str:
     """Why the default proof was skipped: the tracking copy is not the live default.
 
     Never a proof: a stale tracking ref proves nothing, so this only words the refusal.
     """
     if live_default is None:
+        return f"{remote} has no live {default}, so the default proof was skipped"
+    if tracking_default is None:
         return (
-            f"the live tip of {default} could not be read from {remote}, "
-            "so the default proof was skipped"
+            f"there is no local copy of {remote}/{default}, so the default proof was "
+            f"skipped; run `git fetch {remote}` and retry"
         )
     return (
         f"{remote}/{default} has moved since the last fetch, so the default proof was "

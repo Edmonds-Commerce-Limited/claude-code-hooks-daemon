@@ -92,9 +92,8 @@ def test_a_genuinely_unmerged_branch_keeps_the_never_merged_text(world: World) -
     assert "since the last fetch" not in (verdict.refusal or "")
 
 
-def test_an_unreadable_live_default_has_its_own_text(world: World) -> None:
+def test_a_default_missing_from_the_live_heads_has_its_own_text(world: World) -> None:
     world.branch("done", "main", "a.txt")
-    git(world.work, "remote", "set-url", "origin", str(world.root / "missing.git"))
     verdict = decide_deletions(
         world.work,
         BranchesConfig(),
@@ -106,5 +105,34 @@ def test_an_unreadable_live_default_has_its_own_text(world: World) -> None:
         refusals=(),
     )["done"]
     assert not verdict.allowed
-    assert "could not be read" in (verdict.refusal or "")
+    assert "origin has no live main" in (verdict.refusal or "")
     assert _NEVER_MERGED not in (verdict.refusal or "")
+
+
+def test_no_local_copy_of_the_default_says_so(world: World) -> None:
+    world.branch("done", "main", "a.txt")
+    git(world.work, "update-ref", "-d", "refs/remotes/origin/main")
+    verdict = _decide(world, ["done"])["done"]
+    assert not verdict.allowed
+    assert "no local copy of origin/main" in (verdict.refusal or "")
+    assert "git fetch origin" in (verdict.refusal or "")
+    assert "has moved" not in (verdict.refusal or "")
+
+
+def test_the_configured_remote_name_is_in_the_text(world: World) -> None:
+    world.branch("done", "main", "a.txt")
+    _merge_behind_the_clones_back(world, "done")
+    git(world.work, "remote", "rename", "origin", "upstream")
+    config = BranchesConfig(remote="upstream")
+    verdict = decide_deletions(
+        world.work,
+        config,
+        "main",
+        ["done"],
+        scope=Scope.LOCAL,
+        live_tips=live_heads(world.work, "upstream"),
+        live_check=lambda _branch, _tree: None,
+        refusals=(),
+    )["done"]
+    assert "upstream/main has moved since the last fetch" in (verdict.refusal or "")
+    assert "git fetch upstream" in (verdict.refusal or "")
