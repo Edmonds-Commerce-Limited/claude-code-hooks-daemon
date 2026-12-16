@@ -539,6 +539,11 @@ class TestCreateDenyBeatsPushLookup:
         assert result.decision == Decision.DENY
         assert gh.calls == []
 
+    def test_unconditional_deny_offers_an_open_release_branch(self, tmp_path: Path) -> None:
+        """Finished, reviewed work may go into an open release/* line in either mode."""
+        result = _unconditional(FakeGh([]), tmp_path).handle(_input(self.COMMAND, tmp_path))
+        assert "open release/* branch, merge it there" in (result.reason or "")
+
     def test_conditional_push_failure_does_not_override_create_deny(self, tmp_path: Path) -> None:
         result = _handler(PushOffline([BUSY_TICKET])).handle(_input(self.COMMAND, tmp_path))
         assert result.decision == Decision.DENY
