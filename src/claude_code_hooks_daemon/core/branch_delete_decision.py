@@ -703,6 +703,51 @@ def _cherry(repo: Path, upstream: str, tip: str) -> tuple[set[str], set[str]] | 
     return marked["+"], marked["-"]
 
 
+def _verbatim_ids(repo: Path, commits: Collection[str]) -> dict[str, str] | None:
+    """Each non-merge commit's whitespace-exact patch id; None when git cannot say.
+
+    ``git cherry`` strips whitespace before comparing, which is a real change in Python or
+    YAML, so equivalence is confirmed with ``git patch-id --verbatim`` (git >= 2.40).
+    """
+    if not commits:
+        return {}
+    diffs = run_git(
+        repo,
+        "diff-tree",
+        "--stdin",
+        "--root",
+        "-p",
+        timeout=Timeout.GIT_CONTEXT,
+        stdin_text="".join(f"{sha}\n" for sha in sorted(commits)),
+    )
+    if diffs.returncode != 0:
+        return None
+    done = run_git(
+        repo, "patch-id", "--verbatim", timeout=Timeout.GIT_CONTEXT, stdin_text=diffs.stdout
+    )
+    if done.returncode != 0:
+        return None
+    ids: dict[str, str] = {}
+    for line in done.stdout.splitlines():
+        patch_id, _, sha = line.partition(" ")
+        if patch_id and sha:
+            ids[sha.strip()] = patch_id
+    return ids
+
+
+def _inexact(repo: Path, ref: str, tip: str, equivalent: set[str]) -> set[str]:
+    """The ``-`` commits with no whitespace-exact counterpart in ``tip..ref``; all on doubt."""
+    if not equivalent:
+        return set()
+    theirs = _rev_list(repo, "--no-merges", ref, f"^{tip}")
+    ours = _verbatim_ids(repo, equivalent)
+    held = None if theirs is None else _verbatim_ids(repo, theirs)
+    if ours is None or held is None:
+        return set(equivalent)
+    exact = set(held.values())
+    return {sha for sha in equivalent if ours.get(sha) not in exact}
+
+
 def _local_tags(repo: Path) -> dict[str, str]:
     """Every local tag at the commit it points to (annotated tags peeled)."""
     listing = run_git(
@@ -739,9 +784,12 @@ def _superseded(
     removable, because as long as the work survives somewhere removing the branch is not
     destructive. Every commit of ``tip`` that the remote default lacks must be
     patch-equivalent (``git cherry <ref> <tip>`` marks it ``-``) to a commit on a
-    surviving ref, the work being split across several refs when need be.
+    surviving ref, the work being split across several refs when need be. ``git cherry``
+    ignores whitespace, so each ``-`` commit must also match a commit of the holder under
+    ``git patch-id --verbatim``; where that cannot be shown the commit is unheld.
 
-    A surviving ref is a branch of the remote or a tag on the remote, never ``name``
+    A surviving ref is a branch of the remote (or, for a local delete only, a tag on the
+    remote: a tag is not re-read live before a remote delete), never ``name``
     itself, never a name of this removal pass (so two branches holding each other's work
     clear neither: the proof is not circular), and never a local-only ref. Its local copy
     must equal its live tip, the same live-versus-tracking rule the other proofs use. The
@@ -770,7 +818,8 @@ def _superseded(
     candidates: list[tuple[str, str, str | None]] = [
         (f"{prefix}{h}", f"{config.remote}/{h}", h) for h in names
     ]
-    tags = read_live_tags(repo, config.remote)
+    # A tag is never re-read live before a remote delete, so only a local delete counts one.
+    tags = read_live_tags(repo, config.remote) if scope is Scope.LOCAL else None
     if tags is not None:
         local = _local_tags(repo)
         candidates += [
@@ -787,10 +836,12 @@ def _superseded(
         if verdict is None or unheld is None:
             continue
         plus, equivalent = verdict
+        equivalent = equivalent - _inexact(repo, ref, tip, equivalent)
         covered = remaining & equivalent
         if scope is Scope.LOCAL:
             # A local delete also accepts a commit the holder contains by identity.
-            covered = (remaining - plus) | (loose_merges - unheld)
+            unequal = verdict[1] - equivalent
+            covered = (remaining - plus - unequal) | (loose_merges - unheld)
         if not covered:
             continue
         remaining -= covered

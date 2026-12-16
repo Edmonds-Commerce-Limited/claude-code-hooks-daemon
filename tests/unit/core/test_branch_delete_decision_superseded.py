@@ -78,13 +78,83 @@ def test_two_branches_holding_each_others_work_in_one_pass_clear_neither(world: 
     assert world.decide(["feat"])["feat"].proof == "superseded"
 
 
-def test_one_unique_commit_without_an_equivalent_refuses(world: World) -> None:
+def _commit_text(world: World, filename: str, text: str) -> None:
+    """Commit ``filename`` holding exactly ``text`` on the checked-out branch."""
+    (world.work / filename).write_text(text)
+    git(world.work, "add", filename)
+    git(world.work, "commit", "-m", f"add {filename}")
+
+
+def _whitespace_variant(world: World, holder_text: str) -> None:
+    """``feat`` adds ``a.py`` with a 4-space body; ``other`` adds it as ``holder_text``."""
+    git(world.work, "checkout", "-b", "feat", "main")
+    _commit_text(world, "a.py", "if x:\n    y\n")
+    git(world.work, "push", "-u", "origin", "feat")
+    git(world.work, "checkout", "-b", "other", "main")
+    _commit_text(world, "a.py", holder_text)
+    git(world.work, "push", "-u", "origin", "other")
+    git(world.work, "checkout", "main")
+
+
+@pytest.mark.parametrize("scope", [Scope.LOCAL, Scope.REMOTE])
+def test_a_commit_differing_only_in_whitespace_is_not_equivalent(
+    world: World, scope: Scope
+) -> None:
+    _whitespace_variant(world, "if x:\n  y\n")
+    verdict = world.decide(["feat"], scope)["feat"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+@pytest.mark.parametrize("scope", [Scope.LOCAL, Scope.REMOTE])
+def test_a_byte_identical_pick_is_still_equivalent(world: World, scope: Scope) -> None:
+    git(world.work, "checkout", "-b", "feat", "main")
+    _commit_text(world, "a.py", "if x:\n    y\n")
+    git(world.work, "push", "-u", "origin", "feat")
+    _hold(world, "other", "feat")
+    verdict = world.decide(["feat"], scope)["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert verdict.proof == "superseded"
+
+
+def _tag_holds(world: World, *, also_branch: bool) -> None:
+    """``feat``'s work is carried by tag ``v1`` and, when asked, by branch ``other``."""
+    world.branch("feat", "main", "a.txt")
+    git(world.work, "checkout", "-b", "scratch", "main")
+    world.commit("scratch-own.txt")
+    git(world.work, "cherry-pick", "main..feat")
+    git(world.work, "tag", "-a", "-m", "release", "v1")
+    git(world.work, "push", "origin", "v1")
+    if also_branch:
+        git(world.work, "push", "origin", "scratch:other")
+    git(world.work, "checkout", "main")
+    git(world.work, "branch", "-D", "scratch")
+
+
+def test_a_remote_proof_never_rests_on_a_tag(world: World) -> None:
+    _tag_holds(world, also_branch=False)
+    verdict = world.decide(["feat"], Scope.REMOTE)["feat"]
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_a_remote_proof_held_by_a_branch_and_a_tag_anchors_only_the_branch(
+    world: World,
+) -> None:
+    _tag_holds(world, also_branch=True)
+    verdict = world.decide(["feat"], Scope.REMOTE)["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert verdict.holders == ("origin/other",)
+
+
+@pytest.mark.parametrize("scope", [Scope.LOCAL, Scope.REMOTE])
+def test_one_unique_commit_without_an_equivalent_refuses(world: World, scope: Scope) -> None:
     world.branch("feat", "main", "a.txt", "b.txt")
     git(world.work, "checkout", "-b", "other", "main")
     git(world.work, "cherry-pick", "feat~1")
     git(world.work, "push", "-u", "origin", "other")
     git(world.work, "checkout", "main")
-    verdict = world.decide(["feat"])["feat"]
+    verdict = world.decide(["feat"], scope)["feat"]
     assert not verdict.allowed
     assert verdict.unproven
 
@@ -161,7 +231,8 @@ def test_a_tag_that_exists_only_locally_does_not_hold_the_work(world: World) -> 
     assert not world.decide(["feat"])["feat"].allowed
 
 
-def test_a_merge_commit_the_holder_lacks_refuses(world: World) -> None:
+@pytest.mark.parametrize("scope", [Scope.LOCAL, Scope.REMOTE])
+def test_a_merge_commit_the_holder_lacks_refuses(world: World, scope: Scope) -> None:
     world.branch("side", "main", "s.txt")
     world.branch("feat", "main", "a.txt")
     git(world.work, "checkout", "feat")
@@ -173,7 +244,7 @@ def test_a_merge_commit_the_holder_lacks_refuses(world: World) -> None:
     git(world.work, "checkout", "main")
     git(world.work, "branch", "-D", "side")
     git(world.work, "push", "origin", "--delete", "side")
-    verdict = world.decide(["feat"])["feat"]
+    verdict = world.decide(["feat"], scope)["feat"]
     assert not verdict.allowed
     assert verdict.unproven
 
