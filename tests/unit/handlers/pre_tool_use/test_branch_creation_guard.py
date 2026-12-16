@@ -37,6 +37,7 @@ from claude_code_hooks_daemon.core.branch_reject import (
     prompt_digest,
 )
 from claude_code_hooks_daemon.core.branch_reject_markers import REVIEWER_AGENT_TYPE
+from claude_code_hooks_daemon.core.dispatch_write_capability import dispatch_may_create_branch
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
@@ -749,5 +750,22 @@ class TestRemovalVoteDispatchOverTheCap:
         self, handler: BranchCreationGuardHandler, vote_repo: Path
     ) -> None:
         event = self._dispatch(vote_repo, "do some work", "unlisted-writer")
+        assert handler.matches(event) is True
+        assert handler.handle(event).decision == Decision.DENY
+
+    def test_the_vote_dispatch_is_still_branch_creating_by_its_declared_bash(
+        self, vote_repo: Path
+    ) -> None:
+        """The exemption is the guard's; what a declared Bash counts as is unchanged."""
+        _nonce, prompt = self._request(vote_repo)
+        event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
+        assert dispatch_may_create_branch(event, vote_repo) is True
+
+    def test_an_ordinary_bash_bearing_dispatch_stays_capped(
+        self, handler: BranchCreationGuardHandler, vote_repo: Path
+    ) -> None:
+        agent = vote_repo / ".claude" / "agents" / "bash-worker.md"
+        agent.write_text("---\nname: bash-worker\ntools: Read, Bash\n---\nbody\n")
+        event = self._dispatch(vote_repo, "do some work", "bash-worker")
         assert handler.matches(event) is True
         assert handler.handle(event).decision == Decision.DENY
