@@ -7,6 +7,7 @@ cap counts as it always did, and the count is kept per remote scope.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from claude_code_hooks_daemon.config.models import (
     BranchRejectConfig,
     BranchWipConfig,
 )
+from claude_code_hooks_daemon.core.branch_creation import LABELS_RELATIVE_PATH
 from claude_code_hooks_daemon.core.branch_reject import (
     ConsumedRecord,
     LedgerLine,
@@ -268,6 +270,8 @@ def over_cap(repo: Path) -> BranchesConfig:
     """A real repository whose open pool (``feat`` and three more) is over a cap of 1."""
     _make_branches(repo, 3)
     _park_branch(repo, "parked")
+    (repo / LABELS_RELATIVE_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (repo / LABELS_RELATIVE_PATH).write_text("{}", encoding="utf-8")
     return BranchesConfig(default="main", wip=BranchWipConfig(cap=1))
 
 
@@ -311,6 +315,36 @@ class TestTheRealPoolReader:
         reader = open_pool_reader(repo, over_cap)
         assert reader("old0", "") is None
         assert reader("old0", "origin") is None
+        assert reader("old1", "") is not None
+
+    def test_a_missing_labels_snapshot_leaves_the_removal_counted(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
+        (repo / LABELS_RELATIVE_PATH).unlink()
+        assert open_pool_reader(repo, over_cap)("old0", "") is None
+
+    def test_an_unreadable_labels_snapshot_leaves_the_removal_counted(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
+        (repo / LABELS_RELATIVE_PATH).write_text("not json", encoding="utf-8")
+        assert open_pool_reader(repo, over_cap)("old0", "") is None
+
+    def test_a_present_empty_labels_snapshot_is_read(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
+        assert (repo / LABELS_RELATIVE_PATH).read_text(encoding="utf-8") == "{}"
+        assert open_pool_reader(repo, over_cap)("old0", "") is not None
+
+    def test_a_present_labels_snapshot_decides_the_pool_of_a_branch(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
+        """A label that marks a branch cleanable takes it out of the open pool."""
+        (repo / LABELS_RELATIVE_PATH).write_text(
+            json.dumps({"old0": {"group": "merged", "local_tip": _tip(repo, "old0")}}),
+            encoding="utf-8",
+        )
+        reader = open_pool_reader(repo, over_cap)
+        assert reader("old0", "") is None
         assert reader("old1", "") is not None
 
     def test_an_unreadable_repository_leaves_the_removal_counted(

@@ -25,7 +25,7 @@ from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     WorkGroup,
-    read_labels,
+    labels_snapshot,
     read_pools,
 )
 from claude_code_hooks_daemon.core.branch_delete_decision import (
@@ -110,7 +110,11 @@ def open_pool_reader(
         try:
             if branches.wip.mode == "off":
                 return None
-            labels = read_labels(repo / LABELS_RELATIVE_PATH)
+            labels = labels_snapshot(repo / LABELS_RELATIVE_PATH)
+            if labels is None:
+                # A label can be what marks a branch cleanable, so a snapshot that is
+                # absent or unreadable cannot tell which branches are open work.
+                return None
             reading = read_pools(repo, branches, labels=labels)
             if not _removal_shrinks_open_pool(
                 tuple(reading.groups[Pool.OPEN]), branch, remote, branches

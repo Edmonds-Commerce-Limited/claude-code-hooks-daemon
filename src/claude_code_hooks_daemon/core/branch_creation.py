@@ -353,25 +353,34 @@ def clear_label_stale(path: Path, name: str) -> None:
     _write_labels(path, labels, _REWRITE_REASON)
 
 
-def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
-    """The labels snapshot, or ``{}`` when it is absent or unreadable."""
+def labels_snapshot(path: Path) -> dict[str, dict[str, str | None]] | None:
+    """The labels snapshot, or None when it is absent, unreadable or not an object.
+
+    A snapshot that is present and empty is ``{}``: callers that must tell the two
+    apart (a label may be what marks a branch cleanable) read it here.
+    """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return None
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger, exc, reason="an unreadable labels snapshot means names-only ordering"
         )
-        return {}
+        return None
     if not isinstance(data, dict):
         logger.info("branch_creation: labels snapshot is not an object: %s", path)
-        return {}
+        return None
     return {
         str(name): {str(key): value for key, value in entry.items()}
         for name, entry in data.items()
         if isinstance(entry, dict)
     }
+
+
+def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
+    """The labels snapshot, or ``{}`` when it is absent or unreadable."""
+    return labels_snapshot(path) or {}
 
 
 # --- reading refs ---------------------------------------------------------------------
