@@ -90,6 +90,20 @@ def test_a_declared_line_holding_the_tip_deletes_the_branch(repo: Path) -> None:
     assert _git(repo, "branch", "--list", _NAME) == ""
 
 
+def test_a_branch_tip_that_moved_after_the_proof_keeps_the_branch(repo: Path) -> None:
+    proved = _git(repo / ".claude" / "worktrees" / _NAME, "rev-parse", "HEAD")
+    tree = repo / ".claude" / "worktrees" / _NAME
+    (tree / "later.txt").write_text("later\n", encoding="utf-8")
+    _git(tree, "add", "later.txt")
+    _git(tree, "commit", "-q", "-m", "later")
+    _git(repo, "push", "-q", "origin", f"{_NAME}:refs/heads/release/9.9")
+    _git(repo, "fetch", "-q", "origin")
+    outcome = _reap(repo, tip=proved)
+    assert outcome.removed
+    assert not outcome.branch_removed
+    assert _git(repo, "branch", "--list", _NAME) != ""
+
+
 def test_an_ordinary_remote_branch_holding_the_tip_keeps_the_branch(repo: Path) -> None:
     _git(repo, "push", "-q", "origin", f"{_NAME}:refs/heads/feat-holder")
     _git(repo, "fetch", "-q", "origin")
