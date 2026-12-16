@@ -12128,6 +12128,7 @@ def cmd_worktree_reap(
     )
     from claude_code_hooks_daemon.core.worktree_paths import resolve_only_name
     from claude_code_hooks_daemon.core.worktree_reaping import (
+        LiveReads,
         PruneOutcome,
         WorktreeState,
         collect_orphaned_branches,
@@ -12136,6 +12137,7 @@ def cmd_worktree_reap(
         default_process_cwds,
         default_worktree_age,
         landed_proof_fn,
+        landed_tip_proof_fn,
         proof_base_ref,
         prune_branch,
         reap_refusal_reason,
@@ -12174,7 +12176,12 @@ def cmd_worktree_reap(
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
     proof_base = proof_base_ref(repo_root, base_branch, remote=reap_config.remote)
-    landed_fn = landed_proof_fn(repo_root, tuple(dict.fromkeys((proof_base, base_branch))))
+    # One reading of the remote's heads serves the counts, every landed proof and every
+    # branch delete of the run, so each is judged on the same view of the remote.
+    live_reads = LiveReads(repo_root)
+    proof_targets = tuple(dict.fromkeys((proof_base, base_branch)))
+    landed_fn = landed_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
+    landed_tip_fn = landed_tip_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
@@ -12201,6 +12208,8 @@ def cmd_worktree_reap(
             proof_base,
             run_fn=git,
             landed_fn=landed_fn,
+            landed_tip_fn=landed_tip_fn,
+            live_heads_fn=live_reads,
             age_fn=age_fn if age_fn is not None else default_worktree_age,
             process_cwds_fn=(
                 process_cwds_fn if process_cwds_fn is not None else default_process_cwds
@@ -12419,6 +12428,8 @@ def cmd_worktree_reap(
             dry_run=not reap,
             proof=proof,
             run_fn=git,
+            live_heads_fn=live_reads,
+            branches=reap_config,
         )
         if outcome.blocked:
             refused += 1
