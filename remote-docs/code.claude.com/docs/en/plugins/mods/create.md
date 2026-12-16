@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/create
-fetched_at: '2026-12-11T19:50:57.556885+00:00'
+fetched_at: '2026-12-15T15:57:41.160490+00:00'
 fidelity: converted
 source_sha256: 3743070605f1e9404ff4d284265b3aad65b581742f7c306cc747c120ab542f94
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid

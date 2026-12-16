@@ -120,8 +120,9 @@ def liveness_unknown_reason(inputs: LivenessInputs) -> str:
     agents are always there, so treating one as unknown held every entry for
     ever and the disk filled (GitHub #617, #732). Such a process is named in a
     note (:func:`unreadable_pids_note`) and an entry only it could be working
-    in is protected by its expiry age alone, as across a container boundary
-    (#652).
+    in is protected by its idle time (TTL), as across a container boundary
+    (#652); an entry due only by its maximum lifetime is held per entry
+    instead (:func:`lifetime_hold_reason`).
     """
     if not inputs.cwds:
         return NO_CWDS_NOTE
@@ -134,14 +135,39 @@ def liveness_unknown_reason(inputs: LivenessInputs) -> str:
     return ""
 
 
-def unreadable_pids_note(inputs: LivenessInputs) -> str:
-    """The note naming each plain process of our own whose working directory could not be read."""
+def lifetime_hold_reason(inputs: LivenessInputs) -> str:
+    """Why an entry due only by its maximum lifetime cannot be shown idle, or ''.
+
+    The lifetime is measured from birth and ignores activity, so an unreadable
+    plain process of our own may be writing in such an entry where nothing shows
+    it. The TTL (idle time) is what the expiry-age protection rests on, so only
+    an entry whose TTL has also run out is acted on while one exists.
+    """
     if not inputs.unreadable_own_pids:
         return ""
-    pids = ", ".join(str(pid) for pid in inputs.unreadable_own_pids)
     return (
         f"{len(inputs.unreadable_own_pids)} unprivileged process(es) of this user could not "
-        f"be read (pid {pids}): an entry only they work in is protected by its expiry age alone"
+        f"be read (first pid {inputs.unreadable_own_pids[0]}), so an entry due only by its "
+        "maximum lifetime, not its idle time, is held"
+    )
+
+
+#: The most unreadable pids :func:`unreadable_pids_note` names; the rest are counted.
+MAX_NAMED_UNREADABLE_PIDS = 5
+
+
+def unreadable_pids_note(inputs: LivenessInputs) -> str:
+    """The note naming the plain processes of our own whose working directory could not be read."""
+    unreadable = inputs.unreadable_own_pids
+    if not unreadable:
+        return ""
+    named = ", ".join(str(pid) for pid in unreadable[:MAX_NAMED_UNREADABLE_PIDS])
+    hidden = len(unreadable) - MAX_NAMED_UNREADABLE_PIDS
+    more = f" and {hidden} more" if hidden > 0 else ""
+    return (
+        f"{len(unreadable)} unprivileged process(es) of this user could not "
+        f"be read (pid {named}{more}): an entry only they work in is removed once its "
+        "idle time runs out, and one due only by its maximum lifetime is held"
     )
 
 
@@ -232,6 +258,9 @@ class EntryRow:
     #: Roots, from the scratch root, of the detached worktrees in the entry that the apply
     #: step releases (mark, delete, then prune) when it deletes the entry (N880).
     releasable_worktrees: tuple[str, ...] = ()
+    #: True when the row is due by its maximum lifetime alone (:attr:`EntryAge.lifetime_only`):
+    #: the apply step re-checks such an entry against unreadable processes of our own.
+    lifetime_only: bool = False
 
     def idle_for(self) -> float:
         """Seconds idle: the exact reading, else the rounded ``age_hours``."""
@@ -1120,7 +1149,8 @@ def _judge_entry(
         references=git.references,
         repos=repos,
         tracked=git.tracked,
-        liveness_unknown=liveness_unknown_reason(inputs),
+        liveness_unknown=liveness_unknown_reason(inputs)
+        or (lifetime_hold_reason(inputs) if age.lifetime_only else ""),
         keep_reason=_keep_reason(root, stats),
     )
     if judgement.verdict is Verdict.UNCERTAIN:
@@ -1153,6 +1183,7 @@ def _judge_entry(
         bytes=stats.bytes,
         age_hours=round(age.age_seconds / _SECONDS_PER_HOUR, 1),
         due=age.due,
+        lifetime_only=age.lifetime_only,
         uncovered=judgement.uncovered,
         uncovered_count=judgement.uncovered_count,
         filing_destination=proposal.destination if proposal else "",

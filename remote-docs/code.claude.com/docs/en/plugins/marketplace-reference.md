@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/marketplace-reference
-fetched_at: '2026-12-11T19:50:55.506546+00:00'
+fetched_at: '2026-12-15T15:57:39.657732+00:00'
 fidelity: converted
 source_sha256: ad014020c483328158f158bf3f4d6e57437b0eb52621d999e2d39fc8438416f5
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

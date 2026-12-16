@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/hooks.md
-fetched_at: '2026-12-11T19:50:47.395908+00:00'
+fetched_at: '2026-12-15T15:57:33.306260+00:00'
 fidelity: converted
-source_sha256: 40ca08b566100171e41f8fd47d4f7df19f14bde19a576dae202b21427d1f471d
+source_sha256: 3613bb776d16289125699c39a1b14dd82db3195d391432aa186bd0fcebf06928
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid
@@ -1546,7 +1546,7 @@ Setup hooks have access to `CLAUDE_ENV_FILE`. If your hook writes variables to t
 
 Fires when a `CLAUDE.md` or `.claude/rules/*.md` file is loaded into context. This event fires at session start for eagerly loaded files and again later when files are lazily loaded, for example when Claude accesses a subdirectory that contains a nested `CLAUDE.md` or when conditional rules with `paths:` frontmatter match. The hook doesn't support blocking or decision control. It runs asynchronously for observability purposes.
 
-On v2.1.345 or later, the `InstructionsLoaded` event also fires when Claude [reads `AGENTS.md` directly](https://code.claude.com/docs/en/memory#agents-md), except for an `AGENTS.md` that Claude reads [as it works in subdirectories](https://code.claude.com/docs/en/memory.md#when-claude-code-reads-agents-md).
+On v2.1.346 or later, the `InstructionsLoaded` event also fires when Claude [reads `AGENTS.md` directly](https://code.claude.com/docs/en/memory#agents-md).
 
 The matcher runs against `load_reason`. For example, use `"matcher": "session_start"` to fire only for files loaded at session start, or `"matcher": "path_glob_match|nested_traversal"` to fire only for lazy loads.
 

@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/code-mode.md
-fetched_at: '2026-12-11T19:50:46.367353+00:00'
+fetched_at: '2026-12-15T15:57:31.968266+00:00'
 fidelity: converted
 source_sha256: 37ea6e2d05a57ded157c591fa886428b7dc9428a03b25c5ea04f588d904971fd
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

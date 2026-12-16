@@ -60,16 +60,22 @@ def entry_in_use(
     relative_root: str | None,
     reading: ProcessCwdReading,
     background: BackgroundRecords,
+    lifetime_only: bool = False,
 ) -> bool:
     """True when a process or a tracked background command may be using entry ``name``.
 
     ``root`` must be the resolved scratch root (process working directories are
     resolved). Both ``<root>/<name>`` and ``<root>/.sweeping-<name>`` count, as a
-    working directory or as a file held open by a descriptor or a map. An
-    empty process map or unreadable background records are "live": liveness
-    is then unknown (:func:`liveness_unknown`).
+    working directory or as a file held open by a descriptor or a map. A possibly
+    privileged unreadable pid, an empty process map or unreadable background
+    records are "live": liveness is then unknown (:func:`liveness_unknown`).
+    ``lifetime_only`` says the classification found the entry due by its maximum
+    lifetime alone (its idle time has not run out): an unreadable plain process of
+    our own (``reading.unreadable_own``) may be writing in it, so it is live too.
     """
     if liveness_unknown(reading, background):
+        return True
+    if lifetime_only and reading.unreadable_own:
         return True
     names = (name, f"{CLAIM_PREFIX}{name}")
     paths = tuple(root / each for each in names)

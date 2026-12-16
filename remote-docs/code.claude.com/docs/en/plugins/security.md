@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/security
-fetched_at: '2026-12-11T19:51:02.863177+00:00'
+fetched_at: '2026-12-15T15:57:46.707018+00:00'
 fidelity: converted
-source_sha256: dd065841e08b7fecfaf912accb831e0c20b1ac92e67e9c5a6133122538900252
+source_sha256: a4dbf958b147374c4c573f34a6c0e38665c9a17db5699d5b6bd45e6e16a39841
 licence: unreviewed
-stale_after: '2027-03-11'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -94,7 +94,7 @@ These marketplace names make up the official tier:
 * `first-party-plugins`
 * `claude-tag-plugins`
 
-For how the official and community marketplaces differ and where to browse what each one lists, see [Anthropic's marketplaces](https://code.claude.com/docs/en/plugins/anthropic-marketplaces.md).
+To browse the official marketplace or move off a deprecated one, see [Anthropic's marketplaces](https://code.claude.com/docs/en/plugins/anthropic-marketplaces.md).
 
 ## Review a plugin before you install
 

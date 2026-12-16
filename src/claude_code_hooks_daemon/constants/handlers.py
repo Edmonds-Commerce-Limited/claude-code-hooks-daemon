@@ -50,7 +50,7 @@ class HandlerID:
         display_name="test-server",
     )
 
-    # Safety handlers (Priority: 10-20)
+    # Safety handlers (Priority: 10-21)
     DESTRUCTIVE_GIT = HandlerIDMeta(
         class_name="DestructiveGitHandler",
         config_key="destructive_git",

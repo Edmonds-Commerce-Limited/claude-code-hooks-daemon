@@ -31,6 +31,7 @@ def live(
     *,
     reading: ProcessCwdReading = QUIET,
     background: BackgroundRecords = NO_BACKGROUND,
+    lifetime_only: bool = False,
 ) -> bool:
     return entry_in_use(
         name,
@@ -38,6 +39,7 @@ def live(
         relative_root="untracked/scratch",
         reading=reading,
         background=background,
+        lifetime_only=lifetime_only,
     )
 
 
@@ -76,6 +78,18 @@ class TestEntryInUse:
     def test_a_readable_cwd_holds_the_entry_beside_a_plain_own_unreadable_pid(self) -> None:
         reading = ProcessCwdReading({1: Path("/elsewhere"), 7: ROOT / "e"}, (), unreadable_own=(9,))
         assert live(reading=reading) is True
+
+    def test_a_lifetime_only_entry_is_held_by_a_plain_own_unreadable_pid(self) -> None:
+        """An unreadable agent of ours may be writing in an entry only its lifetime made due."""
+        reading = ProcessCwdReading({1: Path("/elsewhere")}, (), unreadable_own=(9,))
+        assert live(reading=reading, lifetime_only=True) is True
+
+    def test_a_lifetime_only_entry_is_free_when_no_own_pid_is_unreadable(self) -> None:
+        assert live(lifetime_only=True) is False
+
+    def test_a_ttl_due_entry_is_free_beside_a_plain_own_unreadable_pid(self) -> None:
+        reading = ProcessCwdReading({1: Path("/elsewhere")}, (), unreadable_own=(9,))
+        assert live(reading=reading, lifetime_only=False) is False
 
     def test_no_cwds_at_all_is_live(self) -> None:
         assert live(reading=ProcessCwdReading({}, ())) is True
@@ -117,12 +131,13 @@ class TestEntryInUse:
         reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {}, {7: text})
         assert live(reading=reading) is True
 
-    def test_takes_no_age_signal(self) -> None:
-        # The signature itself is the pin: no ctime, birth or min-age input exists.
+    def test_takes_no_age_signal_beyond_the_lifetime_flag(self) -> None:
+        # The signature itself is the pin: no ctime, birth or min-age input exists; the
+        # one flag says the classification found the entry due by its lifetime alone.
         import inspect
 
         params = set(inspect.signature(entry_in_use).parameters)
-        assert params == {"name", "root", "relative_root", "reading", "background"}
+        assert params == {"name", "root", "relative_root", "reading", "background", "lifetime_only"}
 
 
 class TestLazyReferences:
