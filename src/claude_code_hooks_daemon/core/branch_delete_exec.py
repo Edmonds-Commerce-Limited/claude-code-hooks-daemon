@@ -26,6 +26,26 @@ from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 logger = logging.getLogger(__name__)
 
 
+_GIT_REFUSED_TEXT = "git refused the remote delete"
+
+#: Lower-case stderr fragments of a git push that had no usable credential.
+_AUTH_MARKERS = (
+    "could not read username",
+    "could not read password",
+    "authentication failed",
+    "permission denied (publickey)",
+    "terminal prompts disabled",
+)
+
+AUTH_FAILED_TEXT_HEAD = "authentication failed"
+AUTH_FAILED_TEXT = (
+    f"{AUTH_FAILED_TEXT_HEAD}: git has no credential for this remote, so nothing was "
+    "deleted and the proof was not refused. Configure a credential helper (for example "
+    "`git config --local credential.helper '!gh auth git-credential'`) or switch to an "
+    "ssh remote, then run the command again"
+)
+
+
 def _budget() -> float:
     return scaled_timeout(Timeout.GIT_CONTEXT, Timeout.GIT_WORKTREE_CLEANUP_MAX)
 
@@ -119,9 +139,23 @@ def push_leased_deletes(
             outcomes[name] = "-" if flag == "-" else summary or flag
     gone = [name for name in tips if outcomes.get(name) == "-"]
     detail = result.stderr.strip() or f"git push exited {result.returncode}"
+    unauthenticated = any(marker in result.stderr.lower() for marker in _AUTH_MARKERS)
     refused = [
-        f"{remote}/{name}: git refused the remote delete: {outcomes.get(name) or detail}"
+        f"{remote}/{name}: "
+        + (
+            AUTH_FAILED_TEXT
+            if unauthenticated and name not in outcomes
+            else f"{_GIT_REFUSED_TEXT}: {outcomes.get(name) or detail}"
+        )
         for name in tips
         if name not in gone
     ]
     return gone, refused
+
+
+def is_push_failure(line: str) -> bool:
+    """True when ``line`` (a ``<remote>/<name>: <why>`` skip) came from a failed delete push.
+
+    Such a branch passed the proof; only the push failed, so the voted route does not apply.
+    """
+    return f": {_GIT_REFUSED_TEXT}: " in line or f": {AUTH_FAILED_TEXT_HEAD}" in line

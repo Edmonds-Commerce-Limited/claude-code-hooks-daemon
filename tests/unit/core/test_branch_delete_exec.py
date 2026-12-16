@@ -13,8 +13,10 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.core import branch_delete_exec as exec_module
 from claude_code_hooks_daemon.core.branch_delete_exec import (
     delete_local_branch,
+    is_push_failure,
     push_leased_deletes,
 )
 
@@ -125,3 +127,47 @@ def test_a_remote_tip_that_moved_after_the_proof_is_kept(repo: Path, tmp_path: P
     assert gone == []
     assert len(refused) == 1
     assert "refs/heads/topic" in git(repo, "ls-remote", "--heads", "origin")
+    assert is_push_failure(refused[0])
+
+
+_AUTH_STDERRS = [
+    "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+    "remote: Invalid username or password.\nfatal: Authentication failed for 'https://x/y.git/'",
+    "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+]
+
+
+@pytest.mark.parametrize("stderr", _AUTH_STDERRS)
+def test_a_missing_credential_is_reported_as_authentication_failed(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    monkeypatch.setattr(
+        exec_module,
+        "run_git",
+        lambda *a, **k: subprocess.CompletedProcess(a, 128, stdout="", stderr=stderr),
+    )
+    gone, refused = push_leased_deletes(repo, "origin", {"topic": "1" * 40})
+    assert gone == []
+    assert len(refused) == 1
+    assert "origin/topic: authentication failed" in refused[0]
+    assert "credential helper" in refused[0]
+    assert "ssh remote" in refused[0]
+    assert "git refused the remote delete" not in refused[0]
+    assert is_push_failure(refused[0])
+
+
+def test_a_non_authentication_failure_keeps_the_git_detail(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        exec_module,
+        "run_git",
+        lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="fatal: boom"),
+    )
+    _, refused = push_leased_deletes(repo, "origin", {"topic": "1" * 40})
+    assert "git refused the remote delete: fatal: boom" in refused[0]
+    assert "authentication failed" not in refused[0]
+
+
+def test_a_proof_refusal_line_is_not_a_push_failure() -> None:
+    assert not is_push_failure("origin/novel: not merged into main")

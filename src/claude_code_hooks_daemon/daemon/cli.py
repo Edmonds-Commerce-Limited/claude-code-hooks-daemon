@@ -8902,7 +8902,10 @@ def _delete_remote_branches(
         )
     for line in refused:
         print(f"Skipped {line}", file=sys.stderr)
-    if report.skipped or refused:
+    from claude_code_hooks_daemon.core.branch_delete_exec import is_push_failure
+
+    proof_refused = refused or [s for s in report.skipped if not is_push_failure(s)]
+    if proof_refused:
         print(
             "\nA remote branch the proof does not accept is deleted by this command only "
             "through the voted route: no open review comment, and a defender's concession "
@@ -8911,6 +8914,7 @@ def _delete_remote_branches(
             "Otherwise finish the work (merge it) or park it with a reason.",
             file=sys.stderr,
         )
+    if report.skipped or refused:
         return 1
     return 0
 

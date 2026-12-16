@@ -117,6 +117,39 @@ def test_dry_run_of_only_proven_branches_exits_zero(
     assert "refs/heads/dup" in _heads(clone)
 
 
+def _reject_every_push(clone: Path) -> None:
+    """A pre-receive hook on the origin makes a proven delete fail at the push."""
+    hook = clone.parent / "origin.git" / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho no >&2\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+
+
+def test_the_voted_route_paragraph_is_printed_for_a_name_the_proof_refused(
+    clone: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cmd_delete_branch(_args(clone, ["novel"])) == _EXIT_REFUSED
+    assert "voted route" in capsys.readouterr().err
+
+
+def test_a_failed_push_of_a_proven_name_does_not_print_the_voted_route(
+    clone: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _reject_every_push(clone)
+    assert cmd_delete_branch(_args(clone, ["dup"])) == _EXIT_REFUSED
+    captured = capsys.readouterr()
+    assert "origin/dup" in captured.out + captured.err
+    assert "voted route" not in captured.err
+    assert "refs/heads/dup" in _heads(clone)
+
+
+def test_a_proof_refusal_beside_a_failed_push_still_prints_the_voted_route(
+    clone: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _reject_every_push(clone)
+    assert cmd_delete_branch(_args(clone, ["novel", "dup"])) == _EXIT_REFUSED
+    assert "voted route" in capsys.readouterr().err
+
+
 def test_a_refused_name_does_not_stop_a_proven_one_and_exit_is_nonzero(
     clone: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
