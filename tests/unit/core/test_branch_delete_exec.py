@@ -15,8 +15,9 @@ import pytest
 
 from claude_code_hooks_daemon.core import branch_delete_exec as exec_module
 from claude_code_hooks_daemon.core.branch_delete_exec import (
+    PushFailureKind,
+    PushRefusal,
     delete_local_branch,
-    is_push_failure,
     push_leased_deletes,
 )
 
@@ -127,13 +128,16 @@ def test_a_remote_tip_that_moved_after_the_proof_is_kept(repo: Path, tmp_path: P
     assert gone == []
     assert len(refused) == 1
     assert "refs/heads/topic" in git(repo, "ls-remote", "--heads", "origin")
-    assert is_push_failure(refused[0])
+    assert isinstance(refused[0], PushRefusal)
+    assert refused[0].kind is PushFailureKind.REFUSED
 
 
 _AUTH_STDERRS = [
     "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
     "remote: Invalid username or password.\nfatal: Authentication failed for 'https://x/y.git/'",
     "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+    "git@github.com: Permission denied (publickey,password).\nfatal: Could not read from remote.",
+    "git@host: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).\nfatal: no remote.",
 ]
 
 
@@ -153,7 +157,8 @@ def test_a_missing_credential_is_reported_as_authentication_failed(
     assert "credential helper" in refused[0]
     assert "ssh remote" in refused[0]
     assert "git refused the remote delete" not in refused[0]
-    assert is_push_failure(refused[0])
+    assert isinstance(refused[0], PushRefusal)
+    assert refused[0].kind is PushFailureKind.AUTHENTICATION
 
 
 def test_a_non_authentication_failure_keeps_the_git_detail(
@@ -167,7 +172,5 @@ def test_a_non_authentication_failure_keeps_the_git_detail(
     _, refused = push_leased_deletes(repo, "origin", {"topic": "1" * 40})
     assert "git refused the remote delete: fatal: boom" in refused[0]
     assert "authentication failed" not in refused[0]
-
-
-def test_a_proof_refusal_line_is_not_a_push_failure() -> None:
-    assert not is_push_failure("origin/novel: not merged into main")
+    assert isinstance(refused[0], PushRefusal)
+    assert refused[0].kind is PushFailureKind.REFUSED

@@ -10,6 +10,8 @@ from typing import Any
 import pytest
 from tests.support.git_fixtures import git_setup_timeout, run_git
 
+from claude_code_hooks_daemon.core.branch_delete_exec import PushFailureKind, PushRefusal
+from claude_code_hooks_daemon.daemon import cli
 from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_delete_branch
 
 _EXIT_REFUSED = 1
@@ -148,6 +150,50 @@ def test_a_proof_refusal_beside_a_failed_push_still_prints_the_voted_route(
     _reject_every_push(clone)
     assert cmd_delete_branch(_args(clone, ["novel", "dup"])) == _EXIT_REFUSED
     assert "voted route" in capsys.readouterr().err
+
+
+def test_a_voted_route_name_whose_push_fails_on_auth_gets_no_voted_route_paragraph(
+    clone: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The route accepted the name; only git's credential was missing."""
+    auth = PushRefusal("origin/novel: authentication failed", PushFailureKind.AUTHENTICATION)
+    monkeypatch.setattr(cli, "_has_remote_verdict", lambda *a, **k: True)
+    monkeypatch.setattr(cli, "_delete_rejected_remotes", lambda *a, **k: ({}, [auth]))
+    assert cmd_delete_branch(_args(clone, ["novel"])) == _EXIT_REFUSED
+    captured = capsys.readouterr()
+    assert "origin/novel: authentication failed" in captured.err
+    assert "voted route" not in captured.err
+
+
+def test_a_voted_route_refusal_that_is_not_a_push_failure_keeps_the_paragraph(
+    clone: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "_has_remote_verdict", lambda *a, **k: True)
+    monkeypatch.setattr(
+        cli, "_delete_rejected_remotes", lambda *a, **k: ({}, ["origin/novel: no vote"])
+    )
+    assert cmd_delete_branch(_args(clone, ["novel"])) == _EXIT_REFUSED
+    assert "voted route" in capsys.readouterr().err
+
+
+def test_a_rejected_remote_push_failure_is_typed(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_delete_rejected_remotes`` turns the route's push failure into a PushRefusal."""
+    from claude_code_hooks_daemon.core import branch_reject_remote
+    from claude_code_hooks_daemon.core.branch_reject_remote import RejectPushFailedError
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RejectPushFailedError("origin/novel: authentication failed; ledger records it")
+
+    route: Any = object()
+    monkeypatch.setattr(branch_reject_remote, "delete_rejected_remote", fail)
+    monkeypatch.setattr(branch_reject_remote, "pr_runner", lambda repo: None)
+    removed, refused = cli._delete_rejected_remotes(
+        clone, cli._branches_config(clone), "main", ["novel"], (route, "")
+    )
+    assert removed == {}
+    assert isinstance(refused[0], PushRefusal)
 
 
 def test_a_refused_name_does_not_stop_a_proven_one_and_exit_is_nonzero(

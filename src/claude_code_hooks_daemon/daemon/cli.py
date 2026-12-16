@@ -8861,6 +8861,7 @@ def _delete_remote_branches(
         return 1 if refused_lines else 0
     from dataclasses import replace
 
+    from claude_code_hooks_daemon.core.branch_delete_exec import PushRefusal
     from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
 
     report = branch_cleanup.delete_remote_branches(repo, branches, default, args.branches)
@@ -8873,7 +8874,11 @@ def _delete_remote_branches(
         and _has_remote_verdict(reject_route[0], branches, name)
     ]
     removed, refused = _delete_rejected_remotes(repo, branches, default, rejected, reject_route)
-    prefixes = tuple(f"{branches.remote}/{name}: " for name in removed)
+    # A name the route took past the proof reports its own outcome (the delete, or the failed
+    # push), so the proof's earlier refusal line for it is dropped.
+    prefixes = tuple(f"{branches.remote}/{name}: " for name in removed) + tuple(
+        f"{line.partition(': ')[0]}: " for line in refused if isinstance(line, PushRefusal)
+    )
     report = replace(report, skipped=tuple(s for s in report.skipped if not s.startswith(prefixes)))
     for line in branch_cleanup.render(report):
         print(line)
@@ -8902,10 +8907,7 @@ def _delete_remote_branches(
         )
     for line in refused:
         print(f"Skipped {line}", file=sys.stderr)
-    from claude_code_hooks_daemon.core.branch_delete_exec import is_push_failure
-
-    proof_refused = refused or [s for s in report.skipped if not is_push_failure(s)]
-    if proof_refused:
+    if any(not isinstance(line, PushRefusal) for line in (*report.skipped, *refused)):
         print(
             "\nA remote branch the proof does not accept is deleted by this command only "
             "through the voted route: no open review comment, and a defender's concession "
@@ -9052,6 +9054,7 @@ def _delete_rejected_remotes(
 ) -> "tuple[dict[str, RemoteRemoval], list[str]]":
     """Offer each name to the remote no-value route: ``(removed, refusal lines)``."""
     from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+    from claude_code_hooks_daemon.core.branch_delete_exec import PushFailureKind, PushRefusal
 
     removed: dict[str, RemoteRemoval] = {}
     refused: list[str] = []
@@ -9069,6 +9072,13 @@ def _delete_rejected_remotes(
                 name,
                 route,
                 branch_reject_remote.pr_runner(repo),
+            )
+        except branch_reject_remote.RejectPushFailedError as exc:
+            refused.append(
+                PushRefusal(
+                    f"{label}: nothing deleted; the delete push failed: {exc}",
+                    PushFailureKind.REFUSED,
+                )
             )
         except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
             refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
