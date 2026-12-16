@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The branch removal vote (`hooks-daemon branch-reject request <branch>`) runs over the cap: the cap guard no longer refuses the reviewer or decider dispatch that the reject dispatch gate would admit while that gate is enabled, so a checkout over its branch cap can free a slot without creating a new branch (#747, #712).
+- The merged-branch pool names a stale member of a same-tip group, with that member's own `branch-keep` remedy, instead of the alphabetically first member, which may be kept or checked out in a worktree and so could never clear the line (#730).
 
 ## [3.80.1] - 2026-12-15
 

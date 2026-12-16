@@ -815,8 +815,12 @@ def _work_groups(
         members.setdefault(find(f"n:{ref.name}"), []).append(ref)
     groups: list[_Work] = []
     for group in members.values():
-        local = sorted(ref.name for ref in group if ref.local)
-        name = local[0] if local else sorted(ref.name for ref in group)[0]
+        # A stale group is shown under a stale member: the verdict and the keep it
+        # advises must name a branch the keep can actually clear, never a kept sibling.
+        stale_refs = [ref for ref in group if _tip_label(ref, labels or {}).get("stale")]
+        shown = stale_refs or group
+        local = sorted(ref.name for ref in shown if ref.local)
+        name = local[0] if local else sorted(ref.name for ref in shown)[0]
         groups.append(
             _Work(
                 name=name,
