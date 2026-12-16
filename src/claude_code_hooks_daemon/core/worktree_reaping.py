@@ -591,11 +591,12 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
 
 
 _REFUSAL_ADVICE = (
-    ". This is a refusal by THIS command, not a reservation for a human: "
-    "`git worktree remove --force <path>` is allowed only when nothing would "
-    "be lost (R-GIT-WORKTREE-REMOVE-FORCE names any path that blocks it), so "
-    "whoever is reading this — agent or human — can inspect, deal with each "
-    "listed path, and remove it. It is accounted for when "
+    ". Commit the listed paths on the worktree's branch and land that branch "
+    "(push it and merge its pull request), or keep the worktree as it is. "
+    "Removing it with `git worktree remove --force <path>` is a human's "
+    "decision, never an agent's: the hook R-GIT-WORKTREE-REMOVE-FORCE names any "
+    "path that blocks it and allows the removal only when nothing would "
+    "be lost. The work is accounted for when "
     "`git log --oneline <base>..<branch>` is empty AND every path listed "
     "above is generated output or a change already on the base. This command "
     "accepts the one proof `delete-branch` accepts (the tip is an ancestor of the "
