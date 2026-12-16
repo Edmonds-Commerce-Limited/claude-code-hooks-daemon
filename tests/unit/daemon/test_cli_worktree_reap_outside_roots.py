@@ -89,6 +89,49 @@ class TestOnlyNamesARegisteredWorktreeOutsideTheRoots:
         _reap_only(repo, "wt3")
         assert (repo / "untracked" / "wt3").is_dir()
 
+    def test_the_advice_prints_the_head_and_the_remote_check(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        sha = _git(repo / "untracked" / "wt3", "rev-parse", "HEAD").strip()
+        _reap_only(repo, "wt3")
+        out = capsys.readouterr().out
+        assert sha in out
+        assert f"git branch -r --contains {sha}" in out
+        assert "detached" in out
+        assert "lose" in out
+
+    def test_a_relative_path_names_it(self, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        _reap_only(repo, "untracked/wt3")
+        assert "No agent worktree named" not in capsys.readouterr().out
+
+    def test_a_failing_worktree_list_falls_back_to_not_found(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        listings: list[int] = []
+
+        def failing_list(
+            root: Path, *git_args: str, **kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            if git_args[:2] == ("worktree", "list") and "--porcelain" in git_args:
+                listings.append(1)
+                # Fail only the lookup made for the unmatched name (the later listings).
+                if len(listings) > 1:
+                    return subprocess.CompletedProcess(git_args, 1, "", "boom")
+            return subprocess.run(
+                ["git", "-C", str(root), *git_args], capture_output=True, text=True, check=False
+            )
+
+        args = argparse.Namespace(
+            project_root=str(repo), base_branch="main", reap=True, only=["wt3"], reap_branches=False
+        )
+        cmd_worktree_reap(
+            args,
+            run_fn=failing_list,
+            age_fn=lambda _p: 999_999.0,
+            process_cwds_fn=lambda: {1: Path("/elsewhere")},
+        )
+        assert "No agent worktree named 'wt3'" in capsys.readouterr().out
+
 
 class TestAnUnknownNameStillSaysSo:
     """A name matching no registered worktree keeps the original wording."""
