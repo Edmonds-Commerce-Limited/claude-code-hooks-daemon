@@ -1231,11 +1231,18 @@ def delete_if_merged(
     return CleanupReport(deleted=(name,), commands=tuple(commands), park_cleared=park_cleared)
 
 
-def _proof_words(tier: str | None, default: str) -> str:
-    """How a dry-run line states its proof: a plain merge, or the named evidence tier."""
+def _line_name(remote: str, holder: str | None, default: str) -> str:
+    """The branch name of a proof's holder (``<remote>/<line>`` read as ``<line>``)."""
+    if holder is None:
+        return default
+    return holder.removeprefix(f"{remote}/")
+
+
+def _proof_words(tier: str | None, holder: str) -> str:
+    """How a dry-run line states its proof against ``holder``, the line that proved it."""
     if tier is None or tier == TIER_MERGED:
-        return f"proven merged into {default}"
-    return f"proven {tier} against {default}"
+        return f"proven merged into {holder}"
+    return f"proven {tier} against {holder}"
 
 
 def blockers_line(held_by: Path, blockers: Sequence[str]) -> str:
@@ -1667,7 +1674,7 @@ def clean_sweep(
     if dry_run:
         commands += [
             f"would delete remote {config.remote}/{name} (tip {tip[:_TIP_PREVIEW]}, "
-            f"{_proof_words(remote_evidence.get(name), default)})"
+            f"{_proof_words(remote_evidence.get(name), _line_name(config.remote, remote_holders.get(name), default))})"
             for name, tip in remote_tips.items()
         ]
         with live_read_run():
