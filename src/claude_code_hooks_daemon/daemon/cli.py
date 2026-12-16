@@ -211,6 +211,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
+    WorktreeRecord,
     git_visible_ancestor_dirs,
     git_visible_paths,
     parse_worktree_porcelain,
@@ -12039,6 +12040,45 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _registered_worktree(git: "RunGit", repo_root: Path, name: str) -> "WorktreeRecord | None":
+    """The worktree record git has registered under ``name``, or None.
+
+    ``name`` matches a registered worktree by directory name or by path; a relative
+    path is resolved against the repo root, since git lists absolute paths. The main
+    checkout is never a match. Used only for a name the reaper's roots did not
+    select, so the report can say the worktree exists rather than that it does not.
+    """
+    listing = git(repo_root, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return None
+    wanted = name.rstrip("/")
+    resolved = Path(os.path.normpath(repo_root / wanted))
+    for record in parse_worktree_porcelain(listing.stdout)[1:]:
+        if record.path.name == wanted or record.path == resolved:
+            return record
+    return None
+
+
+def _outside_roots_message(name: str, record: "WorktreeRecord") -> str:
+    """Say a registered worktree exists but lies outside the roots `worktree-reap` covers."""
+    from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+
+    roots = ", ".join(WORKTREE_DIR_PATTERNS)
+    path = record.path
+    message = (
+        f"The worktree {name!r} exists at {path} but is outside the roots worktree-reap "
+        f"covers ({roots}), so it is not reaped."
+    )
+    if record.head is None:
+        return message + f" Check its work is on a remote before `git worktree remove {path}`."
+    return message + (
+        f" Its HEAD is {record.head}. Before removing it, check that commit is on a remote "
+        f"with `git branch -r --contains {record.head}`: a detached HEAD on no remote branch "
+        f"will lose its commits when the worktree is removed. If it is safe, remove it by "
+        f"hand with `git worktree remove {path}` (never --force)."
+    )
+
+
 @_one_live_read_run
 def cmd_worktree_reap(
     args: argparse.Namespace,
@@ -12210,7 +12250,11 @@ def cmd_worktree_reap(
                 case ():
                     # A typo that quietly does nothing reads exactly like success.
                     unmatched += 1
-                    print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                    outside = _registered_worktree(git, repo_root, name)
+                    if outside is None:
+                        print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                    else:
+                        print(_outside_roots_message(name, outside))
                 case (hit,):
                     chosen.add(hit)
                 case hits:
