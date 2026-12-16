@@ -115,6 +115,123 @@ class TestAnUntouchedConflictIsAllowed:
         assert decision == Decision.ALLOW
 
 
+def _first_marker_note(repo: Path, marker: str, note: str) -> None:
+    """Append ``note`` to the first line of ``plan.md`` that starts with ``marker``."""
+    lines = (repo / "plan.md").read_text().split("\n")
+    index = next(i for i, line in enumerate(lines) if line.startswith(marker))
+    lines[index] += note
+    (repo / "plan.md").write_text("\n".join(lines))
+
+
+class TestLabelsComeFromGitNotTheFile:
+    @pytest.mark.parametrize("marker", ["<<<<<<< ", ">>>>>>> "])
+    def test_a_note_appended_to_a_merge_marker_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, marker: str
+    ) -> None:
+        _conflicted_merge(repo)
+        _first_marker_note(repo, marker, " keep M: bug 123")
+        _denied(handler, "git checkout --ours plan.md", repo)
+
+    def test_a_note_appended_to_a_base_marker_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        _git(repo, "config", "merge.conflictStyle", "diff3")
+        _conflicted_merge(repo)
+        _first_marker_note(repo, "||||||| ", " keep M: bug 123")
+        _denied(handler, "git checkout --ours plan.md", repo)
+
+    @pytest.mark.parametrize("operation", ["cherry-pick", "revert"])
+    def test_a_note_appended_to_a_pick_marker_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, operation: str
+    ) -> None:
+        assert _git(repo, operation, "other", check=False).returncode != 0
+        _first_marker_note(repo, ">>>>>>> ", " keep M: bug 123")
+        _denied(handler, "git checkout --ours plan.md", repo)
+
+    @pytest.mark.parametrize("style", ["merge", "diff3", "zdiff3"])
+    @pytest.mark.parametrize("operation", ["cherry-pick", "revert"])
+    def test_a_pick_or_revert_conflict_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, operation: str, style: str
+    ) -> None:
+        _git(repo, "config", "merge.conflictStyle", style)
+        assert _git(repo, operation, "other", check=False).returncode != 0
+        decision, _ = _verdict(handler, "git checkout --theirs plan.md", repo)
+        assert decision == Decision.ALLOW
+
+    @pytest.mark.parametrize("style", ["merge", "diff3", "zdiff3"])
+    def test_a_merge_conflict_is_allowed_in_every_style(
+        self, handler: DestructiveGitHandler, repo: Path, style: str
+    ) -> None:
+        _git(repo, "config", "merge.conflictStyle", style)
+        _conflicted_merge(repo)
+        decision, _ = _verdict(handler, "git checkout --ours plan.md", repo)
+        assert decision == Decision.ALLOW
+
+    def test_a_remote_tracking_merge_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        _git(repo, "update-ref", "refs/remotes/origin/other", "other")
+        assert _git(repo, "merge", "origin/other", check=False).returncode != 0
+        decision, _ = _verdict(handler, "git checkout --ours plan.md", repo)
+        assert decision == Decision.ALLOW
+
+    @pytest.mark.parametrize("style", ["merge", "diff3"])
+    def test_a_rebase_conflict_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, style: str
+    ) -> None:
+        _git(repo, "config", "merge.conflictStyle", style)
+        assert _git(repo, "rebase", "other", check=False).returncode != 0
+        decision, _ = _verdict(handler, "git checkout --theirs plan.md", repo)
+        assert decision == Decision.ALLOW
+
+    def test_a_note_appended_in_a_rebase_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        assert _git(repo, "rebase", "other", check=False).returncode != 0
+        _first_marker_note(repo, "<<<<<<< ", " keep M: bug 123")
+        _denied(handler, "git checkout --theirs plan.md", repo)
+
+    def test_a_merge_with_a_custom_message_is_refused(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        assert _git(repo, "merge", "-m", "custom words", "other", check=False).returncode != 0
+        _denied(handler, "git checkout --ours plan.md", repo)
+
+    def test_a_merge_by_commit_id_is_refused(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        other = _git(repo, "rev-parse", "other").stdout.strip()
+        assert _git(repo, "merge", other, check=False).returncode != 0
+        _denied(handler, "git checkout --ours plan.md", repo)
+
+    def test_an_unreadable_conflict_style_is_refused(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        _conflicted_merge(repo)
+        _git(repo, "config", "merge.conflictStyle", "nonsense")
+        _denied(handler, "git checkout --ours plan.md", repo)
+
+
+class TestConversionSettings:
+    def test_autocrlf_input_does_not_refuse(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        # `input` converts on add only, never on checkout. The host's own global git
+        # configuration is deliberately left in play.
+        _git(repo, "config", "core.autocrlf", "input")
+        _conflicted_merge(repo)
+        decision, _ = _verdict(handler, "git checkout --theirs plan.md", repo)
+        assert decision == Decision.ALLOW
+
+    @pytest.mark.parametrize("setting", ["true", "TRUE"])
+    def test_autocrlf_true_is_refused(
+        self, handler: DestructiveGitHandler, repo: Path, setting: str
+    ) -> None:
+        _git(repo, "config", "core.autocrlf", setting)
+        _conflicted_merge(repo)
+        _denied(handler, "git checkout --theirs plan.md", repo)
+
+
 class TestAnythingElseStaysDenied:
     def test_a_hand_edited_conflicted_file_is_denied(
         self, handler: DestructiveGitHandler, repo: Path
