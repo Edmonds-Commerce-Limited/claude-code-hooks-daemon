@@ -555,7 +555,7 @@ def _merged_refnames(
     holders: Sequence[str] = (),
     reflogs: _Reflogs | None = None,
 ) -> set[str]:
-    """Refs already in the default branch (remote copy or local), in one git call.
+    """Refs already in the default branch (remote copy or local) or a pushed line, in one git call.
 
     Repeated ``--merged`` options OR together. A failed call returns the empty
     set, which leaves every branch in the pool its other facts decide: the
@@ -565,13 +565,22 @@ def _merged_refnames(
     if not targets:
         return set()
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
+    # A merge into a declared integration line finishes a branch as a merge into the
+    # default does (owner ruling Q33). Only the remote's copy of a line proves it: a
+    # merge made only in a local line can still be lost.
+    lines = [
+        ref.refname
+        for ref in refs
+        if ref.refname.startswith(f"{_REMOTES}{config.remote}/")
+        and matches_any_glob(ref.name, config.integration_lines)
+    ]
     # A tip held by a copy of a remote holder ref (any configured non-branch namespace, refreshed
     # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
     # ``holders`` comes from the one :func:`_read_refs` listing.
     result = run_git(
         repo,
         "for-each-ref",
-        *(f"--merged={target}" for target in (*targets, *holders)),
+        *(f"--merged={target}" for target in (*targets, *lines, *holders)),
         "--format=%(refname)",
         *namespaces,
         timeout=branch_metadata_timeout(),
