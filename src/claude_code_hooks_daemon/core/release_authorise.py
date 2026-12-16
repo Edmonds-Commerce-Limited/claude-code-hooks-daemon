@@ -37,10 +37,13 @@ USED_AUTHORISATION_FILE: Final = "untracked/release-authorisation.used.json"
 _TOKEN_PREFIX: Final = "teamchat:"
 #: Every use of a standing grant that passed Stage 0 (one JSON object per line).
 GRANT_USES_FILE: Final = "untracked/release-grant-uses.jsonl"
-#: The longest a standing grant may run, counted from its message.
-MAX_GRANT_WINDOW_MS: Final = 7 * 24 * 3600 * 1000
+#: Every withdraw the owner sent (one JSON object per line); it ends every earlier approval.
+WITHDRAWALS_FILE: Final = "untracked/release-withdrawals.jsonl"
 MAX_GRANT_USES: Final = 10
 _GRANT_WORD: Final = "grant"
+_WITHDRAW_WORD: Final = "withdraw"
+_UNTIL_WITHDRAWN: Final = "withdrawn"
+_USES_UNLIMITED: Final = "unlimited"
 _GRANT_BUMPS: Final = ("minor", "patch")
 _GRANT_KEYWORDS: Final = ("accept-wip", "until", "uses")
 _GRANT_STAMP: Final = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z$")
@@ -55,7 +58,8 @@ _HOLD_WORDS: Final = re.compile(
     re.IGNORECASE,
 )
 _GRANT_LINE: Final = (
-    "/release grant <minor|patch>[,...] [accept-wip] until YYYY-MM-DDTHH:MMZ [uses N]"
+    "/release grant <minor|patch>[,...] [accept-wip] "
+    "until <YYYY-MM-DDTHH:MMZ|withdrawn> [uses N (or unlimited with until withdrawn)]"
 )
 
 VERIFY_TIMEOUT_SECONDS: Final = 30
@@ -114,9 +118,10 @@ class Grant:
 
     bumps: frozenset[str]
     accept_wip: bool
-    #: Exclusive end, in milliseconds since the epoch (UTC).
-    until_ms: int
-    uses: int
+    #: Exclusive end, in milliseconds since the epoch (UTC); None means until withdrawn.
+    until_ms: int | None
+    #: Releases the grant covers; None means unlimited (only with ``until_ms`` None).
+    uses: int | None
 
 
 Verifier = Callable[[str, str], str]
@@ -276,7 +281,8 @@ def _parse_grant_line(line: str) -> Grant:
         )
     accept_wip = False
     until_ms: int | None = None
-    uses = 1
+    until_seen = False
+    uses: int | None = 1
     seen: set[str] = set()
     while rest:
         word = rest.pop(0)
@@ -288,25 +294,59 @@ def _parse_grant_line(line: str) -> Grant:
             accept_wip = True
         elif word == "until":
             stamp = rest.pop(0) if rest else ""
+            until_seen = True
+            if stamp == _UNTIL_WITHDRAWN:
+                until_ms = None
+                continue
             if not _GRANT_STAMP.match(stamp):
-                raise _grant_refusal(f"the grant's until {stamp!r} is not YYYY-MM-DDTHH:MMZ")
-            moment = datetime.strptime(stamp, _GRANT_STAMP_FORMAT).replace(tzinfo=UTC)
+                raise _grant_refusal(
+                    f"the grant's until {stamp!r} is not YYYY-MM-DDTHH:MMZ or {_UNTIL_WITHDRAWN}"
+                )
+            try:
+                moment = datetime.strptime(stamp, _GRANT_STAMP_FORMAT).replace(tzinfo=UTC)
+            except ValueError as exc:
+                raise _grant_refusal(f"the grant's until {stamp!r} is not a real date") from exc
             until_ms = int(moment.timestamp() * 1000)
         elif word == "uses":
             count = rest.pop(0) if rest else ""
-            if not (count.isascii() and count.isdigit() and 1 <= int(count) <= MAX_GRANT_USES):
+            if count == _USES_UNLIMITED:
+                uses = None
+            elif count.isascii() and count.isdigit() and 1 <= int(count) <= MAX_GRANT_USES:
+                uses = int(count)
+            else:
                 raise _grant_refusal(
-                    f"the grant's uses {count!r} is not a whole number from 1 to {MAX_GRANT_USES}"
+                    f"the grant's uses {count!r} is not a whole number from 1 to "
+                    f"{MAX_GRANT_USES} ({_USES_UNLIMITED} is allowed only with until "
+                    f"{_UNTIL_WITHDRAWN})"
                 )
-            uses = int(count)
         elif any(char.isalnum() for char in word):
             raise _grant_refusal(
                 f"unrecognised word {word!r} in the grant "
                 f"(accepted after the bumps: {', '.join(_GRANT_KEYWORDS)})"
             )
-    if until_ms is None:
+    if not until_seen:
         raise _grant_refusal("the grant names no until time")
+    if uses is None and until_ms is not None:
+        raise _grant_refusal(
+            f"uses {_USES_UNLIMITED} is allowed only with until {_UNTIL_WITHDRAWN}"
+        )
     return Grant(frozenset(bumps), accept_wip, until_ms, uses)
+
+
+def _is_withdraw_line(line: str) -> bool:
+    """True for ``/release withdraw`` followed by nothing but punctuation."""
+    tokens = line.split()
+    if len(tokens) < 2 or tokens[1] != _WITHDRAW_WORD:
+        return False
+    return not any(any(char.isalnum() for char in token) for token in tokens[2:])
+
+
+def parse_withdraw(text: str) -> bool:
+    """True when the message carries a ``/release withdraw`` line of its own.
+
+    Quotes and code fences never count, and only punctuation may follow the word.
+    """
+    return any(_is_withdraw_line(line) for line in _release_lines(text))
 
 
 def parse_grant(text: str) -> Grant | None:
@@ -326,6 +366,8 @@ def parse_grant(text: str) -> Grant | None:
     ]
     if not lines:
         return None
+    if parse_withdraw(text):
+        raise _grant_refusal("the message carries a withdraw line as well as a grant; send them apart")
     if len(lines) > 1:
         raise _grant_refusal(f"the message has two grant lines, {lines[0]!r} and {lines[1]!r}")
     grant = _parse_grant_line(lines[0])
@@ -460,7 +502,11 @@ def authorise(
                 args=list(requested_args or []),
                 accepted_at=datetime.fromtimestamp(now_ms / 1000, tz=UTC).isoformat(),
                 sent_ms=now_ms,
-                valid_until_ms=min(grant.until_ms, now_ms + MAX_AGE_MS),
+                valid_until_ms=(
+                    now_ms + MAX_AGE_MS
+                    if grant.until_ms is None
+                    else min(grant.until_ms, now_ms + MAX_AGE_MS)
+                ),
             ),
             message_sent_ms=sent,
             root=root,
@@ -488,6 +534,7 @@ def authorise(
         fcntl.flock(handle, fcntl.LOCK_EX)
         if _ledger_has(ledger, event_id):
             raise ReleaseAuthoriseError(f"refused: event {event_id} was already accepted")
+        _refuse_withdrawn(root, sent)
         _refuse_pending_other(root, event_id, now_ms)
         # The authorisation file lands first: a failed write must not burn the event.
         state = {**accepted.as_record(), "authorised_by": f"teamchat:{event_id}"}
@@ -576,19 +623,18 @@ def _authorise_grant_use(
         )
     _check_grant_scope(grant, list(requested_args))
     now_ms = accepted.sent_ms
-    if now_ms >= grant.until_ms:
+    if grant.until_ms is not None and now_ms >= grant.until_ms:
         expired = datetime.fromtimestamp(grant.until_ms / 1000, tz=UTC).strftime(
             _GRANT_STAMP_FORMAT
         )
         raise ReleaseAuthoriseError(f"refused: the grant expired at {expired}")
-    if grant.until_ms - message_sent_ms > MAX_GRANT_WINDOW_MS:
-        raise ReleaseAuthoriseError("refused: a grant may last at most 7 days from its message")
     ledger = root / LEDGER_FILE
     ledger.parent.mkdir(parents=True, exist_ok=True)
     with ledger.open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
+        _refuse_withdrawn(root, message_sent_ms)
         used = _grant_uses(root, accepted.event_id)
-        if used >= grant.uses:
+        if grant.uses is not None and used >= grant.uses:
             raise ReleaseAuthoriseError(
                 f"refused: the grant's {grant.uses} use(s) are used up ({used} passed Stage 0)"
             )
@@ -603,6 +649,118 @@ def _authorise_grant_use(
         _write_atomically(root / AUTHORISATION_FILE, json.dumps(state, indent=2) + "\n")
         _append_ledger(handle, {**accepted.as_record(), "grant": True})
     return accepted
+
+
+def _withdrawals(root: Path) -> list[dict[str, Any]]:
+    """Every recorded withdraw; a corrupt file refuses, because it cannot be trusted."""
+    path = root / WITHDRAWALS_FILE
+    if not path.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ReleaseAuthoriseError(f"refused: the withdrawals file {path} is corrupt") from exc
+        sent = entry.get("sent_ms") if isinstance(entry, dict) else None
+        if not isinstance(sent, int) or isinstance(sent, bool):
+            raise ReleaseAuthoriseError(f"refused: the withdrawals file {path} is corrupt")
+        entries.append(entry)
+    return entries
+
+
+def _refuse_withdrawn(root: Path, message_sent_ms: object) -> None:
+    """Refuse an authorisation whose message was sent before the latest withdraw.
+
+    Call under the ledger lock. A message with no readable send time cannot be
+    placed against a withdraw, so it is refused once any withdraw exists.
+    """
+    entries = _withdrawals(root)
+    if not entries:
+        return
+    latest = max(int(entry["sent_ms"]) for entry in entries)
+    if (
+        not isinstance(message_sent_ms, int)
+        or isinstance(message_sent_ms, bool)
+        or message_sent_ms < latest
+    ):
+        raise ReleaseAuthoriseError(
+            "refused: the approval was sent before the owner's /release withdraw "
+            "and is withdrawn; the owner sends a new message"
+        )
+
+
+@dataclass(frozen=True)
+class Withdrawal:
+    """One recorded owner withdraw."""
+
+    event_id: str
+    team: str
+    sender: str
+    body_sha256: str
+    sent_ms: int
+    recorded_at: str
+
+    def as_record(self) -> dict[str, Any]:
+        """The withdrawals-ledger shape."""
+        return {
+            "event_id": self.event_id,
+            "team": self.team,
+            "from": self.sender,
+            "body_sha256": self.body_sha256,
+            "sent_ms": self.sent_ms,
+            "recorded_at": self.recorded_at,
+        }
+
+
+def withdraw(
+    *,
+    event_id: str,
+    team: str,
+    allowed_teams: tuple[str, ...],
+    root: Path,
+    now_ms: int,
+    verify: Verifier = run_teamchat_verify,
+) -> Withdrawal:
+    """Record a human's teamchat ``/release withdraw``, once per event (#768).
+
+    The message is verified exactly as for a grant, with no age limit: a withdraw
+    only removes authority. Every approval whose message was sent before it is
+    refused afterwards, at authorise and at the Stage 0 consume.
+
+    Raises:
+        ReleaseAuthoriseError: With the reason, when the message is refused.
+    """
+    if team not in allowed_teams:
+        raise ReleaseAuthoriseError(
+            f"refused: team {team!r} is not allowed to start a release (release_authorise.teams)"
+        )
+    sender, digest, text, sent = _judge(
+        _parse_record(verify(event_id, team)), event_id, team, now_ms, check_age=False
+    )
+    if not parse_withdraw(text):
+        raise ReleaseAuthoriseError(
+            "refused: no line is /release withdraw (send it on a line of its own)"
+        )
+    recorded = Withdrawal(
+        event_id=event_id,
+        team=team,
+        sender=sender,
+        body_sha256=digest,
+        sent_ms=sent,
+        recorded_at=datetime.fromtimestamp(now_ms / 1000, tz=UTC).isoformat(),
+    )
+    ledger = root / LEDGER_FILE
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if any(entry.get("event_id") == event_id for entry in _withdrawals(root)):
+            return recorded
+        with (root / WITHDRAWALS_FILE).open("a", encoding="utf-8") as handle:
+            _append_ledger(handle, recorded.as_record())
+    return recorded
 
 
 def _append_ledger(handle: TextIO, record: dict[str, Any]) -> None:
@@ -694,14 +852,19 @@ def consume_authorisation(root: Path, event: str, *, now_ms: int | None = None) 
             raise ReleaseAuthoriseError(
                 f"refused: {AUTHORISATION_FILE} is outside its sent_ms to valid_until_ms window"
             )
-        if state.get("grant") is True:
+        is_grant = state.get("grant") is True
+        _refuse_withdrawn(root, state.get("message_sent_ms" if is_grant else "sent_ms"))
+        if is_grant:
             limit = state.get("grant_uses")
-            if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            unlimited = "grant_uses" in state and limit is None
+            if not unlimited and (
+                not isinstance(limit, int) or isinstance(limit, bool) or limit < 1
+            ):
                 raise ReleaseAuthoriseError(
                     f"refused: {AUTHORISATION_FILE} is a grant use with no valid grant_uses"
                 )
             used = _grant_uses(root, event_id)
-            if used >= limit:
+            if limit is not None and used >= limit:
                 raise ReleaseAuthoriseError(
                     f"refused: the grant's {limit} use(s) are used up ({used} passed Stage 0)"
                 )
