@@ -429,6 +429,105 @@ class TestRealPush:
         assert "landing check was skipped" in result.stderr
 
 
+_NO_VENV_LAUNCHER = "#!/bin/sh\necho 'resolve_venv: no usable venv found' >&2\nexit 5\n"
+
+
+def _linked_worktree(project: Path, tmp_path: Path) -> Path:
+    """A linked worktree on ``topic`` carrying one direct commit, pushed from nowhere yet."""
+    worktree = tmp_path / "wt"
+    _git(project, "worktree", "add", "--quiet", "-b", "topic", str(worktree))
+    _commit(worktree, "src/direct.py", "direct")
+    return worktree
+
+
+def _push_topic_to_main(worktree: Path) -> subprocess.CompletedProcess[str]:
+    return _git(worktree, "push", "origin", "topic:main", check=False)
+
+
+class TestLinkedWorktreeWithoutOwnVenv:
+    def test_main_checkouts_daemon_judges_the_worktrees_push(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        worktree = _linked_worktree(project, tmp_path)
+        _install_launcher(worktree, _NO_VENV_LAUNCHER)
+        tip = _git(worktree, "rev-parse", "HEAD").stdout.strip()
+        result = _push_topic_to_main(worktree)
+        assert result.returncode != 0
+        assert tip[:7] in result.stderr
+        assert "was skipped" not in result.stderr
+        assert _git(project, "ls-remote", "origin", "main").stdout.split()[0] != tip
+
+    def test_worktree_without_any_launcher_uses_the_main_checkouts(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        worktree = _linked_worktree(project, tmp_path)
+        result = _push_topic_to_main(worktree)
+        assert result.returncode != 0
+        assert "was skipped" not in result.stderr
+
+    def test_a_clean_worktree_push_is_allowed_by_the_main_checkouts_daemon(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        worktree = _linked_worktree(project, tmp_path)
+        _install_launcher(worktree, _NO_VENV_LAUNCHER)
+        result = _git(worktree, "push", "origin", "topic", check=False)
+        assert result.returncode == 0, result.stderr
+        assert "was skipped" not in result.stderr
+
+    def test_no_venv_in_either_checkout_warns_and_allows(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        install_pre_push_hook(project)
+        _install_launcher(project, _NO_VENV_LAUNCHER)
+        worktree = _linked_worktree(project, tmp_path)
+        _install_launcher(worktree, _NO_VENV_LAUNCHER)
+        result = _push_topic_to_main(worktree)
+        assert result.returncode == 0, result.stderr
+        assert "landing check was skipped" in result.stderr
+
+    def test_no_launcher_anywhere_warns_and_allows(self, project: Path, tmp_path: Path) -> None:
+        install_pre_push_hook(project)
+        worktree = _linked_worktree(project, tmp_path)
+        result = _push_topic_to_main(worktree)
+        assert result.returncode == 0, result.stderr
+        assert "landing check was skipped" in result.stderr
+
+    def test_a_broken_main_launcher_is_not_asked_when_the_worktree_has_a_working_one(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        install_pre_push_hook(project)
+        _install_launcher(project, '#!/bin/sh\ntouch "$0.ran"\nexit 1\n')
+        worktree = _linked_worktree(project, tmp_path)
+        _real_launcher(worktree)
+        result = _push_topic_to_main(worktree)
+        assert result.returncode != 0
+        assert not (project / "bin" / "hooks-daemon.ran").exists()
+
+    def test_a_broken_worktree_launcher_does_not_fall_through(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        worktree = _linked_worktree(project, tmp_path)
+        _install_launcher(worktree, "#!/bin/sh\necho broken >&2\nexit 1\n")
+        result = _push_topic_to_main(worktree)
+        assert result.returncode == 0, result.stderr
+        assert "landing check was skipped" in result.stderr
+
+    def test_an_installed_older_hook_is_refreshed(self, project: Path) -> None:
+        hook = project / ".git" / "hooks" / "pre-push"
+        hook.write_text("#!/bin/sh\n# hooks-daemon pre-push (Plan 00655): old\nexit 0\n")
+        assert install_pre_push_hook(project) == "installed"
+        assert "git-common-dir" in hook.read_text()
+        assert install_pre_push_hook(project) == "present"
+
+
 class TestRepair:
     def test_repair_installs_and_reports(
         self, project: Path, capsys: pytest.CaptureFixture[str]

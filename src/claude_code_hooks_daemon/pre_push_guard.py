@@ -36,8 +36,11 @@ _HOOK_MARKER: Final[str] = "# hooks-daemon pre-push"
 _HOOK_NAME: Final[str] = "pre-push"
 _HOOK_CHAINED_NAME: Final[str] = "pre-push.local"
 _SKIPPED: Final[str] = "the merge-commit landing check was skipped; the push goes ahead unchecked"
-#: The launchers the hook tries, quoted for sh, relative to the checkout's root.
-_HOOK_LAUNCHERS: Final[str] = " ".join(f'"$ROOT/{path}"' for path in launcher_spellings())
+#: The launcher's own "no venv here, nothing to run" exit (``bin/hooks-daemon``): the one
+#: status that sends the hook on to the main checkout's launcher.
+_LAUNCHER_NO_VENV_EXIT: Final[int] = 5
+#: The launchers the hook tries, quoted for sh, relative to a checkout's root.
+_HOOK_LAUNCHERS: Final[str] = " ".join(f'"$BASE/{path}"' for path in launcher_spellings())
 _HOOK_TEXT: Final[str] = f"""#!/bin/sh
 {_HOOK_MARKER} (Plan 00655): refuse non-merge commits pushed to the default branch.
 # Fails open: a missing or broken daemon warns on stderr and never blocks a push.
@@ -54,19 +57,38 @@ if ! ROOT=$(git rev-parse --show-toplevel); then
     echo "hooks-daemon pre-push: no work tree; {_SKIPPED}" >&2
     exit 0
 fi
-for LAUNCHER in {_HOOK_LAUNCHERS}; do
-    if [ -x "$LAUNCHER" ]; then
-        feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@"
-        STATUS=$?
-        if [ "$STATUS" -eq {PRE_PUSH_REFUSED_EXIT} ]; then
-            exit 1
+# A linked worktree often has no venv of its own: when its launcher finds none
+# (exit {_LAUNCHER_NO_VENV_EXIT}), the main checkout's launcher judges this
+# worktree's push ("--project-root $ROOT" keeps the judgement on these refs).
+MAIN=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && MAIN=$(dirname "$MAIN") || MAIN=$ROOT
+FAILED_LAUNCHER=
+FAILED_STATUS=
+for BASE in "$ROOT" "$MAIN"; do
+    if [ -n "$TRIED" ] && [ "$BASE" = "$ROOT" ]; then continue; fi
+    TRIED=1
+    for LAUNCHER in {_HOOK_LAUNCHERS}; do
+        if [ -x "$LAUNCHER" ]; then
+            feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@"
+            STATUS=$?
+            if [ "$STATUS" -eq {PRE_PUSH_REFUSED_EXIT} ]; then
+                exit 1
+            fi
+            if [ "$STATUS" -eq 0 ]; then
+                exit 0
+            fi
+            FAILED_LAUNCHER=$LAUNCHER
+            FAILED_STATUS=$STATUS
+            if [ "$STATUS" -ne {_LAUNCHER_NO_VENV_EXIT} ]; then
+                break 2
+            fi
+            break
         fi
-        if [ "$STATUS" -ne 0 ]; then
-            echo "hooks-daemon pre-push: WARNING: $LAUNCHER exited $STATUS; {_SKIPPED}" >&2
-        fi
-        exit 0
-    fi
+    done
 done
+if [ -n "$FAILED_LAUNCHER" ]; then
+    echo "hooks-daemon pre-push: WARNING: $FAILED_LAUNCHER exited $FAILED_STATUS; {_SKIPPED}" >&2
+    exit 0
+fi
 echo "hooks-daemon pre-push: WARNING: no daemon launcher under $ROOT; {_SKIPPED}" >&2
 exit 0
 """
@@ -79,7 +101,8 @@ def install_pre_push_hook(project_root: Path) -> str:
     ``core.hooksPath`` that points elsewhere (a shared or global directory) is
     never written to. An existing non-daemon ``pre-push`` is renamed to
     ``pre-push.local`` and chained, never replaced; when that name is taken too
-    nothing is changed and the answer is manual.
+    nothing is changed and the answer is manual. A daemon hook whose text is out
+    of date is rewritten (answer installed).
     """
     hooks_answer = run_git(
         project_root, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
@@ -93,8 +116,12 @@ def install_pre_push_hook(project_root: Path) -> str:
     hooks.mkdir(parents=True, exist_ok=True)
     hook = hooks / _HOOK_NAME
     if hook.exists():
-        if _HOOK_MARKER in hook.read_text(errors="replace"):
-            return "present"
+        current = hook.read_text(errors="replace")
+        if _HOOK_MARKER in current:
+            if current == _HOOK_TEXT:
+                return "present"
+            hook.write_text(_HOOK_TEXT)
+            return "installed"
         chained = hooks / _HOOK_CHAINED_NAME
         if chained.exists():
             return "manual"
