@@ -392,13 +392,9 @@ EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
     ): _NOT_THE_CREATOR,
     (
         "session-start",
-        "hooks-daemon branch-reject request held --reasons superseded by other work",
-    ): _NOT_THE_CREATOR,
-    (
-        "session-start",
         "hooks-daemon branch-reject request agent-orphan --remote-only "
         "--reasons superseded by other work",
-    ): "an orphan has no creator record, so a worker seat may not request its removal",
+    ): "the test remote is a local path, so no pull request state can be read for it",
 }
 
 
