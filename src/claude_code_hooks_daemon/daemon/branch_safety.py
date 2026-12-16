@@ -1320,7 +1320,8 @@ def delete_branches(
                     c.tip,
                     reject_route,
                     default_ref=reject_route.default_ref or protected_ref,
-                    pending=len(approvals),
+                    pending=sum(1 for a in approvals.values() if not a.backlog),
+                    pending_backlog=sum(1 for a in approvals.values() if a.backlog),
                 )
             except (branch_reject.RejectError, branch_reject.RejectRefusedError) as exc:
                 refuse(c.name, f"{c.detail}; the no-value route refused: {exc}")

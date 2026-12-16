@@ -13,13 +13,16 @@ retry, never that it is "not a coordinator".
 
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
+from claude_code_hooks_daemon.core.branch_creation import open_work_charge
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     never_a_candidate,
     standard_refusals,
@@ -29,6 +32,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     has_creator_record,
 )
 from claude_code_hooks_daemon.utils import git_sync
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     ROLE_COORDINATOR,
     ProbeReason,
@@ -36,6 +40,8 @@ from claude_code_hooks_daemon.utils.teamchat_seat import (
     SeatContext,
     SeatState,
 )
+
+logger = logging.getLogger(__name__)
 
 #: What a seat that cannot be read is told; the probe may answer next time.
 SEAT_UNDETERMINED: Final[str] = "could not determine the seat, retry"
@@ -61,6 +67,29 @@ class FiledRemoval:
     already_filed: bool = False
 
 
+def open_pool_reader(repo: Path, branches: BranchesConfig) -> Callable[[], tuple[int, int] | None]:
+    """A reader of the open branch pool as ``(count, cap)``: what the creation guard judges.
+
+    The count is :func:`branch_creation.open_work_charge` and the cap is
+    ``branches.wip.cap`` as :meth:`BranchesConfig.effective_wip_cap` resolves it. The
+    reader answers None when the refs cannot be read, so the removal then counts.
+    """
+
+    def read() -> tuple[int, int] | None:
+        try:
+            return open_work_charge(repo, branches), branches.effective_wip_cap()
+        except Exception as exc:  # an unreadable pool must leave the removal counted, not fail it
+            log_and_continue(
+                logger,
+                exc,
+                reason="a removal made while the pool cannot be read counts toward the brake",
+                level=logging.WARNING,
+            )
+            return None
+
+    return read
+
+
 def reject_route(
     repo: Path, branches: BranchesConfig, default_ref: str
 ) -> tuple[branch_reject.RejectRoute | None, str]:
@@ -81,6 +110,7 @@ def reject_route(
         now=time.time(),
         default_ref=default_ref,
         completion_days=branch_reject.completion_days(branches),
+        open_pool=open_pool_reader(repo, branches),
     )
     return route, ""
 

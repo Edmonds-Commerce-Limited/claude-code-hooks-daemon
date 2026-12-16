@@ -2605,7 +2605,9 @@ class BranchRejectConfig(BaseModel):
 
     With ``n`` removals already in the window, an agreed removal is deferred (never
     refused) when ``n >= refuse_after``; vote 2 is always one defender (Plan 00637 D5).
-    ``ledger_path`` (the human-readable record) is relative to the checkout the
+    ``n`` counts the removals of one remote scope (local, or one remote) and leaves out
+    the backlog removals: those voted while the open branch pool was over
+    ``branches.wip.cap``, which clear a backlog and are never braked. ``ledger_path`` (the human-readable record) is relative to the checkout the
     delete runs in; ``state_dir`` is relative to the MAIN checkout, so a removed
     linked worktree never takes a verdict with it, and single use and the rate
     (kept in ``state_dir``) hold across worktrees. No recovery copy is written.
