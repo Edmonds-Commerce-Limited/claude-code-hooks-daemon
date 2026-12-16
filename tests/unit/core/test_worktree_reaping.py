@@ -231,6 +231,29 @@ class TestTheRefusalRoutesToWhoeverIsReading:
         assert "rebased or cherry-picked commit is not that" in reason
 
 
+class TestTheRefusalNamesTheSafeRoutesFirst:
+    """A refused dirty worktree is steered to commit-and-land or keep, never to discarding."""
+
+    def _reason(self) -> str:
+        return reap_refusal_reason(_state(uncommitted_paths=("a.py",))) or ""
+
+    def test_it_names_commit_and_land_before_any_force_remove(self) -> None:
+        reason = self._reason()
+        assert "Commit the listed paths on the worktree's branch and land that branch" in reason
+        assert reason.index("Commit the listed paths") < reason.index("--force")
+
+    def test_it_names_keeping_the_worktree(self) -> None:
+        assert "keep the worktree" in self._reason()
+
+    def test_a_force_remove_is_a_humans_decision_never_an_agents(self) -> None:
+        assert "is a human's decision, never an agent's" in self._reason()
+
+    def test_it_does_not_invite_the_reader_to_deal_with_each_path_and_remove(self) -> None:
+        lowered = self._reason().lower()
+        assert "agent or human" not in lowered
+        assert "deal with each" not in lowered
+
+
 class TestTheTwoRealShapesInThisRepo:
     """Vacuity guard: the predicate must actually split this repo's worktrees."""
 
