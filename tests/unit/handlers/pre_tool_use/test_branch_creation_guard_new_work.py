@@ -93,3 +93,56 @@ class TestNewWorkOverTheCap:
     def test_any_other_tool_call_is_not_judged(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
         assert handler.matches(_with_cwd(OTHER, handler)) is False
+
+
+def _define_agent(handler: BranchCreationGuardHandler, name: str, tools: str) -> None:
+    root = handler._project_root_override
+    assert root is not None
+    folder = root / ".claude" / "agents"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.md").write_text(f"---\nname: {name}\ntools: {tools}\n---\nbody\n")
+
+
+def _dispatch_of(
+    handler: BranchCreationGuardHandler, kind: str, **extra: str
+) -> dict[str, Any]:
+    tool_input = {"prompt": "review it", "subagent_type": kind, **extra}
+    return _with_cwd({**DISPATCH, "tool_input": tool_input}, handler)
+
+
+class TestPoolReducersAreNeverCapped:
+    """An action that can only reduce the open pool is not refused by the cap (#780)."""
+
+    def test_a_reviewer_with_bash_and_no_isolation_is_not_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        _define_agent(handler, "code-reviewer", "Read, Glob, Grep, Bash")
+        assert handler.matches(_dispatch_of(handler, "code-reviewer")) is False
+
+    def test_a_writing_agent_with_no_isolation_is_still_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        _define_agent(handler, "implementer", "Read, Edit, Write, Bash")
+        hook_input = _dispatch_of(handler, "implementer")
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == Decision.DENY
+
+    def test_an_isolated_reader_dispatch_is_still_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        _define_agent(handler, "code-reviewer", "Read, Glob, Grep, Bash")
+        hook_input = _dispatch_of(handler, "code-reviewer", isolation="worktree")
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == Decision.DENY
+
+    def test_a_readers_own_branch_creating_command_is_still_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 13)  # past the cap plus its creation grace
+        _define_agent(handler, "code-reviewer", "Read, Glob, Grep, Bash")
+        assert handler.matches(_dispatch_of(handler, "code-reviewer")) is False
+        command = _with_cwd(
+            {
+                "session_id": "s1",
+                "tool_name": "Bash",
+                "tool_input": {"command": "git switch -c reviewer-side-branch"},
+            },
+            handler,
+        )
+        assert handler.matches(command) is True
+        assert handler.handle(command).decision == Decision.DENY

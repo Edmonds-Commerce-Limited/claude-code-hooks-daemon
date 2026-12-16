@@ -1,10 +1,12 @@
 """Whether a sub-agent dispatch can create a branch (Plan 00665 G9a).
 
 A dispatch only adds work to the open pool when the agent can write: an
-``isolation: "worktree"`` dispatch always gets a branch of its own, and any other
-dispatch can create one only through a write-capable tool. A read-only agent
-type creates nothing, so the open-pool cap has no reason to refuse it. Anything
-this module cannot establish counts as able to create (fail closed).
+``isolation: "worktree"`` dispatch gets a branch of its own, and any other
+dispatch can create one only through a write-capable tool. A reader, with or
+without Bash, creates nothing by being dispatched. A branch its Bash makes gets
+the same Bash cap check the main thread gets, with that check's known limits
+(``created_branches`` recognises only some branch-making commands).
+Anything this module cannot establish counts as able to create (fail closed).
 """
 
 from __future__ import annotations
@@ -23,6 +25,9 @@ logger = logging.getLogger(__name__)
 #: The only tools known to be unable to write or run a command. Every other name,
 #: including one this list has never heard of, is treated as able to make a branch.
 READ_ONLY_TOOLS: frozenset[str] = frozenset({"Read", "Glob", "Grep", "WebFetch", "WebSearch"})
+
+#: Read-only tools plus Bash: a branch Bash makes meets the Bash cap check, not this one.
+READER_TOOLS: frozenset[str] = READ_ONLY_TOOLS | {"Bash"}
 
 #: Built-in agent types whose whole tool set is read-only (Explore and Plan hold Bash).
 READ_ONLY_BUILTIN_TYPES: frozenset[str] = frozenset({"claude-code-guide"})
@@ -78,8 +83,9 @@ def dispatch_may_create_branch(hook_input: dict[str, Any], project_root: Path) -
         project_root: The project whose ``.claude/agents`` defines custom agent types.
 
     Returns:
-        False only for a non-isolated dispatch whose agent type lists tools that
-        are all on the read-only allowlist; True otherwise, including whenever that is unknown.
+        False for a non-isolated dispatch whose agent type lists tools that are
+        all readers (read-only tools, Bash), and for a non-isolated built-in
+        read-only type. True otherwise, including whenever that is unknown.
     """
     tool_input = hook_input.get(HookInputField.TOOL_INPUT)
     if not isinstance(tool_input, dict):
@@ -102,4 +108,4 @@ def dispatch_may_create_branch(hook_input: dict[str, Any], project_root: Path) -
             "the dispatch is counted as able to create a branch",
         )
         return True
-    return not tools or not tools <= READ_ONLY_TOOLS
+    return not tools or not tools <= READER_TOOLS

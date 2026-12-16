@@ -35,7 +35,7 @@ class TestDispatchMayCreateBranch:
         assert dispatch_may_create_branch(_dispatch(subagent_type=kind), tmp_path) is True
 
     def test_a_file_shadowing_a_builtin_is_judged_by_its_tools(self, tmp_path: Path) -> None:
-        _agent(tmp_path, "claude-code-guide", "tools: Read, Bash")
+        _agent(tmp_path, "claude-code-guide", "tools: Read, Write")
         hook = _dispatch(subagent_type="claude-code-guide")
         assert dispatch_may_create_branch(hook, tmp_path) is True
 
@@ -50,7 +50,6 @@ class TestDispatchMayCreateBranch:
     @pytest.mark.parametrize(
         "tools",
         [
-            "Read, Bash(git:*)",
             "*",
             "Read, MultiEdit",
             "Read, mcp__server__write_file",
@@ -72,7 +71,7 @@ class TestDispatchMayCreateBranch:
         _agent(tmp_path, "ro", "tools: Read(src/**), WebFetch, WebSearch")
         assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
 
-    @pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit", "Bash"])
+    @pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
     def test_defined_agent_with_a_write_tool_counts(self, tmp_path: Path, tool: str) -> None:
         _agent(tmp_path, "rw", f"tools: Read, {tool}")
         assert dispatch_may_create_branch(_dispatch(subagent_type="rw"), tmp_path) is True
@@ -99,3 +98,23 @@ class TestDispatchMayCreateBranch:
 
     def test_type_with_path_separator_is_not_looked_up(self, tmp_path: Path) -> None:
         assert dispatch_may_create_branch(_dispatch(subagent_type="../x"), tmp_path) is True
+
+
+class TestReadersWithBash:
+    """Bash alone does not make a dispatch able to add a branch; its commands meet the Bash check."""
+
+    def test_reader_with_bash_is_exempt(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "rev", "tools: Read, Glob, Grep, Bash")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="rev"), tmp_path) is False
+
+    def test_reader_with_bash_and_a_writer_counts(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "rev", "tools: Read, Bash, Edit")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="rev"), tmp_path) is True
+
+    @pytest.mark.parametrize(
+        "kind", ["hooks-daemon-branch-reject-decider", "hooks-daemon-branch-reject-reviewer"]
+    )
+    def test_isolated_dispatch_counts_whatever_the_tools(self, tmp_path: Path, kind: str) -> None:
+        _agent(tmp_path, kind, "tools: Read, Grep, Bash")
+        hook = _dispatch(subagent_type=kind, isolation="worktree")
+        assert dispatch_may_create_branch(hook, tmp_path) is True
