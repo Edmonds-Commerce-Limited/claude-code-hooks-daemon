@@ -67,6 +67,38 @@ class TestDispatchMayCreateBranch:
         _agent(tmp_path, "odd", "tools:\n  - ''")
         assert dispatch_may_create_branch(_dispatch(subagent_type="odd"), tmp_path) is True
 
+    def test_a_description_holding_a_colon_still_reads_the_tools(self, tmp_path: Path) -> None:
+        """Claude Code reads frontmatter leniently; a colon in prose is not a broken file."""
+        _agent(
+            tmp_path,
+            "ro",
+            "description: Expert review. Analyzes real issues: dead code, confusion\n"
+            "tools: Read, Glob, Grep, Bash",
+        )
+        assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
+
+    def test_a_writer_whose_description_holds_a_colon_still_counts(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "rw", "description: Fixes things: tests, code\ntools: Read, Edit")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="rw"), tmp_path) is True
+
+    def test_lenient_frontmatter_without_a_tools_line_counts(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "odd", "description: Does things: many of them")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="odd"), tmp_path) is True
+
+    def test_lenient_frontmatter_with_a_bracketed_tools_list(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "ro", "description: Reads: only\ntools: [Read, Grep]")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
+
+    def test_lenient_frontmatter_with_a_block_tools_list(self, tmp_path: Path) -> None:
+        _agent(tmp_path, "ro", "description: Reads: only\ntools:\n  - Read\n  - Bash")
+        assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
+
+    @pytest.mark.parametrize("kind", ["code-reviewer", "qa-runner", "security-reviewer"])
+    def test_this_repositorys_reader_agents_are_exempt(self, kind: str) -> None:
+        """The project's own reviewer definitions are readers once their frontmatter is read."""
+        root = Path(__file__).resolve().parents[3]
+        assert dispatch_may_create_branch(_dispatch(subagent_type=kind), root) is False
+
     def test_read_only_tools_with_a_scope_are_exempt(self, tmp_path: Path) -> None:
         _agent(tmp_path, "ro", "tools: Read(src/**), WebFetch, WebSearch")
         assert dispatch_may_create_branch(_dispatch(subagent_type="ro"), tmp_path) is False
