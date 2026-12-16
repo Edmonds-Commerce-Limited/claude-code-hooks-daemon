@@ -158,6 +158,61 @@ class TestDefaultSources:
         age_branch_reflog(repo, "fresh")
         assert sources.unstarted("fresh") is False
 
+    def test_a_branch_behind_the_default_is_not_unstarted(self, repo: Path) -> None:
+        """#752: past the just-started floor, a branch the default moved past is merged.
+
+        An hour old is well inside the 24h unstarted grace, so this proves the
+        behind-the-default rule, not the grace, releases it.
+        """
+        _git(repo, "branch", "behind")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "default moves on")
+        age_branch_reflog(repo, "behind", hours=1)
+        sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
+        assert sources.unstarted("behind") is False
+
+    def test_a_branch_just_cut_then_passed_by_the_default_is_unstarted(self, repo: Path) -> None:
+        """An agent that branched seconds ago keeps its branch while the default moves on."""
+        _git(repo, "branch", "fresh")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "default moves on")
+        sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
+        assert sources.unstarted("fresh") is True
+
+    def test_a_branch_at_the_default_tip_is_still_unstarted(self, repo: Path) -> None:
+        """A regression pin: the at-tip case was unstarted before the #752 check too."""
+        _git(repo, "branch", "fresh")
+        sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
+        assert sources.unstarted("fresh") is True
+
+    def test_a_branch_at_an_integration_line_tip_the_default_holds_is_unstarted(
+        self, repo: Path
+    ) -> None:
+        """Review of #788: the inventory counts integration-line tips as targets too."""
+        _git(repo, "branch", "release/x")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "default moves on")
+        _git(repo, "branch", "hotfix", "release/x")
+        config = BranchesConfig(default="main", integration_lines=["release/*"])
+        sources = default_sources(repo, config, untracked=repo / "untracked")
+        assert sources.unstarted("hotfix") is True
+
+    def test_a_missing_default_ref_keeps_the_reflog_judgement(self, repo: Path) -> None:
+        """Never fail closed: no target to compare with leaves the old judgement."""
+        _git(repo, "branch", "fresh")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "main moves on")
+        config = BranchesConfig(default="trunk")
+        sources = default_sources(repo, config, untracked=repo / "untracked")
+        assert sources.unstarted("fresh") is True
+
+    def test_a_branch_at_the_remote_tip_of_a_diverged_default_is_unstarted(
+        self, repo: Path
+    ) -> None:
+        """Local and remote default disagree: sitting at either tip is not behind."""
+        older = _git(repo, "rev-parse", "HEAD").strip()
+        _git(repo, "update-ref", "refs/remotes/origin/main", older)
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "local main moves on")
+        _git(repo, "branch", "fresh", older)
+        sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
+        assert sources.unstarted("fresh") is True
+
     def test_a_locked_worktree_is_listed(self, repo: Path, tmp_path: Path) -> None:
         tree = tmp_path / "wt"
         _git(repo, "worktree", "add", "-q", "-b", "feat", str(tree), "main")

@@ -250,6 +250,8 @@ class _Work:
     committed: float
     #: A remote ref is among the refs that join this work.
     on_remote: bool = False
+    #: A local branch is among the refs that join this work.
+    on_local: bool = True
     #: OPEN if any ref is open work, else PARKED if any is parked, else MERGED.
     #: None: a park marker over work the default holds, in no pool.
     pool: Pool | None = Pool.OPEN
@@ -351,25 +353,34 @@ def clear_label_stale(path: Path, name: str) -> None:
     _write_labels(path, labels, _REWRITE_REASON)
 
 
-def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
-    """The labels snapshot, or ``{}`` when it is absent or unreadable."""
+def labels_snapshot(path: Path) -> dict[str, dict[str, str | None]] | None:
+    """The labels snapshot, or None when it is absent, unreadable or not an object.
+
+    A snapshot that is present and empty is ``{}``: callers that must tell the two
+    apart (a label may be what marks a branch cleanable) read it here.
+    """
     try:
+        if not path.exists():
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger, exc, reason="an unreadable labels snapshot means names-only ordering"
         )
-        return {}
+        return None
     if not isinstance(data, dict):
         logger.info("branch_creation: labels snapshot is not an object: %s", path)
-        return {}
+        return None
     return {
         str(name): {str(key): value for key, value in entry.items()}
         for name, entry in data.items()
         if isinstance(entry, dict)
     }
+
+
+def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
+    """The labels snapshot, or ``{}`` when it is absent or unreadable."""
+    return labels_snapshot(path) or {}
 
 
 # --- reading refs ---------------------------------------------------------------------
@@ -547,6 +558,23 @@ def _default_targets(config: BranchesConfig, refs: list[_Ref], default: str | No
     ]
 
 
+def _pushed_line_targets(config: BranchesConfig, refs: list[_Ref]) -> list[str]:
+    """The remote copies of the declared integration lines, merge targets beside the default.
+
+    A merge into a declared integration line finishes a branch as a merge into the
+    default does (owner ruling Q33). Only the remote's copy of a line proves it: a
+    merge made only in a local line can still be lost. The inventory also accepts a
+    local line with no remote copy; the creation guard does not, so it never counts
+    less open work than a pushed line proves.
+    """
+    return [
+        ref.refname
+        for ref in refs
+        if ref.refname.startswith(f"{_REMOTES}{config.remote}/")
+        and matches_any_glob(ref.name, config.integration_lines)
+    ]
+
+
 def _merged_refnames(
     repo: Path,
     config: BranchesConfig,
@@ -555,7 +583,7 @@ def _merged_refnames(
     holders: Sequence[str] = (),
     reflogs: _Reflogs | None = None,
 ) -> set[str]:
-    """Refs already in the default branch (remote copy or local), in one git call.
+    """Refs already in the default branch (remote copy or local) or a pushed line, in one git call.
 
     Repeated ``--merged`` options OR together. A failed call returns the empty
     set, which leaves every branch in the pool its other facts decide: the
@@ -565,13 +593,14 @@ def _merged_refnames(
     if not targets:
         return set()
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
+    lines = _pushed_line_targets(config, refs)
     # A tip held by a copy of a remote holder ref (any configured non-branch namespace, refreshed
     # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
     # ``holders`` comes from the one :func:`_read_refs` listing.
     result = run_git(
         repo,
         "for-each-ref",
-        *(f"--merged={target}" for target in (*targets, *holders)),
+        *(f"--merged={target}" for target in (*targets, *lines, *holders)),
         "--format=%(refname)",
         *namespaces,
         timeout=branch_metadata_timeout(),
@@ -633,13 +662,13 @@ def _unstarted_refnames(
 
     The inventory's rule (:func:`branch_reflog.judge_branch`), read through the one
     batched ``git log -g`` its reflog read uses: a local branch with no commit of its
-    own, younger than ``unstarted_grace_hours``, sits at the default tip and so lists
-    as merged until its first commit. Remote refs are never unstarted. A failed
+    own, younger than ``unstarted_grace_hours``, sits at the tip of the default or of a
+    pushed integration line and so lists as merged until its first commit. Remote refs are never unstarted. A failed
     reflog call leaves the batch unreadable, which ages every candidate by its
     creation time instead, so it is held open only while young: the guard over-counts
     open work rather than under-counting it, the direction this module already takes.
     """
-    target_refs = set(_default_targets(config, refs, default))
+    target_refs = {*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)}
     target_tips = {ref.tip for ref in refs if ref.refname in target_refs}
     candidates = {
         ref.name: ref
@@ -815,14 +844,19 @@ def _work_groups(
         members.setdefault(find(f"n:{ref.name}"), []).append(ref)
     groups: list[_Work] = []
     for group in members.values():
-        local = sorted(ref.name for ref in group if ref.local)
-        name = local[0] if local else sorted(ref.name for ref in group)[0]
+        # A stale group is shown under a stale member: the verdict and the keep it
+        # advises must name a branch the keep can actually clear, never a kept sibling.
+        stale_refs = [ref for ref in group if _tip_label(ref, labels or {}).get("stale")]
+        shown = stale_refs or group
+        local = sorted(ref.name for ref in shown if ref.local)
+        name = local[0] if local else sorted(ref.name for ref in shown)[0]
         groups.append(
             _Work(
                 name=name,
                 names=frozenset(ref.name for ref in group),
                 committed=max(ref.committed for ref in group),
                 on_remote=any(not ref.local for ref in group),
+                on_local=any(ref.local for ref in group),
                 pool=_group_pool(
                     [
                         _ref_pool(ref, merged or set(), carried or set(), labels or {})

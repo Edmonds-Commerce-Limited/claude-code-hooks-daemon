@@ -13,9 +13,16 @@ A command is judged as a WHOLE, never by where a ``gh`` word stands in it. When 
 raw text holds a ``gh`` token and any trigger token (see :data:`_TRIGGER_PATTERNS`),
 the command is refused unless it is exactly one simple ``gh`` command in a canonical
 form: one exact shape this module fully understands, naming the host and the
-repository explicitly, with no list, pipe, subshell, substitution, redirection,
+repository explicitly, with no pipe, subshell, substitution, redirection,
 environment assignment or wrapper anywhere in the command. A refusal names what made
 the command non-canonical and prints the canonical commands.
+
+The one widening is a plain list or loop: with no substitution, subshell or redirection,
+it is read statement by statement. A ``gh`` statement is judged on its own words (a
+``for`` variable over literal words, read only inside double quotes, is read as each
+of its values), a statement of a
+data-only program (:data:`_DATA_ONLY_PROGRAMS`) is data, and anything else that names
+``gh``, or receives a pipe, is refused as before.
 
 Anything that cannot be read is reported as :class:`GhDeleteUnreadable`, which a
 caller treats as a refusal (fail closed).
@@ -23,6 +30,7 @@ caller treats as a refusal (fail closed).
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import posixpath
@@ -519,6 +527,16 @@ _API_KIND: Final[str] = "api"
 #: Kinds with no canonical form: they are refused, naming the route that is guarded.
 _SYNC_KIND: Final[str] = "sync"
 _MOVE_KIND: Final[str] = "move"
+#: ``gh release delete --cleanup-tag``, which deletes a tag in the remote; no canonical form exists.
+_TAG_KIND: Final[str] = "tag"
+_RELEASE: Final[str] = "release"
+_DELETE_WORD: Final[str] = "delete"
+_CLEANUP_TAG: Final[str] = "--cleanup-tag"
+_TAG_REASON: Final[str] = (
+    "`gh release delete --cleanup-tag` deletes a tag in the remote, which an agent does not do, "
+    "and no form of it is exempt; `gh release delete` without `--cleanup-tag` removes only the "
+    "release"
+)
 #: A refusal that cannot tell which canonical command was meant prints both.
 _ANY_KIND: Final[str] = "any"
 _REPO: Final[str] = "repo"
@@ -616,6 +634,8 @@ def _could_delete_a_ref(arguments: Sequence[str]) -> str | None:
         return _PR_KIND
     if _forces_a_repo_sync(arguments):
         return _SYNC_KIND
+    if _deletes_a_release_tag(arguments):
+        return _TAG_KIND
     if API in arguments:
         if _api_ref_action(arguments) is not None:
             return _API_KIND
@@ -639,6 +659,15 @@ def _forces_a_repo_sync(arguments: Sequence[str]) -> bool:
         or _unknown(word)
         or (word.startswith("-") and not word.startswith("--") and "f" in word[1:])
         for word in arguments
+    )
+
+
+def _deletes_a_release_tag(arguments: Sequence[str]) -> bool:
+    """Whether the words are ``release delete`` with ``--cleanup-tag`` or a word that may be it."""
+    return (
+        _RELEASE in arguments
+        and _DELETE_WORD in arguments
+        and any(word.startswith(_CLEANUP_TAG) or _unknown(word) for word in arguments)
     )
 
 
@@ -786,6 +815,8 @@ def _trigger_tokens(text: str, words: Sequence[str]) -> set[str]:
     }
     if _flags_a_pull_request_delete(words):
         found.add("-d")
+    if _names_a_release_tag_delete(words):
+        found.add(_CLEANUP_TAG)
     if _has_non_builtin_subcommand(words):
         found.add(_SUBCOMMAND_TRIGGER)
     if _has_unreadable_api_call(words):
@@ -842,6 +873,17 @@ def _flags_a_pull_request_delete(words: Sequence[str]) -> bool:
             _unknown(argument) for argument in following
         )
         if _PR in following and names_verb and any(_is_delete_branch_word(w) for w in following):
+            return True
+    return False
+
+
+def _names_a_release_tag_delete(words: Sequence[str]) -> bool:
+    """Whether a ``gh`` statement among ``words`` could be ``release delete --cleanup-tag``."""
+    for index, word in enumerate(words):
+        if posixpath.basename(word) != _GH:
+            continue
+        end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
+        if _deletes_a_release_tag(words[index + 1 : end]):
             return True
     return False
 
@@ -912,7 +954,7 @@ def _words_kind(words: Sequence[str]) -> tuple[str, str]:
     arguments = list(words[index + 1 :]) if index is not None else []
     kind = _could_delete_a_ref(arguments) if arguments else None
     verb = next((word for word in arguments if word in _PR_VERBS), "merge")
-    if kind is not None and kind in (_PR_KIND, _API_KIND):
+    if kind is not None and kind in (_PR_KIND, _API_KIND, _TAG_KIND):
         return kind, verb
     return _ANY_KIND, verb
 
@@ -1058,10 +1100,340 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     tokens = _trigger_tokens(text, words)
     if not tokens:
         return []
-    reason = _not_simple_reason(text, words, simple_commands(text))
-    if reason is not None:
+    steps = simple_commands(text)
+    reason = _not_simple_reason(text, words, steps)
+    if reason is None:
+        return _judge_gh_step(steps[0], text, tokens, cwd)
+    if _SUBSTITUTION_TEXT.search(text) or any(
+        word and set(word) <= _PUNCTUATION and word not in _LIST_OPERATORS for word in words
+    ):
         raise _non_canonical(reason, *_words_kind(words))
-    step = simple_commands(text)[0]
+    return _judge_statements(text, words, steps, reason)
+
+
+#: Programs that read their arguments as data and never run them, so ``gh`` text in a
+#: quoted argument of one is no ``gh`` command.
+_DATA_ONLY_PROGRAMS: Final[frozenset[str]] = frozenset(
+    {
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "jq",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "sort",
+        "uniq",
+        "cut",
+        "echo",
+        "printf",
+        "test",
+        "true",
+    }
+)
+#: Options of a data-only program that name a command to run, so the program is judged
+#: as one that runs its arguments when given (an unambiguous prefix counts).
+_EXECUTING_OPTIONS: Final[dict[str, tuple[str, ...]]] = {
+    "rg": ("--pre", "--hostname-bin"),
+    "sort": ("--compress-program",),
+}
+_PIPE_OPERATORS: Final[frozenset[str]] = frozenset({"|", "|&"})
+#: Words that start a command line's next command: the command follows them.
+_LEADING_KEYWORDS: Final[frozenset[str]] = frozenset(
+    {"do", "then", "else", "elif", "if", "while", "until", "!"}
+)
+#: ``gh`` subcommands that cannot delete or move a ref, whatever their arguments say.
+_REF_FREE_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
+    {"issue", "search", "run", "label", "gist", "status", "workflow", "cache"}
+)
+#: ``gh`` subcommands that can (``pr close|merge``, ``release delete``) and the verbs of them that cannot.
+_REF_FREE_VERBS: Final[dict[str, frozenset[str]]] = {
+    "pr": frozenset(
+        {"view", "list", "checks", "diff", "status", "checkout", "create", "comment", "review"}
+    ),
+    "release": frozenset({"view", "list", "download", "create", "upload", "edit"}),
+}
+_MAX_LOOP_ITEMS: Final[int] = 20
+_LOOP_ITEM: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]+")
+_LOOP_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _runs_its_arguments(program: str, arguments: Sequence[str]) -> bool:
+    """Whether a data-only program is given an option that makes it run a command."""
+    for option in _EXECUTING_OPTIONS.get(program, ()):
+        for word in arguments:
+            name = word.partition("=")[0]
+            if name.startswith("--") and len(name) > 2 and option.startswith(name):
+                return True
+    return False
+
+
+#: One expansion after a ``$``: a name, a braced form or a special parameter.
+_EXPANSION: Final[re.Pattern[str]] = re.compile(r"\$(\w+|\{[^}]*\}|[@*#?$!(-])")
+_COMMENT_START: Final[str] = " \t\n;&|("
+
+
+def _unquoted_expansions(text: str) -> set[str] | None:
+    """The expansions of ``text`` read outside double quotes, or None when it is not followed.
+
+    A double-quoted value never splits into more words, so what it holds cannot add an
+    option to the command it is given to; the quoting is read here, as the shell words no
+    longer carry it. Each entry is what follows the ``$`` (``n``, ``{n}``). None means the
+    quoting cannot be trusted: a ``#`` that starts a comment (a quote in it would shift every
+    later read), a backtick, or a quoting form this scan does not follow (``$'...'``, ``$"..."``).
+    """
+    if "$'" in text or '$"' in text or "`" in text:
+        return None
+    found: set[str] = set()
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_START):
+            return None
+        elif char == "$":
+            read = _EXPANSION.match(text, index)
+            if read is not None:
+                found.add(read.group(1))
+        index += 1
+    return found
+
+
+def _is_read_in(unquoted: set[str], name: str) -> bool:
+    """Whether the variable ``name`` is among the expansions read outside double quotes."""
+    braced = re.compile(rf"\{{[!#]?{re.escape(name)}\b")
+    return any(read == name or braced.match(read) for read in unquoted)
+
+
+def _loop_bindings(
+    steps: Sequence[SimpleCommand], unquoted: set[str] | None
+) -> dict[str, tuple[str, ...]]:
+    """The loop variables whose every value is known: ``for NAME in <literal words>``.
+
+    A variable is bound only when it is read solely inside double quotes (see
+    :func:`_unquoted_expansions`), so a value it is given later cannot change which words
+    the command is made of. A loop that lists anything but plain literal words (an
+    expansion, a glob, many items) is left out, as its values cannot be known.
+    """
+    bindings: dict[str, tuple[str, ...]] = {}
+    if unquoted is None:
+        return bindings
+    for step in steps:
+        words = step.words
+        if len(words) < 3 or words[0] != "for" or words[2] != "in":
+            continue
+        name, items = words[1], words[3:]
+        if (
+            _LOOP_NAME.fullmatch(name)
+            and 0 < len(items) <= _MAX_LOOP_ITEMS
+            and all(_LOOP_ITEM.fullmatch(item) for item in items)
+            and not _is_read_in(unquoted, name)
+        ):
+            bindings[name] = tuple(items)
+    return bindings
+
+
+def _bound_words(words: Sequence[str], bindings: dict[str, tuple[str, ...]]) -> list[list[str]]:
+    """``words`` once for every combination of values of the loop variables they read."""
+    patterns = {
+        name: re.compile(rf"\$\{{{name}\}}|\${name}(?!\w)")
+        for name in bindings
+        if any(f"${name}" in word or f"${{{name}}}" in word for word in words)
+    }
+    names = list(patterns)
+    return [
+        [_substitute(word, dict(zip(names, combination, strict=True)), patterns) for word in words]
+        for combination in itertools.product(*(bindings[name] for name in names))
+    ]
+
+
+def _substitute(word: str, values: dict[str, str], patterns: dict[str, re.Pattern[str]]) -> str:
+    """``word`` with each known loop variable replaced by its value."""
+    for name, value in values.items():
+        word = patterns[name].sub(value, word)
+    return word
+
+
+def _without_leading_keywords(words: Sequence[str]) -> list[str]:
+    """``words`` without the keywords (``do``, ``then``, ``while``...) the command follows."""
+    statement = list(words)
+    while statement and statement[0] in _LEADING_KEYWORDS:
+        statement.pop(0)
+    return statement
+
+
+def _is_data_only(statement: Sequence[str]) -> bool:
+    """Whether the statement runs a data-only program that is given no option that runs a command."""
+    return (
+        bool(statement)
+        and statement[0] in _DATA_ONLY_PROGRAMS
+        and not _runs_its_arguments(statement[0], statement[1:])
+    )
+
+
+def _pipes_into_a_program(words: Sequence[str]) -> bool:
+    """Whether a pipe in ``words`` feeds a statement that is not a data-only program.
+
+    The pipe is read from the shell words, not from the parsed commands: a wrapper such as
+    ``xargs`` or ``sh -c`` is read as the command it runs, which drops the pipe.
+    """
+    for index, word in enumerate(words):
+        if word not in _PIPE_OPERATORS:
+            continue
+        rest = words[index + 1 :]
+        end = next((i for i, other in enumerate(rest) if other in _LIST_OPERATORS), len(rest))
+        if not _is_data_only(_without_leading_keywords(rest[:end])):
+            return True
+    return False
+
+
+def _plain_get_of_a_plain_endpoint(arguments: Sequence[str]) -> bool:
+    """Whether the words after ``gh`` are ``api <literal non-ref endpoint>`` with no writing option."""
+    if not arguments or arguments[0] != API:
+        return False
+    options: list[str] = []
+
+    def on_value(option: str, _value: str) -> None:
+        options.append(option)
+
+    def on_flag(_option: str, _value: str) -> None:
+        return None
+
+    positional, broken = _walk_options(
+        list(arguments[1:]), _API_VALUE_LETTERS, _API_VALUE_NAMES, on_value, on_flag
+    )
+    writes = {"X", "--method", "--input", *_FIELD_OPTIONS}
+    return (
+        not broken
+        and len(positional) == 1
+        and not writes.intersection(options)
+        and _is_plainly_not_a_ref_endpoint(positional[0])
+    )
+
+
+def _without_unknown_words(
+    statement: Sequence[str],
+    bound: Sequence[str],
+    unquoted: set[str] | None,
+    refusal: GhDeleteNotCanonical,
+) -> list[str]:
+    """``bound`` with each word that still holds an expansion replaced by a neutral word.
+
+    ``bound`` is ``statement`` with loop values put in. A remaining expansion read outside
+    double quotes (or any, when the quoting was not followed) is unknown and refused. A
+    double-quoted one cannot add words, so it is allowed only if the statement is ref-free
+    with it, and with every loop value, replaced by a neutral word: a value that stands in a
+    subcommand, a verb, a method, a field or an input option would delete or write.
+
+    Raises:
+        GhDeleteNotCanonical: ``refusal``, when an expansion cannot be set aside.
+    """
+    unknown = {index for index, word in enumerate(bound) if "$" in word}
+    for index in unknown:
+        names = {name for read in _EXPANSION.finditer(bound[index]) for name in _names_in(read)}
+        if unquoted is None or any(_is_read_in(unquoted, name) for name in names):
+            raise refusal
+    neutral = [
+        "x" if index in unknown or word != original else word
+        for index, (original, word) in enumerate(zip(statement, bound, strict=True))
+    ]
+    if neutral != list(bound) and not _is_ref_free_gh(neutral):
+        raise refusal
+    return neutral if unknown else list(bound)
+
+
+def _names_in(read: re.Match[str]) -> list[str]:
+    """The variable names an expansion match refers to (a special parameter names itself)."""
+    body = read.group(1)
+    return re.findall(r"\w+", body) or [body]
+
+
+def _is_ref_free_gh(statement: Sequence[str]) -> bool:
+    """Whether a ``gh`` statement is of a kind that cannot delete or move a ref.
+
+    That is a subcommand of :data:`_REF_FREE_SUBCOMMANDS`, a verb of :data:`_REF_FREE_VERBS`,
+    or a plain GET of a literal endpoint that names no ref, branch or GraphQL path.
+    """
+    arguments = list(statement[1:])
+    found = _first_subcommand(arguments)
+    if found is None:
+        return False
+    index, name = found
+    if name in _REF_FREE_SUBCOMMANDS:
+        return True
+    if name in _REF_FREE_VERBS:
+        verb = _first_subcommand(arguments[index + 1 :])
+        return verb is not None and verb[1] in _REF_FREE_VERBS[name]
+    return name == API and _plain_get_of_a_plain_endpoint(arguments)
+
+
+def _judge_statements(
+    text: str,
+    words: Sequence[str],
+    steps: Sequence[SimpleCommand],
+    reason: str,
+) -> list[GhDeleteRoute]:
+    """A command that holds a list, a pipe or a loop, read statement by statement.
+
+    It never returns a route: it returns ``[]`` when every statement is harmless, and
+    refuses otherwise. A statement of a data-only program (:data:`_DATA_ONLY_PROGRAMS`, with
+    no word that is ``gh`` itself) is data. A ``gh`` statement is harmless when none of the
+    trigger tokens is its own, or it is ref-free (:func:`_is_ref_free_gh`). Any other
+    statement naming ``gh`` (a shell, an interpreter, a wrapper, an assignment, a loop
+    header), and any that is not data-only but receives a pipe, is refused with ``reason``.
+
+    Raises:
+        GhDeleteNotCanonical: When a statement could delete or move a ref, or is not judged.
+    """
+    refusal = _non_canonical(reason, *_words_kind(words))
+    if _pipes_into_a_program(words):
+        raise refusal
+    unquoted = _unquoted_expansions(text)
+    bindings = _loop_bindings(steps, unquoted)
+    for step in steps:
+        statement = _without_leading_keywords(step.words)
+        if not statement:
+            continue
+        head = statement[0]
+        if _is_data_only(statement) and not any(
+            posixpath.basename(word) == _GH for word in statement[1:]
+        ):
+            continue
+        if head == _GH:
+            for bound in _bound_words(statement, bindings):
+                swapped = _without_unknown_words(statement, bound, unquoted, refusal)
+                _require_harmless(swapped, refusal)
+        elif _GH_TOKEN.search(" ".join(statement)) or _has_gh_word(statement):
+            raise refusal
+    return []
+
+
+def _require_harmless(statement: Sequence[str], refusal: GhDeleteNotCanonical) -> None:
+    """Raise ``refusal`` (or the tag refusal) unless the ``gh`` statement cannot touch a ref."""
+    if not _trigger_tokens(" ".join(statement), list(statement)) or _is_ref_free_gh(statement):
+        return
+    if _deletes_a_release_tag(statement[1:]):
+        raise _non_canonical(_TAG_REASON, _TAG_KIND, "")
+    raise refusal
+
+
+def _judge_gh_step(
+    step: SimpleCommand, text: str, tokens: set[str], cwd: Path | None
+) -> list[GhDeleteRoute]:
+    """The routes of one simple ``gh`` command ``step``, whose trigger tokens are ``tokens``.
+
+    ``text`` is the whole command line, where ``gh``'s config directory may be named.
+    """
     arguments = list(step.words[1:])
     if _is_plain_api_call(arguments):
         return []
@@ -1077,6 +1449,8 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     verb = next((word for word in arguments if word in _PR_VERBS), "merge")
     if kind == _SYNC_KIND:
         raise _non_canonical(_SYNC_REASON, kind, "")
+    if kind == _TAG_KIND:
+        raise _non_canonical(_TAG_REASON, kind, "")
     if kind == _PR_KIND:
         return [_canonical_pr(step, arguments)]
     if kind == _API_KIND:

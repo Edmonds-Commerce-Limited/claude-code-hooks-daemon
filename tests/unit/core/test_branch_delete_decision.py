@@ -206,17 +206,20 @@ def test_a_squash_merged_branch_is_not_merged(world: World) -> None:
         assert verdict.unproven
 
 
-def test_a_patch_equivalent_branch_is_not_merged(world: World) -> None:
+def test_a_patch_equivalent_branch_is_superseded_not_merged(world: World) -> None:
     world.branch("pick", "main", "a.txt", "b.txt")
     git(world.work, "commit", "--allow-empty", "-m", "interleaved")
     git(world.work, "cherry-pick", "pick~1", "pick")
     git(world.work, "push", "origin", "main")
     verdict = world.decide(["pick"])["pick"]
-    assert not verdict.allowed
-    assert verdict.unproven
+    # Not an ancestor of the default, but the owner's rule (#628) holds its work safe.
+    assert verdict.allowed
+    assert verdict.proof == "superseded"
 
 
-def test_a_branch_squash_merged_only_into_a_feature_is_not_proven(world: World) -> None:
+def test_a_branch_squash_merged_into_a_feature_is_held_only_when_the_patch_is_equal(
+    world: World,
+) -> None:
     world.branch("sq", "main", "a.txt")
     world.branch("feature/holder", "main")
     git(world.work, "checkout", "feature/holder")
@@ -224,9 +227,21 @@ def test_a_branch_squash_merged_only_into_a_feature_is_not_proven(world: World) 
     git(world.work, "commit", "-m", "squash sq into the feature")
     git(world.work, "push", "origin", "feature/holder")
     git(world.work, "checkout", "main")
+    # One commit squashed is the same patch, so the owner's rule (#628) holds it.
     verdict = world.decide(["sq"])["sq"]
-    assert not verdict.allowed
-    assert verdict.unproven
+    assert verdict.allowed
+    assert verdict.proof == "superseded"
+    assert verdict.holders == ("origin/feature/holder",)
+    # Two commits squashed into one are NOT patch-equivalent to either.
+    world.branch("sq2", "main", "b.txt", "c.txt")
+    git(world.work, "checkout", "feature/holder")
+    git(world.work, "merge", "--squash", "sq2")
+    git(world.work, "commit", "-m", "squash sq2 into the feature")
+    git(world.work, "push", "origin", "feature/holder")
+    git(world.work, "checkout", "main")
+    two = world.decide(["sq2"])["sq2"]
+    assert not two.allowed
+    assert two.unproven
 
 
 def test_a_stale_tracking_ref_for_a_typed_holder_is_refused(world: World) -> None:
@@ -267,7 +282,7 @@ def test_holder_in_the_same_batch_is_refused(world: World) -> None:
     out = world.decide(["a", "b"])
     assert not out["a"].allowed
     assert not out["b"].allowed
-    assert "this run" in (out["a"].refusal or "")
+    assert "held by b, which is in this same run" in (out["a"].refusal or "")
 
 
 def test_mutual_holders_prove_neither(world: World) -> None:
@@ -406,11 +421,64 @@ def test_default_proven_live_worktree_is_refused(world: World) -> None:
     assert "live" in (out.refusal or "")
 
 
+_LINES = BranchesConfig(integration_lines=["release/*"])
+
+
+def _busy(_branch: str, _tree: Path | None) -> str | None:
+    """A liveness check that finds an agent running."""
+    return "a live agent"
+
+
+def _line_held_worktree(world: World) -> Path:
+    """``feat`` checked out in a worktree, merged into the pushed line ``release/1``."""
+    world.branch("feat", "main", "f.txt")
+    world.branch("release/1", "feat", "r.txt")
+    return world.worktree("feat")
+
+
+def test_a_worktree_branch_held_by_a_pushed_declared_line_may_go(world: World) -> None:
+    """A merge into a declared integration line finishes a branch (owner ruling Q33)."""
+    _line_held_worktree(world)
+    verdict = world.decide(["feat"], live_check=_idle, config=_LINES)["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert (verdict.proof, verdict.holder) == ("holder", "release/1")
+
+
+def test_a_line_holder_is_found_past_an_ordinary_holder(world: World) -> None:
+    _line_held_worktree(world)
+    world.branch("another", "feat", "x.txt")
+    verdict = world.decide(["feat"], live_check=_idle, config=_LINES)["feat"]
+    assert verdict.allowed, verdict.refusal
+    assert verdict.holder == "release/1"
+
+
+def test_an_undeclared_line_does_not_prove_a_worktree_branch(world: World) -> None:
+    _line_held_worktree(world)
+    verdict = world.decide(["feat"], live_check=_idle)["feat"]
+    assert not verdict.allowed
+    assert "checked out; only the default or a pushed, declared integration line" in (
+        verdict.refusal or ""
+    )
+
+
+def test_a_dirty_worktree_held_by_a_line_is_refused(world: World) -> None:
+    tree = _line_held_worktree(world)
+    (tree / "scratch.txt").write_text("work")
+    assert not world.decide(["feat"], live_check=_idle, config=_LINES)["feat"].allowed
+
+
+def test_a_live_worktree_held_by_a_line_is_refused(world: World) -> None:
+    _line_held_worktree(world)
+    assert not world.decide(["feat"], live_check=_busy, config=_LINES)["feat"].allowed
+
+
 def test_holder_proven_worktree_is_refused_even_when_idle(world: World) -> None:
     world.branch("feat", "main", "f.txt")
     world.branch("other", "feat", "o.txt")
     world.worktree("feat")
     verdict = world.decide(["feat"], live_check=_idle)["feat"]
     assert not verdict.allowed
-    assert "checked out; only a default proof may delete it" in (verdict.refusal or "")
+    assert "checked out; only the default or a pushed, declared integration line" in (
+        verdict.refusal or ""
+    )
     assert "neither merged" not in (verdict.refusal or "")

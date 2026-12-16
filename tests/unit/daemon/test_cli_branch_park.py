@@ -98,6 +98,18 @@ def test_clear_unparks(project: Path, capsys: pytest.CaptureFixture[str]) -> Non
     assert "Unparked work" in capsys.readouterr().out
 
 
+def test_clear_on_a_merged_branch_names_both_valid_routes(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(project, "push", "-q", "origin", "main", "work")
+    _git(project, "remote", "set-head", "origin", "main")
+    before = _git(project, "rev-parse", "work")
+    assert _run(project, "work", "--clear") == 0
+    out = capsys.readouterr().out
+    assert "delete-branch work" in out and "worktree-reap" in out
+    assert _git(project, "rev-parse", "work") == before
+
+
 def test_a_refused_push_exits_distinctly_and_names_git_reason_and_retry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
