@@ -1125,6 +1125,9 @@ def _delete_landed_branch(
     """
     branch = state.branch or ""
     kept = f"removed {state.path}{audit}, but kept the branch {branch}"
+    # The remote is offered so the engine reads its live heads and can name a declared
+    # integration line as the holder, as the proof that cleared the reap did (Q33).
+    remote = Config.load_or_default(Config.project_config_path(repo_root)).branches.remote
     try:
         report = delete_branches(
             repo_root,
@@ -1132,6 +1135,7 @@ def _delete_landed_branch(
             protected_ref=landed.targets[0],
             targets=landed.targets,
             content_tier=False,
+            remote=remote,
         )
     except GIT_COMMAND_ERRORS as exc:
         return ReapOutcome(
