@@ -88,7 +88,9 @@ def _make_branches(repo: Path, count: int) -> list[str]:
     return names
 
 
-def _remove_voted(repo: Path, store: RejectStore, route: RejectRoute, name: str, pool: _Pool) -> LedgerLine:
+def _remove_voted(
+    repo: Path, store: RejectStore, route: RejectRoute, name: str, pool: _Pool
+) -> LedgerLine:
     _issue(repo, store, branch=name, reviewer=_reviewer(agent_id=f"agent-{name}"))
     approval = approve_removal(repo, name, _tip(repo, name), route, default_ref="main")
     line = record_removal(approval, route)
@@ -300,7 +302,9 @@ class TestTheRealPoolReader:
     ) -> None:
         assert open_pool_reader(repo, over_cap)("old0", "elsewhere") is None
 
-    def test_a_pool_whose_mode_is_off_is_not_read(self, repo: Path, over_cap: BranchesConfig) -> None:
+    def test_a_pool_whose_mode_is_off_is_not_read(
+        self, repo: Path, over_cap: BranchesConfig
+    ) -> None:
         off = over_cap.model_copy(update={"wip": BranchWipConfig(cap=1, mode="off")})
         assert open_pool_reader(repo, off)("old0", "") is None
 

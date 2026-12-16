@@ -606,7 +606,12 @@ class TestTheMergeIsProvedAtDisposal:
         """The line was deleted on the remote after the last fetch: the copy proves nothing."""
         main = self._merge_into_line(worktree, tmp_path)
         _git(main, "push", "-q", "origin", ":refs/heads/release/x")
-        _git(main, "update-ref", "refs/remotes/origin/release/x", _git_out(worktree, "rev-parse", "HEAD"))
+        _git(
+            main,
+            "update-ref",
+            "refs/remotes/origin/release/x",
+            _git_out(worktree, "rev-parse", "HEAD"),
+        )
         result = dispose_leftovers(
             worktree,
             events_path=tmp_path / "e.jsonl",

@@ -109,9 +109,7 @@ class TestApplyJudgesLocalAfterRemote:
     def test_a_failed_remote_delete_keeps_the_local_branch(
         self, repo: Path, bare: Path, merged_agent_branch: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def refused(
-            repo_: Path, remote: str, tips: dict[str, str]
-        ) -> tuple[list[str], list[str]]:
+        def refused(repo_: Path, remote: str, tips: dict[str, str]) -> tuple[list[str], list[str]]:
             return [], [f"{remote}/{name}: refused" for name in tips]
 
         monkeypatch.setattr(branch_cleanup, "push_leased_deletes", refused)

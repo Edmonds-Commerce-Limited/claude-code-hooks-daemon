@@ -103,9 +103,7 @@ def _define_agent(handler: BranchCreationGuardHandler, name: str, tools: str) ->
     (folder / f"{name}.md").write_text(f"---\nname: {name}\ntools: {tools}\n---\nbody\n")
 
 
-def _dispatch_of(
-    handler: BranchCreationGuardHandler, kind: str, **extra: str
-) -> dict[str, Any]:
+def _dispatch_of(handler: BranchCreationGuardHandler, kind: str, **extra: str) -> dict[str, Any]:
     tool_input = {"prompt": "review it", "subagent_type": kind, **extra}
     return _with_cwd({**DISPATCH, "tool_input": tool_input}, handler)
 

@@ -100,7 +100,9 @@ def _composer_bin_names(lock_text: str) -> frozenset[str]:
         document = json.loads(lock_text)
     except ValueError as exc:
         log_and_continue(
-            _LOG, exc, reason="a malformed composer.lock names no bin-dir proxies, so none is judged"
+            _LOG,
+            exc,
+            reason="a malformed composer.lock names no bin-dir proxies, so none is judged",
         )
         return frozenset()
     names: set[str] = set()
@@ -140,11 +142,7 @@ def _is_composer_output(worktree: Path, relative: str, is_dir: bool) -> bool:
     parent, _, name = relative.rpartition("/")
     # A proxy may be a file or a symlink, judged by its name and never followed.
     holds_files = target.is_symlink() or not target.is_dir()
-    return (
-        parent == bin_dir
-        and holds_files
-        and (name in proxies or name == _PHPUNIT_RESULT_CACHE)
-    )
+    return parent == bin_dir and holds_files and (name in proxies or name == _PHPUNIT_RESULT_CACHE)
 
 
 def builtin_regenerable(worktree: Path, entry: str) -> bool:

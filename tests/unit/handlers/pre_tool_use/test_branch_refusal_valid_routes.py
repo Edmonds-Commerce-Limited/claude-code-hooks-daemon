@@ -116,7 +116,9 @@ def test_the_parked_pool_refusal_and_preflight_report_list_the_routes(tmp_path: 
         work = _git(root, "commit-tree", tree, "-p", head, "-m", f"{name} work").strip()
         sha = _git(root, "commit-tree", tree, "-p", work, "-m", message).strip()
         _git(root, "update-ref", f"refs/heads/{name}", sha)
-    config = BranchesConfig(wip=BranchWipConfig(cap=9, mode="block"), parked=BranchParkedConfig(cap=1))
+    config = BranchesConfig(
+        wip=BranchWipConfig(cap=9, mode="block"), parked=BranchParkedConfig(cap=1)
+    )
     result = _handler(root, config).handle(_bash("git checkout -b fresh", root))
     assert result.reason is not None
     assert result.reason.startswith("BLOCKED [R-BRANCH-PARKED-POOL]")

@@ -273,7 +273,9 @@ def test_the_decision_and_the_log_name_the_holder(
     assert isinstance(verdict, DeleteDecision)
     assert "origin/other" in verdict.proof_detail()
     assert "patch-equivalent" in verdict.proof_detail()
-    assert any("feat" in r.getMessage() and "origin/other" in r.getMessage() for r in caplog.records)
+    assert any(
+        "feat" in r.getMessage() and "origin/other" in r.getMessage() for r in caplog.records
+    )
 
 
 def _two_holders_each_holding_one_commit(world: World) -> None:

@@ -247,8 +247,7 @@ def default_sources(
         if sits_at_a_target_tip(sha, every_target):
             return False
         return any(
-            run_git(repo, "merge-base", "--is-ancestor", sha, held, timeout=timeout).returncode
-            == 0
+            run_git(repo, "merge-base", "--is-ancestor", sha, held, timeout=timeout).returncode == 0
             for held in defaults
         )
 

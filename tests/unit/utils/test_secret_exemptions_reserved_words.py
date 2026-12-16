@@ -167,7 +167,14 @@ class TestLeadingAssignmentsAreTransparent:
             f"FOO=--x={_PASSWORD_FILE} ansible-playbook --vault-password-file {_PASSWORD_FILE} x.yml",
             f"FOO=u@{_PASSWORD_FILE} ansible-playbook --vault-password-file {_PASSWORD_FILE} x.yml",
         ],
-        ids=["value-only", "value-and-flag", "in-colon-list", "in-comma-list", "in-flag", "after-at"],
+        ids=[
+            "value-only",
+            "value-and-flag",
+            "in-colon-list",
+            "in-comma-list",
+            "in-flag",
+            "after-at",
+        ],
     )
     def test_a_protected_value_under_an_ordinary_name_is_not_exempt(self, command: str) -> None:
         """The value check stands on its own: the name here is on no steering list."""
@@ -228,7 +235,14 @@ class TestLeadingAssignmentsAreTransparent:
     @pytest.mark.parametrize(
         "prefix",
         ['X="$(id)" ', "X=$HOME ", "X=`id` ", "X='a' ", 'X="a" ', "X=a\\ "],
-        ids=["substitution", "expansion", "backtick", "single-quoted", "double-quoted", "backslash"],
+        ids=[
+            "substitution",
+            "expansion",
+            "backtick",
+            "single-quoted",
+            "double-quoted",
+            "backslash",
+        ],
     )
     def test_an_assignment_that_is_not_plain_withholds_the_exemption(self, prefix: str) -> None:
         command = f"{prefix}ansible-playbook --vault-password-file {_PASSWORD_FILE} site.yml"

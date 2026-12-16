@@ -205,7 +205,9 @@ class TestCleanlinessIsJudgedWhereTheCommandRuns:
     def test_a_commit_chosen_at_run_time_stays_denied(
         self, handler: DestructiveGitHandler, worktree: Path, dirty_main: Path
     ) -> None:
-        command = f"cd {worktree} && for c in $(git rev-list main); do git checkout -q --detach $c; done"
+        command = (
+            f"cd {worktree} && for c in $(git rev-list main); do git checkout -q --detach $c; done"
+        )
         decision, _ = _verdict(handler, command, dirty_main)
         assert decision == Decision.DENY
 
@@ -217,7 +219,9 @@ class TestLocalStateStaysDenied:
         (worktree / "f.txt").write_text("my unsaved edit\n")
         _denied(handler, "git checkout --detach main", worktree)
 
-    def test_a_staged_change_is_denied(self, handler: DestructiveGitHandler, worktree: Path) -> None:
+    def test_a_staged_change_is_denied(
+        self, handler: DestructiveGitHandler, worktree: Path
+    ) -> None:
         (worktree / "f.txt").write_text("my staged edit\n")
         _git(worktree, "add", "f.txt")
         _denied(handler, "git checkout --detach main", worktree)

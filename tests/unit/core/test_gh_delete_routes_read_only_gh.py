@@ -114,7 +114,7 @@ def test_a_double_quoted_plain_variable_in_an_option_value_is_a_plain_get() -> N
 
 
 def test_a_quote_inside_a_comment_does_not_make_a_later_read_look_quoted() -> None:
-    command = "for n in 1 2; do # a \" quote\n gh api repos/o/r/pulls/$n; done; echo \""
+    command = 'for n in 1 2; do # a " quote\n gh api repos/o/r/pulls/$n; done; echo "'
     assert names_a_gh_delete(command) is True
 
 

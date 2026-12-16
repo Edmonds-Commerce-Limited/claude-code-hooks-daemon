@@ -1252,10 +1252,7 @@ def _bound_words(words: Sequence[str], bindings: dict[str, tuple[str, ...]]) -> 
     }
     names = list(patterns)
     return [
-        [
-            _substitute(word, dict(zip(names, combination, strict=True)), patterns)
-            for word in words
-        ]
+        [_substitute(word, dict(zip(names, combination, strict=True)), patterns) for word in words]
         for combination in itertools.product(*(bindings[name] for name in names))
     ]
 

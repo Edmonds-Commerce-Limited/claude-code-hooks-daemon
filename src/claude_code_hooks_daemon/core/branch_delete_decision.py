@@ -933,9 +933,7 @@ def _search_holders(
     if tags is not None:
         local = _local_tags(repo)
         candidates += [
-            (f"{TAGS_PREFIX}{t}", f"tag {t}", None)
-            for t in sorted(tags)
-            if local.get(t) == tags[t]
+            (f"{TAGS_PREFIX}{t}", f"tag {t}", None) for t in sorted(tags) if local.get(t) == tags[t]
         ]
     remaining, loose_merges = set(unique), set(merges)
     branches: list[str] = []
