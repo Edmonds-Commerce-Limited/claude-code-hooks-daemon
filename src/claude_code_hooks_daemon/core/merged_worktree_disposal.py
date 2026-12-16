@@ -739,20 +739,55 @@ def default_merged_proof(
     run_fn: Callable[..., Any] = run_git,
     live_fn: Callable[[Path, str], Mapping[str, str] | None] | None = None,
 ) -> Callable[[Path], str | None]:
-    """A proof, read at the moment of deletion, that a worktree's HEAD is merged into the default.
+    """A proof, read at the moment of deletion, that a worktree's HEAD is finished work.
 
     The returned callable gives the reason a worktree is NOT proven, or None. Its HEAD
-    commit must be an ancestor of ``refs/remotes/<remote>/<default>``, and that ref must
-    equal the live default (one ``ls-remote``; unread means unproven); being merged
-    into an integration line only is not enough. A worktree whose branch is the
-    default or an integration line is never proven.
+    commit must be an ancestor of ``refs/remotes/<remote>/<default>``, or of the remote
+    copy of a declared integration line (owner ruling Q33: a merge into a declared line
+    is finished work), and the ref that holds it must equal the live tip of that branch
+    (one ``ls-remote``; unread means unproven). An undeclared line proves nothing. A
+    worktree whose branch is the default or an integration line is never proven.
     """
     from claude_code_hooks_daemon.core.branch_delete_decision import live_heads
     from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
 
     if live_fn is None:
         live_fn = live_heads
-    target = f"refs/remotes/{config.remote}/{default}"
+    prefix = f"refs/remotes/{config.remote}/"
+    target = f"{prefix}{default}"
+
+    def line_targets(worktree: Path) -> list[str]:
+        """The remote copies of the declared integration lines, by branch name."""
+        if not config.integration_lines:
+            return []
+        listed = run_fn(worktree, "for-each-ref", "--format=%(refname)", prefix)
+        if listed.returncode != 0:
+            return []
+        names = (line.strip()[len(prefix) :] for line in listed.stdout.splitlines())
+        return [
+            name
+            for name in names
+            if name and name != default and matches_any_glob(name, config.integration_lines)
+        ]
+
+    def holding_line(worktree: Path, sha: str) -> str | None:
+        """The declared line whose live remote copy holds ``sha``; None when none does."""
+        holders = [
+            name
+            for name in line_targets(worktree)
+            if run_fn(worktree, "merge-base", "--is-ancestor", sha, f"{prefix}{name}").returncode
+            == 0
+        ]
+        if not holders:
+            return None
+        live = live_fn(worktree, config.remote)
+        if live is None:
+            return None
+        for name in holders:
+            copy = run_fn(worktree, "rev-parse", "--verify", "--quiet", f"{prefix}{name}")
+            if copy.returncode == 0 and live.get(name) == copy.stdout.strip():
+                return name
+        return None
 
     def prove(worktree: Path) -> str | None:
         head = run_fn(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -770,7 +805,12 @@ def default_merged_proof(
             return "its HEAD could not be read"
         ancestor = run_fn(worktree, "merge-base", "--is-ancestor", tip.stdout.strip(), target)
         if ancestor.returncode == 1:
-            return f"its HEAD is not merged into {target}"
+            if holding_line(worktree, tip.stdout.strip()) is not None:
+                return None
+            return (
+                f"its HEAD is not merged into {target} nor into the live remote copy "
+                "of a declared integration line"
+            )
         if ancestor.returncode != 0:
             return f"git could not compare its HEAD with {target}"
         target_tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", target)

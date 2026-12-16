@@ -558,9 +558,9 @@ class TestTheMergeIsProvedAtDisposal:
         assert result.deleted is False
         assert (worktree / _SCRATCH_FILE).exists()
 
-    def test_merged_only_into_an_integration_line_refuses(
-        self, worktree: Path, tmp_path: Path
-    ) -> None:
+    @staticmethod
+    def _merge_into_line(worktree: Path, tmp_path: Path) -> Path:
+        """Commit past main, then push that commit as the line ``release/x`` and fetch."""
         _commit_in(worktree, "line.txt")
         main = tmp_path / "main"
         _git(
@@ -571,6 +571,42 @@ class TestTheMergeIsProvedAtDisposal:
             f"{_git_out(worktree, 'rev-parse', 'HEAD')}:refs/heads/release/x",
         )
         _git(main, "fetch", "-q", "origin")
+        return main
+
+    def test_merged_into_a_pushed_declared_line_is_disposed(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        """A merge into a declared integration line finishes the work (owner ruling Q33)."""
+        self._merge_into_line(worktree, tmp_path)
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=_real_proof(worktree),
+        )
+        assert result.deleted is True, result.lines
+        assert not (worktree / _SCRATCH_FILE).exists()
+
+    def test_merged_only_into_an_undeclared_line_refuses(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        self._merge_into_line(worktree, tmp_path)
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=disposal.default_merged_proof(BranchesConfig(), "main"),
+        )
+        assert result.deleted is False
+        assert (worktree / _SCRATCH_FILE).exists()
+
+    def test_a_line_whose_tracking_copy_is_stale_refuses(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        """The line was deleted on the remote after the last fetch: the copy proves nothing."""
+        main = self._merge_into_line(worktree, tmp_path)
+        _git(main, "push", "-q", "origin", ":refs/heads/release/x")
+        _git(main, "update-ref", "refs/remotes/origin/release/x", _git_out(worktree, "rev-parse", "HEAD"))
         result = dispose_leftovers(
             worktree,
             events_path=tmp_path / "e.jsonl",
