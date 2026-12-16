@@ -110,6 +110,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     fails_closed,
     refuse_process_view,
 )
+from claude_code_hooks_daemon.utils.script_own_directory import place_own_directory
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
@@ -2476,6 +2477,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             else "content"
         )
         deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
+        if context == "bash" and not is_ci_yaml:
+            # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's directory.
+            content = place_own_directory(content, path)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
         try:
