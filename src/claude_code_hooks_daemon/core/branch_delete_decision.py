@@ -470,9 +470,7 @@ def decide_deletions(
             break
         in_batch = search()
         if in_batch is not None:
-            decisions[name] = replace(
-                decisions[name], refusal=_batch_holder_reason(name, in_batch)
-            )
+            decisions[name] = replace(decisions[name], refusal=_batch_holder_reason(name, in_batch))
     return decisions
 
 
@@ -525,7 +523,7 @@ def _decide_one(
     clock: Callable[[], float],
     wording: dict[str, Callable[[], str | None]],
 ) -> DeleteDecision:
-    never =never_a_candidate(name, config, default)
+    never = never_a_candidate(name, config, default)
     if never is not None:
         return _refuse(name, f"{name} {never}")
     for refusal in refusals:
@@ -966,9 +964,7 @@ def _search_holders(
     if tags is not None:
         local = _local_tags(repo)
         candidates += [
-            (f"{TAGS_PREFIX}{t}", f"tag {t}", None)
-            for t in sorted(tags)
-            if local.get(t) == tags[t]
+            (f"{TAGS_PREFIX}{t}", f"tag {t}", None) for t in sorted(tags) if local.get(t) == tags[t]
         ]
     remaining, loose_merges = set(unique), set(merges)
     branches: list[str] = []
