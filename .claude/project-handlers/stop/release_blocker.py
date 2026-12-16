@@ -39,10 +39,17 @@ guard covers the whole window.
 There is NO secondary publish gate (owner ruling, v3.57.0 release): the human
 `/release` invocation is the only authorisation, and the pipeline's blocking
 gates are the only gates. Once prep is complete the correct next action is to
-PROCEED to tag and publish, so the guard holds at every recorded step until
-Step 15 verification deletes the state file. An earlier revision stood down
-after Step 13 to let the agent ask a human "yes, publish" — that gate was
-erroneous and has been removed.
+PROCEED to tag and publish, so from the version-bump step on the guard holds at
+every recorded step until Step 15 verification deletes the state file. There is
+no stand-down after Step 13 to ask a human "yes, publish".
+
+BEFORE the bump the guard only advises. A release assembling at an early step
+(a hotfix batch can sit there for hours) has bumped nothing and moved no
+UNRELEASED/ directory, so a stop abandons nothing. The phase comes from the
+state file's `last_completed_step` against `RELEASE_STEP_VERSION_BUMP` (Step 3,
+"Version Update", which the Hotfix fast path's "2-5" row shares). A missing,
+non-integer or negative step, or an unrecognised `mode`, is doubt and keeps the
+guard blocking.
 
 WHAT THIS TRADES AWAY. RELEASING.md also documents a "Manual Release (Bypass
 Skill)" sequence that writes no state file, and on that path this handler is
@@ -81,7 +88,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Final
 
 from claude_code_hooks_daemon.constants.tags import HandlerTag
-from claude_code_hooks_daemon.core import Decision, Handler, HookResult
+from claude_code_hooks_daemon.core import BlockingResult, Decision, Handler, HookResult
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 
 logger = logging.getLogger(__name__)
@@ -90,6 +97,11 @@ logger = logging.getLogger(__name__)
 # library's `RuleID`). `hooks-daemon explain-rule` resolves it (Plan 00484 G5).
 RULE_ID: Final[str] = "R-RELEASE-IN-PROGRESS"
 
+# RELEASING.md Step 3 ("Version Update") bumps the version, in the standard pipeline
+# and on the Hotfix fast path alike (its "2-5" row). Before that step has completed
+# nothing is bumped and no UNRELEASED/ directory has moved.
+RELEASE_STEP_VERSION_BUMP: Final[int] = 3
+
 _RULE: Final[Rule] = Rule(
     rule_id=RULE_ID,
     blocked="ending the session while `untracked/release-state.json` records an unfinished release",
@@ -97,19 +109,21 @@ _RULE: Final[Rule] = Rule(
     fix="Resume from the recorded last_completed_step and finish the release (RELEASING.md); to abort a failed gate, delete the state file and report which gate failed",
     verbose=(
         "The state file is the authority on whether a release is in flight (RELEASING.md).\n"
-        "The guard holds at every recorded step until Step 15 verification deletes it.\n"
+        "Before the version bump (Step 3 completed) the guard only advises; from the bump\n"
+        "on it holds until Step 15 verification deletes the file.\n"
         "The block message names the version, the last completed step and the abort route."
     ),
 )
 
 
 class ReleaseBlockerHandler(Handler):
-    """Blocks Stop event while a release is in flight.
+    """Blocks Stop event while a release past its version bump is in flight.
 
     Detects release context by reading `untracked/release-state.json`, which
-    `/release` writes as its first action and deletes only once the release is
-    verified. When a release is in flight, blocks session ending with a message
-    naming the version and the step to resume from.
+    `/release` writes once the slate gate clears and deletes only once the release
+    is verified. From the version-bump step on, blocks session ending with a
+    message naming the version and the step to resume from; before it, gives a
+    one-line advisory instead.
 
     Prevents infinite loops by checking stop_hook_active. Fails safely by
     allowing the session to end whenever the state file is absent, unreadable
@@ -306,18 +320,52 @@ class ReleaseBlockerHandler(Handler):
             "mode, so the standard pipeline applies. " + standard
         )
 
+    @classmethod
+    def _is_still_assembling(cls, state: dict[str, Any]) -> bool:
+        """True only when the state file PROVES the release is before the version bump.
+
+        Needs a known mode (absent = standard, or hotfix) and a real, non-negative
+        integer `last_completed_step` below the bump step. Both pipelines bump the
+        version at the same step, so the mode only has to be recognised. Anything
+        else (missing, string, float, bool, unknown mode) is doubt, and doubt keeps
+        the guard on.
+        """
+        if state.get(cls._FIELD_MODE) not in (None, cls.MODE_HOTFIX):
+            return False
+        step = state.get(cls._FIELD_LAST_COMPLETED_STEP)
+        if isinstance(step, bool) or not isinstance(step, int):
+            return False
+        return 0 <= step < RELEASE_STEP_VERSION_BUMP
+
     def handle(self, hook_input: dict) -> HookResult:
-        """Block Stop event, naming the release and where to resume it.
+        """Advise while a release is assembling, otherwise block the Stop.
+
+        Before the version-bump step has completed nothing is bumped and no
+        UNRELEASED/ directory has moved, so a stop abandons nothing: the result
+        is an ALLOW carrying a one-line advisory. From the bump step on, or
+        whenever the step order cannot be read reliably, the Stop is denied.
 
         Args:
             hook_input: Stop event data, used to locate the release state file
 
         Returns:
-            HookResult with DENY decision and explanation referencing RELEASING.md
+            ALLOW with an advisory while assembling; otherwise HookResult with
+            DENY decision and explanation referencing RELEASING.md
         """
         state = self._read_release_state(hook_input) or {}
         version = state.get(self._FIELD_VERSION, self._UNKNOWN)
         last_step = state.get(self._FIELD_LAST_COMPLETED_STEP, self._UNKNOWN)
+
+        if self._is_still_assembling(state):
+            return BlockingResult(
+                decision=Decision.ALLOW,
+                context=[
+                    f"A release of version {version} is assembling (last completed "
+                    f"step {last_step}, before the version bump at step "
+                    f"{RELEASE_STEP_VERSION_BUMP}); resume from RELEASING.md. "
+                    "The Stop guard blocks from the version bump on."
+                ],
+            )
 
         state_file = "/".join(self.RELEASE_STATE_PARTS)
 

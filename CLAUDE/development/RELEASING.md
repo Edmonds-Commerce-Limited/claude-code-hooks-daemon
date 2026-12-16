@@ -164,7 +164,9 @@ A release on the [Hotfix fast path](#hotfix-fast-path) also carries
 `"mode": "hotfix"`, written with the file at Step 1a. No `mode` means the
 standard pipeline. The `release_blocker` stop guard reads it and tells a
 resumed session which pipeline it is on; an unrecognised value gets the
-standard pipeline.
+standard pipeline. Before the version bump (`last_completed_step` below 3) the
+guard only advises; from the bump on it blocks every stop. A missing or
+non-integer step, or an unknown `mode`, keeps it blocking.
 
 The `ci` record's four fields are required and no others are allowed; while the run is still
 going, `conclusion` is `pending`. The record is written as soon as the pull
