@@ -3,9 +3,9 @@
 A dispatch only adds work to the open pool when the agent can write: an
 ``isolation: "worktree"`` dispatch gets a branch of its own, and any other
 dispatch can create one only through a write-capable tool. A reader, with or
-without Bash, creates nothing by being dispatched: a branch or plan its Bash
-makes is judged at that command. The branch-removal vote's agents exist to shrink
-the pool, so they are never capped while they hold no write tool, isolated or not.
+without Bash, creates nothing by being dispatched. A branch its Bash makes gets
+the same Bash cap check the main thread gets, with that check's known limits
+(``created_branches`` recognises only some branch-making commands).
 Anything this module cannot establish counts as able to create (fail closed).
 """
 
@@ -18,7 +18,6 @@ from typing import Any
 import yaml
 
 from claude_code_hooks_daemon.constants import HookInputField
-from claude_code_hooks_daemon.core.branch_reject_markers import REVIEW_AGENT_TYPES
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 logger = logging.getLogger(__name__)
@@ -27,7 +26,7 @@ logger = logging.getLogger(__name__)
 #: including one this list has never heard of, is treated as able to make a branch.
 READ_ONLY_TOOLS: frozenset[str] = frozenset({"Read", "Glob", "Grep", "WebFetch", "WebSearch"})
 
-#: Read-only tools plus Bash: a branch Bash makes is judged at its own command.
+#: Read-only tools plus Bash: a branch Bash makes meets the Bash cap check, not this one.
 READER_TOOLS: frozenset[str] = READ_ONLY_TOOLS | {"Bash"}
 
 #: Built-in agent types whose whole tool set is read-only (Explore and Plan hold Bash).
@@ -84,24 +83,21 @@ def dispatch_may_create_branch(hook_input: dict[str, Any], project_root: Path) -
         project_root: The project whose ``.claude/agents`` defines custom agent types.
 
     Returns:
-        False for a dispatch whose agent type lists tools that are all readers
-        (read-only tools, Bash) and that is not isolated, and for an isolated
-        dispatch of a branch-removal vote agent that holds no write tool; also
-        False for a built-in read-only type. True otherwise, including whenever
-        that is unknown.
+        False for a non-isolated dispatch whose agent type lists tools that are
+        all readers (read-only tools, Bash), and for a non-isolated built-in
+        read-only type. True otherwise, including whenever that is unknown.
     """
     tool_input = hook_input.get(HookInputField.TOOL_INPUT)
     if not isinstance(tool_input, dict):
         return True
-    isolated = tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE
+    if tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE:
+        return True
     kind = tool_input.get(_SUBAGENT_TYPE_KEY)
     if not isinstance(kind, str) or not kind or "/" in kind or "\\" in kind or ".." in kind:
         return True
-    if isolated and kind not in REVIEW_AGENT_TYPES:
-        return True
     definition = project_root / _AGENTS_RELATIVE_PATH / f"{kind}.md"
     if not definition.is_file():
-        return isolated or kind not in READ_ONLY_BUILTIN_TYPES
+        return kind not in READ_ONLY_BUILTIN_TYPES
     try:
         tools = _declared_tools(definition)
     except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as exc:

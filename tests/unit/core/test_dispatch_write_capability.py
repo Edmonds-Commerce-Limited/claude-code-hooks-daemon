@@ -101,7 +101,7 @@ class TestDispatchMayCreateBranch:
 
 
 class TestReadersWithBash:
-    """Bash alone does not make a dispatch able to add a branch: a branch it makes is judged at the command."""
+    """Bash alone does not make a dispatch able to add a branch; its commands meet the Bash check."""
 
     def test_reader_with_bash_is_exempt(self, tmp_path: Path) -> None:
         _agent(tmp_path, "rev", "tools: Read, Glob, Grep, Bash")
@@ -111,16 +111,10 @@ class TestReadersWithBash:
         _agent(tmp_path, "rev", "tools: Read, Bash, Edit")
         assert dispatch_may_create_branch(_dispatch(subagent_type="rev"), tmp_path) is True
 
-    def test_isolated_branch_reject_agent_without_write_is_exempt(self, tmp_path: Path) -> None:
-        _agent(tmp_path, "hooks-daemon-branch-reject-decider", "tools: Read, Grep, Bash")
-        hook = _dispatch(subagent_type="hooks-daemon-branch-reject-decider", isolation="worktree")
-        assert dispatch_may_create_branch(hook, tmp_path) is False
-
-    def test_isolated_branch_reject_agent_with_write_counts(self, tmp_path: Path) -> None:
-        _agent(tmp_path, "hooks-daemon-branch-reject-decider", "tools: Read, Write")
-        hook = _dispatch(subagent_type="hooks-daemon-branch-reject-decider", isolation="worktree")
-        assert dispatch_may_create_branch(hook, tmp_path) is True
-
-    def test_isolated_branch_reject_agent_without_definition_counts(self, tmp_path: Path) -> None:
-        hook = _dispatch(subagent_type="hooks-daemon-branch-reject-reviewer", isolation="worktree")
+    @pytest.mark.parametrize(
+        "kind", ["hooks-daemon-branch-reject-decider", "hooks-daemon-branch-reject-reviewer"]
+    )
+    def test_isolated_dispatch_counts_whatever_the_tools(self, tmp_path: Path, kind: str) -> None:
+        _agent(tmp_path, kind, "tools: Read, Grep, Bash")
+        hook = _dispatch(subagent_type=kind, isolation="worktree")
         assert dispatch_may_create_branch(hook, tmp_path) is True

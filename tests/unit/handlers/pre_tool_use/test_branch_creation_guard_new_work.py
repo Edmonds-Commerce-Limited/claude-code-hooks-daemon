@@ -125,34 +125,24 @@ class TestPoolReducersAreNeverCapped:
         assert handler.matches(hook_input) is True
         assert handler.handle(hook_input).decision == Decision.DENY
 
-    def test_an_isolated_vote_defender_is_not_refused(self, tmp_path: Path) -> None:
-        handler = _handler(tmp_path, 11)
-        _define_agent(handler, "hooks-daemon-branch-reject-reviewer", "Read, Grep, Glob, Bash")
-        hook_input = _dispatch_of(
-            handler, "hooks-daemon-branch-reject-reviewer", isolation="worktree"
-        )
-        assert handler.matches(hook_input) is False
-
-    def test_an_isolated_vote_decider_is_not_refused(self, tmp_path: Path) -> None:
-        handler = _handler(tmp_path, 11)
-        _define_agent(handler, "hooks-daemon-branch-reject-decider", "Read, Grep, Glob, Bash")
-        hook_input = _dispatch_of(
-            handler, "hooks-daemon-branch-reject-decider", isolation="worktree"
-        )
-        assert handler.matches(hook_input) is False
-
-    def test_an_isolated_vote_agent_that_can_write_is_still_refused(self, tmp_path: Path) -> None:
-        handler = _handler(tmp_path, 11)
-        _define_agent(handler, "hooks-daemon-branch-reject-reviewer", "Read, Write, Bash")
-        hook_input = _dispatch_of(
-            handler, "hooks-daemon-branch-reject-reviewer", isolation="worktree"
-        )
-        assert handler.matches(hook_input) is True
-        assert handler.handle(hook_input).decision == Decision.DENY
-
-    def test_an_isolated_reviewer_of_another_type_is_still_refused(self, tmp_path: Path) -> None:
+    def test_an_isolated_reader_dispatch_is_still_refused(self, tmp_path: Path) -> None:
         handler = _handler(tmp_path, 11)
         _define_agent(handler, "code-reviewer", "Read, Glob, Grep, Bash")
         hook_input = _dispatch_of(handler, "code-reviewer", isolation="worktree")
         assert handler.matches(hook_input) is True
         assert handler.handle(hook_input).decision == Decision.DENY
+
+    def test_a_readers_own_branch_creating_command_is_still_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 13)  # past the cap plus its creation grace
+        _define_agent(handler, "code-reviewer", "Read, Glob, Grep, Bash")
+        assert handler.matches(_dispatch_of(handler, "code-reviewer")) is False
+        command = _with_cwd(
+            {
+                "session_id": "s1",
+                "tool_name": "Bash",
+                "tool_input": {"command": "git switch -c reviewer-side-branch"},
+            },
+            handler,
+        )
+        assert handler.matches(command) is True
+        assert handler.handle(command).decision == Decision.DENY
