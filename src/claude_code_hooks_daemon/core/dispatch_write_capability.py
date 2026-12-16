@@ -12,6 +12,7 @@ Anything this module cannot establish counts as able to create (fail closed).
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,8 @@ _ISOLATION_WORKTREE = "worktree"
 _SUBAGENT_TYPE_KEY = "subagent_type"
 _FRONTMATTER_FENCE = "---"
 _TOOLS_KEY = "tools"
+_TOOLS_LINE = re.compile(r"^tools:(.*)$")
+_BLOCK_ITEM = re.compile(r"^\s+-\s*(.*)$")
 
 
 def _declared_tools(definition: Path) -> frozenset[str] | None:
@@ -59,7 +62,13 @@ def _declared_tools(definition: Path) -> frozenset[str] | None:
     )
     if end is None:
         return None
-    front: Any = yaml.safe_load("\n".join(lines[1:end]))
+    front_lines = lines[1:end]
+    try:
+        front: Any = yaml.safe_load("\n".join(front_lines))
+    except yaml.YAMLError:
+        # Claude Code reads agent frontmatter as plain `key: value` lines, so prose such
+        # as a description holding ": " is valid there while strict YAML rejects it.
+        front = {_TOOLS_KEY: _lenient_tools(front_lines)} if _has_tools_line(front_lines) else {}
     if not isinstance(front, dict) or _TOOLS_KEY not in front:
         return None
     tools = front[_TOOLS_KEY]
@@ -68,6 +77,38 @@ def _declared_tools(definition: Path) -> frozenset[str] | None:
     if isinstance(tools, list):
         return frozenset(_tool_name(str(part)) for part in tools)
     raise ValueError(f"unreadable tools declaration in {definition}")
+
+
+def _has_tools_line(front_lines: list[str]) -> bool:
+    """Whether a top-level ``tools:`` key appears in the frontmatter lines."""
+    return any(_TOOLS_LINE.match(line) for line in front_lines)
+
+
+def _lenient_tools(front_lines: list[str]) -> str | list[str]:
+    """The ``tools:`` value read line by line: inline, ``[a, b]``, or a ``- item`` block.
+
+    Raises:
+        ValueError: The value is neither an inline list nor a block of ``- item`` lines.
+    """
+    for index, line in enumerate(front_lines):
+        found = _TOOLS_LINE.match(line)
+        if found is None:
+            continue
+        value = found.group(1).strip()
+        if value.startswith("[") and value.endswith("]"):
+            return value[1:-1]
+        if value:
+            return value
+        items: list[str] = []
+        for following in front_lines[index + 1 :]:
+            item = _BLOCK_ITEM.match(following)
+            if item is None:
+                break
+            items.append(item.group(1).strip().strip("'\""))
+        if not items:
+            raise ValueError("a `tools:` key with no readable value")
+        return items
+    raise ValueError("no `tools:` key")
 
 
 def _tool_name(entry: str) -> str:
