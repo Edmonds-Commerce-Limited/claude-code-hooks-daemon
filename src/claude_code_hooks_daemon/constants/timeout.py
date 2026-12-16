@@ -220,6 +220,11 @@ class Timeout:
     GIT_CONTEXT = 5  # 5 seconds (git context gathering)
     GIT_FETCH_BACKGROUND = 30  # 30 seconds (background git fetch in status line)
     GIT_FETCH_SESSION = 30  # 30 seconds (full fetch --all --prune on session start)
+    # 300 seconds (the park push: git runs the repository's pre-push hook, often a QA
+    # run, before sending anything, so the 30 second fetch bound killed a push whose
+    # hook was merely slow). Scaled by host load up to GIT_PUSH_HOOK_MAX.
+    GIT_PUSH_HOOK = 300
+    GIT_PUSH_HOOK_MAX = 900
     GIT_PULL_SESSION = 30  # 30 seconds (git pull --ff-only in auto-pull mode)
     GIT_WORKTREE = 30  # 30 seconds (git worktree add/remove for WorktreeCreate/Remove)
     # Plan 00646 Task 1.3: the whole side classification a `git worktree prune|remove`
@@ -238,6 +243,9 @@ class Timeout:
     # idle-host floors.
     GIT_WORKTREE_ADD_MAX = 120
     GIT_WORKTREE_CLEANUP_MAX = 10
+    # N922: the ignored-file listing of a worktree-removal check, GIT_CONTEXT scaled by
+    # host load up to this ceiling. A timeout still refuses the removal.
+    GIT_WORKTREE_LISTING_MAX = 120
     # Plan 00661: before the add, the handler resolves the remote default branch,
     # fetches it and verifies the ref, to seed the new branch from it rather than
     # from local HEAD. The fetch is a network call with its own bound; the whole
@@ -266,6 +274,12 @@ class Timeout:
     # for-each-ref, the --merged for-each-ref that splits the pools (Plan
     # 00571), and a worktree list when a deny or a warning names worktrees.
     GIT_BRANCH_CREATION_CALLS = 3
+    # Plan 00665 G9b: the stub rule (a leftover agent stub is not open work) runs
+    # inside that same verdict. It spends at most GIT_BRANCH_STUB_BUDGET seconds
+    # of git, so the verdict can exceed GIT_BRANCH_METADATA_MAX *
+    # GIT_BRANCH_CREATION_CALLS by at most this much, which the event margin
+    # absorbs; a stub not judged in time stays counted.
+    GIT_BRANCH_STUB_BUDGET = 4.0
     # Plan 00558 Task 4.2: the creator record after the add -- three git config
     # writes (creator, created, route).
     GIT_BRANCH_RECORD_CALLS = 3
@@ -402,6 +416,11 @@ class Timeout:
     # would time out on ordinary latency; bounded so a dead remote cannot hang
     # the CLI. A timeout is reported and never counts as proof.
     GIT_LS_REMOTE = 30
+    # 5 seconds (the ONE `git ls-remote` a hook-time worktree check makes for every
+    # worktree it judges). A hook is bound by a time budget, so a slow or dead remote
+    # is given up on quickly: the check then proves nothing and says the remote was
+    # unread, rather than spending the budget on a listing.
+    GIT_HOOK_LS_REMOTE = 5
     # Issue #485: the remote-delete proof's one shared `git ls-remote` (branch tips,
     # the refs that proved them, and the default when a branch was judged unmerged)
     # runs on the GIT_CONTEXT base scaled by host load. This ceiling bounds each

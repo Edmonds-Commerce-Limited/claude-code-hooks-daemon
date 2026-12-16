@@ -1432,6 +1432,7 @@
        "daemon_location_guard",
        "dangerous_permissions",
        "destructive_git",
+       "detached_head_commit_guard",
        "dispatch_declaration",
        "docs_qa_commit_gate",
        "docs_qa_edit",

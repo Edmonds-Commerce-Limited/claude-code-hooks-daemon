@@ -29,10 +29,13 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import (
     BRANCH_LIMIT_PRINCIPLE,
     POOL_DELETE_CONDITION,
+    POOL_DETACHED_CLAUSE,
     POOL_PARK_CLAUSE,
+    VOTE_REQUEST_LINE,
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.active_wip import ActiveWipError, add_active_wip
 from claude_code_hooks_daemon.core.branch_block import (
     BranchBlockError,
     blocker_resolved,
@@ -40,6 +43,7 @@ from claude_code_hooks_daemon.core.branch_block import (
     read_block_records,
 )
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
+from claude_code_hooks_daemon.core.branch_delete_decision import live_read_run, read_live_remote
 from claude_code_hooks_daemon.core.branch_inventory import (
     DormancyStage,
     OwnerRule,
@@ -54,7 +58,9 @@ from claude_code_hooks_daemon.core.branch_keep import (
     COMPLETION_OVERDUE,
     KeptWork,
     completion_due,
+    keep_lapsed,
     kept_branch_names,
+    read_branch_keeps,
     read_completion_keeps,
     standing_kept_work,
 )
@@ -68,18 +74,25 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
+    ReflogEntry,
+    created_at,
     creation_time,
+    made_commits,
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    sits_at_a_target_tip,
     unstarted_names,
 )
 from claude_code_hooks_daemon.core.branch_stacks import (
+    LedgerCharge,
     WorkStack,
     WorkUnit,
     group_stacks,
+    ledger_charge,
     read_tip_ancestry,
     stack_line,
+    unreadable_ledger_reason,
 )
 from claude_code_hooks_daemon.core.branch_stacks import open_work_charge as charge_streams
 from claude_code_hooks_daemon.core.holder_refs import local_patterns
@@ -87,10 +100,14 @@ from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN, matches
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_repo import SEE_UNTRACKED, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
 logger = logging.getLogger(__name__)
+
+#: The ledger is public: a reserved-name creation records only these fixed neutral words.
+RESERVED_NAME_REASON = "created under a reserved name"
+RESERVED_NAME_SEAT = "agent"
 
 LABELS_RELATIVE_PATH: Final[Path] = Path("untracked/branch-inventory/labels.json")
 DENY_LIST_LIMIT: Final[int] = 20
@@ -125,7 +142,7 @@ _GROUP_ORDER: Final[tuple[str, ...]] = (
 )
 
 #: Snapshot groups ``branch-sweep --clean`` deletes, so the cap deny names it.
-CLEANABLE_GROUPS: Final[frozenset[str | None]] = frozenset({"merged", "patch-equivalent"})
+CLEANABLE_GROUPS: Final[frozenset[str | None]] = frozenset({"merged"})
 
 Decision = Literal["allow", "warn", "deny"]
 Labels = Mapping[str, Mapping[str, str | None]]
@@ -536,6 +553,7 @@ def _merged_refnames(
     refs: list[_Ref],
     default: str | None,
     holders: Sequence[str] = (),
+    reflogs: _Reflogs | None = None,
 ) -> set[str]:
     """Refs already in the default branch (remote copy or local), in one git call.
 
@@ -547,7 +565,7 @@ def _merged_refnames(
     if not targets:
         return set()
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
-    # A tip held by a copy of a remote holder ref (refs/archive/* by default, refreshed
+    # A tip held by a copy of a remote holder ref (any configured non-branch namespace, refreshed
     # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
     # ``holders`` comes from the one :func:`_read_refs` listing.
     result = run_git(
@@ -562,12 +580,54 @@ def _merged_refnames(
         logger.info("branch_creation: merged listing failed: %s", result.stderr.strip())
         return set()
     merged = {line for line in result.stdout.splitlines() if line}
-    merged -= _unstarted_refnames(repo, config, refs, default, merged)
+    merged -= _unstarted_refnames(repo, config, refs, default, merged, reflogs or _Reflogs(repo))
     return merged | _proven_refnames(repo, config, refs, targets, merged)
 
 
+class _Reflogs:
+    """The reflogs of one pool read, fetched by name and never twice.
+
+    The unstarted rule and the stub rule both judge branches by reflog; this makes
+    the second ask free when it names branches the first already read.
+    """
+
+    def __init__(self, repo: Path) -> None:
+        self._repo = repo
+        self._entries: dict[str, tuple[ReflogEntry, ...]] = {}
+        self._asked: set[str] = set()
+        self._failed: set[str] = set()
+        self.stderr = ""
+
+    def read(
+        self, names: Sequence[str], timeout: float | None = None
+    ) -> dict[str, tuple[ReflogEntry, ...]] | None:
+        """The entries of ``names`` (a branch with none is absent); None when a read failed.
+
+        ``timeout`` bounds the one git call this may make; None is the metadata budget.
+        """
+        missing = sorted(set(names) - self._asked)
+        if missing:
+            each = branch_metadata_timeout() if timeout is None else timeout
+            result = run_git(self._repo, *reflogs_args(missing), timeout=each)
+            parsed = parse_reflogs(result)
+            self._asked.update(missing)
+            if parsed is None:
+                self._failed.update(missing)
+                self.stderr = result.stderr.strip() or f"git exited {result.returncode}"
+            else:
+                self._entries.update(parsed)
+        if self._failed & set(names):
+            return None
+        return {name: self._entries[name] for name in names if name in self._entries}
+
+
 def _unstarted_refnames(
-    repo: Path, config: BranchesConfig, refs: list[_Ref], default: str | None, merged: set[str]
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    default: str | None,
+    merged: set[str],
+    reflog_cache: _Reflogs,
 ) -> set[str]:
     """The merged-looking local work refs that are just-created open work, not merged.
 
@@ -579,20 +639,23 @@ def _unstarted_refnames(
     creation time instead, so it is held open only while young: the guard over-counts
     open work rather than under-counting it, the direction this module already takes.
     """
+    target_refs = set(_default_targets(config, refs, default))
+    target_tips = {ref.tip for ref in refs if ref.refname in target_refs}
     candidates = {
         ref.name: ref
         for ref in refs
-        if ref.local and ref.refname in merged and is_work_branch(ref.name, config, default)
+        if ref.local
+        and ref.refname in merged
+        and is_work_branch(ref.name, config, default)
+        and sits_at_a_target_tip(ref.tip, target_tips)
     }
     if not candidates:
         return set()
     names = sorted(candidates)
-    result = run_git(repo, *reflogs_args(names), timeout=branch_metadata_timeout())
-    reflogs = parse_reflogs(result)
+    reflogs = reflog_cache.read(names)
     if reflogs is None:
         logger.info(
-            "branch_creation: reflog read failed, ageing by creation time: %s",
-            result.stderr.strip() or f"git exited {result.returncode}",
+            "branch_creation: reflog read failed, ageing by creation time: %s", reflog_cache.stderr
         )
 
     @cache
@@ -708,7 +771,7 @@ def _display_label(ref: _Ref, labels: Labels) -> Mapping[str, str | None]:
 
 
 def _ref_pool(ref: _Ref, merged: set[str], carried: set[str], labels: Labels) -> Pool | None:
-    """One ref's pool, by the rule the sweep shares (:func:`pool_for_ref`); None when carried."""
+    """One ref's pool, by the rule the sweep shares (:func:`pool_for_ref`); a carried ref is open work."""
     return pool_for_ref(
         merged=ref.refname in merged or _tip_label(ref, labels).get("group") in CLEANABLE_GROUPS,
         park_carried=ref.refname in carried,
@@ -816,7 +879,8 @@ def _cap_lines(
         f"Open work branches: {open_count} (cap {config.effective_wip_cap()}; a stack of "
         f"dependent branches counts once up to branches.wip.stack_max_depth "
         f"{config.wip.stack_max_depth}). Finish (merge) one, {POOL_PARK_CLAUSE}, or delete "
-        f"it ({POOL_DELETE_CONDITION}), before starting another:"
+        f"it ({POOL_DELETE_CONDITION}), before starting another. Note that "
+        f"{POOL_DETACHED_CLAUSE}:"
     ]
     park = daemon_cli_command_for_docs("branch-park")
     fixes: list[str] = []
@@ -906,8 +970,8 @@ def _dormancy_context_lines(
     return [
         f"Dormant branches need attention: {details}. Finish them, or {POOL_PARK_CLAUSE} "
         "(`hooks-daemon branch-park <name> --reason ...`), or delete them (only when the "
-        "guard proves nothing is lost, or a reviewer's verdict (`branch-reject request "
-        "<name>`) finds them to hold no value; your own assertion never counts)."
+        f"guard proves nothing is lost, or a reviewer's verdict (`{VOTE_REQUEST_LINE}`) "
+        "finds them to hold no value; your own assertion never counts)."
     ]
 
 
@@ -954,7 +1018,7 @@ def _parked_pool_lines(
         flag = "  [STALE]" if work.name in stale_names else ""
         clear = f"{park} {work.name} --clear"
         remove = f"{delete} {work.name}"
-        action = f"{clear}, then merge it; or {remove} (only when the guard proves nothing is lost)"
+        action = f"{clear} (local for an unpublished branch), then merge it; or {remove} (only when the guard proves nothing is lost)"
         fixes.extend((clear, remove))
         if work.name in stale_names:
             repark = f"{park} {work.name} --reason ..."
@@ -966,6 +1030,28 @@ def _parked_pool_lines(
         lines.append(f"  ... and {len(ordered) - DENY_LIST_LIMIT} more")
     lines.append(BRANCH_LIMIT_PRINCIPLE)
     return lines, fixes
+
+
+def _without_standing_keeps(
+    repo: Path, config: BranchesConfig, merged: list[_Work], moment: float
+) -> list[_Work]:
+    """The merged work that still counts against the cap: a standing keep leaves the count.
+
+    A keep with a recorded reason, inside ``branches.merged.max_age_days``, frees its
+    slot (N796); a work whose every name stands kept leaves, so a twin with no keep holds
+    it in. The keep notes are read offline; unreadable notes leave everything counted.
+    """
+    if not merged:
+        return merged
+    wanted = {name: work.tips for work in merged for name in work.names}
+    keeps = read_branch_keeps(repo, wanted, config.remote)
+    max_age = config.effective_pool_max_age(Pool.MERGED)
+
+    def standing(name: str) -> bool:
+        keep = keeps.get(name)
+        return keep is not None and not keep_lapsed(keep.at, now=moment, max_age_days=max_age)
+
+    return [work for work in merged if not all(standing(name) for name in work.names)]
 
 
 def _stale_merged(merged: list[_Work]) -> list[_Work]:
@@ -1008,8 +1094,8 @@ def _merged_pool_lines(
     remote = any(work.on_remote for work in merged)
     lines = [
         f"{head}. Delete the merged branches (branch-sweep deletes only what its proof shows "
-        "loses nothing; a branch it will not delete goes through `branch-reject request "
-        "<name>`; your own assertion never counts), or keep one with a reason:",
+        f"loses nothing; a branch it will not delete goes through `{VOTE_REQUEST_LINE}`; "
+        "your own assertion never counts), or keep one with a reason:",
         sweep_clean_line(remote=remote),
     ]
     sweep = sweep_clean_command(remote=remote)
@@ -1109,6 +1195,186 @@ def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
     return standing
 
 
+_CREATED_SUBJECT = "branch: Created from "
+
+
+def _monotonic() -> float:
+    """The clock the stub budget runs on (a seam for tests)."""
+    return time.monotonic()
+
+
+def _verdict_start() -> float:
+    """The moment a creation verdict began reading git."""
+    return _monotonic()
+
+
+class _StubDeadline:
+    """The time the stub rule may spend on git: its own budget, never past the verdict's.
+
+    The creation verdict is budgeted ``GIT_BRANCH_METADATA_MAX`` for each of its
+    ``GIT_BRANCH_CREATION_CALLS`` calls (the WorktreeCreate event budget is sized
+    for exactly that). The stub rule gets ``GIT_BRANCH_STUB_BUDGET`` of it, and
+    whatever the verdict has already spent comes off, so it cannot extend the
+    verdict. A stub not judged before the deadline stays counted.
+    """
+
+    def __init__(self, verdict_started: float) -> None:
+        verdict_end = (
+            verdict_started + Timeout.GIT_BRANCH_METADATA_MAX * Timeout.GIT_BRANCH_CREATION_CALLS
+        )
+        self._end = min(verdict_end, _monotonic() + Timeout.GIT_BRANCH_STUB_BUDGET)
+
+    def timeout(self) -> float | None:
+        """The timeout for the next git call; None when the deadline has passed."""
+        left = self._end - _monotonic()
+        if left <= 0:
+            return None
+        return min(branch_metadata_timeout(), left)
+
+
+def _stub_refnames(
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    work_refs: list[_Ref],
+    merged: set[str],
+    kept: frozenset[str],
+    reflog_cache: _Reflogs,
+    verdict_started: float,
+) -> set[str]:
+    """The local work refs that are a stub left at a dispatch base: no work, so not open work.
+
+    An isolated agent's ``agent-<id>-<suffix>`` branch stays at the dispatch base
+    while the agent works on a branch of its own. The branch holds no work when no
+    reflog entry made a commit of its own (:func:`made_commits`), it is past the
+    unstarted grace window (a younger one is work about to start), its tip is still
+    the one it was created at (:func:`_made_nothing`), and its tip is contained in
+    an integration line or in another counted branch. A branch whose worktree has uncommitted changes, or
+    whose worktree cannot be read, is kept; so is any branch whose reflog cannot be
+    read, and any branch not judged before the :class:`_StubDeadline`. Every doubt
+    leaves the branch counted (over-counting is the safe direction).
+    """
+    candidates = [
+        ref
+        for ref in work_refs
+        if ref.local and not ref.parked and ref.refname not in merged and ref.name not in kept
+    ]
+    integration = {
+        ref.refname for ref in refs if matches_any_glob(ref.name, config.integration_lines)
+    }
+    # A stub needs something to be contained in: an integration line, or a second branch.
+    if not candidates or not (integration or len(work_refs) > 1):
+        return set()
+    deadline = _StubDeadline(verdict_started)
+    first = deadline.timeout()
+    if first is None:
+        return set()
+    names = sorted(ref.name for ref in candidates)
+    reflogs = reflog_cache.read(names, first)
+    if reflogs is None:
+        return set()
+    now = time.time()
+    grace = config.unstarted_grace_hours * 3600
+    stubs = sorted(
+        (
+            ref
+            for ref in candidates
+            if _made_nothing(ref, reflogs.get(ref.name, ()))
+            and _aged(reflogs[ref.name], now, grace)
+        ),
+        key=lambda ref: ref.name,
+    )
+    if not stubs:
+        return set()
+    listing = deadline.timeout()
+    if listing is None:
+        return set()
+    # Two git calls: each gets half of what is left.
+    worktrees = worktrees_by_branch(repo, listing / 2)
+    if worktrees is None:
+        return set()
+    # No stub vouches for another, checked or not.
+    stub_refnames = {ref.refname for ref in stubs}
+    anchors = integration | {ref.refname for ref in work_refs if ref.refname not in stub_refnames}
+    name_of = {ref.refname: ref.name for ref in refs}
+    contained: dict[str, bool] = {}
+    dropped: set[str] = set()
+    for ref in stubs:
+        # Past the deadline a stub stays counted.
+        if ref.tip not in contained:
+            allowed = deadline.timeout()
+            if allowed is None:
+                break
+            contained[ref.tip] = _contained_in(repo, config, ref, anchors, name_of, allowed)
+        if not contained[ref.tip]:
+            continue
+        worktree = worktrees.get(ref.name)
+        allowed = deadline.timeout() if worktree is not None else 0.0
+        if allowed is None:
+            break
+        if _worktree_clean(worktree, allowed):
+            dropped.add(ref.refname)
+    return dropped
+
+
+def _made_nothing(ref: _Ref, entries: tuple[ReflogEntry, ...]) -> bool:
+    """Whether the branch sits where it was created, with no commit of its own.
+
+    The oldest reflog entry must be the creation (``branch: Created from``) and
+    name the branch's current tip, so a branch that was rebased, fast-forwarded or
+    reset since is not a stub, whatever its other entries say.
+    """
+    return (
+        bool(entries)
+        and not made_commits(entries)
+        and entries[-1].subject.startswith(_CREATED_SUBJECT)
+        and bool(entries[-1].sha)
+        and entries[-1].sha == ref.tip
+    )
+
+
+def _aged(entries: tuple[ReflogEntry, ...], now: float, grace: float) -> bool:
+    """Whether the oldest reflog entry is past the unstarted grace window."""
+    created = created_at(entries)
+    return created is not None and now - created >= grace
+
+
+def _contained_in(
+    repo: Path,
+    config: BranchesConfig,
+    ref: _Ref,
+    anchors: set[str],
+    name_of: Mapping[str, str],
+    timeout: float,
+) -> bool:
+    """Whether ``ref``'s tip is in some anchor ref other than a copy of ``ref`` itself."""
+    result = run_git(
+        repo,
+        "for-each-ref",
+        f"--contains={ref.tip}",
+        "--format=%(refname)",
+        _HEADS.rstrip("/"),
+        f"{_REMOTES}{config.remote}",
+        timeout=timeout,
+    )
+    if result.returncode != 0:
+        return False
+    return any(
+        line in anchors and name_of.get(line) != ref.name for line in result.stdout.splitlines()
+    )
+
+
+def _worktree_clean(worktree: Path | None, timeout: float) -> bool:
+    """Whether the branch's worktree has no uncommitted change; no worktree is clean.
+
+    A status git cannot read counts as not clean.
+    """
+    if worktree is None:
+        return True
+    result = run_git(worktree, "status", "--porcelain", SEE_UNTRACKED, timeout=timeout)
+    return result.returncode == 0 and not result.stdout.strip()
+
+
 def _pool_groups(
     repo: Path,
     config: BranchesConfig,
@@ -1118,6 +1384,7 @@ def _pool_groups(
     parks: Mapping[str, ParkRecord],
     kept: frozenset[str] = frozenset(),
     holders: Sequence[str] = (),
+    verdict_started: float | None = None,
 ) -> list[_Work]:
     """Every connected piece of work with its pool: the one builder verdict and report use.
 
@@ -1140,9 +1407,19 @@ def _pool_groups(
         parks,
     )
     work_refs = [replace(ref, parked=False) if ref.name in kept else ref for ref in work_refs]
-    merged = _merged_refnames(repo, config, refs, default, holders)
+    reflog_cache = _Reflogs(repo)
+    merged = _merged_refnames(repo, config, refs, default, holders, reflog_cache)
+    started = _verdict_start() if verdict_started is None else verdict_started
+    stubs = _stub_refnames(repo, config, refs, work_refs, merged, kept, reflog_cache, started)
+    work_refs = [ref for ref in work_refs if ref.refname not in stubs]
     carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
     return _work_groups(work_refs, merged, labels, carried)
+
+
+def _ledger_of(repo: Path, config: BranchesConfig, open_groups: list[_Work]) -> LedgerCharge:
+    """What the active-wip ledger adds to the open count (the local copy; never fatal)."""
+    counted = {name for work in open_groups for name in work.names}
+    return ledger_charge(repo, config.remote, counted)
 
 
 def _open_stacks(
@@ -1180,6 +1457,7 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     Raises:
         RuntimeError: git could not list the refs.
     """
+    started = _verdict_start()
     read = _read_refs(repo, config)
     if isinstance(read, str):
         raise RuntimeError(f"git for-each-ref failed: {read}")
@@ -1187,12 +1465,28 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
     kept = kept_branch_names(repo, config, default, time.time())
     parks = read_park_records(repo)
-    for work in _pool_groups(repo, config, refs, default, labels or {}, parks, kept, holders):
+    for work in _pool_groups(
+        repo, config, refs, default, labels or {}, parks, kept, holders, started
+    ):
         if work.pool is not None:
             groups[work.pool].append(work)
     stacks = _open_stacks(repo, config, refs, default, groups[Pool.OPEN])
-    counts = {pool: len(works) for pool, works in groups.items()}
-    counts[Pool.OPEN] = charge_streams(stacks, config.wip.stack_max_depth)
+    ledger = _ledger_of(repo, config, groups[Pool.OPEN])
+    # The ledger charges a ledgered branch to the open pool, so no other pool counts it too.
+    counts = {
+        pool: sum(1 for work in works if not set(work.names) & ledger.names)
+        for pool, works in groups.items()
+    }
+    # A standing keep leaves the merged COUNT only; the branch stays a member of the pool,
+    # as it is in the sweep's inventory (see work_pools).
+    counts[Pool.MERGED] = sum(
+        1
+        for work in _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
+        if not set(work.names) & ledger.names
+    )
+    counts[Pool.OPEN] = charge_streams(
+        stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra
+    )
     return PoolsReading(groups, counts, stacks)
 
 
@@ -1248,6 +1542,7 @@ def creation_report(
     Returns:
         The report; empty when creation is unremarkable.
     """
+    started = _verdict_start()
     read = _read_refs(repo, config)
     if isinstance(read, str):
         line = f"Branch limit: could not judge this creation (git: {read})."
@@ -1256,10 +1551,12 @@ def creation_report(
     if name_is_branch and new_name is not None:
         if any(ref.local and ref.name == new_name for ref in refs):
             return CreationReport()
-        # The default branch and exempt/protected names are never counted as
-        # open work, so creating one (a local `main` in a detached CI checkout)
-        # cannot raise the count the cap and dormancy judge.
-        if not is_work_branch(new_name, config, default):
+        # Only the default branch is exempt (a local `main` in a detached CI checkout).
+        # Every other name an agent creates counts toward the open pool and the cap,
+        # protected, line, exempt and bot-owned names included: a name that matched
+        # a never-work glob would otherwise be a free way past `branches.wip.cap`. A
+        # release authorisation is the one exemption, applied by the creation guard.
+        if new_name == default:
             return CreationReport()
     labels = labels or {}
     moment = time.time() if now is None else now
@@ -1275,10 +1572,14 @@ def creation_report(
         parks,
         frozenset(work.keep.branch for work in kept_work),
         holders,
+        started,
     )
     groups = [work for work in all_groups if work.pool == Pool.OPEN]
     stacks = _open_stacks(repo, config, refs, default, groups)
-    open_count = charge_streams(stacks, config.wip.stack_max_depth)
+    ledger = _ledger_of(repo, config, groups)
+    open_count = charge_streams(stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra)
+    # An unreadable ledger leaves the held count unknown: creation fails CLOSED on it.
+    ledger_blind = config.wip.mode != "off" and ledger.unreadable
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
     open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
     duplicates = (
@@ -1292,7 +1593,9 @@ def creation_report(
     over_parked = config.parked.mode != "off" and (
         len(parked) >= config.effective_pool_cap(Pool.PARKED) or bool(stale_parked)
     )
-    merged = [work for work in all_groups if work.pool == Pool.MERGED]
+    merged = _without_standing_keeps(
+        repo, config, [work for work in all_groups if work.pool == Pool.MERGED], moment
+    )
     stale_merged = _stale_merged(merged)
     over_merged = config.merged.mode != "off" and (
         len(merged) >= config.effective_pool_cap(Pool.MERGED) or bool(stale_merged)
@@ -1305,6 +1608,7 @@ def creation_report(
     )
     if not (
         over_cap
+        or ledger_blind
         or duplicates
         or blocking
         or noisy
@@ -1331,6 +1635,15 @@ def creation_report(
             for work in duplicates[:DUPLICATE_LIST_LIMIT]
         )
         sections.append(ReportSection(None, False, True, duplicate_lines))
+    if ledger_blind:
+        sections.append(
+            ReportSection(
+                RuleID.BRANCH_WIP_CAP,
+                config.wip.mode == "block",
+                True,
+                (unreadable_ledger_reason(ledger),),
+            )
+        )
     if over_cap:
         lines, fixes = _cap_lines(groups, stacks, open_count, config, moment, worktrees)
         sections.append(
@@ -1410,3 +1723,38 @@ def creation_verdict(
     return creation_report(
         repo, config, new_name, labels=labels, now=now, name_is_branch=name_is_branch
     ).verdict()
+
+
+def ledger_reserved_creation(repo: Path, config: BranchesConfig, name: str) -> str | None:
+    """Ledger a branch an agent is allowed to create under a reserved name.
+
+    A protected, line, exempt or bot-owned name is never counted by the inventory
+    afterwards, so the creation ledgers it in the active-wip ledger (a fixed, neutral
+    reason: the ledger is public) and it is held against ``branches.wip.cap`` like any
+    other open branch. The default branch and a name already in ``refs/heads`` (a
+    reset) are not creations of a reserved name and are left alone.
+
+    Returns:
+        None when nothing needed ledgering or the entry was written; else the reason
+        the ledger write failed (the creation then fails closed).
+    """
+    default = git_sync.resolve_default_branch(config, repo)
+    if name == default or is_work_branch(name, config, default):
+        return None
+    exists = run_git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")
+    if exists.returncode == 0:
+        return None
+    # A local copy of a line that already lives on the remote (``develop`` tracking
+    # ``origin/develop``) is not new work. An unreadable remote proves nothing: ledger it.
+    with live_read_run():
+        live = read_live_remote(repo, config.remote, timeout=Timeout.GIT_HOOK_LS_REMOTE)
+    if live is not None and name in live.heads:
+        return None
+    try:
+        add_active_wip(repo, name, RESERVED_NAME_SEAT, RESERVED_NAME_REASON, remote=config.remote)
+    except ActiveWipError as exc:
+        return (
+            f"`{name}` is a reserved name and must be recorded in the active-wip ledger "
+            f"before it is created, but the ledger write failed: {exc}"
+        )
+    return None

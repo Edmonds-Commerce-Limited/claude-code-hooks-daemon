@@ -111,7 +111,7 @@ def _pushed_branch(repo: Path, name: str) -> None:
 
 
 def _config() -> BranchesConfig:
-    sections: dict[str, Any] = {"wip": {"cap": 1, "mode": "block"}}
+    sections: dict[str, Any] = {"wip": {"cap": 1, "creation_grace": 0, "mode": "block"}}
     return BranchesConfig.model_validate(sections)
 
 
@@ -214,7 +214,7 @@ class TestOverCapExit:
     ) -> None:
         headlines = _Headlines(("work-a work-b",))
         sections: dict[str, Any] = {
-            "wip": {"cap": 1, "mode": "block"},
+            "wip": {"cap": 1, "creation_grace": 0, "mode": "block"},
             "stop_guard": {"mode": "warn"},
         }
         decide_stop(

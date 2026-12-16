@@ -1185,6 +1185,24 @@ class TestPeelCommandWrappers:
             COMMAND_WRAPPERS
         )
 
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (["doas", "git"], (("doas",), 1)),
+            (["doas", "-u", "root", "git"], (("doas",), 3)),
+            (["doas", "-n", "git"], (("doas",), 2)),
+            (["sudo", "-iu", "root", "git"], (("sudo",), 3)),
+            (["exec", "git"], (("exec",), 1)),
+            (["exec", "-a", "name", "git"], (("exec",), 3)),
+            (["watch", "-n", "2", "git"], (("watch",), 3)),
+        ],
+    )
+    def test_doas_and_exec_run_the_command_after_them(
+        self, argv: list[str], expected: tuple[tuple[str, ...], int]
+    ) -> None:
+        """A guard judging the command head must see through each of these."""
+        assert peel_command_wrappers(argv) == expected
+
 
 class TestProcessSubstitutionDoesNotResolve:
     """Bash runs a `<(...)` or `>(...)` and puts a path in its place (#546)."""

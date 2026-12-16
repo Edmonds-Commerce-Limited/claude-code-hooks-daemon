@@ -512,6 +512,9 @@ def _destination_is_main_code(
 class WorktreeFileCopyHandler(PreToolUseHandlerBase):
     """Prevent copying files between worktrees and main repo."""
 
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
     # PROJECT-scoped: the "main repo code dirs" alternation aggregates every
     # declared project's source/test/config dirs (see
     # CLAUDE/Code/WorkspaceResolution.md).

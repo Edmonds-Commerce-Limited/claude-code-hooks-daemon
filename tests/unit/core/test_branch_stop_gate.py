@@ -108,7 +108,9 @@ class TestBlocking:
         assert decision.reason is not None
         assert "feat-a" in decision.reason
         assert "commits no remote holds" in decision.reason
-        assert "git push" in decision.reason
+        assert "git merge --no-ff feat-a" in decision.reason
+        assert "branch-reject request" in decision.reason
+        assert "git push" not in decision.reason
         assert BRANCH_LIMIT_PRINCIPLE in decision.reason
 
     def test_unpushed_only_deny_says_the_work_is_intact_not_abandoned(

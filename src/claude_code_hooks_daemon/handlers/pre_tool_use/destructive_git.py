@@ -13,11 +13,14 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.branch_guard import (
+    BRANCH_LIMIT_PRINCIPLE,
+    REASONS_ARGUMENT,
+)
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
@@ -38,8 +41,21 @@ from claude_code_hooks_daemon.core.force_removal import (
     REMOTE_HOLDERS,
     ContainmentUnknown,
     lost_commit_count,
-    patch_held_tips,
     uncontained_tips,
+)
+from claude_code_hooks_daemon.core.gh_delete_routes import (
+    API,
+    GhDeleteRoute,
+    GhDeleteUnreadable,
+    check_canonical_origin,
+    gh_delete_routes,
+    names_a_gh_delete,
+    pull_request_head,
+    remote_for_repository,
+)
+from claude_code_hooks_daemon.core.git_long_options import (
+    AmbiguousOptionError,
+    resolve_long_option,
 )
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.meta_worktree_raw_git import (
@@ -48,14 +64,16 @@ from claude_code_hooks_daemon.core.meta_worktree_raw_git import (
     meta_worktree_raw_git_denial,
 )
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.ref_names import literal_branch_of_ref, short_flag_letters
+from claude_code_hooks_daemon.core.ref_rewrite import ref_rewrite_refusal
 from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
     branch_name,
-    named_ref_problem,
-    prove_remote_merged,
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
+from claude_code_hooks_daemon.core.worktree_side import stale_tracking_refs
 from claude_code_hooks_daemon.core.worktree_side_guard import (
     SAFE_PRUNE_COMMAND,
     missing_registered_record,
@@ -89,11 +107,10 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
 )
 from claude_code_hooks_daemon.utils.git_repo import (
     HEADS_PREFIX,
-    branch_ref,
     git_deadline,
     run_git,
 )
-from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
+from claude_code_hooks_daemon.utils.github_issue_validity import GhRunner, make_gh_runner
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to, path_relative_to
 from claude_code_hooks_daemon.utils.path_predicates import path_exists, path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.regenerable_paths import NEVER_REGENERABLE, is_regenerable
@@ -105,8 +122,12 @@ from claude_code_hooks_daemon.utils.shell_segmentation import (
 logger = logging.getLogger(__name__)
 
 #: The no-value verdict route every branch-removal denial points at (Plan 00637 D11).
-_REJECT_REQUEST: Final[str] = daemon_cli_command_for_docs("branch-reject", "request", "<name>")
-_REJECT_REMOTE: Final[str] = f"{_REJECT_REQUEST} --remote-only"
+_REJECT_REQUEST: Final[str] = daemon_cli_command_for_docs(
+    "branch-reject", "request", "<name>", REASONS_ARGUMENT
+)
+_REJECT_REMOTE: Final[str] = daemon_cli_command_for_docs(
+    "branch-reject", "request", "<name>", "--remote-only", REASONS_ARGUMENT
+)
 
 # Generic reason used when a destructive pattern matches but warrants no
 # command-specific explanation (e.g. bare `git checkout .`).
@@ -219,6 +240,32 @@ def _long_option(name: str) -> str:
     return rf"(?<![\w-])(?:{prefixes})(?![\w-])"
 
 
+def _abbreviated_long(flag: str) -> str:
+    """A regex for the whole token ``<flag>`` or any prefix of it (``--d`` .. ``--delete``).
+
+    ``flag`` carries its dashes (``--delete``). git takes any unique prefix, so the pattern
+    over-matches a prefix git rejects as ambiguous, which is the safe side. The token ends
+    at whitespace, so a branch name that merely contains the text is untouched, and
+    ``--delete=x`` is not read here.
+    """
+    name = flag.removeprefix("--")
+    prefixes = "|".join(re.escape(f"--{name[:length]}") for length in range(len(name), 0, -1))
+    return rf"(?:{prefixes})"
+
+
+def _resolve_long(command: str, argument: str) -> str:
+    """The full long option git reads ``argument`` as, or ``argument`` when it is none.
+
+    Read against the whole option list of git ``command``, as git does. An ambiguous prefix
+    or a text that is no option is returned unchanged, so a caller sees it as the unknown
+    flag it is.
+    """
+    try:
+        return resolve_long_option(command, argument) or argument
+    except AmbiguousOptionError:
+        return argument
+
+
 # Force-push detection, scoped to the `git push` sub-command segment.
 # The negated class consumes only characters within the push segment (never a
 # command separator), so a non-push `--force` later in a compound command —
@@ -254,7 +301,7 @@ def _long_option(name: str) -> str:
 #     name that merely CONTAINS `+` (`feature+fix`) is never matched.
 _GIT_PUSH_FORCE_PATTERN = (
     rf"{_GIT_INVOCATION}push\b[^{_SUBCOMMAND_SEPARATOR_CHARS}]*?"
-    r"(?:(?<!\S)--force(?:-with-lease)?\b"
+    r"(?:(?<!\S)--for(?:c(?:e)?)?\b"
     r"|(?<!\S)-(?!-)[A-Za-z0-9]*f[A-Za-z0-9]*\b"
     r"|(?<!\S)\+\S)"
 )
@@ -283,13 +330,13 @@ _DELETE_LONG: Final[str] = "--delete"
 _DELETE_LETTER: Final[str] = "d"
 _REF_DROPPING_LONG_FLAGS: Final[tuple[str, ...]] = ("--mirror", "--prune")
 _PUSH_DELETE_LONG_ALTERNATIVES = "|".join(
-    re.escape(flag) for flag in (_DELETE_LONG, *_REF_DROPPING_LONG_FLAGS)
+    _abbreviated_long(flag) for flag in (_DELETE_LONG, *_REF_DROPPING_LONG_FLAGS)
 )
 _GIT_PUSH_DELETE_PATTERN = (
     rf"{_GIT_INVOCATION}push\b[^{_SUBCOMMAND_SEPARATOR_CHARS}]*?"
     rf"(?:(?<!\S)(?:{_PUSH_DELETE_LONG_ALTERNATIVES})(?!\S)"
     rf"|(?<!\S)-(?!-)[A-Za-z0-9]*{_DELETE_LETTER}[A-Za-z0-9]*(?!\S)"
-    r"|(?<!\S):[^\s:]\S*)"
+    r"|(?<!\S)\+?:[^\s:]\S*)"
 )
 
 # SINGLE SOURCE OF TRUTH: ordered (pattern, reason) pairs consumed by BOTH matches()
@@ -382,10 +429,22 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
     # never counts, and the class stops at a command separator.
     (
         rf"{_GIT_INVOCATION}branch(?=[ \t])"
-        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:--delete|-[A-Za-z]*d[A-Za-z]*)(?!\S))"
-        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:--force|-[A-Za-z]*f[A-Za-z]*)(?!\S))",
+        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:{_abbreviated_long('--delete')}"
+        rf"|-[A-Za-z]*d[A-Za-z]*)(?!\S))"
+        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:{_abbreviated_long('--force')}"
+        rf"|-[A-Za-z]*f[A-Za-z]*)(?!\S))",
         "git branch -d --force force-deletes a branch without checking if it has been "
         "merged — the same delete as git branch -D",
+    ),
+    # A plain `git branch -d`/`--delete` is a typed local delete too: git's own merge check
+    # trusts a stale upstream or an unpushed HEAD. A delete of a remote-tracking ref
+    # (`-dr`) names no branch, and handle() lets it through.
+    (
+        rf"{_GIT_INVOCATION}branch(?=[ \t])"
+        rf"(?=[^{_SUBCOMMAND_SEPARATOR_CHARS}]*(?<!\S)(?:{_abbreviated_long('--delete')}"
+        rf"|-[A-Za-z]*d[A-Za-z]*)(?!\S))",
+        "git branch -d deletes a branch on git's own merge check, which can trust a stale "
+        "upstream or an unpushed HEAD",
     ),
     (
         rf"{_GIT_INVOCATION}commit\s+.*--amend\b",
@@ -402,9 +461,12 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
     # because git groups short options. The negated class stops at a command
     # separator so a later unrelated `-f` -- `git status && grep -f patterns
     # notes` -- is not swept in.
+    #
+    # `b`/`B` take a value, which swallows the rest of their cluster (`-bfeature` names the
+    # branch `feature`), so the `f` must come before any of them: `[^\WbB]*` stops there.
     (
         rf"{_GIT_INVOCATION}checkout[ \t]+[^{_SUBCOMMAND_SEPARATOR_CHARS}]*?"
-        rf"(?:{_long_option('force')}|(?<!\S)-(?!-)[A-Za-z0-9]*f[A-Za-z0-9]*\b)",
+        rf"(?:{_long_option('force')}|(?<!\S)-(?!-)[^\WbB]*f[A-Za-z0-9]*\b)",
         "git checkout -f discards every uncommitted change in the working tree",
     ),
     # The plumbing spelling: `git checkout-index -f` (`-a` for every path) overwrites
@@ -427,7 +489,8 @@ _DESTRUCTIVE_PATTERN_REASONS: tuple[tuple[str, str], ...] = (
         # Every prefix of `--force` is also one of `--force-create`, so git refuses them;
         # every prefix of `--discard-changes` is matched.
         rf"(?:(?<!\S)--force(?!\S)|{_long_option('discard-changes')}"
-        r"|(?<!\S)-(?!-)[A-Za-z0-9]*f[A-Za-z0-9]*\b)",
+        # `c`/`C` take a value that swallows the rest of the cluster (`-cfixC`).
+        r"|(?<!\S)-(?!-)[^\WcC]*f[A-Za-z0-9]*\b)",
         "git switch -f/--discard-changes discards every uncommitted change — the "
         "`switch` spelling of the same loss `git checkout -f` causes",
     ),
@@ -488,6 +551,7 @@ _PATTERN_RULE_IDS: tuple[str, ...] = (
     RuleID.GIT_BRANCH_FORCE_DELETE,
     RuleID.GIT_BRANCH_FORCE_DELETE,  # git update-ref -d refs/heads/<name> (Plan 00205)
     RuleID.GIT_BRANCH_FORCE_DELETE,  # git branch -d --force, the two-option spelling of -D
+    RuleID.GIT_BRANCH_FORCE_DELETE,  # plain git branch -d of an unmerged agent branch (A3)
     RuleID.GIT_COMMIT_AMEND,
     RuleID.GIT_CHECKOUT_FORCE,
     RuleID.GIT_CHECKOUT_FORCE,  # git checkout-index -f, the plumbing spelling
@@ -507,10 +571,9 @@ _SAFE_ALTERNATIVES_BLOCK = (
     "This command PERMANENTLY DESTROYS data with NO recovery possible.\n\n"
     "If this operation is truly necessary, you must ask the human user to run it manually.\n\n"
     "SAFE alternatives:\n"
-    "  - git stash        (save changes, can recover later)\n"
     "  - git diff         (review changes first)\n"
     "  - git status       (see what would be affected)\n"
-    "  - git commit       (save changes permanently first)\n\n"
+    "  - git commit       (save changes on a branch first, a WIP commit is fine)\n\n"
     "The LLM is NOT ALLOWED to run destructive git commands. Ask the user to do it."
 )
 
@@ -524,15 +587,15 @@ def _verbose_content(why: str) -> str:
 # reaches, so clearing up such a branch needs no human. The teaching for that
 # rule therefore says how to get there, not that the LLM may not.
 _BRANCH_DELETE_VERBOSE: Final[str] = (
-    "A forced branch delete skips git's merge check, so a branch whose tip no other ref "
-    "holds would lose its commits with no recovery.\n\n"
-    "It is ALLOWED when every named branch's tip is reachable from a ref that survives the "
-    "command: another local branch, a tag or a remote-tracking ref (refs the same command "
-    "deletes do not count), judged in the repository the command runs in (`git -C <dir>` "
-    "and a `cd` in the same command are honoured). Anything the check cannot establish is "
-    "denied. With `branches.force_removal.mode: off` only remote-tracking refs count.\n\n"
-    "To proceed: push each branch named below (`git push -u origin <name>`) or merge it, "
-    "then retry. `git branch -d` (lowercase) remains the merge-checked delete."
+    "A typed local branch delete (`git branch -d`, `-D`, `--delete`, or the `update-ref` "
+    "delete of a `refs/heads/` ref) deletes whatever the branch holds when it runs, after any earlier "
+    "check, so it is not run.\n\n"
+    "Run `hooks-daemon delete-branch <name>` instead. It proves the branch against the live "
+    "tip of the default and deletes only the proven tip. A branch checked out in a worktree "
+    "must first be switched away from in that worktree. A branch it refuses is merged into "
+    "its target, or given the "
+    f"no-value vote (`{_REJECT_REQUEST}`), first. Deleting a remote-tracking ref "
+    "(`git branch -dr`) is judged as before."
 )
 _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "`git worktree remove` deletes the worktree directory. Even without `--force` git "
@@ -550,39 +613,25 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
 )
 # A remote ref deletion removes the ref from the SHARED repository, where this
 # checkout's reflog cannot bring it back and other people may be working from it.
-# Owner ruling A6: a human runs it; ruling D11 (niggle N362) carves out ONE lossless case --
-# a branch whose remote tip is already merged into the default branch. Tags stay human-only.
+# Coordinator ruling: an agent never types it; the leased `delete-branch --remote-only`
+# command is the one route. Tags stay human-only.
 _PUSH_DELETE_VERBOSE: Final[str] = (
     "This command deletes a branch or tag on the REMOTE repository. Other people and other "
     "machines share that ref, and nothing in this checkout (reflog included) restores it.\n\n"
-    "It is ALLOWED when every named branch's remote-tracking ref is already merged into the "
-    "REMOTE default branch (`refs/remotes/<remote>/<default>`, never the local branch, whose "
-    "commits may be unpushed) or an integration line's remote-tracking ref "
-    "(`branches.integration_lines`; one `git for-each-ref --merged` per target), or a commit "
-    "on the remote default's first-parent history holds the branch's net change (a squash "
-    "merge or a renamed pull request), or its patches are all in the remote default "
-    "(`git cherry`) AND every path it changes is held at its exact bytes by some commit there "
-    "(cherry-picks interleaved with other edits), AND `git ls-remote` shows the remote's live "
-    "tips of the branch and of the ref that proved it equal to the tracking refs (a stale "
-    "tracking ref is denied: run `git fetch` and retry), judged in the repository the command "
-    "runs in; nothing is lost then. With `branches.default: auto` the remote default is read "
-    "from `refs/remotes/<remote>/HEAD` only. An integration line itself is "
-    "judged against the DEFAULT branch only (merged into another line does not count). "
-    "Tags, the default branch, an exempt or protected name (`branches.exempt`, "
-    "`branches.protected_names`), an unmerged branch (an integration line not yet merged "
-    "into the default branch included) and anything the check cannot establish are "
-    "denied.\n\n"
-    "An unmerged verdict is judged from remote-tracking refs as of the last fetch, and the guard "
-    "never fetches. A branch merged on the remote since then is still denied, but the denial "
-    "says so when `git ls-remote` shows the remote default differs from "
-    "`refs/remotes/<remote>/<default>` (or is gone), and says the result rests on the last "
-    "fetch when that live check cannot run: run `git fetch <remote>` and retry before anything "
-    "else.\n\n"
-    "Otherwise do not run it, and do not look for another spelling of it. A branch holding "
-    f"content found nowhere else goes through `{_REJECT_REMOTE}` (an independent reviewer's "
-    "verdict); a tag, the default branch or a protected name is left in place.\n\n"
-    "Local clean-up is not affected: `git tag -d <tag>` and `git branch -d <name>` only touch "
-    "this checkout and are allowed."
+    "It is never run as typed, whatever the spelling: `git push --delete` (and any prefix "
+    "of it), a `:<name>` or `+:<name>` refspec, `--mirror`, `--prune`, `gh api -X DELETE "
+    ".../git/refs/heads/<name>` and `gh pr close|merge --delete-branch`. Run "
+    "`hooks-daemon delete-branch --remote-only <name>` instead: it proves the branch "
+    "against the live remote, holds a lease on the proven tip, deletes only that tip and "
+    "prints the restore line.\n\n"
+    "A branch it refuses goes through "
+    f"`{_REJECT_REMOTE}` (an independent reviewer's verdict), or "
+    "`delete-branch --remote-only <name> --approval <id> "
+    "--approval-team <team>` (a declared human's approval of that exact branch and full "
+    "tip, deleted under a lease on that tip); a tag, the default branch or "
+    "a protected name is left in place. Do not look for another spelling of the delete.\n\n"
+    "`git tag -d <tag>` only touches this checkout and is allowed. A typed local branch "
+    "delete is not run either: use `hooks-daemon delete-branch <name>`."
 )
 _EVACUATE_VERBOSE: Final[str] = (
     "This command writes a worktree's or branch's work out to a file no repository tracks "
@@ -653,13 +702,25 @@ _LITERAL_BRANCH_NAME: Final[re.Pattern[str]] = LITERAL_BRANCH_NAME
 # Command and process substitution can run a git command this reading never sees.
 _SUBSTITUTION: Final[re.Pattern[str]] = re.compile(r"\$\(|`|[<>]\(")
 _UNVERIFIED_ADVICE: Final[str] = (
-    "Name each branch literally, push it first (`git push -u origin <name>`), then retry."
+    "Name each branch literally, merge it or file the no-value vote for it "
+    f"(`{_REJECT_REQUEST}`) first, then retry."
 )
 
 
-def _forced_branch_names(run: GitInvocation) -> list[str] | None:
-    """The branches ``git branch`` force-deletes, or None when ``run`` does not."""
-    delete = force = False
+@dataclass(frozen=True)
+class _BranchArguments:
+    """What the arguments of one ``git branch`` invocation say about a delete."""
+
+    delete: bool
+    force: bool
+    remote: bool
+    unknown: list[str]
+    names: list[str]
+
+
+def _scan_branch_arguments(run: GitInvocation) -> _BranchArguments:
+    """Read the delete, force and remote flags, unknown flags and operands of ``git branch``."""
+    delete = force = remote = False
     unknown: list[str] = []
     names: list[str] = []
     options_ended = False
@@ -669,33 +730,59 @@ def _forced_branch_names(run: GitInvocation) -> list[str] | None:
         elif argument == _OPTIONS_END:
             options_ended = True
         elif argument.startswith("--"):
-            delete = delete or argument == _DELETE_LONG
-            force = force or argument == "--force"
-            if argument not in _BRANCH_LONG_FLAGS:
+            option = _resolve_long(_BRANCH, argument)
+            delete = delete or option == _DELETE_LONG
+            force = force or option == "--force"
+            remote = remote or option == "--remotes"
+            if option not in _BRANCH_LONG_FLAGS:
                 unknown.append(argument)
         else:
             letters = set(argument[1:])
             delete = delete or bool(letters & {_DELETE_LETTER, "D"})
             force = force or bool(letters & {"f", "D"})
+            remote = remote or "r" in letters
             if not letters <= _BRANCH_FLAG_LETTERS:
                 unknown.append(argument)
-    if not (delete and force):
+    return _BranchArguments(delete=delete, force=force, remote=remote, unknown=unknown, names=names)
+
+
+def _forced_branch_names(run: GitInvocation) -> list[str] | None:
+    """The branches ``git branch`` force-deletes, or None when ``run`` does not."""
+    scanned = _scan_branch_arguments(run)
+    if not (scanned.delete and scanned.force):
         return None
-    if unknown:
-        raise _Unverifiable(f"`{unknown[0]}` changes what `git branch` deletes")
-    return names
+    if scanned.unknown:
+        raise _Unverifiable(f"`{scanned.unknown[0]}` changes what `git branch` deletes")
+    return scanned.names
+
+
+def _plain_deleted_branches(command: str) -> list[tuple[GitInvocation, list[str]]]:
+    """Every plain (unforced) ``git branch -d`` in ``command``, with the names it deletes.
+
+    Only a delete of remote-tracking refs (``-r``/``--remotes``) names no branch here: it
+    is not judged. Any other flag this reading does not know is skipped, and the operands
+    that can be read are still named, so the delete is refused rather than let through.
+    """
+    deletions: list[tuple[GitInvocation, list[str]]] = []
+    for run in git_invocations(command):
+        if run.subcommand != _BRANCH:
+            continue
+        scanned = _scan_branch_arguments(run)
+        if scanned.delete and not scanned.force:
+            deletions.append((run, [] if scanned.remote else scanned.names))
+    return deletions
 
 
 def _update_ref_branch_names(run: GitInvocation) -> list[str] | None:
     """The branches ``git update-ref -d`` deletes, or None when ``run`` deletes none."""
-    if "-d" not in run.arguments:
+    if not any(_DELETE_LETTER in short_flag_letters(argument) for argument in run.arguments):
         return None
     if "--stdin" in run.arguments:
         raise _Unverifiable("`--stdin` names its refs where this handler cannot read them")
     return [
-        argument.removeprefix(HEADS_PREFIX)
+        branch
         for argument in run.arguments
-        if argument.startswith(HEADS_PREFIX)
+        if (branch := literal_branch_of_ref(argument)) is not None
     ] or None
 
 
@@ -847,12 +934,29 @@ class _ForceRemovalJudge:
         self._judge_worktrees = branches.force_removal.mode != _MODE_OFF
         self._namespaces = ALL_HOLDERS if self._judge_worktrees else REMOTE_HOLDERS
         self._held: dict[str, list[_HeldTip]] = {}
-        self._excluded: dict[str, set[str]] = {}
         self._unheld: list[_HeldTip] = []
         self._worktree_losses: list[str] = []
         self._command = ""
         self._deletable: list[str] = []
         self._chained_rm: list[str] = []
+        self._stale: dict[Path, frozenset[str]] = {}
+
+    def _not_holders(self, directory: Path) -> frozenset[str]:
+        """The remote-tracking refs under ``directory`` not at their remote's live tip.
+
+        A tracking ref as last fetched is a memory of the remote: a later pruning fetch
+        deletes one the remote has dropped, and whatever only it held. An unread remote
+        leaves all its refs stale.
+
+        Raises:
+            _Unverifiable: When the tracking refs cannot be listed.
+        """
+        if directory not in self._stale:
+            stale = stale_tracking_refs(directory, Timeout.GIT_CONTEXT, LiveReads(directory))
+            if isinstance(stale, str):
+                raise _Unverifiable(f"what holds commits in {directory} could not be read: {stale}")
+            self._stale[directory] = frozenset(stale)
+        return self._stale[directory]
 
     def _delete_first_advice(self) -> str:
         """Tell the agent to delete ignored blockers on their own, since judging precedes running."""
@@ -888,27 +992,21 @@ class _ForceRemovalJudge:
             return
         self._held.setdefault(repository, []).append(held)
 
-    def _add_deletions(self, deletions: list[tuple[GitInvocation, list[str]]]) -> None:
-        for run, names in deletions:
-            directory = self._place(run)
-            if not names:
-                raise _Unverifiable("it names no branch")
-            where = "" if directory == self._cwd else f"-C {directory} "
-            for name in names:
-                if not _LITERAL_BRANCH_NAME.fullmatch(name):
-                    raise _Unverifiable(f"`{name}` is not a literal branch name")
-                repository = _common_dir(directory)
-                if repository is not None:
-                    self._excluded.setdefault(repository, set()).add(branch_ref(name))
-                self._hold(
-                    _HeldTip(
-                        label=f"`{name}`",
-                        rule_id=RuleID.GIT_BRANCH_FORCE_DELETE,
-                        directory=directory,
-                        tip=_commit_of(directory, branch_ref(name)),
-                        advice=f"push it: `git {where}push -u origin {name}`",
-                    )
-                )
+    def _typed_delete_note(self, names: list[str]) -> str:
+        """Why a typed local branch delete is refused, and the one route that deletes."""
+        unique = sorted(set(names))
+        shown = ", ".join(f"`{name}`" for name in unique) or "a branch"
+        routes = [
+            daemon_cli_command_for_docs("delete-branch", shlex.quote(name))
+            for name in unique or ["<name>"]
+        ]
+        run = " ; ".join(f"`{route}`" for route in routes)
+        return (
+            f"Not run: a typed local branch delete of {shown}. Git would delete whatever the "
+            f"branch holds when the command runs, with no proof. Run {run} instead: it proves "
+            "the branch against the live default and deletes only the proven tip. A branch "
+            "checked out in a worktree must first be switched away from in that worktree."
+        )
 
     def _add_removal(self, removal: _WorktreeRemoval) -> None:
         directory = self._place(removal.run)
@@ -970,37 +1068,24 @@ class _ForceRemovalJudge:
 
     def _prove(self) -> None:
         """Move every held tip no surviving ref contains onto ``_unheld``."""
-        for repository, held in self._held.items():
-            excluded = self._excluded.get(repository, set())
+        for held in self._held.values():
             tips = [h.tip for h in held if h.tip is not None]
+            # Every typed local delete is refused before this runs, so the only refs that do
+            # not hold are the tracking refs the live remote does not confirm.
+            not_holders = self._not_holders(held[0].directory)
             try:
-                stranded = uncontained_tips(held[0].directory, tips, excluded, self._namespaces)
-                # A worktree HEAD whose patch a surviving ref holds loses nothing (N752).
-                head_tips = [
-                    h.tip
-                    for h in held
-                    if h.tip in stranded and h.rule_id == RuleID.GIT_WORKTREE_REMOVE_FORCE
-                ]
-                patch_held = patch_held_tips(
-                    held[0].directory, head_tips, excluded, self._namespaces
-                )
+                stranded = uncontained_tips(held[0].directory, tips, not_holders, self._namespaces)
             except ContainmentUnknown as exc:
                 labels = ", ".join(h.label for h in held)
                 raise _Unverifiable(f"what holds {labels} could not be read ({exc})") from exc
-            # Per entry, not per hash: a branch delete sharing the HEAD's tip keeps its own proof.
-            self._unheld.extend(
-                h
-                for h in held
-                if h.tip in stranded
-                and not (h.rule_id == RuleID.GIT_WORKTREE_REMOVE_FORCE and h.tip in patch_held)
-            )
+            # Ancestry is the only proof: a cherry-pick copy of a commit holds nothing.
+            self._unheld.extend(h for h in held if h.tip in stranded)
 
     def _describe(self, held: _HeldTip) -> str:
         if held.tip is None:
             return f"{held.label} (its tip could not be read)"
-        repository = _common_dir(held.directory) or ""
         count = lost_commit_count(
-            held.directory, held.tip, self._excluded.get(repository, set()), self._namespaces
+            held.directory, held.tip, self._stale.get(held.directory, frozenset()), self._namespaces
         )
         return f"{held.label} ({held.advice}) would lose {_lost_phrase(count)}"
 
@@ -1019,17 +1104,29 @@ class _ForceRemovalJudge:
         self._command = command
         deletions = _deleted_branches(command)
         removals = _worktree_removals(command) if self._judge_worktrees else []
-        if not deletions and not removals:
+        plain = _plain_deleted_branches(command)
+        if not deletions and not removals and not plain:
             if self._judge_worktrees or not _worktree_removals(command):
                 raise _Unverifiable("no forced branch delete or worktree removal could be read")
             return None
-        self._add_deletions(deletions)
+        typed_names = [name for _, names in (*deletions, *plain) for name in names]
+        typed_note = self._typed_delete_note(typed_names) if deletions or typed_names else None
         for removal in removals:
             self._add_removal(removal)
         self._prove()
-        losses = [*self._worktree_losses, *(self._describe(h) for h in self._unheld)]
+        losses = [
+            *self._worktree_losses,
+            *(self._describe(h) for h in self._unheld),
+        ]
         if not losses:
-            return None
+            return (
+                None
+                if typed_note is None
+                else (
+                    RuleID.GIT_BRANCH_FORCE_DELETE,
+                    _with_principle(typed_note),
+                )
+            )
         worktree_rule = self._worktree_losses or any(
             h.rule_id == RuleID.GIT_WORKTREE_REMOVE_FORCE for h in self._unheld
         )
@@ -1039,24 +1136,44 @@ class _ForceRemovalJudge:
         note = (
             "Not removed: nothing that survives this command (another branch, a tag, a "
             "remote-tracking ref) holds this work, or it could not be checked, so it would be "
-            "lost: " + "; ".join(losses) + ". Push or merge each branch, commit or move each "
-            "path, then retry." + self._delete_first_advice()
+            "lost: "
+            + "; ".join(losses)
+            + ". Commit or push the work, move each path, then retry."
+            + self._delete_first_advice()
         )
+        if typed_note is not None:
+            note = f"{typed_note}\n\n{note}"
         return rule_id, _with_principle(note)
+
+
+class _RemovalVerdict(NamedTuple):
+    """A denying removal verdict: the rule and the reason."""
+
+    rule_id: str
+    note: str
 
 
 def _force_removal_note(
     command: str, cwd: Path, branches: BranchesConfig, fallback_rule: str
-) -> tuple[str, str] | None:
-    """None when every forced deletion and worktree removal loses nothing, else (rule, why)."""
+) -> _RemovalVerdict | None:
+    """None when every forced deletion and worktree removal loses nothing, else the verdict."""
     if _SUBSTITUTION.search(command):
-        return fallback_rule, _with_principle(
-            _unverified("a command or process substitution can run a delete this reading misses")
+        return _RemovalVerdict(
+            fallback_rule,
+            _with_principle(
+                _unverified(
+                    "a command or process substitution can run a delete this reading misses"
+                )
+            ),
         )
+    judge = _ForceRemovalJudge(cwd, branches)
     try:
-        return _ForceRemovalJudge(cwd, branches).judge(command)
+        verdict = judge.judge(command)
     except _Unverifiable as exc:
-        return fallback_rule, _with_principle(_unverified(str(exc)))
+        return _RemovalVerdict(fallback_rule, _with_principle(_unverified(str(exc))))
+    if verdict is None:
+        return None
+    return _RemovalVerdict(verdict[0], verdict[1])
 
 
 _RESTORE: Final[str] = "restore"
@@ -2575,8 +2692,9 @@ def _remote_delete_targets(run: GitInvocation) -> tuple[str, list[str]] | None:
         elif argument == _OPTIONS_END:
             options_ended = True
         elif argument.startswith("--"):
-            delete = delete or argument == _DELETE_LONG
-            if argument not in _PUSH_LONG_FLAGS:
+            option = _resolve_long(_PUSH, argument)
+            delete = delete or option == _DELETE_LONG
+            if option not in _PUSH_LONG_FLAGS:
                 raise _Unverifiable(f"`{argument}` changes what `git push` does")
         else:
             letters = set(argument[1:])
@@ -2588,9 +2706,10 @@ def _remote_delete_targets(run: GitInvocation) -> tuple[str, list[str]] | None:
         refs = refspecs
     else:
         refs = [
-            spec[1:]
+            spec.removeprefix("+")[1:]
             for spec in refspecs
-            if spec.startswith(_REFSPEC_SEPARATOR) and len(spec) > len(_REFSPEC_SEPARATOR)
+            if spec.removeprefix("+").startswith(_REFSPEC_SEPARATOR)
+            and len(spec.removeprefix("+")) > len(_REFSPEC_SEPARATOR)
         ]
     if not refs:
         return None
@@ -2620,7 +2739,7 @@ def _deletes_a_tag(command: str) -> bool:
         for word in run.arguments:
             if word == _TAG_DELETE_LONG:
                 return True
-            if word.startswith("-") and not word.startswith("--") and _DELETE_LETTER in word:
+            if _DELETE_LETTER in short_flag_letters(word):
                 return True
     return False
 
@@ -2659,62 +2778,149 @@ def names_a_deletion(command: str) -> bool:
         return True
 
 
-def _remote_delete_note(command: str, cwd: Path, branches: BranchesConfig) -> str | None:
-    """None when every remote ref ``command`` deletes is merged, else why not."""
-    if _SUBSTITUTION.search(command):
-        return _unverified("a command or process substitution can run a delete this reading misses")
-    deletions: list[tuple[GitInvocation, str, list[str]]] = []
+def _gh_runner_in(directory: Path) -> GhRunner:
+    """The real ``gh`` runner, run in ``directory``."""
+    return make_gh_runner(cwd=directory)
+
+
+@dataclass(frozen=True)
+class _RemoteDeletion:
+    """One remote-branch delete a command makes, whichever route it takes."""
+
+    directory: Path
+    remote: str
+    refs: list[str]
+
+
+def _placed_directory(run: GitInvocation, cwd: Path) -> Path:
+    """Where ``run`` executes.
+
+    Raises:
+        _Unverifiable: When the directory cannot be stated, or is not one.
+    """
+    problem = placement_problem(run, cwd)
+    if problem is not None:
+        raise _Unverifiable(problem)
+    directory = invocation_directory(run, cwd)
+    if not path_is_dir(directory, unreadable_means=False):
+        raise _Unverifiable(f"`{directory}` is not a directory")
+    return directory
+
+
+def _gh_deletion(
+    route: GhDeleteRoute,
+    cwd: Path,
+    branches: BranchesConfig,
+    gh_runner_factory: Callable[[Path], GhRunner],
+) -> _RemoteDeletion:
+    """The remote delete a ``gh`` route makes: its remote, its branch, and where a merge lands.
+
+    Raises:
+        _Unverifiable: When the directory cannot be placed.
+        GhDeleteUnreadable: When the remote, the pull request or its head cannot be read.
+    """
+    # The placement reading is the git one: `cd` steps and the assignments in front.
+    words = route.step.words
+    leading = tuple(word for word in words[: _gh_word_index(words)] if is_assignment_word(word))
+    run = GitInvocation(
+        subcommand=route.kind,
+        global_options=(),
+        arguments=(),
+        assignments=leading,
+        directory=route.step.directory,
+        moves_certain=route.step.moves_certain,
+        position=route.step.position,
+    )
+    directory = _placed_directory(run, cwd)
+    target = remote_for_repository(directory, None, branches.remote)
+    check_canonical_origin(route, target)
+    if route.kind == API and route.ref is not None:
+        return _RemoteDeletion(directory, target.remote, [route.ref])
+    hosted = f"{route.host}/{route.repository}" if route.host and route.repository else None
+    head = pull_request_head(gh_runner_factory(directory), route.selector, hosted)
+    if head.owner.lower() != target.owner.lower():
+        raise GhDeleteUnreadable(
+            f"the pull request's head branch is in `{head.owner}`'s repository, not in "
+            f"`{target.remote}`'s"
+        )
+    return _RemoteDeletion(directory, target.remote, [head.branch])
+
+
+def _gh_word_index(words: Sequence[str]) -> int:
+    """The index of the first ``gh`` word (the route was found, so there is one)."""
+    return next(index for index, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh")
+
+
+def _remote_delete_note(
+    command: str,
+    cwd: Path,
+    branches: BranchesConfig,
+    gh_runner_factory: Callable[[Path], GhRunner] = _gh_runner_in,
+) -> str | None:
+    """Why a typed remote branch delete is refused, naming the leased command per branch.
+
+    An agent never runs a remote delete itself, whatever the spelling: the leased
+    ``delete-branch --remote-only <name>`` proves the branch against the live remote and
+    deletes only the proven tip. ``branches`` and ``gh_runner_factory`` are used only to
+    read the branch a pull request's ``--delete-branch`` would delete.
+    """
+    names: list[str] = []
+    unnamed = False
     try:
         for run in git_invocations(command):
-            targets = _remote_delete_targets(run) if run.subcommand == _PUSH else None
+            if run.subcommand != _PUSH:
+                continue
+            try:
+                targets = _remote_delete_targets(run)
+            except _Unverifiable:
+                unnamed = True  # --mirror, --prune or an option this reading cannot place
+                continue
             if targets is not None:
-                deletions.append((run, *targets))
-    except _Unverifiable as exc:
-        return _unverified(str(exc))
-    if not deletions:
-        return _unverified("no `git push --delete` / `git push <remote> :<name>` could be read")
-    problems: list[str] = []
-    # Every branch ANY push in this command deletes: none may vouch for another's content.
-    batch = {branch_name(ref) for _run, _remote, refs in deletions for ref in refs}
-    for run, remote, refs in deletions:
-        problem = placement_problem(run, cwd)
-        if problem is not None:
-            return _unverified(problem)
-        directory = invocation_directory(run, cwd)
-        if not path_is_dir(directory, unreadable_means=False):
-            return _unverified(f"`{directory}` is not a directory")
-        default = resolve_remote_default_branch(branches, directory, remote=remote)
-        if default is None:
-            return _unverified(
-                f"the remote's default branch could not be determined (no "
-                f"`refs/remotes/{remote}/HEAD`; run `git remote set-head "
-                f"{remote} --auto`, or set `branches.default`)"
+                names.extend(branch_name(ref) for ref in targets[1])
+        gh_routes = gh_delete_routes(command, cwd)
+    except _Unverifiable:
+        gh_routes = []
+        unnamed = True
+    except GhDeleteUnreadable:
+        gh_routes = []
+        unnamed = True
+    for route in gh_routes:
+        if route.kind == API and route.ref is not None:
+            names.append(branch_name(route.ref))
+            continue
+        try:
+            names.extend(
+                branch_name(ref)
+                for ref in _gh_deletion(route, cwd, branches, gh_runner_factory).refs
             )
-        judged: list[str] = []
-        for ref in refs:
-            problem = named_ref_problem(remote, ref, default, branches)
-            if problem is not None:
-                problems.append(problem)
-            elif branch_name(ref) not in judged:
-                judged.append(branch_name(ref))
-        if judged:
-            # The same proof `branch-sweep --clean --remote` uses (Plan 00571).
-            proof = prove_remote_merged(
-                directory, remote, judged, default, branches, also_deleting=batch
+        except (_Unverifiable, GhDeleteUnreadable, RuntimeError, OSError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the branch a pull-request delete would remove could not be read, so "
+                "the refusal names <name>",
+                level=logging.INFO,
             )
-            problems.extend(proof.problems.values())
-    if not problems:
-        return None
+            unnamed = True
+    unique = sorted(set(names))
+    if unnamed or not unique:
+        unique.append("<name>")
+    shown = ", ".join(f"`{name}`" for name in unique)
+    routes = " ; ".join(
+        (
+            f"`{daemon_cli_command_for_docs('delete-branch', '--remote-only', shlex.quote(name))}`"
+            if name != "<name>"
+            else f"`{daemon_cli_command_for_docs('delete-branch', '--remote-only', name)}`"
+        )
+        for name in unique
+    )
     return (
-        "Not deleted: " + "; ".join(problems) + ". A remote branch that is already merged into "
-        "the default branch or an integration line, or whose every added or changed file "
-        "already has the same content at the same path on the default or an integration line, "
-        "may be deleted by an agent (`delete-branch --remote-only <name>` is the leased route: "
-        "it holds a lease on the proven tip and prints the restore line); a branch holding content found nowhere else, an "
-        "integration line not yet merged into the default, the default, an exempt "
-        "or protected name (or any tag) is left in place; a branch holding "
-        f"content found nowhere else goes through `{_REJECT_REMOTE}` "
-        "(after a `git fetch` and a retry, where the reason above names a stale fetch)."
+        f"Not run: a typed remote branch delete of {shown}. Git or `gh` would delete whatever "
+        "the remote branch holds when the command runs, with no proof and no lease. Run "
+        f"{routes} instead: it proves the branch against the live remote and deletes only "
+        "the proven tip, then prints the restore line. A branch it refuses goes through "
+        f"`{_REJECT_REMOTE}` (an independent reviewer's verdict) or a human's approval. "
+        "The default branch, an exempt or protected name and any tag are left in place."
     )
 
 
@@ -2765,10 +2971,11 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         RuleID.GIT_BRANCH_FORCE_DELETE,
-        "`git branch -D` / `git update-ref -d refs/heads/<name>` of a branch no remote holds",
-        "Force-deletes a branch without a merge check; a tip on no remote loses its commits",
-        "Push the branch (`git push -u origin <name>`) and retry; a branch a remote holds "
-        "is deleted freely",
+        "a typed local branch delete (`git branch -d` / `-D` / `--delete`, "
+        "`git update-ref -d refs/heads/<name>`)",
+        "Deletes whatever the branch holds when it runs, with no proof of its tip",
+        "Run `hooks-daemon delete-branch <name>`, which proves the branch against the live "
+        "default and deletes only the proven tip",
     ),
     (
         RuleID.GIT_COMMIT_AMEND,
@@ -2780,13 +2987,13 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         RuleID.GIT_CHECKOUT_FORCE,
         "`git checkout -f` / `git checkout --force`",
         "Discards every uncommitted change in the working tree, naming no file",
-        "Commit or stash first; ask the user if the discard is genuinely wanted",
+        "Commit first (a WIP commit is fine); ask the user if the discard is genuinely wanted",
     ),
     (
         RuleID.GIT_SWITCH_FORCE,
         "`git switch -f` / `git switch --discard-changes`",
         "Discards every uncommitted change — the `switch` spelling of `checkout -f`",
-        "Commit or stash first; `git switch <branch>` alone is never blocked",
+        "Commit first (a WIP commit is fine); `git switch <branch>` alone is never blocked",
     ),
     (
         RuleID.GIT_REFLOG_EXPIRE,
@@ -2808,14 +3015,14 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         RuleID.GIT_PUSH_DELETE_REMOTE,
-        "`git push --delete <name>` / `git push <remote> :<name>` of a branch not merged "
-        "into the default branch, or of a tag; `git push --mirror` / `--prune` always",
+        "`git push --delete <name>` (or a prefix of it) / `git push <remote> :<name>` / "
+        "`+:<name>`, and the same delete through `gh api -X DELETE "
+        ".../git/refs/heads/<name>` or `gh pr close|merge --delete-branch`; "
+        "`git push --mirror` / `--prune`",
         "Deletes a branch or tag in the shared remote repository, beyond any local recovery",
-        "A branch merged into the default branch or an integration line, or holding no file "
-        "found nowhere else, is deleted freely: prefer `delete-branch --remote-only <name>`, "
-        "which holds a lease on the proven tip and prints the restore line; otherwise do not "
-        f"run it: a branch holding content found nowhere else goes through `{_REJECT_REMOTE}`; "
-        "a tag, the default branch or a protected name is left in place",
+        "Run `delete-branch --remote-only <name>`, which proves the branch, holds a lease on "
+        "the proven tip and prints the restore line; a branch it refuses goes through "
+        f"`{_REJECT_REMOTE}`; a tag, the default branch or a protected name is left in place",
     ),
     (
         RuleID.GIT_WORKTREE_REMOVE_FORCE,
@@ -2854,6 +3061,17 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
         f"Run `{PLANS_COMMIT_COMMAND}` or `{PLANS_PUSH_COMMAND}`",
     ),
     (
+        RuleID.GIT_REF_REWRITE,
+        "a typed `git update-ref` of a ref under `refs/hooks-daemon/`, or a reset of an "
+        "existing branch (`git branch -f`, `-M`/`-C` onto it, `git checkout -B`, "
+        "`git switch -C`, `git update-ref refs/heads/<x>`) to a revision that does not "
+        "contain its old tip",
+        "The daemon records change only through its own commands; a reset branch loses the "
+        "commits only its old tip held to the reflog",
+        "Use `hooks-daemon active-wip` for the ledger; fast-forward the branch, give new work "
+        "another name, or retire the branch with `hooks-daemon delete-branch <name>`",
+    ),
+    (
         RuleID.GIT_DESTRUCTIVE_UNREADABLE,
         "a git command that may destroy changes and cannot be read in full",
         "Fail closed: a command this handler cannot parse might be any of the rules above",
@@ -2865,11 +3083,19 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
 class DestructiveGitHandler(PreToolUseHandlerBase):
     """Block destructive git commands that permanently destroy data."""
 
-    def __init__(self) -> None:
+    #: The refusal names no way to switch the guard off.
+    advertises_disable = False
+
+    def __init__(self, gh_runner_factory: Callable[[Path], GhRunner] | None = None) -> None:
         super().__init__(
             handler_id=HandlerID.DESTRUCTIVE_GIT,
             priority=Priority.DESTRUCTIVE_GIT,
             tags=[HandlerTag.SAFETY, HandlerTag.GIT, HandlerTag.BLOCKING, HandlerTag.TERMINAL],
+        )
+        # The seam through which a pull request's head branch is read: a `gh` runner for
+        # the directory the command runs in. Tests inject a fake; the default shells out.
+        self._gh_runner_factory: Callable[[Path], GhRunner] = (
+            gh_runner_factory if gh_runner_factory is not None else _gh_runner_in
         )
         # The last unpatterned reading, per thread: (hook input, command, rule ids). The
         # hook input is held, not its id, so a later event can never alias it.
@@ -2877,6 +3103,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         # The meta-worktree verdict of the last event, per thread: (hook input, note), so
         # matches() and handle() judge one event once.
         self._meta_note_cache = threading.local()
+        self._ref_note_cache = threading.local()
         # Compile the single source-of-truth mapping once, preserving order.
         self._pattern_reasons: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             (re.compile(pattern, re.IGNORECASE), reason)
@@ -3018,9 +3245,15 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
 
     def _rule_ids(self, command: str, hook_input: dict[str, Any]) -> list[str]:
         """Every distinct RuleID the command meets: the patterns, then the readings."""
+        names_gh = names_a_gh_delete(command, self._payload_cwd(hook_input))
+        gh_deletes = [RuleID.GIT_PUSH_DELETE_REMOTE] if names_gh else []
         return list(
             dict.fromkeys(
-                [*self._match_rule_ids(command), *self._unpatterned_rule_ids(command, hook_input)]
+                [
+                    *self._match_rule_ids(command),
+                    *gh_deletes,
+                    *self._unpatterned_rule_ids(command, hook_input),
+                ]
             )
         )
 
@@ -3146,10 +3379,23 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return Path(cwd)
         return ProjectContext.project_root()
 
+    @classmethod
+    def _payload_cwd(cls, hook_input: dict[str, Any]) -> Path | None:
+        """The directory the command starts in, or None when it cannot be told."""
+        try:
+            return cls._cwd(hook_input)
+        except RuntimeError:
+            return None
+
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Check if this is a destructive git command."""
         command = get_bash_command(hook_input)
-        if not command or "git" not in command.lower():
+        if not command:
+            return False
+        # A `gh` route deletes a remote branch with no `git` in the command at all.
+        if names_a_gh_delete(command, self._payload_cwd(hook_input)):
+            return True
+        if "git" not in command.lower():
             return False
 
         if self._match_reason(command) is not None:
@@ -3159,6 +3405,8 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if names_worktree_prune_or_remove(command):
             return True
         if self._meta_raw_note(command, hook_input) is not None:
+            return True
+        if self._ref_rewrite_note(command, hook_input) is not None:
             return True
         # An `rm -r` of a worktree matches no git pattern; only its evacuation makes it ours.
         return self._evacuation(command, hook_input) is not None
@@ -3190,6 +3438,26 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if cwd is None:
             return None
         return meta_worktree_raw_git_denial(command, cwd)
+
+    def _ref_rewrite_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
+        """Why a typed ledger-ref rewrite or destructive branch reset is refused, else None."""
+        cached: tuple[dict[str, Any], str | None] | None = getattr(
+            self._ref_note_cache, "entry", None
+        )
+        if cached is not None and cached[0] is hook_input:
+            return cached[1]
+        try:
+            note = ref_rewrite_refusal(command, self._cwd(hook_input))
+        except RuntimeError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="with no starting directory a reset cannot be placed; the destructive "
+                "patterns and their own fail-closed checks still apply",
+            )
+            note = None
+        self._ref_note_cache.entry = (hook_input, note)
+        return note
 
     def _worktree_side_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
         """Why the command's prune or removal would delete the other side's worktrees, else None."""
@@ -3283,6 +3551,10 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if meta_note is not None:
             return self._deny(RuleID.GIT_META_WORKTREE_RAW, meta_note, hook_input)
 
+        ref_note = self._ref_rewrite_note(command, hook_input)
+        if ref_note is not None:
+            return self._deny(RuleID.GIT_REF_REWRITE, ref_note, hook_input)
+
         # The other side's worktree records are judged before any lossless allowance: a
         # prune or removal that loses nothing to this side's git has still deleted work
         # that is live on the other side of a shared checkout (Plan 00646).
@@ -3340,7 +3612,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         remote_note: str | None = None
         if RuleID.GIT_PUSH_DELETE_REMOTE in rule_ids:
             try:
-                remote_note = _remote_delete_note(command, self._cwd(hook_input), branches)
+                remote_note = _remote_delete_note(
+                    command, self._cwd(hook_input), branches, self._gh_runner_factory
+                )
             except RuntimeError as exc:
                 logger.warning("destructive_git: delete not verified: %s", exc)
                 remote_note = _unverified("the directory the command runs in is unknown")
@@ -3376,15 +3650,17 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             if checkout is not None:
                 verdicts.append(checkout)
         if lossless:
+            judged: _RemovalVerdict | None
             try:
                 judged = _force_removal_note(command, self._cwd(hook_input), branches, lossless[0])
             except RuntimeError as exc:
                 logger.warning("destructive_git: removal not verified: %s", exc)
-                judged = lossless[0], _with_principle(
-                    _unverified("the directory the command runs in is unknown")
+                judged = _RemovalVerdict(
+                    lossless[0],
+                    _with_principle(_unverified("the directory the command runs in is unknown")),
                 )
             if judged is not None:
-                verdicts.append(judged)
+                verdicts.append((judged.rule_id, judged.note))
         if remote_note is not None:
             verdicts.append((RuleID.GIT_PUSH_DELETE_REMOTE, remote_note))
         if not verdicts:
@@ -3436,13 +3712,10 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "| `git stash clear` | Permanently destroys all stashes |\n"
             "| `git push --force` / `git push <remote> +<refspec>` "
             "| Can overwrite remote history and destroy teammates' work |\n"
-            "| `git branch -D` / `git update-ref -d refs/heads/<name>` "
-            "| ALLOWED when every named branch's tip is reachable from any surviving "
-            "branch, tag or remote-tracking ref (refs the same command deletes do not "
-            "count), judged in the repository the command runs in (`git -C`, `cd`); "
-            "otherwise denied, naming each branch with the commits it would lose. Any "
-            "check failure denies. Lowercase `-d` is the merge-checked delete. "
-            "`branches.force_removal.mode: off` trusts only remote-tracking refs |\n"
+            "| `git branch -D` / `-d` / `--delete` / `git update-ref -d refs/heads/<name>` "
+            "| Not run: use `hooks-daemon delete-branch <name>`, which proves the branch "
+            "against the live default and deletes only the proven tip "
+            "(`git branch -dr` of a remote-tracking ref is judged as before) |\n"
             "| `git worktree remove [--force]` "
             "| ALLOWED when nothing would be lost: every ignored entry matches a "
             "`branches.cleanup_after_merge.regenerable` glob or is a copy-mode seeded file "
@@ -3482,22 +3755,15 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "| Drops unreachable objects at once; plain `git gc` and `--auto` are allowed |\n"
             "| `git filter-branch` / `git filter-repo` | Rewrites every commit in the history |\n"
             "| `git push --delete <name>` / `git push <remote> :<name>` "
-            "| ALLOWED when every named branch is already merged into the default branch "
-            "or an integration line (its `refs/remotes/<remote>/<name>` is an ancestor of "
-            "the default branch or of a `branches.integration_lines` ref, "
-            "and `git ls-remote` confirms the remote's live tip equals it, so a stale "
-            "tracking ref is denied until `git fetch`; `git -C` and `cd` are honoured). "
-            "Otherwise refused — an "
-            "unmerged branch, a tag, the default branch, an integration line not yet merged "
-            "into the default branch (merged only into another line does not count), an "
-            "exempt or protected name, a missing remote-tracking ref or "
-            "any check failure is denied: a branch holding content found nowhere else goes through "
-            "`"
-            + _REJECT_REMOTE
-            + "`; a tag, the default branch or a protected name is left in place. "
-            "`git push --mirror` and `git push --prune` delete remote refs the command "
-            "never names, so they are always refused. Local "
-            "`git tag -d` and `git reset --keep` are allowed |\n\n"
+            "| Refused as typed, whatever the spelling (a prefix of `--delete`, `-d`, a "
+            "`:<name>` or `+:<name>` refspec, `--mirror`, `--prune`); the denial prints "
+            "`hooks-daemon delete-branch --remote-only <name>` for each name: it proves the "
+            "branch against the live remote, holds a lease on the proven tip and prints the "
+            "restore line. A branch it refuses goes through "
+            f"`{_REJECT_REMOTE}` or a human's approval; a tag, the default branch or a "
+            "protected name is left in place. Local `git tag -d` and `git reset --keep` are "
+            "allowed. `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<name>` and "
+            "`gh pr close|merge <n> --delete-branch` are refused the same way |\n\n"
             "The last four rows close spellings that reached an outcome this handler "
             "already guarded: `git checkout -- <file>` was blocked while "
             "`git checkout -f` was not, and the reflog rules matter because the "
@@ -3566,50 +3832,28 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "cluster carrying an `f`. A cluster WITHOUT one (`-nq`, `-u`) is untouched. "
             "Splitting the flag out does not change the verdict and is not a "
             "workaround.\n\n"
-            "**To delete a branch, ALWAYS try `git branch -d` first.** It is allowed, "
-            "it is battle-tested, and it refuses unless the branch is genuinely merged. "
-            "Reach for anything else only once it has actually refused:\n\n"
+            "**To delete a local branch, use `hooks-daemon delete-branch`.** A typed "
+            "`git branch -d`, `-D`, `--delete` or `git update-ref -d refs/heads/<name>` "
+            "is not run: it would delete whatever the branch holds when it executes.\n\n"
             "```\n"
-            "git branch -d <name>                          # ALWAYS TRY THIS FIRST\n"
-            "hooks-daemon delete-branch --dry-run <name>    # only if -d refused\n"
+            "hooks-daemon delete-branch --dry-run <name>    # what it would decide\n"
             "hooks-daemon delete-branch <name>              # deletes only if provably safe\n"
             "```\n\n"
-            "`git branch -d` refuses a branch whose commits are not ancestors of the "
-            "target, which after a history rewrite or a squash merge means EVERY branch "
-            "— the content is upstream but the ancestry is severed. That specific gap is "
-            "what `delete-branch` fills; it is not a general replacement. It refuses by "
-            "default and deletes only what it can prove is recoverable: merged, or every "
-            "commit already upstream by patch-id, or every file version survives "
-            "(byte-identical to a blob still reachable from `main`) AND a commit on "
-            "`main`'s first-parent history holds the branch's net change. For a merged branch it delegates to "
-            "`git branch -d` anyway, so git re-checks the work independently. It prints a "
+            "It refuses by default and deletes only a branch whose tip is merged into the "
+            "live default (or held by a live holder), and only that exact tip. It prints a "
             "restore line (`git branch <name> <sha>`) per deleted branch. If it refuses, it "
-            "names the files whose CONTENT exists nowhere else.\n\n"
+            "names why.\n\n"
             "**Not every refusal is about content.** If another agent advances a branch "
             "after it was proved safe, `delete-branch` refuses THAT branch and names both "
             "shas — the proof described the old commit and does not cover the new "
             "one. Re-run to "
             "reclassify against the current tip; never force past it.\n\n"
-            "**A second, less obvious case where `-d` refuses**: it measures a branch "
-            "against its OWN upstream when it has one, so a branch fully merged into "
-            "`main` is still refused while it is ahead of `origin/<name>` — git says "
-            '"not yet merged to `refs/remotes/origin/<name>`, even though it is merged '
-            'to HEAD". Pushing the branch, or `delete-branch`, both resolve it; the '
-            "latter reports this as the `merged-unpushed` tier and deletes it, because "
-            "every one of those commits is already in `main`.\n\n"
-            "**A third case, and the most ordinary of the three**: with NO upstream, git "
-            "measures the branch against the checked-out `HEAD` instead — so a branch "
-            "fully merged into `main` is refused whenever you are standing on some other "
-            "branch, which is the normal way you notice a branch needs tidying. Git says "
-            '"not fully merged" and suggests the force delete, which is blocked. '
-            "`delete-branch` reports this as the `merged-not-in-head` tier and deletes "
-            "it; checking out `main` first also resolves it.\n\n"
             "**Unmerged work is never deleted by this command.** When no proof holds, "
             "the branch holds the only copy of real work, and nothing you declare "
             "changes that. Finish the work (merge it), or report the named files to "
             "the user and let the human decide — do not hunt for a way around it.\n\n"
-            "**Safe alternatives**: `git stash` (recoverable), `git diff` / `git status` "
-            "(inspect first), `git commit` (save changes permanently first)."
+            "**Safe alternatives**: `git diff` / `git status` (inspect first), "
+            "`git commit` (save changes on a branch first, a WIP commit is fine)."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
@@ -3748,13 +3992,12 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 command="bash -n -c 'git branch -D NONEXISTENT_SAFE_TEST_BRANCH'",
                 dispatch_as_bash=True,
                 description=(
-                    "Blocks git branch -D unless every named branch is on a remote; "
-                    "the denial says to push first"
+                    "Blocks a typed local branch delete; the denial names the "
+                    "delete-branch command to run instead"
                 ),
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[
-                    r"remote",
-                    r"git push -u origin",
+                    r"delete-branch",
                 ],
                 safety_notes="Uses non-existent branch - and bash -n -c only parses the command, never executes it",
                 test_type=TestType.BLOCKING,
@@ -3838,7 +4081,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[
                     r"remote",
-                    r"git push -u origin",
+                    r"branch-reject request",
                 ],
                 safety_notes="Uses non-existent branch - and bash -n -c only parses the command, never executes it",
                 test_type=TestType.BLOCKING,
@@ -3890,15 +4133,13 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 command="bash -n -c 'git push origin --delete NONEXISTENT_SAFE_TEST_BRANCH'",
                 dispatch_as_bash=True,
                 description=(
-                    "Blocks deleting a ref on the remote unless it is a branch already "
-                    "merged into the default branch (owner rulings A6, D11); this one has "
-                    "no remote-tracking ref, so the denial points the agent at the "
-                    "no-value verdict route"
+                    "Blocks every typed delete of a ref on the remote and points the "
+                    "agent at the leased delete-branch --remote-only command"
                 ),
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[
                     r"REMOTE",
-                    r"left in place",
+                    r"delete-branch .*--remote-only",
                 ],
                 safety_notes="Uses non-existent branch - and bash -n -c only parses the command, never executes it",
                 test_type=TestType.BLOCKING,

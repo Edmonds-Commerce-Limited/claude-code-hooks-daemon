@@ -26,6 +26,7 @@ _HEALTHY: dict[str, tuple[int, str]] = {
     "rev-parse": (0, f"{_SHA}\n"),
     "rev-parse-git-dir": (0, "/nonexistent-admin-dir\n"),
     "for-each-ref": (0, "refs/heads/main\n"),
+    "for-each-ref-remotes": (0, ""),
     "log": (0, f"{_SHA}\n"),
     "rev-list": (0, ""),
     "status": (0, ""),
@@ -34,9 +35,17 @@ _HEALTHY: dict[str, tuple[int, str]] = {
 }
 
 
+def _key(args: tuple[str, ...]) -> str:
+    if "--absolute-git-dir" in args:
+        return "rev-parse-git-dir"
+    if args[0] == "for-each-ref" and "refs/remotes/" in args:
+        return "for-each-ref-remotes"
+    return args[0]
+
+
 def _runner(failing: str | None) -> WorktreeGit:
     def run(*args: str) -> GitResult:
-        key = "rev-parse-git-dir" if "--absolute-git-dir" in args else args[0]
+        key = _key(args)
         code, out = _HEALTHY[key]
         if key == failing:
             code, out = _GIT_FAILED, ""
@@ -46,7 +55,7 @@ def _runner(failing: str | None) -> WorktreeGit:
 
 
 def test_the_healthy_stub_is_releasable() -> None:
-    assert worktree_hold(_runner(None)) == ""
+    assert worktree_hold(_runner(None), live_tracking={}) == ""
 
 
 @pytest.mark.parametrize(
@@ -55,6 +64,7 @@ def test_the_healthy_stub_is_releasable() -> None:
         ("symbolic-ref", "symbolic-ref HEAD"),
         ("rev-parse", "rev-parse HEAD"),
         ("rev-parse-git-dir", "rev-parse --absolute-git-dir"),
+        ("for-each-ref-remotes", "for-each-ref refs/remotes/"),
         ("for-each-ref", "for-each-ref --contains"),
         ("log", "log -g HEAD"),
         ("rev-list", "rev-list of the HEAD reflog"),
@@ -63,20 +73,20 @@ def test_the_healthy_stub_is_releasable() -> None:
     ],
 )
 def test_a_failing_git_call_holds_the_worktree(failing: str, what: str) -> None:
-    assert worktree_hold(_runner(failing)) == UNREADABLE_HOLD.format(what=what)
+    assert worktree_hold(_runner(failing), live_tracking={}) == UNREADABLE_HOLD.format(what=what)
 
 
 def test_a_lock_state_that_cannot_be_read_holds_the_worktree() -> None:
     def unreadable(admin: Path) -> bool:
         raise PermissionError(admin)
 
-    assert worktree_hold(_runner(None), unreadable) == UNREADABLE_HOLD.format(
+    assert worktree_hold(_runner(None), unreadable, live_tracking={}) == UNREADABLE_HOLD.format(
         what="the worktree lock state"
     )
 
 
 def test_a_locked_record_holds_the_worktree_through_the_seam() -> None:
-    assert worktree_hold(_runner(None), lambda admin: True) == LOCKED_HOLD
+    assert worktree_hold(_runner(None), lambda admin: True, live_tracking={}) == LOCKED_HOLD
 
 
 def test_the_default_lock_reader_raises_on_a_permission_error(
@@ -104,11 +114,10 @@ def test_a_long_reflog_is_checked_in_bounded_command_lines() -> None:
         calls.append(args)
         if args[0] == "log":
             return subprocess.CompletedProcess(args, 0, stdout="\n".join(shas) + "\n", stderr="")
-        key = "rev-parse-git-dir" if "--absolute-git-dir" in args else args[0]
-        code, out = _HEALTHY[key]
+        code, out = _HEALTHY[_key(args)]
         return subprocess.CompletedProcess(args, code, stdout=out, stderr="")
 
-    assert worktree_hold(run) == ""
+    assert worktree_hold(run, live_tracking={}) == ""
     listed = [c for c in calls if c[0] == "rev-list"]
     assert len(listed) > 1
     assert max(len(c) for c in listed) < 600

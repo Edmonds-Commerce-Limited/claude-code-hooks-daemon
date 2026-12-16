@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-09T17:30:08.793739+00:00'
+fetched_at: '2026-12-15T15:58:00.207545+00:00'
 fidelity: converted
-source_sha256: dbce602411809df8f55afc27515c11dfb3546ac3f807f251332a32b9bbfceb20
+source_sha256: 17c59cc41bb94e97b441f3a05e4aa1be2bc38714e4b900810a93f6886e549fcd
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-15'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -372,9 +372,10 @@ declare module 'claude-code' {
   export type AgentLimits = {
       /**
        * How many agents may run at once (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`,
-       * 20 unless set): the bound one plugin's `$.agent.spawn` runs meet.
+       * by default 64, or 32 in some hosted sessions): the bound one plugin's
+       * `$.agent.spawn` runs meet.
        *
-       * The engine may let the model's own spawns go past it.
+       * The model's own spawns may have a different limit.
        */
       concurrent: number;
       /**
@@ -1470,7 +1471,8 @@ declare module 'claude-code' {
        * It takes the rows the rest leaves, so set no height on it,
        * put nothing beside it, and keep the rest shorter than the pane. The wheel, the scroll keys and `$.ui.scroll`
        * move what it holds, and `ui.scroll` counts its rows alone. While it holds
-       * more than shows, a row under it counts the rest. One to a tree.
+       * more than shows, a row under it counts the rest, and a scrollbar shows on
+       * hover in its right padding, if it has any (3 is best). One to a tree.
        * Terminal only for now: other surfaces scroll the whole tree.
        *
        * Each Box around it ignores `height`, `minHeight`, `position`, `flexWrap` and
@@ -1732,6 +1734,14 @@ declare module 'claude-code' {
        * onPress: press => $.ui.copy({ text: url, surface: press.surface })
        */
       onPress: ((e: UiPressArgument) => void) | ((e: UiPressArgument) => Promise<unknown>);
+  };
+
+  /**
+   * Those of the arguments `tool` and `tool_use_id` that can't stand beside the
+   * string that Claude Code puts under the same name.
+   */
+  type CancellingArgument<Arguments, Name extends string> = keyof {
+      [K in keyof Arguments as K extends 'tool' ? [Arguments[K], Name] extends [string | undefined, Arguments[K]] ? never : K : K extends 'tool_use_id' ? [Arguments[K] & string] extends [never] ? K : never : never]: K;
   };
 
   /**
@@ -3817,6 +3827,8 @@ declare module 'claude-code' {
            *   as it stands: this call never dials, switches or drops one no hook
            *   holds. A key not yet in the session, when another server is listed
            *   under the same name, answers `failed`.
+           *   A key whose server waits on sign-in answers with the claude.ai
+           *   connector at the same URL, if that is the only one and is connected.
            *   Under `allowManagedHooksOnly` a `user`-tier plugin loads no hooks: its
            *   gate is absent, yet its server connects. Ship it as managed.
            * @param server the server's key in this plugin's manifest, or its name
@@ -4309,8 +4321,8 @@ declare module 'claude-code' {
            * doesn't load, and what its own mod leaves on `$`.
            * `{ deny }` answers a PreToolUse, `tool.check` or `tool.call` hook (no
            * PermissionRequest hook is consulted on this call), a tool's own refusal, a
-           * deny a command or a host sets for its turn, a tool held until a person
-           * types, the rules guarding Claude Code's own credentials on a call a
+           * deny a command or a host sets for its turn,
+           * the rules guarding Claude Code's own credentials on a call a
            * machine serves, the person's own devices or browser from a session off
            * their machine (cloud, SSH, a VM but for Cowork's), or the cloud browser
            * under its mode floor. A tool a `--tools` list
@@ -6102,6 +6114,9 @@ declare module 'claude-code' {
        * @remarks A toast on show when the plugin loads, or when the answer is
        *   dropped, is left there; one in the queue, or sent back to it by another
        *   toast, is asked about before it shows.
+       * @remarks In the terminal it also fires before the engine generates a prompt
+       *   suggestion (kind `suggestion`), maybe ahead of `turn.complete`. That
+       *   answer is not kept, and declining saves the model request.
        * @example
        * on("ui.offer", { kind: "upsell" }, () => ({ isShown: false }))
        */
@@ -6258,6 +6273,11 @@ declare module 'claude-code' {
        * Append, drop, reorder or rewrite with `next({ ...e, blocks })`; the
        * answer stands until `$.ui.invalidate("prompt.context")` or a re-read
        * (compaction, `/clear`). `PromptContextResult` says what the model is sent.
+       *
+       * Also fires when a session with a built context moves to another folder,
+       * with `claudeMd` the only block. Answered files the context doesn't hold yet
+       * are sent with the move. Any other change to the files, and any answer for
+       * `blocks`, is ignored.
        *
        * @example
        * on("prompt.context", () => ({ blocks: [] }))
@@ -6529,6 +6549,7 @@ declare module 'claude-code' {
        * Core gives a reason past 500 files and cuts a patch at 400 lines. Outside
        * the session's own trusted checkout it gives one under the sandbox, in a
        * linked worktree, and where a repository's settings could run a program.
+       * In that checkout, it gives one when it can't switch off its filter drivers.
        * It gives one to a caller a managed rule keeps from running `git diff`,
        * and leaves out a file the caller couldn't find through `$.fs.list`.
        *
@@ -7362,6 +7383,14 @@ declare module 'claude-code' {
        * does not say, or there is none.
        */
       focus: 'focused' | 'blurred' | 'unknown';
+      /**
+       * The size of one cell in pixels as the terminal last said it, to draw an
+       * `Image` in proportion; `undefined` where none said, as in tmux.
+       */
+      cellPixels: {
+          width: number;
+          height: number;
+      } | undefined;
   };
 
   /**
@@ -8938,11 +8967,15 @@ declare module 'claude-code' {
    * The MCP branch of a `tool.call` hook's `e` (and of `$.tool.call`'s input):
    * one variant per declared tool, else the loose McpToolCallInputFallback.
    *
+   * An argument named `tool` that can't hold the tool's name, such as one of a
+   * few words or a list, is left out of its variant, and so is a `tool_use_id`
+   * that is a number or a boolean: the two types would cancel each other.
+   *
    * `$.mcp.call(server, tool, args)` takes none of these: its parameters are
    * positional, the server and tool by name, then the arguments object.
    */
   export type McpToolCallInput = [keyof McpToolInputs] extends [never] ? McpToolCallInputFallback : {
-      [N in keyof McpToolInputs & string]: ToolInputOf<N, McpToolInputs[N] & Record<string, unknown>>;
+      [N in keyof McpToolInputs & string]: ToolInputOf<N, ([CancellingArgument<McpToolInputs[N], N>] extends [never] ? McpToolInputs[N] : Without<McpToolInputs[N], CancellingArgument<McpToolInputs[N], N>>) & Record<string, unknown>>;
   }[keyof McpToolInputs & string];
 
   /**
@@ -9360,8 +9393,8 @@ declare module 'claude-code' {
        *
        * Absent too when the fork's request carried no named level: a model
        * that takes none, `CLAUDE_CODE_EFFORT_LEVEL` set to `auto` or `unset`
-       * with no `maxEffortLevel` setting, or a fork that ran as if it had named
-       * none in a session on a numeric level.
+       * with no `maxEffortLevel` setting or organization cap below `high`, or a
+       * fork that ran as if it had named none in a session on a numeric level.
        *
        * @example
        * if (r.isAnswered) $.ui.log(`${r.effort}: ${r.usage.output_tokens}`)
@@ -9423,10 +9456,12 @@ declare module 'claude-code' {
   } | {
       isAnswered: false;
       /**
-       * The model replied and its reply carried no text.
+       * The model replied and its reply carried no text to use.
        *
        * A completion whose content held no text block, or a fork answered
        * with a tool attempt alone (denied, as every fork tool is) or nothing.
+       * Also a completion under an applied `schema` whose JSON is cut and
+       * that ended at a stop reason this version does not know.
        *
        * @example
        * if (!r.isAnswered && r.reason === "empty-reply") $.ui.log("no words")
@@ -9510,10 +9545,10 @@ declare module 'claude-code' {
        * `CLAUDE_CODE_EFFORT_LEVEL` names is a ceiling: a fork may go under it, and
        * one that asks for more runs as if it had named none, as every fork does
        * where that variable is `auto` or `unset` (the session then sends no effort,
-       * or under a `maxEffortLevel` setting the model's default). The result's
-       * `effort` is what was sent. A value outside the five levels rejects the
-       * call. The main thread keeps its own level, and its next request and its
-       * cache entry are as after any fork.
+       * or, under a `maxEffortLevel` setting or an organization cap below `high`,
+       * the model's default). The result's `effort` is what was sent. A value
+       * outside the five levels rejects the call. The main thread keeps its own
+       * level, and its next request and its cache entry are as after any fork.
        *
        * @remarks What a level other than the main thread's costs turns on how
        *   the model takes effort. Per message: the level is stated after
@@ -11134,9 +11169,10 @@ declare module 'claude-code' {
        * command, prompt or press there), has not left it there (Escape or back),
        * and nothing is asking them. Leaving and asks return it to its ordinary
        * seat, which no hook can prevent, and only the person re-enters: an ask
-       * made before they left seats nothing full again. One row naming the plugin
-       * stays the surface's. A full pane takes the keys where there is a keyboard;
-       * a surface that does not seat it is asked for none.
+       * made before they left seats nothing full again. One row stays the
+       * surface's, and names the pane's opener unless that is built in. A full
+       * pane takes the keys where there is a keyboard; a surface that does not
+       * seat it is asked for none.
        *
        * The terminal seats it under the rules of `focus`. Escape, Ctrl+C, a chord
        * the person has bound (ctrl+x tab, ctrl+t) or any dialog that shows leaves;
@@ -14363,6 +14399,8 @@ declare module 'claude-code' {
       /**
        * The proposed prompt: shown, not written; taking it puts it in the box
        * for editing. `next({ ...e, text })` proposes another.
+       *
+       * It shows without the code points a terminal draws as nothing.
        */
       text: string;
       /**
@@ -15737,6 +15775,11 @@ declare module 'claude-code' {
            */
           isDraft: boolean;
           /**
+           * True while the prompt is in shell mode (after `!`), where Enter runs its
+           * text as a command; absent otherwise. Read-only.
+           */
+          isShellMode?: true;
+          /**
            * True while a model turn is running. Read-only.
            */
           isWorking: boolean;
@@ -15878,6 +15921,14 @@ declare module 'claude-code' {
            */
           isCollapsed: boolean;
           /**
+           * True while the person has given the band the keyboard, in any plugin's
+           * row. Absent where the surface does not say. Read-only.
+           *
+           * A press can come before it turns true: close a list when it goes from true
+           * to false. In the terminal it is false while a `Client` has the keys.
+           */
+          isFocused?: boolean;
+          /**
            * True while a model turn is running. Read-only.
            */
           isWorking: boolean;
@@ -15958,6 +16009,10 @@ declare module 'claude-code' {
           /**
            * As `AbovePrompt`'s. Read-only.
            */
+          isFocused?: boolean;
+          /**
+           * As `AbovePrompt`'s. Read-only.
+           */
           isWorking: boolean;
           /**
            * As `AbovePrompt`'s: the rows the band may take, all its rows together.
@@ -15983,9 +16038,10 @@ declare module 'claude-code' {
        *
        * Asked once for each plugin that hooks it, as `AbovePrompt` is: a hook draws
        * that plugin's cell, or passes. A cell holds `Box`, `Text` and `Client` (its
-       * own tree `Box` and `Text`), with no `hover`; anything else refuses it. It
-       * never has the keys, and selecting text skips it. Every size here, a Box's
-       * and a `Client`'s too, counts in one monospaced character cell.
+       * own tree `Box` and `Text`), on the terminal `Image` too, with no `hover`;
+       * anything else refuses it. It never has the keys, and selecting text skips
+       * it. Every size here, a Box's and a `Client`'s too, counts in one
+       * monospaced character cell.
        *
        * A cell stands on the foot of the row under the prompt and takes the width
        * it measures: keep it steady. A Box of it drawn `position: "absolute"`
@@ -16022,7 +16078,8 @@ declare module 'claude-code' {
            *
            * The Box moves nothing, and with no `anchor` stays where it is placed. It
            * paints over its own cell, the transcript and blank space, and is cut at
-           * the rest of the interface and at other plugins' cells. Its blank parts
+           * the rest of the interface (a turn's warnings, queued lines and the rows of
+           * a card above the prompt too) and at other plugins' cells. Its blank parts
            * show what is under them and pass the pointer on; a Box with a border or
            * a background hides it. A `Client` in it hears the pointer wherever it
            * shows. The terminal also yields the prompt's two rules. The desktop cuts
@@ -17488,8 +17545,8 @@ declare module 'claude-code' {
        */
       agentType?: string;
       /**
-       * The folder the project's settings are read from when it is not where the
-       * session stands, which a settings hook's command starts in; else absent.
+       * The folder the project's settings are read from, when a settings hook's
+       * command starts there and not where the session stands; else absent.
        */
       configRoot?: string;
       /**
@@ -18164,8 +18221,9 @@ declare module 'claude-code' {
        */
       root: string;
       /**
-       * The `origin` remote's URL as git has it (push URL preferred), or null when
-       * the repository has none. Another system's may be no URL.
+       * The `origin` remote's URL as git has it (push URL preferred), without
+       * credentials, query or fragment; null when the repository has none, or when
+       * the URL could show a password. A `vcs.detect` hook's answer may not be a URL.
        */
       remote: string | null;
       /**
@@ -21395,7 +21453,8 @@ declare module 'claude-code' {
        */
       isConcurrencySafe?: true;
       /**
-       * On an added entry: a call does what cannot be undone.
+       * On an added entry: a call does what cannot be undone, so
+       * Claude's call asks unless a rule or the mode allows it.
        */
       isDestructive?: true;
       /**
@@ -22045,10 +22104,11 @@ declare module 'claude-code' {
        * How hard the request asks the model to think: the level its loop,
        * `CLAUDE_CODE_EFFORT_LEVEL`, turn or session set, or the model's default.
        * Absent on a model without effort, or if that variable is `unset` or `auto`
-       * with no `maxEffortLevel` cap. A rewrite lasts one step. On a model that
-       * takes effort per message, a level on tool results alone is not sent if
-       * another is in force, and one on a step with input stays for later tool
-       * steps whose `effort` is a level. A rewrite to a number can be refused.
+       * with no `maxEffortLevel` cap or organization cap below `high`. A rewrite
+       * lasts one step. On a model that takes effort per message, a level on tool
+       * results alone is not sent if another is in force, and one on a step with
+       * input stays for later tool steps whose `effort` is a level. A rewrite to a
+       * number can be refused.
        */
       effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | number;
       /**
@@ -22794,19 +22854,22 @@ declare module 'claude-code' {
   };
 
   /**
-   * The input of `ui.offer`: one upsell or hint of Claude Code's own, before it
-   * shows. Every field is pinned: a rewrite is refused.
+   * The input of `ui.offer`: one upsell, hint or suggestion of Claude Code's
+   * own, before it shows. Every field is pinned: a rewrite is refused.
    */
   export type UiOfferInput = {
       /**
        * `upsell` suggests a feature or a model to try; `hint` names a key or a
        * command, or says that the person's issue closed (`closed-issue-notice`).
+       *
+       * `suggestion` is the guess at the person's next prompt, not yet generated.
        */
-      kind: 'upsell' | 'hint';
+      kind: 'upsell' | 'hint' | 'suggestion';
       /**
-       * Where it would show: `toast`, the notification line by the prompt.
+       * Where it would show: `toast`, the notification line by the prompt, or
+       * `prompt`, the empty prompt box.
        */
-      place: 'toast';
+      place: 'toast' | 'prompt';
       /**
        * Names the offer (`stash-hint`), the same each time it is made; the key a
        * matcher narrows on. Its words and links are not passed.
@@ -23599,6 +23662,17 @@ declare module 'claude-code' {
        */
       source?: 'user' | 'sdk' | 'system' | 'loop_wakeup' | 'schedule_wakeup' | 'poll_event';
       session_title?: string;
+      /**
+       * The images and documents sent with the prompt. Absent when there are none. Files that the prompt names by path are not listed.
+       */
+      attachments?: {
+          type: 'image' | 'document';
+          media_type?: string;
+          /**
+           * A saved copy of the image. Absent for documents, and for an image that Claude Code could not save.
+           */
+          file_path?: string;
+      }[];
   };
 
   /**
@@ -24056,6 +24130,11 @@ declare module 'claude-code' {
        * they were when the call was made. A hook's to replace.
        */
       base64: string;
+  };
+
+  /** `Omit` that keeps the named arguments of a type with an index signature. */
+  type Without<Arguments, Key> = {
+      [K in keyof Arguments as K extends Key ? never : K]: Arguments[K];
   };
 
   type WorktreeCreateHookInput = BaseHookInput & {

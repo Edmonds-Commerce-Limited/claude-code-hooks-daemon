@@ -15,7 +15,7 @@ anything lossy automatically) and then does two independent things:
 
 2. **Gone branches** — detects (non-destructively) local branches whose upstream
    was deleted on the remote, classifies each merged/not-merged, and advises the
-   agent to clean up safely (``git branch -d`` for merged, ask the human for the
+   agent to clean up safely (``hooks-daemon delete-branch`` for merged, ask the human for the
    rest) and optionally ``git fetch --prune`` the stale remote-tracking refs
    AFTER reviewing. The daemon never prunes or deletes a branch itself.
 
@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.constants import (
     HandlerTag,
     Priority,
 )
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT, VOTE_REQUEST_LINE
 from claude_code_hooks_daemon.core import AdvisoryResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import SessionStartHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
@@ -53,7 +54,10 @@ _ICON = "⬇️"
 _GONE_ICON = "🧹"
 _MERGED_MARK = "✓"
 _UNMERGED_MARK = "⚠"
-_REJECT_REQUEST = daemon_cli_command_for_docs("branch-reject", "request", "<name>")
+_REJECT_REQUEST = daemon_cli_command_for_docs(
+    "branch-reject", "request", "<name>", REASONS_ARGUMENT
+)
+_DELETE_BRANCH = daemon_cli_command_for_docs("delete-branch", "<name>")
 _FAST_FORWARD_DETAIL = "fast-forwarded"
 
 
@@ -212,7 +216,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
         if status.ahead > 0:
             lines.append(
                 "A `git pull` is strongly recommended, but history has diverged: review "
-                "before merging, or use `git pull --rebase` once you understand the changes."
+                "before merging once you understand the changes."
             )
         else:
             lines.append(
@@ -230,7 +234,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
         )
         if status.ahead > 0:
             lines.append(
-                "History has diverged — resolve conflicts (or `git pull --rebase`) carefully, "
+                "History has diverged — resolve conflicts carefully, "
                 "then verify the daemon still restarts before continuing."
             )
         else:
@@ -243,8 +247,8 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             lines = self._behind_lines(status)
             lines.append("")
             lines.append(
-                f"auto-pull skipped: the working tree has uncommitted changes. Commit or "
-                f"stash them, then run `git pull`. (mode: {_MODE_AUTO_PULL})"
+                f"auto-pull skipped: the working tree has uncommitted changes. Commit "
+                f"them (a WIP commit is fine), then run `git pull`. (mode: {_MODE_AUTO_PULL})"
             )
             return lines
 
@@ -253,7 +257,7 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             lines.append("")
             lines.append(
                 "auto-pull skipped: history has diverged, so a fast-forward-only pull is not "
-                "possible. Run `git pull` (merge) or `git pull --rebase` manually. "
+                "possible. Run `git pull` (a merge) manually. "
                 f"(mode: {_MODE_AUTO_PULL})"
             )
             return lines
@@ -292,7 +296,8 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             if gone.merged:
                 lines.append(
                     f"  {_MERGED_MARK} {gone.name} (was {gone.upstream}) — merged into the "
-                    f"default branch; safe to remove: `git branch -d {gone.name}`"
+                    f"default branch; safe to remove: "
+                    f"`{_DELETE_BRANCH.replace('<name>', gone.name)}`"
                 )
             else:
                 lines.append(
@@ -304,10 +309,10 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             "",
             "After double-checking the above you MAY tidy up: run `git fetch --prune` (or "
             "`git remote prune origin`) to drop the stale remote-tracking refs — that is safe, "
-            "it only touches `origin/*` cache refs. Then `git branch -d <name>` each merged "
+            f"it only touches `origin/*` cache refs. Then `{_DELETE_BRANCH}` each merged "
             f"({_MERGED_MARK}) branch; for any {_UNMERGED_MARK} branch, send it through "
-            f"`{_REJECT_REQUEST}` instead of removing it. Never use `git branch -D` "
-            "(force-delete) to bypass the safety check.",
+            f"`{_REJECT_REQUEST}` instead of removing it. Never force-delete a branch "
+            "to bypass the safety check.",
         ]
         return lines
 
@@ -338,9 +343,9 @@ class GitUpstreamCheckerHandler(SessionStartHandlerBase):
             "yourself before merging.\n\n"
             "**If local branches track a remote branch that was deleted**, it lists them "
             "(marked merged = safe vs not-merged = has unique commits) and asks you to clean "
-            "up AFTER checking: `git branch -d <name>` for merged branches, send the rest "
-            "through `branch-reject request <name>`, and optionally `git fetch --prune` the stale remote-tracking refs. The "
-            "daemon never prunes or deletes a branch itself; never use `git branch -D`.\n\n"
+            f"up AFTER checking: `{_DELETE_BRANCH}` for merged branches, send the rest "
+            f"through `{VOTE_REQUEST_LINE}`, and optionally `git fetch --prune` the stale remote-tracking refs. The "
+            "daemon never prunes or deletes a branch itself; never force-delete a branch.\n\n"
             "It is silent when up to date with no gone branches, not in a git repo, on a "
             "detached HEAD, or without an upstream. Configure via "
             "`handlers.session_start.git_upstream_checker.options.mode`; unset, it is "

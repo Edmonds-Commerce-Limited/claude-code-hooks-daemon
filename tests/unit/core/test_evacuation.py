@@ -88,6 +88,27 @@ class TestEvacuateThenDestroy:
         command = f"git diff main...lane > {repo.parent}/x.patch && git branch -d lane"
         assert evacuate_then_destroy(command, repo) is not None
 
+    @pytest.mark.parametrize(
+        "deletion",
+        [
+            "git branch --del lane",
+            "git branch --d lane",
+            "git branch -d lane",
+            "git update-ref -d refs/heads/lane",
+            "git update-ref -d -m why refs/heads/lane",
+            "git update-ref -dm why refs/heads/lane",
+            "git update-ref -m why -d refs/heads/lane",
+        ],
+    )
+    def test_every_spelling_of_a_branch_delete_destroys_it(self, repo: Path, deletion: str) -> None:
+        command = f"git diff main...lane > {repo.parent}/x.patch && {deletion}"
+        assert evacuate_then_destroy(command, repo) is not None
+
+    def test_update_ref_of_a_heads_spelling_names_no_branch(self, repo: Path) -> None:
+        """`update-ref` does not DWIM: `heads/lane` is a file in the git dir, not the branch."""
+        command = f"git diff main...lane > {repo.parent}/x.patch && git update-ref -d heads/lane"
+        assert evacuate_then_destroy(command, repo) is None
+
     def test_stash_show_p_counts(self, repo: Path, wt: Path) -> None:
         command = f"git -C {wt} stash show -p > {repo.parent}/s.patch && git worktree remove {wt}"
         assert evacuate_then_destroy(command, repo) is not None

@@ -17,7 +17,11 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import Decision, branch_cleanup, force_removal
+from claude_code_hooks_daemon.core import (
+    Decision,
+    branch_cleanup,
+    branch_delete_decision,
+)
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
@@ -110,10 +114,44 @@ class TestBranchDeleteHeldElsewhere:
             "git branch -D tagged",
         ],
     )
-    def test_a_tip_another_local_ref_holds_is_allowed(
+    def test_a_tip_only_a_local_ref_holds_is_denied(
         self, handler: DestructiveGitHandler, repo: Path, command: str
     ) -> None:
-        assert _allowed(handler, command, repo)
+        """A local branch or tag is no holder: only the default or a live remote branch is."""
+        rule, _reason = _deny(handler, command, repo)
+        assert rule == RuleID.GIT_BRANCH_FORCE_DELETE
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git branch -D inner",
+            "git branch -d --force inner",
+            "git update-ref -d refs/heads/inner",
+        ],
+    )
+    def test_a_tip_a_live_remote_branch_holds_is_still_a_refused_typed_delete(
+        self, handler: DestructiveGitHandler, repo: Path, command: str
+    ) -> None:
+        _git(repo, "init", "--bare", "-b", "main", str(repo.parent / "origin.git"))
+        _git(repo, "remote", "add", "origin", str(repo.parent / "origin.git"))
+        _git(repo, "push", "-q", "origin", "main", "outer")
+        _git(repo, "fetch", "-q", "origin")
+        rule, reason = _deny(handler, command, repo)
+        assert rule == RuleID.GIT_BRANCH_FORCE_DELETE
+        assert "delete-branch inner" in reason
+
+    def test_a_remote_branch_that_is_not_up_to_date_is_no_holder(
+        self, handler: DestructiveGitHandler, repo: Path
+    ) -> None:
+        """The tracking ref is stale against the live remote: it proves nothing."""
+        origin = repo.parent / "origin.git"
+        _git(repo, "init", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "-q", "origin", "main", "outer")
+        _git(repo, "fetch", "-q", "origin")
+        _git(repo, "push", "-q", "--force", "origin", "main:outer")
+        rule, _reason = _deny(handler, "git branch -D inner", repo)
+        assert rule == RuleID.GIT_BRANCH_FORCE_DELETE
 
     def test_deleting_the_holder_in_the_same_command_is_denied(
         self, handler: DestructiveGitHandler, repo: Path
@@ -129,22 +167,26 @@ class TestBranchDeleteHeldElsewhere:
         _rule, reason = _deny(handler, "git branch -D inner && git branch -D outer", repo)
         assert "`inner`" in reason
 
-    def test_the_deny_states_the_commit_count(
+    def test_the_deny_names_the_branch_and_the_decisions_refusal(
         self, handler: DestructiveGitHandler, repo: Path
     ) -> None:
         _rule, reason = _deny(handler, "git branch -D solo", repo)
-        assert "1 commit" in reason
+        assert "`solo`" in reason
+        assert "branch-reject request" in reason
         assert BRANCH_LIMIT_PRINCIPLE in reason
 
     def test_containment_failure_denies(
         self, handler: DestructiveGitHandler, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """When git cannot answer the decision's questions the delete stays refused."""
+
         def broken(cwd: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
             return subprocess.CompletedProcess(["git", *args], 128, "", "boom")
 
-        monkeypatch.setattr(force_removal, "run_git", broken)
-        _rule, reason = _deny(handler, "git branch -D inner", repo)
-        assert "boom" in reason
+        monkeypatch.setattr(branch_delete_decision, "run_git", broken)
+        rule, reason = _deny(handler, "git branch -D inner", repo)
+        assert rule == RuleID.GIT_BRANCH_FORCE_DELETE
+        assert "`inner`" in reason
 
     def test_mode_off_trusts_only_remote_tracking_refs(
         self, handler: DestructiveGitHandler, repo: Path
@@ -302,14 +344,55 @@ class TestWorktreeRemoveForce:
         _git(wt, "checkout", "--detach")
         assert _allowed(handler, f"git worktree remove -f {wt}", repo)
 
+    @staticmethod
+    def _detached_commit_on_origin(repo: Path, wt: Path, *, url: str | None = None) -> str:
+        origin = repo.parent / "origin.git"
+        _git(repo, "init", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "-q", "origin", "main")
+        _git(wt, "checkout", "--detach")
+        _commit(wt, "orphan")
+        sha = _git(wt, "rev-parse", "HEAD")
+        if url is not None:
+            _git(repo, "remote", "set-url", "origin", url)
+        return sha
+
+    @pytest.mark.parametrize("flags", ["", "-f"])
+    def test_a_head_only_a_stale_tracking_ref_holds_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, flags: str
+    ) -> None:
+        # The remote has no branch x: a later pruning fetch deletes the ref and the commit.
+        sha = self._detached_commit_on_origin(repo, wt)
+        _git(repo, "update-ref", "refs/remotes/origin/x", sha)
+        rule, reason = _deny(handler, f"git worktree remove {flags} {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "tag" in reason
+
+    def test_a_head_held_only_through_an_unreadable_remote_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, tmp_path: Path
+    ) -> None:
+        sha = self._detached_commit_on_origin(repo, wt, url=str(tmp_path / "gone.git"))
+        _git(repo, "update-ref", "refs/remotes/origin/x", sha)
+        rule, reason = _deny(handler, f"git worktree remove -f {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "tag" in reason
+
+    def test_a_head_the_live_remote_holds_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        sha = self._detached_commit_on_origin(repo, wt)
+        _git(repo, "push", "-q", "origin", f"{sha}:refs/heads/x")
+        _git(repo, "fetch", "-q", "origin")
+        assert _allowed(handler, f"git worktree remove -f {wt}", repo)
+
     def test_removing_and_deleting_its_branch_together_is_denied(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path
     ) -> None:
         rule, reason = _deny(
             handler, f"git worktree remove --force {wt} && git branch -D lane", repo
         )
-        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
-        assert "lane" in reason
+        assert rule == RuleID.GIT_BRANCH_FORCE_DELETE
+        assert "delete-branch lane" in reason
 
     def test_unknown_flag_is_unverifiable(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path
@@ -334,7 +417,7 @@ class TestWorktreeRemoveForce:
 
 
 class TestWorktreeHeadHeldByPatch:
-    """N752: a detached HEAD whose patch a surviving ref already holds loses nothing."""
+    """A detached HEAD is held by ancestry only; a patch-equivalent commit is not proof."""
 
     def _detached_pick(self, repo: Path, wt: Path) -> None:
         """`wt` detached on a commit `pick`; branch `other` holds the same patch.
@@ -352,11 +435,13 @@ class TestWorktreeHeadHeldByPatch:
         assert _git(repo, "rev-parse", "other") != picked
 
     @pytest.mark.parametrize("flags", ["", "-f"])
-    def test_a_head_whose_patch_a_branch_holds_is_allowed(
+    def test_a_head_whose_patch_a_branch_holds_is_kept(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path, flags: str
     ) -> None:
         self._detached_pick(repo, wt)
-        assert _allowed(handler, f"git worktree remove {flags} {wt}", repo)
+        rule, reason = _deny(handler, f"git worktree remove {flags} {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "would lose" in reason
 
     def test_a_head_with_a_commit_no_ref_holds_by_patch_is_still_denied(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path
@@ -390,8 +475,8 @@ class TestWorktreeHeadHeldByPatch:
         self, handler: DestructiveGitHandler, repo: Path, wt: Path
     ) -> None:
         self._detached_pick(repo, wt)
-        rule, _reason = _deny(handler, f"git worktree remove {wt} && git branch -D other", repo)
-        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        _rule, reason = _deny(handler, f"git worktree remove {wt} && git branch -D other", repo)
+        assert "delete-branch other" in reason
 
     def test_the_deny_names_a_route_the_branch_cap_does_not_refuse(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path
@@ -411,8 +496,8 @@ class TestWorktreeHeadHeldByPatch:
         assert _allowed(handler, f"git worktree remove {wt}", repo)
 
 
-class TestPatchHeldProofIsBounded:
-    """The patch proof runs under one wall-clock budget and fails closed (N752 review)."""
+class TestPatchEquivalenceIsNoProofOfRemoval:
+    """Ancestry only: a cherry-pick or rebase copy never proves a worktree HEAD held."""
 
     def _picked(self, repo: Path, wt: Path) -> str:
         """Detach `wt` on `pick`; return its sha. Branch `other` holds the same patch."""
@@ -424,85 +509,6 @@ class TestPatchHeldProofIsBounded:
         _git(repo, "cherry-pick", picked)
         _git(repo, "checkout", "main")
         return picked
-
-    def test_a_ref_found_within_the_budget_holds_the_tip(self, repo: Path, wt: Path) -> None:
-        picked = self._picked(repo, wt)
-        held = force_removal.patch_held_tips(repo, [picked], set(), clock=lambda: 0.0)
-        assert held == {picked}
-
-    def test_an_exhausted_budget_is_not_held(self, repo: Path, wt: Path) -> None:
-        picked = self._picked(repo, wt)
-        ticks = iter([0.0] + [force_removal.PATCH_PROOF_BUDGET_SECONDS + 1.0] * 100)
-        held = force_removal.patch_held_tips(repo, [picked], set(), clock=lambda: next(ticks))
-        assert held == frozenset()
-
-    def test_one_ref_proof_that_overruns_the_budget_midway_is_not_held(
-        self, repo: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The budget bounds the git calls INSIDE one ref's proof, not just the loop."""
-        from claude_code_hooks_daemon.core import remote_branch_proof
-
-        picked = self._picked(repo, wt)
-        now = [0.0]
-        real = remote_branch_proof.holds_net_change
-
-        def slow(*args: Any, **kwargs: Any) -> bool:
-            now[0] = force_removal.PATCH_PROOF_BUDGET_SECONDS + 1.0  # the proof ran long
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr(remote_branch_proof, "holds_net_change", slow)
-        held = force_removal.patch_held_tips(repo, [picked], set(), clock=lambda: now[0])
-        assert held == frozenset()
-
-    def test_no_git_is_spawned_once_the_budget_is_spent_midway_through_a_proof(
-        self, repo: Path, wt: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """N762: the shared deadline, not the post-proof clock check, stops the git calls.
-
-        The budget runs out right after a passing patch-id step, so every git call of the
-        net-change and gitlink steps that follow must be refused without a spawn. The
-        test above is satisfied by the clock check after the proof alone; this one
-        fails when ``git_deadline`` does not wrap the loop.
-        """
-        from claude_code_hooks_daemon.daemon import branch_safety
-
-        picked = self._picked(repo, wt)
-        now = [0.0]
-        real_patch_equivalent = branch_safety.patch_equivalent
-
-        def patch_step_runs_long(*args: Any, **kwargs: Any) -> tuple[bool, int | None]:
-            answer = real_patch_equivalent(*args, **kwargs)
-            if answer == (True, 0):
-                # Only the ref that goes on to the net-change step: a ref that fails
-                # here never reaches another git call of this proof.
-                now[0] = force_removal.PATCH_PROOF_BUDGET_SECONDS + 1.0
-            return answer
-
-        real_run = subprocess.run
-        spawned_late: list[list[str]] = []
-        spawned_in_time: list[list[str]] = []
-
-        def recording_run(argv: list[str], *args: Any, **kwargs: Any) -> Any:
-            late = now[0] >= force_removal.PATCH_PROOF_BUDGET_SECONDS
-            (spawned_late if late else spawned_in_time).append(list(argv))
-            return real_run(argv, *args, **kwargs)
-
-        monkeypatch.setattr(branch_safety, "patch_equivalent", patch_step_runs_long)
-        monkeypatch.setattr(subprocess, "run", recording_run)
-        held = force_removal.patch_held_tips(repo, [picked], set(), clock=lambda: now[0])
-        monkeypatch.undo()
-
-        assert held == frozenset()
-        assert spawned_in_time, "the proof never reached git, so the probe proves nothing"
-        assert spawned_late == [], f"git spawned after the deadline: {spawned_late}"
-
-    def test_the_proof_runs_from_the_top_level_when_given_a_subdirectory(
-        self, repo: Path, wt: Path
-    ) -> None:
-        picked = self._picked(repo, wt)
-        sub = wt / "nested"
-        sub.mkdir()
-        assert force_removal.patch_held_tips(sub, [picked], set()) == {picked}
 
     def test_a_merge_commit_in_the_head_range_is_still_denied(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path

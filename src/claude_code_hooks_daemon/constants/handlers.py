@@ -50,7 +50,7 @@ class HandlerID:
         display_name="test-server",
     )
 
-    # Safety handlers (Priority: 10-20)
+    # Safety handlers (Priority: 10-21)
     DESTRUCTIVE_GIT = HandlerIDMeta(
         class_name="DestructiveGitHandler",
         config_key="destructive_git",
@@ -502,6 +502,13 @@ class HandlerID:
         class_name="AgentDispatchRecorderHandler",
         config_key="agent_dispatch_recorder",
         display_name="agent-dispatch-recorder",
+    )
+    # Plan 00665: refuses `git commit` while the target worktree's HEAD is detached
+    # (unless a rebase, cherry-pick, revert, bisect or merge is in progress there).
+    DETACHED_HEAD_COMMIT_GUARD = HandlerIDMeta(
+        class_name="DetachedHeadCommitGuardHandler",
+        config_key="detached_head_commit_guard",
+        display_name="detached-head-commit-guard",
     )
     # Plan 00620: admits a branch-reject reviewer dispatch only with the exact
     # daemon-composed prompt, and records the nonce's dispatch.

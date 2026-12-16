@@ -29,10 +29,6 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     merge_proof_key,
 )
 from claude_code_hooks_daemon.core.remote_branch_proof import prove_remote_merged
-from claude_code_hooks_daemon.daemon.branch_safety import (
-    TIER_CONTENT_PRESERVED,
-    TIER_PATCH_EQUIVALENT,
-)
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import (
     DestructiveGitHandler,
 )
@@ -108,34 +104,34 @@ def _prove(repo: Path, name: str) -> tuple[dict[str, str], dict[str, str], dict[
 
 
 def _guard(repo: Path, command: str, *, by_proof: bool = True) -> str:
-    """The guard's decision; with ``by_proof`` a deny must be the proof's, not setup's."""
+    """The guard's decision; with ``by_proof`` a deny must be the typed-delete refusal."""
     hook_input = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo)}
     result = DestructiveGitHandler().handle(hook_input)
     if result.decision == "deny" and by_proof:
-        assert "Not deleted:" in str(result.reason)
+        assert "Not run: a typed remote branch delete of" in str(result.reason)
+        assert "delete-branch" in str(result.reason)
     return str(result.decision)
 
 
 class TestCherryRoute:
-    def test_interleaved_cherry_picks_with_park_markers_are_proven(self, repo: Path) -> None:
+    def test_interleaved_cherry_picks_with_park_markers_are_not_proven(self, repo: Path) -> None:
         first, second = _branch_with_markers(repo, "feat")
         _git(repo, "commit", "-q", "--allow-empty", "-m", "an empty commit on the default")
         _git(repo, "cherry-pick", first)
         _write(repo, "a.txt", "a0\na1\na2\n", "the default edits a between the picks")
         _git(repo, "cherry-pick", second)
         _publish(repo)
-        tips, problems, evidence = _prove(repo, "feat")
-        assert problems == {}
-        assert list(tips) == ["feat"]
-        assert evidence == {"feat": TIER_PATCH_EQUIVALENT}
+        tips, problems, _evidence = _prove(repo, "feat")
+        assert tips == {}
+        assert "neither merged" in problems["feat"]
 
-    def test_the_guard_allows_the_reported_delete(self, repo: Path) -> None:
+    def test_the_guard_refuses_a_cherry_picked_delete(self, repo: Path) -> None:
         first, second = _branch_with_markers(repo, "feat")
         _git(repo, "cherry-pick", first)
         _write(repo, "a.txt", "a0\na1\na2\n", "the default edits a between the picks")
         _git(repo, "cherry-pick", second)
         _publish(repo)
-        assert _guard(repo, "git push origin --delete feat") == "allow"
+        assert _guard(repo, "git push origin --delete feat") == "deny"
 
     def test_a_whitespace_only_difference_is_not_proven_by_patch_id(self, repo: Path) -> None:
         # Patch-ids ignore whitespace, so git cherry marks the commit '-'; the exact
@@ -150,7 +146,7 @@ class TestCherryRoute:
         assert _git(repo, "cherry", f"origin/{_DEFAULT}", "origin/ws").startswith("-")
         tips, problems, _evidence = _prove(repo, "ws")
         assert tips == {}
-        assert "not merged" in problems["ws"]
+        assert "neither merged" in problems["ws"]
 
     def test_a_branch_with_no_merge_base_is_not_proven_by_patch_id(self, repo: Path) -> None:
         # An unrelated history whose only patch the default also has: git cherry with no
@@ -262,13 +258,15 @@ class TestTheSweepUsesTheSameProof:
         _publish(repo)
         assert [line for line in _sweep_lines(repo) if "origin/release-ci" in line]
 
-    def test_the_sweep_lists_interleaved_cherry_picks_with_park_markers(self, repo: Path) -> None:
+    def test_the_sweep_never_lists_interleaved_cherry_picks_with_park_markers(
+        self, repo: Path
+    ) -> None:
         first, second = _branch_with_markers(repo, "feat")
         _git(repo, "cherry-pick", first)
         _write(repo, "a.txt", "a0\na1\na2\n", "the default edits a between the picks")
         _git(repo, "cherry-pick", second)
         _publish(repo)
-        assert [line for line in _sweep_lines(repo) if "origin/feat" in line]
+        assert not [line for line in _sweep_lines(repo) if "origin/feat" in line]
 
 
 class TestRemoteDefaultDetection:
@@ -283,7 +281,7 @@ class TestRemoteDefaultDetection:
     def test_a_delete_on_another_remote_is_judged_by_that_remotes_default(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        # `other` has no recorded default here: its deletes refuse, whatever origin says.
+        # `other`'s own HEAD names another branch: its deletes refuse, whatever origin says.
         other = tmp_path / "other.git"
         _git(tmp_path, "init", "--quiet", "--bare", "-b", _DEFAULT, str(other))
         _git(repo, "remote", "add", "other", str(other))
@@ -291,11 +289,10 @@ class TestRemoteDefaultDetection:
         _git(repo, "push", "--quiet", "other", "landed", f"{_DEFAULT}:{_DEFAULT}")
         _git(repo, "checkout", "-q", _DEFAULT)
         _git(repo, "fetch", "--quiet", "other")
-        # git >= 2.48 records the remote's HEAD on fetch (followRemoteHEAD=create).
-        _git(repo, "remote", "set-head", "other", "-d")
+        _git(other, "symbolic-ref", "HEAD", "refs/heads/landed")
         proof = prove_remote_merged(repo, "other", ["landed"], _DEFAULT, BranchesConfig())
         assert proof.tips == {}
-        assert "not confirmed" in proof.problems["landed"]
+        assert "live default is `landed`" in proof.problems["landed"]
 
     def test_a_locally_moved_integration_line_tracking_ref_proves_nothing(self, repo: Path) -> None:
         config = BranchesConfig(default=_DEFAULT, integration_lines=["release/*"])
@@ -356,7 +353,7 @@ class TestCacheIsNeverAProof:
         default_tip = _git(repo, "rev-parse", f"refs/remotes/origin/{_DEFAULT}")
         cache = repo / CACHE_RELATIVE_PATH
         cache.parent.mkdir(parents=True, exist_ok=True)
-        forged = {merge_proof_key(tip, [default_tip]): TIER_CONTENT_PRESERVED}
+        forged = {merge_proof_key(tip, [default_tip]): "content-preserved"}
         cache.write_text(json.dumps({"version": 5, "proofs": forged}), encoding="utf-8")
         tips, problems, _evidence = _prove(repo, "open")
         assert tips == {}

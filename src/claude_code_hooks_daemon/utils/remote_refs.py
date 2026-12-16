@@ -16,7 +16,7 @@ proof.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -120,17 +120,20 @@ def _is_ancestor(repo: Path, tip: str, sha: str) -> bool:
     return run_git(repo, "merge-base", "--is-ancestor", tip, sha).returncode == 0
 
 
-def holder_of(repo: Path, listing: RemoteRefs, tip: str) -> str | None:
+def holder_of(
+    repo: Path, listing: RemoteRefs, tip: str, *, ignore: Collection[str] = ()
+) -> str | None:
     """The remote ref that holds ``tip``, or None.
 
     A ref whose sha equals ``tip`` wins; otherwise a ref whose sha descends from
     it, which is checked only when that commit exists locally (an object this
     clone lacks cannot be shown to descend from ``tip``). Refs are tried in name
-    order so the answer is stable.
+    order so the answer is stable. A ref named in ``ignore`` (a branch the same
+    command deletes) never holds anything.
     """
     if listing.failure is not None:
         return None
-    ordered = sorted(listing.refs)
+    ordered = sorted((ref, sha) for ref, sha in listing.refs if ref not in ignore)
     for ref, sha in ordered:
         if sha == tip:
             return ref

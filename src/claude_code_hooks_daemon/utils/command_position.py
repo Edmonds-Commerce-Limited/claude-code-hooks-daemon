@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     git_subcommand_index,
     strip_reserved_word_prefix,
 )
+from claude_code_hooks_daemon.utils.evaluation_clock import CHECK_STRIDE, check_evaluation_deadline
 from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
 from claude_code_hooks_daemon.utils.request_memo import copy_list, request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
@@ -226,7 +227,10 @@ def _split_attached_redirects(raw: str) -> list[str]:
 def _segment_words(segment: str) -> list[str | None]:
     """The resolved words of one segment, each attached redirect split off."""
     words: list[str | None] = []
-    for start, end in shell_word_spans(segment):
+    for position, (start, end) in enumerate(shell_word_spans(segment)):
+        if position % CHECK_STRIDE == 0:
+            # A guard's evaluation deadline, when one is bound (a no-op otherwise).
+            check_evaluation_deadline()
         for piece in _split_attached_redirects(segment[start:end]):
             words.append(resolve_shell_word(piece))
     return words

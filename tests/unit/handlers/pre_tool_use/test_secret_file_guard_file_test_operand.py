@@ -19,8 +19,10 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 from tests.load_scaling import scaled_seconds
+from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, scaling_ratio
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -61,6 +63,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         os.path.relpath(root / _PROTECTED, deep.parent)
     )
     monkeypatch.setattr(sfm, "LINK_DIRECTORY_CAP", 2)
+    # Crossing a deadline is a fail-closed deny, so an ALLOW here must not depend
+    # on how fast the host is.
+    lengthen_deadlines(monkeypatch)
     monkeypatch.chdir("/")
     protected_file_index.reset_index_cache()
     link_index.reset_link_indexes()
@@ -445,23 +450,36 @@ class TestAnExpansionNameIsAnyParameter:
 class TestTheScannersRunInLinearTime:
     """The guard judges every Bash command, so a hostile one must not stall it."""
 
+    # Cost is measured as growth in this thread's CPU time between a run and one
+    # SIZE_FACTOR times longer, which other processes on the host do not inflate: a
+    # wall-clock bound failed on a loaded host while the scan stayed linear.
+
     def test_a_failing_file_test_operand_decides_quickly(self) -> None:
-        operand = "$AAAAAA" * 30 + "*"
-        started = time.perf_counter()
-        assert sfm._FILE_TEST_OPERAND.fullmatch(operand) is None
-        assert time.perf_counter() - started < scaled_seconds(0.5)
+        def operand(repeats: int) -> str:
+            return "$AAAAAA" * repeats + "*"
+
+        assert sfm._FILE_TEST_OPERAND.fullmatch(operand(30)) is None
+        small = 30
+        ratio = scaling_ratio(
+            lambda n: sfm._FILE_TEST_OPERAND.fullmatch(operand(n)),
+            small,
+            operand(SIZE_FACTOR * small),
+        )
+        assert ratio <= SUPERLINEAR_RATIO, f"cost grew {ratio:.1f}x for {SIZE_FACTOR}x the input"
 
     def test_a_long_run_of_unclosed_expansions_decides_quickly(self) -> None:
-        command = "${a=" * 20000
-        started = time.perf_counter()
-        sfm._tokenise_with_offsets(command)
-        assert time.perf_counter() - started < scaled_seconds(1.0)
+        _assert_the_tokeniser_reads_a_run_linearly("${a=")
 
     def test_a_long_run_of_unclosed_array_expansions_decides_quickly(self) -> None:
-        command = "${a[" * 20000
-        started = time.perf_counter()
-        sfm._tokenise_with_offsets(command)
-        assert time.perf_counter() - started < scaled_seconds(1.0)
+        _assert_the_tokeniser_reads_a_run_linearly("${a[")
+
+
+def _assert_the_tokeniser_reads_a_run_linearly(opening: str) -> None:
+    """The tokeniser's cost on ``opening`` repeated grows no faster than linearly."""
+    large = 20000
+    small = large // SIZE_FACTOR
+    ratio = scaling_ratio(lambda n: sfm._tokenise_with_offsets(opening * n), small, opening * large)
+    assert ratio <= SUPERLINEAR_RATIO, f"cost grew {ratio:.1f}x for {SIZE_FACTOR}x the input"
 
 
 #: The protected name with one letter spelled as a brace group.
@@ -476,12 +494,16 @@ class TestExpansionHeadsSharingOneCloserStayLinear:
 
     @pytest.mark.parametrize("quote", ["", "'"])
     def test_the_tokeniser_reads_shared_closer_heads_in_linear_time(self, quote: str) -> None:
-        command = "echo " + quote + "${a=x" * _SHARED_CLOSER_HEADS + "}" + quote
-        started = time.perf_counter()
+        def command_at(heads: int) -> str:
+            return "echo " + quote + "${a=x" * heads + "}" + quote
+
+        command = command_at(_SHARED_CLOSER_HEADS)
         tokens = sfm._tokenise_with_offsets(command)
-        assert time.perf_counter() - started < scaled_seconds(2.0)
         # Linear in the input: the old scan produced about n*n/2 tokens here.
         assert len(tokens) < 4 * len(command)
+        small = _SHARED_CLOSER_HEADS // SIZE_FACTOR
+        ratio = scaling_ratio(lambda n: sfm._tokenise_with_offsets(command_at(n)), small, command)
+        assert ratio <= SUPERLINEAR_RATIO, f"cost grew {ratio:.1f}x for {SIZE_FACTOR}x the input"
 
     @pytest.mark.parametrize(
         ("heads", "decision"),

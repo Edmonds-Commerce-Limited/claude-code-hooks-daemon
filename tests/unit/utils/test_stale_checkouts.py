@@ -19,6 +19,7 @@ from claude_code_hooks_daemon.core.worktree_reaping import MINIMUM_AGE_SECONDS
 from claude_code_hooks_daemon.core.worktree_side import write_origin_marker
 from claude_code_hooks_daemon.daemon.paths import get_pid_path, pid_file_name, pid_path_for
 from claude_code_hooks_daemon.daemon.process_verification import RootProof
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.stale_checkouts import (
     SCAN_BUDGET_SECONDS,
     DaemonProcess,
@@ -136,7 +137,10 @@ class TestFindStaleWorktrees:
         assert found[0].path == wt.resolve()
         assert found[0].branch == "done"
         assert any("merged into main" in reason for reason in found[0].reasons)
-        assert found[0].commands == (f"git worktree remove {wt.resolve()}", "git branch -d done")
+        assert found[0].commands == (
+            f"git worktree remove {wt.resolve()}",
+            daemon_cli_command_for_docs("delete-branch", "done"),
+        )
 
     def test_merged_branch_with_no_history_of_its_own_needs_minimum_age(
         self, repo: Path, tmp_path: Path
@@ -201,7 +205,10 @@ class TestFindStaleWorktrees:
 
         assert len(found) == 1
         assert any("merged into main" in reason for reason in found[0].reasons)
-        assert found[0].commands == ("git worktree prune", "git branch -d gone-merged")
+        assert found[0].commands == (
+            "git worktree prune",
+            daemon_cli_command_for_docs("delete-branch", "gone-merged"),
+        )
 
     def test_detached_worktree_is_never_reported_while_its_directory_exists(
         self, repo: Path, tmp_path: Path

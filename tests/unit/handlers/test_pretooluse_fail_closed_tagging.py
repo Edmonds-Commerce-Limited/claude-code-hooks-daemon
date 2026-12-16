@@ -197,6 +197,11 @@ _AUDITED_BLOCKING_ONLY_REASONS: dict[str, str] = {
         "Plan 00558: a work-in-progress governance gate (finish a branch before "
         "starting another), not a dangerous-action guard; a git failure allows."
     ),
+    "detached_head_commit_guard": (
+        "Plan 00665: a branch-hygiene workflow gate (author on a branch the pool "
+        "counts), not a dangerous-action guard; a git failure or an unplaceable "
+        "directory allows rather than guessing."
+    ),
     "github_issue_assignment_guard": (
         "Plan 00490: an ownership workflow gate (claim the issue, do not work "
         "someone else's). A fail-open costs a possible duplicate effort, "

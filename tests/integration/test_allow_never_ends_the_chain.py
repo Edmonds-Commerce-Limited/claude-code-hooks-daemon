@@ -25,10 +25,12 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
 
+from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import Decision, Handler, HookResult
 from claude_code_hooks_daemon.core.event import EventType
 from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.daemon.controller import DaemonController
+from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 
 _PROBE_SENTINEL = "TERMINAL-ALLOW-PROBE-DID-RUN-4c0b2e"
 _PROBE_NAME = "terminal-allow-probe"
@@ -120,9 +122,14 @@ class TestAllowNeverEndsTheChain:
 
         output = response["hookSpecificOutput"]
         assert output["permissionDecision"] == "deny", response
-        assert "destructive_git" in output["permissionDecisionReason"], (
-            "The deny is not attributed to destructive_git — a terminal ALLOW at "
-            f"priority {_PROBE_PRIORITY} disabled the blocker behind it. Response: {response}"
+        # destructive_git's refusals name the rule, not the handler, so attribute by the
+        # rule ID the handler itself declares.
+        declared = {rule.rule_id for rule in DestructiveGitHandler().get_rules()}
+        assert RuleID.GIT_RESET_HARD in declared
+        assert f"[{RuleID.GIT_RESET_HARD}]" in output["permissionDecisionReason"], (
+            "The deny is not attributed to destructive_git's R-GIT-RESET-HARD — a terminal "
+            f"ALLOW at priority {_PROBE_PRIORITY} disabled the blocker behind it. "
+            f"Response: {response}"
         )
 
     def test_the_probe_context_survives_alongside_the_deny(self, tmp_path: Path) -> None:

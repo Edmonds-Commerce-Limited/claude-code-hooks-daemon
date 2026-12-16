@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -48,10 +49,15 @@ def _git(repo: Path, *args: str) -> None:
 def project(tmp_path: Path) -> Path:
     (tmp_path / ".claude" / "hooks-daemon").mkdir(parents=True)
     _git(tmp_path, "init", "-q", "-b", "main")
-    _git(tmp_path, "remote", "add", "origin", str(tmp_path / "none.git"))
+    # A reachable remote: with none, the active-wip ledger cannot be read and every
+    # branch is kept (fail closed), which these tests are not about.
+    bare = tmp_path.parent / f"{tmp_path.name}-origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
+    _git(tmp_path, "remote", "add", "origin", str(bare))
     (tmp_path / "f").write_text("f")
     _git(tmp_path, "add", "f")
     _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "push", "-q", "origin", "main")
     for name in ("done", "users/me"):
         _git(tmp_path, "branch", name)
         age_branch_reflog(tmp_path, name)
@@ -124,14 +130,15 @@ class TestClean:
             cmd_branch_sweep(_args(project, clean=True, apply=True))
             assert clean.call_args.kwargs["dry_run"] is False
 
-    def test_clean_deletes_and_prints_a_restore_line(
+    def test_clean_of_a_merged_branch_prints_one_held_by_line_and_no_restore_line(
         self, project: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         assert cmd_branch_sweep(_args(project, clean=True, apply=True)) == 0
         out = capsys.readouterr().out
         assert "done" not in _heads(project)
         assert "work" in _heads(project)
-        assert "git branch done " in out
+        assert re.search(r"done at [0-9a-f]{12}, held by \S+", out)
+        assert "git branch done " not in out
         assert "bundle" not in out
 
     def test_nothing_to_clean_says_so(
@@ -266,6 +273,24 @@ class TestReport:
         names = {record["name"] for record in document["branches"]}
         assert names == {"main", "done", "users/me", "work"}
         assert all(tuple(record) == JSON_RECORD_KEYS for record in document["branches"])
+
+    def test_other_remotes_are_reported_in_text_and_json(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _git(project, "remote", "add", "upstream", str(project / "up.git"))
+        _git(project, "update-ref", "refs/remotes/upstream/their-work", "work")
+        assert cmd_branch_sweep(_args(project)) == 0
+        out = capsys.readouterr().out
+        assert "On other remotes" in out
+        assert "upstream/their-work:" in out
+        assert "not merged into" in out
+        assert cmd_branch_sweep(_args(project, as_json=True)) == 0
+        document = json.loads(capsys.readouterr().out)
+        rows = document["other_remotes"]["branches"]
+        assert [(r["remote"], r["name"], r["merged"]) for r in rows] == [
+            ("upstream", "their-work", False)
+        ]
+        assert document["pools"]["open"]["count"] == 1
 
     def test_explicit_cap(self, project: Path, capsys: pytest.CaptureFixture[str]) -> None:
         _config(project, "branches:\n  wip:\n    cap: 2\n")

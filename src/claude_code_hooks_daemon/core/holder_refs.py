@@ -1,8 +1,8 @@
 """Remote ref namespaces that can HOLD a branch's work (Plan 00656, R1).
 
 ``branches.holder_namespaces`` names them on the remote. ``refs/heads/*`` is read
-through the ordinary remote-tracking refs; every other namespace (``refs/archive/*``
-by default, where an owner keeps branches whose remote copies were deleted) is
+through the ordinary remote-tracking refs; every other namespace (none by
+default: only a remote branch holds work, and any other entry is deprecated) is
 copied by the hygiene run into a private local namespace, so the offline pool count
 and the containment proof can read it. A copy is only a hint: every delete re-reads
 the holder's live tip from the remote first.

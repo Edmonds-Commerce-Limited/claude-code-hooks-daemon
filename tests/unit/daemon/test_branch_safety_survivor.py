@@ -13,7 +13,11 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.daemon import branch_safety
-from claude_code_hooks_daemon.daemon.branch_safety import TIER_REMOTE_HELD, classify_branch
+from claude_code_hooks_daemon.daemon.branch_safety import (
+    TIER_REMOTE_HELD,
+    TIER_UNPROVEN,
+    classify_branch,
+)
 from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs
 
 _ENV = {
@@ -91,25 +95,12 @@ def _smoke_with_branch_on_top(repo: Path, name: str, *, empties: int, then_work:
 
 
 @pytest.mark.parametrize("empties", [1, 3])
-def test_empty_commits_above_a_pushed_surviving_ref_are_remote_held(
-    repo: Path, empties: int
-) -> None:
-    """The seat's u2, u4 and u7: a tip that is the surviving ref plus only empty commits."""
+def test_empty_commits_above_a_pushed_surviving_ref_are_unproven(repo: Path, empties: int) -> None:
+    """A tip above the surviving ref is not an ancestor of it, empty commits or not."""
     _smoke_with_branch_on_top(repo, "u2", empties=empties, then_work=False)
     verdict = _classify(repo, "u2")
-    assert verdict.tier == TIER_REMOTE_HELD
-    assert verdict.refusal is None
-
-
-def test_a_run_of_exactly_the_cap_is_still_stripped(repo: Path) -> None:
-    _smoke_with_branch_on_top(repo, "u2", empties=branch_safety._MAX_EMPTY_COMMITS, then_work=False)
-    assert _classify(repo, "u2").tier == TIER_REMOTE_HELD
-
-
-def test_a_run_past_the_cap_is_unproven(repo: Path) -> None:
-    count = branch_safety._MAX_EMPTY_COMMITS + 1
-    _smoke_with_branch_on_top(repo, "u2", empties=count, then_work=False)
-    assert _classify(repo, "u2").tier != TIER_REMOTE_HELD
+    assert verdict.tier == TIER_UNPROVEN
+    assert verdict.is_safe is False
 
 
 def test_a_real_commit_above_the_empty_ones_is_not_proven(repo: Path) -> None:

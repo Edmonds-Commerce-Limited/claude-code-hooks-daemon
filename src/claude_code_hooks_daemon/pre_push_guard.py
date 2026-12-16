@@ -132,9 +132,6 @@ def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:
         print(f"hooks-daemon pre-push: WARNING: {advisory}", file=sys.stderr)
     if report is None:
         return 0
-    if handler.warns_only:
-        print(f"hooks-daemon pre-push: WARNING (mode: warn): {report}", file=sys.stderr)
-        return 0
     print(f"hooks-daemon pre-push: push refused. {report}", file=sys.stderr)
     return PRE_PUSH_REFUSED_EXIT
 

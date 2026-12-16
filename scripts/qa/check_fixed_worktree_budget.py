@@ -58,8 +58,14 @@ _SCALING_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"add", "remove"})
 #: is not a hang.
 _SCALING_SINGLE_VERBS: Final[frozenset[str]] = frozenset({"commit", "fetch", "push"})
 _SCALER: Final[str] = "scaled_timeout"
-#: ``scaled_timeout`` and the handler's own one-line wrapper over it.
-_SCALERS: Final[frozenset[str]] = frozenset({_SCALER, "_cleanup_budget", "branch_metadata_timeout"})
+#: The one-line wrappers over ``scaled_timeout``: name -> the file (relative to
+#: the scan root) that defines it. A call is trusted only in that file or in a
+#: module that imports the name from it, so a same-named function elsewhere is not.
+_WRAPPER_DEFINITIONS: Final[dict[str, str]] = {
+    "_cleanup_budget": "handlers/worktree_create/worktree_create_handler.py",
+    "_remote_budget": "core/active_wip.py",
+    "branch_metadata_timeout": "utils/load_scaling.py",
+}
 _TIMEOUT_KEYWORD: Final[str] = "timeout"
 
 #: (path relative to the scan root, function name) -> why it is allowed.
@@ -155,30 +161,55 @@ def _runner_name(call: ast.Call) -> str | None:
     return None
 
 
-def _contains_scaler(expression: ast.AST, scaled_names: set[str]) -> bool:
+def _trusted_scalers(tree: ast.Module, relative: str) -> frozenset[str]:
+    """The scaler names this module may call: the primitive, plus each wrapper
+    this module defines at its real file or imports from that file."""
+    defined = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    trusted = {_SCALER}
+    for name, home in _WRAPPER_DEFINITIONS.items():
+        dotted = home.removesuffix(".py").replace("/", ".")
+        imported = any(
+            isinstance(node, ast.ImportFrom)
+            and node.module is not None
+            and (node.module == dotted or node.module.endswith("." + dotted))
+            and any(alias.name == name for alias in node.names)
+            for node in ast.walk(tree)
+        )
+        if imported or (relative == home and name in defined):
+            trusted.add(name)
+    return frozenset(trusted)
+
+
+def _contains_scaler(expression: ast.AST, scaled_names: set[str], trusted: frozenset[str]) -> bool:
     """Whether the expression calls a scaler or reads a name bound from one."""
     for node in ast.walk(expression):
-        if isinstance(node, ast.Call) and _runner_name(node) in _SCALERS:
+        if isinstance(node, ast.Call) and _runner_name(node) in trusted:
             return True
         if isinstance(node, ast.Name) and node.id in scaled_names:
             return True
     return False
 
 
-def _scaled_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+def _scaled_names(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, trusted: frozenset[str]
+) -> set[str]:
     """Local names assigned from an expression that calls a scaler."""
     names: set[str] = set()
     for node in ast.walk(function):
-        if isinstance(node, ast.Assign) and _contains_scaler(node.value, set()):
+        if isinstance(node, ast.Assign) and _contains_scaler(node.value, set(), trusted):
             names.update(t.id for t in node.targets if isinstance(t, ast.Name))
     return names
 
 
-def _is_scaled(call: ast.Call, scaled_names: set[str]) -> bool:
+def _is_scaled(call: ast.Call, scaled_names: set[str], trusted: frozenset[str]) -> bool:
     """Whether the call's ``timeout=`` is derived from a load scaler."""
     for keyword in call.keywords:
         if keyword.arg == _TIMEOUT_KEYWORD:
-            return _contains_scaler(keyword.value, scaled_names)
+            return _contains_scaler(keyword.value, scaled_names, trusted)
     return False
 
 
@@ -194,18 +225,19 @@ def scan_file(path: Path, root: Path) -> tuple[list[Violation], set[tuple[str, s
     violations: list[Violation] = []
     matched: set[tuple[str, str]] = set()
     seen: set[int] = set()
+    trusted = _trusted_scalers(tree, relative)
     for function in ast.walk(tree):
         if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         writes_worktree = _names_scaling_verb(function)
         key = (relative, function.name)
-        scaled = _scaled_names(function)
+        scaled = _scaled_names(function, trusted)
         for node in ast.walk(function):
             if not isinstance(node, ast.Call) or _runner_name(node) not in _GIT_RUNNERS:
                 continue
             if not (writes_worktree or _carries_single_verb(node)):
                 continue
-            if _is_scaled(node, scaled) or node.lineno in seen:
+            if _is_scaled(node, scaled, trusted) or node.lineno in seen:
                 continue
             seen.add(node.lineno)
             if key in _ALLOWED:

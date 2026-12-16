@@ -83,6 +83,8 @@ class TestPushNamingMetaBranchFromAnyCheckout:
             "push origin HEAD:plans",
             "push origin HEAD:refs/heads/plans",
             "push origin refs/heads/plans",
+            "push origin HEAD:heads/plans",
+            "push origin +HEAD:heads/plans",
             "push origin +plans",
             "push -u origin plans",
             "push origin :plans",

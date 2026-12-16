@@ -28,6 +28,7 @@ from claude_code_hooks_daemon.core import (
 )
 from claude_code_hooks_daemon.core.branch_inventory import Pool
 from claude_code_hooks_daemon.core.branch_stacks import WorkUnit
+from claude_code_hooks_daemon.core.stack_bottom import BottomVerdict, OpenPrState
 from tests.conftest import HERMETIC_GIT_EMAIL
 
 # --- pure grouping -----------------------------------------------------------------------
@@ -196,8 +197,18 @@ def _counts(repo: Path, config: BranchesConfig) -> dict[str, int]:
 
 
 class TestOneCount:
-    def test_config_default_depth_is_five(self) -> None:
-        assert BranchWipConfig().stack_max_depth == 5
+    def test_config_default_depth_is_two(self) -> None:
+        """N687: a branch cut from a work branch joins its stack, so the discount is small."""
+        assert BranchWipConfig().stack_max_depth == 2
+
+    def test_a_five_branch_chain_counts_four_against_cap_three_at_the_default_depth(
+        self, repo: Path
+    ) -> None:
+        _stack(repo, "chain", 5)
+        config = BranchesConfig(
+            default="main", wip=BranchWipConfig(cap=3, count_remote=True, creation_grace=0)
+        )
+        assert branch_creation.open_work_charge(repo, config) == 4
 
     def test_a_five_deep_stack_and_two_singles_count_three_everywhere(self, repo: Path) -> None:
         _stack(repo, "stack", 5)
@@ -286,6 +297,67 @@ class TestSweepReport:
         assert "bottom stack-1" in stack_lines[0]
         assert "land the bottom first" in stack_lines[0]
         assert "Open work: 2 of 10 (branches.wip.cap)" in lines
+
+    def _handed(
+        self, repo: Path, prs: OpenPrState | None
+    ) -> tuple[list[str], branch_inventory.BranchInventory]:
+        _stack(repo, "stack", 3, push=True)
+        config = _config(cap=10)
+        inventory = branch_inventory.build_inventory(repo, config)
+        lines = branch_sweep.render_report(
+            inventory,
+            config,
+            cap=10,
+            held_by={"stack-1": "refs/remotes/origin/stack-2"},
+            open_prs=prs,
+        )
+        return lines, inventory
+
+    def test_a_held_bottom_with_no_open_pull_request_is_listed_as_handed_over(
+        self, repo: Path
+    ) -> None:
+        lines, _ = self._handed(repo, OpenPrState.known(frozenset()))
+        handed = lines.index(branch_sweep.HANDED_OVER_TITLE)
+        assert "stack-1" in lines[handed + 1]
+        assert "refs/remotes/origin/stack-2" in lines[handed + 1]
+        stack_lines = [line for line in lines if line.startswith("  stack of")]
+        assert len(stack_lines) == 1
+        assert "stack of 2, bottom stack-2" in stack_lines[0]
+
+    def test_a_held_bottom_named_by_an_open_pull_request_stays_live(self, repo: Path) -> None:
+        lines, _ = self._handed(repo, OpenPrState.known(frozenset({"stack-1"})))
+        assert branch_sweep.HANDED_OVER_TITLE not in lines
+        assert any("stack of 3, bottom stack-1" in line for line in lines)
+
+    def test_an_unreadable_pull_request_state_stays_live_and_says_why(self, repo: Path) -> None:
+        lines, _ = self._handed(repo, OpenPrState.unreadable("gh timed out"))
+        assert branch_sweep.HANDED_OVER_TITLE not in lines
+        assert any("gh timed out" in line for line in lines)
+        assert any("stack of 3, bottom stack-1" in line for line in lines)
+
+    def test_an_unheld_bottom_stays_live(self, repo: Path) -> None:
+        _stack(repo, "stack", 3, push=True)
+        config = _config(cap=10)
+        inventory = branch_inventory.build_inventory(repo, config)
+        lines = branch_sweep.render_report(
+            inventory, config, cap=10, held_by={}, open_prs=OpenPrState.known(frozenset())
+        )
+        assert branch_sweep.HANDED_OVER_TITLE not in lines
+        assert any("stack of 3, bottom stack-1" in line for line in lines)
+
+    def test_the_report_asks_the_shared_predicate(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[str] = []
+        real = branch_sweep.stack_bottom_verdict
+
+        def spy(name: str, *, held_by: str | None, prs: OpenPrState) -> BottomVerdict:
+            asked.append(name)
+            return real(name, held_by=held_by, prs=prs)
+
+        monkeypatch.setattr(branch_sweep, "stack_bottom_verdict", spy)
+        self._handed(repo, OpenPrState.known(frozenset()))
+        assert "stack-1" in asked
 
     def test_the_json_open_work_is_the_shared_count(self, repo: Path) -> None:
         _stack(repo, "stack", 4)

@@ -24,6 +24,7 @@ from typing import Any, Final
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import BlockingResult, Decision
+from claude_code_hooks_daemon.core.branch_reject_markers import REVIEW_AGENT_TYPES
 from claude_code_hooks_daemon.core.handler_bases import SubagentStopHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.utils.option_coercion import coerce_int_option
@@ -122,8 +123,16 @@ class SubagentReportSizeBlockerHandler(SubagentStopHandlerBase):
         self._config_dir: Path | None = None
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
-        """True for every SubagentStop except a re-entry (loop guard)."""
-        return not bool(hook_input.get("stop_hook_active", False))
+        """True for every SubagentStop except a re-entry (loop guard) and a review agent.
+
+        A branch-reject reviewer or decider's reply IS its verdict, and the recorder
+        counts a verdict only from a first, un-blocked stop: a deny here would make the
+        agent's second stop withdraw the verdict it just gave. Its reply is read in full
+        from the transcript, so the wire channel's elision does not reach the record.
+        """
+        if hook_input.get("stop_hook_active", False):
+            return False
+        return hook_input.get(HookInputField.AGENT_TYPE) not in REVIEW_AGENT_TYPES
 
     def _prescribed_fallback_path(self, hook_input: dict[str, Any]) -> str:
         """Render a concrete, always-writable target path for the deny reason.

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from claude_code_hooks_daemon.core import branch_inventory
 from claude_code_hooks_daemon.core.branch_creation import (
     creation_verdict,
     read_labels,
+    read_pools,
     write_labels,
 )
 from claude_code_hooks_daemon.core.branch_inventory import (
@@ -209,7 +211,11 @@ class TestPoolOf:
             (BranchState.PARKED, Pool.PARKED),
             (BranchState.MERGED_DEFAULT, Pool.MERGED),
             (BranchState.MERGED_LINE, Pool.MERGED),
-            (BranchState.PATCH_EQUIVALENT, Pool.MERGED),
+            # Merged means ancestry of the live default only: these are open work.
+            (BranchState.PATCH_EQUIVALENT, Pool.OPEN),
+            (BranchState.CONTENT_PRESERVED, Pool.OPEN),
+            # Non-ancestor work carried only by a park marker still counts toward the cap.
+            (BranchState.PARK_CARRIED, Pool.OPEN),
             (BranchState.EXEMPT, None),
             (BranchState.DEFAULT, None),
             (BranchState.PROTECTED, None),
@@ -279,13 +285,25 @@ class TestPoolSplit:
         assert pool_count(inventory, Pool.MERGED) == 1
         assert creation_verdict(repo, _config(cap=2), "fresh", now=NOW).decision == "allow"
 
+    def test_a_cherry_picked_branch_stays_in_the_open_count(self, repo: Path) -> None:
+        """Merged is ancestry only: the same patch on main does not leave the open pool."""
+        _unique(repo, "one")
+        _unique(repo, "picked")
+        _git(repo, "cherry-pick", "--no-commit", "picked")
+        _git(repo, "commit", "-q", "-m", "same patch, another commit")
+        inventory = build_inventory(repo, _config(), now=NOW)
+        assert inventory.records["picked"].state == BranchState.PATCH_EQUIVALENT
+        assert open_work_count(inventory) == 2
+        assert pool_count(inventory, Pool.OPEN) == 2
+        assert pool_count(inventory, Pool.MERGED) == 0
+
     def test_a_remote_merged_copy_leaves_the_wip_count(self, repo: Path) -> None:
         _unique(repo, "one")
         _remote_only(repo, "main", _git(repo, "rev-parse", "main"))
         _remote_only(repo, "done", _git(repo, "rev-parse", "main"))
         assert creation_verdict(repo, _config(cap=2), "fresh", now=NOW).decision == "allow"
 
-    def test_a_patch_equivalent_label_leaves_the_wip_count(self, repo: Path) -> None:
+    def test_a_patch_equivalent_label_still_counts_as_open_work(self, repo: Path) -> None:
         _unique(repo, "one")
         tip = _unique(repo, "cherry")
         labels = {
@@ -297,7 +315,7 @@ class TestPoolSplit:
             }
         }
         verdict = creation_verdict(repo, _config(cap=2), "fresh", labels=labels, now=NOW)
-        assert verdict.decision == "allow"
+        assert verdict.decision == "deny"
 
     def test_the_wip_deny_lists_open_work_only(self, repo: Path) -> None:
         _unique(repo, "one")
@@ -521,13 +539,45 @@ class TestMergedPool:
         assert records["kept"].kept_reason == "audit" and records["kept"].stale is False
         assert records["twin"].kept_reason is None and records["twin"].stale is True
 
+    def test_a_kept_branch_stays_a_member_of_the_pool_but_leaves_its_count(
+        self, repo: Path
+    ) -> None:
+        """The guard's membership equals the sweep's; only the count drops the standing keep.
+
+        ``read_pools`` reads the real clock, so the keep is stamped against it too: a stamp
+        made against the fixed NOW would sit far enough ahead to lapse as a wrong clock.
+        """
+        real_now = time.time()
+        keep_branch(
+            repo,
+            [_merged_distinct(repo, "kept")],
+            branch="kept",
+            reason="audit",
+            remote="origin",
+            user="t",
+            now=real_now - 2 * DAY,
+        )
+        _merged_distinct(repo, "plain")
+        config = _config()
+        inventory = build_inventory(repo, config, now=real_now)
+        sweep_members = {
+            name for name, r in inventory.records.items() if pool_of(r.state) == Pool.MERGED
+        }
+        reading = read_pools(repo, config)
+        guard_members = {name for work in reading.groups[Pool.MERGED] for name in work.names}
+        assert guard_members == sweep_members == {"kept", "plain"}
+        assert reading.counts[Pool.MERGED] == 1
+        assert reading.counts[Pool.MERGED] == pool_count(inventory, Pool.MERGED)
+
     def test_a_lapsed_keep_is_stale_again(self, repo: Path) -> None:
         _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=31)
         record = build_inventory(repo, _config(), now=NOW).records["done"]
         assert record.stale is True and record.kept_reason == "audit"
 
-    def test_a_keep_stamped_in_the_future_has_age_zero_and_is_not_stale(self, repo: Path) -> None:
-        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=-400)
+    def test_a_keep_stamped_slightly_in_the_future_has_age_zero_and_is_not_stale(
+        self, repo: Path
+    ) -> None:
+        _keep(repo, _merged_distinct(repo, "done"), "done", days_ago=-0.5)
         record = build_inventory(repo, _config(), now=NOW).records["done"]
         assert record.stale is False and record.kept_reason == "audit"
 
@@ -548,7 +598,7 @@ class TestMergedPool:
 
     def test_merged_exactly_at_cap_allows_with_a_warning(self, repo: Path) -> None:
         for name in ("a", "b"):
-            _keep(repo, _merged_distinct(repo, name), name, days_ago=1)
+            _merged_distinct(repo, name)
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         assert verdict.decision == "warn"
         assert verdict.rule_id is None
@@ -556,7 +606,7 @@ class TestMergedPool:
 
     def test_merged_over_cap_heading_says_over(self, repo: Path) -> None:
         for name in ("a", "b", "c"):
-            _keep(repo, _merged_distinct(repo, name), name, days_ago=1)
+            _merged_distinct(repo, name)
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         assert "are over the cap" in "\n".join(verdict.lines)
 
@@ -580,7 +630,7 @@ class TestMergedPool:
 
     def test_merged_over_cap_warns_under_the_open_cap_with_its_clean_line(self, repo: Path) -> None:
         for name in ("a", "b", "c"):
-            _keep(repo, _merged_distinct(repo, name), name, days_ago=1)
+            _merged_distinct(repo, name)
         verdict = creation_verdict(repo, _config(merged={"cap": 2}), "fresh", now=NOW)
         assert verdict.decision == "warn"
         text = "\n".join(verdict.lines)
@@ -706,6 +756,45 @@ class TestMergedPool:
         record = next(r for r in document["branches"] if r["name"] == "done")
         assert record["kept_reason"] == "audit" and record["stale"] is False
         assert record["kept_at"] == NOW - 2 * DAY
+
+    def test_kept_merged_branches_leave_the_merged_cap_count(self, repo: Path) -> None:
+        """N796: a keep with a recorded reason frees its slot, so creation is not refused."""
+        for name in ("a", "b", "c"):
+            _keep(repo, _merged_distinct(repo, name), name, days_ago=1)
+        config = _config(merged={"cap": 2})
+        assert pool_count(build_inventory(repo, config, now=NOW), Pool.MERGED) == 0
+        assert creation_verdict(repo, config, "fresh", now=NOW).decision == "allow"
+
+    def test_an_unkept_branch_still_counts_beside_kept_ones(self, repo: Path) -> None:
+        _keep(repo, _merged_distinct(repo, "a"), "a", days_ago=1)
+        _merged_distinct(repo, "b")
+        config = _config(merged={"cap": 1})
+        assert pool_count(build_inventory(repo, config, now=NOW), Pool.MERGED) == 1
+        verdict = creation_verdict(repo, config, "fresh", now=NOW)
+        assert "Merged branches: 1 (cap 1" in "\n".join(verdict.lines)
+
+    def test_a_lapsed_keep_counts_again(self, repo: Path) -> None:
+        _keep(repo, _merged_distinct(repo, "a"), "a", days_ago=31)
+        config = _config(merged={"cap": 1})
+        assert pool_count(build_inventory(repo, config, now=NOW), Pool.MERGED) == 1
+        verdict = creation_verdict(repo, config, "fresh", now=NOW)
+        assert "Merged branches: 1" in "\n".join(verdict.lines)
+
+    def test_a_twin_without_a_keep_keeps_the_pair_counted(self, repo: Path) -> None:
+        tip = _merged_distinct(repo, "kept")
+        _git(repo, "branch", "twin", "kept")
+        age_branch_reflog(repo, "twin")
+        _keep(repo, tip, "kept", days_ago=1)
+        config = _config(merged={"cap": 5})
+        assert pool_count(build_inventory(repo, config, now=NOW), Pool.MERGED) == 1
+
+    def test_the_kept_line_names_the_keeper_and_the_date(self, repo: Path) -> None:
+        _keep(repo, _merged_distinct(repo, "kept1"), "kept1", days_ago=2)
+        text = "\n".join(
+            render_report(build_inventory(repo, _config(), now=NOW), _config(), cap=10)
+        )
+        day = time.strftime("%Y-%m-%d", time.gmtime(NOW - 2 * DAY))
+        assert f"kept: audit (by t on {day})" in text
 
     def test_sweep_report_shows_kept_and_stale(self, repo: Path) -> None:
         _keep(repo, _merged_distinct(repo, "kept1"), "kept1", days_ago=2)
