@@ -92,6 +92,45 @@ def _unknown(what: str, where: Path | str) -> str:
     return f"whether an agent is working in it cannot be determined ({what}); kept: {where}"
 
 
+def _read_target_tips(
+    repo: Path, config: BranchesConfig, *, timeout: float
+) -> tuple[frozenset[str], frozenset[str]]:
+    """``(default tips, every target tip)`` from one ref listing; empty when unreadable.
+
+    The default's tips are its local and remote refs. Every target adds the tip of
+    each branch, local or remote, matching ``config.integration_lines``.
+    """
+    # Imported here: branch_safety imports the deletion modules that import this one.
+    from claude_code_hooks_daemon.daemon import branch_safety
+
+    default = git_sync.resolve_default_branch(config, repo)
+    if default is None:
+        return frozenset(), frozenset()
+    listing = run_git(
+        repo,
+        "for-each-ref",
+        "--format=%(refname)%09%(objectname)",
+        "refs/heads/",
+        f"refs/remotes/{config.remote}/",
+        timeout=timeout,
+    )
+    if listing.returncode != 0:
+        return frozenset(), frozenset()
+    remote_prefix = f"refs/remotes/{config.remote}/"
+    defaults: set[str] = set()
+    lines: set[str] = set()
+    for row in listing.stdout.splitlines():
+        refname, _tab, sha = row.partition("\t")
+        name = refname.removeprefix("refs/heads/").removeprefix(remote_prefix)
+        if not sha or name == "HEAD":
+            continue
+        if name == default:
+            defaults.add(sha)
+        elif branch_safety.matches_any_glob(name, config.integration_lines):
+            lines.add(sha)
+    return frozenset(defaults), frozenset(defaults | lines)
+
+
 class _Verdict:
     """One :data:`LiveCheck`'s lazily read, once-only sources."""
 
@@ -176,30 +215,40 @@ def default_sources(
             if record.locked
         )
 
+    tips_read: list[tuple[frozenset[str], frozenset[str]]] = []
+
+    def target_tips() -> tuple[frozenset[str], frozenset[str]]:
+        """``(default tips, every target tip)``, read once per call of this function.
+
+        Every target tip is the default's local and remote tips plus the tip of each
+        declared integration line, the same set the inventory builds.
+        """
+        if not tips_read:
+            tips_read.append(_read_target_tips(repo, config, timeout=branch_metadata_timeout()))
+        return tips_read[0]
+
     def behind_the_target(name: str) -> bool:
         """True for a branch at an older commit the default already holds (N951, #752).
 
         The inventory and the creation guard exempt such a branch from the unstarted
         rule before they judge its age; this asks the same question
-        (:func:`sits_at_a_target_tip`) so the sweep cannot hold it open either.
+        (:func:`sits_at_a_target_tip`, over the same targets) so the sweep cannot hold
+        it open either. Anything unreadable answers False, leaving the reflog judgement.
         """
-        default = git_sync.resolve_default_branch(config, repo)
-        if default is None:
+        defaults, every_target = target_tips()
+        if not defaults:
             return False
-        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}")
+        timeout = branch_metadata_timeout()
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", timeout=timeout)
         if tip.returncode != 0:
             return False
-        target_tips: set[str] = set()
-        for ref in (f"refs/remotes/{config.remote}/{default}", f"refs/heads/{default}"):
-            found = run_git(repo, "rev-parse", "--verify", "-q", ref)
-            if found.returncode == 0:
-                target_tips.add(found.stdout.strip())
         sha = tip.stdout.strip()
-        if not target_tips or sits_at_a_target_tip(sha, target_tips):
+        if sits_at_a_target_tip(sha, every_target):
             return False
         return any(
-            run_git(repo, "merge-base", "--is-ancestor", sha, held).returncode == 0
-            for held in target_tips
+            run_git(repo, "merge-base", "--is-ancestor", sha, held, timeout=timeout).returncode
+            == 0
+            for held in defaults
         )
 
     def unstarted(name: str) -> bool:
