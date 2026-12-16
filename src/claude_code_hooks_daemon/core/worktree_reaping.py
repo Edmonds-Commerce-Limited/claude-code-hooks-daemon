@@ -365,6 +365,16 @@ def default_of_targets(targets: Sequence[str], remote: str) -> str:
     return targets[-1].removeprefix(f"refs/remotes/{remote}/")
 
 
+def _warn_remote_unread(remote: str, subject: str) -> None:
+    """Log that ``subject`` is unproven because ``remote`` could not be read live."""
+    logger.warning(
+        "worktree-reap: the remote %s could not be read live, so %s is unproven "
+        "and its worktree is kept",
+        remote,
+        subject,
+    )
+
+
 def landed_tip_proof_fn(
     repo_root: Path,
     targets: Sequence[str],
@@ -390,12 +400,7 @@ def landed_tip_proof_fn(
     def landed(tip: str) -> LandedProof | None:
         live = read_live(branches.remote)
         if live is None:
-            logger.warning(
-                "worktree-reap: the remote %s could not be read live, so commit %s is "
-                "unproven and its worktree is kept",
-                branches.remote,
-                tip,
-            )
+            _warn_remote_unread(branches.remote, f"commit {tip}")
             return None
         try:
             holder = declared_line_holder(repo_root, branches, tip, live)
@@ -455,12 +460,7 @@ def landed_proof_fn(
         local_only = has_no_remote(repo_root)
         live = None if local_only else read_live(branches.remote)
         if live is None and not local_only:
-            logger.warning(
-                "worktree-reap: the remote %s could not be read live, so %s is unproven "
-                "and its worktree is kept",
-                branches.remote,
-                branch,
-            )
+            _warn_remote_unread(branches.remote, branch)
             return None
         try:
             decision = decide_deletions(

@@ -715,7 +715,7 @@ def declared_line_holder(
     or git cannot list the refs.
     """
     prefix = f"{_TRACKING}{config.remote}/"
-    tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
+    tracking = _refs(repo, prefix.rstrip("/"))
     if tracking is None:
         return None
     return _holder(

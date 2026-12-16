@@ -12179,14 +12179,9 @@ def cmd_worktree_reap(
     # One reading of the remote's heads serves the counts, every landed proof and every
     # branch delete of the run, so each is judged on the same view of the remote.
     live_reads = LiveReads(repo_root)
-    landed_fn = landed_proof_fn(
-        repo_root, tuple(dict.fromkeys((proof_base, base_branch))), live_heads_fn=live_reads
-    )
-    landed_tip_fn = landed_tip_proof_fn(
-        repo_root,
-        tuple(dict.fromkeys((proof_base, base_branch))),
-        live_heads_fn=live_reads,
-    )
+    proof_targets = tuple(dict.fromkeys((proof_base, base_branch)))
+    landed_fn = landed_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
+    landed_tip_fn = landed_tip_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
