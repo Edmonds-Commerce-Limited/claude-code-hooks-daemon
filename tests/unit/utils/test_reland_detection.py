@@ -378,9 +378,9 @@ class TestRelandedCommits:
     ) -> None:
         """Issue #793: the originals land; a probe branch holds a LATER cherry-picked copy.
 
-        Patch-id and author match both ways round, so only the commit time tells
-        which is the copy: the probe's commit was made after the original, so the
-        pushed commit is the original and nothing is re-landed.
+        Patch-id and author match both ways round. The probe's commit was made
+        after the original and its ``-x`` trailer names the pushed commit, so it is
+        recognised as the copy and nothing is re-landed.
         """
         original = _topic(clone, "feature")
         run_git(clone, "checkout", "-b", "probe", _DEFAULT)
@@ -390,17 +390,28 @@ class TestRelandedCommits:
         _merge(clone, "feature")
         assert _reading(clone).relandings == ()
 
-    def test_a_later_copy_cherry_picked_without_a_trailer_is_known_by_the_reflog(
+    def test_a_later_copy_without_a_trailer_is_refused_as_a_copy_to_retire(
         self, clone: Path
     ) -> None:
-        """Issue #793 without ``-x``: the probe branch's reflog records the cherry-pick."""
+        """Issue #793 without ``-x``: no evidence names the probe as the copy.
+
+        Commit order alone cannot tell a later copy from an original rebased after
+        its copy was made, so the push is still refused; but the refusal names the
+        newer probe commit as possibly a copy to retire, never as a branch to merge.
+        """
         original = _topic(clone, "feature")
         run_git(clone, "checkout", "-b", "probe", _DEFAULT)
         _commit_file(clone, "docs/probe-base.md", "probe base")
         _committed_after(clone, original, "cherry-pick", "feature")
         run_git(clone, "checkout", _DEFAULT)
         _merge(clone, "feature")
-        assert _reading(clone).relandings == ()
+        reading = _reading(clone)
+        assert [(r.sha, r.ref, r.held_is_newer) for r in reading.relandings] == [
+            (original, "probe", True)
+        ]
+        text = describe_relandings(reading)
+        assert "was committed later" in text
+        assert "retire probe and push again" in text
 
     def test_an_original_rewritten_after_its_copy_still_refuses_the_copy(self, clone: Path) -> None:
         """Commit order alone is not proof: the topic is rebased AFTER a copy of it was made.
