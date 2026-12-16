@@ -8471,7 +8471,11 @@ def _digest_text(digest: "Digest", present: Sequence[bool], window_days: int) ->
         )
     for keep in digest.keeps:
         lines.append(f"KEPT {keep.branch} at {keep.tip[:12]}: {'; '.join(keep.reasons)}")
-    rate = f"{digest.removals_in_window} removal(s) in the last {window_days} day(s); "
+    rate = (
+        f"{digest.removals_in_window} counted removal(s) in the last {window_days} day(s) "
+        "(the busiest remote scope; removals made over the branch cap and other scopes are "
+        "not added in); "
+    )
     if digest.deferring:
         rate += "agreed removals are deferred until the window clears"
     else:

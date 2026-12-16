@@ -250,6 +250,8 @@ class _Work:
     committed: float
     #: A remote ref is among the refs that join this work.
     on_remote: bool = False
+    #: A local branch is among the refs that join this work.
+    on_local: bool = True
     #: OPEN if any ref is open work, else PARKED if any is parked, else MERGED.
     #: None: a park marker over work the default holds, in no pool.
     pool: Pool | None = Pool.OPEN
@@ -351,25 +353,34 @@ def clear_label_stale(path: Path, name: str) -> None:
     _write_labels(path, labels, _REWRITE_REASON)
 
 
-def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
-    """The labels snapshot, or ``{}`` when it is absent or unreadable."""
+def labels_snapshot(path: Path) -> dict[str, dict[str, str | None]] | None:
+    """The labels snapshot, or None when it is absent, unreadable or not an object.
+
+    A snapshot that is present and empty is ``{}``: callers that must tell the two
+    apart (a label may be what marks a branch cleanable) read it here.
+    """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return None
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger, exc, reason="an unreadable labels snapshot means names-only ordering"
         )
-        return {}
+        return None
     if not isinstance(data, dict):
         logger.info("branch_creation: labels snapshot is not an object: %s", path)
-        return {}
+        return None
     return {
         str(name): {str(key): value for key, value in entry.items()}
         for name, entry in data.items()
         if isinstance(entry, dict)
     }
+
+
+def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
+    """The labels snapshot, or ``{}`` when it is absent or unreadable."""
+    return labels_snapshot(path) or {}
 
 
 # --- reading refs ---------------------------------------------------------------------
@@ -845,6 +856,7 @@ def _work_groups(
                 names=frozenset(ref.name for ref in group),
                 committed=max(ref.committed for ref in group),
                 on_remote=any(not ref.local for ref in group),
+                on_local=any(ref.local for ref in group),
                 pool=_group_pool(
                     [
                         _ref_pool(ref, merged or set(), carried or set(), labels or {})
