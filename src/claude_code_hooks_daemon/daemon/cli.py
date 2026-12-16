@@ -12039,6 +12039,35 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _registered_worktree_path(git: "RunGit", repo_root: Path, name: str) -> Path | None:
+    """The path of the worktree git has registered under ``name``, or None.
+
+    ``name`` matches a registered worktree by directory name or by path. The main
+    checkout is never a match. Used only for a name the reaper's roots did not
+    select, so the report can say the worktree exists rather than that it does not.
+    """
+    listing = git(repo_root, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return None
+    wanted = name.rstrip("/")
+    for record in parse_worktree_porcelain(listing.stdout)[1:]:
+        if record.path.name == wanted or str(record.path) == wanted:
+            return record.path
+    return None
+
+
+def _outside_roots_message(name: str, path: Path) -> str:
+    """Say a registered worktree exists but lies outside the roots `worktree-reap` covers."""
+    from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+
+    roots = ", ".join(WORKTREE_DIR_PATTERNS)
+    return (
+        f"The worktree {name!r} exists at {path} but is outside the roots worktree-reap "
+        f"covers ({roots}), so it is not reaped. Once its work is on a remote, remove it "
+        f"by hand with `git worktree remove {path}` (without --force)."
+    )
+
+
 @_one_live_read_run
 def cmd_worktree_reap(
     args: argparse.Namespace,
@@ -12210,7 +12239,11 @@ def cmd_worktree_reap(
                 case ():
                     # A typo that quietly does nothing reads exactly like success.
                     unmatched += 1
-                    print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                    outside = _registered_worktree_path(git, repo_root, name)
+                    if outside is None:
+                        print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                    else:
+                        print(_outside_roots_message(name, outside))
                 case (hit,):
                     chosen.add(hit)
                 case hits:
