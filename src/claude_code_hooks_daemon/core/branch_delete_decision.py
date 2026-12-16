@@ -724,6 +724,16 @@ def _rev_list(repo: Path, *args: str) -> set[str] | None:
     return set(done.stdout.split()) if done.returncode == 0 else None
 
 
+def _shares_history(repo: Path, tip: str, default_ref: str) -> bool:
+    """Whether ``tip`` and the default have a merge base.
+
+    Without one (an orphan branch) ``git cherry`` compares against the default's whole
+    history, so a match says nothing about the branch's work being held: never a proof.
+    """
+    done = run_git(repo, "merge-base", tip, default_ref, timeout=Timeout.GIT_CONTEXT)
+    return done.returncode == 0 and bool(done.stdout.strip())
+
+
 def _cherry(repo: Path, upstream: str, tip: str) -> tuple[set[str], set[str]] | None:
     """``git cherry``'s verdict on ``tip`` against ``upstream``: (unique ``+``, equivalent ``-``)."""
     done = run_git(repo, "cherry", upstream, tip, timeout=Timeout.GIT_CONTEXT)
@@ -899,6 +909,8 @@ def _search_holders(
     unique = _rev_list(repo, "--no-merges", tip, f"^{default_ref}")
     merges = _rev_list(repo, "--merges", tip, f"^{default_ref}")
     if unique is None or merges is None or not (unique or merges):
+        return None
+    if not _shares_history(repo, tip, default_ref):
         return None
     prefix = f"{_TRACKING}{config.remote}/"
     default = default_ref.removeprefix(prefix)
