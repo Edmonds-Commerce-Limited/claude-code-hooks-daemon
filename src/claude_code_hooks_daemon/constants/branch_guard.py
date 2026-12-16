@@ -7,6 +7,12 @@ evacuation denials, and their handler guidance, cannot drift apart.
 import shlex
 from typing import Final
 
+#: Below this age a branch or worktree with no history of its own is as consistent with
+#: "just created, about to be worked in" as with "finished seconds after being created",
+#: so nothing removes it or treats it as finished work yet. The worktree reaper and the
+#: liveness check for a branch the default has moved past share this one floor.
+JUST_STARTED_FLOOR_SECONDS: Final[int] = 15 * 60
+
 #: The argument ``branch-reject request`` requires (one line saying why the branch holds no
 #: value). A refusal prints the vote line with this placeholder, which the agent fills in;
 #: without it the printed line fails when copied.

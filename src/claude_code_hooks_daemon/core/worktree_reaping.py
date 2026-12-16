@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, Config
+from claude_code_hooks_daemon.constants.branch_guard import JUST_STARTED_FLOOR_SECONDS
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_delete_decision import (
@@ -161,7 +162,7 @@ WorktreeAgeFn = Callable[[Path], "float | None"]
 #: tells them apart. Generous on purpose: the cost of waiting longer to reap a
 #: genuinely finished worktree is disk; the cost of guessing wrong the other
 #: way is unrecoverable work (Plan 00372).
-MINIMUM_AGE_SECONDS = 15 * 60
+MINIMUM_AGE_SECONDS = JUST_STARTED_FLOOR_SECONDS
 #: Characters of a commit id a refusal prints.
 _SHORT_SHA: Final[int] = 12
 

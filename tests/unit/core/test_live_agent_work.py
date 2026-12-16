@@ -159,11 +159,23 @@ class TestDefaultSources:
         assert sources.unstarted("fresh") is False
 
     def test_a_branch_behind_the_default_is_not_unstarted(self, repo: Path) -> None:
-        """#752: the default moved on after the branch was cut, so it is merged, not new."""
+        """#752: past the just-started floor, a branch the default moved past is merged.
+
+        An hour old is well inside the 24h unstarted grace, so this proves the
+        behind-the-default rule, not the grace, releases it.
+        """
         _git(repo, "branch", "behind")
         _git(repo, "commit", "-q", "--allow-empty", "-m", "default moves on")
+        age_branch_reflog(repo, "behind", hours=1)
         sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
         assert sources.unstarted("behind") is False
+
+    def test_a_branch_just_cut_then_passed_by_the_default_is_unstarted(self, repo: Path) -> None:
+        """An agent that branched seconds ago keeps its branch while the default moves on."""
+        _git(repo, "branch", "fresh")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "default moves on")
+        sources = default_sources(repo, _CONFIG, untracked=repo / "untracked")
+        assert sources.unstarted("fresh") is True
 
     def test_a_branch_at_the_default_tip_is_still_unstarted(self, repo: Path) -> None:
         """A regression pin: the at-tip case was unstarted before the #752 check too."""

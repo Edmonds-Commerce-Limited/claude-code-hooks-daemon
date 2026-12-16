@@ -36,6 +36,7 @@ from functools import cached_property
 from pathlib import Path
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.branch_guard import JUST_STARTED_FLOOR_SECONDS
 from claude_code_hooks_daemon.core.agent_ownership import (
     LIVE_REASON,
     RunningHolds,
@@ -252,8 +253,14 @@ def default_sources(
         )
 
     def unstarted(name: str) -> bool:
-        if behind_the_target(name):
-            return False
+        # A branch the default has moved past holds nothing new (#752), so it is not
+        # held for the whole unstarted grace; it keeps only the just-started floor, so
+        # an agent that branched seconds ago is not swept as main moves on.
+        grace_seconds = (
+            JUST_STARTED_FLOOR_SECONDS
+            if behind_the_target(name)
+            else config.unstarted_grace_hours * 3600
+        )
         timeout = branch_metadata_timeout()
         reflogs = parse_reflogs(run_git(repo, *reflogs_args([name]), timeout=timeout))
         common = read_common_dir(repo, timeout=timeout)
@@ -265,7 +272,7 @@ def default_sources(
             name,
             reflogs,
             now=clock(),
-            grace_seconds=config.unstarted_grace_hours * 3600,
+            grace_seconds=grace_seconds,
             fallback_created=lambda branch: creation_time(
                 branch, committed, worktrees=None, common_dir=common
             ),
