@@ -1170,17 +1170,23 @@ def _runs_its_arguments(program: str, arguments: Sequence[str]) -> bool:
     return False
 
 
-def _only_read_double_quoted(text: str, name: str) -> bool:
-    """Whether every use of the variable ``name`` in ``text`` is inside double quotes.
+#: One expansion after a ``$``: a name, a braced form or a special parameter.
+_EXPANSION: Final[re.Pattern[str]] = re.compile(r"\$(\w+|\{[^}]*\}|[@*#?$!(-])")
+_COMMENT_START: Final[str] = " \t\n;&|("
+
+
+def _unquoted_expansions(text: str) -> set[str] | None:
+    """The expansions of ``text`` read outside double quotes, or None when it is not followed.
 
     A double-quoted value never splits into more words, so what it holds cannot add an
     option to the command it is given to; the quoting is read here, as the shell words no
-    longer carry it. A quoting form this scan does not follow (``$'...'``, ``$"..."``) is
-    not trusted.
+    longer carry it. Each entry is what follows the ``$`` (``n``, ``{n}``). None means the
+    quoting cannot be trusted: a ``#`` that starts a comment (a quote in it would shift every
+    later read), a backtick, or a quoting form this scan does not follow (``$'...'``, ``$"..."``).
     """
-    if "$'" in text or '$"' in text:
-        return False
-    use = re.compile(rf"\$(?:{name}(?!\w)|\{{{name}\b)")
+    if "$'" in text or '$"' in text or "`" in text:
+        return None
+    found: set[str] = set()
     quote = ""
     index = 0
     while index < len(text):
@@ -1193,21 +1199,35 @@ def _only_read_double_quoted(text: str, name: str) -> bool:
                 quote = ""
         elif char in "'\"":
             quote = char
-        elif char == "$" and use.match(text, index):
-            return False
+        elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_START):
+            return None
+        elif char == "$":
+            read = _EXPANSION.match(text, index)
+            if read is not None:
+                found.add(read.group(1))
         index += 1
-    return True
+    return found
 
 
-def _loop_bindings(steps: Sequence[SimpleCommand], text: str) -> dict[str, tuple[str, ...]]:
+def _is_read_in(unquoted: set[str], name: str) -> bool:
+    """Whether the variable ``name`` is among the expansions read outside double quotes."""
+    braced = re.compile(rf"\{{[!#]?{re.escape(name)}\b")
+    return any(read == name or braced.match(read) for read in unquoted)
+
+
+def _loop_bindings(
+    steps: Sequence[SimpleCommand], unquoted: set[str] | None
+) -> dict[str, tuple[str, ...]]:
     """The loop variables whose every value is known: ``for NAME in <literal words>``.
 
     A variable is bound only when it is read solely inside double quotes (see
-    :func:`_only_read_double_quoted`), so a value it is given later cannot change which
-    words the command is made of. A loop that lists anything but plain literal words (an
+    :func:`_unquoted_expansions`), so a value it is given later cannot change which words
+    the command is made of. A loop that lists anything but plain literal words (an
     expansion, a glob, many items) is left out, as its values cannot be known.
     """
     bindings: dict[str, tuple[str, ...]] = {}
+    if unquoted is None:
+        return bindings
     for step in steps:
         words = step.words
         if len(words) < 3 or words[0] != "for" or words[2] != "in":
@@ -1217,7 +1237,7 @@ def _loop_bindings(steps: Sequence[SimpleCommand], text: str) -> dict[str, tuple
             _LOOP_NAME.fullmatch(name)
             and 0 < len(items) <= _MAX_LOOP_ITEMS
             and all(_LOOP_ITEM.fullmatch(item) for item in items)
-            and _only_read_double_quoted(text, name)
+            and not _is_read_in(unquoted, name)
         ):
             bindings[name] = tuple(items)
     return bindings
@@ -1304,17 +1324,41 @@ def _plain_get_of_a_plain_endpoint(arguments: Sequence[str]) -> bool:
     )
 
 
-def _only_the_endpoint_is_bound(statement: Sequence[str], bound: Sequence[str]) -> bool:
-    """Whether ``bound`` (``statement`` with loop values put in) is ref-free whatever those hold.
+def _without_unknown_words(
+    statement: Sequence[str],
+    bound: Sequence[str],
+    unquoted: set[str] | None,
+    refusal: GhDeleteNotCanonical,
+) -> list[str]:
+    """``bound`` with each word that still holds an expansion replaced by a neutral word.
 
-    The words that changed are replaced by a neutral one, so a loop value that stands in a
-    subcommand, a verb, a method, a field or an input option (where a value of another kind
-    would delete or write) fails, while one in an endpoint or an argument does not.
+    ``bound`` is ``statement`` with loop values put in. A remaining expansion read outside
+    double quotes (or any, when the quoting was not followed) is unknown and refused. A
+    double-quoted one cannot add words, so it is allowed only if the statement is ref-free
+    with it, and with every loop value, replaced by a neutral word: a value that stands in a
+    subcommand, a verb, a method, a field or an input option would delete or write.
+
+    Raises:
+        GhDeleteNotCanonical: ``refusal``, when an expansion cannot be set aside.
     """
+    unknown = {index for index, word in enumerate(bound) if "$" in word}
+    for index in unknown:
+        names = {name for read in _EXPANSION.finditer(bound[index]) for name in _names_in(read)}
+        if unquoted is None or any(_is_read_in(unquoted, name) for name in names):
+            raise refusal
     neutral = [
-        "x" if original != value else value for original, value in zip(statement, bound, strict=True)
+        "x" if index in unknown or word != original else word
+        for index, (original, word) in enumerate(zip(statement, bound, strict=True))
     ]
-    return _is_ref_free_gh(neutral)
+    if neutral != list(bound) and not _is_ref_free_gh(neutral):
+        raise refusal
+    return neutral if unknown else list(bound)
+
+
+def _names_in(read: re.Match[str]) -> list[str]:
+    """The variable names an expansion match refers to (a special parameter names itself)."""
+    body = read.group(1)
+    return re.findall(r"\w+", body) or [body]
 
 
 def _is_ref_free_gh(statement: Sequence[str]) -> bool:
@@ -1357,7 +1401,8 @@ def _judge_statements(
     refusal = _non_canonical(reason, *_words_kind(words))
     if _pipes_into_a_program(words):
         raise refusal
-    bindings = _loop_bindings(steps, text)
+    unquoted = _unquoted_expansions(text)
+    bindings = _loop_bindings(steps, unquoted)
     for step in steps:
         statement = _without_leading_keywords(step.words)
         if not statement:
@@ -1369,9 +1414,8 @@ def _judge_statements(
             continue
         if head == _GH:
             for bound in _bound_words(statement, bindings):
-                if bound != statement and not _only_the_endpoint_is_bound(statement, bound):
-                    raise refusal
-                _require_harmless(bound, refusal)
+                swapped = _without_unknown_words(statement, bound, unquoted, refusal)
+                _require_harmless(swapped, refusal)
         elif _GH_TOKEN.search(" ".join(statement)) or _has_gh_word(statement):
             raise refusal
     return []

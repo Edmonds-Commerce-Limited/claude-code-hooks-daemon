@@ -96,6 +96,33 @@ def test_a_quoted_loop_value_in_a_writing_call_is_still_refused() -> None:
     assert names_a_gh_delete('for n in 1 2; do gh api -X "$n" "repos/o/r/pulls/1"; done') is True
 
 
+_ASSIGNED = "m='-H x -X DELETE'; "
+
+
+@pytest.mark.parametrize("before", ["", "IFS=-; "])
+def test_an_unquoted_plain_variable_in_an_option_value_is_refused(before: str) -> None:
+    command = f"{_ASSIGNED}{before}gh api repos/o/r/pulls/1 -H a:$m"
+    assert names_a_gh_delete(command) is True
+
+
+def test_a_double_quoted_plain_variable_in_a_method_is_refused() -> None:
+    assert names_a_gh_delete(f'{_ASSIGNED}gh api -X "$m" repos/o/r/pulls/1') is True
+
+
+def test_a_double_quoted_plain_variable_in_an_option_value_is_a_plain_get() -> None:
+    assert names_a_gh_delete(f'{_ASSIGNED}gh api repos/o/r/pulls/1 -H "a:$m"') is False
+
+
+def test_a_quote_inside_a_comment_does_not_make_a_later_read_look_quoted() -> None:
+    command = "for n in 1 2; do # a \" quote\n gh api repos/o/r/pulls/$n; done; echo \""
+    assert names_a_gh_delete(command) is True
+
+
+def test_a_comment_makes_the_quoting_untrusted_so_any_expansion_is_refused() -> None:
+    command = 'for n in 1 2; do # note\n gh api "repos/o/r/pulls/$n"; done'
+    assert names_a_gh_delete(command) is True
+
+
 def test_a_quoted_loop_value_in_a_verb_is_refused() -> None:
     assert names_a_gh_delete('for n in view; do gh pr "$n" 5 -d; done') is True
 
