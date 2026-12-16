@@ -8679,11 +8679,13 @@ EXECUTION_STEERING_ASSIGNMENTS: Final[tuple[tuple[str, str], ...]] = (
     # Interpreter options and module paths load or run code before the program.
     (r"PYTHON\w*|PERL\w*|RUBY\w*|NODE_OPTIONS", "the interpreter loads or runs code from this"),
     # Ansible: a config file can set anything; plugin, library, module, role and
-    # collection paths load code; an inventory can be a script that runs; the
-    # vault names choose another password source.
+    # collection paths (and ANSIBLE_HOME, their default root) load code; an
+    # inventory can be a script that runs; the ssh and become executables choose
+    # a program; the vault and password-file names choose another secret source.
     (
         r"ANSIBLE_CONFIG|ANSIBLE_\w*_PLUGINS|ANSIBLE_LIBRARY|ANSIBLE_MODULE_UTILS"
-        r"|ANSIBLE_ROLES_PATH|ANSIBLE_COLLECTIONS_PATHS?|ANSIBLE_INVENTORY"
+        r"|ANSIBLE_ROLES_PATH|ANSIBLE_COLLECTIONS_PATHS?|ANSIBLE_INVENTORY|ANSIBLE_HOME"
+        r"|ANSIBLE_SSH_EXECUTABLE|ANSIBLE_BECOME_EXE"
         r"|ANSIBLE_\w*PASSWORD_FILE|ANSIBLE_VAULT_ID\w*",
         "ansible loads code or reads another secret from this",
     ),
@@ -8694,6 +8696,8 @@ EXECUTION_STEERING_ASSIGNMENTS: Final[tuple[tuple[str, str], ...]] = (
 #: separator and process-substitution checks, and such a character would hide a second
 #: command (``A=1;head<F consumer ...``) from them. Only blanks separate the words:
 #: a newline is a separator, so an assignment on a line of its own is never looked past.
+#: A change to what counts as a plain value here should be weighed against
+#: ``_PLAIN_LEADING_ASSIGNMENTS`` too, and the other way round.
 _INERT_LEADING_ASSIGNMENTS: Final = re.compile(
     r"""\A[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s"'$`\\;&|<>()]*+[ \t]++)+"""
 )
@@ -8768,7 +8772,8 @@ def is_exempt_invocation(
 
     A leading ``time`` or ``!`` is looked past (Plan 00422 N25): neither
     changes which command runs or what it reads. So are leading plain
-    ``NAME=value`` assignments (GitHub #728), unless a name can steer what runs
+    ``NAME=value`` assignments (GitHub #728), in any order with ``time`` and
+    ``!``, unless a name can steer what runs
     (``EXECUTION_STEERING_ASSIGNMENTS``) or a value is a protected path
     (:func:`_without_plain_leading_assignments`). ``then``, ``do`` and the
     other compound-only reserved words are NOT, so a fragment of a compound
@@ -8783,10 +8788,14 @@ def is_exempt_invocation(
     if not stripped:
         return False
     stripped = _strip_leading_cd(stripped, patterns) or stripped
-    unassigned = _without_plain_leading_assignments(stripped, patterns)
-    if unassigned is None:
-        return False
-    stripped = strip_transparent_reserved_words(unassigned)
+    while True:
+        unassigned = _without_plain_leading_assignments(stripped, patterns)
+        if unassigned is None:
+            return False
+        unwrapped = strip_transparent_reserved_words(unassigned)
+        if unwrapped == stripped:
+            break
+        stripped = unwrapped
     if _PROCESS_SUBSTITUTION in stripped:
         return False
     if any(separator in stripped for separator in _COMMAND_SEPARATORS):

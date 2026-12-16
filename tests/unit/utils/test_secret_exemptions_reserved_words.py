@@ -107,6 +107,26 @@ class TestLeadingAssignmentsAreTransparent:
     def test_a_non_exempt_command_stays_denied(self, prefix: str, command: str) -> None:
         assert sfm.is_exempt_invocation(prefix + command, _CONSUMERS) is False
 
+    @pytest.mark.parametrize(
+        "prefix",
+        ["time A=1 ", "! A=1 ", "A=1 time ", "time A=1 ! B=2 "],
+        ids=["time-first", "bang-first", "assignment-first", "interleaved"],
+    )
+    @pytest.mark.parametrize("command", _EXEMPT)
+    def test_time_bang_and_assignments_compose_in_any_order(
+        self, prefix: str, command: str
+    ) -> None:
+        """Review of #744: the release note says assignments are looked past as these are."""
+        assert sfm.is_exempt_invocation(prefix + command, _CONSUMERS) is True
+
+    def test_git_rm_cached_holds_behind_an_ordinary_assignment(self) -> None:
+        command = f"A=1 git rm --cached {_PASSWORD_FILE}"
+        assert sfm.is_exempt_invocation(command, _CONSUMERS) is True
+
+    def test_git_rm_cached_is_withheld_behind_a_git_steering_assignment(self) -> None:
+        command = f"GIT_DIR=/x git rm --cached {_PASSWORD_FILE}"
+        assert sfm.is_exempt_invocation(command, _CONSUMERS) is False
+
     def test_the_leading_cd_still_composes(self) -> None:
         command = (
             "cd infra && ANSIBLE_WARNINGS_FATAL=0 "
@@ -192,6 +212,9 @@ class TestLeadingAssignmentsAreTransparent:
             "ANSIBLE_COLLECTIONS_PATH=/x ",
             "ANSIBLE_COLLECTIONS_PATHS=/x ",
             "ANSIBLE_INVENTORY=/x ",
+            "ANSIBLE_HOME=/x ",
+            "ANSIBLE_SSH_EXECUTABLE=/x ",
+            "ANSIBLE_BECOME_EXE=/x ",
             "ANSIBLE_WARNINGS_FATAL=0 LD_PRELOAD=/x.so ",
         ],
     )
@@ -204,7 +227,7 @@ class TestLeadingAssignmentsAreTransparent:
 
     @pytest.mark.parametrize(
         "prefix",
-        ['X="$(id)" ', "X=$HOME ", "X=`id` ", "X='a' ", 'X="a" ', "X=a\\ b "],
+        ['X="$(id)" ', "X=$HOME ", "X=`id` ", "X='a' ", 'X="a" ', "X=a\\ "],
         ids=["substitution", "expansion", "backtick", "single-quoted", "double-quoted", "backslash"],
     )
     def test_an_assignment_that_is_not_plain_withholds_the_exemption(self, prefix: str) -> None:
