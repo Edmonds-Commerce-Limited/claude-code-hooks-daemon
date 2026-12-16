@@ -130,6 +130,8 @@ class TestRequesterRefusal:
 
     def test_a_worker_may_request_a_remote_only_branch_with_no_record(self, repo: Path) -> None:
         """The record lives with the local branch, so a remote-only branch has none."""
+        head = _git(repo, "rev-parse", "HEAD").strip()
+        _git(repo, "update-ref", "refs/remotes/origin/gone", head)
         assert (
             removal.requester_refusal(repo, "gone", session_id="s1", seat=_seat("worker")) is None
         )

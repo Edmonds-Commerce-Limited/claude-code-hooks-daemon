@@ -358,7 +358,8 @@ SKIPPED_ROUTES: dict[str, str] = {}
 #: (rule, route) pairs whose non-zero exit is the expected refusal on this repository, with
 #: why. Such a route is still checked to have lost and published nothing; every other daemon
 #: route must exit 0.
-#: The seat following the fix lines: a worker in one team, so only its own branches are its to vote on.
+#: The seat following the fix lines: a worker in one team, so it may vote on its own branches and
+#: on branches with no creator record, never on a branch recorded to another seat.
 _WORKER_SEAT = SeatContext(
     SeatState.RESOLVED, ProbeReason.RESOLVED, (TeamSeat("t", RoleKind.DECLARED, "worker"),)
 )
