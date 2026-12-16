@@ -50,17 +50,19 @@ def _git_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def _build_repo(tmp_path: Path, *, lock_committed: bool, ignore: str) -> Path:
     """``main`` with a Composer manifest, plus a merged linked worktree holding nothing."""
     path = tmp_path / "repo"
     (path / "bin").mkdir(parents=True)
     _git(path, "init", "-b", "main")
-    (path / ".gitignore").write_text(_IGNORE, encoding="utf-8")
+    (path / ".gitignore").write_text(ignore, encoding="utf-8")
     (path / "composer.json").write_text(_COMPOSER_JSON, encoding="utf-8")
-    (path / "composer.lock").write_text(_COMPOSER_LOCK, encoding="utf-8")
     (path / "bin" / "console").write_text("#!/usr/bin/env php\n", encoding="utf-8")
-    _git(path, "add", ".gitignore", "composer.json", "composer.lock", "bin/console")
+    tracked = [".gitignore", "composer.json", "bin/console"]
+    if lock_committed:
+        (path / "composer.lock").write_text(_COMPOSER_LOCK, encoding="utf-8")
+        tracked.append("composer.lock")
+    _git(path, "add", *tracked)
     _git(path, "commit", "-m", "Initial commit")
     worktree = _worktree(path)
     _git(path, "worktree", "add", "-b", _NAME, str(worktree))
@@ -74,6 +76,30 @@ def repo(tmp_path: Path) -> Path:
     _git(path, "push", "--quiet", "origin", "main")
     _git(path, "fetch", "--quiet", "origin")
     return path
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    return _build_repo(tmp_path, lock_committed=True, ignore=_IGNORE)
+
+
+@pytest.fixture
+def repo_ignoring_the_lock(tmp_path: Path) -> Path:
+    return _build_repo(tmp_path, lock_committed=False, ignore=f"{_IGNORE}composer.lock\n")
+
+
+@pytest.fixture
+def repo_without_the_lock(tmp_path: Path) -> Path:
+    return _build_repo(tmp_path, lock_committed=False, ignore=_IGNORE)
+
+
+def _exclude_locally(repo: Path, *patterns: str) -> None:
+    """Add ignore rules that only this clone sees (``info/exclude``)."""
+    exclude = Path(
+        _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude").strip()
+    )
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("\n".join(patterns) + "\n", encoding="utf-8")
 
 
 def _worktree(repo: Path) -> Path:
@@ -198,3 +224,67 @@ def test_scratch_inside_its_ttl_keeps_the_worktree(
     _put(_worktree(repo), f"{_SESSION}/notes.md", "fresh\n")
     _assert_kept(repo, capsys, "untracked/scratch/")
     assert (_worktree(repo) / _SESSION / "notes.md").exists()
+
+
+def test_a_venv_made_in_place_beside_a_note_keeps_the_worktree(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worktree = _worktree(repo)
+    _put(worktree, "untracked/mywork/pyvenv.cfg", "home = /usr/bin\n")
+    _put(worktree, "untracked/mywork/bin/python")
+    note = _put(worktree, "untracked/mywork/analysis.md", "findings\n")
+    _assert_kept(repo, capsys, "untracked/mywork/")
+    assert note.read_text(encoding="utf-8") == "findings\n"
+
+
+def test_build_and_dist_count_only_at_the_top_level(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worktree = _worktree(repo)
+    _exclude_locally(repo, "build/", "dist/")
+    _put(worktree, "src/build/generated.py")
+    _put(worktree, "pkg/dist/notes.txt")
+    _assert_kept(repo, capsys, "src/build/")
+    assert (worktree / "pkg/dist/notes.txt").exists()
+
+
+@pytest.mark.parametrize("fixture", ["repo_ignoring_the_lock", "repo_without_the_lock"])
+def test_an_uncommitted_lock_file_reaps_no_composer_output(
+    fixture: str, request: pytest.FixtureRequest, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The proxies are named by a COMMITTED lock only; an ignored or untracked one is not that."""
+    repo = request.getfixturevalue(fixture)
+    worktree = _worktree(repo)
+    _put(worktree, "composer.lock", _COMPOSER_LOCK)
+    _put(worktree, "bin/phpunit", "#!/usr/bin/env php\n")
+    _assert_kept(repo, capsys, "composer.lock")
+    assert (worktree / "bin/phpunit").exists()
+
+
+def test_a_cache_symlink_is_unlinked_and_its_target_is_untouched(
+    repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside-cache"
+    kept = _put(outside, "keep.txt", "not the worktree's\n")
+    _exclude_locally(repo, ".ruff_cache")
+    (_worktree(repo) / ".ruff_cache").symlink_to(outside, target_is_directory=True)
+    _assert_reaped(repo, capsys)
+    assert kept.read_text(encoding="utf-8") == "not the worktree's\n"
+
+
+def test_composer_proxies_installed_as_symlinks_are_judged_by_name(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worktree = _worktree(repo)
+    _put(worktree, "vendor/phpunit/phpunit/phpunit")
+    (worktree / "bin/phpunit").symlink_to("../vendor/phpunit/phpunit/phpunit")
+    _assert_reaped(repo, capsys)
+
+
+def test_a_symlink_in_the_bin_dir_the_lock_does_not_name_keeps_the_worktree(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worktree = _worktree(repo)
+    (worktree / "bin/mine").symlink_to("/usr/bin/env")
+    _assert_kept(repo, capsys, "bin/mine")
+    assert (worktree / "bin/mine").is_symlink()

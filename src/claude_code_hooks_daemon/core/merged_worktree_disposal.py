@@ -85,6 +85,10 @@ _UNTRACKED_DIR: Final[str] = "untracked"
 _VENV_STORE_PREFIX: Final[str] = "venv-"
 #: A directory holding this file is a virtual environment, by its own marker.
 _VENV_MARKER: Final[str] = "pyvenv.cfg"
+#: The top-level entries a virtual environment holds; anything else beside them is work.
+_VENV_LAYOUT: Final[frozenset[str]] = frozenset(
+    {_VENV_MARKER, "bin", "lib", "lib64", "include", "share", "Scripts"}
+)
 #: PHPUnit's result cache, written into whichever directory it is run from.
 _PHPUNIT_RESULT_CACHE: Final[str] = ".phpunit.result.cache"
 _COMPOSER_LOCK_SECTIONS: Final[tuple[str, ...]] = ("packages", "packages-dev")
@@ -119,6 +123,7 @@ def _is_composer_output(worktree: Path, relative: str, is_dir: bool) -> bool:
     basename of the lock's packages, or PHPUnit's result cache; a committed file there is
     tracked, so a removal cannot lose it.
     """
+    target = worktree / relative
     manifest, lock = worktree / "composer.json", worktree / "composer.lock"
     if not (manifest.is_file() and lock.is_file()):
         return False
@@ -130,10 +135,16 @@ def _is_composer_output(worktree: Path, relative: str, is_dir: bool) -> bool:
             _LOG, exc, reason=f"{worktree}: the Composer files are unreadable, so none is judged"
         )
         return False
-    if is_dir:
-        return relative in (vendor, bin_dir)
+    if is_dir and relative in (vendor, bin_dir):
+        return True
     parent, _, name = relative.rpartition("/")
-    return parent == bin_dir and (name in proxies or name == _PHPUNIT_RESULT_CACHE)
+    # A proxy may be a file or a symlink, judged by its name and never followed.
+    holds_files = target.is_symlink() or not target.is_dir()
+    return (
+        parent == bin_dir
+        and holds_files
+        and (name in proxies or name == _PHPUNIT_RESULT_CACHE)
+    )
 
 
 def builtin_regenerable(worktree: Path, entry: str) -> bool:
@@ -160,8 +171,24 @@ def builtin_regenerable(worktree: Path, entry: str) -> bool:
     return (
         len(parts) == 2
         and parts[0] == _UNTRACKED_DIR
-        and (name.startswith(_VENV_STORE_PREFIX) or (target / _VENV_MARKER).is_file())
+        and (name.startswith(_VENV_STORE_PREFIX) or _is_pure_venv(target))
     )
+
+
+def _is_pure_venv(directory: Path) -> bool:
+    """True when ``directory`` holds ``pyvenv.cfg`` and nothing but virtual-environment layout.
+
+    A venv made in place beside real files is not a venv store: those files are work.
+    """
+    if directory.is_symlink() or not (directory / _VENV_MARKER).is_file():
+        return False
+    try:
+        return all(each.name in _VENV_LAYOUT for each in directory.iterdir())
+    except OSError as exc:
+        log_and_continue(
+            _LOG, exc, reason=f"{directory}: unreadable, so it is not judged a virtual environment"
+        )
+        return False
 
 
 def _regenerable_entries(worktree: Path, entry: str) -> list[str]:
@@ -296,8 +323,9 @@ def _delete_regenerable(
     paths); anything else keeps it untouched. Files go first, then directories deepest first.
 
     The O10 gate (``removal_blockers``) is read again here: a blocker that is not one of the
-    planned directories (a tracked change, a leftover that appeared since the verdict, a git
-    failure) keeps every plan untouched.
+    planned directories (a tracked change, a leftover that is not regenerable, a git failure)
+    keeps every plan untouched. A regenerable entry that appeared since the verdict is not
+    planned, so it is left unscanned and undeleted.
     """
     from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers
 
