@@ -60,9 +60,11 @@ from claude_code_hooks_daemon.constants.branch_guard import JUST_STARTED_FLOOR_S
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_cleanup import policy_refusal
 from claude_code_hooks_daemon.core.branch_delete_decision import (
+    HOLDER_TIER,
     DeleteDecision,
     Scope,
     decide_deletions,
+    declared_line_holder,
     has_no_remote,
     live_heads,
     standard_refusals,
@@ -262,6 +264,9 @@ class LandedProof:
 #: The proof for a branch name, or None when nothing proves it.
 LandedFn = Callable[[str], "LandedProof | None"]
 
+#: The proof for a commit of a worktree with no branch, or None when nothing proves it.
+LandedTipFn = Callable[[str], "LandedProof | None"]
+
 
 def proof_base_ref(
     repo_root: Path, base_branch: str, *, remote: str, run_fn: RunGit = run_git
@@ -324,9 +329,6 @@ def live_base_ref(
     return tip if known.returncode == 0 else None
 
 
-#: The :attr:`DeleteDecision.proof` of a branch held by a remote branch (a declared line here).
-_HOLDER_TIER: Final[str] = "holder"
-
 #: Deletes a branch and returns None, or returns the reason it was kept.
 DeleteBranchFn = Callable[[Path, str], "str | None"]
 
@@ -358,6 +360,67 @@ def decided_branch_delete(repo_root: Path, branch: str) -> str | None:
     return delete_local_branch(repo_root, branch, decision.tip)
 
 
+def default_of_targets(targets: Sequence[str], remote: str) -> str:
+    """The default branch name a proof's targets end in (the last target, without its remote)."""
+    return targets[-1].removeprefix(f"refs/remotes/{remote}/")
+
+
+def landed_tip_proof_fn(
+    repo_root: Path,
+    targets: Sequence[str],
+    *,
+    config: BranchesConfig | None = None,
+    live_heads_fn: LiveHeadsFn | None = None,
+) -> LandedTipFn:
+    """A :data:`LandedTipFn`: a branchless commit held by a pushed, declared integration line.
+
+    A detached worktree has no branch for the delete decision to judge, so its commit is
+    proven the way a checked-out branch is (owner ruling Q33): a live, up-to-date remote
+    branch matching ``branches.integration_lines`` contains it. The remote is read through
+    ``live_heads_fn``; one that cannot be read, or a git failure, proves nothing (logged).
+
+    Raises:
+        ValueError: ``targets`` is empty.
+    """
+    if not targets:
+        raise ValueError("landed_tip_proof_fn needs at least one target ref")
+    branches = config or Config.load_or_default(Config.project_config_path(repo_root)).branches
+    read_live = live_heads_fn if live_heads_fn is not None else LiveReads(repo_root)
+
+    def landed(tip: str) -> LandedProof | None:
+        live = read_live(branches.remote)
+        if live is None:
+            logger.warning(
+                "worktree-reap: the remote %s could not be read live, so commit %s is "
+                "unproven and its worktree is kept",
+                branches.remote,
+                tip,
+            )
+            return None
+        try:
+            holder = declared_line_holder(repo_root, branches, tip, live)
+        except GIT_COMMAND_ERRORS as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=(
+                    f"worktree-reap: the declared-line holder search for {tip} failed, so it "
+                    "stays unproven and the worktree is kept"
+                ),
+            )
+            return None
+        if holder is None:
+            return None
+        return LandedProof(
+            tier=HOLDER_TIER,
+            detail=f"held by the live remote branch {holder}",
+            tip=tip,
+            targets=tuple(targets),
+        )
+
+    return landed
+
+
 def landed_proof_fn(
     repo_root: Path,
     targets: Sequence[str],
@@ -381,7 +444,7 @@ def landed_proof_fn(
     if not targets:
         raise ValueError("landed_proof_fn needs at least one target ref")
     branches = config or Config.load_or_default(Config.project_config_path(repo_root)).branches
-    default = targets[-1].removeprefix(f"refs/remotes/{branches.remote}/")
+    default = default_of_targets(targets, branches.remote)
     refusals = standard_refusals(repo_root, remote=branches.remote)
     read_live = live_heads_fn if live_heads_fn is not None else LiveReads(repo_root)
 
@@ -392,6 +455,12 @@ def landed_proof_fn(
         local_only = has_no_remote(repo_root)
         live = None if local_only else read_live(branches.remote)
         if live is None and not local_only:
+            logger.warning(
+                "worktree-reap: the remote %s could not be read live, so %s is unproven "
+                "and its worktree is kept",
+                branches.remote,
+                branch,
+            )
             return None
         try:
             decision = decide_deletions(
@@ -788,12 +857,15 @@ def collect_worktree_states(
     process_cwds_fn: ProcessCwdsFn = default_process_cwds,
     age_fn: WorktreeAgeFn = default_worktree_age,
     landed_fn: LandedFn | None = None,
+    landed_tip_fn: LandedTipFn | None = None,
     live_heads_fn: LiveHeadsFn | None = None,
 ) -> tuple[WorktreeState, ...]:
     """Read each agent worktree's state from git, `/proc` and the filesystem.
 
     ``landed_fn`` (see :func:`landed_proof_fn`) is asked only for a branch with
     commits ahead of the base or patches git cherry cannot find; None asks nothing.
+    ``landed_tip_fn`` (see :func:`landed_tip_proof_fn`) is asked the same of a detached
+    worktree, by its commit, since it has no branch to ask about.
 
     A ``base_branch`` that is a remote-tracking ref is replaced, for the counts and
     ``git cherry``, by the commit the remote reports for that branch NOW
@@ -860,6 +932,13 @@ def collect_worktree_states(
             ahead = _count(run_fn(path, "rev-list", "--count", f"{judged_base}..HEAD"))
             unlanded = _unlanded(run_fn(path, "cherry", judged_base, "HEAD"))
         diverged = ahead != 0 or unlanded != 0
+        tip = head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None
+        landed: LandedProof | None = None
+        if diverged and judged_base is not None:
+            if entry.branch is not None and landed_fn is not None:
+                landed = landed_fn(entry.branch)
+            elif entry.branch is None and landed_tip_fn is not None and tip is not None:
+                landed = landed_tip_fn(tip)
         states.append(
             WorktreeState(
                 name=path.name,
@@ -870,7 +949,7 @@ def collect_worktree_states(
                 unlanded_patches=unlanded,
                 live_process_pids=live_pids_under(path, process_cwds),
                 age_seconds=age_fn(path),
-                tip=head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None,
+                tip=tip,
                 # Two checks cover each other: --all counts this worktree's own HEAD as a
                 # holder, so a reflog-only commit below it reads as held, but <base>..HEAD
                 # (ahead) still sees it; the reflog check catches what HEAD has left.
@@ -879,14 +958,7 @@ def collect_worktree_states(
                     if entry.branch is None
                     else ""
                 ),
-                landed=(
-                    landed_fn(entry.branch)
-                    if landed_fn is not None
-                    and entry.branch is not None
-                    and diverged
-                    and judged_base is not None
-                    else None
-                ),
+                landed=landed,
                 base_unread=judged_base is None,
             )
         )
@@ -1146,7 +1218,7 @@ def _delete_held_branch(
     branch = state.branch or ""
     kept = f"removed {state.path}{audit}, but kept the branch {branch}"
     live = live_heads_fn(branches.remote)
-    default = landed.targets[-1].removeprefix(f"refs/remotes/{branches.remote}/")
+    default = default_of_targets(landed.targets, branches.remote)
     if live is None:
         return ReapOutcome(
             state.name,
@@ -1172,7 +1244,7 @@ def _delete_held_branch(
     if (
         decision is None
         or not decision.allowed
-        or decision.proof != _HOLDER_TIER
+        or decision.proof != HOLDER_TIER
         or decision.tip != landed.tip
     ):
         reason = (decision.refusal if decision else None) or (
@@ -1215,7 +1287,7 @@ def _delete_landed_branch(
     """
     branch = state.branch or ""
     kept = f"removed {state.path}{audit}, but kept the branch {branch}"
-    if landed.tier == _HOLDER_TIER:
+    if landed.tier == HOLDER_TIER:
         return _delete_held_branch(repo_root, state, landed, audit, branches, live_heads_fn)
     try:
         report = delete_branches(

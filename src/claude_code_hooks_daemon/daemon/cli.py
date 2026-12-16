@@ -12137,6 +12137,7 @@ def cmd_worktree_reap(
         default_process_cwds,
         default_worktree_age,
         landed_proof_fn,
+        landed_tip_proof_fn,
         proof_base_ref,
         prune_branch,
         reap_refusal_reason,
@@ -12181,6 +12182,11 @@ def cmd_worktree_reap(
     landed_fn = landed_proof_fn(
         repo_root, tuple(dict.fromkeys((proof_base, base_branch))), live_heads_fn=live_reads
     )
+    landed_tip_fn = landed_tip_proof_fn(
+        repo_root,
+        tuple(dict.fromkeys((proof_base, base_branch))),
+        live_heads_fn=live_reads,
+    )
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
@@ -12207,6 +12213,7 @@ def cmd_worktree_reap(
             proof_base,
             run_fn=git,
             landed_fn=landed_fn,
+            landed_tip_fn=landed_tip_fn,
             live_heads_fn=live_reads,
             age_fn=age_fn if age_fn is not None else default_worktree_age,
             process_cwds_fn=(

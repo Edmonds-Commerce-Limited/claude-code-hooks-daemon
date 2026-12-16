@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 #: Release lines are never a candidate, and may hold work for a remote delete.
 RELEASE_GLOB: Final[str] = "release/*"
 _TRACKING: Final[str] = "refs/remotes/"
+#: The :attr:`DeleteDecision.proof` of a tip held by a live remote branch.
+HOLDER_TIER: Final[str] = "holder"
 TAGS_PREFIX: Final[str] = "refs/tags/"
 
 
@@ -580,7 +582,7 @@ def _decide_one(
                 tip,
             )
         if found is not None:
-            proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
+            proof, holder, holder_tip = HOLDER_TIER, found, tracking[f"{prefix}{found}"]
     if proof is None and until_merged is not None:
         return _refuse(name, f"{name} {until_merged}", tip)
     held: _Held | None = None
@@ -699,6 +701,35 @@ def _holder(
             continue
         return holder
     return None
+
+
+def declared_line_holder(
+    repo: Path, config: BranchesConfig, tip: str, live_tips: Mapping[str, str]
+) -> str | None:
+    """The pushed, declared integration line that holds ``tip``, for a tip with no branch.
+
+    A detached worktree has no branch name to decide on, so its commit is asked of the
+    same durable holder a checked-out branch needs (owner ruling Q33): a remote branch
+    matching ``config.integration_lines`` that contains ``tip`` and whose tracking ref
+    is the live remote tip. An ordinary branch never counts. None when none holds it
+    or git cannot list the refs.
+    """
+    prefix = f"{_TRACKING}{config.remote}/"
+    tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
+    if tracking is None:
+        return None
+    return _holder(
+        repo,
+        config,
+        "",
+        tip,
+        Scope.LOCAL,
+        prefix,
+        (),
+        tracking,
+        live_tips,
+        lines=config.integration_lines,
+    )
 
 
 #: The most surviving refs one branch is compared against; a branch not covered by these
