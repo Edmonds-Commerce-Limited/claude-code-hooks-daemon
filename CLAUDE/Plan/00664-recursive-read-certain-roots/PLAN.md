@@ -1,4 +1,4 @@
-# Plan 00664: Recursive-read guard denies roots it cannot resolve with certainty
+# Plan 00664: Recursive-read guard warns on roots it cannot place
 
 **Status**: Not Started
 **Created**: 2026-12-12
@@ -9,49 +9,78 @@
 
 ## Overview
 
-The secret-file guard judges recursive reads (a recursive grep, a link-following find, a recursive archive and similar) by working out where each read starts and what it can reach. #676 made that resolution stricter: a read root the guard cannot place with certainty is now denied, with a message saying how to rephrase. That rule does not yet cover every way a command can build or hide a read root.
+The secret-file guard judges recursive reads in Bash command text (a recursive grep or rg, a find, a recursive listing and similar) by working out where each read starts and what it can reach. Today some ways of building or hiding a read root make the guard leave that read out silently: no deny, and no warning either.
 
-This plan extends the same rule across the guard: wherever the guard cannot resolve a recursive read's root, or the directory it runs in, with certainty, it denies rather than leaves the read out. A false deny costs an agent one rephrase. A read left out is allowed, so it costs the protection.
+This plan closes those gaps under the standing owner rule for the secret guard: it never fails closed. It denies only on a positive finding, and on doubt it allows the call with a loud advisory saying what was not checked (owner ruling A1, Plan 00483; `CLAUDE/ARCHITECTURE.md`, "What this ruling does not change"; the `secret_file_guard.py` module docstring, "Deny only on a positive finding"). So:
 
-Held until after the v3.80.0 release. The working list of cases is kept privately by the team coordinator and is not reproduced here.
+- A recursive read whose root the guard places, and which holds or reaches a protected file according to the protected-file index, is denied.
+- A recursive read whose root, or working directory, the guard cannot place gets a WARNING naming what was not checked. It is never denied.
+- No recursive read is left out without one of those two outcomes.
+
+The commit gate still scans what reaches git, so an unplaceable read stays covered there.
+
+## Scope
+
+- In scope: recursive reads in Bash command text.
+- Out of scope: `Write`/`Edit` content. That branch already only warns on words it cannot place, which matches the rule above.
 
 ## Goals
 
-- Every path by which the guard can fail to place a recursive read's root ends in a deny with a rephrase hint, never in the read being skipped.
+- Every way the guard can fail to place a recursive read's root ends in an advisory, never in the read being skipped silently.
+- A placed root that reaches a protected file is denied, however the root was spelt.
 - Plain everyday reads keep today's verdicts: a literal path, a quoted literal path, a plain variable the guard places exactly.
-- Hot path: no new filesystem work for commands with no recursive read.
+- Hot path: no new filesystem work for commands with no recursive read, and no tree walk during a call.
 
 ## Non-Goals
 
-- No full shell interpreter. The guard models what it can model exactly and denies the rest.
-- No change to non-recursive reads, which keep their current judgement.
-- Cases that need a different technique are deferred to a later plan and tracked privately by the coordinator. One needs file identity across a whole tree, and one depends on filesystem behaviour this host cannot exercise. Neither fits a check that judges a command without walking the tree.
-- Programs the agent writes to disk and then runs are out of scope here; they need a write-time defence. The guard judges command text, so it judges script text only when that text is part of the command (an inline body, a heredoc or here-string, or text piped to a shell). A script run from a file keeps today's verdict, like any other program on disk. This item is tracked with the two above.
-- Wider recognition of less common shells, and of programs that run their argument as a shell command, moves to a follow-up plan after the point release. These forms behave the same on main today, and the list has no natural end, so it is better maintained as data than as a growing set of special cases.
+- No full shell interpreter. The guard models what it can model exactly and warns on the rest.
+- No change to non-recursive reads.
+- No new deny for an unplaceable root, now or as a later step; that would break the owner rule.
+- Programs written to disk and then run are not judged here. The guard judges command text, so it judges script text only when that text is part of the command.
+
+## Cases
+
+Tests reference each case by its ID. Every test uses invented paths only. Cases are described by class; no exact command spelling is recorded here.
+
+| ID    | Class                                                                                                | Expected                                 |
+| ----- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| RR-01 | Root is a literal path that reaches a protected file                                                 | Deny                                     |
+| RR-02 | Root is a quoted literal path that reaches a protected file                                          | Deny                                     |
+| RR-03 | Root is a plain variable the guard expands exactly, reaching a protected file                        | Deny                                     |
+| RR-04 | Root is given via a variable the guard cannot expand                                                 | Advisory, allowed                        |
+| RR-05 | Root is produced by a command substitution                                                           | Advisory, allowed                        |
+| RR-06 | Root is reached through a working-directory change the guard cannot place                            | Advisory, allowed                        |
+| RR-07 | Root comes from shell expansion the guard does not model (brace, tilde-user, glob it cannot resolve) | Advisory, allowed                        |
+| RR-08 | Recursive read runs inside a shell body passed as an argument the guard does not unwrap              | Advisory, allowed                        |
+| RR-09 | Recursive read receives its roots on standard input or from a file list                              | Advisory, allowed                        |
+| RR-10 | Protected-file index not built yet, or a cap or deadline reached                                     | Advisory, allowed                        |
+| RR-11 | Literal root that reaches no protected file                                                          | Allowed, no advisory                     |
+| RR-12 | Command with no recursive read                                                                       | Allowed, no advisory, no filesystem work |
 
 ## Tasks
 
-### Phase 1: Find every place a root is left out
+### Phase 1: Find every silent drop
 
-- [ ] ⬜ **Task 1.1**: Audit the recursive-read resolver and the guard for every branch where a read, or its root, is dropped instead of judged. Record the branch list in this plan's private working notes, not in the tracked tree.
+- [ ] ⬜ **Task 1.1**: Audit the recursive-read resolver and the guard for every branch where a read, or its root, is dropped without a deny or an advisory. Map each branch to a case ID above; add a case row for any branch no ID covers.
 
-### Phase 2: Fail closed, test first
+### Phase 2: Test first, then fix
 
-- [ ] ⬜ **Task 2.1**: For each branch, a failing handler-level test with invented paths, then the change that turns "left out" into an uncertain-root deny.
-- [ ] ⬜ **Task 2.2**: Regression cases for the plain everyday reads named in Goals.
+- [ ] ⬜ **Task 2.1**: A failing handler-level test per case ID, named after the ID.
+- [ ] ⬜ **Task 2.2**: Turn each silent drop into an advisory naming what was not checked; keep RR-01 to RR-03 as denies.
+- [ ] ⬜ **Task 2.3**: Revise any #676 resolver assertion that expects a deny for an unplaceable root so it expects an advisory.
 
 ### Phase 3: Review
 
-- [ ] ⬜ **Task 3.1**: An independent security review of the change against the coordinator's private case list, plus a seat-level re-probe.
+- [ ] ⬜ **Task 3.1**: An independent security review of the change against the case table.
 
 ## Success Criteria
 
-- [ ] Every case on the coordinator's private list is denied, shown by tests that use invented paths only.
-- [ ] Every test on main passes, and the whole unit suite passes. The one exception is the resolver assertions added by #676 that expected an unplaceable root to be left out: they change to expect a deny, which is strictly stricter.
+- [ ] All 12 cases RR-01 to RR-12 have a handler-level test carrying the case ID, and each test passes with the expected outcome in the table.
+- [ ] No test expects a deny for a root the guard cannot place.
+- [ ] The whole unit suite passes.
 - [ ] No plain everyday read changes verdict.
 - [ ] The change ships through the pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/release-notes/`.
 
 ## Delivery & Milestones
 
-- Plan filed after #676 merged; held for after v3.80.0.
-- Ships as a point release right after v3.80.0, not in it.
+- Targets the next minor release.
