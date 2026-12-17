@@ -4,8 +4,8 @@ Only known regenerable output (virtual environments, caches, build directories) 
 scratch past its TTL on the sweep's clock go with a merged worktree. Any other ignored
 or untracked path, and any modified tracked file, keeps the worktree and is reported.
 The merge is proved again here, immediately before deleting: the worktree's HEAD must
-be an ancestor of the remote default branch (an integration line is not enough), and a
-worktree on the default or an integration line is never disposed. Deletion is outright
+be an ancestor of the live remote default branch or of the live remote copy of a declared
+integration line, and a worktree on the default or an integration line is never disposed. Deletion is outright
 (never archived) and one event line records the worktree, its size and file count.
 
 Still refused: a nested git repository among the leftovers (a clone's unpushed commits
