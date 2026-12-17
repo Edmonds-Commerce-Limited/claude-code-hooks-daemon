@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/code-mode.md
-fetched_at: '2026-12-15T15:57:31.968266+00:00'
+fetched_at: '2026-12-17T01:13:22.555578+00:00'
 fidelity: converted
-source_sha256: 37ea6e2d05a57ded157c591fa886428b7dc9428a03b25c5ea04f588d904971fd
+source_sha256: d6090828a464829af40c22e4e3b39934cbe65f6efe105ed677d730926cc89c5d
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -62,14 +62,14 @@ Before you turn on Code Mode, check that you can accept these limits:
 * **Long-running code**: unless [code can run in the background](#long-running-code), you wait for it to finish, and it stops after ten minutes
 * **Connectors**: you can't use [file transfers](https://code.claude.com/docs/en/mcp.md#send-files-to-a-connector) to send files
 * **Hooks**: by default, expect a [refused tool call](#tool-call-refused-by-a-hook) when a `PreToolUse` hook doesn't finish, and a [call that can still run](#tool-call-ran-after-a-hook-failed) when the hook fails another way
-* **Unavailable features**: you can't use [Remote Control](https://code.claude.com/docs/en/remote-control.md), [Claude in Chrome](https://code.claude.com/docs/en/chrome.md), or [computer use](https://code.claude.com/docs/en/computer-use.md)
+* **Unavailable features**: you can't use [Remote Control](https://code.claude.com/docs/en/remote-control.md), [Claude in Chrome](https://code.claude.com/docs/en/chrome.md), [computer use](https://code.claude.com/docs/en/computer-use.md), or [MCP events](https://code.claude.com/docs/en/mcp.md#mcp-events)
 * **Moving the session**: you can't move the session to the Desktop app or turn it into a [background session](https://code.claude.com/docs/en/agent-view.md), and `/fork` can't start a background copy
 
 ## Requirements
 
 * **Version**: Claude Code v2.1.323 or later, on either [release channel](https://code.claude.com/docs/en/setup.md#configure-release-channel). An older version starts without Code Mode, with or without the reason `it isn't open to your account yet`
 * **Account or provider**: a Claude subscription, a Console account, or a [cloud provider](https://code.claude.com/docs/en/feature-availability.md#availability-by-model-provider) such as Amazon Bedrock, Google Cloud's Agent Platform, or Microsoft Foundry. With a cloud provider, you need v2.1.331 or later. You can't use Code Mode through a [gateway](https://code.claude.com/docs/en/gateways.md) or with Claude for Government. If you reach a cloud provider with an [Enterprise Admin Console sign-in](https://code.claude.com/docs/en/authentication.md#log-in-to-claude-code), you need Agent Platform, or Amazon Bedrock without the [Mantle endpoint](https://code.claude.com/docs/en/amazon-bedrock.md#use-the-mantle-endpoint)
-* **Organization**: your organization doesn't use the [HIPAA configuration](https://code.claude.com/docs/en/hipaa-setup.md) or [zero data retention](https://code.claude.com/docs/en/zero-data-retention.md)
+* **Organization**: your organization doesn't use the [HIPAA configuration](https://code.claude.com/docs/en/hipaa-setup.md)
 * **Model**: Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, or Fable 5.2. If you select the model by a deployment name or an application inference profile, ask whoever manages that name whether it points to one of these models
 * **Surface**: an interactive `claude` session in a terminal. Code Mode doesn't work with the VS Code panel, the Desktop app, or cloud sessions
 * **Agent teams**: to use Code Mode with [agent teams](https://code.claude.com/docs/en/agent-teams.md) on, you need v2.1.326 or later. Teammates run in Code Mode in the default [in-process display mode](https://code.claude.com/docs/en/agent-teams.md#choose-a-display-mode), and start without it in split panes

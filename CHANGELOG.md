@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.3] - 2026-12-17
+
+_Patch release: four guard fixes (the re-land check, the secret guard, the chmod guard and the branch-creation guard) and one docstring correction. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Fixed
+
+- Re-land guard (`R-GIT-PUSH-RELANDED-TOPIC`): landing a branch's original commits is no longer refused because another branch holds a later copy made with `git cherry-pick -x` that names the original. A copy with no such trailer is still refused, and the refusal now says which way round it may be (Addresses #793).
+- Secret guard: a script that starts by changing to its own directory (`cd "$(dirname "${BASH_SOURCE[0]}")"`, the `$0` spelling in a script with a shebang line, or a `$(cd DIR && pwd)` lookup) is judged with that directory as its base, instead of being refused or only partly judged. A relative path that reaches a protected file is still denied (Addresses #739).
+- `dangerous_permissions` (`R-CHMOD-WORLD-WRITABLE`) judges `chmod` on its mode operand only, so a safe mode on a path that looks like a mode is no longer refused. A world-writable mode is still refused wherever the options place it; a command that cannot be split into words, or whose chmod arguments hold a command substitution, is judged on its whole text as before (Addresses #791).
+- Branch creation guard: a landing branch pushed before it exists locally, with no commits of its own, counts as unstarted work for `branches.unstarted_grace_hours`. Creating its local copy is no longer refused because of that same branch by the merged pool, the open pool or the active-wip ledger. An unreadable remote-tracking reflog is logged instead of swallowed (Addresses #797).
+
+### Changed
+
+- The disposal module docstring now states that a pushed declared integration line also proves a merge (Addresses #794).
+
 ## [3.80.2] - 2026-12-16
 
 _Hotfix release: branch and worktree hygiene fixes found by dogfooding (the removal vote and backlog removals at the cap, refusals that list every valid route, `release/*` declared an integration line, merged worktrees reaped, branch delete, park, sweep and reap wording and proofs, the pre-push landing check, side checkouts mid-merge), shipping with one secret-guard fix (#728). No breaking changes, no config changes, no handlers removed or renamed._

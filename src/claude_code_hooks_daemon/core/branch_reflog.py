@@ -13,6 +13,7 @@ reflog tells the two apart. Two predicates read it, with opposite safe defaults:
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
@@ -21,7 +22,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+
+logger = logging.getLogger(__name__)
 
 #: Reflog subjects that move a branch without adding work of its own: its
 #: creation, a fast-forward onto commits that already exist, a reset, a rename.
@@ -39,6 +43,9 @@ NO_WORK_REFLOG = re.compile(
 #: ``(start)`` and ``(pick)`` entries, a fast-forward, a reset and an unlabelled
 #: ``update-ref`` all leave a young, never-committed branch "unstarted".
 COMMIT_REFLOG = re.compile(r"^((commit|cherry-pick|revert)\b|(merge|pull)\b[^:]*: Merge made by)")
+
+#: Subject prefix of the remote-tracking reflog entry a ``git clone`` writes.
+_CLONE_REFLOG_PREFIX = "clone:"
 
 _SELECTOR_TIME = re.compile(r"@\{(\d+)\}$")
 
@@ -127,14 +134,48 @@ def parse_reflogs(result: GitOutcome | None) -> dict[str, tuple[ReflogEntry, ...
     return {name: tuple(entries) for name, entries in grouped.items()}
 
 
-def loose_ref_mtime(common_dir: Path, name: str) -> int | None:
+def loose_ref_mtime(common_dir: Path, name: str, namespace: str = "heads") -> int | None:
     """When the branch's loose ref file was last written; None for a packed or missing ref.
 
     The age of a branch that has no reflog to read. A ref update rewrites the file, so
-    this is the last update, never earlier than the creation.
+    this is the last update, never earlier than the creation. ``namespace`` is the
+    directory under ``refs/``: ``heads`` for a local branch, ``remotes/<remote>`` for
+    a remote-tracking ref.
     """
     with suppress(OSError):
-        return int((common_dir / "refs" / "heads" / name).stat().st_mtime)
+        return int((common_dir / "refs" / namespace / name).stat().st_mtime)
+    return None
+
+
+def remote_reflog_created(common_dir: Path, remote: str, name: str) -> int | None:
+    """When a remote-tracking ref was first recorded: its own reflog's oldest entry, else None.
+
+    Git writes ``logs/refs/remotes/<remote>/<name>`` when a push or fetch stores the ref,
+    and the file survives ``pack-refs``. An entry that only records a clone says when the
+    clone was made, not when the branch was, so it is skipped. None when there is no such
+    file, no entry is left, or the first qualifying line cannot be read as a reflog entry,
+    so the caller falls back to a coarser age.
+    """
+    path = common_dir / "logs" / "refs" / "remotes" / remote / name
+    if not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"remote-tracking reflog {path} unreadable; ageing the ref by a coarser time",
+        )
+        return None
+    for line in text.split("\n"):
+        head, _, subject = line.partition("\t")
+        if subject.startswith(_CLONE_REFLOG_PREFIX):
+            continue
+        fields = head.split(" ")
+        if len(fields) < 2 or not fields[-2].isdigit():
+            return None
+        return int(fields[-2])
     return None
 
 
