@@ -390,6 +390,31 @@ class TestRelandedCommits:
         _merge(clone, "feature")
         assert _reading(clone).relandings == ()
 
+    def test_the_trailer_is_read_in_the_one_batched_authorship_call(
+        self, clone: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Issue #793: reading a copy's trailer costs no git call of its own per candidate."""
+        from claude_code_hooks_daemon.utils import git_repo, reland_detection
+
+        original = _topic(clone, "feature")
+        run_git(clone, "checkout", "-b", "probe", _DEFAULT)
+        _commit_file(clone, "docs/probe-base.md", "probe base")
+        _committed_after(clone, original, "cherry-pick", "-x", "feature")
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "feature")
+        calls: list[tuple[str, ...]] = []
+
+        def counting(
+            cwd: Path, *args: str, stdin_text: str | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return git_repo.run_git(cwd, *args, stdin_text=stdin_text)
+
+        monkeypatch.setattr(reland_detection, "run_git", counting)
+        assert _reading(clone).relandings == ()
+        assert [a for a in calls if a[:2] == ("log", "-1")] == []
+        assert len([a for a in calls if "--no-walk=unsorted" in a]) == 1
+
     def test_a_later_copy_without_a_trailer_is_refused_as_a_copy_to_retire(
         self, clone: Path
     ) -> None:

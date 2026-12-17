@@ -182,23 +182,27 @@ def _patch_ids(repo: Path, shas: Sequence[str]) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class _Authorship:
-    """A commit's author identity (name, email, raw author date) and its commit time."""
+    """A commit's author identity (name, email, raw author date), commit time and message."""
 
     identity: str
     committed: int
+    message: str
 
 
 def _authorship(repo: Path, shas: Sequence[str]) -> dict[str, _Authorship]:
-    """``{sha: author identity and committer time}`` from ONE ``git log --no-walk``.
+    """``{sha: author identity, committer time and message}`` from ONE ``git log --no-walk``.
 
-    Empty when git cannot answer, so nothing matches: the reading fails open.
+    The message rides in the same call so a ``cherry-pick -x`` trailer needs no git
+    call of its own. Empty when git cannot answer, so nothing matches: the reading
+    fails open.
     """
     result = run_git(
         repo,
         "log",
+        "-z",
         "--no-walk=unsorted",
         "--date=raw",
-        f"--format=%H{_FIELD}%ct{_FIELD}%an{_FIELD}%ae{_FIELD}%ad",
+        f"--format=%H{_FIELD}%ct{_FIELD}%an{_FIELD}%ae{_FIELD}%ad{_FIELD}%B",
         "--stdin",
         stdin_text="".join(f"{sha}\n" for sha in shas),
     )
@@ -206,22 +210,24 @@ def _authorship(repo: Path, shas: Sequence[str]) -> dict[str, _Authorship]:
         logger.debug("reland reading skipped: git log of authors failed: %s", result.stderr.strip())
         return {}
     found: dict[str, _Authorship] = {}
-    for line in result.stdout.splitlines():
-        sha, _, rest = line.partition(_FIELD)
-        committed, _, identity = rest.partition(_FIELD)
-        if committed.isdigit():
-            found[sha] = _Authorship(identity=identity, committed=int(committed))
+    for record in result.stdout.split("\0"):
+        sha, _, rest = record.lstrip("\n").partition(_FIELD)
+        committed, _, rest = rest.partition(_FIELD)
+        parts = rest.split(_FIELD, 3)
+        if committed.isdigit() and len(parts) == 4:
+            found[sha] = _Authorship(
+                identity=_FIELD.join(parts[:3]), committed=int(committed), message=parts[3]
+            )
     return found
 
 
-def _picked_from_trailer(repo: Path, held: str, pushed: str) -> bool:
-    """Whether ``held``'s message records ``git cherry-pick -x`` of ``pushed``."""
-    message = run_git(repo, "log", "-1", "--format=%B", held)
-    return message.returncode == 0 and f"{_PICKED_FROM}{pushed})" in message.stdout
+def _picked_from_trailer(message: str, pushed: str) -> bool:
+    """Whether a commit ``message`` records ``git cherry-pick -x`` of ``pushed``."""
+    return f"{_PICKED_FROM}{pushed})" in message
 
 
 def _copied_from(
-    repo: Path, sha: str, shas: Sequence[str], authors: dict[str, _Authorship]
+    sha: str, shas: Sequence[str], authors: dict[str, _Authorship]
 ) -> tuple[str, bool] | None:
     """The held commit ``sha`` re-lands, and whether it was committed after ``sha``.
 
@@ -242,7 +248,7 @@ def _copied_from(
         if other == sha or held is None or held.identity != pushed.identity:
             continue
         newer = held.committed > pushed.committed
-        if not (newer and _picked_from_trailer(repo, other, sha)):
+        if not (newer and _picked_from_trailer(held.message, sha)):
             return other, newer
     return None
 
@@ -444,7 +450,7 @@ def relanded_commits(
     view = _TipView(repo, tip, base)
     matched: list[tuple[Relanding, list[str]]] = []
     for (sha, _parents, subject, _paths), shas in pairs:
-        found = _copied_from(repo, sha, shas, authors)
+        found = _copied_from(sha, shas, authors)
         if found is None:
             continue
         original, newer = found
