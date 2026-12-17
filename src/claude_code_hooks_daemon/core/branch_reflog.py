@@ -13,6 +13,7 @@ reflog tells the two apart. Two predicates read it, with opposite safe defaults:
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
@@ -21,7 +22,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
+
+logger = logging.getLogger(__name__)
 
 #: Reflog subjects that move a branch without adding work of its own: its
 #: creation, a fast-forward onto commits that already exist, a reset, a rename.
@@ -148,12 +152,21 @@ def remote_reflog_created(common_dir: Path, remote: str, name: str) -> int | Non
     cannot be read as a reflog entry, so the caller falls back to a coarser age.
     """
     path = common_dir / "logs" / "refs" / "remotes" / remote / name
-    with suppress(OSError, UnicodeDecodeError):
+    if not path.is_file():
+        return None
+    try:
         first = path.read_text(encoding="utf-8").split("\n", 1)[0]
-        fields = first.partition("\t")[0].split(" ")
-        if len(fields) >= 2 and fields[-2].isdigit():
-            return int(fields[-2])
-    return None
+    except (OSError, UnicodeDecodeError) as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"remote-tracking reflog {path} unreadable; ageing the ref by a coarser time",
+        )
+        return None
+    fields = first.partition("\t")[0].split(" ")
+    if len(fields) < 2 or not fields[-2].isdigit():
+        return None
+    return int(fields[-2])
 
 
 def worktree_created_at(worktree: Path) -> int | None:
