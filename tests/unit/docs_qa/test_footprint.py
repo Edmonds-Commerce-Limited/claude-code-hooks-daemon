@@ -604,3 +604,83 @@ class TestPinnedFactsModelled:
         assert by_name["scoped.md"].loads == "on-demand"
         assert by_name["scoped.md"].proposable is False
         assert by_name["plain.md"].loads == "launch"
+
+
+class TestUserScopeConfigDir:
+    """User scope is Claude Code's config directory (facts G1-08, G1-09, G3-10; GitHub #799)."""
+
+    @pytest.fixture
+    def home(self, root: Path) -> Path:
+        home = root.parent / "home"
+        _write(home / ".claude" / "CLAUDE.md", "home user\n")
+        _write(home / ".claude" / "rules" / "home-rule.md", "home rule\n")
+        return home
+
+    @pytest.fixture
+    def config(self, root: Path) -> Path:
+        config = root.parent / "config"
+        _write(config / "CLAUDE.md", "config user\n")
+        _write(config / "rules" / "config-rule.md", "config rule\n")
+        return config
+
+    @staticmethod
+    def _user_files(footprint: Footprint) -> set[str]:
+        return {
+            Path(e.path).name
+            for e in footprint.entries
+            if e.role in {"user-claude-md", "user-rule"}
+        }
+
+    def test_without_config_dir_user_scope_is_home_dot_claude(
+        self, root: Path, contract: InstructionsContract, home: Path, config: Path
+    ) -> None:
+        footprint = _measure_with(root, contract)
+        assert self._user_files(footprint) == {"CLAUDE.md", "home-rule.md"}
+        user_md = next(e for e in footprint.entries if e.role == "user-claude-md")
+        assert Path(user_md.path) == (home / ".claude" / "CLAUDE.md").resolve()
+
+    def test_config_dir_files_are_the_user_scope(
+        self, root: Path, contract: InstructionsContract, home: Path, config: Path
+    ) -> None:
+        footprint = _measure_with(root, contract, config_dir=config)
+        assert self._user_files(footprint) == {"CLAUDE.md", "config-rule.md"}
+        user_md = next(e for e in footprint.entries if e.role == "user-claude-md")
+        assert Path(user_md.path) == (config / "CLAUDE.md").resolve()
+        assert user_md.proposable is False
+
+    def test_home_dot_claude_is_not_counted_when_config_dir_is_elsewhere(
+        self, root: Path, contract: InstructionsContract, home: Path, config: Path
+    ) -> None:
+        # G1-09: with CLAUDE_CONFIG_DIR set, ~/.claude files can stop loading.
+        paths = {e.path for e in _measure_with(root, contract, config_dir=config).entries}
+        assert str((home / ".claude" / "CLAUDE.md").resolve()) not in paths
+        assert str((home / ".claude" / "rules" / "home-rule.md").resolve()) not in paths
+
+    def test_home_import_from_config_dir_claude_md_is_still_counted(
+        self, root: Path, contract: InstructionsContract, home: Path, config: Path
+    ) -> None:
+        # G1-09: importing ~/.claude/CLAUDE.md from the config directory keeps it loading.
+        _write(config / "CLAUDE.md", "config user\n@~/.claude/CLAUDE.md\n")
+        paths = {e.path for e in _measure_with(root, contract, config_dir=config).entries}
+        assert str((home / ".claude" / "CLAUDE.md").resolve()) in paths
+
+    def test_a_file_reached_by_two_spellings_is_counted_once(
+        self, root: Path, contract: InstructionsContract, home: Path
+    ) -> None:
+        # The config directory is a symlink to ~/.claude, and its CLAUDE.md also
+        # imports a rule through ~/, so each file is reached under two paths.
+        _write(home / ".claude" / "CLAUDE.md", "home user\n@~/.claude/rules/home-rule.md\n")
+        linked = root.parent / "linked-dot-claude"
+        linked.symlink_to(home / ".claude", target_is_directory=True)
+        paths = [e.path for e in _measure_with(root, contract, config_dir=linked).entries]
+        for name in ("CLAUDE.md", "rules/home-rule.md"):
+            assert paths.count(str((home / ".claude" / name).resolve())) == 1, paths
+
+    def test_rules_symlinked_to_home_rules_are_counted(
+        self, root: Path, contract: InstructionsContract, home: Path
+    ) -> None:
+        # G3-10: a symlink from $CLAUDE_CONFIG_DIR/rules to ~/.claude/rules keeps those rules in use.
+        config = root.parent / "linked-config"
+        config.mkdir()
+        (config / "rules").symlink_to(home / ".claude" / "rules", target_is_directory=True)
+        assert "home-rule.md" in self._user_files(_measure_with(root, contract, config_dir=config))
