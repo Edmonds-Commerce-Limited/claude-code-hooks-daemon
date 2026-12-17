@@ -18,6 +18,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_creation import (
     creation_report,
     creation_verdict,
@@ -234,6 +235,25 @@ class TestCreatingTheLocalCopyOfAPushedFirstLanding:
         _age_remote_ref(repo, LANDING, hours=48)
         report = creation_report(repo, config, LANDING, labels=self._stale_labels(repo))
         assert report.may_create is True
+
+    def test_a_ledger_entry_for_the_landing_is_not_charged_against_its_own_creation(
+        self, repo: Path
+    ) -> None:
+        config = self._pool_at_the_backstop(repo)
+        add_active_wip(repo, LANDING, "seat-a", "landing in progress", remote="origin")
+        report = creation_report(repo, config, LANDING)
+        assert report.may_create is True
+        assert not any(section.refuses for section in report.blockers)
+
+    def test_a_ledger_entry_still_counts_for_another_name(self, repo: Path) -> None:
+        config = self._pool_at_the_backstop(repo)
+        add_active_wip(repo, LANDING, "seat-a", "landing in progress", remote="origin")
+        assert creation_report(repo, config, "fresh").may_create is False
+
+    def test_an_agent_name_is_never_excluded(self, repo: Path) -> None:
+        config = self._pool_at_the_backstop(repo)
+        report = creation_report(repo, config, LANDING, name_is_branch=False)
+        assert report.may_create is False
 
     def test_another_new_branch_is_still_refused_at_the_backstop(self, repo: Path) -> None:
         config = self._pool_at_the_backstop(repo)

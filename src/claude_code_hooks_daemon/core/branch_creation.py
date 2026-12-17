@@ -1469,9 +1469,15 @@ def _pool_groups(
     return _work_groups(work_refs, merged, labels, carried)
 
 
-def _ledger_of(repo: Path, config: BranchesConfig, open_groups: list[_Work]) -> LedgerCharge:
-    """What the active-wip ledger adds to the open count (the local copy; never fatal)."""
-    counted = {name for work in open_groups for name in work.names}
+def _ledger_of(
+    repo: Path, config: BranchesConfig, open_groups: list[_Work], also: Sequence[str] = ()
+) -> LedgerCharge:
+    """What the active-wip ledger adds to the open count (the local copy; never fatal).
+
+    ``also`` names branches counted elsewhere (the branch being created), so a ledger
+    entry for one is not charged a second time.
+    """
+    counted = {name for work in open_groups for name in work.names} | set(also)
     return ledger_charge(repo, config.remote, counted)
 
 
@@ -1629,13 +1635,13 @@ def creation_report(
     )
     # A local copy of work that already exists (a pushed-first branch) adds no open work:
     # the creation is judged on the pool without it, as the merged pool is (#797).
-    groups = [
-        work
-        for work in all_groups
-        if work.pool == Pool.OPEN and not (name_is_branch and new_name in work.names)
-    ]
+    all_open = [work for work in all_groups if work.pool == Pool.OPEN]
+    creating = [new_name] if name_is_branch and new_name else []
+    groups = [work for work in all_open if not (name_is_branch and new_name in work.names)]
     stacks = _open_stacks(repo, config, refs, default, groups)
-    ledger = _ledger_of(repo, config, groups)
+    # The ledger is read against every open group and the new name: an entry for the
+    # branch being created is never charged as an extra.
+    ledger = _ledger_of(repo, config, all_open, creating)
     open_count = charge_streams(stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra)
     # An unreadable ledger leaves the held count unknown: creation fails CLOSED on it.
     ledger_blind = config.wip.mode != "off" and ledger.unreadable
