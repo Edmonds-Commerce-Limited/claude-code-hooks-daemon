@@ -626,7 +626,9 @@ class TestUserScopeConfigDir:
     @staticmethod
     def _user_files(footprint: Footprint) -> set[str]:
         return {
-            Path(e.path).name for e in footprint.entries if e.role in {"user-claude-md", "user-rule"}
+            Path(e.path).name
+            for e in footprint.entries
+            if e.role in {"user-claude-md", "user-rule"}
         }
 
     def test_without_config_dir_user_scope_is_home_dot_claude(
