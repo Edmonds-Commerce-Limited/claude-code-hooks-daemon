@@ -79,7 +79,8 @@ def test_every_pending_callout_is_the_shape_the_release_folds_in(callout: Path) 
     text = callout.read_text(encoding="utf-8")
     title, _, body = text.partition("\n")
     assert title.startswith("# Callout: ") and len(title) > len("# Callout: ")
-    assert _PLAN_LINE.search(body), f"{callout.name}: missing `**Plan**: NNNNN` or `**Plan**: none (GitHub #N)`"
+    plan_forms = "`**Plan**: NNNNN` or `**Plan**: none (GitHub #N)`"
+    assert _PLAN_LINE.search(body), f"{callout.name}: missing {plan_forms}"
     assert _AUDIENCE_LINE.search(body), f"{callout.name}: missing or unknown `**Audience**`"
     prose = body.split("**Audience**", 1)[1].partition("\n")[2].strip()
     assert prose, f"{callout.name}: no sentence after the headers"
