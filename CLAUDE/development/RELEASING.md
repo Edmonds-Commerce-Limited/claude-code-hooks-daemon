@@ -1233,20 +1233,12 @@ end-to-end against a fresh fixture project. Together they catch:
 - Any future bug in `install_version.sh` → `ensure_venv` → `verify_venv` →
   `write-venv-metadata` → daemon-start that produces a non-running daemon.
 
-Run it at `/workspace` with the daemon running the release head, not in the
-release worktree. The live-daemon tests talk to the daemon of the checkout they
-run in, and from a worktree with no daemon of its own they skip, which this gate
-then reports as errors. Before the command, detach `/workspace` at the head CI
-is testing and restart the daemon onto it; afterwards, switch back to `main` and
-restart again:
-
-```bash
-git -C /workspace switch --detach <release head sha>
-/workspace/bin/hooks-daemon restart
-# ... the gate below ...
-git -C /workspace switch main
-/workspace/bin/hooks-daemon restart
-```
+Run it in the release worktree, at the head CI is testing, with that worktree's
+own daemon running. The live-daemon tests talk to the daemon of the checkout they
+run in, and with none running there the gate fails them. Start it first from the
+worktree root (`./bin/hooks-daemon restart`), and resolve the interpreter for
+the worktree rather than for `/workspace`. This leaves the shared checkout and
+its daemon, which other sessions' hooks use, untouched.
 
 Every fix pushed to the release branch makes a new head, and the gate runs
 again on it: a pass on an earlier head does not carry over.
@@ -1256,8 +1248,10 @@ again on it: a pass on an earlier head does not carry over.
 # resolver — never hand-roll a venv path, and never assume the shell exports an
 # interpreter variable (python-var-guidance-exempt: $PYTHON is named here as the
 # banned pattern to warn against — no agent shell ever sets it; Plan 00192).
+# Run from the release worktree's root, after starting its daemon.
+./bin/hooks-daemon restart
 source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python /workspace)"
+PY="$(resolve_venv_python "$PWD")"
 # HOOKS_DAEMON_RELEASE_GATE=1 is the explicit signal blocking_gate_guard.py
 # (tests/acceptance/) requires before it escalates a skip of one of these
 # files to a failure — this IS that release-gate invocation, so it must be
