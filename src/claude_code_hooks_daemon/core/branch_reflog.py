@@ -148,14 +148,12 @@ def remote_reflog_created(common_dir: Path, remote: str, name: str) -> int | Non
     cannot be read as a reflog entry, so the caller falls back to a coarser age.
     """
     path = common_dir / "logs" / "refs" / "remotes" / remote / name
-    try:
+    with suppress(OSError, UnicodeDecodeError):
         first = path.read_text(encoding="utf-8").split("\n", 1)[0]
-    except (OSError, UnicodeDecodeError):
-        return None
-    fields = first.partition("\t")[0].split(" ")
-    if len(fields) < 2 or not fields[-2].isdigit():
-        return None
-    return int(fields[-2])
+        fields = first.partition("\t")[0].split(" ")
+        if len(fields) >= 2 and fields[-2].isdigit():
+            return int(fields[-2])
+    return None
 
 
 def worktree_created_at(worktree: Path) -> int | None:
