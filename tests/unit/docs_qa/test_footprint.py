@@ -664,17 +664,17 @@ class TestUserScopeConfigDir:
         paths = {e.path for e in _measure_with(root, contract, config_dir=config).entries}
         assert str((home / ".claude" / "CLAUDE.md").resolve()) in paths
 
-    def test_config_dir_naming_home_dot_claude_counts_each_file_once(
+    def test_a_file_reached_by_two_spellings_is_counted_once(
         self, root: Path, contract: InstructionsContract, home: Path
     ) -> None:
-        footprint = _measure_with(root, contract, config_dir=home / ".claude")
-        users = [e.path for e in footprint.entries if e.role in {"user-claude-md", "user-rule"}]
-        assert sorted(users) == sorted(
-            {
-                str((home / ".claude" / "CLAUDE.md").resolve()),
-                str((home / ".claude" / "rules" / "home-rule.md").resolve()),
-            }
-        )
+        # The config directory is a symlink to ~/.claude, and its CLAUDE.md also
+        # imports a rule through ~/, so each file is reached under two paths.
+        _write(home / ".claude" / "CLAUDE.md", "home user\n@~/.claude/rules/home-rule.md\n")
+        linked = root.parent / "linked-dot-claude"
+        linked.symlink_to(home / ".claude", target_is_directory=True)
+        paths = [e.path for e in _measure_with(root, contract, config_dir=linked).entries]
+        for name in ("CLAUDE.md", "rules/home-rule.md"):
+            assert paths.count(str((home / ".claude" / name).resolve())) == 1, paths
 
     def test_rules_symlinked_to_home_rules_are_counted(
         self, root: Path, contract: InstructionsContract, home: Path
