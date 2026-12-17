@@ -438,11 +438,13 @@ def _search(head: str) -> _Grammar:
             roles[operands.pop(0)] = (WordRole.MESSAGE, WHY_SEARCH_PATTERN)
         for index in operands:
             roles[index] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
-        for index in range(len(words) - 1):
-            if words[index] in _GREP_PATTERN_FLAGS:
-                roles[index + 1] = (WordRole.MESSAGE, WHY_SEARCH_PATTERN)
-            elif words[index] in _GREP_FILE_FLAGS:
-                roles[index + 1] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
+        # Only the parser knows which `-e` is an option (not an operand after `--`,
+        # not the value of another option), so the value words come from it.
+        for option, index in parsed.value_words:
+            if option in _GREP_PATTERN_FLAGS:
+                roles[index] = (WordRole.MESSAGE, WHY_SEARCH_PATTERN)
+            elif option in _GREP_FILE_FLAGS:
+                roles[index] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
         # A variable may stand only in a file-operand place after the pattern: one
         # that stood where an option or the pattern goes would change the reading.
         pattern_at = min(

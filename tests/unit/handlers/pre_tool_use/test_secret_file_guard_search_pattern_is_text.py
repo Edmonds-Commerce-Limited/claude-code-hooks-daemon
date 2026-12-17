@@ -113,6 +113,44 @@ class TestFileNamesStayJudged:
         command = "awk '" + program.format(path=project.protected) + "' notes/a.txt"
         assert _bash(command, project.root).decision == Decision.DENY
 
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "grep x -- -e '{path}'",
+            "grep x -- -f '{path}'",
+            "grep -r x --exclude-dir -e '{path}'",
+            "grep -r x --exclude -e '{path}'",
+            "rg x -g -e '{path}'",
+            "rg x -g -f '{path}'",
+        ],
+    )
+    def test_dash_e_that_is_not_an_option_leaves_the_next_word_a_file(
+        self, project: Project, template: str
+    ) -> None:
+        command = template.format(path=project.protected)
+        assert _bash(command, project.root).decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "grep x -- -e '{path}'",
+            "grep -r x --exclude-dir -e '{path}'",
+            "rg x -g -e '{path}'",
+        ],
+    )
+    def test_written_script_dash_e_that_is_not_an_option_denies(
+        self, project: Project, template: str
+    ) -> None:
+        script = "#!/usr/bin/env bash\n" + template.format(path=project.protected) + "\n"
+        assert _write(project.root / "check.sh", script).decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command",
+        ["grep -e '{regex}' notes/a.txt", "grep --regexp '{regex}' notes/a.txt"],
+    )
+    def test_real_dash_e_still_makes_its_value_text(self, project: Project, command: str) -> None:
+        assert _bash(command.format(regex=_REGEX), project.root).decision == Decision.ALLOW
+
     def test_awk_program_file_denies(self, project: Project) -> None:
         result = _bash(f"awk -f {project.protected} notes/a.txt", project.root)
         assert result.decision == Decision.DENY
