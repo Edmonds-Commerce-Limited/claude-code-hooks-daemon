@@ -1037,6 +1037,12 @@ committed head:
    `contracts/` or the Claude Code version record, also run
    `tests/unit/docs_qa/test_instructions_contract.py` and the `unit-tooling`
    shard (`scripts/qa/run_test_matrix.py --shard unit-tooling`).
+5. **The pending release notes.**
+   `tests/integration/test_pending_release_notes_holding_area.py` checks
+   every callout in `CLAUDE/UPGRADES/UNRELEASED/release-notes/` against the
+   schema the release folds in. The release preparation moves the callouts
+   out before CI runs, so only a local run on the branch catches a malformed
+   one.
 
 These are targeted runs, not the full local suite: the release pull request's
 CI remains the full gate.
