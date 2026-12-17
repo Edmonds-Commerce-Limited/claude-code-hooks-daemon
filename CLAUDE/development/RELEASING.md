@@ -728,6 +728,12 @@ reader. These are the sentences the commit log cannot supply, so a callout is
 never dropped and never paraphrased down to a changelog line. Step 6 then
 moves the files out; a callout still in the directory after that is an ABORT.
 
+**Check the callouts' shape before folding them in.** Run
+`tests/integration/test_pending_release_notes_holding_area.py` on the release
+branch first. After Step 6 the directory holds only its README, so the release
+pull request's CI never sees a callout; this run is the last check of their
+shape. A failure is fixed in the callout, then the fold goes ahead.
+
 ---
 
 ## Step 6: Move UNRELEASED Post-Upgrade Tasks (BLOCKING)
