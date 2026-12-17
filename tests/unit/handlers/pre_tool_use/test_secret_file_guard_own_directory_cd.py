@@ -137,3 +137,33 @@ def test_a_cd_to_an_unknown_directory_keeps_its_verdict(root: Path) -> None:
     """Unchanged by this fix: a runtime directory, then a relative word, is still refused."""
     content = SHEBANG + 'cd "$dir"\n' + f"cat {_PROTECTED}\n"
     assert _outcome(root, "scripts/run.bash", content) == "deny"
+    assert _outcome(root, "scripts/run.bash", SHEBANG + 'cd "$dir"\nmake -C sub all\n') in {
+        "allow",
+        "warn",
+    }
+
+
+_PROTECTED_DIRECTORY = "conf.sec" + "ret.d"
+
+
+def test_a_query_naming_a_protected_directory_is_still_denied(root: Path) -> None:
+    (root / "scripts" / _PROTECTED_DIRECTORY).mkdir()
+    content = SHEBANG + f'd="$(cd {_PROTECTED_DIRECTORY} && pwd)"\n' + 'cat "$d/notes"\n'
+    assert _outcome(root, "scripts/run.bash", content) == "deny"
+
+
+def test_an_edit_is_judged_like_a_write(root: Path) -> None:
+    target = root / "scripts" / "run.bash"
+    target.write_text(SHEBANG + "echo old\n", encoding="utf-8")
+    hook_input: dict[str, Any] = {
+        "tool_name": "Edit",
+        "tool_input": {
+            "file_path": str(target),
+            "old_string": "echo old\n",
+            "new_string": _ZERO_DIR + f"cat ../{_PROTECTED}\n",
+        },
+        "cwd": str(root),
+    }
+    handler = SecretFileGuardHandler()
+    assert handler.matches(hook_input)
+    assert handler.handle(hook_input).decision is Decision.DENY

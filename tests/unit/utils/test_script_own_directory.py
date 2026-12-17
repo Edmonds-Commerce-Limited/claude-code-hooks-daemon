@@ -34,15 +34,48 @@ _SHEBANG = "#!/usr/bin/env bash\n"
 @pytest.mark.parametrize(
     ("text", "placed"),
     [
-        ('d="$(cd "$DIR" && pwd -P)"\n', 'd="$DIR"\n'),
-        ('d="$(cd conf.d && pwd)"\n', 'd="conf.d"\n'),
-        ("d=\"$(cd 'lib dir' && pwd)\"\n", "d=\"'lib dir'\"\n"),
         ('d="$(cd -- "/opt/app" && pwd)"\n', 'd="/opt/app"\n'),
+        ("d=$(cd /opt/app && pwd -P)\n", "d=/opt/app\n"),
+        ('d="$(cd "$DIR" && pwd -P)"\n', 'd="$DIR"\n'),
+        ('d="$(cd "${DIR}" && pwd)"\n', 'd="${DIR}"\n'),
     ],
 )
-def test_a_pure_cd_and_pwd_query_becomes_the_directory_it_names(text: str, placed: str) -> None:
+def test_a_query_of_an_absolute_plain_directory_becomes_that_directory(
+    text: str, placed: str
+) -> None:
     """The query's directory stays in the text, so the guard still reads its name."""
     assert place_own_directory(text, _PATH) == placed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'd="$(cd "$DIR/sub" && pwd -P)"\n',
+        'd="$(cd conf.d && pwd)"\n',
+        "d=\"$(cd 'lib dir' && pwd)\"\n",
+        'd=$(cd "/opt/my app" && pwd)\n',
+        'd=$(cd "/opt/it\'s" && pwd)\n',
+    ],
+    ids=["variable-path", "relative", "single-quoted", "space", "quote-in-name"],
+)
+def test_any_other_query_is_left_as_written(text: str) -> None:
+    """Relative, variable or oddly spelled directories keep the guard's old judgement."""
+    assert place_own_directory(text, _PATH) == text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "bash <<'EOF'\necho hi\nEOF\n",
+        "bash -c 'echo hi'\n",
+        "sh -c 'echo hi'\n",
+    ],
+    ids=["heredoc", "bash-c", "sh-c"],
+)
+def test_nothing_is_placed_in_a_file_with_a_nested_shell_body(body: str) -> None:
+    """Inside a nested body ``$0`` and ``BASH_SOURCE`` name something else."""
+    text = _SHEBANG + 'cd "$(dirname "$0")"\ncd "$(dirname "${BASH_SOURCE[0]}")"\n' + body
+    assert place_own_directory(text, _PATH) == text
 
 
 def test_a_cd_to_the_own_directory_query_is_a_placed_move() -> None:
@@ -63,7 +96,7 @@ def test_bash_source_is_placed_without_a_shebang() -> None:
 
 @pytest.mark.parametrize("path", ["/proj/Makefile", "/proj/GNUmakefile", "/proj/build/rules.mk"])
 def test_a_makefile_is_left_as_written(path: str) -> None:
-    text = _SHEBANG + 'D := $(cd "$DIR" && pwd)\ncd "$(dirname "$0")"\n'
+    text = _SHEBANG + 'D := $(cd /opt/app && pwd)\ncd "$(dirname "$0")"\n'
     assert place_own_directory(text, path) == text
 
 

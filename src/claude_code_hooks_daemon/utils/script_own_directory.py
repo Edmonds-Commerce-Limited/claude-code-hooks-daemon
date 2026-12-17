@@ -10,12 +10,16 @@ such a script as it runs:
   from there. The ``$0`` spellings are placed only in a file that starts with a
   shebang line: a file without one may be sourced, where ``$0`` names the caller.
 * ``$(cd DIR && pwd)`` is a query run in a subshell: it never moves the script,
-  and it prints DIR as an absolute path. It is replaced by DIR itself, so the
-  directory's name is still judged and paths built on it still resolve. Only
-  that exact shape is replaced; a substitution that does anything else inside
-  the moved directory keeps its words and is judged as it always was.
+  and it prints DIR as an absolute path. When DIR is itself an absolute, plainly
+  spelled path (the placed own directory is one), or a lone variable the guard
+  cannot place either way, it is replaced by DIR, so the
+  directory's name is still judged and paths built on it still resolve from
+  anywhere. Any other query, and any substitution that does more inside the
+  moved directory, keeps its words and is judged as it always was.
 
-A Makefile is left as written: ``$(...)`` there is make's own syntax.
+A Makefile is left as written: ``$(...)`` there is make's own syntax. So is a
+file holding a heredoc or a ``sh -c`` program, where the nested body's ``$0``
+and ``BASH_SOURCE`` are not this file's.
 """
 
 from __future__ import annotations
@@ -66,25 +70,37 @@ def _is_makefile(path: str) -> bool:
     return name in _MAKEFILE_NAMES or name.endswith(_MAKEFILE_SUFFIX)
 
 
-def _queried_directory(found: re.Match[str]) -> str:
-    """The directory word a pure ``cd && pwd`` query names, its double quotes dropped.
+#: A lone variable reference: the guard cannot place it as a query or as itself.
+_PLAIN_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
 
-    The query sits where its output is substituted, which is already inside the
-    caller's own quoting, so the word's double quotes would only nest.
+#: A heredoc or a ``-c`` program: a nested body where ``$0`` and ``BASH_SOURCE`` name something else.
+_NESTED_SHELL_BODY: Final[re.Pattern[str]] = re.compile(r"<<|\b(?:ba|da|k|z)?sh\s+-c\b")
+
+
+def _queried_directory(found: re.Match[str]) -> str:
+    """The directory a pure ``cd && pwd`` query names, when it is absolute and plainly spelled.
+
+    Only then is the replacement the same single word the query printed, wherever
+    it sits; any other query is returned unchanged and judged as it always was.
     """
     word = found.group("directory")
     if len(word) >= 2 and word[0] == word[-1] == '"':
-        return word[1:-1]
-    return word
+        word = word[1:-1]
+    if word.startswith("/") and _PLAIN_DIRECTORY.fullmatch(word):
+        return word
+    if _PLAIN_VARIABLE.fullmatch(word):
+        return word
+    return found.group(0)
 
 
 def place_own_directory(content: str, path: str) -> str:
     """``content`` with its own-directory lookups placed and its pure ``cd && pwd`` queries resolved.
 
     The lookups are left as written when ``path`` is not an absolute path of a
-    plainly spelled directory; nothing is changed in a Makefile.
+    plainly spelled directory; nothing is changed in a Makefile or in a file that
+    holds a nested shell body.
     """
-    if _is_makefile(path):
+    if _is_makefile(path) or _NESTED_SHELL_BODY.search(content):
         return content
     directory = directory_of_written_file(path)
     if directory is not None:
