@@ -14,6 +14,12 @@ _NAME = "ci/topic"
 _STAMP = 1765930000
 _ZERO = "0" * 40
 _TIP = "a" * 40
+_LOGGER = "claude_code_hooks_daemon.core.branch_reflog"
+
+
+def _own_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """The records this module logged, whatever else logs while the test runs."""
+    return [record for record in caplog.records if record.name == _LOGGER]
 
 
 def _reflog(common_dir: Path) -> Path:
@@ -25,9 +31,9 @@ def _reflog(common_dir: Path) -> Path:
 def test_a_missing_reflog_is_none_without_a_log_record(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    with caplog.at_level(logging.DEBUG, logger="claude_code_hooks_daemon.core.branch_reflog"):
+    with caplog.at_level(logging.DEBUG, logger=_LOGGER):
         assert remote_reflog_created(tmp_path, _REMOTE, _NAME) is None
-    assert caplog.records == []
+    assert _own_records(caplog) == []
 
 
 def test_the_first_entry_gives_the_time(tmp_path: Path) -> None:
@@ -65,7 +71,8 @@ def test_an_unreadable_reflog_is_none_and_logged(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     _reflog(tmp_path).write_bytes(b"\xff\xfe\xfa not utf-8\n")
-    with caplog.at_level(logging.WARNING, logger="claude_code_hooks_daemon.core.branch_reflog"):
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
         assert remote_reflog_created(tmp_path, _REMOTE, _NAME) is None
-    assert len(caplog.records) == 1
-    assert "remote-tracking reflog" in caplog.records[0].getMessage()
+    own = _own_records(caplog)
+    assert len(own) == 1
+    assert "remote-tracking reflog" in own[0].getMessage()

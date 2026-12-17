@@ -5,7 +5,6 @@ security vulnerabilities by allowing anyone to read, write, and execute files.
 """
 
 import re
-import shlex
 from typing import Any
 
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField
@@ -17,6 +16,7 @@ from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.utils.command_position import command_position_segments
+from claude_code_hooks_daemon.utils.linear_shlex import split as split_words
 
 # Full first-fire teaching content (Plan 00116): reuses the pre-migration
 # handler's rich prose verbatim, minus the invocation-specific `COMMAND:`
@@ -66,7 +66,7 @@ _END_OF_OPTIONS = "--"
 # Only the full spelling ends the search; an abbreviation is skipped as an
 # option, so the next word is judged as a mode, which errs toward refusing.
 _REFERENCE_OPTION = "--reference"
-# A substitution is split at its spaces by shlex, leaving a fragment.
+# A substitution is split at its spaces by the word splitter, leaving a fragment.
 _SUBSTITUTION = re.compile(r"\$\(|`")
 
 
@@ -95,7 +95,7 @@ def _chmod_grants_world_write(segment: str) -> bool:
         if _SUBSTITUTION.search(arguments):
             return _CHMOD_ANYWHERE.search(segment) is not None
         try:
-            words = shlex.split(arguments)
+            words = split_words(arguments)
         except ValueError:
             return _CHMOD_ANYWHERE.search(segment) is not None
         mode = _chmod_mode(words)
