@@ -2477,8 +2477,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             else "content"
         )
         deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
-        if context == "bash" and not is_ci_yaml:
-            # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's directory.
+        if context == "bash" and not is_ci_yaml and tool_input.get(_FIELD_CONTENT):
+            # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
+            # directory. A whole file only: an Edit's fragment may land in a nested body.
             content = place_own_directory(content, path)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)

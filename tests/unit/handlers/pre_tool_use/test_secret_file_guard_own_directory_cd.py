@@ -152,6 +152,41 @@ def test_a_query_naming_a_protected_directory_is_still_denied(root: Path) -> Non
     assert _outcome(root, "scripts/run.bash", content) == "deny"
 
 
+def test_a_query_naming_an_absolute_protected_directory_is_still_denied(root: Path) -> None:
+    """The replaced query is the bare absolute path, whose name the guard still reads."""
+    protected = root / "scripts" / _PROTECTED_DIRECTORY
+    protected.mkdir()
+    content = SHEBANG + f'd="$(cd {protected} && pwd)"\n' + 'cat "$d/notes"\n'
+    assert _outcome(root, "scripts/run.bash", content) == "deny"
+
+
+def test_an_edit_is_not_placed(root: Path) -> None:
+    """An edit fragment cannot show whether it lands in a nested body, so its lookup stays unplaced."""
+    target = root / "scripts" / "run.bash"
+    target.write_text(SHEBANG + "echo old\n", encoding="utf-8")
+    hook_input: dict[str, Any] = {
+        "tool_name": "Edit",
+        "tool_input": {
+            "file_path": str(target),
+            "old_string": "echo old\n",
+            "new_string": _SOURCE_DIR + "cat sub/notes\n",
+        },
+        "cwd": str(root),
+    }
+    write_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target), "content": _SOURCE_DIR + "cat sub/notes\n"},
+        "cwd": str(root),
+    }
+    with patch.object(
+        guard_module, "place_own_directory", wraps=guard_module.place_own_directory
+    ) as placed:
+        SecretFileGuardHandler().matches(hook_input)
+        assert placed.call_count == 0
+        SecretFileGuardHandler().matches(write_input)
+        assert placed.call_count == 1
+
+
 def test_an_edit_is_judged_like_a_write(root: Path) -> None:
     target = root / "scripts" / "run.bash"
     target.write_text(SHEBANG + "echo old\n", encoding="utf-8")

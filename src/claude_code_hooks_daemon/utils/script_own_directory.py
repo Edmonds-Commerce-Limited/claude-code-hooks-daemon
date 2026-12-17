@@ -18,8 +18,9 @@ such a script as it runs:
   moved directory, keeps its words and is judged as it always was.
 
 A Makefile is left as written: ``$(...)`` there is make's own syntax. So is a
-file holding a heredoc or a ``sh -c`` program, where the nested body's ``$0``
-and ``BASH_SOURCE`` are not this file's.
+file holding a heredoc, a shell ``-c`` program, ``su -c``, ``ssh`` or ``eval``,
+where a nested body's ``$0`` and ``BASH_SOURCE`` are not this file's. The guard
+places only a whole written file, never an Edit's fragment.
 """
 
 from __future__ import annotations
@@ -34,9 +35,11 @@ _MAKEFILE_NAMES: Final[frozenset[str]] = frozenset({"Makefile", "makefile", "GNU
 _MAKEFILE_SUFFIX: Final[str] = ".mk"
 
 #: ``${BASH_SOURCE}`` or ``${BASH_SOURCE[0]}``, bare or double-quoted: always this file.
-_SOURCE_WORD: Final[str] = r'"?\$\{BASH_SOURCE(?:\[0\])?\}"?'
+_SOURCE_WORD: Final[str] = r'(?:"\$\{BASH_SOURCE(?:\[0\])?\}"|\$\{BASH_SOURCE(?:\[0\])?\})'
 #: ``$0`` or ``${0}``, bare or double-quoted: this file only when it is executed.
-_ZERO_WORD: Final[str] = r'"?\$(?:0|\{0\})"?'
+#: Both spellings take their quotes in pairs: removing a lone quote would re-pair
+#: every later quote in the file.
+_ZERO_WORD: Final[str] = r'(?:"\$(?:0|\{0\})"|\$(?:0|\{0\}))'
 
 
 def _lookup(word: str) -> re.Pattern[str]:
@@ -74,7 +77,14 @@ def _is_makefile(path: str) -> bool:
 _PLAIN_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
 
 #: A heredoc or a ``-c`` program: a nested body where ``$0`` and ``BASH_SOURCE`` name something else.
-_NESTED_SHELL_BODY: Final[re.Pattern[str]] = re.compile(r"<<|\b(?:ba|da|k|z)?sh\s+-c\b")
+_NESTED_SHELL_BODY: Final[re.Pattern[str]] = re.compile(
+    # A heredoc (not a here-string `<<<`), whose delimiter starts with a name.
+    r"(?<!<)<<-?\s*['\"\\]?[A-Za-z_]"
+    # A shell, or "$SHELL", given a -c program, in any option cluster or position.
+    r"""|(?:\b(?:ba|da|k|z)?sh\b|\$\{?SHELL\}?"?)\s+(?:-[A-Za-z-]+\s+)*-[A-Za-z]*c[A-Za-z]*\b"""
+    # Other runners of a separate body.
+    r"|\bsu\b[^\n]*\s-c\b|\bssh\b|\beval\b"
+)
 
 
 def _queried_directory(found: re.Match[str]) -> str:

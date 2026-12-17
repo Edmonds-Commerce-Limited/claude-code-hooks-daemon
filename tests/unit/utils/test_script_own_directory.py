@@ -69,12 +69,47 @@ def test_any_other_query_is_left_as_written(text: str) -> None:
         "bash <<'EOF'\necho hi\nEOF\n",
         "bash -c 'echo hi'\n",
         "sh -c 'echo hi'\n",
+        "bash -ec 'echo hi'\n",
+        "bash -l -c 'echo hi'\n",
+        "\"$SHELL\" -c 'echo hi'\n",
+        "su app -c 'echo hi'\n",
+        "ssh host 'echo hi'\n",
+        'eval "$cmd"\n',
     ],
-    ids=["heredoc", "bash-c", "sh-c"],
+    ids=[
+        "heredoc",
+        "bash-c",
+        "sh-c",
+        "combined-flags",
+        "later-c",
+        "shell-variable",
+        "su",
+        "ssh",
+        "eval",
+    ],
 )
 def test_nothing_is_placed_in_a_file_with_a_nested_shell_body(body: str) -> None:
-    """Inside a nested body ``$0`` and ``BASH_SOURCE`` name something else."""
+    """Inside a nested body ``$0`` and ``BASH_SOURCE`` name something else, however it is run."""
     text = _SHEBANG + 'cd "$(dirname "$0")"\ncd "$(dirname "${BASH_SOURCE[0]}")"\n' + body
+    assert place_own_directory(text, _PATH) == text
+
+
+def test_a_here_string_is_not_a_nested_body() -> None:
+    text = _SHEBANG + 'cd "$(dirname "${BASH_SOURCE[0]}")"\ngrep x <<< "$line"\n'
+    assert place_own_directory(text, _PATH).startswith(_SHEBANG + 'cd "/proj/scripts"')
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        'cd "$(dirname "${BASH_SOURCE[0]})"\n',
+        'cd "$(dirname ${BASH_SOURCE[0]}")"\n',
+        'cd "$(dirname "$0)"\n',
+    ],
+    ids=["source-opening-only", "source-closing-only", "zero-opening-only"],
+)
+def test_a_lookup_with_a_one_sided_quote_is_left_as_written(lookup: str) -> None:
+    text = _SHEBANG + lookup
     assert place_own_directory(text, _PATH) == text
 
 
