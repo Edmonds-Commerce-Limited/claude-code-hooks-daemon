@@ -21,7 +21,10 @@ from claude_code_hooks_daemon.core.release_slate import PENDING_RELEASE_NOTES_DI
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _HOLDING_AREA = _REPO_ROOT / PENDING_RELEASE_NOTES_DIR
 _CALLOUT_NAME = re.compile(r"^\d{3}-[a-z0-9]+(-[a-z0-9]+)*\.md$")
-_PLAN_LINE = re.compile(r"^\*\*Plan\*\*: \d{5}$", re.MULTILINE)
+_PLAN_LINE = re.compile(
+    r"^\*\*Plan\*\*: (\d{5}|none \(GitHub #\d+(, #\d+)*\))$",
+    re.MULTILINE,
+)
 _AUDIENCE_LINE = re.compile(
     r"^\*\*Audience\*\*: (operators|handler authors|client projects|everyone)$",
     re.MULTILINE,
@@ -76,7 +79,40 @@ def test_every_pending_callout_is_the_shape_the_release_folds_in(callout: Path) 
     text = callout.read_text(encoding="utf-8")
     title, _, body = text.partition("\n")
     assert title.startswith("# Callout: ") and len(title) > len("# Callout: ")
-    assert _PLAN_LINE.search(body), f"{callout.name}: missing `**Plan**: NNNNN`"
+    assert _PLAN_LINE.search(body), f"{callout.name}: missing `**Plan**: NNNNN` or `**Plan**: none (GitHub #N)`"
     assert _AUDIENCE_LINE.search(body), f"{callout.name}: missing or unknown `**Audience**`"
     prose = body.split("**Audience**", 1)[1].partition("\n")[2].strip()
     assert prose, f"{callout.name}: no sentence after the headers"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "**Plan**: 00360",
+        "**Plan**: none (GitHub #478)",
+        "**Plan**: none (GitHub #478, #799)",
+    ],
+)
+def test_the_plan_line_accepts_a_plan_number_or_the_issues_a_fix_answers(line: str) -> None:
+    """An issue fix has no plan; IssueSdlc Step 6 still asks it for a note."""
+    assert _PLAN_LINE.search(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "**Plan**: none",
+        "**Plan**: none (GitHub)",
+        "**Plan**: none (GitHub #)",
+        "**Plan**: none (#478)",
+        "**Plan**: 360",
+    ],
+)
+def test_the_plan_line_rejects_a_note_that_names_no_plan_and_no_issue(line: str) -> None:
+    assert not _PLAN_LINE.search(line)
+
+
+def test_the_readme_documents_the_issue_fix_form_and_why_it_exists() -> None:
+    text = (_HOLDING_AREA / "README.md").read_text(encoding="utf-8")
+    assert "**Plan**: none (GitHub #N[, #M])" in text
+    assert "IssueSdlc.md" in text
