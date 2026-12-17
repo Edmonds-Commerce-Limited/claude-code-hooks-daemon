@@ -39,6 +39,23 @@ def test_the_first_entry_gives_the_time(tmp_path: Path) -> None:
     assert remote_reflog_created(tmp_path, _REMOTE, _NAME) == _STAMP
 
 
+def test_a_clone_only_reflog_is_none(tmp_path: Path) -> None:
+    _reflog(tmp_path).write_text(
+        f"{_ZERO} {_TIP} Dev <dev@example.invalid> {_STAMP} +0000\tclone: from /srv/origin.git\n",
+        encoding="utf-8",
+    )
+    assert remote_reflog_created(tmp_path, _REMOTE, _NAME) is None
+
+
+def test_a_clone_entry_then_a_push_gives_the_push_time(tmp_path: Path) -> None:
+    _reflog(tmp_path).write_text(
+        f"{_ZERO} {_TIP} Dev <dev@example.invalid> {_STAMP} +0000\tclone: from /srv/origin.git\n"
+        f"{_TIP} {_TIP} Dev <dev@example.invalid> {_STAMP + 50} +0000\tupdate by push\n",
+        encoding="utf-8",
+    )
+    assert remote_reflog_created(tmp_path, _REMOTE, _NAME) == _STAMP + 50
+
+
 def test_a_first_line_that_is_not_an_entry_is_none(tmp_path: Path) -> None:
     _reflog(tmp_path).write_text("not a reflog line\n", encoding="utf-8")
     assert remote_reflog_created(tmp_path, _REMOTE, _NAME) is None

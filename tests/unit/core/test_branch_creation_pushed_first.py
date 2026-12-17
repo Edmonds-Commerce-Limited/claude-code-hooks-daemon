@@ -131,6 +131,16 @@ class TestPushedFirstIsUnstarted:
         assert LANDING in _names(repo, Pool.MERGED, _config())
         assert LANDING not in _names(repo, Pool.OPEN, _config())
 
+    def test_a_fresh_clones_merged_remote_branch_at_the_tip_is_merged(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _push_at_old_tip(repo, LANDING, days=2)
+        fresh = tmp_path / "fresh"
+        _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(fresh))
+        _git(fresh, "config", "user.email", HERMETIC_GIT_EMAIL)
+        assert LANDING not in _names(fresh, Pool.OPEN, _config())
+        assert LANDING in _names(fresh, Pool.MERGED, _config())
+
     def test_the_window_is_configurable(self, repo: Path) -> None:
         _push_at_tip(repo, LANDING)
         _age_remote_ref(repo, LANDING, hours=3)
