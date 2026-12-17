@@ -659,7 +659,28 @@ class TestUserScopeConfigDir:
     def test_home_import_from_config_dir_claude_md_is_still_counted(
         self, root: Path, contract: InstructionsContract, home: Path, config: Path
     ) -> None:
-        # A ~/ import still resolves against the home directory (G2-02).
+        # G1-09: importing ~/.claude/CLAUDE.md from the config directory keeps it loading.
         _write(config / "CLAUDE.md", "config user\n@~/.claude/CLAUDE.md\n")
         paths = {e.path for e in _measure_with(root, contract, config_dir=config).entries}
         assert str((home / ".claude" / "CLAUDE.md").resolve()) in paths
+
+    def test_config_dir_naming_home_dot_claude_counts_each_file_once(
+        self, root: Path, contract: InstructionsContract, home: Path
+    ) -> None:
+        footprint = _measure_with(root, contract, config_dir=home / ".claude")
+        users = [e.path for e in footprint.entries if e.role in {"user-claude-md", "user-rule"}]
+        assert sorted(users) == sorted(
+            {
+                str((home / ".claude" / "CLAUDE.md").resolve()),
+                str((home / ".claude" / "rules" / "home-rule.md").resolve()),
+            }
+        )
+
+    def test_rules_symlinked_to_home_rules_are_counted(
+        self, root: Path, contract: InstructionsContract, home: Path
+    ) -> None:
+        # G3-10: a symlink from $CLAUDE_CONFIG_DIR/rules to ~/.claude/rules keeps those rules in use.
+        config = root.parent / "linked-config"
+        config.mkdir()
+        (config / "rules").symlink_to(home / ".claude" / "rules", target_is_directory=True)
+        assert "home-rule.md" in self._user_files(_measure_with(root, contract, config_dir=config))

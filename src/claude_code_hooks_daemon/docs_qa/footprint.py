@@ -437,7 +437,9 @@ def measure_footprint(
         config_dir: Claude Code's config directory, which holds the user-scope
             CLAUDE.md and ``rules/`` (facts G1-08, G3-10). None means
             ``home_dir/.claude``. When it is elsewhere, ``~/.claude`` files are
-            counted only through an import (fact G1-09).
+            counted only through an import (fact G1-09). That fact applies from
+            Claude Code v2.1.347; older versions are not modelled separately, so
+            for them a ``~/.claude`` file that still loads is not counted.
 
     Returns:
         The footprint, entries ordered launch-first then by path.
