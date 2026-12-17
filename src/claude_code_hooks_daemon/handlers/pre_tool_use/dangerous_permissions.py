@@ -5,6 +5,7 @@ security vulnerabilities by allowing anyone to read, write, and execute files.
 """
 
 import re
+import shlex
 from typing import Any
 
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField
@@ -52,11 +53,52 @@ _WORLD_WRITABLE_OCTAL = r"0*[0-7]?[0-7][0-7][2367]"
 _WORLD_WRITABLE_SYMBOLIC = r"[ugoa]*[ao][ugoa]*[+=][rwxXst]*w[rwxXst]*"
 
 _MODE = r"\b(?:" + _WORLD_WRITABLE_OCTAL + r"|" + _WORLD_WRITABLE_SYMBOLIC + r")\b"
+_MODE_PATTERN = re.compile(_MODE)
+
+_CHMOD = re.compile(r"\bchmod\b")
+# The whole-segment form, kept for a segment that cannot be split into words.
+_CHMOD_ANYWHERE = re.compile(r"\bchmod\b.*" + _MODE)
+# chmod's own short options, alone or clustered (`-R`, `-Rv`). A dash word
+# outside this set is a mode (`-w`), so it is judged rather than skipped.
+_CHMOD_SHORT_OPTIONS = re.compile(r"-[cfvRHLP]+")
+_END_OF_OPTIONS = "--"
+_REFERENCE_OPTION = "--reference"
+
+
+def _chmod_mode(words: list[str]) -> str | None:
+    """The MODE operand of a chmod whose arguments are ``words``, or None when it has none."""
+    for index, word in enumerate(words):
+        if word == _END_OF_OPTIONS:
+            return words[index + 1] if index + 1 < len(words) else None
+        if word.startswith(_REFERENCE_OPTION):
+            return None
+        if word.startswith("--") or _CHMOD_SHORT_OPTIONS.fullmatch(word):
+            continue
+        return word
+    return None
+
+
+def _chmod_grants_world_write(segment: str) -> bool:
+    """Whether a chmod in ``segment`` sets a world-writable MODE (GitHub #791).
+
+    Only the mode operand is judged: a path or a later word that happens to look
+    like a mode is not one. A segment that cannot be split into words is judged
+    whole, as before.
+    """
+    for found in _CHMOD.finditer(segment):
+        try:
+            words = shlex.split(segment[found.end() :])
+        except ValueError:
+            return _CHMOD_ANYWHERE.search(segment) is not None
+        mode = _chmod_mode(words)
+        if mode is not None and _MODE_PATTERN.search(mode):
+            return True
+    return False
+
 
 # Each pattern is anchored on the command that sets the mode, and matched one
-# command-position segment at a time.
+# command-position segment at a time; chmod is judged by _chmod_grants_world_write.
 _DANGEROUS_PERMISSIONS_PATTERNS = (
-    re.compile(r"\bchmod\b.*" + _MODE),
     # `install -m 777` / `install --mode=a+w`.
     re.compile(r"(?:^|[\s/])install\s.*(?:-m\s*|--mode[=\s]\s*)" + _MODE),
     # An ACL entry granting write to other: `o::rwx`, `other::rw-`, `d:o::rwx`.
@@ -79,9 +121,9 @@ def sets_world_writable(command: str) -> bool:
     detection without importing this handler class.
     """
     return any(
-        pattern.search(segment)
+        _chmod_grants_world_write(segment)
+        or any(pattern.search(segment) for pattern in _DANGEROUS_PERMISSIONS_PATTERNS)
         for segment in command_position_segments(command)
-        for pattern in _DANGEROUS_PERMISSIONS_PATTERNS
     )
 
 
