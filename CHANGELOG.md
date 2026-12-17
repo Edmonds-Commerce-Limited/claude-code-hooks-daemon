@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.4] - 2026-12-17
+
+_Patch release: two fixes (the instruction footprint's user scope, and the secret guard's reading of a search pattern), the release practice written down, and a stricter release-note callout schema. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Changed
+
+- The release pre-push practice and the pinned upgrade route are written down in `CLAUDE/development/RELEASING.md`: the Step 12.0 gate runs in the release worktree on its own daemon, and the pending release-notes test runs before every release push.
+- A pending release-note callout's plan line now names the issues an issue fix closes, and the holding-area test checks the shape of that line. `RELEASING.md` Step 5 runs that test before the callouts are folded in.
+- The remote docs vendored under the project are refreshed, and the Claude Code version record carries the v3.80.4 entry.
+
+### Fixed
+
+- `docs-qa --footprint`, and the `docs-optimise` proposal built on it, read user-scope instructions (`CLAUDE.md` and `rules/`) from `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Without the variable the footprint is unchanged (Addresses #799).
+- `secret_file_guard` no longer judges the pattern of a search command as if it named a file. The first operand of `grep`/`egrep`/`fgrep`/`rg`, the argument of `-e`/`--regexp` and the program of an `awk` command are text; everything that names a file stays judged (Addresses #478).
+
 ## [3.80.3] - 2026-12-17
 
 _Patch release: four guard fixes (the re-land check, the secret guard, the chmod guard and the branch-creation guard) and one docstring correction. No breaking changes, no config changes, no handlers removed or renamed._
