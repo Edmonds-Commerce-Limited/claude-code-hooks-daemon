@@ -1248,7 +1248,7 @@ again on it: a pass on an earlier head does not carry over.
 # resolver — never hand-roll a venv path, and never assume the shell exports an
 # interpreter variable (python-var-guidance-exempt: $PYTHON is named here as the
 # banned pattern to warn against — no agent shell ever sets it; Plan 00192).
-# Run from the release worktree's root, after starting its daemon.
+# Run from the release worktree's root; the next line starts its daemon.
 ./bin/hooks-daemon restart
 source scripts/lib/resolve_venv.sh
 PY="$(resolve_venv_python "$PWD")"
