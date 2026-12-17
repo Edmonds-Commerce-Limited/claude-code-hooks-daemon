@@ -174,5 +174,26 @@ class TestFileNamesStayJudged:
         result = _write(project.root / "check.sh", script)
         assert result.decision == Decision.DENY
 
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "grep '{name}' notes/a.txt",
+            "grep '{name}' notes/a.txt | xargs cat",
+            "grep -E '{regex}' notes/a.txt",
+            "ps aux | grep -E -- '{regex}' | grep -v grep | awk '{{print $2}}'",
+            "awk '/{regex}/ {{print}}' notes/a.txt",
+            "grep x {path}",
+            "grep -f {path} notes/a.txt",
+        ],
+    )
+    def test_script_line_is_judged_as_the_same_bash_command(
+        self, project: Project, template: str
+    ) -> None:
+        line = template.format(name=_PROTECTED_NAME, regex=_REGEX, path=project.protected)
+        script = "#!/usr/bin/env bash\n" + line + "\n"
+        bash_verdict = _bash(line, project.root).decision
+        script_verdict = _write(project.root / "check.sh", script).decision
+        assert script_verdict == bash_verdict
+
     def test_protected_name_constant_is_not_spelled_as_pattern(self) -> None:
         assert _PROTECTED_NAME.endswith(_SUFFIX)
