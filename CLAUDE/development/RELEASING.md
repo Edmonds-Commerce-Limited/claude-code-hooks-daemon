@@ -299,8 +299,11 @@ There is **no local full QA run** anywhere in this pipeline. The whole gate
 (`llm_qa.py`'s every check, every supported Python, the performance sweeps)
 runs in CI on the release pull request (workflow `release-gate.yml`, summary
 check `Release gate`), and that run is the release's recorded QA result (the
-state file's `ci` record). Targeted checks the session can run cheaply
-(`llm_qa.py changed`, a single test file) are still fine at any step.
+state file's `ci` record). Targeted runs are still fine at any step: named
+checks, `llm_qa.py changed`, single test files, and the pre-push checks of
+[Before every push](#before-every-push-of-the-release-branch), which include
+one test shard when contract data changed. What is never run locally is the
+whole suite.
 
 Steps 9–12 do not need the CI run to have finished: run them while Step 8c
 waits. Any commit they add goes onto the release branch and is pushed, which
@@ -659,8 +662,7 @@ what changed since the previous one.
    that 1H just recaptured, so the "does not" branch above still needs that check: compare the
    contract's facts with the recaptured page before bumping the version alone. A recaptured page whose
    hash differs from the one `META.json` records fails `tests/unit/docs_qa/test_instructions_contract.py`
-   in CI. Run that file, and the `unit-tooling` shard it belongs to
-   (`scripts/qa/run_test_matrix.py --shard unit-tooling`), before Step 8a whenever this step or 1H
+   in CI; item 4 of [Before every push](#before-every-push-of-the-release-branch) runs it before Step 8a whenever this step or 1H
    changed anything under `contracts/` or the Claude Code version record.
 
 A release with no entry for its own version, or whose entry names a report that does not
@@ -1013,24 +1015,24 @@ a run that never appears is an ABORT (the workflow did not trigger).
 
 #### Before every push of the release branch
 
-A CI run on the release pull request costs the better part of an hour, and a
-failure found there restarts the wait. Each push of the release branch, the
-first one here and every fix pushed later (FAIL-FAST cycle, review findings),
-is preceded by these local runs on the committed head:
+A failure found by the release pull request's CI restarts the whole CI run.
+Each push of the release branch, the first one here and every fix pushed later
+(FAIL-FAST cycle, review findings), is preceded by these local runs on the
+committed head:
 
 1. **RED before GREEN.** A fix starts with its failing test, and the failing
    run is shown before any source file is edited.
 2. **The fast checks the gate runs.** Every check named in the `env` block of
    `.github/workflows/release-gate.yml` (`CHECKS_STATIC`, `CHECKS_PYRIGHT`,
-   `CHECKS_DOCS`, and `CHECKS_CONTRACTS`, which needs the daemon), passed as
+   `CHECKS_DOCS`, and `CHECKS_CONTRACTS`, which needs the daemon and the
+   relay), passed as
    names to `./scripts/qa/llm_qa.py` in the release worktree. Read the names
    from that file each time rather than from a copy, so a check added to the
    gate is added here too. A check that rewrites files (`format`) is run
    again after its rewrite is committed.
-3. **The tests of everything changed, and of its importers.** For each
-   changed module, its own test files and the test files of every module
-   that imports it. `llm_qa.py changed` is a starting point, not the whole
-   set.
+3. **The tests of everything changed, and of its importers.**
+   `./scripts/qa/llm_qa.py changed` runs the tests mapped from the change set,
+   one hop of dependents included ([QA.md](../QA.md)).
 4. **Contract and version data.** When the push changes anything under
    `contracts/` or the Claude Code version record, also run
    `tests/unit/docs_qa/test_instructions_contract.py` and the `unit-tooling`
