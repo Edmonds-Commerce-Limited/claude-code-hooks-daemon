@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/manifest-reference
-fetched_at: '2026-12-17T01:13:26.871372+00:00'
+fetched_at: '2026-12-17T09:18:07.002853+00:00'
 fidelity: converted
 source_sha256: 35c2c5c58c78680d908c7d6fcded41bebb92e51e171de5317a3409309ffe8450
 licence: unreviewed

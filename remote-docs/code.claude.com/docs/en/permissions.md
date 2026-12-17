@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/permissions
-fetched_at: '2026-12-17T01:13:24.933619+00:00'
+fetched_at: '2026-12-17T09:18:05.058633+00:00'
 fidelity: converted
-source_sha256: c3b852977af825b00f46f3c484bf5c07125f2437d33127e57987cff860c6f07f
+source_sha256: e8f4022c4ae71011a6e15ea8bb30156027946d7153f2478e57bc8d58fe15a4b6
 licence: unreviewed
 stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -249,7 +249,7 @@ A deny or ask rule whose tool name matches no known tool produces a [startup war
 
 ### Bash
 
-Bash rules match the whole command text, with `*` standing in for any text. [Wildcard patterns](#wildcard-patterns) shows which commands each rule shape matches and where to put the `*`. The rest of this section covers how Claude Code matches compound commands and wrappers, which wrappers and `find` actions a prefix rule can't approve, what a rule doesn't match, read-only commands, and redirections.
+[Wildcard patterns](#wildcard-patterns) shows which commands each Bash rule shape matches and where to put the `*`.
 
 #### Compound commands
 
