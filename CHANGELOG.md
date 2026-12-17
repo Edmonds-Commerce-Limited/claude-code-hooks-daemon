@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `docs-qa --footprint`: user-scope instructions are read from Claude Code's config directory, `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. With the variable pointing elsewhere, the CLAUDE.md and `rules/` there are counted, and `~/.claude` files are counted only when something imports them (Addresses #799).
+
 ## [3.80.3] - 2026-12-17
 
 _Patch release: four guard fixes (the re-land check, the secret guard, the chmod guard and the branch-creation guard) and one docstring correction. No breaking changes, no config changes, no handlers removed or renamed._
