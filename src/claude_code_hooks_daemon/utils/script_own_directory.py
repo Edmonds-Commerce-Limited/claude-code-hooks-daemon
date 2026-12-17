@@ -68,7 +68,8 @@ def directory_of_written_file(path: str) -> str | None:
     return directory if _PLAIN_DIRECTORY.fullmatch(directory) else None
 
 
-def _is_makefile(path: str) -> bool:
+def is_makefile_path(path: str) -> bool:
+    """Whether ``path`` names a Makefile: the one definition the secret-file guard shares."""
     name = Path(path).name
     return name in _MAKEFILE_NAMES or name.endswith(_MAKEFILE_SUFFIX)
 
@@ -110,7 +111,7 @@ def place_own_directory(content: str, path: str) -> str:
     plainly spelled directory; nothing is changed in a Makefile or in a file that
     holds a nested shell body.
     """
-    if _is_makefile(path) or _NESTED_SHELL_BODY.search(content):
+    if is_makefile_path(path) or _NESTED_SHELL_BODY.search(content):
         return content
     directory = directory_of_written_file(path)
     if directory is not None:
