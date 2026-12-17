@@ -58,11 +58,16 @@ _MODE_PATTERN = re.compile(_MODE)
 _CHMOD = re.compile(r"\bchmod\b")
 # The whole-segment form, kept for a segment that cannot be split into words.
 _CHMOD_ANYWHERE = re.compile(r"\bchmod\b.*" + _MODE)
-# chmod's own short options, alone or clustered (`-R`, `-Rv`). A dash word
-# outside this set is a mode (`-w`), so it is judged rather than skipped.
-_CHMOD_SHORT_OPTIONS = re.compile(r"-[cfvRHLP]+")
+# A dash word made only of mode characters is a mode (`-w`, `-x,o+w`); any other
+# dash word is an option of some chmod (GNU `-R`, BSD `-h`, one not yet known)
+# and is skipped, so the real mode after it is still judged.
+_DASH_LED_MODE = re.compile(r"-[rwxXstugoa0-7,+=-]+")
 _END_OF_OPTIONS = "--"
+# Only the full spelling ends the search; an abbreviation is skipped as an
+# option, so the next word is judged as a mode, which errs toward refusing.
 _REFERENCE_OPTION = "--reference"
+# A substitution is split at its spaces by shlex, leaving a fragment.
+_SUBSTITUTION = re.compile(r"\$\(|`")
 
 
 def _chmod_mode(words: list[str]) -> str | None:
@@ -72,7 +77,7 @@ def _chmod_mode(words: list[str]) -> str | None:
             return words[index + 1] if index + 1 < len(words) else None
         if word.startswith(_REFERENCE_OPTION):
             return None
-        if word.startswith("--") or _CHMOD_SHORT_OPTIONS.fullmatch(word):
+        if word.startswith("-") and not _DASH_LED_MODE.fullmatch(word):
             continue
         return word
     return None
@@ -82,8 +87,8 @@ def _chmod_grants_world_write(segment: str) -> bool:
     """Whether a chmod in ``segment`` sets a world-writable MODE (GitHub #791).
 
     Only the mode operand is judged: a path or a later word that happens to look
-    like a mode is not one. A segment that cannot be split into words is judged
-    whole, as before.
+    like a mode is not one. A segment that cannot be split into words, or whose
+    mode is a command substitution, is judged whole, as before.
     """
     for found in _CHMOD.finditer(segment):
         try:
@@ -91,6 +96,8 @@ def _chmod_grants_world_write(segment: str) -> bool:
         except ValueError:
             return _CHMOD_ANYWHERE.search(segment) is not None
         mode = _chmod_mode(words)
+        if mode is not None and _SUBSTITUTION.search(mode):
+            return _CHMOD_ANYWHERE.search(segment) is not None
         if mode is not None and _MODE_PATTERN.search(mode):
             return True
     return False

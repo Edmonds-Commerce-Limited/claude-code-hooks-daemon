@@ -77,6 +77,40 @@ def test_a_world_writable_mode_is_still_refused(command: str) -> None:
     assert sets_world_writable(command)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "chmod -h 777 link",
+        "chmod -hR a+w dir",
+        "chmod -E -N 0666 f",
+        "chmod -V 777 f",
+    ],
+    ids=["bsd-h", "bsd-cluster", "bsd-two-flags", "unknown-flag"],
+)
+def test_an_option_outside_the_gnu_set_is_skipped_not_taken_as_the_mode(command: str) -> None:
+    """Only a dash word made of mode characters is a mode (`-w`); any other is an option."""
+    assert sets_world_writable(command)
+
+
+def test_a_dash_led_mode_is_judged() -> None:
+    assert sets_world_writable("chmod -x,o+w f")
+    assert not sets_world_writable("chmod -w f-2107")
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["chmod $(printf 777) f", "chmod `echo 777` f", 'chmod "$(echo a+w)" f'],
+    ids=["dollar-paren", "backticks", "quoted-substitution"],
+)
+def test_a_substitution_in_the_mode_slot_is_judged_on_the_whole_segment(command: str) -> None:
+    assert sets_world_writable(command)
+
+
+def test_a_mode_inside_another_tool_s_chmod_option_is_still_judged() -> None:
+    """`rsync --chmod=` carries a mode in the same word; the search over that word finds it."""
+    assert sets_world_writable("rsync -a --chmod=a+w src/ dst/")
+
+
 def test_a_command_that_cannot_be_split_is_judged_as_before() -> None:
     """An unbalanced quote leaves no reliable operand: the whole segment is judged."""
     assert sets_world_writable("chmod 755 'x-2107")
