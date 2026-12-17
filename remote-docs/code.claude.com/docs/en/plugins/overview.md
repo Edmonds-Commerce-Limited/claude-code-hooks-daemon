@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/overview
-fetched_at: '2026-12-15T15:57:46.243472+00:00'
+fetched_at: '2026-12-17T01:13:30.369035+00:00'
 fidelity: converted
-source_sha256: cd412d744ddb351ac0aee89a9e0bba0aa7ef9d0d6d1bcc4ad0a4fece5f66893c
+source_sha256: d402b146fa5ff6c80572e9ab6272dca58ea60b18f8e870b4ec0dcfc4a7d423e3
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -116,7 +116,7 @@ Through [managed settings](https://code.claude.com/docs/en/settings.md#settings-
 
 ## Understand install scopes
 
-When you install a plugin, you pick a scope, and the scope decides who the plugin is enabled for:
+You can enable a plugin for yourself, for everyone in a repository, or for yourself in one repository:
 
 * **User scope**: enabled for you in every project on this computer
 * **Project scope**: enabled for everyone who works in this repository, through the committed `.claude/settings.json`. Each collaborator still [installs it on their own machine](https://code.claude.com/docs/en/plugins/loading.md#enabled-in-project-settings-but-not-installed)

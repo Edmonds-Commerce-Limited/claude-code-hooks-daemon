@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/marketplace-reference
-fetched_at: '2026-12-15T15:57:39.657732+00:00'
+fetched_at: '2026-12-17T01:13:27.109936+00:00'
 fidelity: converted
-source_sha256: ad014020c483328158f158bf3f4d6e57437b0eb52621d999e2d39fc8438416f5
+source_sha256: ebc95d686538e98d83cce416c1fd9bb0bdaf785dc3a1c068aec013d443dce7ff
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -46,7 +46,7 @@ You can look up the marketplace file, sources, and validation output in these se
 
 ## Marketplace file
 
-Save the marketplace file at `.claude-plugin/marketplace.json` in your marketplace's directory. If you keep the file somewhere else in the repository, users have to declare the marketplace in [`extraKnownMarketplaces`](https://code.claude.com/docs/en/settings-reference#extraknownmarketplaces) with `path` set on its source, because `claude plugin marketplace add` has no option for it.
+Save the marketplace file at `.claude-plugin/marketplace.json` in your marketplace's directory.
 
 The directory that contains `.claude-plugin/` is called the marketplace root, and every relative plugin source resolves from it, not from `.claude-plugin/`.
 
@@ -86,7 +86,7 @@ The table lists every key Claude Code reads from `marketplace.json`. `name`, `ow
 | `version` | string | Marketplace manifest version |
 | `metadata.description`, `metadata.version` | string | Alternate location for `description` and `version` |
 | `metadata.pluginRoot` | string | Directory that bare plugin source names resolve under. See [Relative path plugin source](#relative-path-plugin-source) |
-| `forceRemoveDeletedPlugins` | boolean | When `true`, a plugin you remove from `plugins` is uninstalled on users' machines. See [Host and maintain a marketplace](https://code.claude.com/docs/en/plugins/host-marketplace.md) |
+| `forceRemoveDeletedPlugins` | boolean | When `true`, a plugin you remove from `plugins` is uninstalled on users' machines, with exceptions. See [Host and maintain a marketplace](https://code.claude.com/docs/en/plugins/host-marketplace.md) |
 | `allowCrossMarketplaceDependenciesOn` | array of strings | Marketplace names whose plugins may be installed as dependencies. See [Depend on a plugin from another marketplace](https://code.claude.com/docs/en/plugins/dependencies.md#depend-on-a-plugin-from-another-marketplace) |
 | `renames` | object | Map from a former plugin `name` to its current name, or to `null` for a plugin you removed. See [Host and maintain a marketplace](https://code.claude.com/docs/en/plugins/host-marketplace.md) |
 
@@ -125,7 +125,7 @@ The entry's fields apply differently to a fetched plugin that has its own `.clau
 
 #### Hooks in an entry
 
-Write the entry's `hooks` field as an inline object that maps hook event names to matcher arrays. If you write a file path or an array instead, Claude Code reports an error for the plugin, such as `not yet supported in a marketplace entry`. The `claude plugin validate` command still passes the entry. Put file-based hooks in the plugin's own [`hooks/hooks.json`](https://code.claude.com/docs/en/plugins/components) or `plugin.json`.
+Write the entry's `hooks` field as an inline object that maps hook event names to matcher arrays. If you write a file path or an array instead, Claude Code reports an error for the plugin, such as `not yet supported in a marketplace entry`. Put file-based hooks in the plugin's own [`hooks/hooks.json`](https://code.claude.com/docs/en/plugins/components) or `plugin.json`.
 
 #### Display fields
 
@@ -263,7 +263,7 @@ A bare name is a single directory name with no `/`, such as `"formatter"`. To wr
 
 ### git-subdir plugin source
 
-`url` accepts a full git URL or GitHub `owner/repo` shorthand. `path` is the subdirectory that holds the plugin, and Claude Code checks out only that subdirectory. Over an `https` or SSH URL, Claude Code asks the server for a partial clone, so from a host that supports partial clones, a plugin in a large monorepo installs without downloading the rest of the repository.
+The `url` field accepts a full git URL or GitHub `owner/repo` shorthand. The `path` field is the subdirectory that contains the plugin, and Claude Code installs only that subdirectory. With an `https` or SSH URL and a host that supports [partial clones](https://git-scm.com/docs/partial-clone), a plugin in a large monorepo can install without downloading most of the repository's other files.
 
 ```json theme={null}
 {
@@ -483,9 +483,7 @@ An `extraKnownMarketplaces` value is a map from marketplace name to an object wi
 
 `claude plugin validate <path>` takes the marketplace root or the marketplace file itself. To have that file [validated as a marketplace](https://code.claude.com/docs/en/plugins/cli-reference.md#validate-a-manifest-file) rather than a plugin manifest, name it `marketplace.json`. For exit codes and `--strict`, see [plugin validate](https://code.claude.com/docs/en/plugins/cli-reference.md#plugin-validate).
 
-A message names a plugin entry by its index, written as `plugins.1.source` or `plugins[1].source`.
-
-A message prefixed with an entry index and `plugin.json →`, such as `plugins[2] plugin.json →`, is about that plugin's own files. [`claude plugin validate` reports errors](https://code.claude.com/docs/en/plugins/troubleshooting#claude-plugin-validate-reports-errors) lists those messages with their fixes.
+A message names a plugin entry by its index, written as `plugins.1.source` or `plugins[1].source`. A message prefixed with an entry index and `plugin.json →`, such as `plugins[2] plugin.json →`, is about that plugin's files. For fixes to some of those messages, see [`claude plugin validate` reports errors](https://code.claude.com/docs/en/plugins/troubleshooting#claude-plugin-validate-reports-errors).
 
 Warnings that mention Claude Desktop flag names that Claude Desktop rejects.
 
@@ -515,8 +513,10 @@ The table maps marketplace-level messages to the field each is about.
 | `Plugin "x" sets headersHelper but is not "strict": false` | Error | `plugins[i].headersHelper`, on an `archive` entry |
 | `chain does not resolve (<reason>) — target must be a name in plugins[], a key in renames, or null` | Error | `renames.<old>` |
 | `target "x" is not a valid plugin name (PluginIdSchema)` | Error | `renames.<old>` |
+| `<path> is a link. Claude Code may unpack the plugin's MCP bundles through it and write outside the plugin. Delete it.` | Error | `plugins[i].source`, when the plugin ships a link at or inside a `.mcpb-cache` folder |
 | `Unknown field 'x'. Claude Code ignores it at load time.` | Warning | The named key at the top level, under `metadata`, in an entry, or under an entry's `relevance` |
 | `'engines' must be an object such as { "claude-code": ">=2.1.0" }; got <type>. It will be ignored at load time.` | Warning | `plugins[i].engines` |
+| `The file-path and array forms are not yet supported in a marketplace entry` | Warning, or Error when the message says the plugin won't load | `plugins[i].hooks`. See [Hooks in an entry](#hooks-in-an-entry) |
 | `Marketplace has no plugins defined` | Warning | `plugins` is empty |
 | `Plugin "x" sets headers/headersHelper, which only apply to "archive" sources; they have no effect on this entry.` | Warning | `plugins[i].headers` or `plugins[i].headersHelper`, on an entry whose `source` isn't `archive` |
 | `Plugin "x" fetches its archive with a headersHelper but sets no sha256 pin` | Warning | `plugins[i].source.sha256` |
@@ -543,7 +543,7 @@ A relative path that doesn't start with `./`, other than `"."` or a [bare name u
 
 ### Failures that validation doesn't catch
 
-`claude plugin validate` doesn't report every failure. An entry `hooks` written as a file path or array passes validation, and the error appears only when the plugin loads, as [Hooks in an entry](#hooks-in-an-entry) describes. Errors fetching a `source` also appear only after install, not in validation.
+After `claude plugin validate` passes, you can still see errors when you install or load a plugin, such as a failure to fetch its `source`.
 
 [`claude plugin list`](https://code.claude.com/docs/en/plugins/cli-reference) shows a plugin that failed to load with its error, and [Troubleshoot plugins](https://code.claude.com/docs/en/plugins/troubleshooting.md) covers the load-time strings.
 
