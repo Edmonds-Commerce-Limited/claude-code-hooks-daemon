@@ -213,6 +213,12 @@ bash "$tmp" --project-root "$PWD" "vX.Y.Z"
 .claude/hooks-daemon/bin/hooks-daemon restart
 ```
 
+This route runs vX.Y.Z's own script from the installed clone. The
+`/hooks-daemon upgrade` skill is the other supported route; it fetches the
+upgrade script from `main` unless `HOOKS_DAEMON_UPGRADE_REF` names a ref, so set
+`HOOKS_DAEMON_UPGRADE_REF=vX.Y.Z` to pin it to this release (never a ref older
+than the target; see "Upgrade Aborts on an Old Client" in `CLAUDE/LLM-UPDATE.md`).
+
 ## Testing
 
 - **Tests:** [test count] passing
