@@ -42,7 +42,7 @@ The slug says what the callout is about without opening the file.
 ```markdown
 # Callout: [short human title]
 
-**Plan**: NNNNN
+**Plan**: NNNNN | none (GitHub #N[, #M])
 **Audience**: operators | handler authors | client projects | everyone
 
 One to three sentences, in the voice of the release notes: what changed,
@@ -53,7 +53,8 @@ A fix that answers a GitHub issue has no plan, yet
 [IssueSdlc.md](../../../development/IssueSdlc.md) Step 6 still asks for a
 callout when the change is user-visible. Its plan line names the issue or
 issues instead: `**Plan**: none (GitHub #N[, #M])`, for example
-`**Plan**: none (GitHub #478)`. A bare `none` names nothing and is rejected.
+`**Plan**: none (GitHub #478)`. A bare `none` names nothing and is rejected,
+and a callout carries exactly one plan line.
 
 A change that answers an externally-reported GitHub issue credits it in the
 callout as `(reported as issue #N)`, so every such issue in a release is
