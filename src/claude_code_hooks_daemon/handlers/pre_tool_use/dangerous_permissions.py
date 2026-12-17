@@ -88,16 +88,17 @@ def _chmod_grants_world_write(segment: str) -> bool:
 
     Only the mode operand is judged: a path or a later word that happens to look
     like a mode is not one. A segment that cannot be split into words, or whose
-    mode is a command substitution, is judged whole, as before.
+    chmod arguments hold a command substitution anywhere, is judged whole, as before.
     """
     for found in _CHMOD.finditer(segment):
+        arguments = segment[found.end() :]
+        if _SUBSTITUTION.search(arguments):
+            return _CHMOD_ANYWHERE.search(segment) is not None
         try:
-            words = shlex.split(segment[found.end() :])
+            words = shlex.split(arguments)
         except ValueError:
             return _CHMOD_ANYWHERE.search(segment) is not None
         mode = _chmod_mode(words)
-        if mode is not None and _SUBSTITUTION.search(mode):
-            return _CHMOD_ANYWHERE.search(segment) is not None
         if mode is not None and _MODE_PATTERN.search(mode):
             return True
     return False

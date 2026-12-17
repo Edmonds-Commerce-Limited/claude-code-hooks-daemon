@@ -99,8 +99,13 @@ def test_a_dash_led_mode_is_judged() -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["chmod $(printf 777) f", "chmod `echo 777` f", 'chmod "$(echo a+w)" f'],
-    ids=["dollar-paren", "backticks", "quoted-substitution"],
+    [
+        "chmod $(printf 777) f",
+        "chmod `echo 777` f",
+        'chmod "$(echo a+w)" f',
+        'chmod "-$(echo a+w)" f',
+    ],
+    ids=["dollar-paren", "backticks", "quoted-substitution", "dash-led-substitution"],
 )
 def test_a_substitution_in_the_mode_slot_is_judged_on_the_whole_segment(command: str) -> None:
     assert sets_world_writable(command)
