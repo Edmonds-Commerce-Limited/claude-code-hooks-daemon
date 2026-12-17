@@ -411,7 +411,21 @@ class TestRelandedCommits:
         ]
         text = describe_relandings(reading)
         assert "was committed later" in text
-        assert "retire probe and push again" in text
+        assert f"retire probe only if {_sha(clone, 'probe')[:12]} was cherry-picked FROM" in text
+
+    def test_a_later_trailer_naming_another_commit_excuses_nothing(self, clone: Path) -> None:
+        """Only a trailer naming the PUSHED commit marks the held one as its copy."""
+        original = _topic(clone, "feature")
+        run_git(clone, "checkout", "-b", "probe", _DEFAULT)
+        _commit_file(clone, "docs/probe-base.md", "probe base")
+        _committed_after(clone, original, "cherry-pick", "feature")
+        other_source = "(cherry picked from commit " + "0" * 40 + ")"
+        _committed_after(
+            clone, original, "commit", "--amend", "-m", f"feature work\n\n{other_source}"
+        )
+        run_git(clone, "checkout", _DEFAULT)
+        _merge(clone, "feature")
+        assert [(r.sha, r.ref) for r in _reading(clone).relandings] == [(original, "probe")]
 
     def test_an_original_rewritten_after_its_copy_still_refuses_the_copy(self, clone: Path) -> None:
         """Commit order alone is not proof: the topic is rebased AFTER a copy of it was made.
@@ -428,7 +442,11 @@ class TestRelandedCommits:
         rewritten = _committed_after(clone, copy, "rebase", "--force-rebase", _DEFAULT)
         run_git(clone, "checkout", _DEFAULT)
         _merge(clone, "main-merge-branch")
-        assert [(r.sha, r.original) for r in _reading(clone).relandings] == [(copy, rewritten)]
+        reading = _reading(clone)
+        assert [(r.sha, r.original, r.held_is_newer) for r in reading.relandings] == [
+            (copy, rewritten, True)
+        ]
+        assert "rebased or rebuilt topic, merge topic instead" in describe_relandings(reading)
 
     def test_a_copy_made_in_the_same_second_is_still_refused(self, clone: Path) -> None:
         original = _topic(clone, "topic")

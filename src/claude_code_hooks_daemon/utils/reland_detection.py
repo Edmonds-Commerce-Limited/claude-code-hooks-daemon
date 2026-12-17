@@ -453,8 +453,10 @@ def relanded_commits(
             holding = [ref for ref in holding if not view.is_own_stale_copy(ref, sha)]
             if not holding:
                 continue
-        relanding = Relanding(sha=sha, subject=subject, original=original, ref="")
-        matched.append((replace(relanding, held_is_newer=newer), holding))
+        relanding = Relanding(
+            sha=sha, subject=subject, original=original, ref="", held_is_newer=newer
+        )
+        matched.append((relanding, holding))
     return _classified(repo, tip, matched, capped, view, default)
 
 
@@ -569,10 +571,11 @@ def _describe(r: Relanding) -> str:
     head = f"  {r.sha[:_SHORT_SHA]} re-lands {r.original[:_SHORT_SHA]} from {r.ref} under a new id"
     if not r.held_is_newer:
         return f"{head}: merge {r.ref} instead ({r.subject})"
+    original = r.original[:_SHORT_SHA]
     return (
-        f"{head}, but {r.original[:_SHORT_SHA]} was committed later: if {r.ref} holds a "
-        f"cherry-picked copy of this commit, retire {r.ref} and push again; otherwise "
-        f"merge {r.ref} instead ({r.subject})"
+        f"{head}, but {original} was committed later: retire {r.ref} only if {original} "
+        f"was cherry-picked FROM {r.sha[:_SHORT_SHA]}; if {r.ref} is a rebased or rebuilt "
+        f"topic, merge {r.ref} instead ({r.subject})"
     )
 
 
