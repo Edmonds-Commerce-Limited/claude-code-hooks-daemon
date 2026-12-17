@@ -411,16 +411,22 @@ def _gh(args: list[_Word]) -> _Roles | None:
 
 
 _RG_PREPROCESSORS: Final[tuple[str, ...]] = ("--pre", "--pre-glob")
+#: A double-quoted variable (`"$1"`, `"$file"`, `"${file}"`): one word, value unknown.
+_SINGLE_VARIABLE_WORD: Final[re.Pattern[str]] = re.compile(
+    r'"\$(?:[0-9]|[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"'
+)
+#: What stands for such a word while the options are read; it is a plain operand.
+_VARIABLE_STAND_IN: Final[str] = "VARIABLE_OPERAND"
 _GREP_PATTERN_FLAGS: Final[frozenset[str]] = frozenset({"-e", "--regexp"})
 _GREP_FILE_FLAGS: Final[frozenset[str]] = frozenset({"-f", "--file"})
 
 
 def _search(head: str) -> _Grammar:
     def grammar(args: list[_Word]) -> _Roles | None:
-        values = [arg.value for arg in args]
-        if any(value is None for value in values):
+        unresolved = [index for index, arg in enumerate(args) if arg.value is None]
+        if any(not _SINGLE_VARIABLE_WORD.fullmatch(args[index].raw) for index in unresolved):
             return None
-        words = [value for value in values if value is not None]
+        words = [_VARIABLE_STAND_IN if arg.value is None else arg.value for arg in args]
         if any(word.split("=", 1)[0] in _RG_PREPROCESSORS for word in words):
             return None
         parsed = parse_arguments(grammar_for(head), words)
@@ -437,6 +443,20 @@ def _search(head: str) -> _Grammar:
                 roles[index + 1] = (WordRole.MESSAGE, WHY_SEARCH_PATTERN)
             elif words[index] in _GREP_FILE_FLAGS:
                 roles[index + 1] = (WordRole.FILE_OPERAND, _WHY_OPERAND)
+        # A variable may stand only in a file-operand place after the pattern: one
+        # that stood where an option or the pattern goes would change the reading.
+        pattern_at = min(
+            (index for index, (role, _why) in roles.items() if role is WordRole.MESSAGE),
+            default=None,
+        )
+        if unresolved and (
+            pattern_at is None
+            or any(
+                index < pattern_at or roles.get(index, (None, ""))[0] is not WordRole.FILE_OPERAND
+                for index in unresolved
+            )
+        ):
+            return None
         return roles
 
     return grammar
@@ -444,6 +464,60 @@ def _search(head: str) -> _Grammar:
 
 _AWK_PROGRAM_FILE: Final[str] = "-f"
 _AWK_ASSIGN: Final[str] = "-v"
+
+
+#: What may follow a regex literal's opening slash in awk: the start of a program or
+#: of an expression, never an operand (where the slash divides).
+_AWK_REGEX_PRECEDERS: Final[str] = "{};~!(&,\n"
+#: Names a regex-only program may use; none of them opens a file or runs a command.
+_AWK_SAFE_NAMES: Final[frozenset[str]] = frozenset(
+    {"print", "BEGIN", "END", "NR", "NF", "FNR", "FS", "OFS", "RS", "ORS", "next", "exit"}
+    | {"length", "tolower", "toupper", "substr"}
+)
+#: What is left of a program once its regex literals are blanked: no quote (a string
+#: names a file or command), no `<` `>` `|` (getline, redirect, pipe), no `[` (ARGV),
+#: no `@` (include), no `#`, no `/` (a division, or a regex this reader did not place).
+_AWK_SAFE_REMAINDER: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_$ \t\n{};,=!~+*%.()&-]*")
+_AWK_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _awk_without_regex_literals(program: str) -> str:
+    """``program`` with each regex literal ``/.../`` (slashes included) removed."""
+    kept: list[str] = []
+    index = 0
+    previous = "\n"
+    while index < len(program):
+        char = program[index]
+        if char == "/" and previous in _AWK_REGEX_PRECEDERS:
+            end = index + 1
+            while end < len(program) and program[end] not in "/\n":
+                end += 2 if program[end] == "\\" else 1
+            if end >= len(program) or program[end] != "/":
+                return program
+            index = end + 1
+            kept.append(" ")
+            continue
+        kept.append(char)
+        if not char.isspace():
+            previous = char
+        index += 1
+    return "".join(kept)
+
+
+def _is_regex_only_awk_program(program: str | None) -> bool:
+    """Whether ``program`` only matches input: regex literals, fields and print.
+
+    An awk program is code: ``system``, ``getline``, a redirect or an ``ARGV``
+    assignment open or run what it names, so anything this does not positively
+    read as a match-and-print program is left to be judged as written.
+    """
+    if program is None or not program.strip():
+        return False
+    remainder = _awk_without_regex_literals(program)
+    return bool(
+        _AWK_SAFE_REMAINDER.fullmatch(remainder)
+        and all(name in _AWK_SAFE_NAMES for name in _AWK_NAME.findall(remainder))
+    )
 
 
 def _awk(args: list[_Word]) -> _Roles | None:
@@ -465,6 +539,8 @@ def _awk(args: list[_Word]) -> _Roles | None:
             index += 1
             continue
         if not program_seen:
+            if _is_regex_only_awk_program(value):
+                roles[index] = (WordRole.MESSAGE, WHY_SEARCH_PATTERN)
             program_seen = True
         elif value is None or "=" not in value:
             roles[index] = (WordRole.FILE_OPERAND, _WHY_OPERAND)

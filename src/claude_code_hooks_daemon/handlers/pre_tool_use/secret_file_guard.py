@@ -127,6 +127,7 @@ from claude_code_hooks_daemon.utils.stdin_file_redirects import (
 from claude_code_hooks_daemon.utils.word_roles import (
     WHY_GH_BODY,
     WHY_GIT_MESSAGE,
+    WHY_SEARCH_PATTERN,
     WHY_TEAMCHAT_STDIN,
     every_pipe_stage_is_receiver,
     without_message_text,
@@ -389,16 +390,38 @@ def _holds_search_or_glob(hook_input: dict[str, Any]) -> bool:
         return True
 
 
+#: The kind that is never opened, stored or run, safe whatever else is piped:
+#: a search command's pattern (the first grep/rg operand, the `-e` argument, an
+#: awk program) is matched against input, so it is text, not a path (GitHub #478).
+#: File operands, `-f` pattern files and rg globs keep their own roles.
+_PATTERN_KINDS: Final[frozenset[str]] = frozenset({WHY_SEARCH_PATTERN})
+
+#: The kind that is posted to a sink that cannot run it, safe whatever else is piped.
+_POSTED_KINDS: Final[frozenset[str]] = frozenset({WHY_TEAMCHAT_STDIN}) | _PATTERN_KINDS
+
 #: The MESSAGE words this guard stops counting as mentions (Plan 00651 P2): text
-#: posted to a teamchat verb on stdin, a git message, a gh body. Printed text
-#: (`echo`, `printf` to anything else) and search patterns stay mentions.
-_RELAXED_MESSAGE_KINDS: Final[frozenset[str]] = frozenset(
-    {WHY_TEAMCHAT_STDIN, WHY_GIT_MESSAGE, WHY_GH_BODY}
+#: posted to a teamchat verb on stdin, a git message, a gh body, and a search
+#: pattern. Printed text (`echo`, `printf` to anything else) stays a mention.
+_RELAXED_MESSAGE_KINDS: Final[frozenset[str]] = (
+    frozenset({WHY_TEAMCHAT_STDIN, WHY_GIT_MESSAGE, WHY_GH_BODY}) | _PATTERN_KINDS
 )
 
 
-#: The kind that is posted to a sink that cannot run it, safe whatever else is piped.
-_POSTED_KINDS: Final[frozenset[str]] = frozenset({WHY_TEAMCHAT_STDIN})
+def _without_search_patterns(script: str) -> str:
+    """``script`` with the pattern of each grep/rg/awk line blanked (GitHub #478).
+
+    Read a line at a time: the command reader leaves a whole text unread at a
+    comment (a shebang is one), and a line it cannot place stays as written, so
+    this only ever blanks a pattern it positively found.
+    """
+    return "".join(
+        (
+            line
+            if line.lstrip().startswith("#")
+            else without_message_text(line, reasons=_PATTERN_KINDS)
+        )
+        for line in script.splitlines(keepends=True)
+    )
 
 
 def _judged_bash_command(command: str) -> str:
@@ -2477,6 +2500,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
             # directory. A whole file only: an Edit's fragment may land in a nested body.
             content = place_own_directory(content, path)
+        if is_shell_extension or is_shebang_shell:
+            # GitHub #478: a search pattern in a written shell script is text, as in a command.
+            content = _without_search_patterns(content)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
         try:
