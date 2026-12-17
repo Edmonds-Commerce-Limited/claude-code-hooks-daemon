@@ -77,6 +77,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
     created_at,
     creation_time,
+    loose_ref_mtime,
     made_commits,
     parse_reflogs,
     read_common_dir,
@@ -658,30 +659,35 @@ def _unstarted_refnames(
     merged: set[str],
     reflog_cache: _Reflogs,
 ) -> set[str]:
-    """The merged-looking local work refs that are just-created open work, not merged.
+    """The merged-looking work refs that are just-created open work, not merged.
 
     The inventory's rule (:func:`branch_reflog.judge_branch`), read through the one
-    batched ``git log -g`` its reflog read uses: a local branch with no commit of its
-    own, younger than ``unstarted_grace_hours``, sits at the tip of the default or of a
-    pushed integration line and so lists as merged until its first commit. Remote refs are never unstarted. A failed
+    batched ``git log -g`` its reflog read uses: a branch with no commit of its own,
+    younger than ``unstarted_grace_hours``, sits at the tip of the default or of a
+    pushed integration line and so lists as merged until its first commit. The first
+    ref may be the remote one (a landing branch pushed before it exists locally): a
+    remote-only ref has no local reflog, so it is aged by its remote-tracking ref
+    file's time, else by the tip's date. A name with refs on both sides is one branch,
+    judged by the local reflog, and every ref of it is held open together. A failed
     reflog call leaves the batch unreadable, which ages every candidate by its
     creation time instead, so it is held open only while young: the guard over-counts
     open work rather than under-counting it, the direction this module already takes.
     """
     target_refs = {*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)}
     target_tips = {ref.tip for ref in refs if ref.refname in target_refs}
-    candidates = {
-        ref.name: ref
+    candidates = [
+        ref
         for ref in refs
-        if ref.local
-        and ref.refname in merged
+        if ref.refname in merged
         and is_work_branch(ref.name, config, default)
         and sits_at_a_target_tip(ref.tip, target_tips)
-    }
+    ]
+    local = {ref.name: ref for ref in candidates if ref.local}
+    remote_only = {ref.name: ref for ref in candidates if not ref.local and ref.name not in local}
     if not candidates:
         return set()
-    names = sorted(candidates)
-    reflogs = reflog_cache.read(names)
+    names = sorted(local)
+    reflogs = reflog_cache.read(names) if names else {}
     if reflogs is None:
         logger.info(
             "branch_creation: reflog read failed, ageing by creation time: %s", reflog_cache.stderr
@@ -697,19 +703,26 @@ def _unstarted_refnames(
 
     def created(name: str) -> int:
         return creation_time(
-            name, candidates[name].committed, worktrees=worktrees(), common_dir=common_dir()
+            name, local[name].committed, worktrees=worktrees(), common_dir=common_dir()
         )
 
-    return {
-        candidates[name].refname
-        for name in unstarted_names(
-            names,
-            reflogs,
-            now=time.time(),
-            grace_seconds=config.unstarted_grace_hours * 3600,
-            fallback_created=created,
+    def created_remote(name: str) -> int:
+        directory = common_dir()
+        stamp = (
+            loose_ref_mtime(directory, name, f"remotes/{config.remote}")
+            if directory is not None
+            else None
         )
-    }
+        return stamp if stamp is not None else int(remote_only[name].committed)
+
+    now = time.time()
+    grace = config.unstarted_grace_hours * 3600
+    young = unstarted_names(
+        names, reflogs, now=now, grace_seconds=grace, fallback_created=created
+    ) | unstarted_names(
+        sorted(remote_only), {}, now=now, grace_seconds=grace, fallback_created=created_remote
+    )
+    return {ref.refname for ref in candidates if ref.name in young}
 
 
 def _carried_refnames(
@@ -1628,7 +1641,16 @@ def creation_report(
         len(parked) >= config.effective_pool_cap(Pool.PARKED) or bool(stale_parked)
     )
     merged = _without_standing_keeps(
-        repo, config, [work for work in all_groups if work.pool == Pool.MERGED], moment
+        repo,
+        config,
+        [
+            work
+            for work in all_groups
+            # The branch being created is never counted against its own creation (#797):
+            # a local copy of a merged-looking remote branch is not one more merged branch.
+            if work.pool == Pool.MERGED and not (name_is_branch and new_name in work.names)
+        ],
+        moment,
     )
     stale_merged = _stale_merged(merged)
     over_merged = config.merged.mode != "off" and (

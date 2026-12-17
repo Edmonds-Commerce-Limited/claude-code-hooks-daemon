@@ -127,14 +127,16 @@ def parse_reflogs(result: GitOutcome | None) -> dict[str, tuple[ReflogEntry, ...
     return {name: tuple(entries) for name, entries in grouped.items()}
 
 
-def loose_ref_mtime(common_dir: Path, name: str) -> int | None:
+def loose_ref_mtime(common_dir: Path, name: str, namespace: str = "heads") -> int | None:
     """When the branch's loose ref file was last written; None for a packed or missing ref.
 
     The age of a branch that has no reflog to read. A ref update rewrites the file, so
-    this is the last update, never earlier than the creation.
+    this is the last update, never earlier than the creation. ``namespace`` is the
+    directory under ``refs/``: ``heads`` for a local branch, ``remotes/<remote>`` for
+    a remote-tracking ref.
     """
     with suppress(OSError):
-        return int((common_dir / "refs" / "heads" / name).stat().st_mtime)
+        return int((common_dir / "refs" / namespace / name).stat().st_mtime)
     return None
 
 
