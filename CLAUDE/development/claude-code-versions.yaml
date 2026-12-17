@@ -294,3 +294,17 @@ releases:
       changelog has no entries for 2.1.342 to 2.1.344). The hook contract is
       still audited at 2.1.296, so 2.1.347 is not recorded as the tested
       version.
+  v3.80.3:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-17"
+    reviewed_through: "2.1.351"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261217-claude-code-review-v3.80.3.md
+    note: >-
+      The release host runs Claude Code 2.1.351 (`claude --version` on
+      2026-12-17); this release reviewed 2.1.348 to 2.1.351 (FROM taken as
+      v3.80.1's reviewed_through, 2.1.347; v3.80.2 was a hotfix with no
+      entry; 2.1.350 and 2.1.351 carry only "Bug fixes and reliability
+      improvements"). Adopt and conflict rows are ledger N979 and N980. The
+      hook contract is still audited at 2.1.296, so 2.1.351 is not recorded
+      as the tested version.

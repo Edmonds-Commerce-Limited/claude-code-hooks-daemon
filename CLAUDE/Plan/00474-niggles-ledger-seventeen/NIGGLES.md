@@ -11143,3 +11143,23 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW (no loss: the refs hold the commits on origin; the gap is in accounting, not safety).
 
 **Status**: ⬜ Open. Decide whether `refs/backup/*` counts toward a pool (the open pool, or a backup pool with its own cap and age), and whether the stop guard names an agent's own backup refs as work still to land. Until then, the convention is to delete each backup ref as soon as its unit becomes a pull request (Plan 00662 Task 3.5).
+
+### N979 — the UserPromptSubmit input schema does not know the `attachments` field Claude Code 2.1.348 added
+
+**Source**: v3.80.3 Claude Code changelog review, 2.1.347 to 2.1.351 (RELEASING.md Step 1c; report `subagent-reports/261217-claude-code-review-v3.80.3.md`), 17 December 2026 (Plan 00474).
+
+**Evidence**: Claude Code 2.1.348 added `attachments` to the `UserPromptSubmit` hook input: the images and documents sent with the prompt, with a file path for each image. The daemon's input schema for that event (`src/claude_code_hooks_daemon/core/input_schemas.py`) lists only `prompt` and `hook_event_name`, so no handler can read the field.
+
+**Severity**: LOW. Adopt (optional): nothing breaks today; the field is simply unread.
+
+**Status**: ⬜ Open. Read `attachments` from the payload and add it to the input schema, then decide whether any prompt handler should consider attached file paths.
+
+### N980 — R-LONG-RUNNING-SLEEP still denies a long `sleep` that Claude Code 2.1.349 now runs and backgrounds
+
+**Source**: v3.80.3 Claude Code changelog review, 2.1.347 to 2.1.351 (RELEASING.md Step 1c; report `subagent-reports/261217-claude-code-review-v3.80.3.md`), 17 December 2026 (Plan 00474).
+
+**Evidence**: Claude Code 2.1.349 changed commands with a long `sleep` to run instead of being blocked, on every provider; they move to the background at their timeout, or when a message arrives. `long_running_command_guard` (`R-LONG-RUNNING-SLEEP`) still denies a long foreground `sleep` in the main thread.
+
+**Severity**: LOW. Conflict (partial): the guard's reason (a sleep blocks the session) is now partly handled upstream, but a sleeping main thread still delays messages until the sleep moves to the background.
+
+**Status**: ⬜ Open. Re-evaluate the rule against 2.1.349's behaviour: keep, narrow to the window before the upstream backgrounding, or retire it.
