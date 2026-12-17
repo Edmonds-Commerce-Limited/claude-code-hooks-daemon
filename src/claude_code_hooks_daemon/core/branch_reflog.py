@@ -127,14 +127,32 @@ def parse_reflogs(result: GitOutcome | None) -> dict[str, tuple[ReflogEntry, ...
     return {name: tuple(entries) for name, entries in grouped.items()}
 
 
-def loose_ref_mtime(common_dir: Path, name: str) -> int | None:
+def loose_ref_mtime(common_dir: Path, name: str, namespace: str = "heads") -> int | None:
     """When the branch's loose ref file was last written; None for a packed or missing ref.
 
     The age of a branch that has no reflog to read. A ref update rewrites the file, so
-    this is the last update, never earlier than the creation.
+    this is the last update, never earlier than the creation. ``namespace`` is the
+    directory under ``refs/``: ``heads`` for a local branch, ``remotes/<remote>`` for
+    a remote-tracking ref.
     """
     with suppress(OSError):
-        return int((common_dir / "refs" / "heads" / name).stat().st_mtime)
+        return int((common_dir / "refs" / namespace / name).stat().st_mtime)
+    return None
+
+
+def remote_reflog_created(common_dir: Path, remote: str, name: str) -> int | None:
+    """When a remote-tracking ref was first recorded: its own reflog's oldest entry, else None.
+
+    Git writes ``logs/refs/remotes/<remote>/<name>`` when a push or fetch stores the ref,
+    and the file survives ``pack-refs``. None when there is no such file or its first line
+    cannot be read as a reflog entry, so the caller falls back to a coarser age.
+    """
+    path = common_dir / "logs" / "refs" / "remotes" / remote / name
+    with suppress(OSError, UnicodeDecodeError):
+        first = path.read_text(encoding="utf-8").split("\n", 1)[0]
+        fields = first.partition("\t")[0].split(" ")
+        if len(fields) >= 2 and fields[-2].isdigit():
+            return int(fields[-2])
     return None
 
 
