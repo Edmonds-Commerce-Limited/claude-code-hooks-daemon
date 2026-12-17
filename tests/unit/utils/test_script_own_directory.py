@@ -6,10 +6,28 @@ import pytest
 
 from claude_code_hooks_daemon.utils.script_own_directory import (
     directory_of_written_file,
+    is_makefile_path,
     place_own_directory,
 )
 
 _PATH = "/proj/scripts/run.bash"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/proj/Makefile", True),
+        ("/proj/makefile", True),
+        ("/proj/GNUmakefile", True),
+        ("/proj/build/rules.mk", True),
+        ("/proj/scripts/run.bash", False),
+        ("/proj/Makefile.bak", False),
+        ("/proj/docs/makefile-notes.md", False),
+    ],
+)
+def test_is_makefile_path_names_every_makefile_form(path: str, expected: bool) -> None:
+    """The one shared Makefile check matches the three names and the ``.mk`` suffix only."""
+    assert is_makefile_path(path) is expected
 
 
 @pytest.mark.parametrize(
