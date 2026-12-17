@@ -18,7 +18,11 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
-from claude_code_hooks_daemon.core.branch_creation import creation_report, read_pools
+from claude_code_hooks_daemon.core.branch_creation import (
+    creation_report,
+    creation_verdict,
+    read_pools,
+)
 from claude_code_hooks_daemon.core.branch_inventory import Pool
 from tests.conftest import HERMETIC_GIT_EMAIL
 
@@ -55,8 +59,38 @@ def _push_at_tip(repo: Path, name: str) -> None:
 
 
 def _age_remote_ref(repo: Path, name: str, *, hours: int) -> None:
+    """Age the remote-tracking ref: its own reflog entries and its loose file's time."""
     then = time.time() - hours * 3600
-    os.utime(repo / ".git" / "refs" / "remotes" / "origin" / name, (then, then))
+    log = repo / ".git" / "logs" / "refs" / "remotes" / "origin" / name
+    if log.exists():
+        lines = []
+        for line in log.read_text(encoding="utf-8").splitlines():
+            head, _, rest = line.partition("\t")
+            fields = head.split(" ")
+            fields[-2] = str(int(then))
+            lines.append(f"{' '.join(fields)}\t{rest}")
+        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    loose = repo / ".git" / "refs" / "remotes" / "origin" / name
+    if loose.exists():
+        os.utime(loose, (then, then))
+
+
+def _drop_remote_reflog(repo: Path, name: str) -> None:
+    (repo / ".git" / "logs" / "refs" / "remotes" / "origin" / name).unlink()
+
+
+def _push_at_old_tip(repo: Path, name: str, *, days: int) -> None:
+    """Advance main with a commit dated ``days`` ago, then push ``name`` at that tip."""
+    stamp = f"@{int(time.time()) - days * 86_400} +0000"
+    env = {**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "old"],
+        check=True,
+        capture_output=True,
+        env=env,
+    )
+    _git(repo, "push", "-q", "origin", "main")
+    _push_at_tip(repo, name)
 
 
 def _config(**extra: object) -> BranchesConfig:
@@ -116,11 +150,30 @@ class TestPushedFirstIsUnstarted:
         assert [w.name for w in read_pools(repo, config).groups[Pool.OPEN]] == [LANDING]
         assert LANDING not in _names(repo, Pool.MERGED, config)
 
-    def test_an_unreadable_remote_ref_age_falls_back_to_the_tip_date(self, repo: Path) -> None:
-        _push_at_tip(repo, LANDING)
+    def test_a_packed_ref_at_an_old_tip_with_no_reflog_is_merged(self, repo: Path) -> None:
+        _push_at_old_tip(repo, LANDING, days=40)
+        _drop_remote_reflog(repo, LANDING)
         _git(repo, "pack-refs", "--all")
-        # Packed: no loose file to age it, so the tip commit (just made) ages it: young.
+        # No reflog and no loose file: the old tip commit ages it past the window.
+        assert LANDING in _names(repo, Pool.MERGED, _config())
+        assert LANDING not in _names(repo, Pool.OPEN, _config())
+
+    def test_a_packed_ref_at_an_old_tip_with_a_fresh_reflog_stays_unstarted(
+        self, repo: Path
+    ) -> None:
+        _push_at_old_tip(repo, LANDING, days=40)
+        _git(repo, "pack-refs", "--all")
+        # The reflog survives packing and says the push was just now.
         assert LANDING in _names(repo, Pool.OPEN, _config())
+        assert LANDING not in _names(repo, Pool.MERGED, _config())
+
+    def test_the_reflog_ages_a_remote_ref_before_its_file_time(self, repo: Path) -> None:
+        _push_at_tip(repo, LANDING)
+        _age_remote_ref(repo, LANDING, hours=48)
+        loose = repo / ".git" / "refs" / "remotes" / "origin" / LANDING
+        now = time.time()
+        os.utime(loose, (now, now))
+        assert LANDING in _names(repo, Pool.MERGED, _config())
 
 
 class TestMergedPoolNeverCountsTheNewBranch:
@@ -147,3 +200,42 @@ class TestMergedPoolNeverCountsTheNewBranch:
         report = creation_report(repo, config, "fresh")
         merged = next(b for b in report.blockers if b.rule_id == RuleID.BRANCH_MERGED_POOL)
         assert merged.refuses is True
+
+
+class TestCreatingTheLocalCopyOfAPushedFirstLanding:
+    """The reported flow: push at the tip, then ``switch -c <name> --track origin/<name>``."""
+
+    def _pool_at_the_backstop(self, repo: Path) -> BranchesConfig:
+        """Two other open branches at cap 2 with a grace of 1: one more would refuse."""
+        _push_at_tip(repo, LANDING)
+        for name in ("one", "two"):
+            _open_work(repo, name)
+        return _config(wip={"cap": 2, "mode": "block", "creation_grace": 1}, merged={"cap": 1})
+
+    def _stale_labels(self, repo: Path) -> dict[str, dict[str, str | None]]:
+        tip = _git(repo, "rev-parse", "main")
+        return {LANDING: {"group": "merged", "remote_tip": tip, "stale": "true"}}
+
+    def test_a_young_landing_is_not_refused_by_any_section(self, repo: Path) -> None:
+        config = self._pool_at_the_backstop(repo)
+        report = creation_report(repo, config, LANDING)
+        assert report.may_create is True
+        assert not any(section.refuses for section in report.blockers)
+        assert creation_verdict(repo, config, LANDING).decision != "deny"
+
+    def test_a_young_landing_marked_stale_by_the_snapshot_is_not_refused(self, repo: Path) -> None:
+        config = self._pool_at_the_backstop(repo)
+        report = creation_report(repo, config, LANDING, labels=self._stale_labels(repo))
+        assert report.may_create is True
+        assert not any(section.refuses for section in report.blockers)
+
+    def test_an_aged_landing_marked_stale_is_not_refused_either(self, repo: Path) -> None:
+        config = self._pool_at_the_backstop(repo)
+        _age_remote_ref(repo, LANDING, hours=48)
+        report = creation_report(repo, config, LANDING, labels=self._stale_labels(repo))
+        assert report.may_create is True
+
+    def test_another_new_branch_is_still_refused_at_the_backstop(self, repo: Path) -> None:
+        config = self._pool_at_the_backstop(repo)
+        report = creation_report(repo, config, "fresh")
+        assert report.may_create is False

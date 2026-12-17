@@ -82,6 +82,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    remote_reflog_created,
     sits_at_a_target_tip,
     unstarted_names,
 )
@@ -666,9 +667,11 @@ def _unstarted_refnames(
     younger than ``unstarted_grace_hours``, sits at the tip of the default or of a
     pushed integration line and so lists as merged until its first commit. The first
     ref may be the remote one (a landing branch pushed before it exists locally): a
-    remote-only ref has no local reflog, so it is aged by its remote-tracking ref
-    file's time, else by the tip's date. A name with refs on both sides is one branch,
-    judged by the local reflog, and every ref of it is held open together. A failed
+    remote ref whose name has no local candidate has no local reflog, so it is aged by
+    its remote-tracking ref's own reflog, else that ref file's time, else the tip's
+    date. A name whose local ref is a candidate is one branch, judged by the local
+    reflog, and every ref of it is held open together; when the local ref is not a
+    candidate (it moved on, or is not merged) the remote ref is judged on its own. A failed
     reflog call leaves the batch unreadable, which ages every candidate by its
     creation time instead, so it is held open only while young: the guard over-counts
     open work rather than under-counting it, the direction this module already takes.
@@ -708,12 +711,15 @@ def _unstarted_refnames(
 
     def created_remote(name: str) -> int:
         directory = common_dir()
-        stamp = (
-            loose_ref_mtime(directory, name, f"remotes/{config.remote}")
-            if directory is not None
-            else None
-        )
-        return stamp if stamp is not None else int(remote_only[name].committed)
+        if directory is not None:
+            stamps = (
+                remote_reflog_created(directory, config.remote, name),
+                loose_ref_mtime(directory, name, f"remotes/{config.remote}"),
+            )
+            found = next((stamp for stamp in stamps if stamp is not None), None)
+            if found is not None:
+                return found
+        return int(remote_only[name].committed)
 
     now = time.time()
     grace = config.unstarted_grace_hours * 3600
@@ -1621,7 +1627,13 @@ def creation_report(
         holders,
         started,
     )
-    groups = [work for work in all_groups if work.pool == Pool.OPEN]
+    # A local copy of work that already exists (a pushed-first branch) adds no open work:
+    # the creation is judged on the pool without it, as the merged pool is (#797).
+    groups = [
+        work
+        for work in all_groups
+        if work.pool == Pool.OPEN and not (name_is_branch and new_name in work.names)
+    ]
     stacks = _open_stacks(repo, config, refs, default, groups)
     ledger = _ledger_of(repo, config, groups)
     open_count = charge_streams(stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra)

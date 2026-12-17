@@ -140,6 +140,24 @@ def loose_ref_mtime(common_dir: Path, name: str, namespace: str = "heads") -> in
     return None
 
 
+def remote_reflog_created(common_dir: Path, remote: str, name: str) -> int | None:
+    """When a remote-tracking ref was first recorded: its own reflog's oldest entry, else None.
+
+    Git writes ``logs/refs/remotes/<remote>/<name>`` when a push or fetch stores the ref,
+    and the file survives ``pack-refs``. None when there is no such file or its first line
+    cannot be read as a reflog entry, so the caller falls back to a coarser age.
+    """
+    path = common_dir / "logs" / "refs" / "remotes" / remote / name
+    try:
+        first = path.read_text(encoding="utf-8").split("\n", 1)[0]
+    except (OSError, UnicodeDecodeError):
+        return None
+    fields = first.partition("\t")[0].split(" ")
+    if len(fields) < 2 or not fields[-2].isdigit():
+        return None
+    return int(fields[-2])
+
+
 def worktree_created_at(worktree: Path) -> int | None:
     """When a linked worktree was made: its admin entry's ``gitdir`` file time, else None.
 
