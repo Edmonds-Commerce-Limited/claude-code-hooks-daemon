@@ -163,7 +163,7 @@ class TestPositionalGrepPatternIsText:
         assert _verdict(project, f"grep $'\\x6bey.{_SUFFIX}' f") == Decision.DENY
 
     def test_unknown_rg_option_voids_the_relaxation(self, project: Path) -> None:
-        assert _verdict(project, f"rg --hidden 'a\\|{_NAME}' f") == Decision.DENY
+        assert _verdict(project, f"rg --not-an-rg-option 'a\\|{_NAME}' f") == Decision.DENY
 
     def test_single_quote_blanking_leaves_ansi_c_and_double_quotes_alone(self) -> None:
         assert sfm._without_single_quoted_content("grep 'a|b' f") == "grep '   ' f"

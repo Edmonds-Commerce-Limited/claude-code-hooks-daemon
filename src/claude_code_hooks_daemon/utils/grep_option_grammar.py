@@ -352,6 +352,9 @@ class ParsedArguments:
 
     operands: list[int] = field(default_factory=list)
     values: list[tuple[str, str]] = field(default_factory=list)
+    #: ``(option, position)`` of each option's value that is a word of its own.
+    #: The option is its full long name or ``-x``; an attached value has no word.
+    value_words: list[tuple[str, int]] = field(default_factory=list)
     pattern_supplied: bool = False
     uncertain: bool = False
     maybe_consumed: int = 0
@@ -366,6 +369,7 @@ def parse_arguments(grammar: ToolGrammar, arguments: list[str]) -> ParsedArgumen
     for position, word in enumerate(arguments):
         if pending is not None:
             parsed.values.append((pending, word))
+            parsed.value_words.append((pending, position))
             pending = None
         elif options_ended or not word.startswith("-") or word == "-":
             parsed.operands.append(position)
