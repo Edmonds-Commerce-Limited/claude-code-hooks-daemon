@@ -94,18 +94,16 @@ class TestAnErrorIsAnAdvisory:
         assert handler.matches(hook_input) is True
         assert "an internal error (RuntimeError)" in _advisory(handler.handle(hook_input))
 
-    def test_a_directory_walk_exception_on_a_search_denies(
+    def test_a_directory_walk_exception_on_a_search_warns(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Review 614c P2: the Grep tool is a search, so a scan that failed on it is denied."""
+        """Plan 00664 2a: a walk that failed on a search is allowed with an advisory."""
         monkeypatch.setattr(guard_module, "resolve_project_root", lambda: tmp_path)
         index_project(tmp_path, SecretFileGuardHandler()._patterns())
         monkeypatch.setattr(protected_file_index.ProtectedFileIndex, "find_under", _raise(OSError))
         handler = SecretFileGuardHandler()
         hook_input = _hook_input("Grep", {"path": str(tmp_path), "pattern": "x"})
-        result = handler.handle(hook_input)
-        assert result.decision == Decision.DENY
-        assert "stopped before it finished" in str(result.reason)
+        assert "an internal error (OSError)" in _advisory(handler.handle(hook_input))
 
     def test_an_os_error_in_the_scan_is_an_advisory(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(OSError))
@@ -113,12 +111,12 @@ class TestAnErrorIsAnAdvisory:
         result = handler.handle(_hook_input("Bash", {"command": "echo hello"}))
         assert "deadline" not in _advisory(result)
 
-    def test_the_scan_deadline_denies(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A scan that ran out of time did not reach all of the command: denied."""
+    def test_the_scan_deadline_warns(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Plan 00664 2a: a scan that ran out of time is allowed with an advisory."""
         monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(TimeoutError))
         handler = SecretFileGuardHandler()
         result = handler.handle(_hook_input("Bash", {"command": "echo hello"}))
-        assert result.decision == Decision.DENY
+        assert "the command took too long to judge" in _advisory(result)
 
     def test_a_nul_byte_path_is_an_advisory_not_a_deny(self) -> None:
         handler = SecretFileGuardHandler()
