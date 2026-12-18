@@ -105,14 +105,14 @@ def _vote(project: Path, store: RejectStore) -> None:
 
 
 @contextmanager
-def _process_in(path: Path) -> Iterator[None]:
-    """A running child whose working directory is ``path`` for the ``with`` block."""
+def _process_in(path: Path) -> Iterator[int]:
+    """A running child whose working directory is ``path``; yields its pid for the block."""
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=path)
     try:
         deadline = time.time() + 5
         while time.time() < deadline and not (Path("/proc") / str(child.pid) / "cwd").exists():
             time.sleep(0.01)
-        yield
+        yield child.pid
     finally:
         child.kill()
         child.wait()
@@ -177,6 +177,48 @@ class TestVotedDeleteOfAHeldBranch:
         assert _exists(project)
         assert _head_branch(holder) == "feat"
         assert read_ledger(project / config.ledger_path) == []
+
+    def test_the_refusal_names_the_holding_process_and_the_dry_run_reports_it_too(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        with _process_in(holder) as pid:
+            assert cmd_delete_branch(_args(project, dry_run=True, format="json")) == 1
+            dry = json.loads(capsys.readouterr().out)
+            assert cmd_delete_branch(_args(project, dry_run=True)) == 1
+            dry_text = capsys.readouterr().err
+            assert cmd_delete_branch(_args(project)) == 1
+            real = capsys.readouterr().err
+        assert dry["refused"] is True
+        assert dry["blockers"] != []
+        assert f"process {pid} " in "".join(dry["blockers"])
+        program = Path(sys.executable).name
+        assert f"process {pid} ({program})" in "".join(dry["blockers"])
+        assert "time.sleep" not in "".join(dry["blockers"])
+        assert f"process {pid} " in dry_text
+        assert f"process {pid} ({program})" in real
+        assert "time.sleep" not in real
+        assert _exists(project)
+        assert _head_branch(holder) == "feat"
+
+    def test_a_recorded_background_command_is_named_in_the_refusal(
+        self, project: Path, store: RejectStore, holder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        records = get_untracked_dir(project) / "background-processes.jsonl"
+        records.parent.mkdir(parents=True, exist_ok=True)
+        records.write_text(
+            json.dumps({"command": f"gh run watch {holder}", "recorded_at": time.time()}) + "\n",
+            encoding="utf-8",
+        )
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project, dry_run=True)) == 1
+        err = capsys.readouterr().err
+        assert "a background command (gh) names it" in err
+        assert "run watch" not in err
 
     def test_a_recorded_background_command_naming_the_holder_is_refused(
         self, project: Path, store: RejectStore, holder: Path, capsys: pytest.CaptureFixture[str]
@@ -245,6 +287,104 @@ class TestVotedDeleteOfAHeldBranch:
         assert _exists(project)
         assert _head_branch(holder) == "feat"
         assert read_ledger(project / config.ledger_path) == []
+
+
+class TestUnreadableProcessesWarnInsteadOfRefusing:
+    """GitHub #868: a pid whose working directory cannot be read is named, not a refusal."""
+
+    @pytest.fixture
+    def unreadable(self, monkeypatch: pytest.MonkeyPatch) -> int:
+        from claude_code_hooks_daemon.core import scratch_liveness
+
+        real = scratch_liveness.read_process_cwds
+        pid = 2_000_000_001
+
+        def with_unreadable(**kwargs: Any) -> scratch_liveness.ProcessCwdReading:
+            return dataclasses.replace(real(**kwargs), unreadable=(pid,))
+
+        monkeypatch.setattr(scratch_liveness, "read_process_cwds", with_unreadable)
+        return pid
+
+    def test_the_delete_goes_ahead_and_warns_naming_the_pid(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        unreadable: int,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 0
+        captured = capsys.readouterr()
+        assert not _exists(project)
+        assert _head_branch(holder) == ""
+        assert f"WARNING: process {unreadable} could not be read" in captured.err
+
+    def test_a_dry_run_warns_too_and_json_carries_the_warning(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        unreadable: int,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project, dry_run=True, format="json")) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["refused"] is False
+        assert any(str(unreadable) in warning for warning in report["warnings"])
+        assert _exists(project)
+
+    def test_a_readable_process_inside_still_refuses_beside_an_unreadable_one(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        unreadable: int,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        with _process_in(holder) as pid:
+            assert cmd_delete_branch(_args(project)) == 1
+        assert f"process {pid} " in capsys.readouterr().err
+        assert _exists(project)
+
+    def test_an_unreadable_background_record_still_refuses(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        unreadable: int,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        records = get_untracked_dir(project) / "background-processes.jsonl"
+        records.parent.mkdir(parents=True, exist_ok=True)
+        records.write_text("{not json\n", encoding="utf-8")
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 1
+        assert _exists(project)
+        assert _head_branch(holder) == "feat"
+        capsys.readouterr()
+
+    def test_an_empty_process_map_still_refuses(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from claude_code_hooks_daemon.core import scratch_liveness
+
+        monkeypatch.setattr(
+            scratch_liveness,
+            "read_process_cwds",
+            lambda **_kwargs: scratch_liveness.ProcessCwdReading(cwds={}, unreadable=(7,)),
+        )
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 1
+        assert "no process working directory could be read" in capsys.readouterr().err
+        assert _exists(project)
 
 
 class TestUndoDetachNote:
@@ -344,10 +484,10 @@ class TestTheVotedDeleteNeverLeavesAHalfState:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        real = branch_safety.worktree_holder_refusal
+        real = branch_safety.judge_worktree_holder
         calls: list[int] = []
 
-        def then_commit(repo: Path, path: Path) -> str | None:
+        def then_commit(repo: Path, path: Path) -> branch_delete_decision.HolderJudgement:
             result = real(repo, path)
             calls.append(1)
             if len(calls) == 2:
@@ -356,7 +496,7 @@ class TestTheVotedDeleteNeverLeavesAHalfState:
                 _git(path, "commit", "-q", "-m", "late")
             return result
 
-        monkeypatch.setattr(branch_safety, "worktree_holder_refusal", then_commit)
+        monkeypatch.setattr(branch_safety, "judge_worktree_holder", then_commit)
         _vote(project, store)
         assert cmd_delete_branch(_args(project)) == 1
         assert "moved since it was proven" in capsys.readouterr().err

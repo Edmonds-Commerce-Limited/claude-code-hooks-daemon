@@ -8754,6 +8754,9 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         )
         return 2
 
+    for warning in report.warnings:
+        print(f"WARNING: {warning}", file=sys.stderr)
+
     if args.format == "json":
         print(
             json.dumps(
@@ -8763,6 +8766,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
                     "deleted_held_by": list(report.report_lines),
                     "restore": list(report.restore_commands),
                     "blockers": list(report.blockers),
+                    "warnings": list(report.warnings),
                     "classifications": [
                         {
                             "name": c.name,

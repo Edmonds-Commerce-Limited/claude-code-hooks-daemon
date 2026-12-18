@@ -52,9 +52,9 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     decide_deletions,
     detach_worktree_at,
     has_no_remote,
+    judge_worktree_holder,
     standard_refusals,
     undo_detach_note,
-    worktree_holder_refusal,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.branch_park import walk_park_range
@@ -304,6 +304,8 @@ class DeletionReport:
     deleted: tuple[str, ...] = ()
     refused: bool = False
     blockers: tuple[str, ...] = field(default_factory=tuple)
+    #: Things to tell the user although nothing refused (a holder process that could not be read).
+    warnings: tuple[str, ...] = field(default_factory=tuple)
 
     def _deleted_with_tip(self, *, merged: bool) -> list[BranchClassification]:
         """Deleted classifications that carry a tip, split by merged tier or any other."""
@@ -1183,15 +1185,19 @@ def _delete_voted_held(
     approval: RemovalApproval,
     route: RejectRoute,
     worktree: Path,
+    warnings: list[str],
 ) -> str | None:
     """Detach the clean, idle holder at the proven tip, delete, and undo the detach on failure.
 
-    The holder is judged again here, immediately before the detach. A worktree this left
+    The holder is judged again here, immediately before the detach, and what the
+    judgement warns about is added to ``warnings``. A worktree this left
     detached after a failed delete would be half done, so every failure after the detach
     puts it back on the branch (GitHub #833). A failure message, or None when it went.
     """
     name = classification.name
-    refusal = worktree_holder_refusal(repo, worktree)
+    judgement = judge_worktree_holder(repo, worktree)
+    warnings.extend(judgement.warnings)
+    refusal = judgement.refusal
     if refusal is None:
         refusal = detach_worktree_at(worktree, name, approval.tip)
     if refusal is not None:
@@ -1365,6 +1371,11 @@ def delete_branches(
     voted_holders: dict[str, Path] = {}
     blocker_list: list[str] = []
     refused_names: set[str] = set()
+    #: What the holder judgement warns about, from the proof and again from the delete.
+    warnings: list[str] = []
+
+    def warned() -> tuple[str, ...]:
+        return tuple(dict.fromkeys(warnings))
 
     def refuse(name: str, reason: str) -> None:
         blocker_list.append(f"{name}: {reason}")
@@ -1400,9 +1411,10 @@ def delete_branches(
             )
         except (branch_reject.RejectError, branch_reject.RejectRefusedError) as exc:
             raise _HolderRefused(f"the no-value route refused: {exc}") from exc
-        used = worktree_holder_refusal(repo, holding[0])
-        if used is not None:
-            raise _HolderRefused(used)
+        judgement = judge_worktree_holder(repo, holding[0])
+        if judgement.refusal is not None:
+            raise _HolderRefused(judgement.refusal)
+        warnings.extend(judgement.warnings)
         approvals[held.name] = approval
         voted_holders[held.name] = holding[0]
         return proof
@@ -1456,7 +1468,10 @@ def delete_branches(
                 refuse(c.name, orphaning)
     if blocker_list and not skip_refused:
         return DeletionReport(
-            classifications=classifications, refused=True, blockers=tuple(blocker_list)
+            classifications=classifications,
+            refused=True,
+            blockers=tuple(blocker_list),
+            warnings=warned(),
         )
     classifications = tuple(
         _rejected_voted(c, approvals[c.name]) if c.name in approvals else c for c in classifications
@@ -1468,6 +1483,7 @@ def delete_branches(
             classifications=classifications,
             refused=bool(blocker_list),
             blockers=tuple(blocker_list),
+            warnings=warned(),
         )
 
     deleted: list[str] = []
@@ -1487,7 +1503,9 @@ def delete_branches(
         approval = approvals.get(classification.name)
         holding_tree = voted_holders.get(classification.name)
         if approval is not None and reject_route is not None and holding_tree is not None:
-            outcome = _delete_voted_held(repo, classification, approval, reject_route, holding_tree)
+            outcome = _delete_voted_held(
+                repo, classification, approval, reject_route, holding_tree, warnings
+            )
             if outcome is None:
                 deleted.append(classification.name)
             else:
@@ -1531,9 +1549,11 @@ def delete_branches(
             deleted=tuple(deleted),
             refused=True,
             blockers=tuple(failures),
+            warnings=warned(),
         )
 
     return DeletionReport(
         classifications=classifications,
         deleted=tuple(deleted),
+        warnings=warned(),
     )

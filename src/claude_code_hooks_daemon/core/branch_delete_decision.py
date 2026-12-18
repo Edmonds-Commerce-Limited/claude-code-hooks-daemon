@@ -1192,17 +1192,32 @@ def undo_detach_note(path: Path, branch: str, tip: str | None) -> str:
     return f"; {failure}"
 
 
-def worktree_holder_refusal(repo: Path, path: Path) -> str | None:
-    """Why the worktree ``path`` may not be detached for a voted delete; None when it may.
+@dataclass(frozen=True)
+class HolderJudgement:
+    """The verdict on a voted delete's holder worktree: why not, or what to warn about."""
+
+    #: Why the worktree may not be detached; None when it may.
+    refusal: str | None = None
+    #: Things the user should know although the delete may go ahead.
+    warnings: tuple[str, ...] = ()
+
+
+def judge_worktree_holder(repo: Path, path: Path) -> HolderJudgement:
+    """Judge the worktree ``path`` for a voted delete; the dry run and the delete share it.
 
     Only a worktree with no change, nothing staged and no untracked file (ignored files
-    do not count), in which no process has
-    its working directory and no recorded background command names it, is touched. The
-    in-use judgement is the scratch sweep's own (``entry_in_use``), so an unreadable
-    process table or background record counts as in use.
+    do not count), in which no process has its working directory and no recorded
+    background command names it, is touched. A refusal NAMES each holder (pid and
+    shortened command line, or the background command), or the reason liveness is
+    unknown. The holders are those ``scratch_archive_facts.entry_holders`` finds, with
+    one difference from the scratch sweep, a permanent-deletion decision with its own
+    rules: a process whose working directory cannot be read (``reading.unreadable``)
+    is warned about, not refused on (GitHub #868), because this delete only detaches a
+    clean worktree and puts it back if the delete fails. An unreadable background
+    record or a process table nothing could be read from still refuses.
     """
     # Function-local: the scratch modules import the daemon package at load time.
-    from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
+    from claude_code_hooks_daemon.core.scratch_archive_facts import entry_holders
     from claude_code_hooks_daemon.core.scratch_liveness import (
         BackgroundRecords,
         checkout_owner_uids,
@@ -1213,10 +1228,10 @@ def worktree_holder_refusal(repo: Path, path: Path) -> str | None:
 
     status = run_git(path, "status", "--porcelain", timeout=Timeout.GIT_CONTEXT)
     if status.returncode != 0:
-        return f"worktree {path} is dirty or unreadable: git status failed"
+        return HolderJudgement(f"worktree {path} is dirty or unreadable: git status failed")
     if status.stdout.strip():
-        return (
-            f"worktree {path} is dirty: it has tracked changes, staged files " "or untracked files"
+        return HolderJudgement(
+            f"worktree {path} is dirty: it has tracked changes, staged files or untracked files"
         )
     commands: list[str] = []
     for checkout in (repo, path):
@@ -1224,18 +1239,28 @@ def worktree_holder_refusal(repo: Path, path: Path) -> str | None:
             get_untracked_dir(checkout) / "background-processes.jsonl"
         )
         if records.error:
-            return f"worktree {path} is in use or unknown: {records.error}"
+            return HolderJudgement(f"worktree {path} is in use or unknown: {records.error}")
         commands.extend(records.commands)
     reading = read_process_cwds(checkout_owners=checkout_owner_uids(repo, path))
-    if entry_in_use(
+    holders = entry_holders(
         path.name,
         root=path.parent.resolve(),
         relative_root=None,
-        reading=reading,
+        reading=replace(reading, unreadable=()),
         background=BackgroundRecords(commands=tuple(commands)),
-    ):
-        return f"worktree {path} is in use: a process or a recorded background command holds it"
-    return None
+    )
+    if holders.held:
+        return HolderJudgement(f"worktree {path} is in use: {holders.describe()}")
+    if reading.unreadable:
+        pids = ", ".join(str(pid) for pid in reading.unreadable)
+        noun = "process" if len(reading.unreadable) == 1 else "processes"
+        return HolderJudgement(
+            warnings=(
+                f"{noun} {pids} could not be read, so {path} was judged on the processes "
+                "that could be",
+            )
+        )
+    return HolderJudgement()
 
 
 def detach_worktree_at(path: Path, branch: str, tip: str) -> str | None:
