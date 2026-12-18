@@ -159,9 +159,15 @@ def _composer_outputs(manifest_text: str | None) -> tuple[str, ...]:
     return (f"{vendor}/", f"{setting('bin-dir', f'{vendor}/bin')}/")
 
 
+def composer_directories(manifest_text: str | None) -> tuple[str, str]:
+    """The manifest-relative Composer ``(vendor-dir, bin-dir)``, no trailing slash."""
+    vendor, bin_dir = _composer_outputs(manifest_text)
+    return vendor.rstrip("/"), bin_dir.rstrip("/")
+
+
 def composer_bin_dir(manifest_text: str | None) -> str:
     """The manifest-relative Composer ``bin-dir`` (no trailing slash), default ``vendor/bin``."""
-    return _composer_outputs(manifest_text)[1].rstrip("/")
+    return composer_directories(manifest_text)[1]
 
 
 #: Where Bundler checks a ``git:`` gem out as a real clone, below ``vendor/bundle/``.
@@ -287,6 +293,8 @@ __all__ = [
     "NEVER_REGENERABLE",
     "LockRegeneratedRule",
     "clone_probe_globs",
+    "composer_bin_dir",
+    "composer_directories",
     "is_loose_untracked_dir",
     "is_loose_untracked_entry",
     "is_loose_untracked_file",

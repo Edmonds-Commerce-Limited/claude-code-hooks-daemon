@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-15T15:58:00.207545+00:00'
+fetched_at: '2026-12-17T01:13:39.383952+00:00'
 fidelity: converted
-source_sha256: 17c59cc41bb94e97b441f3a05e4aa1be2bc38714e4b900810a93f6886e549fcd
+source_sha256: 9ea48c1a80c180d708aa7c6cd0a67b6849d0b18a9edb2a32aa845ff054665160
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -372,8 +372,8 @@ declare module 'claude-code' {
   export type AgentLimits = {
       /**
        * How many agents may run at once (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`,
-       * by default 64, or 32 in some hosted sessions): the bound one plugin's
-       * `$.agent.spawn` runs meet.
+       * by default 64, or 32 in some hosted sessions or with 4 GiB of memory or
+       * less): the bound one plugin's `$.agent.spawn` runs meet.
        *
        * The model's own spawns may have a different limit.
        */
@@ -6538,18 +6538,19 @@ declare module 'claude-code' {
        */
       'vcs.detect': VcsDetectInput;
       /**
-       * Fires when a mod asks what changed in a working copy, as `/diff` does
-       * where `vcs.detect` names a system other than Git; match it on `vcs`.
+       * Fires when a mod asks what changed in a working copy, as `/diff` does of
+       * any but the Git repository the session started in; match it on `vcs`.
        *
        * Core answers `git`. To any other system it answers `{ unknown: null }`,
        * and `/diff` then looks for Git; a hook's own reason shows instead. An
        * answer may cost a server call. A hook that fails passes it through. Not
        * raised where the session's files are on another machine.
        *
-       * Core gives a reason past 500 files and cuts a patch at 400 lines. Outside
-       * the session's own trusted checkout it gives one under the sandbox, in a
-       * linked worktree, and where a repository's settings could run a program.
-       * In that checkout, it gives one when it can't switch off its filter drivers.
+       * Core gives a reason past 500 files and cuts a patch at 400 lines. In a
+       * repository the person hasn't trusted, and headless in any but the session's
+       * own, it gives one under the sandbox, in a linked worktree, and where the
+       * repository's settings could run a program. In any other repository, it
+       * gives one when it can't switch off that repository's filter drivers.
        * It gives one to a caller a managed rule keeps from running `git diff`,
        * and leaves out a file the caller couldn't find through `$.fs.list`.
        *

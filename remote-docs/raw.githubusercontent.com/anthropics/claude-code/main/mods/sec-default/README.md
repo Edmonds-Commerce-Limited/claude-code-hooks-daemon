@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/sec-default/README.md
-fetched_at: '2026-12-15T15:57:59.727496+00:00'
+fetched_at: '2026-12-17T01:13:38.996627+00:00'
 fidelity: converted
-source_sha256: 9790181da7bd6994b217c9df98d22dc8fe29601595b288f209df1817224d58ef
+source_sha256: e5ef6c1669b794a3f05691f3fac3342ea51225bde6200a683154f2f8b1109fb8
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -335,11 +335,11 @@ prompt below, and may still tighten one:
   ask, a rule for the whole tool is not kept; a narrower rule the person saves
   is theirs and settles nothing while the hook asks.
 - One setting the engine names is the read block's
-  (`permissions.blockReadsOutsideWorkingDirectories`), for the two asks the
-  block keeps for the person: about a shell command that reads outside the
-  working directories, and, while the block is on, about a command the model
-  wants run outside the sandbox, which is what holds its reads in. The file
-  tools refuse such a read outright, and a deny holds as it is.
+  (`permissions.blockReadsOutsideWorkingDirectories`), for the block's two
+  asks: about a shell command that reads outside the working directories, and,
+  while the block is on, about a command the model wants run outside the
+  sandbox, which is what holds its reads in. The file tools refuse such a read
+  outright, and a deny holds as it is.
 - An organization's plugin (prepend or append) or a built-in that allows
   over a deny rule takes part in both runs, so its answer stands (a prepended
   one that loosens is what brings the second run about, so its hooks run

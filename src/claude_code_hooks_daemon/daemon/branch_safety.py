@@ -958,6 +958,15 @@ def classify_branch(
             refusal=REFUSAL_UNMERGED_LINE,
             detail=f"is an integration line not yet merged into the default branch ({', '.join(bases)})",
         )
+    if decision.allowed and decision.proof == "superseded" and listing is not None:
+        held_by = f"{listing.remote}: {', '.join(decision.holders)}"
+        return BranchClassification(
+            name=name,
+            tier=TIER_REMOTE_HELD,
+            detail=f"the work is held on the remote: {decision.proof_detail()}",
+            tip=tip,
+            held_by=held_by,
+        )
     if (
         decision.allowed
         and decision.proof == "holder"
@@ -1320,7 +1329,8 @@ def delete_branches(
                     c.tip,
                     reject_route,
                     default_ref=reject_route.default_ref or protected_ref,
-                    pending=len(approvals),
+                    pending=sum(1 for a in approvals.values() if not a.backlog),
+                    pending_backlog=sum(1 for a in approvals.values() if a.backlog),
                 )
             except (branch_reject.RejectError, branch_reject.RejectRefusedError) as exc:
                 refuse(c.name, f"{c.detail}; the no-value route refused: {exc}")

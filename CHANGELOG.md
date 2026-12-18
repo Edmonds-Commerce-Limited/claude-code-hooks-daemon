@@ -9,7 +9,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Branch removal vote: a reviewer or decider dispatch whose Agent call the harness rejects (for example "agent type not found") no longer leaves its nonce recorded as dispatched forever. A new silent `post_tool_use_failure` handler, `branch_reject_dispatch_releaser` (on by default), and the `branch_reject_agent_binder` on a result that names no agent, release the unbound dispatch record, so the same printed prompt is admitted again. A dispatch whose agent started (bound to an agent id, or whose reviewer has stopped) keeps its one-agent-per-nonce guarantee (#753).
+- Branch removal vote: a reviewer or decider dispatch whose Agent call the harness rejects (for example "agent type not found") no longer leaves its nonce recorded as dispatched forever. A new silent `post_tool_use_failure` handler, `branch_reject_dispatch_releaser` (on by default), releases the unbound dispatch record, so the same printed prompt is admitted again. A dispatch whose agent started (bound to an agent id, or whose reviewer has stopped) keeps its one-agent-per-nonce guarantee, and a result that merely lacks an agent id leaves its record alone (#753).
+
+## [3.80.3] - 2026-12-17
+
+_Patch release: four guard fixes (the re-land check, the secret guard, the chmod guard and the branch-creation guard) and one docstring correction. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Fixed
+
+- Re-land guard (`R-GIT-PUSH-RELANDED-TOPIC`): landing a branch's original commits is no longer refused because another branch holds a later copy made with `git cherry-pick -x` that names the original. A copy with no such trailer is still refused, and the refusal now says which way round it may be (Addresses #793).
+- Secret guard: a script that starts by changing to its own directory (`cd "$(dirname "${BASH_SOURCE[0]}")"`, the `$0` spelling in a script with a shebang line, or a `$(cd DIR && pwd)` lookup) is judged with that directory as its base, instead of being refused or only partly judged. A relative path that reaches a protected file is still denied (Addresses #739).
+- `dangerous_permissions` (`R-CHMOD-WORLD-WRITABLE`) judges `chmod` on its mode operand only, so a safe mode on a path that looks like a mode is no longer refused. A world-writable mode is still refused wherever the options place it; a command that cannot be split into words, or whose chmod arguments hold a command substitution, is judged on its whole text as before (Addresses #791).
+- Branch creation guard: a landing branch pushed before it exists locally, with no commits of its own, counts as unstarted work for `branches.unstarted_grace_hours`. Creating its local copy is no longer refused because of that same branch by the merged pool, the open pool or the active-wip ledger. An unreadable remote-tracking reflog is logged instead of swallowed (Addresses #797).
+
+### Changed
+
+- The disposal module docstring now states that a pushed declared integration line also proves a merge (Addresses #794).
+
+## [3.80.2] - 2026-12-16
+
+_Hotfix release: branch and worktree hygiene fixes found by dogfooding (the removal vote and backlog removals at the cap, refusals that list every valid route, `release/*` declared an integration line, merged worktrees reaped, branch delete, park, sweep and reap wording and proofs, the pre-push landing check, side checkouts mid-merge), shipping with one secret-guard fix (#728). No breaking changes, no config changes, no handlers removed or renamed._
+
+### Changed
+
+- Each branch-limit refusal ends with the same list of valid routes (land, merge into a declared integration line, `branch-reject request`, `branch-park`, ask the owner to raise the cap).
+- This repository declares `release/*` an integration line, and a branch merged into a pushed integration line counts as merged, not open, in the branch pools; a branch behind the default is merged, not unstarted (#752, #730).
+- Backlog removals that shrink an over-cap pool no longer count toward the removal-rate brake, which now counts per remote scope (#790).
+- `delete-branch`, `branch-sweep --clean` and the remote-delete proof accept a branch whose commits all have patch-equivalent copies on another surviving remote ref (#628).
+- Refusal and skip wording: a stale default names `git fetch`, a missing credential says `authentication failed`, a dirty-worktree reap names commit-and-land first, a sweep skip names the real keeper, a batch refusal names the holder in the same run, `worktree-reap --only` names a registered worktree outside its roots.
+
+### Fixed
+
+- Secret guard: a leading environment assignment no longer hides a trusted secret consumer such as `ansible-playbook --vault-password-file`; assignments that can steer execution or carry a protected path still deny (#728).
+- The branch removal vote (`hooks-daemon branch-reject request <branch>`) runs over the cap (#747, #712), and read-only reviewer dispatches are no longer refused by the cap (#780).
+- A merged worktree holding only regenerable leftovers is reaped with its branch (#760, #596).
+- `worktree-reap` proves work merged into a pushed, declared integration line: a detached worktree by its commit, and a reaped worktree's branch by the same declared-line holder the reap judged.
+- The remote-delete rule no longer refuses read-only `gh` statements or `gh` text in a search pattern; `gh release delete --cleanup-tag` is now refused (#757).
+- `git checkout --ours/--theirs` on an untouched conflicted file mid-merge is no longer refused.
+- The pre-push landing check runs from a linked worktree with no venv of its own (#784).
+- `branch-park` refuses a branch that is already merged.
+- `branch-sweep --clean --remote --apply` deletes a branch's local copy after its remote copy in one run.
+- The merged-branch pool names a stale member of a same-tip group, with that member's own `branch-keep` remedy (#730).
 
 ## [3.80.1] - 2026-12-15
 

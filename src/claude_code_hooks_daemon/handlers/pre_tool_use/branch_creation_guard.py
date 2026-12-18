@@ -21,11 +21,14 @@ import time
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.branch_guard import (
     POOL_DELETE_CONDITION,
     POOL_PARK_CLAUSE,
+    VALID_ROUTES,
     VOTE_REQUEST_LINE,
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -50,7 +53,15 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.handlers.pre_tool_use.branch_reject_dispatch_gate import (
+    BranchRejectDispatchGateHandler,
+)
+from claude_code_hooks_daemon.handlers.registry import (
+    build_handler_config_mapping,
+    handler_is_enabled,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.config_cache import default_config, load_config_cached
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_WORKTREE,
@@ -101,7 +112,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="Work that is started and never finished piles up as branches nobody "
             "returns to; the cap makes an agent finish before it starts",
             fix=f"Finish (merge) one of the listed branches, {POOL_PARK_CLAUSE}, or delete it "
-            f"({POOL_DELETE_CONDITION}); only then start new work",
+            f"({POOL_DELETE_CONDITION}); only then start new work. {VALID_ROUTES}",
             verbose=(
                 "WHY:\n"
                 "  Every open branch is work someone must finish, park or delete.\n"
@@ -118,7 +129,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="A branch nobody has touched for weeks is work that is being forgotten; "
             "new work waits until each one is finished, parked or deleted",
             fix=f"Merge it, {POOL_PARK_CLAUSE} (`hooks-daemon branch-park <name> --reason ...`), "
-            f"or `delete-branch` it ({POOL_DELETE_CONDITION})",
+            f"or `delete-branch` it ({POOL_DELETE_CONDITION}). {VALID_ROUTES}",
             verbose=(
                 "WHY:\n"
                 "  Dormancy ages a branch from its tip's commit date. Parked and merged\n"
@@ -132,7 +143,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             why="Parking is a pause, not a place to leave work for ever; an un-cleared "
             "park is dormant work with a reason attached",
             fix=f"Merge it, `branch-park <name> --clear`, delete it ({POOL_DELETE_CONDITION}), "
-            "or re-park it with a NEW reason (a same-reason re-park is refused)",
+            f"or re-park it with a NEW reason (a same-reason re-park is refused). {VALID_ROUTES}",
             verbose=(
                 "WHY:\n"
                 "  A park commit ages the branch from the day it was written. The list\n"
@@ -148,7 +159,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "reason, so merged branches never pile up unexplained",
             fix="Run the `branch-sweep --clean` line below (it deletes only what its proof shows "
             f"loses nothing; a branch it will not delete goes through `{VOTE_REQUEST_LINE}`; "
-            "your own assertion never counts), or keep a branch with `branch-keep <name> --reason ...`",
+            "your own assertion never counts), or keep a branch with "
+            f"`branch-keep <name> --reason ...`. {VALID_ROUTES}",
             verbose=(
                 "WHY:\n"
                 "  An unkept merged branch is stale from day 0; a keep lapses after\n"
@@ -205,6 +217,36 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             tool_input.get(_ISOLATION_KEY) == _ISOLATION_WORKTREE
         )
 
+    def _is_admitted_removal_vote(self, hook_input: dict[str, Any]) -> bool:
+        """True for a removal-vote dispatch the reject dispatch gate would admit.
+
+        The vote is the route for clearing an over-cap pool, so the cap must not refuse
+        it (#747, #712). The judgement is the gate's own; it writes nothing, the gate
+        records the dispatch when it runs.
+        """
+        if not self._vote_gate_enabled():
+            return False
+        return BranchRejectDispatchGateHandler(self._branches).would_admit(hook_input)
+
+    def _vote_gate_enabled(self) -> bool:
+        """Whether the registry runs the reject dispatch gate under this project's config.
+
+        With the gate off nothing records a vote's dispatch, so its verdict never counts
+        and the vote must not be waved through the cap. An unreadable config reads as
+        the defaults, as the registry's own fallback does.
+        """
+        try:
+            config = load_config_cached(self._project_root() / ".claude" / "hooks-daemon.yaml")
+        except (ValidationError, OSError, ValueError, RuntimeError) as exc:
+            logger.debug("branch_creation_guard: config unavailable: %s", exc)
+            config = default_config()
+        return handler_is_enabled(
+            build_handler_config_mapping(config).get("pre_tool_use"),
+            HandlerID.BRANCH_REJECT_DISPATCH_GATE.config_key,
+            BranchRejectDispatchGateHandler.TAGS,
+            default_enabled=True,
+        )
+
     def _is_new_work(self, hook_input: dict[str, Any]) -> bool:
         """A sub-agent dispatch that can create a branch, or a command that scaffolds a plan.
 
@@ -212,7 +254,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         branch and is not new work (Plan 00665 G9a); an unknown type still counts.
         """
         if hook_input.get(HookInputField.TOOL_NAME) in SUBAGENT_DISPATCH_TOOL_NAMES:
-            return dispatch_may_create_branch(hook_input, self._project_root())
+            return dispatch_may_create_branch(
+                hook_input, self._project_root()
+            ) and not self._is_admitted_removal_vote(hook_input)
         command = get_bash_command(hook_input)
         return (
             command is not None and bool(_MKPLAN.search(command)) and (_JOURNAL_FLAG not in command)
@@ -247,7 +291,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             f"Starting new work (a sub-agent dispatch or a new plan) is refused while the open "
             f"pool is over its cap: {count} open, cap {cap}. Finish (merge) one, "
             f"{POOL_PARK_CLAUSE}, or delete it ({POOL_DELETE_CONDITION}); every other tool "
-            "call still passes."
+            f"call still passes. {VALID_ROUTES}"
         ]
 
     def matches(self, hook_input: dict[str, Any]) -> bool:

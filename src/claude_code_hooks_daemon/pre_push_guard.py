@@ -13,14 +13,17 @@ stops a push; a crash exits 1 and an argparse error 2, so neither is mistaken fo
 from __future__ import annotations
 
 import argparse
-import stat
+import os
+import re
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from claude_code_hooks_daemon.utils.cli_command import launcher_spellings
 from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.version import __version__
 
 if TYPE_CHECKING:
     from argparse import _SubParsersAction
@@ -33,13 +36,26 @@ PRE_PUSH_CANNOT_JUDGE_EXIT: Final[int] = 2
 
 PRE_PUSH_VERB: Final[str] = "pre-push-guard"
 _HOOK_MARKER: Final[str] = "# hooks-daemon pre-push"
+#: The second line of every hook the daemon has written: with the shebang before it,
+#: the only thing that identifies a hook as the daemon's own.
+_HOOK_HEADER_LINE: Final[str] = (
+    f"{_HOOK_MARKER} (Plan 00655): refuse non-merge commits pushed to the default branch."
+)
+#: The third line names the daemon version that wrote the hook, so an older daemon
+#: never overwrites a newer one's hook (the hooks directory is shared by every worktree).
+_HOOK_VERSION_PREFIX: Final[str] = "# hooks-daemon version: "
+_HOOK_SHEBANG: Final[str] = "#!/bin/sh"
 _HOOK_NAME: Final[str] = "pre-push"
 _HOOK_CHAINED_NAME: Final[str] = "pre-push.local"
 _SKIPPED: Final[str] = "the merge-commit landing check was skipped; the push goes ahead unchecked"
-#: The launchers the hook tries, quoted for sh, relative to the checkout's root.
-_HOOK_LAUNCHERS: Final[str] = " ".join(f'"$ROOT/{path}"' for path in launcher_spellings())
+#: The launcher's own "no venv here, nothing to run" exit (``bin/hooks-daemon``): the one
+#: status that sends the hook on to the main checkout's launcher.
+_LAUNCHER_NO_VENV_EXIT: Final[int] = 5
+#: The launchers the hook tries, quoted for sh, relative to a checkout's root.
+_HOOK_LAUNCHERS: Final[str] = " ".join(f'"$BASE/{path}"' for path in launcher_spellings())
 _HOOK_TEXT: Final[str] = f"""#!/bin/sh
-{_HOOK_MARKER} (Plan 00655): refuse non-merge commits pushed to the default branch.
+{_HOOK_HEADER_LINE}
+{_HOOK_VERSION_PREFIX}{__version__}
 # Fails open: a missing or broken daemon warns on stderr and never blocks a push.
 # A project's own pre-push hook lives on as {_HOOK_CHAINED_NAME} and runs first.
 HOOK_DIR=$(dirname "$0")
@@ -54,19 +70,39 @@ if ! ROOT=$(git rev-parse --show-toplevel); then
     echo "hooks-daemon pre-push: no work tree; {_SKIPPED}" >&2
     exit 0
 fi
-for LAUNCHER in {_HOOK_LAUNCHERS}; do
-    if [ -x "$LAUNCHER" ]; then
-        feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@"
-        STATUS=$?
-        if [ "$STATUS" -eq {PRE_PUSH_REFUSED_EXIT} ]; then
-            exit 1
+# A linked worktree often has no venv of its own: when its launcher finds none
+# (exit {_LAUNCHER_NO_VENV_EXIT}), the main checkout's launcher judges this
+# worktree's push ("--project-root $ROOT" keeps the judgement on these refs).
+MAIN=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && MAIN=$(dirname "$MAIN") || MAIN=$ROOT
+FAILED_LAUNCHER=
+FAILED_STATUS=
+TRIED=
+for BASE in "$ROOT" "$MAIN"; do
+    if [ -n "$TRIED" ] && [ "$BASE" = "$ROOT" ]; then continue; fi
+    TRIED=1
+    for LAUNCHER in {_HOOK_LAUNCHERS}; do
+        if [ -x "$LAUNCHER" ]; then
+            feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@"
+            STATUS=$?
+            if [ "$STATUS" -eq {PRE_PUSH_REFUSED_EXIT} ]; then
+                exit 1
+            fi
+            if [ "$STATUS" -eq 0 ]; then
+                exit 0
+            fi
+            FAILED_LAUNCHER=$LAUNCHER
+            FAILED_STATUS=$STATUS
+            if [ "$STATUS" -ne {_LAUNCHER_NO_VENV_EXIT} ]; then
+                break 2
+            fi
+            break
         fi
-        if [ "$STATUS" -ne 0 ]; then
-            echo "hooks-daemon pre-push: WARNING: $LAUNCHER exited $STATUS; {_SKIPPED}" >&2
-        fi
-        exit 0
-    fi
+    done
 done
+if [ -n "$FAILED_LAUNCHER" ]; then
+    echo "hooks-daemon pre-push: WARNING: $FAILED_LAUNCHER exited $FAILED_STATUS; {_SKIPPED}" >&2
+    exit 0
+fi
 echo "hooks-daemon pre-push: WARNING: no daemon launcher under $ROOT; {_SKIPPED}" >&2
 exit 0
 """
@@ -79,7 +115,8 @@ def install_pre_push_hook(project_root: Path) -> str:
     ``core.hooksPath`` that points elsewhere (a shared or global directory) is
     never written to. An existing non-daemon ``pre-push`` is renamed to
     ``pre-push.local`` and chained, never replaced; when that name is taken too
-    nothing is changed and the answer is manual.
+    nothing is changed and the answer is manual. A daemon hook whose text is out
+    of date is rewritten (answer installed).
     """
     hooks_answer = run_git(
         project_root, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
@@ -93,15 +130,55 @@ def install_pre_push_hook(project_root: Path) -> str:
     hooks.mkdir(parents=True, exist_ok=True)
     hook = hooks / _HOOK_NAME
     if hook.exists():
-        if _HOOK_MARKER in hook.read_text(errors="replace"):
+        current = hook.read_text(errors="replace")
+        if _HOOK_MARKER in current:
+            if _is_daemon_hook(current) and _hook_needs_refresh(current):
+                _write_hook(hook)
+                return "installed"
             return "present"
         chained = hooks / _HOOK_CHAINED_NAME
         if chained.exists():
             return "manual"
         hook.rename(chained)
-    hook.write_text(_HOOK_TEXT)
-    hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    _write_hook(hook)
     return "installed"
+
+
+def _is_daemon_hook(text: str) -> bool:
+    """True when the hook's first two lines are exactly the ones the daemon writes."""
+    return text.splitlines()[:2] == [_HOOK_SHEBANG, _HOOK_HEADER_LINE]
+
+
+def _hook_needs_refresh(text: str) -> bool:
+    """True when a daemon hook is not this daemon's text and was not written by a newer daemon."""
+    if text == _HOOK_TEXT:
+        return False
+    lines = text.splitlines()
+    written_by = lines[2][len(_HOOK_VERSION_PREFIX) :] if _has_version_line(lines) else None
+    return written_by is None or _version_key(written_by) <= _version_key(__version__)
+
+
+def _has_version_line(lines: list[str]) -> bool:
+    return len(lines) > 2 and lines[2].startswith(_HOOK_VERSION_PREFIX)
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    """The numeric parts of a dotted version, for ordering (``3.80.1`` < ``3.81.0``)."""
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def _write_hook(hook: Path) -> None:
+    """Write the hook through a temp file in its directory, so a push never sees a partial one."""
+    descriptor, temp_name = tempfile.mkstemp(dir=hook.parent, prefix=".pre-push-")
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(_HOOK_TEXT)
+        temp = Path(temp_name)
+        temp.chmod(0o755)
+        temp.replace(hook)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
 
 
 def run_pre_push_guard(project_root: Path, lines: Sequence[str]) -> int:

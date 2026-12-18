@@ -263,17 +263,21 @@ class TestRemoveHandedOver:
         assert where.exists()
         assert any("untracked/scratch/" in line for line in removal.kept)
 
-    def test_a_branch_merged_only_into_an_integration_line_keeps_its_worktree(
+    def test_a_branch_merged_only_into_an_undeclared_line_keeps_its_worktree(
         self, repo: Path, tmp_path: Path
     ) -> None:
-        """A branch checked out anywhere and proven only by a holder is never handed over."""
+        """A checked-out branch held only by an ordinary branch is never handed over.
+
+        Held by a pushed, DECLARED integration line it is finished work (owner ruling
+        Q33); test_automatic_routes_owner_model covers that route.
+        """
         _commit_on(repo, "feat", "main", "feat")
         _commit_on(repo, "develop", "feat", "line")
         _push(repo, "feat")
         _push(repo, "develop")
         where = tmp_path / "wt-feat"
         _git(repo, "worktree", "add", "-q", str(where), "feat")
-        config = BranchesConfig(integration_lines=["develop"])
+        config = BranchesConfig()
         found = handed_over(repo, config, "main")
         assert found == ()
         removal = remove_handed_over(repo, config, "main", found, now=LATER)
