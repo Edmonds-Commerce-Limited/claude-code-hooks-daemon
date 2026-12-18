@@ -1408,16 +1408,16 @@ def delete_branches(
         return proof
 
     reclassified: list[BranchClassification] = []
-    for held in classifications:
-        if held.refusal != REFUSAL_WORKTREE:
-            reclassified.append(held)
+    for candidate in classifications:
+        if candidate.refusal != REFUSAL_WORKTREE:
+            reclassified.append(candidate)
             continue
         try:
-            proof = vote_for_holder(held)
+            proof = vote_for_holder(candidate)
         except _HolderRefused as exc:
-            reclassified.append(replace(held, detail=f"{held.detail}; {exc}"))
+            reclassified.append(replace(candidate, detail=f"{candidate.detail}; {exc}"))
             continue
-        reclassified.append(held if proof is None else proof)
+        reclassified.append(candidate if proof is None else proof)
     classifications = tuple(reclassified)
 
     for c in classifications:
