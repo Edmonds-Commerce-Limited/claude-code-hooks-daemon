@@ -1228,6 +1228,7 @@ def delete_branches(
     remote: str | None = None,
     reject_route: RejectRoute | None = None,
     skip_refused: bool = False,
+    ignore_worktree: bool = False,
 ) -> DeletionReport:
     """Classify every branch, then delete the batch.
 
@@ -1264,12 +1265,15 @@ def delete_branches(
         remote: Name of the remote to ask, ONCE for the whole batch, what it holds
             outside the fetched refs. None makes no network call.
         skip_refused: Delete the proven names even when others are refused.
+        ignore_worktree: Classify as if no linked worktree held the branch, for a dry
+            run that only admits a review (``branch-reject request``). A real delete
+            still refuses a held branch at the delete step.
     """
     listing = LazyRemoteRefs(repo, remote) if remote is not None else None
     meta_branch = resolve_meta_branch(repo)
     keep_rules = standard_refusals(repo, remote=remote)
 
-    def classify(name: str, *, ignore_worktree: bool = False) -> BranchClassification:
+    def classify(name: str, *, ignore_worktree: bool = ignore_worktree) -> BranchClassification:
         return classify_branch(
             repo,
             name,
