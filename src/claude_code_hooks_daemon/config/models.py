@@ -2600,6 +2600,26 @@ class BranchSweepConfig(BaseModel):
     )
 
 
+class BranchRescueConfig(BaseModel):
+    """``branches.rescue``: the branch that only puts existing work under a ref (#821).
+
+    A creation the daemon proves from git alone to hold unsaved work (a commit only a
+    reflog or a detached HEAD holds, or tracked changes in a detached linked worktree)
+    passes every creation pool. The commit case has no cap; the staged-only case counts
+    toward ``staged_cap``. A rescue stands for ``max_age_hours``, and ends sooner at the
+    branch's first new commit; after that the branch counts as open work.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    staged_cap: Annotated[int, Field(ge=1)] = Field(
+        default=3, description="Standing staged-only rescues allowed at once"
+    )
+    max_age_hours: Annotated[int, Field(ge=1)] = Field(
+        default=24, description="How long a rescue stands before the branch counts as open work"
+    )
+
+
 class BranchRejectConfig(BaseModel):
     """``branches.reject``: the no-value removal route (Plan 00620, DESIGN.md section 1).
 
@@ -2732,6 +2752,7 @@ class BranchesConfig(BaseModel):
     )
     sweep: BranchSweepConfig = Field(default_factory=BranchSweepConfig)
     reject: BranchRejectConfig = Field(default_factory=BranchRejectConfig)
+    rescue: BranchRescueConfig = Field(default_factory=BranchRescueConfig)
 
     #: The retired ``branch_sweep`` option ``max_open_branches``, set by ``Config``.
     _legacy_wip_cap: int | None = PrivateAttr(default=None)

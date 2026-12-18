@@ -391,6 +391,21 @@
       "kind": "scalar",
       "type": "str"
      },
+     "rescue": {
+      "fields": {
+       "max_age_hours": {
+        "kind": "scalar",
+        "type": "int"
+       },
+       "staged_cap": {
+        "kind": "scalar",
+        "type": "int"
+       }
+      },
+      "kind": "model",
+      "model": "BranchRescueConfig",
+      "open": false
+     },
      "stop_guard": {
       "fields": {
        "include_default": {
