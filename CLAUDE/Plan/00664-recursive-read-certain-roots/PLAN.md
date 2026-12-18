@@ -89,4 +89,6 @@ Tests reference each case by its ID and use invented paths only. Cases are descr
 ## Delivery & Milestones
 
 - Phase one shipped in v3.80.0 (#676), as the deny version.
-- Phase two ships first in the next secret-guard hotfix.
+- Phase two is split across two releases, because downstream seats are being denied safe work now (#849) and the full phase is too large to wait for:
+  - **Phase 2a, v3.80.6**: RR-10a, RR-10b and RR-10c become an advisory with their own text naming what was not checked, and the guard still runs the fast literal protected-name scan (no walks) on that path and denies a literal hit. Also #849: a ref-only git verb (`merge`, `pull` and the like) after a move is not a recursive read, and an add-and-commit chain is judged within its deadline (a timing test). RR-01, RR-02, RR-03, RR-11 and RR-12 get their tests here as the regression guard. An independent security review of the 2a diff comes before it merges.
+  - **Phase 2b, v3.80.7**: RR-04 to RR-09, RR-10d, the full deny-on-doubt audit (Task 1.1) and the conversion of every listed test (Task 2.3).
