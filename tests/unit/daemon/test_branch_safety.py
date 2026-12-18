@@ -1384,6 +1384,26 @@ class TestCleanupKeywords:
         assert result.refusal is None
         assert result.tier == TIER_MERGED
 
+    def test_ignore_worktree_is_refused_for_a_real_delete(self, repo: Path) -> None:
+        _merged_branch(repo, "wt-branch")
+        worktree = repo.parent / "wt"
+        _git(repo, "worktree", "add", str(worktree), "wt-branch")
+        with pytest.raises(ValueError, match="dry run only"):
+            delete_branches(repo, ["wt-branch"], ignore_worktree=True, dry_run=False)
+        assert _git(repo, "for-each-ref", "refs/heads/wt-branch").strip()
+
+    def test_a_held_branch_is_not_deleted_and_the_refusal_names_the_worktree(
+        self, repo: Path
+    ) -> None:
+        _merged_branch(repo, "wt-branch")
+        worktree = repo.parent / "wt"
+        _git(repo, "worktree", "add", str(worktree), "wt-branch")
+        report = delete_branches(repo, ["wt-branch"])
+        assert report.refused
+        assert "wt-branch" not in report.deleted
+        assert str(worktree) in "".join(report.blockers)
+        assert _git(repo, "for-each-ref", "refs/heads/wt-branch").strip()
+
     def test_ignore_worktree_never_skips_the_current_branch_refusal(self, repo: Path) -> None:
         assert classify_branch(repo, "main", ignore_worktree=True).refusal == (
             REFUSAL_CURRENT_BRANCH
