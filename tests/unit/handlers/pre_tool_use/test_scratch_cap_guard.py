@@ -217,9 +217,7 @@ def test_a_stranded_advisory_never_names_the_session_directory(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("verdict", ["UNCERTAIN", "REFERENCED"])
-def test_a_cap_held_by_entries_the_sweep_keeps_is_an_advisory(
-    tmp_path: Path, verdict: str
-) -> None:
+def test_a_cap_held_by_entries_the_sweep_keeps_is_an_advisory(tmp_path: Path, verdict: str) -> None:
     """GitHub #857: the sweep keeps UNCERTAIN and REFERENCED entries, so denying a
     directory and pointing at the sweep would loop: the sweep frees nothing."""
     _write(tmp_path, _entry("drafts", verdict, 110, due=True), _entry("small", "OPEN", 5))

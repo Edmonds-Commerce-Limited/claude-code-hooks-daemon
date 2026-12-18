@@ -45,7 +45,9 @@ def status_kib(proc: Path, field: str) -> int:
     raise KeyError(field)
 
 
-def measure(argv: list[str], body: bytes, env: dict[str, str], proc: Path, rounds: int) -> dict[str, float]:
+def measure(
+    argv: list[str], body: bytes, env: dict[str, str], proc: Path, rounds: int
+) -> dict[str, float]:
     for _ in range(3):
         subprocess.run(argv, input=body, env=env, capture_output=True, check=False)
     walls: list[float] = []
@@ -81,7 +83,14 @@ def main() -> int:
         payload = json.loads(text)
         payload["session_id"] = "w9-live-bench"
         event = str(payload.get("hook_event_name", "PreToolUse"))
-        argv = [str(relay), str(events / SOCKETS[event]), "--fallback", "/bin/false", "--timeout-ms", "30000"]
+        argv = [
+            str(relay),
+            str(events / SOCKETS[event]),
+            "--fallback",
+            "/bin/false",
+            "--timeout-ms",
+            "30000",
+        ]
         rows[payload_file.stem] = measure(argv, json.dumps(payload).encode(), env, proc, rounds)
     results = {
         "loadavg": start_load,
