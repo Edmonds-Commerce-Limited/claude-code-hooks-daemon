@@ -15,9 +15,12 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_stop_guard, scratch_worktree_release
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
+from claude_code_hooks_daemon.core.scratch_worktree_release import unlanded_commits
 from claude_code_hooks_daemon.core.worktree_reaping import collect_worktree_states
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from tests.support.git_fixtures import git_setup_timeout
 
 
@@ -88,3 +91,44 @@ def test_worktree_reap_does_not_keep_a_commit_whose_patch_is_on_the_base(
     assert _unheld(repo, tree) == lost
     _land_the_patch(repo, lost)
     assert _unheld(repo, tree) == ""
+
+
+def test_a_patch_comparison_git_cannot_read_leaves_the_commit_at_risk(
+    detached: tuple[Path, Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, tree, lost = detached
+    _land_the_patch(repo, lost)
+    monkeypatch.setattr(scratch_worktree_release, "unlanded_commits", lambda *_a, **_k: None)
+    monkeypatch.setattr(branch_stop_guard, "unlanded_commits", lambda *_a, **_k: None)
+    assert _flagged(repo) == []
+    config = BranchesConfig(default="main")
+    findings = judge_stop(
+        repo, build_inventory(repo, config), config, session_id="s-landed", agent_id=None
+    ).findings
+    assert len([f for f in findings if f.check == StopCheck.DETACHED_UNCHECKED]) == 1
+    assert _unheld(repo, tree) is None
+
+
+def test_a_merge_commit_in_the_reflog_is_never_landed(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "commit.gpgsign", "false")
+    (repo / "f.txt").write_text("base\n")
+    git(repo, "add", "f.txt")
+    git(repo, "commit", "-q", "-m", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    for branch, name in (("side", "b.txt"), ("other", "a.txt")):
+        git(repo, "switch", "-q", "-c", branch, base)
+        (repo / name).write_text(f"{name}\n")
+        git(repo, "add", name)
+        git(repo, "commit", "-q", "-m", name)
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    merge = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    _land_the_patch(repo, git(repo, "rev-parse", "side"))
+    _land_the_patch(repo, git(repo, "rev-parse", "other^"))
+    unlanded = unlanded_commits(lambda *argv: run_git(repo, *argv), merge, [merge], ["main"])
+    assert unlanded == [merge]

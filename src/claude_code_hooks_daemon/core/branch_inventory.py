@@ -85,6 +85,11 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     reflogs_args,
     sits_at_a_target_tip,
 )
+from claude_code_hooks_daemon.core.branch_rescue_record import (
+    RescueRecord,
+    is_standing,
+    read_rescue_records,
+)
 from claude_code_hooks_daemon.core.branch_stacks import ledger_charge, read_tip_ancestry
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.utils import git_sync
@@ -195,6 +200,10 @@ class BranchState(StrEnum):
     #: Waiting on a blocker the daemon can check (``branch-block``, Plan 00637 D10): in no
     #: capped pool, no park clock, own line in the report; open work again once it resolves.
     BLOCKED = "blocked"
+    #: A standing rescue (#821): a branch made only to put existing work under a ref, still at
+    #: the tip it was rescued at and inside its window. In no pool; the first new commit or
+    #: the end of the window makes it open work (:func:`branch_rescue_record.is_standing`).
+    RESCUED = "rescued"
     DORMANT = "dormant"
     LIVE = "live"
     UNCLASSIFIED = "not yet classified"
@@ -1007,6 +1016,7 @@ class _Pass:
         #: Why a (tip, target sha) pair went unmeasured this pass: the budget, or a git failure.
         self.unmeasured: dict[tuple[str, str], str] = {}
         self._park_records: dict[str, ParkRecord] | None = None
+        self._rescue_records: dict[str, RescueRecord] | None = None
         self._kept_names: frozenset[str] | None = None
         self._block_records: dict[str, BlockRecord] | None = None
         self._block_lookups: Lookups | None = None
@@ -1040,6 +1050,12 @@ class _Pass:
         if self._park_records is None:
             self._park_records = read_park_records(self.repo)
         return self._park_records
+
+    def standing_rescue(self, name: str, tip: str, moment: float) -> bool:
+        """Whether ``name`` is a standing rescue at ``tip``; the records are read once per pass."""
+        if self._rescue_records is None:
+            self._rescue_records = read_rescue_records(self.repo)
+        return is_standing(self._rescue_records.get(name), tip, self.config, moment)
 
     def kept(self, name: str, default: str | None, moment: float) -> bool:
         """Whether a standing completion record holds ``name`` (D7), read once per pass.
@@ -1461,6 +1477,14 @@ def _classify(
             **unmeasured,
         )
 
+    if isinstance(local, _RefRow) and run.standing_rescue(name, local.sha, context.moment):
+        return BranchRecord(
+            state=BranchState.RESCUED,
+            reason="rescued: made only to put existing work under a ref",
+            **fixed,
+            **_row_facts(display, context.moment),
+            **unmeasured,
+        )
     distinct: list[_RefRow] = []
     for row in parsed:
         if all(row.sha != seen.sha for seen in distinct):

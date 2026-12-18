@@ -253,6 +253,7 @@ class SweepGroups:
     bot_owned: tuple[BranchRecord, ...] = ()
     foreign: tuple[BranchRecord, ...] = ()
     blocked: tuple[BranchRecord, ...] = ()
+    rescued: tuple[BranchRecord, ...] = ()
 
 
 def _group_name(record: BranchRecord) -> str:
@@ -278,6 +279,8 @@ def _group_name(record: BranchRecord) -> str:
         return "parked"
     if state == BranchState.BLOCKED:
         return "blocked"
+    if state == BranchState.RESCUED:
+        return "rescued"
     if state == BranchState.LIVE:
         return "live"
     return "unclassified"
@@ -306,6 +309,7 @@ def group_records(inventory: BranchInventory) -> SweepGroups:
         bot_owned=take("bot-owned"),
         foreign=take("foreign"),
         blocked=take("blocked"),
+        rescued=take("rescued"),
     )
 
 

@@ -47,8 +47,17 @@ from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
 )
-from claude_code_hooks_daemon.core.branch_rescue import RescueProof, rescue_proof
-from claude_code_hooks_daemon.core.branch_rescue_record import RescueRecordError, record_rescue
+from claude_code_hooks_daemon.core.branch_rescue import (
+    RescueCheck,
+    RescueProof,
+    RescueRefusal,
+    rescue_proof,
+)
+from claude_code_hooks_daemon.core.branch_rescue_record import (
+    RescueKind,
+    RescueRecordError,
+    record_rescue,
+)
 from claude_code_hooks_daemon.core.dispatch_write_capability import dispatch_may_create_branch
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
@@ -72,7 +81,7 @@ from claude_code_hooks_daemon.utils.git_branch_creation import (
     created_branches,
     worktree_add_path,
 )
-from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation
+from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation, git_invocations
 from claude_code_hooks_daemon.utils.git_invocation_directory import (
     invocation_directory,
     placement_problem,
@@ -365,7 +374,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 )
             ]
         verdicts: list[CreationVerdict] = []
-        for creation in created_branches(get_bash_command(hook_input) or ""):
+        command = get_bash_command(hook_input) or ""
+        for creation in created_branches(command):
             directory = self._creation_directory(creation.invocation, cwd)
             if self._is_foreign(directory):
                 continue
@@ -376,7 +386,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 self._branches,
                 creation.name,
                 labels=labels,
-                rescue=self._rescue_source(directory, creation),
+                rescue=self._rescue_source(directory, creation, command),
             )
             verdicts.append(verdict)
             if creation.name:
@@ -385,9 +395,38 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                     self._rescued.append((directory, creation.name, verdict.rescue))
         return verdicts
 
-    def _rescue_source(self, directory: Path, creation: Creation) -> Callable[[], Any]:
+    def _rescue_source(
+        self, directory: Path, creation: Creation, command: str
+    ) -> Callable[[], RescueProof | RescueRefusal]:
         """The rescue proof for one creation, made only if a pool refuses it (#821)."""
-        return lambda: rescue_proof(directory, creation, self._branches)
+        return lambda: self._proof_for(directory, creation, command)
+
+    def _proof_for(
+        self, directory: Path, creation: Creation, command: str
+    ) -> RescueProof | RescueRefusal:
+        """The proof for one creation of ``command``, judged with what runs before it.
+
+        An earlier git step that can move HEAD refuses a HEAD-relative start point, and a
+        command admits one rescue per proven commit (per worktree for the staged case).
+        """
+        earlier = [
+            run for run in git_invocations(command) if run.position < creation.invocation.position
+        ]
+        outcome = rescue_proof(directory, creation, self._branches, earlier=earlier)
+        if isinstance(outcome, RescueProof) and any(
+            taken.kind is outcome.kind
+            and taken.commit == outcome.commit
+            and (outcome.kind is RescueKind.COMMIT or where == directory)
+            for where, _name, taken in self._rescued
+        ):
+            return RescueRefusal(
+                RescueCheck.ALREADY_RESCUED,
+                f"{outcome.commit[:12]} is already rescued by an earlier branch of this "
+                "command; one rescue covers one commit",
+                None,
+                True,
+            )
+        return outcome
 
     def _rescue_failure(self) -> str | None:
         """Record each rescue the call admitted; the first failure, else None.
@@ -462,7 +501,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         cwd = Path(str(hook_input.get(HookInputField.CWD) or self._project_root()))
         ours = self._common_dir(self._project_root())
         refused: list[str] = []
-        for creation in created_branches(get_bash_command(hook_input) or ""):
+        command = get_bash_command(hook_input) or ""
+        for creation in created_branches(command):
             directory = self._creation_directory(creation.invocation, cwd)
             theirs = self._common_dir(directory)
             if ours is not None and theirs is not None and theirs != ours:
@@ -474,7 +514,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 if exists.returncode == 0 or name == default:
                     continue
                 # A rescue only puts existing work under a ref: the expiry makes it land.
-                proof = rescue_proof(directory, creation, self._branches)
+                proof = self._proof_for(directory, creation, command)
                 if isinstance(proof, RescueProof):
                     self._rescued.append((directory, name, proof))
                     continue

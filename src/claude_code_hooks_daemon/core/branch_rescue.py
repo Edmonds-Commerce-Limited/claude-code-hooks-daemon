@@ -24,6 +24,7 @@ that could be rescued exists, the command that rescues it.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -37,6 +38,7 @@ from claude_code_hooks_daemon.core.branch_rescue_record import (
     RescueProof,
     RescueRecord,
     expired,
+    is_standing,
     read_rescue_records,
 )
 from claude_code_hooks_daemon.core.scratch_worktree_release import (
@@ -52,6 +54,7 @@ from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_SWITCH,
     Creation,
 )
+from claude_code_hooks_daemon.utils.git_commit_parsing import GitInvocation
 from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
@@ -67,6 +70,8 @@ __all__ = [
     "rescue_proof",
     "standing_rescues",
 ]
+
+logger = logging.getLogger(__name__)
 
 #: Creations that can put existing work under a ref. ``worktree add -b`` is not one.
 _RESCUE_ROUTES: Final[frozenset[str]] = frozenset({ROUTE_SWITCH, ROUTE_CHECKOUT, ROUTE_BRANCH})
@@ -92,6 +97,8 @@ class RescueCheck(StrEnum):
     START_NOT_HEAD = "the start point is the worktree's HEAD"
     CAP = "branches.rescue.staged_cap"
     UNREADABLE = "git could not answer"
+    HEAD_MOVES = "an earlier step of the command moves HEAD"
+    ALREADY_RESCUED = "one rescue per commit"
 
 
 @dataclass(frozen=True)
@@ -362,6 +369,34 @@ def _staged_case(
     )
 
 
+#: Git subcommands that can move HEAD or make a commit: a proof about HEAD before the
+#: command does not hold for a HEAD-relative start point after one of them has run.
+_HEAD_MOVERS: Final[frozenset[str]] = frozenset(
+    {
+        "checkout",
+        "switch",
+        "reset",
+        "commit",
+        "merge",
+        "rebase",
+        "cherry-pick",
+        "revert",
+        "am",
+        "pull",
+        "bisect",
+        "update-ref",
+        "symbolic-ref",
+    }
+)
+
+
+def _head_mover(start: str, earlier: Sequence[GitInvocation]) -> str | None:
+    """The earlier git subcommand that can move a HEAD-relative ``start``, else None."""
+    if not (start.startswith(("HEAD", "@")) or start == "-"):
+        return None
+    return next((run.subcommand for run in earlier if run.subcommand in _HEAD_MOVERS), None)
+
+
 def rescue_proof(
     directory: Path,
     creation: Creation,
@@ -369,6 +404,7 @@ def rescue_proof(
     *,
     now: float | None = None,
     run: Callable[..., ReflogGitResult] = run_git,
+    earlier: Sequence[GitInvocation] = (),
 ) -> RescueProof | RescueRefusal:
     """Whether ``creation`` (run in ``directory``) is proved to be a rescue.
 
@@ -378,6 +414,9 @@ def rescue_proof(
         config: The ``branches:`` configuration (default, lines, ``rescue``).
         now: The clock, for the cap's standing rescues.
         run: The git runner, ``run(directory, *argv, timeout=...)``.
+        earlier: The git runs that precede ``creation`` in the same command. The proof
+            reads HEAD as it stands before the command runs, so a HEAD-relative start
+            point is refused when any of them can move HEAD or make a commit.
 
     Returns:
         The proof, or the refusal naming the check that failed. Never raises on a git
@@ -394,6 +433,15 @@ def rescue_proof(
             look_for_candidate=False,
         )
     start = creation.start_point or "HEAD"
+    mover = _head_mover(start, earlier)
+    if mover is not None:
+        return _refuse(
+            git,
+            RescueCheck.HEAD_MOVES,
+            f"the start point is HEAD, which `git {mover}` earlier in the same command moves; "
+            "name the commit instead",
+            claimed=True,
+        )
     sha = git.text("rev-parse", "--verify", "--quiet", f"{start}^{{commit}}")
     state = git("symbolic-ref", "-q", "HEAD").returncode
     detached = state == _NOT_A_SYMBOLIC_REF
@@ -422,6 +470,8 @@ def _local_tips(repo: Path) -> dict[str, str]:
     """Local branch name -> tip; empty when git cannot list them."""
     result = run_git(repo, "for-each-ref", "--format=%(refname)%00%(objectname)", HEADS_PREFIX)
     if result.returncode != 0:
+        # No tip is known, so no record is tip-bound and every branch is counted normally.
+        logger.warning("local branches could not be listed for the rescues: %s", result.stderr.strip())
         return {}
     tips: dict[str, str] = {}
     for line in result.stdout.splitlines():
@@ -444,10 +494,14 @@ def standing_rescues(
 ) -> dict[str, RescueRecord]:
     """The rescues still standing: branch at the recorded tip and inside the window."""
     moment = time.time() if now is None else now
+    records = read_rescue_records(repo)
+    if not records:
+        return {}
+    tips = _local_tips(repo)
     return {
         name: record
-        for name, record in _tip_bound(repo).items()
-        if not expired(record, config, moment)
+        for name, record in records.items()
+        if is_standing(record, tips.get(name), config, moment)
     }
 
 

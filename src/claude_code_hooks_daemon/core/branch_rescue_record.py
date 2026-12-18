@@ -172,3 +172,19 @@ def record_rescue(
 def expired(record: RescueRecord, config: BranchesConfig, now: float) -> bool:
     """True when the rescue has stood longer than ``branches.rescue.max_age_hours``."""
     return now - record.at >= config.rescue.max_age_hours * _SECONDS_PER_HOUR
+
+
+def is_standing(
+    record: RescueRecord | None, tip: str | None, config: BranchesConfig, now: float
+) -> bool:
+    """The one rule for a standing rescue: the branch is still at the recorded tip, in window.
+
+    The creation guard's pools and the inventory behind the stop guard, the sweep and the
+    preflight all ask this, so they cannot disagree about what is in no pool.
+    """
+    return (
+        record is not None
+        and tip is not None
+        and tip == record.sha
+        and not expired(record, config, now)
+    )

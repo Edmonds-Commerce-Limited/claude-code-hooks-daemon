@@ -153,18 +153,24 @@ def unlanded_commits(
 def _first_unlanded(run: ReflogGit, lost: Sequence[str], landed_on: Sequence[str]) -> str | None:
     """The first of ``lost`` (newest first) no ``landed_on`` ref carries; "" when all are landed.
 
-    None when a comparison could not be read. Only the first ``_PATCH_COMPARISONS`` are
-    compared: past that the next commit is reported unread, never assumed saved.
+    None when a comparison could not be read. The comparison is ONE :func:`unlanded_commits`
+    call over the newest commit's history, so its cost does not grow with ``lost``. A
+    commit outside that history's first ``_PATCH_COMPARISONS``, or one the walk does not
+    reach, is reported, never assumed saved.
     """
-    for index, sha in enumerate(lost):
-        if not landed_on or index >= _PATCH_COMPARISONS:
-            return sha
-        unlanded = unlanded_commits(run, sha, [sha], landed_on)
-        if unlanded is None:
-            return None
-        if unlanded:
-            return sha
-    return ""
+    if not landed_on:
+        return lost[0]
+    newest = lost[0]
+    walked = run("rev-list", f"--max-count={_PATCH_COMPARISONS}", newest)
+    if walked.returncode != 0:
+        return None
+    reachable = set(walked.stdout.split())
+    chain = [sha for sha in lost if sha in reachable]
+    unlanded = unlanded_commits(run, newest, chain, landed_on)
+    if unlanded is None:
+        return None
+    at_risk = set(unlanded) | {sha for sha in lost if sha not in reachable}
+    return next((sha for sha in lost if sha in at_risk), "")
 
 
 def _reflog_scan(
