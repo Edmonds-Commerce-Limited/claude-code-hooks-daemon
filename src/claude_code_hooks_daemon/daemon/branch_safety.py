@@ -1174,7 +1174,7 @@ def _delete_rejected(
 
 
 class _HolderRefused(Exception):
-    """A voted branch's holding worktree is dirty or in use; the message says which."""
+    """A held branch's vote does not carry: the vote refused, or the holder is dirty or in use."""
 
 
 def _delete_voted_held(
@@ -1196,12 +1196,19 @@ def _delete_voted_held(
         refusal = detach_worktree_at(worktree, name, approval.tip)
     if refusal is not None:
         return f"{name}: nothing deleted; {refusal}"
-    held = checked_out_refusal(repo, name)
-    outcome = (
-        f"{name}: nothing deleted; {held}"
-        if held is not None
-        else _delete_rejected(repo, classification, approval, route)
-    )
+    try:
+        held = checked_out_refusal(repo, name)
+        outcome = (
+            f"{name}: nothing deleted; {held}"
+            if held is not None
+            else _delete_rejected(repo, classification, approval, route)
+        )
+    except Exception as exc:
+        # Any failure after the detach (a git timeout, an OSError) must not leave the
+        # worktree half done: put it back, say so, and let the error go on.
+        logger.error("%s: voted delete failed after the detach: %s", name, exc)
+        logger.error("%s%s", name, undo_detach_note(worktree, name))
+        raise
     if outcome is not None:
         return f"{outcome}{undo_detach_note(worktree, name)}"
     return outcome
@@ -1391,8 +1398,8 @@ def delete_branches(
                 pending=sum(1 for a in approvals.values() if not a.backlog),
                 pending_backlog=sum(1 for a in approvals.values() if a.backlog),
             )
-        except (branch_reject.RejectError, branch_reject.RejectRefusedError):
-            return None
+        except (branch_reject.RejectError, branch_reject.RejectRefusedError) as exc:
+            raise _HolderRefused(f"the no-value route refused: {exc}") from exc
         used = worktree_holder_refusal(repo, holding[0])
         if used is not None:
             raise _HolderRefused(used)

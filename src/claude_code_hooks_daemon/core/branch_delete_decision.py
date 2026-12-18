@@ -1185,7 +1185,8 @@ def undo_detach_note(path: Path, branch: str) -> str:
 def worktree_holder_refusal(repo: Path, path: Path) -> str | None:
     """Why the worktree ``path`` may not be detached for a voted delete; None when it may.
 
-    Only a worktree with no tracked change and nothing staged, in which no process has
+    Only a worktree with no change, nothing staged and no untracked file (ignored files
+    do not count), in which no process has
     its working directory and no recorded background command names it, is touched. The
     in-use judgement is the scratch sweep's own (``entry_in_use``), so an unreadable
     process table or background record counts as in use.
@@ -1200,13 +1201,13 @@ def worktree_holder_refusal(repo: Path, path: Path) -> str | None:
     )
     from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 
-    status = run_git(
-        path, "status", "--porcelain", "--untracked-files=no", timeout=Timeout.GIT_CONTEXT
-    )
+    status = run_git(path, "status", "--porcelain", timeout=Timeout.GIT_CONTEXT)
     if status.returncode != 0:
         return f"worktree {path} is dirty or unreadable: git status failed"
     if status.stdout.strip():
-        return f"worktree {path} is dirty: it has tracked changes or staged files"
+        return (
+            f"worktree {path} is dirty: it has tracked changes, staged files " "or untracked files"
+        )
     commands: list[str] = []
     for checkout in (repo, path):
         records = read_background_records(

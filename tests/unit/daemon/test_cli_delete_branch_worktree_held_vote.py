@@ -23,6 +23,7 @@ import pytest
 from tests.unit.core.test_branch_reject import _git, _issue, _tip, config, repo
 
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
+from claude_code_hooks_daemon.core import branch_delete_decision
 from claude_code_hooks_daemon.core.branch_reject import RejectStore, read_ledger
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.cli import cmd_delete_branch
@@ -200,7 +201,8 @@ class TestVotedDeleteOfAHeldBranch:
     ) -> None:
         assert cmd_delete_branch(_args(project)) == 1
         err = capsys.readouterr().err
-        assert "no-value route refused" not in err
+        assert "is checked out in a linked worktree" in err
+        assert "no-value route refused" in err
         assert _exists(project)
         assert _head_branch(holder) == "feat"
 
@@ -242,3 +244,97 @@ class TestUndoDetachNote:
         _git(holder, "switch", "-q", "--detach")
         assert "could not be put back" in undo_detach_note(holder, "no-such-branch")
         assert _head_branch(holder) == ""
+
+
+class TestTheVotedDeleteNeverLeavesAHalfState:
+    def test_an_untracked_file_in_the_holder_refuses_the_detach(
+        self, project: Path, store: RejectStore, holder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (holder / "notes.txt").write_text("keep me\n", encoding="utf-8")
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 1
+        err = capsys.readouterr().err
+        assert str(holder) in err
+        assert "dirty" in err
+        assert _exists(project)
+        assert _head_branch(holder) == "feat"
+
+    def test_an_exception_after_the_detach_leaves_the_worktree_on_its_branch(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def explode(_repo: Path, _name: str, _tip: str) -> str:
+            raise OSError("git timed out")
+
+        monkeypatch.setattr(branch_safety, "delete_local_branch", explode)
+        _vote(project, store)
+        with pytest.raises(OSError, match="git timed out"):
+            cmd_delete_branch(_args(project))
+        assert _exists(project)
+        assert _head_branch(holder) == "feat"
+
+    def test_the_branch_moving_between_the_proof_and_the_detach_refuses(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        real = branch_safety.worktree_holder_refusal
+        calls: list[int] = []
+
+        def then_commit(repo: Path, path: Path) -> str | None:
+            result = real(repo, path)
+            calls.append(1)
+            if len(calls) == 2:
+                (path / "late.txt").write_text("late\n", encoding="utf-8")
+                _git(path, "add", "late.txt")
+                _git(path, "commit", "-q", "-m", "late")
+            return result
+
+        monkeypatch.setattr(branch_safety, "worktree_holder_refusal", then_commit)
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 1
+        assert "moved since it was proven" in capsys.readouterr().err
+        assert _exists(project)
+        assert _head_branch(holder) == "feat"
+
+    def test_a_vote_covering_an_older_tip_of_a_held_branch_refuses(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        config: BranchRejectConfig,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        (holder / "later.txt").write_text("later\n", encoding="utf-8")
+        _git(holder, "add", "later.txt")
+        _git(holder, "commit", "-q", "-m", "later")
+        assert cmd_delete_branch(_args(project)) == 1
+        assert "no-value route refused" in capsys.readouterr().err
+        assert _exists(project)
+        assert _head_branch(holder) == "feat"
+        assert read_ledger(project / config.ledger_path) == []
+
+    def test_a_failed_reattach_is_reported_on_stderr(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(branch_safety, "delete_local_branch", lambda *_a: "git said no")
+        monkeypatch.setattr(
+            branch_delete_decision, "reattach_worktree", lambda *_a: "could not switch back"
+        )
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 1
+        err = capsys.readouterr().err
+        assert "git said no" in err
+        assert "could not switch back" in err
