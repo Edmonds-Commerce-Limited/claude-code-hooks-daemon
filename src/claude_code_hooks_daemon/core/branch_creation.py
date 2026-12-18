@@ -1822,9 +1822,7 @@ def _with_rescue(report: CreationReport, rescue: RescueSource | None) -> Creatio
         return CreationReport((*admitted, ReportSection(None, False, True, (note,))), outcome)
     sections = list(report.sections)
     if outcome.check is RescueCheck.CAP:
-        sections.insert(
-            0, ReportSection(RuleID.BRANCH_RESCUE_CAP, True, True, (outcome.detail,))
-        )
+        sections.insert(0, ReportSection(RuleID.BRANCH_RESCUE_CAP, True, True, (outcome.detail,)))
     elif outcome.lines:
         sections.append(ReportSection(None, False, True, outcome.lines))
     return CreationReport(tuple(sections))

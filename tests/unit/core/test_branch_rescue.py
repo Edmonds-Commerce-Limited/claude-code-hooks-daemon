@@ -369,9 +369,7 @@ class TestAGitTimeout:
     ) -> None:
         config = _fill_every_pool(repo)
         tree, lost, _ = _lost_commit(repo, tmp_path)
-        refusal = rescue_proof(
-            tree, _creation(f"git branch rescued {lost}"), config, run=_Run()
-        )
+        refusal = rescue_proof(tree, _creation(f"git branch rescued {lost}"), config, run=_Run())
         assert isinstance(refusal, RescueRefusal)
         assert refusal.check is RescueCheck.UNREADABLE
         assert not creation_report(tree, config, "rescued", rescue=refusal).may_create

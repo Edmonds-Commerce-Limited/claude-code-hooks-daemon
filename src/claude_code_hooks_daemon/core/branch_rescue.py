@@ -171,7 +171,9 @@ def landing_targets(
     prefix = f"{_REMOTES}{config.remote}/"
     targets: list[str] = []
     for refname in listed.stdout.split():
-        name = refname[len(prefix) :] if refname.startswith(prefix) else refname[len(HEADS_PREFIX) :]
+        name = (
+            refname[len(prefix) :] if refname.startswith(prefix) else refname[len(HEADS_PREFIX) :]
+        )
         if name == default or matches_any_glob(name, config.integration_lines):
             targets.append(refname)
     return targets
@@ -192,7 +194,11 @@ def _worktree_keeping(git: _Git, sha: str) -> str | None:
         return None
     for record in parse_worktree_porcelain(listing):
         if record.head == sha and record.branch is None and not record.bare:
-            what = "the head a pruned worktree's record names" if record.prunable else "the detached HEAD"
+            what = (
+                "the head a pruned worktree's record names"
+                if record.prunable
+                else "the detached HEAD"
+            )
             return f"{what} of {record.path}"
     for record in parse_worktree_porcelain(listing):
         if record.prunable or not record.path.is_dir():
@@ -236,7 +242,9 @@ def _refuse(
     targets: Sequence[str] | None = (),
     look_for_candidate: bool = True,
 ) -> RescueRefusal:
-    candidate = _candidate(git, targets or ()) if look_for_candidate and targets is not None else None
+    candidate = (
+        _candidate(git, targets or ()) if look_for_candidate and targets is not None else None
+    )
     return RescueRefusal(check, detail, candidate, claimed)
 
 
@@ -248,7 +256,13 @@ def _commit_case(
     targets = landing_targets(git.directory, config)
     holders = _refs_holding(git, sha)
     if holders is None:
-        return _refuse(git, RescueCheck.UNREADABLE, "the refs could not be listed", claimed=claimed, targets=targets)
+        return _refuse(
+            git,
+            RescueCheck.UNREADABLE,
+            "the refs could not be listed",
+            claimed=claimed,
+            targets=targets,
+        )
     if holders:
         return _refuse(
             git,
@@ -313,7 +327,9 @@ def _staged_case(
     git_dir = git.text("rev-parse", "--path-format=absolute", "--git-dir")
     common = git.text("rev-parse", "--path-format=absolute", "--git-common-dir")
     if git_dir is None or common is None:
-        return RescueRefusal(RescueCheck.UNREADABLE, "the worktree could not be identified", None, True)
+        return RescueRefusal(
+            RescueCheck.UNREADABLE, "the worktree could not be identified", None, True
+        )
     if Path(git_dir).resolve() == Path(common).resolve():
         return RescueRefusal(
             RescueCheck.MAIN_WORKTREE, f"{directory} is the main worktree", None, True
@@ -324,7 +340,8 @@ def _staged_case(
             RescueCheck.START_NOT_HEAD, "the branch must start at this worktree's HEAD", None, True
         )
     staged = sum(
-        1 for record in standing_rescues(directory, config, now=now).values()
+        1
+        for record in standing_rescues(directory, config, now=now).values()
         if record.kind is RescueKind.STAGED
     )
     if staged >= config.rescue.staged_cap:
@@ -383,7 +400,11 @@ def rescue_proof(
     claimed = creation.start_point is not None or detached
     if not sha:
         return _refuse(
-            git, RescueCheck.UNREADABLE, f"`{start}` is not a commit here", claimed=claimed, targets=None
+            git,
+            RescueCheck.UNREADABLE,
+            f"`{start}` is not a commit here",
+            claimed=claimed,
+            targets=None,
         )
     outcome = _commit_case(git, sha, config, claimed=claimed)
     if isinstance(outcome, RescueProof):
@@ -436,9 +457,7 @@ def lapsed_rescues(
     """The rescued branches past the window and still at their tip: open work now."""
     moment = time.time() if now is None else now
     return {
-        name: record
-        for name, record in _tip_bound(repo).items()
-        if expired(record, config, moment)
+        name: record for name, record in _tip_bound(repo).items() if expired(record, config, moment)
     }
 
 

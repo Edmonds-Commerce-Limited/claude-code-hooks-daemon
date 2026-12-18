@@ -137,7 +137,12 @@ def unlanded_commits(
     unlanded = set(candidates)
     for target in targets:
         listed = run(
-            "log", "--cherry-pick", "--right-only", "--no-merges", "--format=%H", f"{target}...{tip}"
+            "log",
+            "--cherry-pick",
+            "--right-only",
+            "--no-merges",
+            "--format=%H",
+            f"{target}...{tip}",
         )
         if listed.returncode != 0:
             return None

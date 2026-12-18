@@ -490,7 +490,9 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         if not refused:
             failure = self._rescue_failure()
             if failure is not None:
-                reason = "\n".join([self._formatter.headline(self._single_branch_rule), "", failure])
+                reason = "\n".join(
+                    [self._formatter.headline(self._single_branch_rule), "", failure]
+                )
                 return GatingResult(decision=Decision.DENY, reason=reason)
             return GatingResult(decision=Decision.ALLOW)
         reason = "\n".join(
