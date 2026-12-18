@@ -1,0 +1,4 @@
+Kept-Reason: kept: merged (#642, caeba9e0a); worktree leftovers block reaping. Cleared by the v3.80.0 merged-worktree disposal once installed; remove this keep then.
+Kept-Branch: plan-scratch-and-worktree-size-gate
+Kept-By: dev
+Kept-At: 2026-12-11T15:33:41Z

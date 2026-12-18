@@ -1,0 +1,4 @@
+Kept-Reason: kept: merged (#639, 673b7b4bb); worktree leftovers (.claude/reports, untracked/scratch) block reaping. Cleared by the #642 merged-worktree disposal in the v3.80 pre-release clean-up. Remove this keep then.
+Kept-Branch: agent-ad49a65c1c6a17a39-144714c2
+Kept-By: dev
+Kept-At: 2026-12-11T11:01:24Z
