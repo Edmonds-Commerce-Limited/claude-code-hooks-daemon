@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/interface
-fetched_at: '2026-12-15T15:57:42.635316+00:00'
+fetched_at: '2026-12-17T09:18:10.047023+00:00'
 fidelity: converted
-source_sha256: e3a717cd75d1bc3831750bcfdbb648dd5cd8e1e208566eb38da028f944089d35
+source_sha256: c4d1d653e0bb44757d12dbb3c021a8646b6ee4a672a65114be00a2b5e0dee733
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -420,7 +420,7 @@ The call doesn't always show a row, and a row can go away later, so handle these
 >
 > `$.theme.set` and `$.theme.clear` replace `$.ui.backdrop`, which Claude Code v2.1.319 removed. Change `$.ui.backdrop({ id: 'your-backdrop' })` to a `$.theme.set` call like the one in this section's example, and `$.ui.backdrop(undefined)` to `$.theme.clear()`, which removes any mod's backdrop.
 
-To put a backdrop behind the conversation in the Desktop app or the mobile app, call [`$.theme.set`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-methods) with a `backdrop`, then draw the backdrop at the [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) render site. To take the backdrop off, call `$.theme.clear()`. The terminal draws no backdrop. `$.theme.set` and `$.theme.clear` require Claude Code v2.1.319 or later.
+To put a backdrop behind the conversation in the Desktop app's Code tab, call [`$.theme.set`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-methods) with a `backdrop`, then draw the backdrop at the [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) render site. To take the backdrop off, call `$.theme.clear()`. The terminal doesn't draw backdrops. `$.theme.set` and `$.theme.clear` require Claude Code v2.1.319 or later.
 
 This example requires Claude Code v2.1.323 or later, so [check your version](https://code.claude.com/docs/en/plugins/mods/overview.md#turn-mods-on-or-off) first. The mod sets a backdrop when the session starts, draws the backdrop, and adds a `/plain` command that takes the backdrop off:
 
@@ -451,12 +451,12 @@ export function register(on) {
 >
 > Before v2.1.323, write `id` in place of `scene` in the `$.theme.set` call and in `e.props`, and move `overrideColorScheme` into `backdrop` as `colorScheme`.
 
-To try the example, put this code in a [mod](https://code.claude.com/docs/en/plugins/mods/create.md) and start a session in the Desktop app or the mobile app. To take the backdrop off, run `/plain` at the Claude Code prompt. The transcript shows `the theme is cleared` after the mod's name, as in `night-sky: the theme is cleared` for a mod named `night-sky`.
+To try the example, put this code in a [mod](https://code.claude.com/docs/en/plugins/mods/create.md#write-a-mod-yourself) saved [under `~/.claude/skills/`](https://code.claude.com/docs/en/plugins/create#scaffold-a-plugin-that-loads-every-session) and start a new local session in the Desktop app's Code tab. To take the backdrop off, run `/plain` at the Claude Code prompt. The transcript shows `the theme is cleared` after the mod's name, as in `night-sky: the theme is cleared` for a mod named `night-sky`.
 
 Check what `backdrop` takes, what the call's result tells you, and what other mods can change:
 
 * **The `backdrop` fields**: `scene` is a [name](https://code.claude.com/docs/en/plugins/mods/reference.md#limits) you choose for a backdrop your hook draws. For the other fields and `overrideColorScheme`, see [the types for your build](https://code.claude.com/docs/en/plugins/mods/create.md#get-the-types-for-your-build).
-* **Whether the backdrop is drawn**: `$.theme.set` resolves with `isDrawn: true` when a Desktop or mobile app connected to the session says it draws backdrops. Otherwise `isDrawn` is `false` and `reason` says why.
+* **Whether the backdrop is drawn**: `$.theme.set` resolves with `isDrawn: true` when an app connected to the session says it draws backdrops. Otherwise `isDrawn` is `false` and `reason` says why.
 * **One theme for each session**: a mod that calls `$.theme.set` replaces the session's backdrop, [colors](#change-the-colors-of-the-desktop-app), [message style](#style-messages-in-the-desktop-app), and [sound](#add-sound-to-a-theme), and a mod that calls `$.theme.clear()` removes them, whichever mod set them. Call `$.theme.clear()` only when the user asks for it.
 
 If a backdrop you draw with an [`Svg`](https://code.claude.com/docs/en/plugins/mods/reference#elements) element is blank in the Desktop app, check its markup against the [backdrop `Svg` limits](https://code.claude.com/docs/en/plugins/mods/reference#limits).

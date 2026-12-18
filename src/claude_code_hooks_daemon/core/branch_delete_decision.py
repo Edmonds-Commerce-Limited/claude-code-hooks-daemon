@@ -5,15 +5,21 @@ holder: another remote branch whose live tip (``git ls-remote``) equals its trac
 ref and contains the tip. On top of that:
 
 * A branch checked out in the main checkout is refused. One checked out in a linked
-  worktree is refused when only a holder proves it, and when the default proves it only
-  while the worktree is not live and is clean apart from ignored files: it is then
-  detached at the same commit (:func:`detach_for_delete`) and judged again.
+  worktree may be proven only by the default or by the live remote copy of a declared
+  integration line (an ordinary holder is refused), and then only while the worktree is
+  not live and is clean apart from ignored files: it is then detached at the same
+  commit (:func:`detach_for_delete`) and judged again.
 * A holder is never a candidate of the same run, so two branches holding each other, or
   a chain, prove nothing: the decision is made over the WHOLE batch.
 * The default, protected and exempt names, declared integration lines and ``release/*``
   are never candidates.
 * A remote delete accepts only the default, a declared integration line or a
-  ``release/*`` branch as holder. Another work branch may prove a LOCAL delete only.
+  ``release/*`` branch as ANCESTRY holder. Another work branch may prove a LOCAL delete
+  by ancestry only.
+* Failing both, a branch is ``superseded`` when every commit it has that the remote
+  default lacks is patch-equivalent (as ``git cherry`` judges it) to a commit on a
+  surviving remote ref: see :func:`_superseded`. The owner's rule (issue #628): as long
+  as the work survives somewhere, removing the branch is not destructive.
 
 Work proven only by a holder stays on that holder.
 """
@@ -21,10 +27,11 @@ Work proven only by a holder stays on that holder.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -33,8 +40,10 @@ from typing import Final
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     HEADS_PREFIX,
+    git_deadline,
     parse_worktree_porcelain,
     run_git,
     run_worktree_status,
@@ -46,6 +55,9 @@ logger = logging.getLogger(__name__)
 #: Release lines are never a candidate, and may hold work for a remote delete.
 RELEASE_GLOB: Final[str] = "release/*"
 _TRACKING: Final[str] = "refs/remotes/"
+#: The :attr:`DeleteDecision.proof` of a tip held by a live remote branch.
+HOLDER_TIER: Final[str] = "holder"
+TAGS_PREFIX: Final[str] = "refs/tags/"
 
 
 class Scope(Enum):
@@ -62,9 +74,14 @@ class DeleteDecision:
     Attributes:
         name: The bare branch name.
         allowed: True when it may be deleted (after any ``checkout`` is detached).
-        proof: ``default`` or ``holder`` when allowed, else None.
-        holder: The branch that proved it (the default itself for a default proof).
+        proof: ``default``, ``holder`` or ``superseded`` when allowed, else None.
+        holder: The branch that proved it (the default itself for a default proof); for a
+            ``superseded`` proof the first holding branch, None when only tags hold it.
         holder_tip: The holder's tracking tip the proof read.
+        holders: Every ref that holds the work of a ``superseded`` proof, as
+            ``<remote>/<branch>`` or ``tag <name>``.
+        holder_anchors: The live-checked branch holders of a ``superseded`` proof, bare
+            name to tracking tip, for a caller that re-reads the remote before it acts.
         tip: The commit the delete removes the branch at (local tip, or the tracking tip).
         checkout: The linked worktree to detach first, when the branch is checked out.
         refusal: Why not, when not allowed.
@@ -81,6 +98,19 @@ class DeleteDecision:
     checkout: Path | None = None
     refusal: str | None = None
     unproven: bool = False
+    holders: tuple[str, ...] = ()
+    holder_anchors: Mapping[str, str] = field(default_factory=dict)
+
+    def proof_detail(self) -> str:
+        """The proof in words, naming the ref(s) that hold the work (for a log or a report)."""
+        if self.proof == "superseded":
+            return (
+                f"every commit of {self.name} is patch-equivalent to a commit held by "
+                f"{', '.join(self.holders)}"
+            )
+        if self.proof == "default":
+            return f"an ancestor of the remote default {self.holder}"
+        return f"held by the live remote branch {self.holder}"
 
 
 def _glob(name: str, patterns: Sequence[str]) -> bool:
@@ -348,8 +378,24 @@ def decide_deletions(
     live_check: LiveCheck | None = None,
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    word_stale_default: bool = True,
+    holder_lines: Sequence[str] | None = None,
+    budget: float = Timeout.CHAIN_DEADLINE_DEFAULT,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, DeleteDecision]:
     """Decide every one of ``candidates`` as one batch; one verdict per name.
+
+    ``holder_lines``, when given, admits only a holder matching those globs, as a checked-out
+    branch always does: a caller deleting a branch whose checkout it has just removed asks
+    for the same durable holder the checkout was judged on.
+
+    ``word_stale_default`` puts the stale-default note (#731) into an unproven
+    refusal. A caller that words the stale default itself, with the live and tracking
+    shas (:func:`remote_branch_proof.prove_remote_merged`), passes False, so the
+    refusal it extends says it once. Text only: the verdict is the same either way.
+
+    ``budget`` is the seconds the superseded proofs of the whole batch may spend between
+    them (``clock`` times it); a branch the budget leaves unproven is refused and says so.
 
     ``ignore_checkouts`` skips the worktree refusals for a DEFAULT proof. It exists
     only so a refusal can say what would prove the branch once its checkout is gone;
@@ -367,6 +413,7 @@ def decide_deletions(
     be a holder: no pair or chain of candidates vouches for each other.
     """
     names = sorted(set(candidates))
+    default_note: str | None = None
     prefix = f"{_TRACKING}{config.remote}/"
     tracking = _refs(repo, HEADS_PREFIX.rstrip("/"), prefix.rstrip("/"))
     if tracking is None:
@@ -390,12 +437,17 @@ def decide_deletions(
         live_tips = live_tips if live_tips is not None else live_heads(repo, config.remote)
         if live_tips is None:
             return {name: _refuse(name, "the remote could not be read live") for name in names}
-        default_fresh = default_tip is not None and live_tips.get(default) == default_tip
+        live_default = live_tips.get(default)
+        default_fresh = default_tip is not None and live_default == default_tip
+        if not default_fresh and word_stale_default:
+            default_note = _stale_default_note(config.remote, default, live_default, default_tip)
     if live_tips is None and scope is Scope.REMOTE:
         return {name: _refuse(name, "the remote could not be read live") for name in names}
     check = live_check or _process_live_check
     batch = set(names)
-    return {
+    deadline = clock() + budget
+    wording: dict[str, Callable[[], str | None]] = {}
+    decisions = {
         name: _decide_one(
             repo,
             config,
@@ -408,13 +460,47 @@ def decide_deletions(
             live_tips=live_tips,
             default_ref=default_ref,
             default_fresh=default_fresh,
+            default_note=default_note,
             checkouts=checkouts,
             live_check=check,
             refusals=refusals,
             ignore_checkouts=ignore_checkouts,
+            holder_lines=holder_lines,
+            deadline=deadline,
+            clock=clock,
+            wording=wording,
         )
         for name in names
     }
+    # Second pass: every verdict is made. Wording may only use the time that is left, and
+    # never re-decides: the refusal text alone changes.
+    for name, search in wording.items():
+        if clock() >= deadline:
+            break
+        in_batch = search()
+        if in_batch is not None:
+            decisions[name] = replace(decisions[name], refusal=_batch_holder_reason(name, in_batch))
+    return decisions
+
+
+def _stale_default_note(
+    remote: str, default: str, live_default: str | None, tracking_default: str | None
+) -> str:
+    """Why the default proof was skipped: the tracking copy is not the live default.
+
+    Never a proof: a stale tracking ref proves nothing, so this only words the refusal.
+    """
+    if live_default is None:
+        return f"{remote} has no live {default}, so the default proof was skipped"
+    if tracking_default is None:
+        return (
+            f"there is no local copy of {remote}/{default}, so the default proof was "
+            f"skipped; run `git fetch {remote}` and retry"
+        )
+    return (
+        f"{remote}/{default} has moved since the last fetch, so the default proof was "
+        f"skipped; run `git fetch {remote}` and retry"
+    )
 
 
 def _holder_allowed(holder: str, config: BranchesConfig, scope: Scope) -> bool:
@@ -437,10 +523,15 @@ def _decide_one(
     live_tips: Mapping[str, str] | None,
     default_ref: str,
     default_fresh: bool,
+    default_note: str | None = None,
     checkouts: Mapping[str, tuple[Path, bool, bool]],
     live_check: LiveCheck,
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
+    holder_lines: Sequence[str] | None = None,
+    deadline: float,
+    clock: Callable[[], float],
+    wording: dict[str, Callable[[], str | None]],
 ) -> DeleteDecision:
     never = never_a_candidate(name, config, default)
     if never is not None:
@@ -463,8 +554,8 @@ def _decide_one(
         )
 
     until_merged = until_merged_reason(name, config)
-    # A checked-out branch is never holder-proven, even when the checkout is ignored
-    # for the default proof: only a default proof may earn a worktree branch a delete.
+    # A checked-out branch needs a holder as durable as the default: the live remote copy
+    # of a declared integration line (owner ruling Q33), never an ordinary branch.
     held_names = checkouts if scope is Scope.LOCAL else {}
     proof: str | None = None
     holder: str | None = None
@@ -473,19 +564,94 @@ def _decide_one(
     if default_fresh and default_tip is not None and _is_ancestor(repo, tip, default_ref):
         proof, holder, holder_tip = "default", default, default_tip
     elif until_merged is None and live_tips is not None:
-        found = _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
-        if found is not None and name in held_names:
-            return _refuse(name, f"{name} is checked out; only a default proof may delete it", tip)
+        checked_out = name in held_names
+        lines = config.integration_lines if checked_out else holder_lines
+        found = _holder(
+            repo, config, name, tip, scope, prefix, batch, tracking, live_tips, lines=lines
+        )
+        if (
+            found is None
+            and checked_out
+            and _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
+            is not None
+        ):
+            # Searched again only to word the refusal: an ordinary branch holds it.
+            return _refuse(
+                name,
+                f"{name} is checked out; only the default or a pushed, declared integration "
+                "line may prove it",
+                tip,
+            )
         if found is not None:
-            proof, holder, holder_tip = "holder", found, tracking[f"{prefix}{found}"]
+            proof, holder, holder_tip = HOLDER_TIER, found, tracking[f"{prefix}{found}"]
     if proof is None and until_merged is not None:
         return _refuse(name, f"{name} {until_merged}", tip)
+    held: _Held | None = None
+    if proof is None and live_tips is not None and default_fresh and name not in held_names:
+        try:
+            held = _superseded(
+                repo,
+                config,
+                name,
+                tip,
+                default_ref,
+                batch,
+                tracking,
+                live_tips,
+                scope,
+                deadline,
+                clock,
+            )
+        except SupersededOutOfTime:
+            return DeleteDecision(
+                name=name,
+                allowed=False,
+                tip=tip,
+                refusal=(
+                    f"{name} is not proven held: the superseded proof ran out of its time "
+                    "budget before it found every commit on another branch; retry, or "
+                    "prove it another way"
+                ),
+                unproven=True,
+            )
+    if held is not None:
+        decision = DeleteDecision(
+            name,
+            True,
+            "superseded",
+            held.branches[0] if held.branches else None,
+            tracking[f"{prefix}{held.branches[0]}"] if held.branches else None,
+            tip,
+            holders=held.labels,
+            holder_anchors={b: tracking[f"{prefix}{b}"] for b in held.branches},
+        )
+        logger.info("branch delete decision: %s", decision.proof_detail())
+        return decision
     if proof is None:
+        if live_tips is not None and default_note is None and len(batch) > 1:
+            # Wording only: searched after every verdict is made, on the time left over.
+            tips = live_tips
+            wording[name] = lambda: _batch_holder(
+                repo,
+                config,
+                name,
+                tip,
+                default_ref,
+                batch,
+                tracking,
+                tips,
+                scope,
+                prefix,
+                held_names,
+                default_fresh and default_note is None,
+                deadline,
+                clock,
+            )
         return DeleteDecision(
             name=name,
             allowed=False,
             tip=tip,
-            refusal=_unproven_reason(name, scope, live_tips, batch),
+            refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
             unproven=True,
         )
 
@@ -514,8 +680,13 @@ def _holder(
     batch: Collection[str],
     tracking: Mapping[str, str],
     live_tips: Mapping[str, str],
+    *,
+    lines: Sequence[str] | None = None,
 ) -> str | None:
-    """The first holder (by name) that contains ``tip`` and is live, or None."""
+    """The first holder (by name) that contains ``tip`` and is live, or None.
+
+    ``lines``, when given, admits only holders matching those globs.
+    """
     containing = _containing(repo, tip, prefix)
     if containing is None:
         return None
@@ -525,21 +696,420 @@ def _holder(
             continue
         if not _holder_allowed(holder, config, scope):
             continue
+        if lines is not None and not _glob(holder, lines):
+            continue
         if live_tips.get(holder) != tracking.get(ref):
             continue
         return holder
     return None
 
 
+def declared_line_holder(
+    repo: Path, config: BranchesConfig, tip: str, live_tips: Mapping[str, str]
+) -> str | None:
+    """The pushed, declared integration line that holds ``tip``, for a tip with no branch.
+
+    A detached worktree has no branch name to decide on, so its commit is asked of the
+    same durable holder a checked-out branch needs (owner ruling Q33): a remote branch
+    matching ``config.integration_lines`` that contains ``tip`` and whose tracking ref
+    is the live remote tip. An ordinary branch never counts. None when none holds it
+    or git cannot list the refs.
+    """
+    prefix = f"{_TRACKING}{config.remote}/"
+    tracking = _refs(repo, prefix.rstrip("/"))
+    if tracking is None:
+        return None
+    return _holder(
+        repo,
+        config,
+        "",
+        tip,
+        Scope.LOCAL,
+        prefix,
+        (),
+        tracking,
+        live_tips,
+        lines=config.integration_lines,
+    )
+
+
+#: The most surviving refs one branch is compared against; a branch not covered by these
+#: stays refused (fails closed), so a remote with hundreds of refs costs a bounded number
+#: of ``git cherry`` calls per branch.
+MAX_SUPERSEDED_HOLDERS: Final[int] = 100
+_EQUIVALENT_MARK: Final[str] = "="
+
+_PEELED: Final[str] = "^{}"
+
+
+class SupersededOutOfTime(Exception):
+    """The superseded proof used its whole time budget without finding a holder."""
+
+
+@dataclass(frozen=True)
+class _Held:
+    """The surviving refs that hold a branch's work: ``branches`` (bare names) and all labels."""
+
+    branches: tuple[str, ...]
+    labels: tuple[str, ...]
+
+
+def read_live_tags(
+    repo: Path, remote: str, *, timeout: float = Timeout.GIT_LS_REMOTE
+) -> dict[str, str] | None:
+    """``remote``'s tags at the commit each points to, live, or None when unreadable.
+
+    An annotated tag is peeled to its commit. Shares :func:`live_read_run`'s cache under a
+    key that cannot collide with a branch read.
+    """
+    reads = _RUN_READS.get()
+    key = (str(repo), f"{remote}\0tags")
+    if reads is not None and key in reads:
+        cached = reads[key]
+        return None if cached is None else cached.heads
+    listing = run_git(
+        repo,
+        "ls-remote",
+        "--tags",
+        remote,
+        timeout=timeout,
+        env=remote_git_env(),
+    )
+    tags: dict[str, str] | None = None
+    if listing.returncode == 0:
+        tags = {}
+        for line in listing.stdout.splitlines():
+            sha, _, ref = line.partition("\t")
+            if not ref.startswith(TAGS_PREFIX):
+                continue
+            tag = ref.removeprefix(TAGS_PREFIX)
+            if tag.endswith(_PEELED):
+                tags[tag.removesuffix(_PEELED)] = sha
+            else:
+                tags.setdefault(tag, sha)
+    else:
+        logger.warning("branch delete decision: git ls-remote --tags %s failed", remote)
+    if reads is not None:
+        reads[key] = None if tags is None else LiveRemote(tags, None)
+    return tags
+
+
+def _rev_list(repo: Path, *args: str) -> set[str] | None:
+    """The commits ``git rev-list <args>`` names; None when git fails."""
+    done = run_git(repo, "rev-list", *args, timeout=Timeout.GIT_CONTEXT)
+    return set(done.stdout.split()) if done.returncode == 0 else None
+
+
+def _shares_history(repo: Path, tip: str, default_ref: str) -> bool:
+    """Whether ``tip`` and the default have a merge base.
+
+    Without one (an orphan branch) ``git cherry`` compares against the default's whole
+    history, so a match says nothing about the branch's work being held: never a proof.
+    """
+    done = run_git(repo, "merge-base", tip, default_ref, timeout=Timeout.GIT_CONTEXT)
+    return done.returncode == 0 and bool(done.stdout.strip())
+
+
+def _cherry(repo: Path, upstream: str, tip: str) -> tuple[set[str], set[str]] | None:
+    """``git cherry``'s verdict on ``tip`` against ``upstream``: (unique ``+``, equivalent ``-``)."""
+    done = run_git(repo, "cherry", upstream, tip, timeout=Timeout.GIT_CONTEXT)
+    if done.returncode != 0:
+        return None
+    marked: dict[str, set[str]] = {"+": set(), "-": set()}
+    for line in done.stdout.splitlines():
+        mark, _, sha = line.partition(" ")
+        if mark in marked and sha:
+            marked[mark].add(sha.strip())
+    return marked["+"], marked["-"]
+
+
+def _verbatim_ids(repo: Path, commits: Collection[str]) -> dict[str, str] | None:
+    """Each non-merge commit's whitespace-exact patch id; None when git cannot say.
+
+    ``git cherry`` strips whitespace before comparing, which is a real change in Python or
+    YAML, so equivalence is confirmed with ``git patch-id --verbatim`` (git >= 2.40).
+    """
+    if not commits:
+        return {}
+    diffs = run_git(
+        repo,
+        "diff-tree",
+        "--stdin",
+        "--root",
+        "-p",
+        timeout=Timeout.GIT_CONTEXT,
+        stdin_text="".join(f"{sha}\n" for sha in sorted(commits)),
+    )
+    if diffs.returncode != 0:
+        return None
+    done = run_git(
+        repo, "patch-id", "--verbatim", timeout=Timeout.GIT_CONTEXT, stdin_text=diffs.stdout
+    )
+    if done.returncode != 0:
+        return None
+    ids: dict[str, str] = {}
+    for line in done.stdout.splitlines():
+        patch_id, _, sha = line.partition(" ")
+        if patch_id and sha:
+            ids[sha.strip()] = patch_id
+    return ids
+
+
+def _exact_counterparts(repo: Path, ref: str, tip: str) -> set[str] | None:
+    """Whitespace-exact patch ids of ``ref``'s commits that git marks equivalent to ``tip``'s.
+
+    Only the commits ``git rev-list --cherry-mark`` marks ``=`` are diffed, never the whole
+    ``tip..ref`` range, so the cost follows the branch's own size and not the holder's
+    history. None when git cannot say.
+    """
+    marked = run_git(
+        repo,
+        "rev-list",
+        "--cherry-mark",
+        "--right-only",
+        "--no-merges",
+        f"{tip}...{ref}",
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if marked.returncode != 0:
+        return None
+    equal = {
+        line.removeprefix(_EQUIVALENT_MARK).strip()
+        for line in marked.stdout.splitlines()
+        if line.startswith(_EQUIVALENT_MARK)
+    }
+    ids = _verbatim_ids(repo, equal)
+    return None if ids is None else set(ids.values())
+
+
+def _inexact(
+    repo: Path, ref: str, tip: str, equivalent: set[str], ours: Mapping[str, str] | None
+) -> set[str]:
+    """The ``-`` commits with no whitespace-exact counterpart on ``ref``; all on doubt.
+
+    ``ours`` is the branch's own verbatim patch ids, computed once by the caller.
+    """
+    if not equivalent:
+        return set()
+    exact = None if ours is None else _exact_counterparts(repo, ref, tip)
+    if ours is None or exact is None:
+        return set(equivalent)
+    return {sha for sha in equivalent if ours.get(sha) not in exact}
+
+
+def _local_tags(repo: Path) -> dict[str, str]:
+    """Every local tag at the commit it points to (annotated tags peeled)."""
+    listing = run_git(
+        repo,
+        "for-each-ref",
+        "--format=%(objectname) %(*objectname) %(refname)",
+        TAGS_PREFIX.rstrip("/"),
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    found: dict[str, str] = {}
+    if listing.returncode != 0:
+        return found
+    for line in listing.stdout.splitlines():
+        sha, _, rest = line.partition(" ")
+        peeled, _, ref = rest.partition(" ")
+        found[ref.removeprefix(TAGS_PREFIX)] = peeled or sha
+    return found
+
+
+def _superseded(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    default_ref: str,
+    batch: Collection[str],
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str],
+    scope: Scope,
+    deadline: float,
+    clock: Callable[[], float],
+) -> _Held | None:
+    """The surviving refs holding all of ``name``'s work as patch-equivalents, or None.
+
+    The owner's rule (issue #628): a branch whose work is held on another branch is
+    removable, because as long as the work survives somewhere removing the branch is not
+    destructive. Every commit of ``tip`` that the remote default lacks must be
+    patch-equivalent (``git cherry <ref> <tip>`` marks it ``-``) to a commit on a
+    surviving ref, the work being split across several refs when need be. ``git cherry``
+    ignores whitespace, so each ``-`` commit must also match a commit of the holder under
+    ``git patch-id --verbatim``; where that cannot be shown the commit is unheld.
+
+    A surviving ref is a branch of the remote (or, for a local delete only, a tag on the
+    remote: a tag is not re-read live before a remote delete), never ``name``
+    itself, never a name of this removal pass (so two branches holding each other's work
+    clear neither: the proof is not circular), and never a local-only ref. Its local copy
+    must equal its live tip, the same live-versus-tracking rule the other proofs use. The
+    remote default is such a ref too: a branch cherry-picked onto it afterwards is held.
+
+    ``git cherry`` skips merge commits, so a merge among the unique commits is covered
+    only when it is itself an ancestor of a holder: its content is then held exactly. A
+    merge commit no holder contains refuses, whatever its parents' commits match.
+
+    A remote delete counts only the patch-equivalents (``-``): a commit an ordinary work
+    branch merely contains is not a proof for it (only the default, a declared line or a
+    ``release/*`` branch holds by ancestry, see :func:`_holder_allowed`), so there a
+    merge commit never counts and refuses.
+
+    The whole search runs inside :func:`git_deadline` (``deadline`` is an absolute reading of
+    ``clock``): each git call is cut by what remains. A search the deadline cut short raises
+    :class:`SupersededOutOfTime`, so the refusal says so; doubt never proves.
+    """
+    with git_deadline(deadline, clock):
+        held = _search_holders(
+            repo, config, name, tip, default_ref, batch, tracking, live_tips, scope, clock, deadline
+        )
+    if held is None and clock() >= deadline:
+        raise SupersededOutOfTime
+    return held
+
+
+def _search_holders(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    default_ref: str,
+    batch: Collection[str],
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str],
+    scope: Scope,
+    clock: Callable[[], float],
+    deadline: float,
+) -> _Held | None:
+    """:func:`_superseded`'s search; the caller bounds it with a git deadline."""
+    unique = _rev_list(repo, "--no-merges", tip, f"^{default_ref}")
+    merges = _rev_list(repo, "--merges", tip, f"^{default_ref}")
+    if unique is None or merges is None or not (unique or merges):
+        return None
+    if not _shares_history(repo, tip, default_ref):
+        return None
+    prefix = f"{_TRACKING}{config.remote}/"
+    default = default_ref.removeprefix(prefix)
+    skipped = {name, "HEAD", *batch}
+    names = sorted(
+        (h for h in live_tips if h not in skipped and live_tips[h] == tracking.get(f"{prefix}{h}")),
+        key=lambda h: (h != default, h),
+    )
+    candidates: list[tuple[str, str, str | None]] = [
+        (f"{prefix}{h}", f"{config.remote}/{h}", h) for h in names
+    ]
+    # A tag is never re-read live before a remote delete, so only a local delete counts one.
+    tags = read_live_tags(repo, config.remote) if scope is Scope.LOCAL else None
+    if tags is not None:
+        local = _local_tags(repo)
+        candidates += [
+            (f"{TAGS_PREFIX}{t}", f"tag {t}", None) for t in sorted(tags) if local.get(t) == tags[t]
+        ]
+    remaining, loose_merges = set(unique), set(merges)
+    branches: list[str] = []
+    labels: list[str] = []
+    held_ids = candidates[:MAX_SUPERSEDED_HOLDERS]
+    # The branch's own patch ids are the same for every holder: diff them once.
+    ours = _verbatim_ids(repo, unique) if held_ids else {}
+    for ref, label, branch in held_ids:
+        if clock() >= deadline:
+            return None
+        verdict = _cherry(repo, ref, tip)
+        unheld = _rev_list(repo, "--merges", tip, f"^{default_ref}", f"^{ref}")
+        if verdict is None or unheld is None:
+            continue
+        plus, equivalent = verdict
+        equivalent = equivalent - _inexact(repo, ref, tip, equivalent, ours)
+        covered = remaining & equivalent
+        if scope is Scope.LOCAL:
+            # A local delete also accepts a commit the holder contains by identity.
+            unequal = verdict[1] - equivalent
+            covered = (remaining - plus - unequal) | (loose_merges - unheld)
+        if not covered:
+            continue
+        remaining -= covered
+        loose_merges -= covered
+        labels.append(label)
+        if branch is not None:
+            branches.append(branch)
+        if not remaining and not loose_merges:
+            return _Held(tuple(branches), tuple(labels))
+    return None
+
+
+def _batch_holder(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    default_ref: str,
+    batch: Collection[str],
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str],
+    scope: Scope,
+    prefix: str,
+    held_names: Collection[str],
+    superseded_possible: bool,
+    deadline: float,
+    clock: Callable[[], float],
+) -> str | None:
+    """The name of this run that holds ``name``'s work, or None.
+
+    Only worded into a refusal, never a proof: it re-runs the two holder searches without
+    excluding the batch (``batch=()``), reusing :func:`_holder` and :func:`_superseded`,
+    and keeps a holder only when it is a name of this run. A holder outside the run would
+    already have proven the branch.
+    """
+    if name in held_names:
+        # A checked-out branch is proven only by a declared line; its own refusal says so.
+        return None
+    found = _holder(repo, config, name, tip, scope, prefix, (), tracking, live_tips)
+    if found is not None and found in batch:
+        return found
+    if not superseded_possible or clock() >= deadline:
+        # Wording runs on leftover time: once it is spent, the rest go unworded quietly.
+        return None
+    try:
+        held = _superseded(
+            repo, config, name, tip, default_ref, (), tracking, live_tips, scope, deadline, clock
+        )
+    except SupersededOutOfTime as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"no time left to name the in-run holder of {name}; refusal unworded",
+        )
+        return None
+    if held is None:
+        return None
+    return next((b for b in held.branches if b in batch), None)
+
+
+def _batch_holder_reason(name: str, holder: str) -> str:
+    """The refusal for a name held only by another name of the same run."""
+    return (
+        f"{name} is held by {holder}, which is in this same run; a branch and its only "
+        f"holder are never deleted together: delete {name} on its own and keep {holder}, "
+        "or keep both"
+    )
+
+
 def _unproven_reason(
-    name: str, scope: Scope, live_tips: Mapping[str, str] | None, batch: Collection[str]
+    name: str,
+    scope: Scope,
+    live_tips: Mapping[str, str] | None,
+    batch: Collection[str],
+    default_note: str | None = None,
 ) -> str:
     if live_tips is None:
         return f"{name} is not an ancestor of the default and the remote was not read live"
+    if default_note is not None:
+        return f"{name} is not proven merged: {default_note}"
     if scope is Scope.REMOTE:
         return (
             f"{name} is neither merged into the default nor held by a declared "
-            "integration line or release/* branch"
+            "integration line or release/* branch, nor are all its commits held as "
+            "patch-equivalents on other remote branches"
         )
     others = "; the other branches of this run never hold it" if len(batch) > 1 else ""
     return f"{name} is neither merged into the default nor held by a live remote branch{others}"
@@ -554,7 +1124,9 @@ def _read_oid(path: Path, ref: str) -> str | None:
 def detach_for_delete(repo: Path, decision: DeleteDecision) -> str | None:
     """Detach the worktree holding an allowed branch at the same commit; None, or why not.
 
-    Only a default-proven decision carrying a ``checkout`` is acted on. HEAD must still
+    Only an allowed decision carrying a ``checkout`` is acted on; the decision allows a
+    checked-out branch only on a default proof or a pushed, declared integration line
+    holding it, so either proof qualifies here. HEAD must still
     be the branch tip and the tree still clean; no file is touched. The caller decides
     again afterwards, so a change after the detach deletes nothing.
     """
@@ -562,8 +1134,8 @@ def detach_for_delete(repo: Path, decision: DeleteDecision) -> str | None:
     path = decision.checkout
     if path is None or decision.tip is None:
         return "nothing to detach"
-    if decision.proof != "default":
-        return "only a branch proven by the default is detached"
+    if not decision.allowed or decision.proof not in ("default", "holder"):
+        return "only a branch the delete decision allows is detached"
     if _read_oid(path, f"{HEADS_PREFIX}{decision.name}") != decision.tip:
         return "the branch moved since it was proven"
     if _read_oid(path, "HEAD") != decision.tip or not _tree_is_clean(path):

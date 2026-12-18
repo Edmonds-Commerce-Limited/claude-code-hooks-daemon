@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/llms.txt
-fetched_at: '2026-12-15T15:57:52.113557+00:00'
+fetched_at: '2026-12-17T09:18:15.959176+00:00'
 fidelity: converted
-source_sha256: 384348ff0096aedee23186d798052f2f70032838f05e79f4050ab81e7ec10a0d
+source_sha256: 0da3ea61aadd031e1bddd610d0ab8003b7d4230d03ab93c9728a0b8669ff59c1
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -60,6 +60,9 @@ fetch_method: agent-browser-lite-headless (text)
 
 - [Get started with the desktop app](https://code.claude.com/docs/en/desktop-quickstart.md): Install the Claude desktop app, open the Code tab, and start your first Claude Code session on a project folder on your computer.
 - [Desktop application](https://code.claude.com/docs/en/desktop.md): Reference for the Code tab in Claude Desktop: parallel sessions, diff review, app previews, computer use, connectors, and enterprise configuration.
+- [SSH sessions in Claude Desktop](https://code.claude.com/docs/en/desktop-ssh.md): Run Claude Code on a remote machine over SSH from Claude Desktop, and leave a task running there.
+- [Troubleshoot SSH sessions in Claude Desktop](https://code.claude.com/docs/en/desktop-ssh-troubleshooting.md): Fix SSH connections that fail and SSH sessions that stop in Claude Desktop. Find the message that Desktop shows, then follow the steps for it.
+- [Manage SSH sessions for your organization](https://code.claude.com/docs/en/desktop-ssh-admin.md): Restrict which hosts Claude Desktop connects to over SSH, give your team saved SSH connections, and review what Desktop installs and runs on a remote machine.
 - [Claude Desktop on Linux (beta)](https://code.claude.com/docs/en/desktop-linux.md): Install and update the Claude desktop app on Ubuntu and Debian
 - [Claude Code Desktop in WSL](https://code.claude.com/docs/en/desktop-wsl.md): Run Code sessions inside a WSL 2 distribution on Windows
 - [Schedule recurring tasks in Claude Code Desktop](https://code.claude.com/docs/en/desktop-scheduled-tasks.md): Set up scheduled tasks in Claude Code Desktop to run Claude automatically on a recurring basis for daily code reviews, dependency audits, or morning briefings.
@@ -106,7 +109,7 @@ fetch_method: agent-browser-lite-headless (text)
 
 ##### /ship and /steward
 
-- [Get a pull request ready with /ship and /steward](https://code.claude.com/docs/en/ship-command.md): Run `/ship` to open a GitHub pull request, get a review, and have Claude work on feedback and failing checks, or `/steward` to skip the review on an open one.
+- [Get a pull request ready with /ship and /steward](https://code.claude.com/docs/en/ship-command.md): Run `/ship` to open a pull request, get a review, and have Claude work on feedback and failing checks, or `/steward` to skip the review on an open one.
 - [Troubleshoot /ship and /steward](https://code.claude.com/docs/en/ship-command-troubleshooting.md): Look up a message or a symptom from `/ship` or `/steward`: a missing command, nothing committed or pushed, a watch that didn't start, or one that stopped.
 
 ##### On-demand reviews
@@ -367,7 +370,7 @@ fetch_method: agent-browser-lite-headless (text)
 - [CLI reference](https://code.claude.com/docs/en/cli-reference.md): Reference for the Claude Code command-line interface, including commands and flags.
 - [Commands](https://code.claude.com/docs/en/commands.md): Reference for commands available in Claude Code, including built-in commands and bundled skills.
 - [Environment variables](https://code.claude.com/docs/en/env-vars.md): Reference for environment variables that control Claude Code behavior.
-- [Tools reference](https://code.claude.com/docs/en/tools-reference.md): Reference for the tools Claude Code can use, including permission requirements and per-tool behavior.
+- [Tools reference](https://code.claude.com/docs/en/tools-reference.md): Reference for the tools Claude Code can use, including permission rule formats and per-tool behavior.
 - [Interactive mode](https://code.claude.com/docs/en/interactive-mode.md): Reference for keyboard shortcuts, input modes, and interactive features in Claude Code sessions.
 - [Checkpointing](https://code.claude.com/docs/en/checkpointing.md): Track, rewind, and summarize Claude's edits and conversation to manage session state.
 - [Hooks reference](https://code.claude.com/docs/en/hooks.md): Reference for Claude Code hook events, configuration schema, JSON input/output formats, exit codes, async hooks, HTTP hooks, prompt hooks, and MCP tool hooks.
@@ -450,14 +453,14 @@ fetch_method: agent-browser-lite-headless (text)
 
 ## Indexes
 
-- [French (227 pages)](https://code.claude.com/docs/_llms/fr.txt): Premiers pas, Développer avec Claude Code, Plugins, Administration, Configuration, Référence, SDK Agent, Ressources.
-- [German (227 pages)](https://code.claude.com/docs/_llms/de.txt): Erste Schritte, Mit Claude Code entwickeln, Plugins, Administration, Konfiguration, Referenz, Agent SDK, Ressourcen.
-- [Italian (227 pages)](https://code.claude.com/docs/_llms/it.txt): Per iniziare, Crea con Claude Code, Plugin, Amministrazione, Configurazione, Riferimento, Agent SDK, Risorse.
-- [Japanese (227 pages)](https://code.claude.com/docs/_llms/jp.txt): はじめに, Claude Code で構築, プラグイン, 管理, 設定, リファレンス, Agent SDK, リソース.
-- [Spanish (227 pages)](https://code.claude.com/docs/_llms/es.txt): Primeros pasos, Crea con Claude Code, Plugins, Administración, Configuración, Referencia, Agent SDK, Recursos.
-- [Korean (227 pages)](https://code.claude.com/docs/_llms/ko.txt): 시작하기, Claude Code로 만들기, 플러그인, 관리, 구성, 레퍼런스, Agent SDK, 리소스.
-- [Simplified Chinese (227 pages)](https://code.claude.com/docs/_llms/zh-cn.txt): 快速入门, 使用 Claude Code 构建, 插件, 管理, 配置, 参考, Agent SDK, 资源.
-- [Traditional Chinese (227 pages)](https://code.claude.com/docs/_llms/zh-tw.txt): 快速入門, 使用 Claude Code 打造, 外掛, 管理, 設定, 參考資料, Agent SDK, 資源.
-- [Russian (227 pages)](https://code.claude.com/docs/_llms/ru.txt): Начало работы, Разработка с Claude Code, Плагины, Администрирование, Конфигурация, Справочник, Agent SDK, Ресурсы.
-- [Indonesian (227 pages)](https://code.claude.com/docs/_llms/id.txt): Memulai, Membangun dengan Claude Code, Plugin, Administrasi, Konfigurasi, Referensi, Agent SDK, Sumber Daya.
-- [Brazilian Portuguese (227 pages)](https://code.claude.com/docs/_llms/pt-br.txt): Primeiros passos, Desenvolva com Claude Code, Plugins, Administração, Configuração, Referência, Agent SDK, Recursos.
+- [French (230 pages)](https://code.claude.com/docs/_llms/fr.txt): Premiers pas, Développer avec Claude Code, Plugins, Administration, Configuration, Référence, SDK Agent, Ressources.
+- [German (230 pages)](https://code.claude.com/docs/_llms/de.txt): Erste Schritte, Mit Claude Code entwickeln, Plugins, Administration, Konfiguration, Referenz, Agent SDK, Ressourcen.
+- [Italian (230 pages)](https://code.claude.com/docs/_llms/it.txt): Per iniziare, Crea con Claude Code, Plugin, Amministrazione, Configurazione, Riferimento, Agent SDK, Risorse.
+- [Japanese (230 pages)](https://code.claude.com/docs/_llms/jp.txt): はじめに, Claude Code で構築, プラグイン, 管理, 設定, リファレンス, Agent SDK, リソース.
+- [Spanish (230 pages)](https://code.claude.com/docs/_llms/es.txt): Primeros pasos, Crea con Claude Code, Plugins, Administración, Configuración, Referencia, Agent SDK, Recursos.
+- [Korean (230 pages)](https://code.claude.com/docs/_llms/ko.txt): 시작하기, Claude Code로 만들기, 플러그인, 관리, 구성, 레퍼런스, Agent SDK, 리소스.
+- [Simplified Chinese (230 pages)](https://code.claude.com/docs/_llms/zh-cn.txt): 快速入门, 使用 Claude Code 构建, 插件, 管理, 配置, 参考, Agent SDK, 资源.
+- [Traditional Chinese (230 pages)](https://code.claude.com/docs/_llms/zh-tw.txt): 快速入門, 使用 Claude Code 打造, 外掛, 管理, 設定, 參考資料, Agent SDK, 資源.
+- [Russian (230 pages)](https://code.claude.com/docs/_llms/ru.txt): Начало работы, Разработка с Claude Code, Плагины, Администрирование, Конфигурация, Справочник, Agent SDK, Ресурсы.
+- [Indonesian (230 pages)](https://code.claude.com/docs/_llms/id.txt): Memulai, Membangun dengan Claude Code, Plugin, Administrasi, Konfigurasi, Referensi, Agent SDK, Sumber Daya.
+- [Brazilian Portuguese (230 pages)](https://code.claude.com/docs/_llms/pt-br.txt): Primeiros passos, Desenvolva com Claude Code, Plugins, Administração, Configuração, Referência, Agent SDK, Recursos.

@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/memory
-fetched_at: '2026-12-15T15:57:34.755421+00:00'
+fetched_at: '2026-12-17T09:18:04.508812+00:00'
 fidelity: converted
-source_sha256: 1457d50e5c2a85947fc1ec90610b2c807e4383f1cd953685959a32e567f0925a
+source_sha256: 227b7c4908fffc1e91bd659df6cb17112bb2593f110b53b70278752e19410dc9
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -75,7 +75,7 @@ CLAUDE.md files can live in several locations, each with a different scope. The 
 | Scope | Location | Purpose | Use case examples | Shared with |
 | - | - | - | - | - |
 | **Managed policy** | • macOS: `/Library/Application Support/ClaudeCode/CLAUDE.md` • Linux and WSL: `/etc/claude-code/CLAUDE.md` • Windows: `C:\Program Files\ClaudeCode\CLAUDE.md` | Organization-wide instructions managed by IT/DevOps | Company coding standards, security policies, compliance requirements | All users in organization |
-| **User instructions** | `~/.claude/CLAUDE.md` | Personal preferences for all projects | Code styling preferences, personal tooling shortcuts | Only you (all projects) |
+| **User instructions** | `~/.claude/CLAUDE.md`, or `CLAUDE.md` in the directory you set as [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars#variables) | Personal preferences for all projects | Code styling preferences, personal tooling shortcuts | Only you (all projects) |
 | **Project instructions** | `./CLAUDE.md` or `./.claude/CLAUDE.md`. See [AGENTS.md](#agents-md) for when `./AGENTS.md` loads instead of or alongside them | Team-shared instructions for the project | Project architecture, coding standards, common workflows | Team members via source control |
 | **Local instructions** | `./CLAUDE.local.md` | Personal project-specific preferences; add to `.gitignore` | Your sandbox URLs, preferred test data | Only you (current project) |
 
@@ -121,7 +121,11 @@ The audit runs through the bundled `/claude-api` skill. It's unavailable while t
 
 CLAUDE.md files can import additional files using `@path/to/import` syntax. Imported files are expanded and loaded into context alongside the CLAUDE.md that references them.
 
-Both relative and absolute paths are allowed. Relative paths resolve relative to the file containing the import, not the working directory. Imported files can recursively import other files, with a maximum depth of four hops.
+Relative paths resolve relative to the file containing the import, not the working directory. Imported files can recursively import other files, with a maximum depth of four hops.
+
+> [!NOTE]
+>
+> On Windows, write import paths with forward slashes, as in `@C:/Users/me/docs/api-conventions.md`. If you separate folders with backslashes, the file isn't loaded.
 
 To import a file whose path contains spaces, put a backslash before each space. Without the backslashes, the path ends at the first space, even when the import is on a line of its own. A path wrapped in quotes isn't imported at all, with or without the backslashes. This import loads a file from a folder named `Design Docs`:
 
@@ -296,7 +300,9 @@ If you point a `.claude/rules/` or `CLAUDE.md` symlink at a network path such as
 
 #### User-level rules
 
-Personal rules in `~/.claude/rules/` apply to every project on your machine. Use them for preferences that aren't project-specific:
+Personal rules in `~/.claude/rules/` apply to every project on your machine. If you set [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars#variables), keep them in the `$CLAUDE_CONFIG_DIR/rules/` folder instead. To keep using your existing rules, make that folder a symlink to `~/.claude/rules`.
+
+Use personal rules for preferences you want in every project:
 
 ```text theme={null}
 ~/.claude/rules/
@@ -565,8 +571,6 @@ The directory contains a `MEMORY.md` index and one topic file per memory:
 
 `MEMORY.md` acts as an index of the memory directory. Claude reads and writes files in this directory throughout your session, using `MEMORY.md` to keep track of what's stored where.
 
-Auto memory is machine-local. All worktrees and subdirectories within the same git repository share one auto memory directory. Files are not shared across machines or cloud environments.
-
 Claude Code deletes old session transcripts after the [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays) retention period, but excludes the memory files in the memory directory from that [retention sweep](https://code.claude.com/docs/en/claude-directory.md#cleaned-up-automatically). `MEMORY.md` and topic files stay until you or Claude edits or deletes them.
 
 ### How it works
@@ -581,7 +585,7 @@ After Claude writes to `MEMORY.md`, Claude Code measures the file against the 20
 
 Claude Code doesn't load topic files such as `user_role.md` or `feedback_testing.md` at startup. Claude reads them on demand using its standard file tools when it needs the information.
 
-Claude reads and writes memory files during your session. When you see messages like "Saved 2 memories" or "Recalled 2 memories" in the Claude Code interface, Claude is actively updating or reading from `~/.claude/projects/<project>/memory/`.
+When you see messages like "Saved 2 memories" or "Recalled 2 memories", Claude is updating or reading its auto memory.
 
 When Claude writes a memory file that begins with YAML frontmatter, Claude Code records the write time in a `modified` frontmatter field as an ISO 8601 timestamp. The timestamp shows how current the fact is, both to you and to Claude when it reads the memory back.
 
@@ -591,7 +595,7 @@ Auto memory files are plain markdown you can edit or delete at any time. Run [`/
 
 ## View and edit with `/memory`
 
-The `/memory` command lists your CLAUDE.md, CLAUDE.local.md, and other memory file locations across user and project scopes. The list includes user and project CLAUDE.md entries for files that don't exist yet. The command also lets you toggle auto memory on or off and provides an option to open the auto memory folder. Select any file to open it in your editor; selecting one that doesn't exist yet creates it first.
+The `/memory` command lists your CLAUDE.md, CLAUDE.local.md, and other memory file locations across user and project scopes. The list includes user and project CLAUDE.md entries for files that don't exist yet. Select any file to open it in your editor. Selecting one that doesn't exist yet creates it first. You can also toggle auto memory on or off and open what Claude saved.
 
 GUI editors such as VS Code open the file in a separate window, and you can keep using the session while it's open. Terminal editors such as Vim take over the terminal until you exit.
 
@@ -611,6 +615,7 @@ These steps can help when Claude isn't following an instruction:
 * If an `Instruction file not loaded` notice appears, see [what it means and what to do about it](https://code.claude.com/docs/en/errors.md#instruction-file-not-loaded).
 * A `CLAUDE.md` in a subdirectory of your working directory doesn't appear under **Memory files**, because it loads on demand rather than at launch. When it loads, a `Loaded` line with its path appears in the terminal. To test a new one, create it from your shell rather than asking Claude to write it, then ask Claude to read a file in that subdirectory.
 * Check that the relevant CLAUDE.md is in a location that gets loaded for your session (see [Choose where to put CLAUDE.md files](#choose-where-to-put-claude-md-files)).
+* If you set [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars#variables), instruction files in `~/.claude` can stop loading in v2.1.347 or later. To keep your existing `CLAUDE.md` file loading, add `@~/.claude/CLAUDE.md` to `$CLAUDE_CONFIG_DIR/CLAUDE.md`.
 * Make instructions more specific. "Use 2-space indentation" works better than "format code nicely."
 * Look for conflicting instructions across CLAUDE.md files. If two files give different guidance for the same behavior, Claude may pick one arbitrarily.
 * Check whether your instruction competes with guidance Claude Code adds on its own. If your CLAUDE.md sets commit or pull request rules, turn off the built-in ones with [`includeGitInstructions`](https://code.claude.com/docs/en/settings-reference#includegitinstructions) or change the attribution text with [`attribution`](https://code.claude.com/docs/en/settings-reference#attribution).
@@ -639,13 +644,13 @@ If you want to keep the `CLAUDE.md` you found, or your session can't load `AGENT
 
 ### I don't know what auto memory saved
 
-Run `/memory` and select the auto memory folder to browse what Claude has saved. Everything is plain markdown you can read, edit, or delete.
+Run `/memory` to open what Claude has saved. If you see the **Open auto-memory folder** option, select it to read, edit, or delete the [markdown files](#storage-location).
 
 ### My CLAUDE.md is too large
 
 Files over 200 lines consume more context and may reduce adherence. Claude Code skips a file over 4 MiB. Use [path-scoped rules](#path-specific-rules) to load instructions only when Claude works with matching files, or trim content that isn't needed in every session. Splitting into [`@path` imports](#import-additional-files) helps organization but doesn't reduce context, since imported files load with the CLAUDE.md importing them.
 
-In the terminal, you see a warning at startup and in `/status` when a CLAUDE.md, rules file, or `@path` import that loads at session start is too large. With a 200K context window, the warning starts at 40,000 characters per file. You also see a warning when files under that size add up past a combined limit.
+In the terminal, you see a warning in `/status` when a CLAUDE.md, rules file, or `@path` import that loads at session start is too large. With a 200K context window, the warning starts at 40,000 characters per file. You also see a warning when files under that size add up past a combined limit.
 
 The [`/doctor`](https://code.claude.com/docs/en/commands#all-commands) checkup proposes trims for a checked-in CLAUDE.md: it cuts content Claude can derive from the codebase, such as directory layouts, dependency lists, and architecture overviews, and keeps pitfalls, rationale, and conventions that differ from tool defaults.
 

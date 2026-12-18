@@ -188,6 +188,8 @@ class TestStaleTrackingDefaultIsNamed:
         assert "differs from your tracking ref" in problem
         assert "`git fetch origin`" in problem
         assert "may have been merged" not in problem
+        # One source words the stale default here: the advice is given once, not twice.
+        assert problem.count("git fetch") == 1
 
     def test_a_default_known_to_have_moved_ahead_says_it_may_be_merged(self, repo: Path) -> None:
         """The live tip is a local descendant of the tracking sha: a merge since is possible."""

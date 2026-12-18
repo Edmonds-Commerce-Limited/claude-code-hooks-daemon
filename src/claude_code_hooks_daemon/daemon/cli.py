@@ -211,6 +211,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
+    WorktreeRecord,
     git_visible_ancestor_dirs,
     git_visible_paths,
     parse_worktree_porcelain,
@@ -7930,6 +7931,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
                 None if branches.parked.mode == "off" else branches.effective_pool_max_age("parked")
             ),
             superseded_by=getattr(args, "superseded_by", None),
+            branches=branches,
         )
     except BranchParkSameReason as e:
         print(f"ERROR: branch-park: {e}", file=sys.stderr)
@@ -7937,6 +7939,14 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
     except BranchParkError as e:
         print(f"ERROR: branch-park: {e}", file=sys.stderr)
         return 1
+    if result.finished_by is not None:
+        print(
+            f"{args.name} is already merged into {result.finished_by}: its park record was "
+            "cleared in this clone and no commit was written. Delete the branch with "
+            f"`{daemon_cli_command_for_docs('delete-branch', args.name)}`, or let "
+            f"`{daemon_cli_command_for_docs('worktree-reap')}` remove it and its worktree."
+        )
+        return 0
     verb = "Unparked" if args.clear else "Parked"
     print(f"{verb} {args.name} at {result.sha[:12]}.")
     if not args.clear:
@@ -8471,7 +8481,11 @@ def _digest_text(digest: "Digest", present: Sequence[bool], window_days: int) ->
         )
     for keep in digest.keeps:
         lines.append(f"KEPT {keep.branch} at {keep.tip[:12]}: {'; '.join(keep.reasons)}")
-    rate = f"{digest.removals_in_window} removal(s) in the last {window_days} day(s); "
+    rate = (
+        f"{digest.removals_in_window} counted removal(s) in the last {window_days} day(s) "
+        "(the busiest remote scope; removals made over the branch cap and other scopes are "
+        "not added in); "
+    )
     if digest.deferring:
         rate += "agreed removals are deferred until the window clears"
     else:
@@ -8857,6 +8871,7 @@ def _delete_remote_branches(
         return 1 if refused_lines else 0
     from dataclasses import replace
 
+    from claude_code_hooks_daemon.core.branch_delete_exec import PushRefusal
     from claude_code_hooks_daemon.core.remote_branch_proof import branch_name
 
     report = branch_cleanup.delete_remote_branches(repo, branches, default, args.branches)
@@ -8869,7 +8884,11 @@ def _delete_remote_branches(
         and _has_remote_verdict(reject_route[0], branches, name)
     ]
     removed, refused = _delete_rejected_remotes(repo, branches, default, rejected, reject_route)
-    prefixes = tuple(f"{branches.remote}/{name}: " for name in removed)
+    # A name the route took past the proof reports its own outcome (the delete, or the failed
+    # push), so the proof's earlier refusal line for it is dropped.
+    prefixes = tuple(f"{branches.remote}/{name}: " for name in removed) + tuple(
+        f"{line.partition(': ')[0]}: " for line in refused if isinstance(line, PushRefusal)
+    )
     report = replace(report, skipped=tuple(s for s in report.skipped if not s.startswith(prefixes)))
     for line in branch_cleanup.render(report):
         print(line)
@@ -8898,7 +8917,7 @@ def _delete_remote_branches(
         )
     for line in refused:
         print(f"Skipped {line}", file=sys.stderr)
-    if report.skipped or refused:
+    if any(not isinstance(line, PushRefusal) for line in (*report.skipped, *refused)):
         print(
             "\nA remote branch the proof does not accept is deleted by this command only "
             "through the voted route: no open review comment, and a defender's concession "
@@ -8907,6 +8926,7 @@ def _delete_remote_branches(
             "Otherwise finish the work (merge it) or park it with a reason.",
             file=sys.stderr,
         )
+    if report.skipped or refused:
         return 1
     return 0
 
@@ -9044,6 +9064,7 @@ def _delete_rejected_remotes(
 ) -> "tuple[dict[str, RemoteRemoval], list[str]]":
     """Offer each name to the remote no-value route: ``(removed, refusal lines)``."""
     from claude_code_hooks_daemon.core import branch_reject, branch_reject_remote
+    from claude_code_hooks_daemon.core.branch_delete_exec import PushFailureKind, PushRefusal
 
     removed: dict[str, RemoteRemoval] = {}
     refused: list[str] = []
@@ -9061,6 +9082,13 @@ def _delete_rejected_remotes(
                 name,
                 route,
                 branch_reject_remote.pr_runner(repo),
+            )
+        except branch_reject_remote.RejectPushFailedError as exc:
+            refused.append(
+                PushRefusal(
+                    f"{label}: nothing deleted; the delete push failed: {exc}",
+                    PushFailureKind.REFUSED,
+                )
             )
         except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
             refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
@@ -11268,6 +11296,7 @@ def _docs_qa_footprint(args: argparse.Namespace, project_root: Path, config: Con
         documentation_enabled=config.documentation.enabled,
         vendor_scopes=ProjectRegistry.from_config(config, project_root).vendor_scopes(),
         exclude_paths=config.daemon.exclude_paths,
+        config_dir=claude_config_dir(),
     )
     if getattr(args, "json_output", False):
         print(json.dumps(footprint.to_dict(), indent=2))
@@ -12012,6 +12041,45 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _registered_worktree(git: "RunGit", repo_root: Path, name: str) -> "WorktreeRecord | None":
+    """The worktree record git has registered under ``name``, or None.
+
+    ``name`` matches a registered worktree by directory name or by path; a relative
+    path is resolved against the repo root, since git lists absolute paths. The main
+    checkout is never a match. Used only for a name the reaper's roots did not
+    select, so the report can say the worktree exists rather than that it does not.
+    """
+    listing = git(repo_root, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return None
+    wanted = name.rstrip("/")
+    resolved = Path(os.path.normpath(repo_root / wanted))
+    for record in parse_worktree_porcelain(listing.stdout)[1:]:
+        if record.path.name == wanted or record.path == resolved:
+            return record
+    return None
+
+
+def _outside_roots_message(name: str, record: "WorktreeRecord") -> str:
+    """Say a registered worktree exists but lies outside the roots `worktree-reap` covers."""
+    from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
+
+    roots = ", ".join(WORKTREE_DIR_PATTERNS)
+    path = record.path
+    message = (
+        f"The worktree {name!r} exists at {path} but is outside the roots worktree-reap "
+        f"covers ({roots}), so it is not reaped."
+    )
+    if record.head is None:
+        return message + f" Check its work is on a remote before `git worktree remove {path}`."
+    return message + (
+        f" Its HEAD is {record.head}. Before removing it, check that commit is on a remote "
+        f"with `git branch -r --contains {record.head}`: a detached HEAD on no remote branch "
+        f"will lose its commits when the worktree is removed. If it is safe, remove it by "
+        f"hand with `git worktree remove {path}` (never --force)."
+    )
+
+
 @_one_live_read_run
 def cmd_worktree_reap(
     args: argparse.Namespace,
@@ -12061,6 +12129,7 @@ def cmd_worktree_reap(
     )
     from claude_code_hooks_daemon.core.worktree_paths import resolve_only_name
     from claude_code_hooks_daemon.core.worktree_reaping import (
+        LiveReads,
         PruneOutcome,
         WorktreeState,
         collect_orphaned_branches,
@@ -12069,6 +12138,7 @@ def cmd_worktree_reap(
         default_process_cwds,
         default_worktree_age,
         landed_proof_fn,
+        landed_tip_proof_fn,
         proof_base_ref,
         prune_branch,
         reap_refusal_reason,
@@ -12107,7 +12177,12 @@ def cmd_worktree_reap(
     # Judged against what has landed on the remote, not a local base that may lag it
     # (#596); the local base stays a second proof target, so local merges count too.
     proof_base = proof_base_ref(repo_root, base_branch, remote=reap_config.remote)
-    landed_fn = landed_proof_fn(repo_root, tuple(dict.fromkeys((proof_base, base_branch))))
+    # One reading of the remote's heads serves the counts, every landed proof and every
+    # branch delete of the run, so each is judged on the same view of the remote.
+    live_reads = LiveReads(repo_root)
+    proof_targets = tuple(dict.fromkeys((proof_base, base_branch)))
+    landed_fn = landed_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
+    landed_tip_fn = landed_tip_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
@@ -12134,6 +12209,8 @@ def cmd_worktree_reap(
             proof_base,
             run_fn=git,
             landed_fn=landed_fn,
+            landed_tip_fn=landed_tip_fn,
+            live_heads_fn=live_reads,
             age_fn=age_fn if age_fn is not None else default_worktree_age,
             process_cwds_fn=(
                 process_cwds_fn if process_cwds_fn is not None else default_process_cwds
@@ -12183,7 +12260,11 @@ def cmd_worktree_reap(
                 case ():
                     # A typo that quietly does nothing reads exactly like success.
                     unmatched += 1
-                    print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                    outside = _registered_worktree(git, repo_root, name)
+                    if outside is None:
+                        print(f"No agent worktree named {name!r}. Run without --only to list them.")
+                    else:
+                        print(_outside_roots_message(name, outside))
                 case (hit,):
                     chosen.add(hit)
                 case hits:
@@ -12348,6 +12429,8 @@ def cmd_worktree_reap(
             dry_run=not reap,
             proof=proof,
             run_fn=git,
+            live_heads_fn=live_reads,
+            branches=reap_config,
         )
         if outcome.blocked:
             refused += 1

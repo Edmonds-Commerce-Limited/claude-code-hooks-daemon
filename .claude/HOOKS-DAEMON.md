@@ -1,6 +1,6 @@
 # Hooks Daemon - Active Configuration
 
-> Generated on 2026-12-15 (v3.80.1) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
+> Generated on 2026-12-17 (v3.80.4) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
 
 ## Active Handlers
 
@@ -294,7 +294,7 @@
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
-| 8 | ReleaseBlockerHandler | BLOCKING | Blocks Stop event while a release is in flight |
+| 8 | ReleaseBlockerHandler | BLOCKING | Blocks Stop event while a release past its version bump is in flight |
 | 24 | DaemonRestartVerifierHandler | ADVISORY | Advise verifying the daemon restarts before a commit, in this repo |
 | 41 | EnforceLlmQaHandler | BLOCKING | Block run_all.sh and direct LLM agents to llm_qa.py |
 | 51 | PlanDoneRequiresHoldingAreaHandler | BLOCKING | Deny a Complete flip whose Success Criteria never mention the holding area |

@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/admin
-fetched_at: '2026-12-15T15:57:40.168709+00:00'
+fetched_at: '2026-12-17T09:18:07.575738+00:00'
 fidelity: converted
-source_sha256: 8cced1dc3fd62ccc497ce0871bb29e226673b987f95cad22db8a01f73fda74cf
+source_sha256: c566c837555c38b96c7b8dcb8f4ec0f76910000234e5ef901cad56698b29bcd7
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -124,7 +124,7 @@ None of these controls sandboxes a mod. A mod you allow runs as the user, with t
 
 ### Know which hooks of a user's mod don't run
 
-Where the [built-in guard](#know-what-happens-by-default) loads, a hook that a user's mod registers on one of these events never runs, and `/plugin` tells that user so in a note. In the [`session.append`](https://code.claude.com/docs/en/plugins/mods/reference#session) rows, `door` is the kind of stored row the hook is filtered to.
+If the [built-in guard](#know-what-happens-by-default) loads, a hook that a user's mod registers on an event in this table doesn't run by default. A note in `/plugin` tells that user so. In the [`session.append`](https://code.claude.com/docs/en/plugins/mods/reference#session) rows, `door` is the kind of stored row that the hook is filtered to.
 
 | Hook on | What the event is |
 | :- | :- |
@@ -142,7 +142,7 @@ Where the [built-in guard](#know-what-happens-by-default) loads, a hook that a u
 | `session.append{door=hook-context}` | The stored row for context from a settings hook |
 | `session.append{door=compaction}` | The stored rows for a compaction's summary and boundary |
 
-The guard also passes over a user's hooks in some other cases, such as the descriptions of your organization's tools, on [`tool.describe`](https://code.claude.com/docs/en/plugins/mods/reference#tools). `/plugin` shows no note for that case. If a hook on another event does nothing, see [Find out why a mod does nothing](https://code.claude.com/docs/en/plugins/mods/troubleshoot.md#find-out-why-a-mod-does-nothing).
+The guard also passes over a user's hooks in some other cases, such as the descriptions of your organization's tools, on [`tool.describe`](https://code.claude.com/docs/en/plugins/mods/reference#tools). By default, the table's stored rows don't reach a user's `session.append` hook with no `door` filter. `/plugin` shows no note for either case. If a hook on another event does nothing, see [Find out why a mod does nothing](https://code.claude.com/docs/en/plugins/mods/troubleshoot.md#find-out-why-a-mod-does-nothing).
 
 The note appears in the plugin's details and in the **Errors** tab of `/plugin`. It requires Claude Code v2.1.299 or later. It names each hook from the table as the mod registered it, as in this example:
 
@@ -157,8 +157,6 @@ To let these hooks run, change managed settings in one of two ways:
 * **Remove the guard**: leave `sec-default@builtin` out of `prependPlugins`. An empty list, `"prependPlugins": []`, is enough. You lose the whole guard, not only these events. A user's mod can then do what [the guard otherwise stops it from doing](#know-what-happens-by-default), and [the guard's options](#set-options-on-the-built-in-guard) don't apply.
 
 If you deliver a list without the guard through [server-managed settings](https://code.claude.com/docs/en/server-managed-settings.md#fetch-and-caching-behavior), the guard stays loaded until the server confirms the settings for the session. To confirm either change on a machine that runs v2.1.299 or later, open `/plugin` in a session there and check that the note is gone.
-
-A `session.append` hook with no `door` filter still runs and gets no note, but the stored rows in the table don't reach it.
 
 ## Decide whether to leave mods on
 
@@ -206,6 +204,7 @@ Don't approve a mod that fails this command, because some failures don't stop it
 | `$.env.get`, `$.settings.read` | Reads environment variables and settings, which can hold API keys. An `env reads:` line in the output names each variable. |
 | `$.env.set` | Sets an environment variable for Claude Code and for commands and MCP servers it starts afterward, which can change what those programs run. An `env writes:` line names each variable. |
 | `$.mcp.call` | Calls a tool on a connected MCP server, with no permission prompt |
+| `$.agent.spawn` | Starts a subagent by running the `Agent` tool |
 | `$.model.complete` | Uses the user's plan or API key for model calls |
 | `$.prompt.submit` | Submits a prompt, and can send it as the user's own words |
 | `$.session.send` | Sends a message that another session's, subagent's, or [teammate's](https://code.claude.com/docs/en/agent-teams.md) Claude reads |
@@ -404,7 +403,7 @@ These rules decide which ids in the two lists take effect:
 
 To keep every user's mod out, you don't need a mod of your own. Set [`allowManagedModsOnly`](#stop-user-installed-mods-from-loading). Write a policy mod when you want to allow some users' mods and refuse others, or to record what mods do.
 
-Each time another mod is about to load, your mod receives the list that `claude plugin validate` prints, in an event named [`plugin.register`](https://code.claude.com/docs/en/plugins/mods/reference#other-mods). A mod in `prependPlugins` can read that list and refuse the mod. It can also [handle any mods API call by name](https://code.claude.com/docs/en/plugins/mods/api.md#reach-files-processes-and-the-network) to record or refuse that call for every other mod. The name is the method without the `$.`, so a hook on `fs.write` sees every `$.fs.write` call.
+Each time another mod is about to load, your mod receives the list that `claude plugin validate` prints, in an event named [`plugin.register`](https://code.claude.com/docs/en/plugins/mods/reference#other-mods). A mod in the `prependPlugins` setting can read that list and refuse the loading mod. Your mod can also [handle most mods API calls by name](https://code.claude.com/docs/en/plugins/mods/reference.md#mods-api-calls) to record or refuse them. For example, hook the `fs.write` event to receive other mods' `$.fs.write` calls.
 
 > [!NOTE]
 >
@@ -465,7 +464,11 @@ When a user installs a mod that calls `$.process.run`, the mod doesn't load, and
 
 To block a call without refusing the whole mod, return `{ deny: 'your reason' }` from a hook on that call's name, after you [check who made the call](https://code.claude.com/docs/en/plugins/mods/reference.md#mods-api-calls).
 
-To send the audit lines somewhere other than the debug log, call `$.http.fetch` from the same hooks.
+> [!NOTE]
+>
+> If your `http.fetch` hook denies Claude Code's own model requests, they fail with a 403. To let them through, return `next(e)` from the hook and any [`.catch` handler](https://code.claude.com/docs/en/plugins/mods/events#handle-a-hook-that-fails) on it when [`next.origin.plugin`](https://code.claude.com/docs/en/plugins/mods/reference#the-hook-function) is `engine` and `next.origin.tier` is `core`.
+
+To send the audit lines somewhere other than the debug log, call `$.http.fetch` from the `tool.call` and `fs.write` hooks.
 
 > [!WARNING]
 >

@@ -3,7 +3,8 @@
 The handover sweep and the worktree reaper both ask the one delete decision: a branch
 goes only when it is an ancestor of the remote default, or of a live, up-to-date remote
 holder; a branch checked out in an idle, clean worktree is detached first when the
-default proves it, and kept when only a holder does; protected, release, default and
+default or a pushed, declared integration line proves it, and kept when only an
+ordinary holder does; protected, release, default and
 active-wip branches always stay, and an unreadable ledger keeps everything.
 """
 
@@ -391,6 +392,53 @@ class TestIdleDefaultProvenWorktree:
         assert note is None
         assert _has(repo, "feat")
         assert _git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "feat"
+
+
+_LINES = BranchesConfig(integration_lines=["release/*"])
+
+
+class TestIdleLineProvenWorktree:
+    """A fix merged into the pushed, declared line is finished work (owner ruling Q33)."""
+
+    @pytest.fixture
+    def line_held(self, repo: Path) -> Path:
+        _commit(repo, "fix", "main", "fix work")
+        _push(repo, "fix")
+        _commit(repo, "release/1", "fix", "the batch moves on")
+        _push(repo, "release/1")
+        return _tree(repo, "fix")
+
+    def test_the_kept_worktree_release_detaches_and_deletes(
+        self, repo: Path, line_held: Path
+    ) -> None:
+        note = release_kept_branch(
+            repo, line_held, config=_LINES, default="main", process_cwds=_other_processes
+        )
+
+        assert note is not None
+        assert not _has(repo, "fix")
+        assert line_held.exists()
+        assert _git(line_held, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+
+    def test_an_undeclared_line_keeps_the_worktree_branch(
+        self, repo: Path, line_held: Path
+    ) -> None:
+        note = release_kept_branch(
+            repo, line_held, config=_CONFIG, default="main", process_cwds=_other_processes
+        )
+
+        assert note is None
+        assert _has(repo, "fix")
+        assert _git(line_held, "rev-parse", "--abbrev-ref", "HEAD") == "fix"
+
+    def test_the_handover_sweep_detaches_and_deletes(self, repo: Path, line_held: Path) -> None:
+        found = handed_over(repo, _LINES, "main")
+        removal = remove_handed_over(
+            repo, _LINES, "main", found, now=_LATER, live_check=lambda _name, _tree: None
+        )
+
+        assert "fix" in removal.local, removal.kept
+        assert not _has(repo, "fix")
 
 
 class TestLedgeredBranchSurvivesTheCleanupRoutes:

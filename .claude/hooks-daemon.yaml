@@ -1708,6 +1708,9 @@ plugins:
 # Branch hygiene (Plan 00558). Dogfood: a branch merged into main is deleted
 # after the merge, with its `git branch <name> <sha>` restore line printed.
 branches:
+  # Owner ruling Q33 (2026-12-16): a fix merged into a release batch branch counts as
+  # finished, so release/* is a merge target, not open work.
+  integration_lines: ["release/*"]
   cleanup_after_merge:
     mode: act
   parked:

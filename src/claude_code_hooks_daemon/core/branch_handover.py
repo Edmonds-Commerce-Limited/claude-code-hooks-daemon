@@ -318,7 +318,13 @@ def handed_over(
                 )
             continue
         chosen = local_d if name in local else remote_d
-        if chosen is None or not chosen.allowed or chosen.holder is None:
+        if (
+            chosen is None
+            or not chosen.allowed
+            or chosen.holder is None
+            or chosen.proof == "superseded"
+        ):
+            # A superseded holder does not contain the branch, so nothing is handed to it.
             continue
         if not stack_bottom_removable(name, held_by=chosen.holder, prs=prs):
             continue

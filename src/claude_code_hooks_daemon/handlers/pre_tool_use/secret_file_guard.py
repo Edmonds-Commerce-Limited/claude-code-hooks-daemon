@@ -110,6 +110,10 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     fails_closed,
     refuse_process_view,
 )
+from claude_code_hooks_daemon.utils.script_own_directory import (
+    is_makefile_path,
+    place_own_directory,
+)
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
     strip_quoted_heredoc_bodies,
@@ -588,8 +592,6 @@ _SHELL_SCRIPT_EXTENSIONS: Final[tuple[str, ...]] = (".sh", ".bash")
 # WHOLE file rather than isolating just the recipe/`run:` lines is a
 # deliberate simplification: this guard's failure mode is "scans a bit too
 # much of a YAML/Makefile", never "misses a shell word in it".
-_MAKEFILE_BASENAMES: Final[frozenset[str]] = frozenset({"Makefile", "makefile", "GNUmakefile"})
-_MAKEFILE_EXTENSION: Final[str] = ".mk"
 _CI_YAML_EXTENSIONS: Final[tuple[str, ...]] = (".yml", ".yaml")
 _CI_YAML_BASENAMES: Final[frozenset[str]] = frozenset({".gitlab-ci.yml", ".gitlab-ci.yaml"})
 _CI_YAML_DIR_MARKER: Final[str] = "/.github/workflows/"
@@ -612,11 +614,6 @@ _SHEBANG_PROSE_EXTENSIONS: Final[frozenset[str]] = frozenset(
 def _path_basename(path: str) -> str:
     """The final path component, independent of the caller's path separator style."""
     return path.rsplit("/", 1)[-1]
-
-
-def _is_makefile_path(path: str) -> bool:
-    basename = _path_basename(path)
-    return basename in _MAKEFILE_BASENAMES or basename.endswith(_MAKEFILE_EXTENSION)
 
 
 def _is_ci_yaml_path(path: str) -> bool:
@@ -2392,7 +2389,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
         return (
             any(path.endswith(extension) for extension in _SCRIPT_EXTENSIONS)
-            or _is_makefile_path(path)
+            or is_makefile_path(path)
             or _is_ci_yaml_path(path)
             or (_may_be_shebang_script(path) and _has_shell_shebang(content))
         )
@@ -2436,8 +2433,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         close. Scanned with ``context="bash"`` instead, matching the
         aggressive heuristics a real shell invocation gets. The Makefile/CI
         YAML routes scan the WHOLE file rather than isolating just the
-        recipe/``run:`` lines -- see ``_MAKEFILE_BASENAMES`` above for why
-        that simplification is the safe direction to err in.
+        recipe/``run:`` lines -- see the comment above ``_CI_YAML_EXTENSIONS``
+        for why that simplification is the safe direction to err in.
 
         N275: a CI workflow's GitHub ``${{ ... }}`` expressions are
         neutralised first (the runner substitutes them before any shell).
@@ -2457,7 +2454,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         everything else in the file unchanged.
         """
         content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
-        is_makefile = _is_makefile_path(path)
+        is_makefile = is_makefile_path(path)
         is_ci_yaml = _is_ci_yaml_path(path)
         is_shebang_shell = _may_be_shebang_script(path) and _has_shell_shebang(content)
         if not self._is_script_like(path, tool_input):
@@ -2476,6 +2473,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             else "content"
         )
         deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
+        if context == "bash" and not is_ci_yaml and tool_input.get(_FIELD_CONTENT):
+            # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
+            # directory. A whole file only: an Edit's fragment may land in a nested body.
+            content = place_own_directory(content, path)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
         try:

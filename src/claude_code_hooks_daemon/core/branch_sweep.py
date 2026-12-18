@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import (
     BRANCH_LIMIT_PRINCIPLE,
     REASONS_ARGUMENT,
+    VALID_ROUTES,
     local_fix_routes,
 )
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
@@ -1118,7 +1119,7 @@ def session_summary(
         if count >= cap and not open_pool_reported:
             notes.append(
                 f"Open work: {count} of {cap} (branches.wip.cap). Finish, park or delete "
-                f"branches; `{sweep_command()}` lists them."
+                f"branches; `{sweep_command()}` lists them. {VALID_ROUTES}"
             )
     shown = entries[:MAX_SUMMARY_LINES]
     hidden = len(entries) - len(shown)

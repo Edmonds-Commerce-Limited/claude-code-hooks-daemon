@@ -99,6 +99,15 @@ class TestAKeptMergedWorktreeIsDetached:
         assert (s.worktree / ".venv" / "lib" / "x.py").read_text(encoding="utf-8") == "x\n"
         assert (s.worktree / "topic.txt").exists()
 
+    def test_merged_into_a_pushed_declared_line_is_detached_too(self, tmp_path: Path) -> None:
+        """A merge into a declared integration line finishes the branch (owner ruling Q33)."""
+        s = _Setup(tmp_path, merge_into="release/x")
+        note = s.release()
+        assert note is not None and "topic" in note
+        assert _git(s.worktree, "rev-parse", "HEAD") == s.tip
+        assert s.branches() == ""
+        assert (s.worktree / ".venv" / "lib" / "x.py").read_text(encoding="utf-8") == "x\n"
+
     def test_the_report_carries_the_one_command_that_removes_it(self, tmp_path: Path) -> None:
         s = _Setup(tmp_path, merge_into="main")
         note = s.release()
@@ -158,8 +167,9 @@ class TestNothingIsTouchedWhenAProofFails:
         assert s.release() is None
         self._untouched(s)
 
-    def test_merged_only_into_an_integration_line(self, tmp_path: Path) -> None:
+    def test_merged_only_into_an_undeclared_line(self, tmp_path: Path) -> None:
         s = _Setup(tmp_path, merge_into="release/x")
+        s.config = BranchesConfig()
         assert s.release() is None
         self._untouched(s)
 

@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-15T15:58:00.207545+00:00'
+fetched_at: '2026-12-17T09:18:21.352996+00:00'
 fidelity: converted
-source_sha256: 17c59cc41bb94e97b441f3a05e4aa1be2bc38714e4b900810a93f6886e549fcd
+source_sha256: 6de786299c04f986d058bf27467c9287920b4750a35435ecd6353c8f910892d4
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -372,8 +372,8 @@ declare module 'claude-code' {
   export type AgentLimits = {
       /**
        * How many agents may run at once (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`,
-       * by default 64, or 32 in some hosted sessions): the bound one plugin's
-       * `$.agent.spawn` runs meet.
+       * by default 64, or 32 in some hosted sessions or with 4 GiB of memory or
+       * less): the bound one plugin's `$.agent.spawn` runs meet.
        *
        * The model's own spawns may have a different limit.
        */
@@ -5890,6 +5890,10 @@ declare module 'claude-code' {
        * @remarks A guard that fails is skipped, leaving the verdict beneath.
        *   Nothing has run, so give it `.catch(() => ({ decision: "deny" }))`.
        * @example
+       * // a convenience, not a security barrier: a respelled command gets past it
+       * on("tool.check", { tool: "Bash", input: { command: /\bacme obliterate\b/ } },
+       *   () => ({ decision: "deny" })).catch(() => ({ decision: "deny" }))
+       * @example
        * on("tool.check", { tool: "Read" }, () => ({ decision: "allow" }))
        */
       'tool.check': ToolCheckInput;
@@ -6515,6 +6519,11 @@ declare module 'claude-code' {
        *
        * Grep and file suggestions honor `.ignore` and `.rgignore` without Git.
        *
+       * Where the system must hear of a write (open for edit, mark dirty), hook
+       * `tool.run` and act before or after `next(e)`. The path is as the model
+       * wrote it, so expand a leading `~`. Where it is set,
+       * `CLAUDE_CODE_PERFORCE_MODE` refuses a read-only file ahead of that event.
+       *
        * @example
        * on("vcs.detect", async ($, e, next) => {
        *   const below = await next(e)
@@ -6535,21 +6544,31 @@ declare module 'claude-code' {
        *     ? { ...result, blocks: [...result.blocks, block] }
        *     : result
        * })
+       * @example
+       * // opens each file before it is written
+       * on("tool.run", { tool: ["Edit", "Write", "NotebookEdit"] }, async ($, e, next) => {
+       *   const path = e.tool === "NotebookEdit" ? e.notebook_path : e.file_path
+       *   const home = (await $.env.get("HOME")) ?? (await $.env.get("USERPROFILE"))
+       *   const file = path.startsWith("~/") ? `${home}${path.slice(1)}` : path
+       *   const ran = await $.process.run(["acme", "open", "--if-mine", "--", file])
+       *   return ran.exitCode === 0 ? next(e) : { deny: `not opened: ${ran.stderr}` }
+       * }).catch(($, e, next) => next.called ? next(e) : { deny: "not opened" })
        */
       'vcs.detect': VcsDetectInput;
       /**
-       * Fires when a mod asks what changed in a working copy, as `/diff` does
-       * where `vcs.detect` names a system other than Git; match it on `vcs`.
+       * Fires when a mod asks what changed in a working copy, as `/diff` does of
+       * any but the Git repository the session started in; match it on `vcs`.
        *
        * Core answers `git`. To any other system it answers `{ unknown: null }`,
        * and `/diff` then looks for Git; a hook's own reason shows instead. An
        * answer may cost a server call. A hook that fails passes it through. Not
        * raised where the session's files are on another machine.
        *
-       * Core gives a reason past 500 files and cuts a patch at 400 lines. Outside
-       * the session's own trusted checkout it gives one under the sandbox, in a
-       * linked worktree, and where a repository's settings could run a program.
-       * In that checkout, it gives one when it can't switch off its filter drivers.
+       * Core gives a reason past 500 files and cuts a patch at 400 lines. In a
+       * repository the person hasn't trusted, and headless in any but the session's
+       * own, it gives one under the sandbox, in a linked worktree, and where the
+       * repository's settings could run a program. In any other repository, it
+       * gives one when it can't switch off that repository's filter drivers.
        * It gives one to a caller a managed rule keeps from running `git diff`,
        * and leaves out a file the caller couldn't find through `$.fs.list`.
        *
@@ -6612,8 +6631,11 @@ declare module 'claude-code' {
        * gives no file isolation: claims and conflicts are the mod's, at `tool.run`
        * by `agentId` (a workflow's agent that is run again is asked about again,
        * under its new one). The engine removes, locks and sweeps nothing there.
-       * The agent is not told `branch`: a mod that wants it told appends it with
-       * `$.session.append` under the agent's `agentId`, awaited at `turn.start`.
+       *
+       * Tool descriptions are shared by the session and its agents. Text for one
+       * agent alone is appended with `$.session.append` under its `agentId`,
+       * awaited at `turn.start`. A workflow's agent that is run again in a copy has
+       * a new `agentId`, which this event does not hear.
        *
        * It may be asked again for a name it already made: by `--worktree <name>`,
        * and by a resume, for a copy that is missing or empty or a subagent's after
@@ -6627,13 +6649,23 @@ declare module 'claude-code' {
        * - Releasing a copy already gone is released.
        *
        * @example
+       * // a copy, and text that only the agent working in it reads
+       * const untold = new Set()
        * on("vcs.isolate", async ($, e, next) => {
        *   if (!(await $.fs.exists(`${e.from}/.acme`))) return next(e)
        *   const argv = ["acme", "copy", "--name", e.name, "--base", e.base]
        *   const made = await $.process.run(argv, { cwd: e.from })
        *   if (made.exitCode !== 0) return { deny: made.stderr }
        *   const [path, revision] = made.stdout.trim().split("\n")
+       *   if (e.agentId !== undefined) untold.add(e.agentId)
        *   return { path, vcs: "acme", revision }
+       * })
+       * on("turn.start", async ($, e, next) => {
+       *   if (!untold.delete(e.agentId)) return next(e)
+       *   const text = "Record your work with `acme commit` before you finish."
+       *   await $.session.append({ agentId: e.agentId,
+       *     message: { type: "user", content: [{ type: "text", text }] } })
+       *   return next(e)
        * })
        * @example
        * // in place: a changelist, shelved first so that a late edit is not lost
@@ -6758,6 +6790,9 @@ declare module 'claude-code' {
       /**
        * Fires when the engine would take a working copy away: it read clean with
        * nothing unpublished, or what it holds is to be discarded (`isDiscard`).
+       * Remove what you made under `name`, with any branch that holds no revision
+       * of its own. Without `isDiscard`, answer `{ kept }` if it holds work. For an
+       * agent isolated in place, `path` is its parent's folder: never delete it.
        * Raised at the end of a subagent or a Remote Control session, by
        * ExitWorktree and by the exit dialog. The session may still stand in its
        * copy then: give a process another `cwd`.
@@ -20037,8 +20072,10 @@ declare module 'claude-code' {
    * Its token names are the design system's, and a wrong one paints nothing. A palette kept in a constant is annotated with this type, or its
    * `v` and its colors widen and no longer fit.
    *
-   * The engine holds `colors` only to bounded JSON data with no key `__proto__`,
-   * `constructor` or `prototype` and no named key on a list, so a surface judges what
+   * The engine holds `colors` to bounded JSON data with no key `__proto__`,
+   * `constructor` or `prototype` and no named key on a list. A key this type does not
+   * declare may be dropped or passed on, and a value of another type may arrive as it is or
+   * as `null`. So a surface judges what
    * it reads, and so does a `theme.set` hook over another mod's call. A surface refuses
    * a whole palette whose text contrast is too low, and `isDrawn` stays true.
    */
@@ -20398,7 +20435,7 @@ declare module 'claude-code' {
       overrideColorScheme?: 'light' | 'dark';
       /**
        * Every surface, word and line of the app, in each mode, by the design system's
-       * token names. The engine doesn't read it, so a wrong name paints nothing and says
+       * token names. The engine checks no name, so a wrong one paints nothing and says
        * nothing.
        */
       colors?: ThemeColors;
@@ -23856,8 +23893,9 @@ declare module 'claude-code' {
       /**
        * Any label the work is found under (a branch, a bookmark, a stream, a
        * changelist), often absent. Only ever shown, and only where it is one
-       * token of 1 to 100 ASCII letters, digits and `._/@#:+-`. An agent
-       * resumed after a restart is reported without it.
+       * token of 1 to 100 ASCII letters, digits and `._/@#:+-`. An agent in a
+       * folder that a mod made is told it at its start; one isolated in place is
+       * not. One resumed after a restart is reported without it.
        */
       branch?: string;
       /**
@@ -23935,8 +23973,9 @@ declare module 'claude-code' {
        */
       agentId?: string;
       /**
-       * True where the person chose to lose what the copy holds. False, it read
-       * clean a moment ago: keep it if that no longer holds.
+       * Whether to release it by force. True, the person chose to lose what the
+       * copy holds. False, it read clean a moment ago: release it unless it has
+       * gained work since. In place, only the work under `name` goes, never `path`.
        */
       isDiscard: boolean;
       /**

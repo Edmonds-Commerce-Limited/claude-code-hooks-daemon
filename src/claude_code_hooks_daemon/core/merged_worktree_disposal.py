@@ -4,8 +4,8 @@ Only known regenerable output (virtual environments, caches, build directories) 
 scratch past its TTL on the sweep's clock go with a merged worktree. Any other ignored
 or untracked path, and any modified tracked file, keeps the worktree and is reported.
 The merge is proved again here, immediately before deleting: the worktree's HEAD must
-be an ancestor of the remote default branch (an integration line is not enough), and a
-worktree on the default or an integration line is never disposed. Deletion is outright
+be an ancestor of the live remote default branch or of the live remote copy of a declared
+integration line, and a worktree on the default or an integration line is never disposed. Deletion is outright
 (never archived) and one event line records the worktree, its size and file count.
 
 Still refused: a nested git repository among the leftovers (a clone's unpushed commits
@@ -18,6 +18,7 @@ work-queue agent owns.
 from __future__ import annotations
 
 import errno
+import json
 import logging
 import os
 import stat
@@ -31,8 +32,10 @@ from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
 from claude_code_hooks_daemon.core.scratch_archive_remove import RemoveRefused, delete_unarchived
 from claude_code_hooks_daemon.core.scratch_clock import entry_age
 from claude_code_hooks_daemon.core.scratch_deletion import append_event
+from claude_code_hooks_daemon.core.scratch_session import MANIFEST_NAME
 from claude_code_hooks_daemon.core.scratch_verdict_types import KEEP_MARKER
 from claude_code_hooks_daemon.core.scratch_walk import (
+    Node,
     NodeKind,
     WalkBudget,
     list_entries,
@@ -41,6 +44,7 @@ from claude_code_hooks_daemon.core.scratch_walk import (
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.regenerable_paths import composer_directories
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import BranchesConfig, ScratchConfig
@@ -66,26 +70,150 @@ _BARE_REPO_NAMES: Final[frozenset[str]] = frozenset({"HEAD", "objects", "refs"})
 _NOT_A_SYMBOLIC_REF: Final[int] = 1
 
 
-#: Known regenerable directories, deleted with a worktree proven merged into the default
-#: only when they sit at the worktree's top level (never ``src/build``).
-REGENERABLE_TOP_LEVEL: Final[frozenset[str]] = frozenset(
-    {
-        ".venv",
-        "venv",
-        "node_modules",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        "build",
-        "dist",
-    }
+#: Directory names that are regenerable output wherever they sit.
+_CACHE_NAMES: Final[frozenset[str]] = frozenset(
+    {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"}
 )
+_EGG_INFO_SUFFIX: Final[str] = ".egg-info"
+#: Regenerable directories that count only at this path, relative to the worktree
+#: (never ``src/build``).
+_ANCHORED_DIRS: Final[frozenset[str]] = frozenset(
+    {".venv", "venv", "build", "dist", ".claude/hooks-daemon"}
+)
+_UNTRACKED_DIR: Final[str] = "untracked"
+#: Directories ``untracked/<name>`` the daemon's own environment bootstrap names this way.
+_VENV_STORE_PREFIX: Final[str] = "venv-"
+#: A directory holding this file is a virtual environment, by its own marker.
+_VENV_MARKER: Final[str] = "pyvenv.cfg"
+#: The top-level entries a virtual environment holds; anything else beside them is work.
+_VENV_LAYOUT: Final[frozenset[str]] = frozenset(
+    {_VENV_MARKER, "bin", "lib", "lib64", "include", "share", "Scripts"}
+)
+#: PHPUnit's result cache, written into whichever directory it is run from.
+_PHPUNIT_RESULT_CACHE: Final[str] = ".phpunit.result.cache"
+_COMPOSER_LOCK_SECTIONS: Final[tuple[str, ...]] = ("packages", "packages-dev")
 
 
-def _is_regenerable_top(entry: str) -> bool:
-    """True when ``entry`` (git's listing; a symlink has no trailing slash) is a listed top dir."""
-    return entry.rstrip("/") in REGENERABLE_TOP_LEVEL
+def _composer_bin_names(lock_text: str) -> frozenset[str]:
+    """The basenames of every executable the lock's packages publish into the bin-dir."""
+    try:
+        document = json.loads(lock_text)
+    except ValueError as exc:
+        log_and_continue(
+            _LOG,
+            exc,
+            reason="a malformed composer.lock names no bin-dir proxies, so none is judged",
+        )
+        return frozenset()
+    names: set[str] = set()
+    if isinstance(document, dict):
+        for section in _COMPOSER_LOCK_SECTIONS:
+            packages = document.get(section)
+            for package in packages if isinstance(packages, list) else ():
+                bins = package.get("bin") if isinstance(package, dict) else None
+                names.update(
+                    Path(each).name for each in (bins if isinstance(bins, list) else ()) if each
+                )
+    return frozenset(names)
+
+
+def _is_composer_output(worktree: Path, relative: str, is_dir: bool) -> bool:
+    """True for Composer's vendor-dir, an unoccupied bin-dir, or a proxy the lock names.
+
+    Read from the worktree's ``composer.json`` and ``composer.lock``. An OCCUPIED bin-dir
+    (git lists its ignored files one by one) loses only an entry whose name is a ``bin``
+    basename of the lock's packages, or PHPUnit's result cache; a committed file there is
+    tracked, so a removal cannot lose it.
+    """
+    target = worktree / relative
+    manifest, lock = worktree / "composer.json", worktree / "composer.lock"
+    if not (manifest.is_file() and lock.is_file()):
+        return False
+    try:
+        vendor, bin_dir = composer_directories(manifest.read_text(encoding="utf-8"))
+        proxies = _composer_bin_names(lock.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        log_and_continue(
+            _LOG, exc, reason=f"{worktree}: the Composer files are unreadable, so none is judged"
+        )
+        return False
+    if is_dir and relative in (vendor, bin_dir):
+        return True
+    parent, _, name = relative.rpartition("/")
+    # A proxy may be a file or a symlink, judged by its name and never followed.
+    holds_files = target.is_symlink() or not target.is_dir()
+    return parent == bin_dir and holds_files and (name in proxies or name == _PHPUNIT_RESULT_CACHE)
+
+
+def builtin_regenerable(worktree: Path, entry: str) -> bool:
+    """True when ``entry`` (git's ``ls-files --directory`` form) is output a build rebuilds.
+
+    Cache directories and ``*.egg-info`` at any depth; a virtual environment, build output
+    and the deployed daemon copy at their own paths; and Composer's output (see
+    :func:`_is_composer_output`). A match is only a candidate: every one still goes through
+    :func:`_scan_regenerable`, which refuses a nested git repository.
+    """
+    relative = entry.rstrip("/")
+    if not relative:
+        return False
+    target = worktree / relative
+    is_dir = entry.endswith("/") or target.is_symlink()
+    if _is_composer_output(worktree, relative, is_dir):
+        return True
+    if not is_dir:
+        return False
+    parts = relative.split("/")
+    name = parts[-1]
+    if name in _CACHE_NAMES or name.endswith(_EGG_INFO_SUFFIX) or relative in _ANCHORED_DIRS:
+        return True
+    return (
+        len(parts) == 2
+        and parts[0] == _UNTRACKED_DIR
+        and (name.startswith(_VENV_STORE_PREFIX) or _is_pure_venv(target))
+    )
+
+
+def _is_pure_venv(directory: Path) -> bool:
+    """True when ``directory`` holds ``pyvenv.cfg`` and nothing but virtual-environment layout.
+
+    A venv made in place beside real files is not a venv store: those files are work.
+    """
+    if directory.is_symlink() or not (directory / _VENV_MARKER).is_file():
+        return False
+    try:
+        return all(each.name in _VENV_LAYOUT for each in directory.iterdir())
+    except OSError as exc:
+        log_and_continue(
+            _LOG, exc, reason=f"{directory}: unreadable, so it is not judged a virtual environment"
+        )
+        return False
+
+
+def _regenerable_entries(worktree: Path, entry: str) -> list[str]:
+    """The regenerable entries of ``entry``, opening a directory git listed collapsed.
+
+    Git lists a directory holding nothing but ignored paths as one entry, so ``src/`` can
+    stand for ``src/pkg/__pycache__/``. The scratch root and a symlink are not opened.
+    """
+    if builtin_regenerable(worktree, entry):
+        return [entry]
+    relative = entry.rstrip("/")
+    target = worktree / relative
+    if relative == _SCRATCH_RELATIVE or target.is_symlink() or not target.is_dir():
+        return []
+    try:
+        children = sorted(each.name for each in target.iterdir())
+    except OSError as exc:
+        log_and_continue(
+            _LOG, exc, reason=f"{target}: unreadable, so it is left to the stray check"
+        )
+        return []
+    found: list[str] = []
+    for child in children:
+        path = target / child
+        suffix = "/" if path.is_dir() and not path.is_symlink() else ""
+        found.extend(_regenerable_entries(worktree, f"{relative}/{child}{suffix}"))
+    return found
 
 
 @dataclass(frozen=True)
@@ -120,6 +248,8 @@ def _scan_regenerable(worktree: Path, name: str) -> _Regenerable | str:
         return f"{name} cannot be read: {exc}"
     if stat.S_ISLNK(info.st_mode):
         return _Regenerable(name, info.st_dev, info.st_ino, (), (), (name,))
+    if stat.S_ISREG(info.st_mode):
+        return _Regenerable(name, info.st_dev, info.st_ino, (), ((name, info.st_size),))
     if not stat.S_ISDIR(info.st_mode):
         return f"{name} is not a plain directory"
     if os.path.ismount(top):
@@ -166,12 +296,16 @@ def _scan_regenerable(worktree: Path, name: str) -> _Regenerable | str:
 
 
 def _regenerable_plans(worktree: Path, leftovers: Sequence[str]) -> tuple[_Regenerable, ...] | str:
-    """The scans of every listed top-level regenerable leftover, or the first reason to keep."""
+    """The scans of every regenerable leftover, or the first reason to keep.
+
+    A leftover git lists collapsed (``src/``) is opened to find the regenerable entries in it.
+    """
+    entries = dict.fromkeys(
+        entry.rstrip("/") for each in leftovers for entry in _regenerable_entries(worktree, each)
+    )
     plans: list[_Regenerable] = []
-    for each in leftovers:
-        if not _is_regenerable_top(each):
-            continue
-        scanned = _scan_regenerable(worktree, each.rstrip("/"))
+    for name in entries:
+        scanned = _scan_regenerable(worktree, name)
         if isinstance(scanned, str):
             return scanned
         plans.append(scanned)
@@ -187,13 +321,19 @@ def _delete_regenerable(
     paths); anything else keeps it untouched. Files go first, then directories deepest first.
 
     The O10 gate (``removal_blockers``) is read again here: a blocker that is not one of the
-    planned directories (a tracked change, a leftover that appeared since the verdict, a git
-    failure) keeps every plan untouched.
+    planned directories (a tracked change, a leftover that is not regenerable, a git failure)
+    keeps every plan untouched. A regenerable entry that appeared since the verdict is not
+    planned, so it is left unscanned and undeleted.
     """
     from claude_code_hooks_daemon.core.branch_cleanup import removal_blockers
 
     planned = {plan.name for plan in plans}
-    stale = [each for each in removal_blockers(worktree) if each.rstrip("/") not in planned]
+    stale = [
+        each
+        for each in removal_blockers(worktree)
+        if each.rstrip("/") not in planned
+        and (_is_scratch(each) or _stray(worktree, each) is not None)
+    ]
     total_bytes = total_files = 0
     kept: list[str] = []
     for plan in plans:
@@ -386,6 +526,41 @@ def _scratch_expired(worktree: Path, scratch: ScratchConfig | None, now: float |
     return _expired_scratch(worktree, scratch, now) is not None
 
 
+def scratch_keeper(
+    worktree: Path, scratch: ScratchConfig | None, now: float | None = None
+) -> str | None:
+    """The words saying scratch keeps ``worktree``, or None when scratch keeps nothing.
+
+    The same verdict :func:`dispose_leftovers` gives (``_expired_scratch``), so a report
+    can name the keeper the disposal would name, ahead of the leftovers it would delete.
+    """
+    if _expired_scratch(worktree, scratch, now) is not None:
+        return None
+    ttl = None
+    if scratch is not None:
+        try:
+            ttl = scratch.ttl_hours_for(_SCRATCH_TTL_KEY)
+        except ValueError as exc:
+            log_and_continue(
+                _LOG, exc, reason=f"{worktree}: the scratch TTL is unusable, so it is not named"
+            )
+    if ttl is None:
+        return f"{_SCRATCH_RELATIVE}/ is kept: its TTL never expires, or it holds a symlink"
+    return f"{_SCRATCH_RELATIVE}/ is inside its {ttl:g}h TTL (or holds a symlink or keep marker)"
+
+
+def _marker_only_session(name: str, nodes: Sequence[Node]) -> bool:
+    """True for a session directory ``s-*`` holding nothing but its own manifest.
+
+    The hooks write the manifest themselves, so a session that never produced anything
+    else is not work, whatever its age. Any other file in it keeps the TTL rule.
+    """
+    return name.startswith("s-") and {node.path for node in nodes} == {
+        name,
+        f"{name}/{MANIFEST_NAME}",
+    }
+
+
 def _expired_scratch(
     worktree: Path, scratch: ScratchConfig | None, now: float | None
 ) -> tuple[_Planned, ...] | None:
@@ -433,14 +608,15 @@ def _expired_scratch(
             or any(node.kind not in (NodeKind.FILE, NodeKind.DIRECTORY) for node in stats.nodes)
         ):
             return None
-        age = entry_age(
-            stats,
-            now=moment,
-            ttl_hours=ttl_hours,
-            max_lifetime_hours=scratch.max_lifetime_hours,
-        )
-        if not age.due:
-            return None
+        if not _marker_only_session(name, stats.nodes):
+            age = entry_age(
+                stats,
+                now=moment,
+                ttl_hours=ttl_hours,
+                max_lifetime_hours=scratch.max_lifetime_hours,
+            )
+            if not age.due:
+                return None
         for node in stats.nodes:
             try:
                 info = os.lstat(root / node.path)
@@ -547,30 +723,114 @@ def _with_scratch(worktree: Path, leftovers: tuple[str, ...]) -> tuple[str, ...]
     return leftovers if covered else (*leftovers, root)
 
 
-def non_scratch_blocker(blockers: Sequence[str]) -> str | None:
-    """The first blocker that is not under the scratch root, or None.
+def _is_scratch(entry: str) -> bool:
+    """True when ``entry`` is the scratch root or lies under it."""
+    relative = entry.rstrip("/")
+    return relative == _SCRATCH_RELATIVE or relative.startswith(f"{_SCRATCH_RELATIVE}/")
+
+
+def non_scratch_blocker(worktree: Path, blockers: Sequence[str]) -> str | None:
+    """The first blocker that is neither scratch nor regenerable output, or None.
 
     ``blockers`` are what :func:`worktree_blockers` reports: modified tracked paths,
     untracked paths and ignored paths outside the regenerable globs. Only scratch
-    (judged by its TTL) may go with a merged worktree; any other one is kept.
+    (judged by its TTL) and :func:`builtin_regenerable` output may go with a merged
+    worktree; any other one is kept. A collapsed directory (``src/``) is judged by what
+    it holds.
 
     ``untracked/`` itself is the collapsed form git status gives an untracked directory
     that holds scratch; whatever else it holds is refused by :func:`_tracked_clean`,
     and an ignored ``untracked/`` is always listed by its children.
     """
-    scratch = _SCRATCH_RELATIVE
-    parent = f"{scratch.split('/')[0]}/"
+    parent = f"{_SCRATCH_RELATIVE.split('/')[0]}/"
     return next(
         (
             each
             for each in blockers
-            if each not in (parent, f"{scratch}/")
-            and not _is_regenerable_top(each)
-            and each != scratch
-            and not each.startswith(f"{scratch}/")
+            if each not in (parent, f"{_SCRATCH_RELATIVE}/") and _stray(worktree, each) is not None
         ),
         None,
     )
+
+
+def default_merged_commit_proof(
+    config: BranchesConfig,
+    default: str,
+    *,
+    run_fn: Callable[..., Any] = run_git,
+    live_fn: Callable[[Path, str], Mapping[str, str] | None] | None = None,
+) -> Callable[[Path, str], str | None]:
+    """A proof, read at the moment of use, that a commit is finished work.
+
+    The returned callable takes a repository path and a commit and gives the reason the
+    commit is NOT proven, or None. The commit must be an ancestor of ``refs/remotes/<remote>/<default>``, or of the remote
+    copy of a declared integration line (owner ruling Q33: a merge into a declared line
+    is finished work), and the ref that holds it must equal the live tip of that branch
+    (one ``ls-remote``; unread means unproven). An undeclared line proves nothing.
+    """
+    from claude_code_hooks_daemon.core.branch_delete_decision import live_heads
+    from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
+
+    if live_fn is None:
+        live_fn = live_heads
+    prefix = f"refs/remotes/{config.remote}/"
+    target = f"{prefix}{default}"
+
+    def line_targets(worktree: Path) -> list[str]:
+        """The remote copies of the declared integration lines, by branch name."""
+        if not config.integration_lines:
+            return []
+        listed = run_fn(worktree, "for-each-ref", "--format=%(refname)", prefix)
+        if listed.returncode != 0:
+            return []
+        names = (line.strip()[len(prefix) :] for line in listed.stdout.splitlines())
+        return [
+            name
+            for name in names
+            if name and name != default and matches_any_glob(name, config.integration_lines)
+        ]
+
+    def holding_line(worktree: Path, sha: str) -> str | None:
+        """The declared line whose live remote copy holds ``sha``; None when none does."""
+        holders = [
+            name
+            for name in line_targets(worktree)
+            if run_fn(worktree, "merge-base", "--is-ancestor", sha, f"{prefix}{name}").returncode
+            == 0
+        ]
+        if not holders:
+            return None
+        live = live_fn(worktree, config.remote)
+        if live is None:
+            return None
+        for name in holders:
+            copy = run_fn(worktree, "rev-parse", "--verify", "--quiet", f"{prefix}{name}")
+            if copy.returncode == 0 and live.get(name) == copy.stdout.strip():
+                return name
+        return None
+
+    def prove_commit(worktree: Path, sha: str) -> str | None:
+        ancestor = run_fn(worktree, "merge-base", "--is-ancestor", sha, target)
+        if ancestor.returncode == 1:
+            if holding_line(worktree, sha) is not None:
+                return None
+            return (
+                f"its HEAD is not merged into {target} nor into the live remote copy "
+                "of a declared integration line"
+            )
+        if ancestor.returncode != 0:
+            return f"git could not compare its HEAD with {target}"
+        target_tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", target)
+        if target_tip.returncode != 0 or not target_tip.stdout.strip():
+            return f"{target} could not be read"
+        live = live_fn(worktree, config.remote)
+        if live is None:
+            return "the remote could not be read live, so the live default is unknown"
+        if live.get(default) != target_tip.stdout.strip():
+            return f"{target} is not the live {default}; fetch before merged work is disposed of"
+        return None
+
+    return prove_commit
 
 
 def default_merged_proof(
@@ -580,20 +840,15 @@ def default_merged_proof(
     run_fn: Callable[..., Any] = run_git,
     live_fn: Callable[[Path, str], Mapping[str, str] | None] | None = None,
 ) -> Callable[[Path], str | None]:
-    """A proof, read at the moment of deletion, that a worktree's HEAD is merged into the default.
+    """A proof, read at the moment of deletion, that a worktree's HEAD is finished work.
 
-    The returned callable gives the reason a worktree is NOT proven, or None. Its HEAD
-    commit must be an ancestor of ``refs/remotes/<remote>/<default>``, and that ref must
-    equal the live default (one ``ls-remote``; unread means unproven); being merged
-    into an integration line only is not enough. A worktree whose branch is the
+    The returned callable gives the reason a worktree is NOT proven, or None: its HEAD
+    must pass :func:`default_merged_commit_proof`. A worktree whose branch is the
     default or an integration line is never proven.
     """
-    from claude_code_hooks_daemon.core.branch_delete_decision import live_heads
     from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
 
-    if live_fn is None:
-        live_fn = live_heads
-    target = f"refs/remotes/{config.remote}/{default}"
+    prove_commit = default_merged_commit_proof(config, default, run_fn=run_fn, live_fn=live_fn)
 
     def prove(worktree: Path) -> str | None:
         head = run_fn(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -609,20 +864,7 @@ def default_merged_proof(
         tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", "HEAD")
         if tip.returncode != 0 or not tip.stdout.strip():
             return "its HEAD could not be read"
-        ancestor = run_fn(worktree, "merge-base", "--is-ancestor", tip.stdout.strip(), target)
-        if ancestor.returncode == 1:
-            return f"its HEAD is not merged into {target}"
-        if ancestor.returncode != 0:
-            return f"git could not compare its HEAD with {target}"
-        target_tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", target)
-        if target_tip.returncode != 0 or not target_tip.stdout.strip():
-            return f"{target} could not be read"
-        live = live_fn(worktree, config.remote)
-        if live is None:
-            return "the remote could not be read live, so the live default is unknown"
-        if live.get(default) != target_tip.stdout.strip():
-            return f"{target} is not the live {default}; fetch before merged work is disposed of"
-        return None
+        return prove_commit(worktree, tip.stdout.strip())
 
     return prove
 
@@ -643,7 +885,7 @@ def merged_leftovers_disposable(
     """
     if any(blocker.startswith("<") for blocker in blockers):
         return False
-    if non_scratch_blocker(blockers) is not None:
+    if non_scratch_blocker(worktree, blockers) is not None:
         return False
     if not _tracked_clean(worktree, run_fn):
         return False
@@ -700,9 +942,7 @@ def _stray(worktree: Path, entry: str) -> str | None:
     and each child judged; an unreadable directory counts as a stray.
     """
     relative = entry.rstrip("/")
-    if relative == _SCRATCH_RELATIVE or relative.startswith(f"{_SCRATCH_RELATIVE}/"):
-        return None
-    if _is_regenerable_top(entry):
+    if _is_scratch(entry) or builtin_regenerable(worktree, entry):
         return None
     target = worktree / relative
     if not entry.endswith("/") or target.is_symlink() or not target.is_dir():
