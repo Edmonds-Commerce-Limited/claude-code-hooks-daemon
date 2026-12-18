@@ -105,14 +105,14 @@ def _vote(project: Path, store: RejectStore) -> None:
 
 
 @contextmanager
-def _process_in(path: Path) -> Iterator[None]:
-    """A running child whose working directory is ``path`` for the ``with`` block."""
+def _process_in(path: Path) -> Iterator[int]:
+    """A running child whose working directory is ``path``; yields its pid for the block."""
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=path)
     try:
         deadline = time.time() + 5
         while time.time() < deadline and not (Path("/proc") / str(child.pid) / "cwd").exists():
             time.sleep(0.01)
-        yield
+        yield child.pid
     finally:
         child.kill()
         child.wait()
@@ -177,6 +177,44 @@ class TestVotedDeleteOfAHeldBranch:
         assert _exists(project)
         assert _head_branch(holder) == "feat"
         assert read_ledger(project / config.ledger_path) == []
+
+    def test_the_refusal_names_the_holding_process_and_the_dry_run_reports_it_too(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        with _process_in(holder) as pid:
+            assert cmd_delete_branch(_args(project, dry_run=True, format="json")) == 1
+            dry = json.loads(capsys.readouterr().out)
+            assert cmd_delete_branch(_args(project, dry_run=True)) == 1
+            dry_text = capsys.readouterr().err
+            assert cmd_delete_branch(_args(project)) == 1
+            real = capsys.readouterr().err
+        assert dry["refused"] is True
+        assert dry["blockers"] != []
+        assert f"process {pid} " in "".join(dry["blockers"])
+        assert "time.sleep" in "".join(dry["blockers"])
+        assert f"process {pid} " in dry_text
+        assert f"process {pid} " in real
+        assert "time.sleep" in real
+        assert _exists(project)
+        assert _head_branch(holder) == "feat"
+
+    def test_a_recorded_background_command_is_named_in_the_refusal(
+        self, project: Path, store: RejectStore, holder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        records = get_untracked_dir(project) / "background-processes.jsonl"
+        records.parent.mkdir(parents=True, exist_ok=True)
+        records.write_text(
+            json.dumps({"command": f"gh run watch {holder}", "recorded_at": time.time()}) + "\n",
+            encoding="utf-8",
+        )
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project, dry_run=True)) == 1
+        assert "background command `gh run watch" in capsys.readouterr().err
 
     def test_a_recorded_background_command_naming_the_holder_is_refused(
         self, project: Path, store: RejectStore, holder: Path, capsys: pytest.CaptureFixture[str]
@@ -344,10 +382,10 @@ class TestTheVotedDeleteNeverLeavesAHalfState:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        real = branch_safety.worktree_holder_refusal
+        real = branch_safety.judge_worktree_holder
         calls: list[int] = []
 
-        def then_commit(repo: Path, path: Path) -> str | None:
+        def then_commit(repo: Path, path: Path) -> branch_delete_decision.HolderJudgement:
             result = real(repo, path)
             calls.append(1)
             if len(calls) == 2:
@@ -356,7 +394,7 @@ class TestTheVotedDeleteNeverLeavesAHalfState:
                 _git(path, "commit", "-q", "-m", "late")
             return result
 
-        monkeypatch.setattr(branch_safety, "worktree_holder_refusal", then_commit)
+        monkeypatch.setattr(branch_safety, "judge_worktree_holder", then_commit)
         _vote(project, store)
         assert cmd_delete_branch(_args(project)) == 1
         assert "moved since it was proven" in capsys.readouterr().err
