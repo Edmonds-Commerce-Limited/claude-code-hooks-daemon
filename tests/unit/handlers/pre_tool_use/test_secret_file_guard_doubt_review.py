@@ -96,6 +96,31 @@ class TestSecurityReviewFindings:
         assert decision == Decision.ALLOW
 
 
+#: A seat clearing its own scratch in one command (GitHub #859: about 230 paths).
+_OWN_SCRATCH_RM = "rm -rf " + " ".join(
+    f"untracked/scratch/s-20261218T000000Z-abcdefgh/entry-{index}" for index in range(240)
+)
+
+
+class TestALongRemovalOfOwnScratch:
+    """GitHub #859: a long ``rm`` of non-secret paths past the deadline is warned, not denied."""
+
+    def test_it_is_allowed_with_the_too_long_advisory(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
+        decision, said = judge_with_context(_OWN_SCRATCH_RM, project)
+        assert decision == Decision.ALLOW
+        assert TOO_LONG_ADVISORY in said
+
+    def test_the_same_list_naming_a_protected_path_is_still_denied(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
+        command = f"{_OWN_SCRATCH_RM} x/sub/{_PROTECTED}"
+        assert judge_with_context(command, project)[0] == Decision.DENY
+
+
 class TestTheEverydayVerdictsAreKept:
     def test_rr_01_a_literal_root_reaching_a_protected_file_is_denied(self, project: Path) -> None:
         assert judge_with_context("grep -r foo x", project)[0] == Decision.DENY
