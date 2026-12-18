@@ -1,0 +1,4 @@
+Kept-Reason: merged as PR #876 (f5d95c6f6); its worktree holds the fix agent's scratch inside the 24h TTL, so branch-sweep keeps it until the scratch expires
+Kept-Branch: fix/868-869-worktree-holder
+Kept-By: dev
+Kept-At: 2026-12-18T23:39:00Z
