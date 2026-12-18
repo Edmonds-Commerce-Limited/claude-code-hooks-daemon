@@ -407,10 +407,6 @@ _RELAXED_MESSAGE_KINDS: Final[frozenset[str]] = (
 )
 
 
-#: A search command whose pattern the script scan blanks (the words the roles reader knows).
-_SEARCH_COMMAND_WORD: Final[re.Pattern[str]] = re.compile(r"\b(?:grep|egrep|fgrep|rg|awk)\b")
-
-
 def _without_search_patterns(script: str) -> str:
     """``script`` with the pattern of each grep/rg/awk line blanked (GitHub #478).
 
@@ -425,15 +421,6 @@ def _without_search_patterns(script: str) -> str:
             else without_message_text(line, reasons=_PATTERN_KINDS)
         )
         for line in script.splitlines(keepends=True)
-    )
-
-
-def _search_pattern_lines(script: str) -> tuple[str, ...]:
-    """The non-comment lines of ``script`` that run a search command."""
-    return tuple(
-        line
-        for line in script.splitlines()
-        if not line.lstrip().startswith("#") and _SEARCH_COMMAND_WORD.search(line)
     )
 
 
@@ -2513,10 +2500,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
             # directory. A whole file only: an Edit's fragment may land in a nested body.
             content = place_own_directory(content, path)
-        searched_lines: tuple[str, ...] = ()
         if is_shell_extension or is_shebang_shell:
             # GitHub #478: a search pattern in a written shell script is text, as in a command.
-            searched_lines = _search_pattern_lines(content)
             content = _without_search_patterns(content)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
@@ -2530,8 +2515,6 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             )
             if whole_file_mention is None and context == "bash":
                 whole_file_mention = self._indexed_glob_mention(content, patterns, deadline, cwd)
-            if whole_file_mention is None and searched_lines:
-                whole_file_mention = self._search_line_mention(searched_lines, patterns, cwd)
         except shell_expansion.UnresolvableBraceQuotingError:
             if context != "content":
                 raise
@@ -2555,26 +2538,6 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             ) or self._indexed_glob_mention(literal, patterns, deadline, cwd)
             if mention is not None:
                 return mention
-        return None
-
-    def _search_line_mention(
-        self, lines: tuple[str, ...], patterns: tuple[str, ...], cwd: str | None
-    ) -> tuple[str, str] | None:
-        """The first finding the Bash route makes of a script line holding a search command.
-
-        A line of a written script is judged as the same line is judged as a
-        Bash command: through :meth:`_judge_bash` over :func:`_judged_bash_command`,
-        so the Write and Bash routes share one verdict for these lines.
-        """
-        for line in lines:
-            with sfm.process_view_mode(sfm.ProcessViewMode.MENTION):
-                found = self._judge_bash(_judged_bash_command(line), patterns, cwd)
-            if (
-                found is not None
-                and found[2] != _ADVISORY_ROUTE
-                and found[0] != sfm.PROCESS_VIEW_PATTERN
-            ):
-                return found[0], found[1]
         return None
 
     def _indexed_glob_mention(
