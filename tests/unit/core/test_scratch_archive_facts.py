@@ -60,20 +60,15 @@ class TestEntryHolders:
         assert found.held is False
         assert found.describe() == ""
 
-    def test_a_cwd_is_named_with_its_pid_and_shortened_command_line(self) -> None:
-        long_command = "gh run watch " + "x" * 300
+    def test_a_cwd_is_named_with_its_pid_and_program_name_only(self) -> None:
         reading = ProcessCwdReading(
             {1: Path("/elsewhere"), 7: ROOT / "e" / "deep"},
             (),
-            texts={7: f"{long_command}\n\0\nPWD=/q"},
+            texts={7: "/usr/bin/gh run watch --token SECRETVALUE 42\n\0\nPWD=/q"},
         )
         found = holders_of(reading)
         assert found.held is True
-        (line,) = found.holders
-        assert line.startswith("process 7 (gh run watch xxx")
-        assert line.endswith("...) has its working directory inside")
-        assert "PWD" not in line
-        assert len(line) < 200
+        assert found.holders == ("process 7 (gh) has its working directory inside",)
 
     def test_an_open_path_and_a_command_line_are_named(self) -> None:
         reading = ProcessCwdReading(
@@ -87,8 +82,9 @@ class TestEntryHolders:
         assert any("process 8" in line and "command line" in line for line in found.holders)
 
     def test_a_background_command_is_named(self) -> None:
-        found = holders_of(background=BackgroundRecords((f"make -C {ROOT / 'e'}",)))
-        assert found.holders == (f"background command `make -C {ROOT / 'e'}` names it",)
+        command = f"make -C {ROOT / 'e'} TOKEN=SECRETVALUE"
+        found = holders_of(background=BackgroundRecords((command,)))
+        assert found.holders == ("a background command (make) names it",)
 
     @pytest.mark.parametrize(
         ("reading", "background", "reason"),

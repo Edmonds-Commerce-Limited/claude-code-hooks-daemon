@@ -196,10 +196,12 @@ class TestVotedDeleteOfAHeldBranch:
         assert dry["refused"] is True
         assert dry["blockers"] != []
         assert f"process {pid} " in "".join(dry["blockers"])
-        assert "time.sleep" in "".join(dry["blockers"])
+        program = Path(sys.executable).name
+        assert f"process {pid} ({program})" in "".join(dry["blockers"])
+        assert "time.sleep" not in "".join(dry["blockers"])
         assert f"process {pid} " in dry_text
-        assert f"process {pid} " in real
-        assert "time.sleep" in real
+        assert f"process {pid} ({program})" in real
+        assert "time.sleep" not in real
         assert _exists(project)
         assert _head_branch(holder) == "feat"
 
@@ -214,7 +216,9 @@ class TestVotedDeleteOfAHeldBranch:
         )
         _vote(project, store)
         assert cmd_delete_branch(_args(project, dry_run=True)) == 1
-        assert "background command `gh run watch" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "a background command (gh) names it" in err
+        assert "run watch" not in err
 
     def test_a_recorded_background_command_naming_the_holder_is_refused(
         self, project: Path, store: RejectStore, holder: Path, capsys: pytest.CaptureFixture[str]

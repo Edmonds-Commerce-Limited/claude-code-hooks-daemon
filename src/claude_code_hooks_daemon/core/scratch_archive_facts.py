@@ -55,17 +55,13 @@ def liveness_unknown(reading: ProcessCwdReading, background: BackgroundRecords) 
     return ""
 
 
-#: Longest command line quoted when a holder is named.
-_HOLDER_COMMAND_WIDTH = 100
-
-
 @dataclass(frozen=True)
 class EntryHolders:
     """What holds an entry: the unknown-liveness reason and each named holder."""
 
     #: Why liveness is unknown (:func:`liveness_unknown`); "" when it is known.
     unknown: str = ""
-    #: One line per holder: a process (pid and shortened command line) or a background record.
+    #: One line per holder: a process (pid and program name) or a background record.
     holders: tuple[str, ...] = ()
 
     @property
@@ -80,12 +76,16 @@ class EntryHolders:
         return "; ".join(parts)
 
 
-def _shortened(command: str) -> str:
-    """``command`` on one line, cut to :data:`_HOLDER_COMMAND_WIDTH` characters."""
-    one_line = " ".join(command.split())
-    if len(one_line) <= _HOLDER_COMMAND_WIDTH:
-        return one_line
-    return f"{one_line[: _HOLDER_COMMAND_WIDTH - 3]}..."
+def _program(command: str) -> str:
+    """The program name of ``command``: its first word's basename, nothing else.
+
+    Only the program is named, never the arguments: a command line can carry a
+    token, and a holder line is printed and written to JSON.
+    """
+    words = command.split()
+    if not words:
+        return "command unknown"
+    return words[0].rsplit("/", 1)[-1] or "command unknown"
 
 
 def entry_holders(
@@ -119,7 +119,7 @@ def entry_holders(
         text = reading.texts.get(pid)
         if text is None:
             return "command unknown"
-        return _shortened(text.partition(ENVIRON_SEPARATOR)[0])
+        return _program(text.partition(ENVIRON_SEPARATOR)[0])
 
     holders: list[str] = []
     pids = sorted({*reading.cwds, *reading.open_paths, *reading.texts})
@@ -143,7 +143,7 @@ def entry_holders(
             holders.append(f"process {pid} ({command_of(pid)}) {' and '.join(how)}")
     # A background record has no working directory.
     holders.extend(
-        f"background command `{_shortened(command)}` names it"
+        f"a background command ({_program(command)}) names it"
         for command in background.commands
         if any(command_names_path(command, needle, root=found) for needle, found in needles)
     )
@@ -168,6 +168,8 @@ def entry_in_use(
     time has not run out): an unreadable plain process of our own
     (``reading.unreadable_own``) may be writing in it, so it is live too.
     """
+    if liveness_unknown(reading, background):
+        return True
     if lifetime_only and reading.unreadable_own:
         return True
     return entry_holders(
