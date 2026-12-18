@@ -2688,6 +2688,79 @@ _GIT_TREELESS_GRAMMARS: Final[dict[str, _GitOptionGrammar]] = {
         long_valued=frozenset({"message", "file", "author", "date", "cleanup"}),
         message_options=frozenset({"m", "F", "message", "file"}),
     ),
+    # A merge or pull prints refs, a diffstat and conflict paths, never file
+    # content (#849). Left out on purpose: `-s`/`--strategy` (runs
+    # `git-merge-<name>` from PATH), `-X`/`--strategy-option` (its options),
+    # `--rebase` (`=interactive` runs an editor over a todo list), `--edit`,
+    # and pull's `--upload-pack` (runs a program) and `--recurse-submodules`.
+    "merge": _GitOptionGrammar(
+        flags=frozenset("qvn"),
+        short_valued=frozenset("m"),
+        long_flags=frozenset(
+            {
+                "no-edit",
+                "ff",
+                "no-ff",
+                "ff-only",
+                "quiet",
+                "verbose",
+                "stat",
+                "no-stat",
+                "summary",
+                "no-summary",
+                "log",
+                "no-log",
+                "squash",
+                "no-squash",
+                "commit",
+                "no-commit",
+                "abort",
+                "continue",
+                "quit",
+                "progress",
+                "no-progress",
+                "signoff",
+                "no-signoff",
+                "verify",
+                "no-verify",
+                "allow-unrelated-histories",
+                "autostash",
+                "no-autostash",
+                "no-gpg-sign",
+            }
+        ),
+        long_valued=frozenset({"message"}),
+    ),
+    "pull": _GitOptionGrammar(
+        flags=frozenset("qv"),
+        long_flags=frozenset(
+            {
+                "quiet",
+                "verbose",
+                "ff",
+                "no-ff",
+                "ff-only",
+                "no-rebase",
+                "no-edit",
+                "stat",
+                "no-stat",
+                "autostash",
+                "no-autostash",
+                "tags",
+                "no-tags",
+                "prune",
+                "progress",
+                "no-progress",
+                "verify",
+                "no-verify",
+                "commit",
+                "no-commit",
+                "signoff",
+                "no-signoff",
+                "all",
+            }
+        ),
+    ),
 }
 # Global options that change only how git prints.
 _GIT_PRINT_ONLY_OPTIONS: Final[frozenset[str]] = frozenset({"--no-pager", "-P"})
@@ -2697,7 +2770,7 @@ _GIT_NON_LITERAL: Final[re.Pattern[str]] = re.compile(r"[$`*?\[\]{}\\~()!]")
 
 
 def _git_reads_no_tree(words: list[str]) -> bool:
-    """Is ``words`` a ``git commit``/``git status`` that recurses into no tree and prints no file?
+    """Is ``words`` a git status/commit/merge/pull that recurses into no tree and prints no file?
 
     ``git`` is otherwise a possible reader after a computed move, so every
     directory link is judged as a root of it. Only a literal subcommand, after
