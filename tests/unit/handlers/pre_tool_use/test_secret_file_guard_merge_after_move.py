@@ -55,6 +55,9 @@ _STILL_READERS = [
     "git merge $REF",
     # An option outside the allowlist keeps the command a reader.
     "git merge --unknown-option origin/main",
+    # A word after `--` is not trusted to be an operand (security review).
+    "git pull -- --upload-pack=x",
+    "git merge -- --strategy=ours",
 ]
 
 

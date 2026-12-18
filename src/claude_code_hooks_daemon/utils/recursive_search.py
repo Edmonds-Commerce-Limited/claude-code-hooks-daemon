@@ -68,6 +68,7 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
 )
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
+    ReadRootDeadlineError,
     UncertainReadRootError,
     fails_closed,
 )
@@ -625,9 +626,9 @@ class _Evaluation:
     unsplittable: dict[str, ValueError] = field(default_factory=dict)
 
     def check_deadline(self, token: str) -> None:
-        """Raise :class:`UncertainReadRootError` once the evaluation has run out of time."""
+        """Raise :class:`ReadRootDeadlineError` once the evaluation has run out of time."""
         if time.monotonic() > self.deadline:
-            raise UncertainReadRootError(
+            raise ReadRootDeadlineError(
                 token.strip()[:_TOKEN_PREVIEW], "the command takes too long to judge"
             )
 
@@ -2800,13 +2801,18 @@ def _git_options_named(arguments: list[str], grammar: _GitOptionGrammar) -> set[
     """The options ``arguments`` name, or ``None`` when one is outside ``grammar`` or not literal."""
     named: set[str] = set()
     expects_value = False
-    for word in arguments:
+    for position, word in enumerate(arguments):
         if _GIT_NON_LITERAL.search(word):
             return None
         if expects_value:
             expects_value = False
             continue
         if word == _END_OF_OPTIONS:
+            # A dash-led word after `--` is not trusted to be an operand: some git
+            # subcommands (pull) pass words on to another command (security review).
+            rest = arguments[position + 1 :]
+            if any(after.startswith("-") or _GIT_NON_LITERAL.search(after) for after in rest):
+                return None
             break
         if word.startswith("--"):
             name, has_value, _value = word[2:].partition("=")
