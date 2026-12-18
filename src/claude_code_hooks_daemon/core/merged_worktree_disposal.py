@@ -676,7 +676,16 @@ def _verdict_hold(
     refusal = delete_refusal(sweep_root)
     if refusal:
         return f"the scratch sweep refuses the root: {refusal}"
-    report = sources.classify(sweep_root)
+    try:
+        report = sources.classify(sweep_root)
+    except Exception as exc:  # A failed classification keeps this worktree only.
+        log_and_continue(
+            _LOG,
+            exc,
+            reason=f"merged_worktree_disposal: the scratch classification of {worktree} failed, "
+            "so scratch is kept",
+        )
+        return f"the scratch classification failed ({type(exc).__name__}), so scratch is kept"
     blocking = scratch_sweep.blocking_reasons(report)
     if blocking:
         return "the scratch classification is incomplete: " + "; ".join(blocking)

@@ -10,6 +10,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pytest
+
 from claude_code_hooks_daemon.config.models import ScratchConfig
 from claude_code_hooks_daemon.core.merged_worktree_disposal import (
     Disposal,
@@ -104,6 +106,25 @@ def test_one_uncovered_entry_among_disposable_ones_keeps_all(tmp_path: Path) -> 
     assert _run(wt, tmp_path).deleted is False
     assert noise.exists()
     assert draft.exists()
+
+
+def test_a_classification_that_raises_keeps_the_scratch_and_does_not_propagate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from claude_code_hooks_daemon.core.scratch_apply import ScratchSources
+
+    def broken(self: ScratchSources, sweep_root: object, scan_cache: object = None) -> object:
+        raise RuntimeError("classification broke")
+
+    monkeypatch.setattr(ScratchSources, "classify", broken)
+    wt = _worktree(tmp_path)
+    old = _scratch_file(wt, "old.log", "noise\n")
+    assert _disposable(wt) is False
+    assert _run(wt, tmp_path).deleted is False
+    assert old.exists()
+    keeper = scratch_keeper(wt, _CONFIG, _later())
+    assert keeper is not None
+    assert "classification failed (RuntimeError)" in keeper
 
 
 def test_a_disposable_entry_is_still_deleted(tmp_path: Path) -> None:
