@@ -210,39 +210,30 @@ class TestDoesNotBind:
         assert _files(root) == []
 
 
-class TestReleasesAnAgentlessResult:
-    """A result that names no agent started none, so the dispatch is released (#753)."""
+class TestAnAgentlessResultReleasesNothing:
+    """A result without an agent id may still be a running reviewer, so the record stays.
+
+    The confirmed failure shape (PostToolUseFailure) is released by the releaser handler.
+    """
 
     @pytest.mark.parametrize(
         "response",
         [
             {"status": "completed"},
+            {"status": "teammate_spawned"},
             {"status": "completed", "agentId": ""},
             {"status": "completed", "agentId": 42},
             {"status": "completed", "agentId": None},
         ],
     )
-    def test_no_usable_agent_id_releases_the_dispatch(
+    def test_no_usable_agent_id_leaves_the_record(
         self, handler: BranchRejectAgentBinderHandler, root: Path, response: Any
     ) -> None:
         nonce = _dispatched(root)
         assert handler.handle(_event(nonce, response=response)).decision == Decision.ALLOW
-        assert _store(root).read_dispatch(nonce) is None
-
-    def test_a_stopped_reviewer_is_not_released(
-        self, handler: BranchRejectAgentBinderHandler, root: Path
-    ) -> None:
-        nonce = _dispatched(root)
-        _store(root).mark_stop(nonce)
-        handler.handle(_event(nonce, response={"status": "completed"}))
-        assert _store(root).read_dispatch(nonce) is not None
-
-    def test_another_call_releases_nothing(
-        self, handler: BranchRejectAgentBinderHandler, root: Path
-    ) -> None:
-        nonce = _dispatched(root)
-        handler.handle(_event(nonce, response={"status": "completed"}, tool_use_id="toolu_2"))
-        assert _store(root).read_dispatch(nonce) is not None
+        record = _store(root).read_dispatch(nonce)
+        assert record is not None
+        assert record.agent_id == ""
 
     def test_a_bound_dispatch_is_not_released_by_a_later_agentless_result(
         self, handler: BranchRejectAgentBinderHandler, root: Path

@@ -11,10 +11,9 @@ A background dispatch's result arrives at launch; a foreground one arrives after
 agent has stopped, so the SubagentStop recorder may run first. The recorder never
 writes the agent id itself; a verdict chains only once this binding exists.
 
-A result that is a mapping with no agent id started no agent, so the unbound record is
-released (``release_dispatch``) and the same prompt can be dispatched again; the
-``branch_reject_dispatch_releaser`` PostToolUseFailure sibling does the same for a call
-the harness rejects outright.
+A result with no agent id leaves the record as it was: it may still be a running
+reviewer. The ``branch_reject_dispatch_releaser`` PostToolUseFailure sibling releases the
+record of a call the harness rejects outright.
 
 A silent sensor: it injects nothing and never blocks. A failure leaves the record
 unbound, which is the closed state: no verdict chains to an unbound dispatch.
@@ -94,32 +93,30 @@ class BranchRejectAgentBinderHandler(PostToolUseHandlerBase):
             RejectStore,
             bind_agent,
             main_checkout,
-            release_dispatch,
         )
 
         nonce = _nonce(hook_input)
         raw = hook_input.get(HookInputField.TOOL_RESPONSE)
-        # A result that is not a mapping says nothing about whether an agent started, so
-        # it neither binds nor releases; a mapping with no usable agent id started none.
         if nonce is None or not isinstance(raw, dict):
             return BlockingResult(decision=Decision.ALLOW)
         agent_id = _text(raw, _AGENT_ID_FIELD)
+        # A result without an agent id may still be a running reviewer (a spawned
+        # teammate, say), so the record is left as it was.
+        if not agent_id:
+            return BlockingResult(decision=Decision.ALLOW)
         session_id = _text(hook_input, HookInputField.SESSION_ID)
         tool_use_id = _text(hook_input, HookInputField.TOOL_USE_ID)
         try:
             store = RejectStore(
                 main_checkout(self._project_root()) / self._branches.reject.state_dir
             )
-            if agent_id:
-                bind_agent(
-                    store,
-                    nonce,
-                    session_id=session_id,
-                    tool_use_id=tool_use_id,
-                    agent_id=agent_id,
-                )
-            else:
-                release_dispatch(store, nonce, session_id=session_id, tool_use_id=tool_use_id)
+            bind_agent(
+                store,
+                nonce,
+                session_id=session_id,
+                tool_use_id=tool_use_id,
+                agent_id=agent_id,
+            )
         except (OSError, RuntimeError) as exc:
             log_and_continue(
                 logger,

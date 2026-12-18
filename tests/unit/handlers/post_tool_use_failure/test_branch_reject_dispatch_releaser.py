@@ -133,6 +133,14 @@ class TestReleases:
         assert record is not None
         assert record.agent_id == "agent-1"
 
+    def test_a_stopped_reviewer_is_not_released(
+        self, handler: BranchRejectDispatchReleaserHandler, root: Path
+    ) -> None:
+        nonce = _dispatched(root)
+        _store(root).mark_stop(nonce)
+        handler.handle(_event(nonce))
+        assert _store(root).read_dispatch(nonce) is not None
+
     @pytest.mark.parametrize(("session_id", "tool_use_id"), [("s2", "toolu_1"), ("s1", "toolu_2")])
     def test_another_call_releases_nothing(
         self,
