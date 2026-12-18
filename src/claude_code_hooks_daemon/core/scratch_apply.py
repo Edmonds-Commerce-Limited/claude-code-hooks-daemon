@@ -343,7 +343,9 @@ def _delete_due_scratch(
     An entry that holds a ``.scratch-keep`` marker, is in use (read fresh just before its
     deletion), sits in the session directory ``own_session`` owns, or whose session directory
     is kept or in use, is left. ``own_session`` None means the owner is unknown: every
-    session directory is then left. A REFERENCED verdict does not hold an entry (Plan 00657).
+    session directory is then left. Only a DISPOSABLE entry is deleted: an UNCERTAIN one (a
+    file no no-value proof covers) or a REFERENCED one (a tracked file names it) may be real
+    work, so it is kept and reported in ``skipped`` with its verdict (GitHub #857).
     No archive store is opened and no lock is taken.
     """
     from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
@@ -358,7 +360,9 @@ def _delete_due_scratch(
     sources = sources.with_shared_reading()
     resolved, relative = scratch_relative_root(sources, sweep_root)
     events = (sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME
-    deletable = {Verdict.DISPOSABLE, Verdict.UNCERTAIN, Verdict.REFERENCED}
+    deletable = {Verdict.DISPOSABLE}
+    # Due but not proven to hold no value: kept, and said why (GitHub #857).
+    held_verdicts = {Verdict.UNCERTAIN, Verdict.REFERENCED}
 
     def live_in(root: Path, relative_root: str, part: Any) -> Callable[[str], bool]:
         lifetime_only = {row.name for row in part.rows if row.lifetime_only}
@@ -381,6 +385,13 @@ def _delete_due_scratch(
             row.name
             for row in part.rows
             if row.due and row.verdict in deletable and not is_session_dir_name(row.name)
+        ]
+
+    def held(part: Any) -> list[tuple[str, str]]:
+        return [
+            (row.name, _held_reason(row.verdict.value, row.reasons))
+            for row in part.rows
+            if row.due and row.verdict in held_verdicts and not is_session_dir_name(row.name)
         ]
 
     def holders(part: Any) -> dict[str, tuple[str, ...]]:
@@ -408,6 +419,9 @@ def _delete_due_scratch(
             (resolved / name, f"{relative}/{name}", f"{name}/", sub, due(sub), holders(sub))
         )
     for root, relative_root, prefix, part, names, worktrees in passes:
+        for name, why in held(part):
+            skipped.append((f"{prefix}{name}", why))
+            emit(f"{APPLY_LABEL}: {prefix}{name} NOT deleted: {why}")
         summary = run_scratch_deletion(
             root,
             names,
@@ -429,6 +443,12 @@ def _delete_due_scratch(
         skipped=tuple(skipped),
         errors=tuple(errors),
     )
+
+
+def _held_reason(verdict: str, reasons: tuple[str, ...]) -> str:
+    """Why a due entry was kept: its verdict and the sweep's first reason (GitHub #857)."""
+    first = reasons[0] if reasons else "no reason recorded"
+    return f"kept, {verdict} (not proven to hold no value): {first}"
 
 
 def apply_expired_scratch(

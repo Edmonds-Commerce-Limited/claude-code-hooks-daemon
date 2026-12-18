@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.5] - 2026-12-18
+
+_Patch release: the scratch sweep no longer deletes entries it cannot prove disposable, and a voted branch delete no longer deadlocks on a branch held by a linked worktree. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Fixed
+
+- The scratch sweep (`housekeeping --run scratch-sweep-apply` and the automatic branch-hygiene run) deletes only a DISPOSABLE entry. An UNCERTAIN or REFERENCED entry is kept and reported with its verdict and reason. The scratch cap guard treats the kept entries as space the sweep cannot free, so a cap they hold is an advisory, not a block (Addresses #857).
+- A voted delete of a branch held by a linked worktree no longer deadlocks. When the vote approves removal and the holding worktree has no tracked change and nothing staged, no process has its cwd there, and no recorded background command names it, the worktree is detached at the proven tip and the branch is deleted. A dirty, in-use, moved or untracked-file holder is refused and named, and the main checkout is still refused (Addresses #816). Known limitation: as a non-root user the delete refuses every holder while an unreadable privileged process of your own uid (under `sudo`, setuid or setcap) is running; tracked in #868.
+- A failed voted delete puts the worktree back on its branch, including after an exception following the detach (a git timeout, an OSError), which used to leave the worktree detached. The same undo covers the hygiene detach paths. A held branch whose vote does not carry reports the vote's refusal beside the worktree refusal (Addresses #833).
+- The scratch sweep re-reads a worktree's git status right before deleting it, so a tracked edit written between classification and deletion keeps the worktree instead of being deleted with it (Addresses #822).
+- `branch-reject request` admits a branch held by a linked worktree. It classifies as the stop-gate filing does, so the vote, the one route for such a branch, can start (Addresses #747).
+
+### Changed
+
+- `release_kept_branch` returns its report straight away when the branch delete is refused, with the worktree put back on its branch, instead of reporting a detach that no longer stands.
+- `delete_branches` gains an `ignore_worktree` option that changes only the classification (a real delete still refuses a held branch at the delete step) and is rejected without `dry_run`.
+
 ## [3.80.4] - 2026-12-18
 
 _Patch release: one fix (the instruction footprint's user scope), the release practice written down, and a stricter release-note callout schema. No breaking changes, no config changes, no handlers removed or renamed._

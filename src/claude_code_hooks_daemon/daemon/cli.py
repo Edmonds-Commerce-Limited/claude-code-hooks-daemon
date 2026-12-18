@@ -8290,6 +8290,11 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         line_targets=branch_cleanup.default_targets(repo, branches, resolved_default),
         remote=branches.remote,
         reject_route=None,
+        # The vote is the route for a branch worktree-reap keeps as unmerged, so a
+        # linked worktree holding it cannot be a reason to refuse the request (as
+        # file_removal). A dry run only: a voted delete later detaches a clean, idle
+        # linked holder itself, and refuses a dirty or in-use one and the main checkout.
+        ignore_worktree=True,
     )
     (classification,) = report.classifications
     if classification.refusal is not None:

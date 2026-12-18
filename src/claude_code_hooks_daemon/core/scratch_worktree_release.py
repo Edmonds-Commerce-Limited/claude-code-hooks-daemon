@@ -32,7 +32,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     mark_origin,
     prune_sparing_other_side,
 )
-from claude_code_hooks_daemon.utils.git_repo import GitResult
+from claude_code_hooks_daemon.utils.git_repo import GitResult, run_git
 
 #: Runs git in the worktree: ``run("status", ...)``.
 WorktreeGit = Callable[..., GitResult]
@@ -282,10 +282,30 @@ class WorktreeRelease:
     def mark(self, worktree: Path) -> None:
         """Record that ``worktree`` is this side's own (the proof the prune needs).
 
+        The worktree's status is read again first, as the deletion is about to follow:
+        the classification's dirty check can be older than a tracked edit (GitHub #822).
+
         Raises:
-            RuntimeError: If git cannot list the project's worktrees.
+            RuntimeError: If git cannot list the project's worktrees, the status cannot
+                be read, or the worktree now has uncommitted tracked changes.
             OSError: If the marker cannot be written.
         """
+        status = run_git(
+            worktree,
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=no",
+            timeout=Timeout.GIT_WORKTREE,
+        )
+        if status.returncode != 0:
+            raise RuntimeError(f"git status of {worktree} failed: {status.stderr.strip()}")
+        changed = [record for record in status.stdout.split("\0") if record]
+        if changed:
+            raise RuntimeError(
+                f"{worktree} now has uncommitted tracked changes "
+                f"({changed[0][_STATUS_PATH_OFFSET:]}), so it is kept"
+            )
         listing = classify_worktrees(self.project_root)
         if not listing:
             raise RuntimeError("git listed no worktree of the project")

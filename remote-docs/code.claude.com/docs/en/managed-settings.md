@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/managed-settings
-fetched_at: '2026-12-17T09:18:04.261318+00:00'
+fetched_at: '2026-12-18T16:12:22.823113+00:00'
 fidelity: converted
-source_sha256: 2bf973c65dd0da7695bf589a4c90435497fe8cfadb21eb4b5dd6065b4cc45c05
+source_sha256: 9b54d05e6d3e1678271edb842dd93817f008341e2a3d7a9c2811d49056b9e27e
 licence: unreviewed
-stale_after: '2027-03-17'
+stale_after: '2027-03-18'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -322,6 +322,7 @@ Managed settings also have these limits:
 
 * **Local admin rights**: a developer who is an administrator on the machine can edit the managed source itself, which is why MDM tooling can redeploy the profile or file on a schedule and why the HKLM registry and the macOS managed preferences domain exist.
 * **The server-managed cache**: a developer's edit to the local cache [can apply at startup](https://code.claude.com/docs/en/server-managed-settings.md#security-considerations).
+* **A repository's API key**: a developer who runs Claude Code with a Console organization's API key from a repository's settings [can lose server-managed settings](https://code.claude.com/docs/en/server-managed-settings.md#security-considerations).
 * **Other tools**: managed settings bind Claude Code only. A developer who calls the API from another tool isn't under them.
 * **Allow rules and allowlists**: a developer can [add entries](https://code.claude.com/docs/en/settings.md#lists-merge-instead-of-overriding) to lists such as `permissions.allow` and `allowedMcpServers`, so deploy the list's [`allowManaged*Only` key](#managed-only-settings) where it has one. With [`allowManagedPermissionRulesOnly`](https://code.claude.com/docs/en/settings-reference#allowmanagedpermissionrulesonly), move the deny and ask rules you rely on into managed settings too.
 
