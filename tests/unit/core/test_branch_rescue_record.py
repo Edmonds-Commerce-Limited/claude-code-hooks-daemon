@@ -16,13 +16,14 @@ from claude_code_hooks_daemon.core.branch_rescue_record import (
     read_rescue_records,
     record_rescue,
 )
+from tests.support.git_fixtures import git_setup_timeout
 
 _SHA = "a" * 40
 
 
 def git(cwd: Path, *args: str) -> str:
     done = subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=60
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=git_setup_timeout()
     )
     return done.stdout.strip()
 

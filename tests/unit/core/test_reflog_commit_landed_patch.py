@@ -18,11 +18,12 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_inventory import build_inventory
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
 from claude_code_hooks_daemon.core.worktree_reaping import collect_worktree_states
+from tests.support.git_fixtures import git_setup_timeout
 
 
 def git(cwd: Path, *args: str) -> str:
     done = subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=60
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=git_setup_timeout()
     )
     return done.stdout.strip()
 

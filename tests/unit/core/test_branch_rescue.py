@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.core.branch_rescue import (
 from claude_code_hooks_daemon.core.branch_rescue_record import record_rescue
 from claude_code_hooks_daemon.utils.git_branch_creation import Creation, created_branches
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_git
+from tests.support.git_fixtures import git_setup_timeout
 
 #: The labels snapshot the inventory writes at SessionStart: the old open branches are at the
 #: dormancy block stage, which is where the dormant rule reads them from.
@@ -57,7 +58,7 @@ def git(cwd: Path, *args: str, date_days_ago: int = 0) -> str:
         env["GIT_COMMITTER_DATE"] = stamp
         env["GIT_AUTHOR_DATE"] = stamp
     done = subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env, timeout=60
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env, timeout=git_setup_timeout()
     )
     return done.stdout.strip()
 

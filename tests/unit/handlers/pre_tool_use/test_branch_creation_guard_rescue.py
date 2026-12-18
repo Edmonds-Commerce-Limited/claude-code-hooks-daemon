@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support.git_fixtures import git_setup_timeout
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
 from claude_code_hooks_daemon.core.hook_result import Decision
@@ -17,7 +18,7 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import
 
 def git(cwd: Path, *args: str) -> str:
     done = subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=60
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=git_setup_timeout()
     )
     return done.stdout.strip()
 
