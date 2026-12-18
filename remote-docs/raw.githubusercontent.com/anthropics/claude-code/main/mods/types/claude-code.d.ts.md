@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts
-fetched_at: '2026-12-17T09:18:21.352996+00:00'
+fetched_at: '2026-12-18T16:12:37.796071+00:00'
 fidelity: converted
-source_sha256: 6de786299c04f986d058bf27467c9287920b4750a35435ecd6353c8f910892d4
+source_sha256: a32533c85ebbabd0664d6b0ea3ac9e78162b3694450f060922817252364f5058
 licence: unreviewed
-stale_after: '2027-03-17'
+stale_after: '2027-03-18'
 fetch_method: agent-browser-lite-headless (text)
 ---
 
@@ -2296,8 +2296,9 @@ declare module 'claude-code' {
        * Whether the viewer asked for less motion; false where the surface does
        * not report it. A change calls the function once more.
        *
-       * The terminal's reduce-motion setting; on Desktop the app's motion or
-       * animation setting, or the system's preference. Timers run on.
+       * The terminal's reduce-motion setting or, where it's unset, the computer's;
+       * on Desktop the app's motion or animation setting, or the system's
+       * preference. Timers run on.
        *
        * @example
        * const frame = surface.isMotionReduced ? STILL_FRAME : frames[tick]
@@ -3359,7 +3360,8 @@ declare module 'claude-code' {
            *   remotely); an unpaired surrogate half in it is drawn as U+FFFD. Or
            *   `undefined` to remove the `key`'s line
            * @param options `timeoutMs`: how long it stays (default 4000); `place`,
-           *   `key` and `priority`: a line on the bar (ToastOptions)
+           *   `key` and `priority`: a line on the bar; `position`: where the app's
+           *   toasts show from now on (ToastOptions)
            * @example
            * $.ui.toast(`turn took ${Math.round(e.durationMs / 1000)} s`)
            * @example
@@ -3798,19 +3800,26 @@ declare module 'claude-code' {
            * plugin's call, seen by the hooks above it, is the grant. Positional, not
            * the `{ tool: "mcp__server__tool", ... }` shape a `tool.call` hook sees.
            *
+           * @remarks With `{ asApp: true }` it also reaches a tool that its server keeps
+           *   from the model for an app (`_meta.ui.visibility: ["app"]`), so leave that
+           *   off for a name that the model chose. `$.tool.list` and `$.tool.call` don't
+           *   have such a tool, and `$.tool.check` says `deny`. A host may withhold it
+           *   from the session, as for a connector that the host relays.
            * @param server the server's name as /mcp lists it (`claude.ai Gmail`;
            *   the tool-name spelling `claude_ai_Gmail` is accepted too)
            * @param tool the tool's name on that server (`create_draft`)
            * @param args the tool's arguments; none when absent
-           * @returns the tool's result as MCP returns it: `content` blocks and
-           *          `isError`
+           * @returns the tool's result (McpToolResult), a long one whole unless it has
+           *          media, files or an editor's diagnostics
            * @example
            * const { content } = await $.mcp.call("claude.ai Gmail", "create_draft", {
            *   to: "team@example.com",
            *   subject: "Release notes",
            * })
            */
-          call: (server: string, tool: string, args?: Record<string, unknown>) => Promise<McpToolResult>;
+          call: (server: string, tool: string, args?: Record<string, unknown>, options?: {
+              asApp?: boolean;
+          }) => Promise<McpToolResult>;
           /**
            * Connects an MCP server if the session has not already: one this
            * plugin's own manifest lists, by its key, or any server /mcp lists.
@@ -5253,7 +5262,9 @@ declare module 'claude-code' {
            *
            * The sources (SettingsSource) rise in precedence from `user` to
            * `policy`; with no hook the object is the engine's merge: a scalar
-           * from the last source that has it, lists joined, objects merged.
+           * from the last source that has it, lists joined, objects merged. The
+           * merge leaves out a setting from a source that may not set it, and some
+           * settings that restrict Claude take the strictest source's value.
            * In a background session whose folder is not trusted yet, the merge
            * and every other read leave out the folder's files, and the engine
            * raises none of its own.
@@ -8715,8 +8726,8 @@ declare module 'claude-code' {
        */
       key?: string;
       /**
-       * The markdown drawn, as an assistant reply would write it; a `<context>`
-       * block, hidden in a reply's own text, is drawn here as written.
+       * The markdown drawn, as an assistant reply would write it; a tag that is
+       * hidden in a reply's own text is drawn here as written.
        *
        * Of any length (one drawing draws 100000 characters in all), tab and
        * newline its only control characters; a link not `https:`, `http:` or
@@ -9058,12 +9069,19 @@ declare module 'claude-code' {
   export type McpToolName = `mcp__${string}__${string}`;
 
   /**
-   * An MCP tools/call result as the SDK returns it, plain data.
+   * An MCP tools/call result, plain data.
+   *
+   * Where a hook may redact it, it is the model's copy: no optional field, and a
+   * long one saved to a file. That is a hook on `mcp.call`, on a result's
+   * `session.append` or PostToolUse, or one that hears the tool's call. So it is
+   * for an error and while mods load, and may be in a cloud session.
+   * An optional field over a million characters may be left out.
    */
   export type McpToolResult = {
       /**
        * The result's content blocks, in order (text, image, resource,
-       * resource_link, ...).
+       * resource_link, ...). A structured result's JSON is the last block, in place
+       * of the server's text blocks.
        */
       content: McpContentBlock[];
       /**
@@ -9075,6 +9093,15 @@ declare module 'claude-code' {
        * The server's structured result, when its tool declares an output schema.
        */
       structuredContent?: unknown;
+      /**
+       * Beside a structured result, the blocks that the server sent with it, without
+       * their bytes.
+       */
+      serverContent?: McpContentBlock[];
+      /**
+       * The result's `_meta`, less the keys addressed to Claude Code (`anthropic/`, `claude/`, ...).
+       */
+      _meta?: Record<string, unknown>;
   };
 
   /**
@@ -10295,12 +10322,13 @@ declare module 'claude-code' {
        */
       'audio.speak': SpeakRequest;
       /**
-       * The argument of `$.mcp.call(server, tool, args)`.
+       * The argument of `$.mcp.call(server, tool, args, { asApp })`.
        */
       'mcp.call': {
           server: string;
           tool: string;
           args: Record<string, unknown>;
+          asApp?: boolean;
       };
       /**
        * The argument of `$.mcp.connect(server)`, `next.origin` the calling
@@ -10468,7 +10496,8 @@ declare module 'claude-code' {
        */
       'agent.call': AgentCallArgs;
       /**
-       * The argument of `$.ui.toast(text, { timeoutMs, place, key, priority })`.
+       * The argument of
+       * `$.ui.toast(text, { timeoutMs, place, position, key, priority })`.
        *
        * A removal carries `isRemoval`, its `text` empty.
        */
@@ -10476,6 +10505,7 @@ declare module 'claude-code' {
           text: string;
           timeoutMs?: number;
           place?: ToastOptions['place'];
+          position?: ToastOptions['position'];
           key?: string;
           priority?: ToastOptions['priority'];
           isRemoval?: true;
@@ -15293,8 +15323,8 @@ declare module 'claude-code' {
        */
       AssistantMessage: {
           /**
-           * The block's text, markdown, as the surface's transcript will draw it:
-           * what it hides of a reply (the terminal's, a `<context>` block) is gone.
+           * The block's markdown text, without anything the surface's transcript
+           * hides.
            */
           text: string;
           /**
@@ -17570,6 +17600,14 @@ declare module 'claude-code' {
        */
       scratchpadDir?: string;
       /**
+       * A folder for text the person is to approve; absent where the session has
+       * none. A sandbox can write it only if it can write the config folder.
+       *
+       * Claude reads and writes `<name>-for-review.md` there without asking, for a
+       * name of a-z, 0-9 and hyphens. The first write makes the folder.
+       */
+      draftsDir?: string;
+      /**
        * The id of the prompt the session is on (`prompt_id`); absent before the
        * first.
        */
@@ -19501,7 +19539,7 @@ declare module 'claude-code' {
       agent_transcript_path: string;
       agent_type: string;
       /**
-       * Text content of the last assistant message before stopping. Avoids the need to read and parse the transcript file.
+       * Text content of the last assistant message before stopping. If the subagent ended by reporting through a tool, this is that report instead, as a JSON string for structured output. Avoids the need to read and parse the transcript file.
        */
       last_assistant_message?: string;
       /**
@@ -20826,6 +20864,15 @@ declare module 'claude-code' {
        * name. `claude plugin validate` lists a module that may ask for the bar.
        */
       place?: 'bar';
+      /**
+       * In the desktop app and on the web, moves the toast stack to the window's
+       * top or bottom corner as this toast shows. Other surfaces ignore it.
+       *
+       * Every later toast shows there too, the app's own included, until a toast
+       * gives another `position` or the app reloads, which puts it back at `top`.
+       * iPhones and iPads keep toasts at the top.
+       */
+      position?: 'top' | 'bottom';
       /**
        * Names the line among the plugin's own: 1 to 64 of letters, digits, `_`
        * and `-`. Refused without `place: "bar"`.

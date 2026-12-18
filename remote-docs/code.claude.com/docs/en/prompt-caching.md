@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/prompt-caching.md
-fetched_at: '2026-12-17T09:18:14.239446+00:00'
+fetched_at: '2026-12-18T16:12:30.793297+00:00'
 fidelity: converted
 source_sha256: ab7d68a9b9dfa84f075ea4480f627f56d6603b5767d8c1693d2f7adbc52bac34
 licence: unreviewed
-stale_after: '2027-03-17'
+stale_after: '2027-03-18'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

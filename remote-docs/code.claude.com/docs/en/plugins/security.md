@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/security
-fetched_at: '2026-12-17T09:18:12.967118+00:00'
+fetched_at: '2026-12-18T16:12:29.440135+00:00'
 fidelity: converted
 source_sha256: 843f36a422c6e33d726f3c925297d3deda3efe9470d0b305a6987d3fbb5be23a
 licence: unreviewed
-stale_after: '2027-03-17'
+stale_after: '2027-03-18'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
