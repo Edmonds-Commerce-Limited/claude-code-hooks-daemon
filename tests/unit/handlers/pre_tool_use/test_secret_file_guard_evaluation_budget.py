@@ -49,23 +49,27 @@ OVERSIZED = [
 ]
 
 
-def assert_denied_once_the_deadline_passes(
+def assert_warned_once_the_deadline_passes(
     command: str, root: Path, monkeypatch: pytest.MonkeyPatch, jump_after: int
 ) -> None:
-    """Pass every deadline after ``jump_after`` clock readings: denied, promptly."""
+    """Pass every deadline after ``jump_after`` clock readings: allowed with a warning, promptly.
+
+    Plan 00664 2a (RR-10a): a command the guard could not finish judging is
+    allowed with an advisory, never denied for the time it took.
+    """
     clock = jump_clock(monkeypatch, jump_after)
     started = clock.real()
     decision, _reason = _judge(command, root)
     elapsed = clock.real() - started
     assert clock.readings > jump_after, "the evaluation ended before the clock moved"
-    assert decision == Decision.DENY
+    assert decision == Decision.ALLOW
     assert clock.readings_after_jump <= _READINGS_PAST_THE_DEADLINE
     assert elapsed < scaled_cpu_seconds(_WHOLE_BUDGET_SECONDS)
 
 
 @pytest.mark.parametrize("jump_after", JUMP_POINTS)
 @pytest.mark.parametrize("command", OVERSIZED, ids=["cd-chain", "missing-cd-chain", "quoted-word"])
-def test_an_oversized_command_is_denied_within_the_whole_budget(
+def test_rr_10a_an_oversized_command_is_warned_within_the_whole_budget(
     project: Path, monkeypatch: pytest.MonkeyPatch, command: str, jump_after: int
 ) -> None:
-    assert_denied_once_the_deadline_passes(command, project, monkeypatch, jump_after)
+    assert_warned_once_the_deadline_passes(command, project, monkeypatch, jump_after)
