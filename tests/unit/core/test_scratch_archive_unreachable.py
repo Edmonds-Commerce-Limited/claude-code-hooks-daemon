@@ -18,6 +18,9 @@ _PACKAGE = Path(claude_code_hooks_daemon.__file__).parent
 
 #: Every module outside ``core/scratch_archive*`` allowed to import or name them.
 ALLOWED = [
+    # Imports only the read-only liveness check ``scratch_archive_facts.entry_in_use``
+    # before detaching a voted branch's worktree (#816); it reaches nothing that deletes.
+    "core/branch_delete_decision.py",
     "core/merged_worktree_disposal.py",
     "core/scratch_apply.py",
     "core/scratch_deletion.py",
