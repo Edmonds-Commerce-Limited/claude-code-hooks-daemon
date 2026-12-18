@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,8 @@ from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
 )
+from claude_code_hooks_daemon.core.branch_rescue import RescueProof, rescue_proof
+from claude_code_hooks_daemon.core.branch_rescue_record import RescueRecordError, record_rescue
 from claude_code_hooks_daemon.core.dispatch_write_capability import dispatch_may_create_branch
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
@@ -65,6 +68,7 @@ from claude_code_hooks_daemon.utils.config_cache import default_config, load_con
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_branch_creation import (
     ROUTE_WORKTREE,
+    Creation,
     created_branches,
     worktree_add_path,
 )
@@ -104,6 +108,8 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         self._project_root_override: Path | None = None
         #: The (directory, name) creations the current call judged, for the ledger write.
         self._created: list[tuple[Path, str]] = []
+        #: The (directory, name, proof) rescues the current call admitted, to be recorded.
+        self._rescued: list[tuple[Path, str, RescueProof]] = []
         self._rule = Rule(
             rule_id=RuleID.BRANCH_WIP_CAP,
             blocked="creating a branch while the open work branches are past `branches.wip.cap` "
@@ -181,7 +187,22 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 "  isolated sub-agent is allowed, and it must land on the default branch."
             ),
         )
+        self._rescue_cap_rule = Rule(
+            rule_id=RuleID.BRANCH_RESCUE_CAP,
+            blocked="a staged-only rescue creation past `branches.rescue.staged_cap` standing "
+            "rescues, while a pool refuses the creation",
+            why="A rescue only puts work under a ref; standing rescues are bounded so a "
+            "rescue can never be a way around the open-branch limit",
+            fix="Land or vote one of the standing rescues (see `branch-preflight`); a rescue "
+            "also ends at its first new commit or after `branches.rescue.max_age_hours`",
+            verbose=(
+                "WHY:\n"
+                "  A commit only a reflog holds has no cap. Staged work in a detached worktree\n"
+                "  is counted: each such rescue stands until its first new commit or its window."
+            ),
+        )
         self._rules_by_id: dict[str, Rule] = {
+            RuleID.BRANCH_RESCUE_CAP: self._rescue_cap_rule,
             RuleID.BRANCH_DORMANT: self._dormant_rule,
             RuleID.BRANCH_PARKED_POOL: self._parked_rule,
             RuleID.BRANCH_MERGED_POOL: self._merged_rule,
@@ -197,6 +218,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             self._parked_rule,
             self._merged_rule,
             self._single_branch_rule,
+            self._rescue_cap_rule,
         ]
 
     def _project_root(self) -> Path:
@@ -349,12 +371,39 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 continue
             if self._is_authorised_release(creation.name):
                 continue
-            verdicts.append(
-                creation_verdict(directory, self._branches, creation.name, labels=labels)
+            verdict = creation_verdict(
+                directory,
+                self._branches,
+                creation.name,
+                labels=labels,
+                rescue=self._rescue_source(directory, creation),
             )
+            verdicts.append(verdict)
             if creation.name:
                 self._created.append((directory, creation.name))
+                if verdict.rescue is not None:
+                    self._rescued.append((directory, creation.name, verdict.rescue))
         return verdicts
+
+    def _rescue_source(self, directory: Path, creation: Creation) -> Callable[[], Any]:
+        """The rescue proof for one creation, made only if a pool refuses it (#821)."""
+        return lambda: rescue_proof(directory, creation, self._branches)
+
+    def _rescue_failure(self) -> str | None:
+        """Record each rescue the call admitted; the first failure, else None.
+
+        The record is what keeps the branch out of the pools and bounds the rescue, so a
+        rescue that cannot be recorded is not admitted.
+        """
+        for directory, name, proof in self._rescued:
+            try:
+                record_rescue(directory, name, proof, self._branches)
+            except RescueRecordError as exc:
+                return (
+                    f"`{name}` passed as a rescue but the rescue record could not be "
+                    f"written ({exc}); the creation is refused."
+                )
+        return None
 
     def _ledger_failure(self) -> str | None:
         """Ledger each allowed creation under a reserved name; the first failure, else None."""
@@ -424,6 +473,11 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 default = resolve_default_branch(self._branches, directory)
                 if exists.returncode == 0 or name == default:
                     continue
+                # A rescue only puts existing work under a ref: the expiry makes it land.
+                proof = rescue_proof(directory, creation, self._branches)
+                if isinstance(proof, RescueProof):
+                    self._rescued.append((directory, name, proof))
+                    continue
             refused.append(name or "a new branch")
         return refused
 
@@ -431,8 +485,13 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         """Single-branch mode: an isolated dispatch passes, a new work branch here is refused."""
         if self._is_isolated_dispatch(hook_input):
             return GatingResult(decision=Decision.ALLOW)
+        self._rescued = []
         refused = self._single_branch_refusals(hook_input)
         if not refused:
+            failure = self._rescue_failure()
+            if failure is not None:
+                reason = "\n".join([self._formatter.headline(self._single_branch_rule), "", failure])
+                return GatingResult(decision=Decision.DENY, reason=reason)
             return GatingResult(decision=Decision.ALLOW)
         reason = "\n".join(
             [
@@ -459,6 +518,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             )
             return GatingResult(decision=Decision.DENY, reason=reason)
         self._created = []
+        self._rescued = []
         verdicts = self._verdicts(hook_input)
         lines = [line for verdict in verdicts for line in verdict.lines]
         advice = self._practice_advisories(hook_input)
@@ -478,7 +538,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
                 ]
             )
             return GatingResult(decision=Decision.DENY, reason=reason)
-        failure = self._ledger_failure()
+        failure = self._rescue_failure() or self._ledger_failure()
         if failure is not None:
             reason = "\n".join([self._formatter.headline(self._rule), "", failure])
             return GatingResult(decision=Decision.DENY, reason=reason)
@@ -519,7 +579,14 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "(`mkplan.bash`, not `--journal`). Every other tool call passes, and under the "
             "cap nothing is refused (Plan 00656). With `branches.mode: single-branch` there "
             "are no pools: every named creation is denied (`R-BRANCH-SINGLE-BRANCH-MODE`) "
-            "and only an isolated Agent dispatch is allowed."
+            "and only an isolated Agent dispatch is allowed. A rescue passes every pool and "
+            "single-branch mode: a branch (`switch -c`, `checkout -b`, `branch <n> <sha>`) "
+            "that only puts work under a ref, proved from git (no ref holds the commit, a "
+            "worktree's detached HEAD or reflog keeps it, its patch is not on the default "
+            "branch or a declared line; or tracked changes in a detached linked worktree, "
+            "capped by `branches.rescue.staged_cap`). It ends at its first new commit or "
+            "`branches.rescue.max_age_hours`, then counts as open work. `worktree add -b` "
+            "is not a rescue route."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

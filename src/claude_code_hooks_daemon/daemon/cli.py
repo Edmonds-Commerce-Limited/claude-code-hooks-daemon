@@ -7846,6 +7846,7 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
         read_labels,
         render_creation_report,
     )
+    from claude_code_hooks_daemon.core.branch_rescue import rescue_count_line, standing_rescues
     from claude_code_hooks_daemon.core.branch_stacks import (
         active_wip_json,
         active_wip_line,
@@ -7874,9 +7875,11 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
         document = creation_report_json(report)
         document["active_wip"] = active_wip_json(held, cap)
         document["ledger_hygiene"] = hygiene_json(hygiene)
+        document["rescues"] = sorted(standing_rescues(repo, config))
         print(json.dumps(document, indent=2))
         return code
     print(active_wip_line(held, cap))
+    print(rescue_count_line(repo, config))
     for hygiene_line in hygiene_lines(hygiene):
         print(hygiene_line)
     if report.may_create:
