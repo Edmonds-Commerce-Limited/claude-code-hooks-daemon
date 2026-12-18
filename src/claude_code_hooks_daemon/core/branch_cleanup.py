@@ -50,6 +50,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     live_heads,
     live_read_run,
     standard_refusals,
+    undo_detach_note,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import push_leased_deletes
 from claude_code_hooks_daemon.core.branch_inventory import BranchRecord, BranchState
@@ -1469,7 +1470,7 @@ def release_kept_branch(
         logger.warning("release_kept_branch: %s changed after the detach", path)
         return (
             f"{branch}: HEAD was detached in {path} but the worktree changed after it, "
-            "so nothing was deleted"
+            f"so nothing was deleted{undo_detach_note(path, branch)}"
         )
     held = _held_worktree_advice(repo, branch, path)[1]
     remove = held[0] if held else f"git worktree remove {shlex.quote(str(path))}"
@@ -1482,7 +1483,10 @@ def release_kept_branch(
         if ledger_note is not None:
             outcome = f"{outcome} ({ledger_note})"
     else:
-        outcome = f"branch {branch} kept: {'; '.join(deleted.blockers)}"
+        outcome = (
+            f"branch {branch} kept: {'; '.join(deleted.blockers)}{undo_detach_note(path, branch)}"
+        )
+        return outcome
     tip = again.tip or ""
     return (
         f"detached {path} at {tip[:12]} (the {branch} tip), {outcome}; the worktree is kept, "

@@ -50,8 +50,11 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     DeleteDecision,
     Scope,
     decide_deletions,
+    detach_worktree_at,
     has_no_remote,
     standard_refusals,
+    undo_detach_note,
+    worktree_holder_refusal,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.branch_park import walk_park_range
@@ -841,8 +844,10 @@ def classify_branch(
             integration-line refs (Plan 00558, DESIGN.md section 2). The first
             target that proves a tier is recorded in ``proven_against``.
         ignore_worktree: Skip ONLY the linked-worktree refusal, for the proof
-            made before that worktree is removed. A delete never passes it, so
-            it re-classifies with the worktree gone.
+            made before that worktree is removed. A classification made with it
+            never authorises a delete on its own: the delete step asks
+            :func:`checked_out_refusal` again for a held branch, whatever the
+            classification said.
         remote_listing: One ``ls-remote`` of the remote, made by the caller (never by a
             hook). A ref at or descending from the tip proves ``remote-held`` when
             ancestry into the default fails, for a typed local delete only: never for a
@@ -1168,6 +1173,47 @@ def _delete_rejected(
     return f"{message}; the ledger records the refusal"
 
 
+class _HolderRefused(Exception):
+    """A held branch's vote does not carry: the vote refused, or the holder is dirty or in use."""
+
+
+def _delete_voted_held(
+    repo: Path,
+    classification: BranchClassification,
+    approval: RemovalApproval,
+    route: RejectRoute,
+    worktree: Path,
+) -> str | None:
+    """Detach the clean, idle holder at the proven tip, delete, and undo the detach on failure.
+
+    The holder is judged again here, immediately before the detach. A worktree this left
+    detached after a failed delete would be half done, so every failure after the detach
+    puts it back on the branch (GitHub #833). A failure message, or None when it went.
+    """
+    name = classification.name
+    refusal = worktree_holder_refusal(repo, worktree)
+    if refusal is None:
+        refusal = detach_worktree_at(worktree, name, approval.tip)
+    if refusal is not None:
+        return f"{name}: nothing deleted; {refusal}"
+    try:
+        held = checked_out_refusal(repo, name)
+        outcome = (
+            f"{name}: nothing deleted; {held}"
+            if held is not None
+            else _delete_rejected(repo, classification, approval, route)
+        )
+    except Exception as exc:
+        # Any failure after the detach (a git timeout, an OSError) must not leave the
+        # worktree half done: put it back, say so, and let the error go on.
+        logger.error("%s: voted delete failed after the detach: %s", name, exc)
+        logger.error("%s%s", name, undo_detach_note(worktree, name))
+        raise
+    if outcome is not None:
+        return f"{outcome}{undo_detach_note(worktree, name)}"
+    return outcome
+
+
 def _worktree_holding(repo: Path, name: str) -> tuple[Path, bool] | None:
     """``(path, is_main_checkout)`` of the worktree that has ``name`` checked out, or None."""
     listing = _git(repo, "worktree", "list", "--porcelain", check=False)
@@ -1228,6 +1274,7 @@ def delete_branches(
     remote: str | None = None,
     reject_route: RejectRoute | None = None,
     skip_refused: bool = False,
+    ignore_worktree: bool = False,
 ) -> DeletionReport:
     """Classify every branch, then delete the batch.
 
@@ -1264,12 +1311,21 @@ def delete_branches(
         remote: Name of the remote to ask, ONCE for the whole batch, what it holds
             outside the fetched refs. None makes no network call.
         skip_refused: Delete the proven names even when others are refused.
+        ignore_worktree: Classify as if no linked worktree held the branch, for a dry
+            run that only admits a review (``branch-reject request``). Only a dry run
+            may pass it (``ValueError`` otherwise); a voted delete finds its own
+            holder (detach, delete, re-attach), so it never needs it.
+
+    Raises:
+        ValueError: ``ignore_worktree`` without ``dry_run``.
     """
+    if ignore_worktree and not dry_run:
+        raise ValueError("ignore_worktree is for a dry run only; a delete re-checks the holder")
     listing = LazyRemoteRefs(repo, remote) if remote is not None else None
     meta_branch = resolve_meta_branch(repo)
     keep_rules = standard_refusals(repo, remote=remote)
 
-    def classify(name: str, *, ignore_worktree: bool = False) -> BranchClassification:
+    def classify(name: str, *, ignore_worktree: bool = ignore_worktree) -> BranchClassification:
         return classify_branch(
             repo,
             name,
@@ -1305,6 +1361,8 @@ def delete_branches(
     from claude_code_hooks_daemon.core import branch_records, branch_reject
 
     approvals: dict[str, RemovalApproval] = {}
+    #: Voted branches a clean, idle linked worktree holds: name -> that worktree.
+    voted_holders: dict[str, Path] = {}
     blocker_list: list[str] = []
     refused_names: set[str] = set()
 
@@ -1312,9 +1370,61 @@ def delete_branches(
         blocker_list.append(f"{name}: {reason}")
         refused_names.add(name)
 
+    def vote_for_holder(held: BranchClassification) -> BranchClassification | None:
+        """The unproven classification of a worktree-held branch a vote approved, else None.
+
+        None leaves the worktree refusal as it was: no route, no vote, a merged tier (the
+        reaper's), the main checkout, or a holder that is dirty or in use.
+        """
+        if reject_route is None:
+            return None
+        holding = _worktree_holding(repo, held.name)
+        if holding is None or holding[1]:
+            return None
+        try:
+            proof = classify(held.name, ignore_worktree=True)
+        except GIT_COMMAND_ERRORS as exc:
+            log_and_continue(logger, exc, reason=f"{held.name}: no proof with its worktree ignored")
+            return None
+        if proof.refusal is not None or proof.tier != TIER_UNPROVEN:
+            return None
+        try:
+            approval = branch_reject.approve_removal(
+                repo,
+                held.name,
+                proof.tip,
+                reject_route,
+                default_ref=reject_route.default_ref or protected_ref,
+                pending=sum(1 for a in approvals.values() if not a.backlog),
+                pending_backlog=sum(1 for a in approvals.values() if a.backlog),
+            )
+        except (branch_reject.RejectError, branch_reject.RejectRefusedError) as exc:
+            raise _HolderRefused(f"the no-value route refused: {exc}") from exc
+        used = worktree_holder_refusal(repo, holding[0])
+        if used is not None:
+            raise _HolderRefused(used)
+        approvals[held.name] = approval
+        voted_holders[held.name] = holding[0]
+        return proof
+
+    reclassified: list[BranchClassification] = []
+    for held in classifications:
+        if held.refusal != REFUSAL_WORKTREE:
+            reclassified.append(held)
+            continue
+        try:
+            proof = vote_for_holder(held)
+        except _HolderRefused as exc:
+            reclassified.append(replace(held, detail=f"{held.detail}; {exc}"))
+            continue
+        reclassified.append(held if proof is None else proof)
+    classifications = tuple(reclassified)
+
     for c in classifications:
         if c.refusal is not None:
             refuse(c.name, c.detail)
+        elif c.name in voted_holders:
+            continue
         elif c.tier == TIER_UNPROVEN:
             if reject_route is None:
                 # An unproven agent branch with a remote copy is named the vote, the
@@ -1374,11 +1484,19 @@ def delete_branches(
         # Asked again HERE, the one point every delete below passes: a worktree may
         # have checked the branch out since it was classified, and git's own delete
         # check misses a worktree whose admin dir lost its gitdir file.
+        approval = approvals.get(classification.name)
+        holding_tree = voted_holders.get(classification.name)
+        if approval is not None and reject_route is not None and holding_tree is not None:
+            outcome = _delete_voted_held(repo, classification, approval, reject_route, holding_tree)
+            if outcome is None:
+                deleted.append(classification.name)
+            else:
+                failures.append(outcome)
+            continue
         held = checked_out_refusal(repo, classification.name)
         if held is not None:
             failures.append(f"{classification.name}: nothing deleted; {held}")
             continue
-        approval = approvals.get(classification.name)
         if approval is not None and reject_route is not None:
             outcome = _delete_rejected(repo, classification, approval, reject_route)
             if outcome is None:

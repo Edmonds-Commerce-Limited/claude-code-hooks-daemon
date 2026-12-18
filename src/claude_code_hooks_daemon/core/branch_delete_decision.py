@@ -1140,10 +1140,98 @@ def detach_for_delete(repo: Path, decision: DeleteDecision) -> str | None:
         return "the branch moved since it was proven"
     if _read_oid(path, "HEAD") != decision.tip or not _tree_is_clean(path):
         return "the worktree changed since it was proven"
-    switched = run_git(path, "switch", "--detach", decision.tip, timeout=Timeout.GIT_CONTEXT)
+    return _detach_at(path, decision.tip)
+
+
+def _detach_at(path: Path, tip: str) -> str | None:
+    """``git switch --detach <tip>`` in ``path`` and check it took; None, or why not."""
+    switched = run_git(path, "switch", "--detach", tip, timeout=Timeout.GIT_CONTEXT)
     if switched.returncode != 0:
         return f"git refused to detach {path}: {switched.stderr.strip()}"
     still_on = run_git(path, "symbolic-ref", "--quiet", "HEAD", timeout=Timeout.GIT_CONTEXT)
-    if still_on.returncode == 0 or _read_oid(path, "HEAD") != decision.tip:
+    if still_on.returncode == 0 or _read_oid(path, "HEAD") != tip:
         return f"{path} changed after the detach"
     return None
+
+
+def reattach_worktree(path: Path, branch: str) -> str | None:
+    """Put ``path`` back on ``branch`` after a detach whose delete did not complete.
+
+    The tree was clean and the branch ref was kept, so ``git switch <branch>`` touches
+    no file. None when the worktree is on the branch again, else why it is not.
+    """
+    switched = run_git(path, "switch", branch, timeout=Timeout.GIT_CONTEXT)
+    if switched.returncode != 0:
+        return (
+            f"{path} is still detached and could not be put back on {branch}: "
+            f"{switched.stderr.strip() or 'no detail'}"
+        )
+    return None
+
+
+def undo_detach_note(path: Path, branch: str) -> str:
+    """Re-attach ``path`` to ``branch`` after a failed delete; a note to append to a report.
+
+    The one undo every route that detaches uses (GitHub #833), so no worktree is left
+    detached by a delete that did not complete.
+    """
+    failure = reattach_worktree(path, branch)
+    if failure is None:
+        return f"; {path} was put back on {branch}"
+    logger.warning("%s", failure)
+    return f"; {failure}"
+
+
+def worktree_holder_refusal(repo: Path, path: Path) -> str | None:
+    """Why the worktree ``path`` may not be detached for a voted delete; None when it may.
+
+    Only a worktree with no change, nothing staged and no untracked file (ignored files
+    do not count), in which no process has
+    its working directory and no recorded background command names it, is touched. The
+    in-use judgement is the scratch sweep's own (``entry_in_use``), so an unreadable
+    process table or background record counts as in use.
+    """
+    # Function-local: the scratch modules import the daemon package at load time.
+    from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
+    from claude_code_hooks_daemon.core.scratch_liveness import (
+        BackgroundRecords,
+        checkout_owner_uids,
+        read_background_records,
+        read_process_cwds,
+    )
+    from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+
+    status = run_git(path, "status", "--porcelain", timeout=Timeout.GIT_CONTEXT)
+    if status.returncode != 0:
+        return f"worktree {path} is dirty or unreadable: git status failed"
+    if status.stdout.strip():
+        return (
+            f"worktree {path} is dirty: it has tracked changes, staged files " "or untracked files"
+        )
+    commands: list[str] = []
+    for checkout in (repo, path):
+        records = read_background_records(
+            get_untracked_dir(checkout) / "background-processes.jsonl"
+        )
+        if records.error:
+            return f"worktree {path} is in use or unknown: {records.error}"
+        commands.extend(records.commands)
+    reading = read_process_cwds(checkout_owners=checkout_owner_uids(repo, path))
+    if entry_in_use(
+        path.name,
+        root=path.parent.resolve(),
+        relative_root=None,
+        reading=reading,
+        background=BackgroundRecords(commands=tuple(commands)),
+    ):
+        return f"worktree {path} is in use: a process or a recorded background command holds it"
+    return None
+
+
+def detach_worktree_at(path: Path, branch: str, tip: str) -> str | None:
+    """Detach ``path`` at ``tip`` while it is still on ``branch`` at ``tip``; None, or why not."""
+    if _read_oid(path, f"{HEADS_PREFIX}{branch}") != tip:
+        return f"{branch} moved since it was proven"
+    if _read_oid(path, "HEAD") != tip:
+        return f"worktree {path} is no longer at the proven tip"
+    return _detach_at(path, tip)
