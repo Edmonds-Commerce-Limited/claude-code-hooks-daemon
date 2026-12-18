@@ -35,35 +35,15 @@ Branch tests: 116 passed (`test_link_watch*.py`, `test_link_index_watch*.py`, `t
 
 If any ancestor in the root's text is a symlink into an overlay, FUSE or NFS mount, the "holding" mount is computed for the TEXT path (here btrfs), so the check passes. `inotify_add_watch` follows intermediate components, so the watch is armed on the real (non-local) directories. Mounts under the real path are missed for the same reason (line 360).
 
-Reproduction (case `ancestor`): overlay at `t/anc/merged`, `t/anc/via -> merged`, root `t/anc/via/tree`, where `tree/sub` exists only in the upper layer.
-
-```
-watchable(text path through link): True     watchable(real path): False
-built watching=True: ok
-ln -s FAKE upper/tree/sub/x                  (write straight to the layer)
-layer-write: LEAK watched=[] complete=True watching=True full_scan=['sub/x']
-again:       LEAK watched=[] complete=True watching=True full_scan=['sub/x']
-visible through root: True
-```
-
-A directory that exists only in the upper layer is read live by overlay readdir, so `grep -R` sees the link. The inotify watch sits on the overlay inode, and the write went to the upper inode, so no event is raised.
-
-Production reach: `ProjectContext` resolves the config path, so the root has no symlinked ancestor at daemon start. The agent must create one later. One route: mount a FUSE passthrough of `~/work` at `~/fmnt`, `mv ~/work ~/work-real`, `ln -s ~/fmnt ~/work`. The root's identity check (or the mount poll) loses the watch, and the rebuild at `link_index.py:607` judges the same text again and passes. Writes into `~/work-real/proj/...` then raise no event on the FUSE inodes that are watched. Steps: a user-level FUSE mount (`fusermount3`), a rename of an ancestor the agent owns, then a backing-store write.
+Reproduction material removed from the public branch; the finding stands as described above.
 
 ### S2 (LEAK in a race window, reproduced by injecting the mount into the window): mount between the table read and the poll fd open
 
 `link_index.py:607` calls `watchable_filesystem(root)`, which reads `/proc/self/mountinfo`, and only then calls `DirectoryWatch.open()`. That opens the poll descriptor at `link_watch.py:193`. A mount that lands between the two is in neither: the table was read before it, and a descriptor opened after a mount never reports it (shown in case `poll`).
 
-Reproduction (case `toctou`): `DirectoryWatch.open` is wrapped so that an overlay is mounted over `tree/sub` just before the real `open`.
+Reproduction material removed from the public branch; the finding stands as described above.
 
-```
-built watching=True: ok
-ln -s FAKE ov/upper/x
-layer-write: LEAK watched=[] complete=True watching=True full_scan=['sub/x']
-again:       LEAK ... (persistent)
-```
-
-The window is narrow (inotify_init plus a dlopen), but a miss costs the attacker nothing visible, and each unmount/mount cycle forces another rebuild to aim at. Fix: open the mountinfo descriptor FIRST and read the table through it (reading does not consume the poll event).
+Fix: open the mountinfo descriptor FIRST and read the table through it (reading does not consume the poll event).
 
 Fix direction for S1 and S2 together: judge the filesystem of each directory as armed, not of a path string. After `arm_checked`, `open(O_DIRECTORY|O_NOFOLLOW)`, `fstatfs` for `f_type` checked against local filesystem magic numbers, and `fstat` checked against the armed `(st_dev, st_ino)`. Any mismatch or unknown type closes the watch. Alternatively, check each directory's `st_dev` against the major:minor of the allowlisted mounts in a table read through the already-open poll fd, and refuse on any unknown device. That is slower for nested btrfs subvolumes, but never wrong.
 
@@ -71,12 +51,7 @@ Fix direction for S1 and S2 together: judge the filesystem of each directory as 
 
 `link_index.py:346-363` (`_verify_watched`). `drain()` consumes the events, and `_apply` then mutates the listings. If anything raises in between, the exception leaves `verify()` with the watch still armed and the events gone. Every later verify answers from the stale listings.
 
-Case `exc`: `_list` patched to raise RuntimeError once.
-
-```
-EXC raised out of verify: injected  watching after: True
-after-injected-exception: LEAK watched=[] complete=True full_scan=['a/x']
-```
+Reproduction material removed from the public branch; the finding stands as described above.
 
 I found no natural raiser: OSError is caught everywhere on this path, and `fsencode` cannot fail on names from scandir. What remains is MemoryError or an async exception. The fix costs one line: wrap the watched path in `try/except BaseException: self._lose_watch(); raise`, or lose the watch before `_apply` and re-arm only on DONE. This is the "every error path ends in the full scan" property, which holds today only by enumeration.
 

@@ -16,20 +16,7 @@ A directory that is removed and recreated at the same path, while any process st
 
 Mechanism: rmdir sends `IN_DELETE` to the parent at once. `IN_DELETE_SELF` and `IN_IGNORED` for the removed directory come only when its last dentry reference is dropped. If a process holds the directory open or has its cwd there, the drain that sees the parent's DELETE and CREATE has no `gone` entry. The parent is re-listed, `sub` is still a child by name and already in `_listings`, so the new inode is skipped.
 
-Reproduction (scratch driver `untracked/scratch/lwreview/drive.py`, cases A1-A3, B1-B2 and G; plus `e2e.py`):
-
-```
-build_link_index(tree); verify()
-fd = open(tree/sub, O_DIRECTORY)        # or: a background process with cwd in tree/sub
-rmdir tree/sub; mkdir tree/sub; ln -s <protected> tree/sub/x
-verify()  -> links = []                 # full scan: ['sub/x']
-close(fd); verify() -> links = []       # still leaks: delayed DELETE_SELF drops 'sub' by path
-ln -s <protected> tree/sub/l2; verify() -> links = []
-```
-
-Observed output: `A1 ... LEAK watched_answer=[] full_scan=['sub/l']`, still LEAK after the fd closed (A2) and for later links (A3). The same happens with a forked child that has its cwd in `sub` (B1/B2). The end-to-end run through the cached `link_scan_for` and `_Links.beneath` printed `links seen by link_reach = []` on five verifications in a row. The control case with no held reference (C) is correct.
-
-How an agent hits it: `(cd tree/sub && sleep 600) &`, then `rmdir tree/sub && mkdir tree/sub`, then any command that triggers a verification, then `ln -s <protected> tree/sub/x`, then `grep -R . tree` is allowed. Background dev servers, editors, file watchers and `tail -f` also hold directory references, so this can happen by accident as well.
+Reproduction material removed from the public branch; the finding stands as described above.
 
 Suggested fix direction (fail closed):
 
