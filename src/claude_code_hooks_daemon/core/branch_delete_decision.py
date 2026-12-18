@@ -1246,11 +1246,20 @@ def judge_worktree_holder(repo: Path, path: Path) -> HolderJudgement:
         path.name,
         root=path.parent.resolve(),
         relative_root=None,
-        reading=reading,
+        reading=replace(reading, unreadable=()),
         background=BackgroundRecords(commands=tuple(commands)),
     )
     if holders.held:
         return HolderJudgement(f"worktree {path} is in use: {holders.describe()}")
+    if reading.unreadable:
+        pids = ", ".join(str(pid) for pid in reading.unreadable)
+        noun = "process" if len(reading.unreadable) == 1 else "processes"
+        return HolderJudgement(
+            warnings=(
+                f"{noun} {pids} could not be read, so {path} was judged on the processes "
+                "that could be",
+            )
+        )
     return HolderJudgement()
 
 

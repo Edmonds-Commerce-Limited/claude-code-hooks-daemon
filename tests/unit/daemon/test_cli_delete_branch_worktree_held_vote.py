@@ -285,6 +285,104 @@ class TestVotedDeleteOfAHeldBranch:
         assert read_ledger(project / config.ledger_path) == []
 
 
+class TestUnreadableProcessesWarnInsteadOfRefusing:
+    """GitHub #868: a pid whose working directory cannot be read is named, not a refusal."""
+
+    @pytest.fixture
+    def unreadable(self, monkeypatch: pytest.MonkeyPatch) -> int:
+        from claude_code_hooks_daemon.core import scratch_liveness
+
+        real = scratch_liveness.read_process_cwds
+        pid = 2_000_000_001
+
+        def with_unreadable(**kwargs: Any) -> scratch_liveness.ProcessCwdReading:
+            return dataclasses.replace(real(**kwargs), unreadable=(pid,))
+
+        monkeypatch.setattr(scratch_liveness, "read_process_cwds", with_unreadable)
+        return pid
+
+    def test_the_delete_goes_ahead_and_warns_naming_the_pid(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        unreadable: int,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 0
+        captured = capsys.readouterr()
+        assert not _exists(project)
+        assert _head_branch(holder) == ""
+        assert f"WARNING: process {unreadable} could not be read" in captured.err
+
+    def test_a_dry_run_warns_too_and_json_carries_the_warning(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        unreadable: int,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project, dry_run=True, format="json")) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["refused"] is False
+        assert any(str(unreadable) in warning for warning in report["warnings"])
+        assert _exists(project)
+
+    def test_a_readable_process_inside_still_refuses_beside_an_unreadable_one(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        unreadable: int,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _vote(project, store)
+        with _process_in(holder) as pid:
+            assert cmd_delete_branch(_args(project)) == 1
+        assert f"process {pid} " in capsys.readouterr().err
+        assert _exists(project)
+
+    def test_an_unreadable_background_record_still_refuses(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        unreadable: int,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        records = get_untracked_dir(project) / "background-processes.jsonl"
+        records.parent.mkdir(parents=True, exist_ok=True)
+        records.write_text("{not json\n", encoding="utf-8")
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 1
+        assert _exists(project)
+        assert _head_branch(holder) == "feat"
+        capsys.readouterr()
+
+    def test_an_empty_process_map_still_refuses(
+        self,
+        project: Path,
+        store: RejectStore,
+        holder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from claude_code_hooks_daemon.core import scratch_liveness
+
+        monkeypatch.setattr(
+            scratch_liveness,
+            "read_process_cwds",
+            lambda **_kwargs: scratch_liveness.ProcessCwdReading(cwds={}, unreadable=(7,)),
+        )
+        _vote(project, store)
+        assert cmd_delete_branch(_args(project)) == 1
+        assert "no process working directory could be read" in capsys.readouterr().err
+        assert _exists(project)
+
+
 class TestUndoDetachNote:
     """The one undo the hygiene routes share (GitHub #833)."""
 
