@@ -53,7 +53,7 @@ A fix that answers a GitHub issue has no plan, yet
 [IssueSdlc.md](../../../development/IssueSdlc.md) Step 6 still asks for a
 callout when the change is user-visible. Its plan line names the issue or
 issues instead: `**Plan**: none (GitHub #N[, #M])`, for example
-`**Plan**: none (GitHub #478)`. A bare `none` names nothing and is rejected,
+`**Plan**: none (GitHub #799)`. A bare `none` names nothing and is rejected,
 and a callout carries exactly one plan line.
 
 A change that answers an externally-reported GitHub issue credits it in the

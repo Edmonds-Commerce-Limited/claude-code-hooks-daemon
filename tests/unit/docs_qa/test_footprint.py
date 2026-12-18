@@ -46,6 +46,7 @@ def _measure(
         installed_version=installed,
         home_dir=home,
         documentation_enabled=False,
+        config_dir=home / ".claude",
     )
 
 
@@ -453,6 +454,7 @@ class TestReport:
 def _measure_with(root: Path, contract: InstructionsContract, **options: Any) -> Footprint:
     home = root.parent / "home"
     home.mkdir(exist_ok=True)
+    options.setdefault("config_dir", home / ".claude")
     return measure_footprint(
         project_root=root,
         contract=contract,

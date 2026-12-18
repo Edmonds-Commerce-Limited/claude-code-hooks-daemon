@@ -416,9 +416,9 @@ def measure_footprint(
     installed_version: str | None,
     home_dir: Path,
     documentation_enabled: bool,
+    config_dir: Path,
     vendor_scopes: Sequence[VendorScope] | None = None,
     exclude_paths: Sequence[str] = (),
-    config_dir: Path | None = None,
 ) -> Footprint:
     """Measure what loads at session start and what loads on demand.
 
@@ -430,16 +430,17 @@ def measure_footprint(
         documentation_enabled: Whether the project opted into the daemon's
             documentation ruleset; carried through so the report states which
             ruleset a proposal falls under (Plan 00532 Q6).
+        config_dir: Claude Code's config directory, which holds the user-scope
+            CLAUDE.md and ``rules/`` (facts G1-08, G3-10); the caller resolves it
+            with ``claude_config_dir()``. When it is not ``home_dir/.claude``,
+            ``~/.claude`` files are counted only through an import (fact G1-09).
+            That fact applies from Claude Code v2.1.347; older versions are not
+            modelled separately, so for them a ``~/.claude`` file that still
+            loads is not counted.
         vendor_scopes: The project's declared vendor scopes; nested CLAUDE.md files
             under a vendored directory are not walked. None keeps the canonical
             build/vendor directory names.
         exclude_paths: The project-wide ``daemon.exclude_paths`` globs.
-        config_dir: Claude Code's config directory, which holds the user-scope
-            CLAUDE.md and ``rules/`` (facts G1-08, G3-10). None means
-            ``home_dir/.claude``. When it is elsewhere, ``~/.claude`` files are
-            counted only through an import (fact G1-09). That fact applies from
-            Claude Code v2.1.347; older versions are not modelled separately, so
-            for them a ``~/.claude`` file that still loads is not counted.
 
     Returns:
         The footprint, entries ordered launch-first then by path.
@@ -472,11 +473,10 @@ def measure_footprint(
         collector.add(rule, "rule", "launch", scoped_role="scoped-rule")
 
     user_reason = "user-scope file outside the repository"
-    user_dir = home_dir / _DOT_CLAUDE if config_dir is None else config_dir
-    user_claude = _file_in(user_dir, _CLAUDE_MD)
+    user_claude = _file_in(config_dir, _CLAUDE_MD)
     if user_claude is not None:
         collector.add(user_claude, "user-claude-md", "launch", forced_reason=user_reason)
-    for rule in _rule_files(user_dir / _RULES_DIR):
+    for rule in _rule_files(config_dir / _RULES_DIR):
         collector.add(
             rule, "user-rule", "launch", forced_reason=user_reason, scoped_role="user-scoped-rule"
         )
