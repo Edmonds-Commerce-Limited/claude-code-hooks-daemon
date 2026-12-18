@@ -591,14 +591,14 @@ def remove_handed_over(
             if not again.allowed or again.checkout is not None:
                 kept.append(
                     f"{name}: {again.refusal or 'still checked out after the detach'}"
-                    f"{undo_detach_note(tree, name)}"
+                    f"{undo_detach_note(tree, name, decision.tip)}"
                 )
                 continue
             refusal = _remove_worktree(repo, tree, regenerable=regenerable)
             if refusal is not None:
                 kept.append(
                     f"{name}: git refused to remove its worktree: {refusal}"
-                    f"{undo_detach_note(tree, name)}"
+                    f"{undo_detach_note(tree, name, decision.tip)}"
                 )
                 continue
             removed_trees.append(tree)

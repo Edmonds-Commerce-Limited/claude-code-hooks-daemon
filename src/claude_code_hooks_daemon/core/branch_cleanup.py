@@ -1470,7 +1470,7 @@ def release_kept_branch(
         logger.warning("release_kept_branch: %s changed after the detach", path)
         return (
             f"{branch}: HEAD was detached in {path} but the worktree changed after it, "
-            f"so nothing was deleted{undo_detach_note(path, branch)}"
+            f"so nothing was deleted{undo_detach_note(path, branch, decision.tip)}"
         )
     held = _held_worktree_advice(repo, branch, path)[1]
     remove = held[0] if held else f"git worktree remove {shlex.quote(str(path))}"
@@ -1483,9 +1483,8 @@ def release_kept_branch(
         if ledger_note is not None:
             outcome = f"{outcome} ({ledger_note})"
     else:
-        outcome = (
-            f"branch {branch} kept: {'; '.join(deleted.blockers)}{undo_detach_note(path, branch)}"
-        )
+        undo = undo_detach_note(path, branch, decision.tip)
+        outcome = f"branch {branch} kept: {'; '.join(deleted.blockers)}{undo}"
         return outcome
     tip = again.tip or ""
     return (

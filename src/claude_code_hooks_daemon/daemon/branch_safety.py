@@ -1207,10 +1207,10 @@ def _delete_voted_held(
         # Any failure after the detach (a git timeout, an OSError) must not leave the
         # worktree half done: put it back, say so, and let the error go on.
         logger.error("%s: voted delete failed after the detach: %s", name, exc)
-        logger.error("%s%s", name, undo_detach_note(worktree, name))
+        logger.error("%s%s", name, undo_detach_note(worktree, name, approval.tip))
         raise
     if outcome is not None:
-        return f"{outcome}{undo_detach_note(worktree, name)}"
+        return f"{outcome}{undo_detach_note(worktree, name, approval.tip)}"
     return outcome
 
 

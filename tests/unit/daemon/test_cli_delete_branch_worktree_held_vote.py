@@ -234,15 +234,54 @@ class TestUndoDetachNote:
     ) -> None:
         from claude_code_hooks_daemon.core.branch_delete_decision import undo_detach_note
 
+        tip = _git(holder, "rev-parse", "HEAD").strip()
         _git(holder, "switch", "-q", "--detach")
-        assert "put back on feat" in undo_detach_note(holder, "feat")
+        assert "put back on feat" in undo_detach_note(holder, "feat", tip)
         assert _head_branch(holder) == "feat"
 
     def test_a_failed_undo_says_so(self, project: Path, holder: Path) -> None:
         from claude_code_hooks_daemon.core.branch_delete_decision import undo_detach_note
 
+        tip = _git(holder, "rev-parse", "HEAD").strip()
         _git(holder, "switch", "-q", "--detach")
-        assert "could not be put back" in undo_detach_note(holder, "no-such-branch")
+        assert "could not be put back" in undo_detach_note(holder, "no-such-branch", tip)
+        assert _head_branch(holder) == ""
+
+    def test_a_commit_made_on_the_detached_head_is_not_abandoned(
+        self, project: Path, holder: Path
+    ) -> None:
+        from claude_code_hooks_daemon.core.branch_delete_decision import undo_detach_note
+
+        tip = _git(holder, "rev-parse", "HEAD").strip()
+        _git(holder, "switch", "-q", "--detach")
+        _git(holder, "commit", "-q", "--allow-empty", "-m", "made while detached")
+        new_head = _git(holder, "rev-parse", "HEAD").strip()
+        note = undo_detach_note(holder, "feat", tip)
+        assert "moved on after the detach" in note
+        assert "left as it is" in note
+        assert _head_branch(holder) == ""
+        assert _git(holder, "rev-parse", "HEAD").strip() == new_head
+
+    def test_a_worktree_moved_to_another_branch_is_not_moved_back(
+        self, project: Path, holder: Path
+    ) -> None:
+        from claude_code_hooks_daemon.core.branch_delete_decision import undo_detach_note
+
+        tip = _git(holder, "rev-parse", "HEAD").strip()
+        _git(holder, "switch", "-q", "--detach")
+        _git(holder, "switch", "-q", "-c", "elsewhere")
+        note = undo_detach_note(holder, "feat", tip)
+        assert "moved on after the detach" in note
+        assert _head_branch(holder) == "elsewhere"
+
+    def test_an_unknown_detach_tip_leaves_the_worktree_as_it_is(
+        self, project: Path, holder: Path
+    ) -> None:
+        from claude_code_hooks_daemon.core.branch_delete_decision import reattach_worktree
+
+        _git(holder, "switch", "-q", "--detach")
+        failure = reattach_worktree(holder, "feat", None)
+        assert failure is not None and "left as it is" in failure
         assert _head_branch(holder) == ""
 
 

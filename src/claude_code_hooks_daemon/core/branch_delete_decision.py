@@ -1154,12 +1154,21 @@ def _detach_at(path: Path, tip: str) -> str | None:
     return None
 
 
-def reattach_worktree(path: Path, branch: str) -> str | None:
+def reattach_worktree(path: Path, branch: str, tip: str | None) -> str | None:
     """Put ``path`` back on ``branch`` after a detach whose delete did not complete.
 
     The tree was clean and the branch ref was kept, so ``git switch <branch>`` touches
-    no file. None when the worktree is on the branch again, else why it is not.
+    no file. ``tip`` is the commit the detach left HEAD at; the switch happens only while
+    HEAD is still detached at exactly that commit. A commit made in the window would be
+    left reachable from the reflog alone, and a worktree moved to another branch would be
+    moved back, so either is left as it is. None when the worktree is on the branch
+    again, else why it is not.
     """
+    if tip is None:
+        return f"{path} was left as it is: the commit the detach left it at is unknown"
+    still_on = run_git(path, "symbolic-ref", "--quiet", "HEAD", timeout=Timeout.GIT_CONTEXT)
+    if still_on.returncode == 0 or _read_oid(path, "HEAD") != tip:
+        return f"{path} moved on after the detach, so it was left as it is"
     switched = run_git(path, "switch", branch, timeout=Timeout.GIT_CONTEXT)
     if switched.returncode != 0:
         return (
@@ -1169,13 +1178,14 @@ def reattach_worktree(path: Path, branch: str) -> str | None:
     return None
 
 
-def undo_detach_note(path: Path, branch: str) -> str:
+def undo_detach_note(path: Path, branch: str, tip: str | None) -> str:
     """Re-attach ``path`` to ``branch`` after a failed delete; a note to append to a report.
 
     The one undo every route that detaches uses (GitHub #833), so no worktree is left
-    detached by a delete that did not complete.
+    detached by a delete that did not complete. ``tip`` is the commit the detach left
+    HEAD at (see :func:`reattach_worktree`).
     """
-    failure = reattach_worktree(path, branch)
+    failure = reattach_worktree(path, branch, tip)
     if failure is None:
         return f"; {path} was put back on {branch}"
     logger.warning("%s", failure)
