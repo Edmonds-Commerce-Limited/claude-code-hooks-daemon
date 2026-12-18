@@ -150,26 +150,10 @@ class TestMustAllow478:
         command = f"printf 'see {_P}' | /abs/path/teamchat say ops"
         assert _role(command, f"'see {_P}'") is not WordRole.MESSAGE
 
-    def test_5_a_regex_only_awk_program_is_message_and_the_operand_a_file(self) -> None:
+    def test_5_an_awk_program_is_not_message_before_phase_5(self) -> None:
         command = f"awk '/{_P}/ {{print}}' notes.txt"
-        assert _role(command, f"'/{_P}/ {{print}}'") is WordRole.MESSAGE
+        assert _role(command, f"'/{_P}/ {{print}}'") is WordRole.UNKNOWN
         assert _role(command, "notes.txt") is WordRole.FILE_OPERAND
-
-    @pytest.mark.parametrize(
-        "program",
-        [
-            'BEGIN{system("cat f")}',
-            '{print > "out"}',
-            '{print | "sh"}',
-            'BEGIN{getline l < "f"}',
-            'BEGIN{ARGV[1]="f"}',
-            "{print $1} # c",
-            '@include "f"',
-        ],
-    )
-    def test_5b_an_awk_program_that_can_open_or_run_is_not_message(self, program: str) -> None:
-        command = f"awk '{program}' notes.txt"
-        assert _role(command, f"'{program}'") is not WordRole.MESSAGE
 
     def test_6_timeout_wrapped_teamchat_reply(self) -> None:
         command = (

@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.80.4] - 2026-12-17
+## [3.80.4] - 2026-12-18
 
-_Patch release: two fixes (the instruction footprint's user scope, and the secret guard's reading of a search pattern), the release practice written down, and a stricter release-note callout schema. No breaking changes, no config changes, no handlers removed or renamed._
+_Patch release: one fix (the instruction footprint's user scope), the release practice written down, and a stricter release-note callout schema. No breaking changes, no config changes, no handlers removed or renamed._
 
 ### Changed
 
@@ -20,7 +20,6 @@ _Patch release: two fixes (the instruction footprint's user scope, and the secre
 ### Fixed
 
 - `docs-qa --footprint`, and the `docs-optimise` proposal built on it, read user-scope instructions (`CLAUDE.md` and `rules/`) from `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Without the variable the footprint is unchanged (Addresses #799).
-- `secret_file_guard` no longer judges the pattern of a search command as if it named a file. The first operand of `grep`/`egrep`/`fgrep`/`rg`, the argument of `-e`/`--regexp` and the program of an `awk` command are text; everything that names a file stays judged (Addresses #478).
 
 ## [3.80.3] - 2026-12-17
 
