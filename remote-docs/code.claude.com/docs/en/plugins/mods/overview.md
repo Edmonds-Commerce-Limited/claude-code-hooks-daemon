@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/overview
-fetched_at: '2026-12-17T01:13:29.119282+00:00'
+fetched_at: '2026-12-17T09:18:10.605134+00:00'
 fidelity: converted
-source_sha256: 734ddc44e4165904599f401886335627eeaab5fd6d61f12a691932137cd7bb68
+source_sha256: cd14edcde640216daed2b492500d71f479d8851851f8d1ded07ff43665a7c4f8
 licence: unreviewed
 stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -251,7 +251,7 @@ This table lists some built-in mods by a name you can search for on the **Built-
 | `cc-plugin-plan` | Takes over `/plan` and shows Claude's plan in a [sidebar](https://code.claude.com/docs/en/permission-modes.md#plan-in-a-sidebar) where you can comment on it | Some terminal sessions in [fullscreen mode](https://code.claude.com/docs/en/fullscreen.md) | Disable it in `/plugin` to use plan mode instead |
 | `cc-plugin-plugin-authoring` | Gives Claude the [`plugin-authoring` skill](https://code.claude.com/docs/en/plugins/mods/create#ask-claude-for-a-mod) for writing mods | Unless Anthropic has turned installed mods off remotely | Disable it in `/plugin` |
 | `cc-plugin-sec-default` | Guards what your organization manages from the mods a user installs | [Where the guard loads](https://code.claude.com/docs/en/plugins/mods/admin.md#know-what-happens-by-default) | You can't. An administrator [sets the order](https://code.claude.com/docs/en/plugins/mods/admin.md#install-your-organizations-mods) in managed settings |
-| `cc-plugin-telemetry` | Sends the analytics records that some mods log, such as built-in ones | Wherever Claude Code's own analytics are on | Disable it in `/plugin`, or turn analytics off, for example with [`DISABLE_TELEMETRY`](https://code.claude.com/docs/en/env-vars) |
+| `cc-plugin-telemetry` | Sends the analytics records that some mods log, such as built-in ones | Wherever Claude Code's own analytics are on | Disable it in `/plugin`, which leaves Claude Code's own analytics on. To stop the mod and those analytics, set [`DISABLE_TELEMETRY`](https://code.claude.com/docs/en/env-vars) |
 | `cc-plugin-you-should-know` | [You should know](https://code.claude.com/docs/en/interactive-mode.md#you-should-know-suggestions): a side agent shows a note above the prompt when it finds something you might have missed | Off until you [turn it on](https://code.claude.com/docs/en/interactive-mode.md#you-should-know-suggestions) | Disable it in `/plugin` |
 | `cc-plugin-easel` | Gives Claude a tool for drawing charts. You can also get a chart automatically for MCP results in a supported time-series format, such as a Prometheus range query result | Sessions that meet its [requirements](#check-the-charts-mod-requirements) | Disable it in `/plugin`. To stop only the automatic charts, turn off **Auto charts** in `/config`. |
 

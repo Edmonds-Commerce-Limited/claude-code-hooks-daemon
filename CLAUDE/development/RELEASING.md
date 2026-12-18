@@ -299,8 +299,11 @@ There is **no local full QA run** anywhere in this pipeline. The whole gate
 (`llm_qa.py`'s every check, every supported Python, the performance sweeps)
 runs in CI on the release pull request (workflow `release-gate.yml`, summary
 check `Release gate`), and that run is the release's recorded QA result (the
-state file's `ci` record). Targeted checks the session can run cheaply
-(`llm_qa.py changed`, a single test file) are still fine at any step.
+state file's `ci` record). Targeted runs are still fine at any step: named
+checks, `llm_qa.py changed`, single test files, and the pre-push checks of
+[Before every push](#before-every-push-of-the-release-branch), which include
+one test shard when contract data changed. What is never run locally is the
+whole suite.
 
 Steps 9–12 do not need the CI run to have finished: run them while Step 8c
 waits. Any commit they add goes onto the release branch and is pushed, which
@@ -631,18 +634,22 @@ releases. This sub-step records the version this release was tested against and 
 what changed since the previous one.
 
 1. Run `claude --version`. That is the TO version.
+
 2. The vendored changelog was refreshed by the Housekeeping phase (1H). Use that copy; refresh it again only if
    the refresh failed there.
+
 3. FROM is the newest `claude_code_version` that is not `unknown` in
    `CLAUDE/development/claude-code-versions.yaml`. Dispatch the
    `claude-code-changelog-reviewer` agent with FROM, TO and the report path
    `untracked/release-artifacts/claude-code-review-vX.Y.Z.md`.
+
 4. Add `vX.Y.Z` to `claude-code-versions.yaml`: `claude_code_version` (TO), `evidence`,
    `review_date`, `reviewed_through` (TO again; the `contract_staleness` SessionStart
    advisory compares the running Claude Code against the newest of these) and
    `review_report` (the path above). Every adopt, redundant or conflict
    row in the report becomes a plan or ledger entry before Step 8a; the report is copied
    into that plan's folder, because `untracked/` does not survive a container restart.
+
 5. The same review flags instruction-loading changes against the contract in
    `contracts/claude-code-instructions/` (the agent brief names the topics). When it does,
    refresh the contract by the instruction-loading section of
@@ -650,6 +657,13 @@ what changed since the previous one.
    `META.json` records the evidence; when it does not, bump only that `META.json`'s
    `last_audited_claude_code_version`. The version-record test requires it to stay at or above the
    hooks contract's.
+
+   Moving `last_audited_claude_code_version` claims the contract was checked against the memory page
+   that 1H just recaptured, so the "does not" branch above still needs that check: compare the
+   contract's facts with the recaptured page before bumping the version alone. A recaptured page whose
+   hash differs from the one `META.json` records fails `tests/unit/docs_qa/test_instructions_contract.py`
+   in CI; item 4 of [Before every push](#before-every-push-of-the-release-branch) runs it before Step 8a whenever this step or 1H
+   changed anything under `contracts/` or the Claude Code version record.
 
 A release with no entry for its own version, or whose entry names a report that does not
 exist, is an ABORT at Step 7.
@@ -713,6 +727,12 @@ Highlights section, grouped by its `Audience` header where that helps the
 reader. These are the sentences the commit log cannot supply, so a callout is
 never dropped and never paraphrased down to a changelog line. Step 6 then
 moves the files out; a callout still in the directory after that is an ABORT.
+
+**Check the callouts' shape before folding them in.** Run
+`tests/integration/test_pending_release_notes_holding_area.py` on the release
+branch first. After Step 6 the directory holds only its README, so the release
+pull request's CI never sees a callout; this run is the last check of their
+shape. A failure is fixed in the callout, then the fold goes ahead.
 
 ---
 
@@ -999,6 +1019,34 @@ Take the run whose `headSha` equals the pull request's head, and record
 under `ci`. If no run for that head is listed yet, wait a minute and list again;
 a run that never appears is an ABORT (the workflow did not trigger).
 
+#### Before every push of the release branch
+
+A failure found by the release pull request's CI restarts the whole CI run.
+Each push of the release branch, the first one here and every fix pushed later
+(FAIL-FAST cycle, review findings), is preceded by these local runs on the
+committed head:
+
+1. **RED before GREEN.** A fix starts with its failing test, and the failing
+   run is shown before any source file is edited.
+2. **The fast checks the gate runs.** Every check named in the `env` block of
+   `.github/workflows/release-gate.yml` (`CHECKS_STATIC`, `CHECKS_PYRIGHT`,
+   `CHECKS_DOCS`, and `CHECKS_CONTRACTS`, which needs the daemon and the
+   relay), passed as
+   names to `./scripts/qa/llm_qa.py` in the release worktree. Read the names
+   from that file each time rather than from a copy, so a check added to the
+   gate is added here too. A check that rewrites files (`format`) is run
+   again after its rewrite is committed.
+3. **The tests of everything changed, and of its importers.**
+   `./scripts/qa/llm_qa.py changed` runs the tests mapped from the change set,
+   one hop of dependents included ([QA.md](../QA.md)).
+4. **Contract and version data.** When the push changes anything under
+   `contracts/` or the Claude Code version record, also run
+   `tests/unit/docs_qa/test_instructions_contract.py` and the `unit-tooling`
+   shard (`scripts/qa/run_test_matrix.py --shard unit-tooling`).
+
+These are targeted runs, not the full local suite: the release pull request's
+CI remains the full gate.
+
 ### Step 8b: Start-up Budget Gate (BLOCKING, Plan 00495)
 
 Main Claude runs, on the release branch:
@@ -1191,13 +1239,25 @@ end-to-end against a fresh fixture project. Together they catch:
 - Any future bug in `install_version.sh` → `ensure_venv` → `verify_venv` →
   `write-venv-metadata` → daemon-start that produces a non-running daemon.
 
+Run it in the release worktree, at the head CI is testing, with that worktree's
+own daemon running. The live-daemon tests talk to the daemon of the checkout they
+run in, and with none running there the gate fails them. Start it first from the
+worktree root (`./bin/hooks-daemon restart`), and resolve the interpreter for
+the worktree rather than for `/workspace`. This leaves the shared checkout and
+its daemon, which other sessions' hooks use, untouched.
+
+Every fix pushed to the release branch makes a new head, and the gate runs
+again on it: a pass on an earlier head does not carry over.
+
 ```bash
 # pytest needs the daemon's venv interpreter. Resolve it through the CANONICAL
 # resolver — never hand-roll a venv path, and never assume the shell exports an
 # interpreter variable (python-var-guidance-exempt: $PYTHON is named here as the
 # banned pattern to warn against — no agent shell ever sets it; Plan 00192).
+# Run from the release worktree's root; the next line starts its daemon.
+./bin/hooks-daemon restart
 source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python /workspace)"
+PY="$(resolve_venv_python "$PWD")"
 # HOOKS_DAEMON_RELEASE_GATE=1 is the explicit signal blocking_gate_guard.py
 # (tests/acceptance/) requires before it escalates a skip of one of these
 # files to a failure — this IS that release-gate invocation, so it must be
@@ -1338,7 +1398,8 @@ into the skip list with its reason attached; it never disappears.
 
 1. STOP testing immediately
 2. Fix bug with TDD, on the release branch
-3. Run targeted QA (`./scripts/qa/llm_qa.py changed`), commit (Step 7.1), push
+3. Commit (Step 7.1), run the
+   [pre-push checks](#before-every-push-of-the-release-branch), push
 4. Record the new CI run and wait for it (Step 8c); the whole gate re-runs there
 5. Restart daemon
 6. **RESTART ALL tests from Step 12.1** (code changes can regress earlier tests)
