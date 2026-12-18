@@ -2,7 +2,7 @@
 
 No tar, no claim, no archive store. A real git project, the real sweep and one event
 line per deleted entry. A .scratch-keep marker, an entry in use and an entry inside its
-TTL still win; a REFERENCED entry no longer does.
+TTL still win, and so does a REFERENCED one (#857): only a DISPOSABLE entry is deleted.
 """
 
 from __future__ import annotations
@@ -44,7 +44,8 @@ def _step(tree: ScratchTree, now: float, cwds: dict[int, Path] | None = None) ->
 
 def _due(tree: ScratchTree, rel: str, now: float, files: int = 1) -> None:
     for index in range(files):
-        tree.file(f"{rel}/sub{index % 3}/a{index}.txt", b"alpha")
+        # Log files: proven to hold no value (P1), so the entry is DISPOSABLE (#857).
+        tree.file(f"{rel}/sub{index % 3}/a{index}.log", b"alpha")
     tree.set_tree_mtime(rel, now - 5 * _DAY)
 
 
@@ -111,12 +112,15 @@ def test_an_entry_in_use_wins(tree: ScratchTree) -> None:
     assert (tree.root / "busy").exists()
 
 
-def test_a_referenced_entry_is_deleted_like_any_other(tree: ScratchTree) -> None:
+def test_a_referenced_entry_is_kept_and_named(
+    tree: ScratchTree, capsys: pytest.CaptureFixture[str]
+) -> None:
     now = time.time() + 3 * _DAY
     _due(tree, "cited", now)
-    commit_file(_project(tree), "docs/n.md", "see untracked/scratch/cited/sub0/a0.txt\n")
+    commit_file(_project(tree), "docs/n.md", "see untracked/scratch/cited/sub0/a0.log\n")
     _step(tree, now)
-    assert not (tree.root / "cited").exists()
+    assert (tree.root / "cited" / "sub0" / "a0.log").exists()
+    assert "REFERENCED" in capsys.readouterr().out
 
 
 def test_a_session_directory_child_is_deleted(tree: ScratchTree) -> None:
@@ -128,17 +132,19 @@ def test_a_session_directory_child_is_deleted(tree: ScratchTree) -> None:
     assert tree.root.is_dir()
 
 
-def test_a_deleted_detached_worktree_has_its_record_pruned(
+def test_a_detached_worktree_no_proof_covers_is_kept_with_its_record(
     tree: ScratchTree, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A releasable detached worktree goes with its entry, and so does its record (#651)."""
+    """A releasable detached worktree (#651) whose files no proof covers is UNCERTAIN, so it
+    is kept, record and all, and named (#857). A proof for a clean detached worktree at a
+    commit the remote holds would make it DISPOSABLE again; until then it is not deleted."""
     now = time.time() + 3 * _DAY
     target = tree.root / "holder" / "wt"
     git(_project(tree), "worktree", "add", "-q", "--detach", str(target))
     tree.set_tree_mtime("holder", now - 5 * _DAY)
     assert _step(tree, now) == 0
     out = capsys.readouterr().out
-    assert not (tree.root / "holder").exists()
+    assert (target / ".git").exists()
     listing = run_git(_project(tree), "worktree", "list", "--porcelain").stdout
-    assert str(target) not in listing
-    assert "registrations of the deleted worktrees were pruned" in out
+    assert str(target) in listing
+    assert "holder NOT deleted: kept, UNCERTAIN" in out

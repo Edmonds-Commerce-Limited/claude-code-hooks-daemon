@@ -8290,6 +8290,11 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         line_targets=branch_cleanup.default_targets(repo, branches, resolved_default),
         remote=branches.remote,
         reject_route=None,
+        # The vote is the route for a branch worktree-reap keeps as unmerged, so a
+        # linked worktree holding it cannot be a reason to refuse the request (as
+        # file_removal). A dry run only: a voted delete later detaches a clean, idle
+        # linked holder itself, and refuses a dirty or in-use one and the main checkout.
+        ignore_worktree=True,
     )
     (classification,) = report.classifications
     if classification.refusal is not None:
@@ -8749,6 +8754,9 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
         )
         return 2
 
+    for warning in report.warnings:
+        print(f"WARNING: {warning}", file=sys.stderr)
+
     if args.format == "json":
         print(
             json.dumps(
@@ -8758,6 +8766,7 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
                     "deleted_held_by": list(report.report_lines),
                     "restore": list(report.restore_commands),
                     "blockers": list(report.blockers),
+                    "warnings": list(report.warnings),
                     "classifications": [
                         {
                             "name": c.name,

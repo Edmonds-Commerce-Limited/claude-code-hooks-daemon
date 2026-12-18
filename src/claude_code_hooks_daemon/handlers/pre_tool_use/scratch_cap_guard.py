@@ -42,9 +42,16 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Verdicts the sweep never packs, so they cannot be swept below a cap.
+#: Verdicts the sweep never deletes, so they cannot be swept below a cap. UNCERTAIN
+#: and REFERENCED are kept because they are not proven to hold no value (GitHub #857).
 _UNSWEEPABLE: Final[frozenset[str]] = frozenset(
-    {Verdict.LIVE.value, Verdict.KEPT.value, Verdict.PROTECTED.value}
+    {
+        Verdict.LIVE.value,
+        Verdict.KEPT.value,
+        Verdict.PROTECTED.value,
+        Verdict.UNCERTAIN.value,
+        Verdict.REFERENCED.value,
+    }
 )
 _LARGEST: Final[int] = 5
 #: The sweep command, named by program in the module-level Rule; runtime
@@ -182,7 +189,10 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
                 *_largest(pinned),
                 "Release a KEPT entry, or end what holds a LIVE one: a process working in it "
                 f"or a background command naming it (`{_harvest_command()}` lists them). "
-                "The next sweep then deletes it, permanently.",
+                "The next sweep then deletes it, permanently. The sweep never deletes an "
+                "UNCERTAIN entry (not proven to hold no value) or a REFERENCED one (a "
+                "tracked file names it): the seat that made it deletes it once done, or "
+                "drops the tracked reference.",
             ]
             return GatingResult(decision=Decision.ALLOW, context=["\n".join(lines)])
         largest = "\n".join(_largest(entries))
@@ -212,7 +222,8 @@ class ScratchCapGuardHandler(PreToolUseHandlerBase):
             "(R-SCRATCH-CAP). A `Write` and a redirect into a file are never denied.\n\n"
             f"**Instead**: run `{_sweep_command()}`, then retry. "
             "If only "
-            "LIVE, KEPT or PROTECTED entries keep scratch over the cap, the deny is an "
+            "LIVE, KEPT, PROTECTED, UNCERTAIN or REFERENCED entries (the sweep deletes "
+            "none of them) keep scratch over the cap, the deny is an "
             "advisory naming them."
         )
 

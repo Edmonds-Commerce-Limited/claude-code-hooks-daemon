@@ -10,6 +10,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00662: v3.80.0 release, Sunday checklist](00662-v3800-release-sunday-checklist/PLAN.md) - In Progress (rebase, regenerate notes, guide, config surface and dates before the held release runs)
 
+- [00665: branch hygiene full solution](00665-branch-hygiene-full-solution/PLAN.md) - In Progress, High (owner direction: every branch and worktree hygiene gap inventoried with its status, testable acceptance for a complete solution, and three must-haves for v3.80.0: merged remote branches deleted with no backup, parking never publishes, a human-approval path for an accidentally published branch)
+
 - [00656: branch hygiene merged is handover](00656-branch-hygiene-merged-is-handover/PLAN.md) - In Progress, High (owner-approved Q14 spec: a branch whose tip is in another remote branch is handed over and auto-removed local and remote; selective over-cap blocking; quiet pool warning; one teamchat exit for an over-cap stop)
 
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - In Progress (owner request: plans and journals on an orphan `plans` branch mounted at `CLAUDE/Plan`, linked to code commits by trailers, so plan-only commits run no code CI; Phase 1 design written (DESIGN.md, TRIALS.md, INVENTORY.md); next: the owner's review in the hooks-daemon question 3 thread, then the Phase 2 dogfood)
@@ -31,6 +33,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 
 - [00664: recursive read certain roots](00664-recursive-read-certain-roots/PLAN.md) - Not Started, High (phase two, first in the next secret-guard hotfix; phase one shipped in v3.80.0 as the deny version: turn the secret guard's denies on doubt (unplaceable roots, deadline, cap, internal error, unbuilt index; Bash and the Grep tool) back into warnings per owner ruling A1, deny only a positive finding; 15 cases RR-01 to RR-12 with RR-10a-d; release note reversing v3.80.0 note 012)
+
+- [00659: evidence based rust roadmap](00659-evidence-based-rust-roadmap/PLAN.md) - Blocked, parked by the coordinator behind Plan 00649 (owner Q16 ruling via coordinator W9, GitHub #457: measure CPU, memory and disk I/O per tool call and per handler, then an honest verdict on Python plus Rust helpers or a staged move to Rust; Phase 1 part done, the forwarder costs about 15 ms per tool call and the secret-file content scan dominates large Writes)
 
 - [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 

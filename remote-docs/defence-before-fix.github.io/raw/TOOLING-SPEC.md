@@ -1,10 +1,10 @@
 ---
 source_url: https://defence-before-fix.github.io/raw/TOOLING-SPEC.md
-fetched_at: '2026-12-17T09:18:18.722255+00:00'
+fetched_at: '2026-12-18T16:12:35.026971+00:00'
 fidelity: converted
 source_sha256: e88f22b57336cb341c062e9f9dc306576d6faa20c6efcc8934a5a77e7588a27a
 licence: CC-BY-4.0
-stale_after: '2027-03-17'
+stale_after: '2027-03-18'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 

@@ -1140,10 +1140,133 @@ def detach_for_delete(repo: Path, decision: DeleteDecision) -> str | None:
         return "the branch moved since it was proven"
     if _read_oid(path, "HEAD") != decision.tip or not _tree_is_clean(path):
         return "the worktree changed since it was proven"
-    switched = run_git(path, "switch", "--detach", decision.tip, timeout=Timeout.GIT_CONTEXT)
+    return _detach_at(path, decision.tip)
+
+
+def _detach_at(path: Path, tip: str) -> str | None:
+    """``git switch --detach <tip>`` in ``path`` and check it took; None, or why not."""
+    switched = run_git(path, "switch", "--detach", tip, timeout=Timeout.GIT_CONTEXT)
     if switched.returncode != 0:
         return f"git refused to detach {path}: {switched.stderr.strip()}"
     still_on = run_git(path, "symbolic-ref", "--quiet", "HEAD", timeout=Timeout.GIT_CONTEXT)
-    if still_on.returncode == 0 or _read_oid(path, "HEAD") != decision.tip:
+    if still_on.returncode == 0 or _read_oid(path, "HEAD") != tip:
         return f"{path} changed after the detach"
     return None
+
+
+def reattach_worktree(path: Path, branch: str, tip: str | None) -> str | None:
+    """Put ``path`` back on ``branch`` after a detach whose delete did not complete.
+
+    The tree was clean and the branch ref was kept, so ``git switch <branch>`` touches
+    no file. ``tip`` is the commit the detach left HEAD at; the switch happens only while
+    HEAD is still detached at exactly that commit. A commit made in the window would be
+    left reachable from the reflog alone, and a worktree moved to another branch would be
+    moved back, so either is left as it is. None when the worktree is on the branch
+    again, else why it is not.
+    """
+    if tip is None:
+        return f"{path} was left as it is: the commit the detach left it at is unknown"
+    still_on = run_git(path, "symbolic-ref", "--quiet", "HEAD", timeout=Timeout.GIT_CONTEXT)
+    if still_on.returncode == 0 or _read_oid(path, "HEAD") != tip:
+        return f"{path} moved on after the detach, so it was left as it is"
+    switched = run_git(path, "switch", branch, timeout=Timeout.GIT_CONTEXT)
+    if switched.returncode != 0:
+        return (
+            f"{path} is still detached and could not be put back on {branch}: "
+            f"{switched.stderr.strip() or 'no detail'}"
+        )
+    return None
+
+
+def undo_detach_note(path: Path, branch: str, tip: str | None) -> str:
+    """Re-attach ``path`` to ``branch`` after a failed delete; a note to append to a report.
+
+    The one undo every route that detaches uses (GitHub #833), so no worktree is left
+    detached by a delete that did not complete. ``tip`` is the commit the detach left
+    HEAD at (see :func:`reattach_worktree`).
+    """
+    failure = reattach_worktree(path, branch, tip)
+    if failure is None:
+        return f"; {path} was put back on {branch}"
+    logger.warning("%s", failure)
+    return f"; {failure}"
+
+
+@dataclass(frozen=True)
+class HolderJudgement:
+    """The verdict on a voted delete's holder worktree: why not, or what to warn about."""
+
+    #: Why the worktree may not be detached; None when it may.
+    refusal: str | None = None
+    #: Things the user should know although the delete may go ahead.
+    warnings: tuple[str, ...] = ()
+
+
+def judge_worktree_holder(repo: Path, path: Path) -> HolderJudgement:
+    """Judge the worktree ``path`` for a voted delete; the dry run and the delete share it.
+
+    Only a worktree with no change, nothing staged and no untracked file (ignored files
+    do not count), in which no process has its working directory and no recorded
+    background command names it, is touched. A refusal NAMES each holder (pid and
+    shortened command line, or the background command), or the reason liveness is
+    unknown. The holders are those ``scratch_archive_facts.entry_holders`` finds, with
+    one difference from the scratch sweep, a permanent-deletion decision with its own
+    rules: a process whose working directory cannot be read (``reading.unreadable``)
+    is warned about, not refused on (GitHub #868), because this delete only detaches a
+    clean worktree and puts it back if the delete fails. An unreadable background
+    record or a process table nothing could be read from still refuses.
+    """
+    # Function-local: the scratch modules import the daemon package at load time.
+    from claude_code_hooks_daemon.core.scratch_archive_facts import entry_holders
+    from claude_code_hooks_daemon.core.scratch_liveness import (
+        BackgroundRecords,
+        checkout_owner_uids,
+        read_background_records,
+        read_process_cwds,
+    )
+    from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+
+    status = run_git(path, "status", "--porcelain", timeout=Timeout.GIT_CONTEXT)
+    if status.returncode != 0:
+        return HolderJudgement(f"worktree {path} is dirty or unreadable: git status failed")
+    if status.stdout.strip():
+        return HolderJudgement(
+            f"worktree {path} is dirty: it has tracked changes, staged files or untracked files"
+        )
+    commands: list[str] = []
+    for checkout in (repo, path):
+        records = read_background_records(
+            get_untracked_dir(checkout) / "background-processes.jsonl"
+        )
+        if records.error:
+            return HolderJudgement(f"worktree {path} is in use or unknown: {records.error}")
+        commands.extend(records.commands)
+    reading = read_process_cwds(checkout_owners=checkout_owner_uids(repo, path))
+    holders = entry_holders(
+        path.name,
+        root=path.parent.resolve(),
+        relative_root=None,
+        reading=replace(reading, unreadable=()),
+        background=BackgroundRecords(commands=tuple(commands)),
+    )
+    if holders.held:
+        return HolderJudgement(f"worktree {path} is in use: {holders.describe()}")
+    if reading.unreadable:
+        pids = ", ".join(str(pid) for pid in reading.unreadable)
+        noun = "process" if len(reading.unreadable) == 1 else "processes"
+        return HolderJudgement(
+            warnings=(
+                f"{noun} {pids} could not be read, so {path} was judged on the processes "
+                "that could be",
+            )
+        )
+    return HolderJudgement()
+
+
+def detach_worktree_at(path: Path, branch: str, tip: str) -> str | None:
+    """Detach ``path`` at ``tip`` while it is still on ``branch`` at ``tip``; None, or why not."""
+    if _read_oid(path, f"{HEADS_PREFIX}{branch}") != tip:
+        return f"{branch} moved since it was proven"
+    if _read_oid(path, "HEAD") != tip:
+        return f"worktree {path} is no longer at the proven tip"
+    return _detach_at(path, tip)

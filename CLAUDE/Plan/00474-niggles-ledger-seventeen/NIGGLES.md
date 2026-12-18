@@ -11163,3 +11163,147 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Severity**: LOW. Conflict (partial): the guard's reason (a sleep blocks the session) is now partly handled upstream, but a sleeping main thread still delays messages until the sleep moves to the background.
 
 **Status**: ⬜ Open. Re-evaluate the rule against 2.1.349's behaviour: keep, narrow to the window before the upstream backgrounding, or retire it.
+
+### N979 — the hostile-input linearity test reads the live repository's branch pools
+
+**Source**: fold QA for v3.80.0, 13 December 2026 (Plan 00665).
+
+**Evidence**: `test_no_handler_grows_superlinearly[quote_run]` failed identically before and after the fold: "BranchPoolPressureAdvisorHandler takes another path at 32000 than at 4000 (matched, decision, logged a warning): (False, None, False) vs (True, 'allow', False)". The advisor reads the real repository's branch pools, which were near their cap, so its answer changed between the two calls. That had nothing to do with input size.
+
+**Severity**: LOW. The test fails on a crowded working repository and passes on a clean CI checkout, so a local run reports a performance regression that does not exist.
+
+**Status**: ⬜ Open. Wanted: the advisor takes an injected pool reader, and the linearity test passes one with a fixed answer (Plan 00665 Set 2).
+
+### N980 — no agent worktree can be created while a seed entry is missing
+
+**Source**: Plan 00665 Phase 2 dispatch, 13 December 2026.
+
+**Evidence**: Every sub-agent dispatched with worktree isolation was refused: "Cannot seed worktree — 1 configured entry is unusable: '.claude/hooks-daemon.env': no such file or directory at the repository root". The file was absent from the main checkout as well, so dispatching from the main checkout did not help. The seed entry has been configured since Plan 00267; the file is written by install and by the self-install bootstrap.
+
+**Severity**: MEDIUM. One missing gitignored file stops all isolated sub-agent work, which forces units to run one at a time.
+
+**Related**: Plan 00665 gaps G5 and G6.
+
+**Status**: ⬜ Open. Wanted: a missing seed entry is skipped with a note, or regenerated, instead of refusing the worktree; and the health check names the missing env file.
+
+### N981 — a push from a linked worktree skips the merge-commit landing check
+
+**Source**: Plan 00665 plan-branch pushes, 13 December 2026.
+
+**Evidence**: Every push of `plan/branch-hygiene-full-solution` from its linked worktree printed "hooks-daemon pre-push: WARNING: <worktree>/bin/hooks-daemon exited 5; the merge-commit landing check was skipped; the push goes ahead unchecked". The daemon is installed only in the main checkout, so the worktree's wrapper finds no daemon.
+
+**Severity**: LOW. The check is advisory there, but every push from a worktree loses it without anyone noticing.
+
+**Related**: Plan 00665 (worktree-based work).
+
+**Status**: ⬜ Open. Wanted: the pre-push hook runs the main checkout's daemon when the worktree has none, or the wrapper resolves to it.
+
+### N982 — the review-round counter credits a plan that a prompt only cites
+
+**Source**: Plan 00665 Set 2 review dispatches, 13 December 2026.
+
+**Evidence**: Two Plan 00665 dispatches, a builder and a reviewer, quoted a binding ruling that names "Plan 00656 R1". Both were answered with "REVIEW ROUNDS: this is review round 9 (then 10) on plan-656 (advise at 4)", although neither reviews Plan 00656. Each dispatch declared Plan 00665 as its plan folder.
+
+**Severity**: LOW. The advisory is wrong and inflated, which teaches agents to ignore it when a real round count matters.
+
+**Related**: Plan 00665.
+
+**Status**: ⬜ Open. Wanted: the counter keys on the dispatch's declared plan folder, not on any plan number the prompt mentions, and counts only reviewer agent types.
+
+### N983 — three small cleanups left after Plan 00665 group C
+
+**Source**: independent re-review of Plan 00665 Set 2 group C (`fix/s2-c-pool-counting`), 13 December 2026.
+
+**Evidence**: `branch_stop_guard.py:538` has a 131-character docstring line. `branch_stop_guard.py:585` indexes `effective_days[2]` where `models.py:2522` unpacks the same value into names. `test_branch_creation_guard.py:333` splits guidance text on `"PARKED"`, which breaks if the text is reordered.
+
+**Severity**: LOW. Readability and test brittleness; no behaviour is wrong.
+
+**Related**: Plan 00665 gaps C7 and C2.
+
+**Status**: ⬜ Open. Wanted: reflow the docstring, unpack the tuple into named values, and assert on a structured part of the guidance instead of a split.
+
+### N984 — an agent branch's creator record dies with its local copy
+
+**Source**: Plan 00665 acceptance re-walk of A3 on release a06ba1eab, 13 December 2026.
+
+**Evidence**: an agent branch's creator and touched records live in its `branch.<name>.*` git config, so deleting the local branch also deletes the record. If the branch was pushed and is unmerged, its remote copy then ends in none of A3's three states, and the stop guard has nothing to judge. For v3.80.0 the coordinator chose the smaller fix: local deletes of such a branch are refused outside the removal vote, and branch-sweep names a remote agent branch that has no creator record.
+
+**Severity**: MEDIUM. With the v3.80.0 refusal and sweep naming in place, an orphan is never silent, but the record itself can still be lost by any path outside the daemon.
+
+**Related**: Plan 00665 criterion A3; gaps F1 and F2.
+
+**Status**: ⬜ Open. Wanted: keep the agent-branch record in a session-scoped file outside the branch's config, and have the stop guard check each recorded branch against the remote.
+
+### N985 — one broken reflog spares every gone worktree registration
+
+**Source**: independent re-review of the Plan 00665 D2 fix (automatic prune spares unheld detached commits), 13 December 2026.
+
+**Evidence**: the prune judges every gone registration's HEAD and reflog commits in a single `git rev-list` call (`core/worktree_side.py`, `_unheld_detached_heads`). If any reflog names a missing object, rev-list exits 128, and every gone registration is spared on every run.
+
+**Severity**: LOW. This fails safe: nothing is lost, but stale registrations are never pruned and warn on every run.
+
+**Related**: Plan 00665 D2; gap B4.
+
+**Status**: ⬜ Open. Wanted: on a failed batch, retry each record alone, and name the record whose reflog is broken.
+
+### N986 — the PR-comments guard reads a quoted-heredoc message body as a command
+
+**Source**: Plan 00665 work, 13 December 2026. A `teamchat reply '<id>' <<'EOF' ... EOF` whose prose mentioned the PR view subcommand by name was denied with R-GH-PR-VIEW-NO-COMMENTS. The guard's suggested fix pasted the `--json` flags into the message prose.
+
+**Evidence**: the body of a quoted-delimiter heredoc is literal text, and the receiver here is a messaging client, not a shell. Pipe blocker already exempts this shape for data-consuming receivers; `gh_pr_comments` (and probably `gh_issue_comments`) does not.
+
+**Severity**: LOW. The workaround is to reword the message.
+
+**Second instance, same session**: destructive_git denied a teamchat reply (quoted heredoc) whose prose named the lowercase and uppercase branch delete flags, with R-GIT-BRANCH-FORCE-DELETE. The guard said a substitution might hide a delete, but a quoted heredoc's backticks are literal. So the gap is shared across command-judging guards, not specific to gh_pr_comments.
+
+**Status**: ⬜ Open. Wanted: share the pipe blocker's quoted-heredoc exemption for data-consuming receivers with the gh view guards, tested with the teamchat reply shape and a `bash <<'EOF'` negative case.
+
+### N987 — the agent-branch plain-delete check reads the session's directory, not a `-C` target
+
+**Source**: independent review of the Plan 00665 A3(b) unit, 13 December 2026.
+
+**Evidence**: when destructive_git decides whether a plain `git branch -d` of an agent branch could strand a remote copy, it probes for a remote in the payload's working directory. A `git -C <other repo>` target is ignored. If the session's directory has no remote but the `-C` target does, the delete is allowed.
+
+**Severity**: LOW. It needs an agent-named branch, a `-C` into a different repository, and a session directory with no remote.
+
+**Related**: Plan 00665 A3(b); N984.
+
+**Status**: ⬜ Open. Wanted: resolve the repository the command acts on (honouring `-C` the way the other destructive_git judges do), and test it.
+
+### N988 — a read-only gh line with unsplittable quoting is refused
+
+**Source**: independent review of the Plan 00665 gh deny-by-default unit (a272d9d8f), 14 December 2026.
+
+**Evidence**: when the shell splitter cannot parse a command that names `gh`, the gh delete-route judge refuses it as not judgeable. That includes a read-only line, such as a `gh pr list` alongside an argument using bash ANSI-C quoting.
+
+**Severity**: LOW, over-refusal only. Splitting the command differently is the workaround, and the refusal says why.
+
+**Related**: Plan 00665 D1/D3.
+
+**Status**: ⬜ Open. Wanted: refuse an unsplittable command only when a trigger word (pr with close or merge, api, repo sync, alias) appears in the gh step. Test it with a read-only line and with a delete line.
+
+### N989 — a quoted heredoc sent to a messaging command is judged as a git command
+
+**Source**: the coordinator seat's own use on 14 December 2026, while reporting a code finding to the team.
+
+**Evidence**: `teamchat reply '<id>' <<'EOF'` with prose naming a push-delete command was denied by the remote-delete rule. The quoted delimiter makes the body literal, but `teamchat` is not on the allowlist of data receivers, so the body was scanned like a command.
+
+**More occurrences, same day**: the same class hit two other guards, and the coordinator and the release seat as well. A worker's status report in a quoted heredoc to `teamchat reply` was refused by the secret-path guard: its scan treated a `?` in the prose as a glob and failed closed. After rewording, the squash-merge guard refused it for prose that named a squash merge command. So the class covers every command-text guard, not only destructive_git.
+
+**Severity**: LOW, over-refusal only. Rewording the prose is the workaround.
+
+**Related**: the pipe-blocker and sed-blocker heredoc receiver allowlist. Plan 00665.
+
+**Status**: ⬜ Open. Wanted: decide whether messaging commands that take their body as data (`teamchat reply`, `gh ... --body-file -`) join the shared data-receiver allowlist, and whether destructive_git uses that same allowlist. Test it with a quoted heredoc to the messaging command, and with `bash <<'EOF'`, which must still be scanned.
+
+### N990 — a remote delete proven by an integration line ignores that line's own deletion in the same batch
+
+**Source**: the seventh fresh re-check of the Plan 00665 remote-delete proof, 14 December 2026.
+
+**Evidence**: when `branches.integration_lines` matches a line, a branch whose tip is an ancestor of that line is accepted as merged. That holds even when the line is named in the same delete batch. The line itself is refused, so nothing is lost. The ancestry check against a line does not exclude the batch's other names, unlike the patch-id check.
+
+**Severity**: LOW, class (3), config-dependent, not a regression (line targets predate this release).
+
+**Related**: Plan 00665 M1; the coordinator's ruling that a holder which is itself a candidate never vouches.
+
+**Status**: ⬜ Open. Wanted: exclude every name in the same delete batch from the integration-line targets of the ancestry proof. Test: a batch of the line plus a branch it contains refuses both.

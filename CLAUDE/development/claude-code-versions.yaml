@@ -319,3 +319,16 @@ releases:
       2026-12-17), the version v3.80.3 reviewed through, so this release has
       no new interval to review. The hook contract is still audited at
       2.1.296, so 2.1.351 is not recorded as the tested version.
+  v3.80.5:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-18"
+    reviewed_through: "2.1.352"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261218-claude-code-review-v3.80.5.md
+    note: >-
+      The release host runs Claude Code 2.1.352 (`claude --version` on
+      2026-12-18); this release reviewed 2.1.352 (FROM taken as v3.80.4's
+      reviewed_through, 2.1.351). Five relevant changes, all no impact; no
+      adopt, redundant or conflict rows, and nothing touches instruction
+      loading. The hook contract is still audited at 2.1.296, so 2.1.352 is
+      not recorded as the tested version.
