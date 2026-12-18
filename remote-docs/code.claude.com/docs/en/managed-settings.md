@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/managed-settings
-fetched_at: '2026-12-17T01:13:24.171112+00:00'
+fetched_at: '2026-12-17T09:18:04.261318+00:00'
 fidelity: converted
 source_sha256: 2bf973c65dd0da7695bf589a4c90435497fe8cfadb21eb4b5dd6065b4cc45c05
 licence: unreviewed

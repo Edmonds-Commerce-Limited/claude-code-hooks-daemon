@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/hooks.md
-fetched_at: '2026-12-17T01:13:23.536495+00:00'
+fetched_at: '2026-12-17T09:18:03.539029+00:00'
 fidelity: converted
-source_sha256: 7455f409c9fe7ea4c4ea45e7c31a17b0be836c81cefd4a70c94e34ddfd8c44a7
+source_sha256: 0edad4472e513e90681a9e11228f9bc0e38060dcee22a281f928d066868ae028
 licence: unreviewed
 stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -541,7 +541,7 @@ The equivalent shell form needs quoting to handle paths with spaces or special c
 }
 ```
 
-Both forms support the same [path placeholders](#reference-scripts-by-path), and both export them as the environment variables `CLAUDE_PROJECT_DIR`, `CLAUDE_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_DATA` on the spawned process, so a script can read `process.env.CLAUDE_PLUGIN_ROOT` regardless of how it was launched.
+Exec form and shell form support the same [path placeholders](#reference-scripts-by-path). In either form, your script can read the `CLAUDE_PROJECT_DIR` environment variable. A plugin's hook scripts can also read the `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` variables.
 
 Plugin hooks additionally substitute [`${user_config.*}`](https://code.claude.com/docs/en/plugins/manifest-reference#user-configuration) values, in exec form only: the value is substituted into `command` and into each `args` element as a plain string, so no shell re-parses it.
 

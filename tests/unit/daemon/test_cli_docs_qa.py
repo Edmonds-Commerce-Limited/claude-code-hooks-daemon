@@ -615,6 +615,26 @@ class TestFootprint:
         home = tmp_path / "home"
         home.mkdir()
         monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+    def test_user_scope_is_read_from_claude_config_dir(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # GitHub #799: user-scope instructions live in $CLAUDE_CONFIG_DIR when it is set.
+        root = _scaffold(tmp_path)
+        home_md = tmp_path / "home" / ".claude" / "CLAUDE.md"
+        home_md.parent.mkdir(parents=True)
+        home_md.write_text("home\n")
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "CLAUDE.md").write_text("config\n")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+
+        assert cmd_docs_qa(_args(root, footprint=True, json_output=True)) == 0
+        entries = json.loads(capsys.readouterr().out)["entries"]
+        user = [e["path"] for e in entries if e["role"] == "user-claude-md"]
+
+        assert user == [str((config / "CLAUDE.md").resolve())]
 
     def test_text_report_lists_files_versions_and_unmodelled(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

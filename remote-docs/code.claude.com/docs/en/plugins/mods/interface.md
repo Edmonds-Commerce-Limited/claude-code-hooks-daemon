@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/interface
-fetched_at: '2026-12-17T01:13:28.758608+00:00'
+fetched_at: '2026-12-17T09:18:10.047023+00:00'
 fidelity: converted
-source_sha256: 0b8e967ad233bbfe25830a7411814aac474fc45fd2aa4c365a2741157bac3c6c
+source_sha256: c4d1d653e0bb44757d12dbb3c021a8646b6ee4a672a65114be00a2b5e0dee733
 licence: unreviewed
 stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -420,7 +420,7 @@ The call doesn't always show a row, and a row can go away later, so handle these
 >
 > `$.theme.set` and `$.theme.clear` replace `$.ui.backdrop`, which Claude Code v2.1.319 removed. Change `$.ui.backdrop({ id: 'your-backdrop' })` to a `$.theme.set` call like the one in this section's example, and `$.ui.backdrop(undefined)` to `$.theme.clear()`, which removes any mod's backdrop.
 
-To put a backdrop behind the conversation in the Desktop app's Code tab, call [`$.theme.set`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-methods) with a `backdrop`, then draw the backdrop at the [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) render site. To take the backdrop off, call `$.theme.clear()`. The terminal doesn't draw one. `$.theme.set` and `$.theme.clear` require Claude Code v2.1.319 or later.
+To put a backdrop behind the conversation in the Desktop app's Code tab, call [`$.theme.set`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-methods) with a `backdrop`, then draw the backdrop at the [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) render site. To take the backdrop off, call `$.theme.clear()`. The terminal doesn't draw backdrops. `$.theme.set` and `$.theme.clear` require Claude Code v2.1.319 or later.
 
 This example requires Claude Code v2.1.323 or later, so [check your version](https://code.claude.com/docs/en/plugins/mods/overview.md#turn-mods-on-or-off) first. The mod sets a backdrop when the session starts, draws the backdrop, and adds a `/plain` command that takes the backdrop off:
 

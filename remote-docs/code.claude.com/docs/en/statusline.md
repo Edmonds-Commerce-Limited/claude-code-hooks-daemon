@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/statusline
-fetched_at: '2026-12-17T01:13:32.594554+00:00'
+fetched_at: '2026-12-17T09:18:15.172435+00:00'
 fidelity: converted
-source_sha256: 7b6067b36adbbff5b55ab955c46db2bc26d2f7081d091e745155e9b00320df7f
+source_sha256: 523cc34c16cd34617c2177e1f85f8bacebb9c796164fe862fb0c7e64c0dca410
 licence: unreviewed
 stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -161,7 +161,7 @@ Claude Code runs your script with [JSON session data](#available-data) on stdin 
 
 ### When the status line updates
 
-Your script runs once when a session starts, including when you resume one. After that, it runs again on update triggers, for example:
+Your script runs once when a session starts, including when you resume one. After that, Claude Code runs it again on update triggers such as these:
 
 * A new assistant message arrives
 * `/compact` finishes

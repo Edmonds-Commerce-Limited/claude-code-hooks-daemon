@@ -308,3 +308,14 @@ releases:
       improvements"). Adopt and conflict rows are ledger N979 and N980. The
       hook contract is still audited at 2.1.296, so 2.1.351 is not recorded
       as the tested version.
+  v3.80.4:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-17"
+    reviewed_through: "2.1.351"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261217-claude-code-review-v3.80.4.md
+    note: >-
+      The release host still runs Claude Code 2.1.351 (`claude --version` on
+      2026-12-17), the version v3.80.3 reviewed through, so this release has
+      no new interval to review. The hook contract is still audited at
+      2.1.296, so 2.1.351 is not recorded as the tested version.

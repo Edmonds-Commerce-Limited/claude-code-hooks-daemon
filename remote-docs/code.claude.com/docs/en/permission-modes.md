@@ -1,8 +1,8 @@
 ---
 source_url: https://code.claude.com/docs/en/permission-modes.md
-fetched_at: '2026-12-17T01:13:24.670840+00:00'
+fetched_at: '2026-12-17T09:18:04.745393+00:00'
 fidelity: converted
-source_sha256: a979571b8eda4b8d0899629f65c60bb175fc61d2fab2d3b3e48b24ef073fa020
+source_sha256: da15ddd96fc1cfae3afad82c194687fd097607965fc4ed1ac3074fe468ee2cd3
 licence: unreviewed
 stale_after: '2027-03-17'
 fetch_method: agent-browser-lite-headless (accept-markdown)
@@ -60,7 +60,7 @@ Claude Code doesn't auto-approve the following in any mode, including `bypassPer
 * Subscriptions to [MCP events](https://code.claude.com/docs/en/mcp.md#mcp-events)
 * Reads outside the working directories while the [`permissions.blockReadsOutsideWorkingDirectories`](https://code.claude.com/docs/en/settings-reference#permissions-blockreadsoutsideworkingdirectories) setting is on: recognized file-reading Bash commands, such as `cat`, prompt even in `bypassPermissions` mode. An [unsandboxed retry](https://code.claude.com/docs/en/sandbox-setup.md#the-unsandboxed-retry-escape-hatch) can prompt too. Requires Claude Code v2.1.257 or later.
 
-  A command the shell parser can't trace, such as one that changes directory more than once or runs a subshell, prompts the same way even when it names no outside path. This prompt doesn't apply when the command runs in the [sandbox](https://code.claude.com/docs/en/sandboxing.md) and the sandbox enforces the block.
+  A command that the shell parser can't trace, such as one that changes directory more than once or runs a subshell, triggers a permission prompt the same way. That includes commands that name only paths inside your working directories. This permission prompt doesn't apply when the command runs in the [sandbox](https://code.claude.com/docs/en/sandboxing.md) and the sandbox enforces the block.
 
   In auto mode, the [classifier](#how-the-classifier-evaluates-actions) can review file-reading and untraceable commands instead of prompting you. Which ones it reviews depends on your connection and on [server-side review](#server-side-classifier-review):
 
@@ -262,8 +262,6 @@ Each interface has its own control for switching permission modes during a sessi
 >
 > * **Auto**: if it's grayed out or missing, check the model, your Desktop version, and your organization's settings against [Auto mode availability](https://code.claude.com/docs/en/desktop.md#auto-mode-availability).
 > * **Bypass permissions**: requires the **Allow bypass permissions mode** toggle in Desktop settings on Pro, Max, and Ultra plans; on Team and Enterprise plans, organization policy controls it instead
->
-> If the prompt box's **+** menu has a **Permission mode** option, switch modes with that option.
 >
 > Cowork has its own permission modes. See the [Cowork docs](https://claude.com/docs/cowork/overview).
 >

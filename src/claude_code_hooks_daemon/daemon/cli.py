@@ -11296,6 +11296,7 @@ def _docs_qa_footprint(args: argparse.Namespace, project_root: Path, config: Con
         documentation_enabled=config.documentation.enabled,
         vendor_scopes=ProjectRegistry.from_config(config, project_root).vendor_scopes(),
         exclude_paths=config.daemon.exclude_paths,
+        config_dir=claude_config_dir(),
     )
     if getattr(args, "json_output", False):
         print(json.dumps(footprint.to_dict(), indent=2))
