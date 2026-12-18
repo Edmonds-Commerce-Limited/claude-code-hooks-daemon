@@ -652,6 +652,11 @@ def _verdict_hold(
         return "the project config could not be read, so no scratch verdict was read"
     config = config.model_copy(update={"scratch": scratch})
     moment = now if now is not None else _now()
+    # Liveness is judged by the disposal itself at the delete (:func:`live_refusal`), from
+    # the readable process map. The verdict is read from that same map, so an own-uid
+    # process a non-root host cannot read does not turn every due entry STUCK.
+    from claude_code_hooks_daemon.core.worktree_reaping import default_process_cwds
+
     sources = ScratchSources(
         repo=worktree,
         config=config,
@@ -660,7 +665,7 @@ def _verdict_hold(
         scandir=os.scandir,
         wall_clock=lambda: moment,
         budget_clock=time.monotonic,
-        process_cwds=process_cwds,
+        process_cwds=process_cwds or default_process_cwds,
         git_runner=run_fn,
         store_checkout=main,
         extra_background=(get_untracked_dir(main) / "background-processes.jsonl",),

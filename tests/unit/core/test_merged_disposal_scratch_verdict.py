@@ -127,6 +127,28 @@ def test_a_classification_that_raises_keeps_the_scratch_and_does_not_propagate(
     assert "classification failed (RuntimeError)" in keeper
 
 
+def test_an_unreadable_process_does_not_make_a_disposable_entry_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-root host lists own-uid processes it cannot read (CI does): liveness is the
+    disposal's own check at the delete, so the verdict must not turn into STUCK for them."""
+    import dataclasses
+
+    from claude_code_hooks_daemon.core import scratch_liveness
+
+    real = scratch_liveness.read_process_cwds
+
+    def with_unreadable(**kwargs: object) -> scratch_liveness.ProcessCwdReading:
+        return dataclasses.replace(real(**kwargs), unreadable=(999_999,))
+
+    monkeypatch.setattr(scratch_liveness, "read_process_cwds", with_unreadable)
+    wt = _worktree(tmp_path)
+    _scratch_file(wt, "old.log", "noise\n")
+    assert scratch_keeper(wt, _CONFIG, _later()) is None
+    assert _disposable(wt) is True
+    assert _run(wt, tmp_path).deleted is True
+
+
 def test_a_disposable_entry_is_still_deleted(tmp_path: Path) -> None:
     wt = _worktree(tmp_path)
     _scratch_file(wt, "old.log", "noise\n")
