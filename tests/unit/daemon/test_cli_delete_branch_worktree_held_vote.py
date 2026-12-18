@@ -10,6 +10,7 @@ the worktree back on its branch.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import subprocess
 import sys
@@ -42,6 +43,26 @@ def project(repo: Path) -> Path:
 @pytest.fixture
 def store(project: Path, config: BranchRejectConfig) -> RejectStore:
     return RejectStore(project / config.state_dir)
+
+
+@pytest.fixture(autouse=True)
+def readable_process_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real process table, minus the processes the test runner cannot read.
+
+    The in-use judgement counts an unreadable process as one that may sit in the holder,
+    so as a non-root user (CI's runner) every holder read as in use and every delete
+    here was refused. Root reads everything. These tests are about the voted delete, so
+    the reading keeps every real working directory (``_process_in``'s child still holds
+    its worktree) and drops only the unreadable pids, which depend on who runs pytest.
+    """
+    from claude_code_hooks_daemon.core import scratch_liveness
+
+    real = scratch_liveness.read_process_cwds
+
+    def readable(**kwargs: Any) -> scratch_liveness.ProcessCwdReading:
+        return dataclasses.replace(real(**kwargs), unreadable=())
+
+    monkeypatch.setattr(scratch_liveness, "read_process_cwds", readable)
 
 
 @pytest.fixture
