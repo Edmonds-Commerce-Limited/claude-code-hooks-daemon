@@ -631,7 +631,8 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
             Problem(
                 KeepReason.UNMERGED,
                 f"commit {sha} is held only by its HEAD reflog, which is deleted with the "
-                f"worktree: run `git branch <name> {sha}` in it so a ref holds it",
+                f"worktree: run `git branch <name> {sha}` in it so a ref holds it (the branch "
+                "guard admits that as a rescue, whatever the pools hold)",
             )
         )
 
@@ -954,7 +955,10 @@ def collect_worktree_states(
                 # holder, so a reflog-only commit below it reads as held, but <base>..HEAD
                 # (ahead) still sees it; the reflog check catches what HEAD has left.
                 reflog_unheld=(
-                    unheld_reflog_commit(lambda *argv, at=path: run_fn(at, *argv))
+                    unheld_reflog_commit(
+                        lambda *argv, at=path: run_fn(at, *argv),
+                        landed_on=[judged_base] if judged_base is not None else [],
+                    )
                     if entry.branch is None
                     else ""
                 ),

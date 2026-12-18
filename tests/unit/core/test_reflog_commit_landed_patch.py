@@ -1,0 +1,89 @@
+"""A commit only a HEAD reflog holds is saved when its patch is already on the default (#832).
+
+The stop guard and worktree-reap flag a reflog-only commit and advise a branch for it. A
+commit whose patch-id is already on the default branch or a declared integration line
+holds nothing a removal would lose, so neither flags it and neither gives that advice.
+Each test first proves the commit IS flagged while its patch is unique, then lands the
+same patch on the default through a cherry-pick (a different commit, the same patch-id).
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_inventory import build_inventory
+from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopFinding, judge_stop
+from claude_code_hooks_daemon.core.worktree_reaping import collect_worktree_states
+
+
+def git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=60
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def detached(tmp_path: Path) -> tuple[Path, Path, str]:
+    """A detached worktree whose HEAD reflog alone holds a commit of unique work."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "commit.gpgsign", "false")
+    (repo / "f.txt").write_text("base\n")
+    git(repo, "add", "f.txt")
+    git(repo, "commit", "-q", "-m", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    tree = repo / "untracked" / "worktrees" / "det"
+    git(repo, "worktree", "add", "-q", "--detach", str(tree), base)
+    (tree / "work.txt").write_text("work\n")
+    git(tree, "add", "work.txt")
+    git(tree, "commit", "-q", "-m", "work")
+    lost = git(tree, "rev-parse", "HEAD")
+    git(tree, "checkout", "-q", "--detach", base)
+    return repo, tree, lost
+
+
+def _land_the_patch(repo: Path, commit: str) -> None:
+    """Land ``commit``'s patch on main as a DIFFERENT commit (main moves first, so the
+    cherry-pick cannot reproduce the same object)."""
+    git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated work on main")
+    git(repo, "cherry-pick", commit)
+    assert git(repo, "rev-parse", "HEAD") != commit
+
+
+def _flagged(repo: Path) -> list[StopFinding]:
+    config = BranchesConfig(default="main")
+    judgement = judge_stop(
+        repo, build_inventory(repo, config), config, session_id="s-landed", agent_id=None
+    )
+    return [f for f in judgement.findings if f.check == StopCheck.DETACHED_REFLOG_ONLY]
+
+
+def _unheld(repo: Path, tree: Path) -> str | None:
+    states = collect_worktree_states(repo, "main")
+    return next(item for item in states if item.path.resolve() == tree.resolve()).reflog_unheld
+
+
+def test_the_stop_guard_does_not_flag_a_commit_whose_patch_is_on_the_default(
+    detached: tuple[Path, Path, str],
+) -> None:
+    repo, _, lost = detached
+    assert [f.tip for f in _flagged(repo)] == [lost]
+    _land_the_patch(repo, lost)
+    assert _flagged(repo) == []
+
+
+def test_worktree_reap_does_not_keep_a_commit_whose_patch_is_on_the_base(
+    detached: tuple[Path, Path, str],
+) -> None:
+    repo, tree, lost = detached
+    assert _unheld(repo, tree) == lost
+    _land_the_patch(repo, lost)
+    assert _unheld(repo, tree) == ""
