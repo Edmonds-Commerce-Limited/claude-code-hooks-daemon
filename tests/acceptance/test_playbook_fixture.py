@@ -182,6 +182,20 @@ class TestThePrivateDaemonIsControlledInItsOwnEnvironment:
                 raise ValueError("body failed")
         assert any("exited 3" in note for note in caught.value.__notes__)
 
+    @pytest.mark.parametrize("variable", ["TEAMCHAT_RUNTIME", "TEAMCHAT_KIT"])
+    def test_a_teamchat_seat_of_the_running_session_does_not_reach_the_probes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+    ) -> None:
+        """A probe is judged as a session with no team, whoever runs the suite.
+
+        The wrapper stamps these variables onto every payload, so a suite run
+        from a teamchat seat made every probe a seat session: the seat denies
+        (GitHub #843) then answered ahead of the handler each probe declares.
+        """
+        monkeypatch.setenv(variable, "/run/teamchat/session")
+        assert variable not in PrivateDaemon(socket_path=tmp_path / "d.sock").wrapper_env()
+        assert variable not in playbook_fixture._daemon_env(REPO_ROOT / "src")
+
     @staticmethod
     def _fake_daemon_control(monkeypatch: pytest.MonkeyPatch, *, stop_exit: int) -> None:
         """A start that does nothing, an always-listening socket, and a stop that exits ``stop_exit``."""
