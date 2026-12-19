@@ -2471,6 +2471,11 @@ class _GlobExpansionGate:
         self._resolved = False
         self._unsent: set[str] | None = None
         self._sent_resolved = False
+        # The command's words with quoted text, then with literal glob characters,
+        # masked: each built once, since a long command asks about every word.
+        self._unquoted: set[str] | None = None
+        self._globs_expanded: set[str] | None = None
+        self._globs_resolved = False
 
     def is_sent_text(self, token: str) -> bool:
         """True only when ``token`` occurs solely inside text a sender prints or posts (N757).
@@ -2502,9 +2507,16 @@ class _GlobExpansionGate:
         one, and the ``?`` of a special parameter (``$?``): GitHub #938.
         """
         if f"'{token}'" in self._command or f'"{token}"' in self._command:
-            if token not in set(self._tokenise(mask_quoted(self._command, keep_double=False))):
+            if self._unquoted is None:
+                self._unquoted = set(self._tokenise(mask_quoted(self._command, keep_double=False)))
+            if token not in self._unquoted:
                 return True
-        return token not in set(self._tokenise(unexpanded_globs_masked(self._command)))
+        if not self._globs_resolved:
+            view = unexpanded_globs_masked(self._command)
+            if view != self._command:
+                self._globs_expanded = set(self._tokenise(view))
+            self._globs_resolved = True
+        return self._globs_expanded is not None and token not in self._globs_expanded
 
 
 #: A special parameter whose name is a glob character (``$?``, ``$*``): never a pathname glob.
