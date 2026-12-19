@@ -1131,12 +1131,39 @@ class RejectRoute:
 # --- the inventory -------------------------------------------------------------------
 
 
-def compute_inventory(repo: Path, branch: str, default_ref: str, *, remote: str = "") -> Inventory:
+def _also_resolved(repo: Path, also: Sequence[str], base: str) -> list[str]:
+    """The SHAs of the extra bases in ``also`` that resolve, without ``base`` or repeats.
+
+    A ref that does not resolve (a line not yet fetched, a remote with no copy of the
+    default) is skipped: it holds nothing the branch could be measured against.
+    """
+    shas: list[str] = []
+    for ref in also:
+        answer = run_git(
+            repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", timeout=_git_budget()
+        )
+        sha = answer.stdout.strip() if answer.returncode == 0 else ""
+        if sha and sha != base and sha not in shas:
+            shas.append(sha)
+    return shas
+
+
+def compute_inventory(
+    repo: Path,
+    branch: str,
+    default_ref: str,
+    *,
+    remote: str = "",
+    also: Sequence[str] = (),
+) -> Inventory:
     """The unique commits (merges included) and content-unique paths of ``branch``.
 
-    Measured against ``default_ref`` only (DESIGN.md section 2). ``remote`` names the
-    scope (:func:`subject_ref`). Every git failure raises RejectError: a failed walk
-    must never read as an empty inventory.
+    Measured against ``default_ref`` and every extra base in ``also`` (GitHub #908,
+    #809, #872): the fetched remote default and the declared integration lines. A
+    commit is listed only when it is on none of them and patch-equivalent to nothing
+    on any of them; a path only when its content is reachable from none of them.
+    ``remote`` names the scope (:func:`subject_ref`). Every git failure raises
+    RejectError: a failed walk must never read as an empty inventory.
     """
     from claude_code_hooks_daemon.daemon import branch_safety
 
@@ -1144,18 +1171,27 @@ def compute_inventory(repo: Path, branch: str, default_ref: str, *, remote: str 
     default = _full_ref(default_ref)
     tip = _resolve(repo, tip_ref)
     base = _resolve(repo, default)
-    unique = branch_safety.cherry_unique_shas(repo, base, tip, timeout=_git_budget())
-    if unique is None:
-        raise RejectError(f"git cherry {default} {tip_ref} failed")
-    merges = _git_out(repo, "rev-list", "--merges", f"{base}..{tip}").split()
+    if not base:
+        raise RejectError(f"{default} does not resolve to a commit")
+    bases = [base, *_also_resolved(repo, also, base)]
+    unique_sets: list[set[str]] = []
+    for each in bases:
+        found = branch_safety.cherry_unique_shas(repo, each, tip, timeout=_git_budget())
+        if found is None:
+            raise RejectError(f"git cherry {each} {tip_ref} failed")
+        unique_sets.append(set(found))
+    unique = set.intersection(*unique_sets)
+    merges = _git_out(repo, "rev-list", "--merges", tip, "--not", *bases).split()
     top = empty_top_run(repo, tip, base, timeout=_git_budget())
     if top is None:
         raise RejectError(f"the empty-commit walk of {tip_ref} against {default} failed")
     # The delete decision drops empty-tree commits at the top before it judges anything,
     # so they are not among what remains.
-    unique = [sha for sha in unique if sha not in top.dropped]
+    unique = {sha for sha in unique if sha not in top.dropped}
     try:
-        reachable = branch_safety.reachable_object_shas(repo, base)
+        reachable: set[str] = set()
+        for each in bases:
+            reachable |= branch_safety.reachable_object_shas(repo, each)
         paths = branch_safety.content_unique_paths_of(repo, tip, reachable)
     except Exception as exc:
         raise RejectError(f"the content walk of {tip_ref} failed: {exc}") from exc
