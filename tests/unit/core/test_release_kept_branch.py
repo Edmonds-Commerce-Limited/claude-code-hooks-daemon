@@ -11,16 +11,21 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.branch_cleanup import (
     dispose_proven_leftovers,
     release_kept_branch,
     removal_blockers,
 )
+from claude_code_hooks_daemon.core.branch_delete_decision import DeleteDecision
+from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport
 
 _ELSEWHERE = {1: Path("/")}
 
@@ -99,6 +104,15 @@ class TestAKeptMergedWorktreeIsDetached:
         assert (s.worktree / ".venv" / "lib" / "x.py").read_text(encoding="utf-8") == "x\n"
         assert (s.worktree / "topic.txt").exists()
 
+    def test_merged_into_a_pushed_declared_line_is_detached_too(self, tmp_path: Path) -> None:
+        """A merge into a declared integration line finishes the branch (owner ruling Q33)."""
+        s = _Setup(tmp_path, merge_into="release/x")
+        note = s.release()
+        assert note is not None and "topic" in note
+        assert _git(s.worktree, "rev-parse", "HEAD") == s.tip
+        assert s.branches() == ""
+        assert (s.worktree / ".venv" / "lib" / "x.py").read_text(encoding="utf-8") == "x\n"
+
     def test_the_report_carries_the_one_command_that_removes_it(self, tmp_path: Path) -> None:
         s = _Setup(tmp_path, merge_into="main")
         note = s.release()
@@ -123,6 +137,72 @@ class TestAKeptMergedWorktreeIsDetached:
         assert held is not None
         assert s.branches() == ""
         assert _git(s.worktree, "rev-parse", "HEAD") == s.tip
+
+
+class TestAFailureAfterTheDetachPutsTheWorktreeBack:
+    """Every failure after the detach re-attaches the worktree and says so (GitHub #833)."""
+
+    def _on_topic(self, s: _Setup) -> None:
+        assert _git(s.worktree, "symbolic-ref", "-q", "HEAD") == "refs/heads/topic"
+        assert s.branches() != ""
+        assert _git(s.worktree, "rev-parse", "HEAD") == s.tip
+
+    def test_a_failed_recheck_puts_it_back_and_reports_the_reason(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        s = _Setup(tmp_path, merge_into="main")
+        real = branch_cleanup.decide_local_batch
+        calls: list[int] = []
+
+        def refuses_the_second_time(*args: Any, **kwargs: Any) -> dict[str, DeleteDecision]:
+            calls.append(1)
+            decisions = real(*args, **kwargs)
+            if len(calls) == 1:
+                return decisions
+            return {k: replace(v, allowed=False) for k, v in decisions.items()}
+
+        monkeypatch.setattr(branch_cleanup, "decide_local_batch", refuses_the_second_time)
+        note = s.release()
+        assert note is not None
+        assert "changed after it, so nothing was deleted" in note
+        assert "was put back on topic" in note
+        self._on_topic(s)
+
+    def test_a_refused_delete_puts_it_back_and_reports_the_blockers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        s = _Setup(tmp_path, merge_into="main")
+        monkeypatch.setattr(
+            branch_cleanup,
+            "delete_decided",
+            lambda *_a: DeletionReport(refused=True, blockers=("git said no",)),
+        )
+        note = s.release()
+        assert note is not None
+        assert "branch topic kept: git said no" in note
+        assert "was put back on topic" in note
+        self._on_topic(s)
+
+    def test_a_failed_undo_is_in_the_report(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        s = _Setup(tmp_path, merge_into="main")
+
+        def moves_on(*_a: Any) -> DeletionReport:
+            _git(s.worktree, "commit", "-q", "--allow-empty", "-m", "made while detached")
+            return DeletionReport(refused=True, blockers=("git said no",))
+
+        monkeypatch.setattr(branch_cleanup, "delete_decided", moves_on)
+        note = s.release()
+        assert note is not None
+        assert "git said no" in note
+        assert "moved on after the detach, so it was left as it is" in note
+        assert (
+            subprocess.run(
+                ["git", "-C", str(s.worktree), "symbolic-ref", "-q", "HEAD"], capture_output=True
+            ).returncode
+            == 1
+        )
 
 
 class TestNothingIsTouchedWhenAProofFails:
@@ -158,8 +238,9 @@ class TestNothingIsTouchedWhenAProofFails:
         assert s.release() is None
         self._untouched(s)
 
-    def test_merged_only_into_an_integration_line(self, tmp_path: Path) -> None:
+    def test_merged_only_into_an_undeclared_line(self, tmp_path: Path) -> None:
         s = _Setup(tmp_path, merge_into="release/x")
+        s.config = BranchesConfig()
         assert s.release() is None
         self._untouched(s)
 

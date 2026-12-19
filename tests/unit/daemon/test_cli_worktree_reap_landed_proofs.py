@@ -59,7 +59,7 @@ def _worktree(tree: ScratchTree) -> Path:
 
 
 def _write_scratch(tree: ScratchTree) -> None:
-    note = _worktree(tree) / "untracked" / "scratch" / "notes.md"
+    note = _worktree(tree) / "untracked" / "scratch" / "notes.log"
     note.parent.mkdir(parents=True)
     note.write_text("notes\n", encoding="utf-8")
 
@@ -103,7 +103,7 @@ class TestPatchEquivalentBranch:
 
         out = capsys.readouterr().out
         assert rc == 1, out
-        assert (_worktree(tree) / "untracked" / "scratch" / "notes.md").exists(), out
+        assert (_worktree(tree) / "untracked" / "scratch" / "notes.log").exists(), out
         assert _branch_exists(tree), out
         assert "not proven merged" in out, out
 
@@ -119,7 +119,7 @@ class TestPatchEquivalentBranch:
         out = capsys.readouterr().out
         assert rc == 1, out
         assert _worktree(tree).exists()
-        assert (_worktree(tree) / "untracked" / "scratch" / "notes.md").exists()
+        assert (_worktree(tree) / "untracked" / "scratch" / "notes.log").exists()
         assert _branch_exists(tree)
         assert "KEEP" in out
 

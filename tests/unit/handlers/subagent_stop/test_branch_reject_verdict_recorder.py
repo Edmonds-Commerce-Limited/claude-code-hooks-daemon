@@ -85,7 +85,6 @@ def _requested(root: Path) -> tuple[RejectRequest, str]:
         default_sha=DEFAULT,
         commits=((SHA_A, "subject"),),
         paths=("src/feature.py",),
-        keep_reasons=(),
         reasons="superseded by the merged rewrite",
     )
     request = RejectRequest(

@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess  # nosec B404 - argv only, never a shell
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -66,7 +67,18 @@ FUTURE_SKEW_MS: Final = 5 * 60 * 1000
 _RELEASE_WORD: Final = "/release"
 _BUMPS: Final = frozenset({"major", "minor", "patch"})
 _MODES: Final = frozenset({"accept-wip", "hotfix"})
+#: The release skill's own default, the same as giving no bump (N975).
+_AUTO: Final = "auto"
+#: The only characters a word after the arguments may be made of (N976). Any other
+#: symbol or emoji can ask, as "?" does; a false refusal costs one message.
+_SEPARATORS: Final = frozenset(".,;:!-\u2013\u2014")
 _VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+#: A version missing its patch number: the refusal suggests the `.0` release (N964).
+_PARTIAL_VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+$")
+#: A word that starts like a dotted version ("1.2", "3.0.0,", "1.2.3x"), after normalising.
+_DOTTED_NUMBER: Final = re.compile(r"^\d+\.\d")
+#: Edits within which an unrecognised word is taken as a misspelt argument (N964).
+_NEAR_MISS_EDITS: Final = 2
 #: Bumps a hotfix may not take: invoke.sh refuses them, so the parser does too.
 _NOT_HOTFIX_BUMPS: Final = frozenset({"major", "minor"})
 _INVOKE_PREFIX: Final = "bash .claude/skills/release/invoke.sh"
@@ -161,8 +173,9 @@ _LINE_TO_SEND: Final = (
 def _parse_release_line(line: str) -> list[str]:
     """The arguments of one line that starts with the ``/release`` word.
 
-    An optional bump (major, minor, patch or X.Y.Z) then an optional mode
-    (accept-wip or hotfix); punctuation may follow, a word may not.
+    An optional bump (major, minor, patch, X.Y.Z, or "auto" for none) then an
+    optional mode (accept-wip or hotfix); separator punctuation may follow, but
+    not a word, nor a symbol or emoji, which can ask as "?" does (N976).
 
     Raises:
         ReleaseAuthoriseError: On a word after the arguments, or a hotfix that is
@@ -170,19 +183,87 @@ def _parse_release_line(line: str) -> list[str]:
     """
     rest = line.split()[1:]
     args: list[str] = []
-    if rest and (rest[0] in _BUMPS or _VERSION.match(rest[0])):
+    if rest and rest[0] == _AUTO:
+        rest.pop(0)
+    elif rest and (rest[0] in _BUMPS or _VERSION.match(rest[0])):
         args.append(rest.pop(0))
     if rest and rest[0] in _MODES:
         args.append(rest.pop(0))
     if "hotfix" in args and _NOT_HOTFIX_BUMPS.intersection(args):
         raise InvalidReleaseLine("refused: a hotfix is a patch release, not major or minor")
-    for token in rest:
+    for position, token in enumerate(rest):
         if any(char.isalnum() for char in token) or "?" in token:
+            last = position == len(rest) - 1
+            hint = _closest_line_hint(args, token) if last else ""
             raise ReleaseAuthoriseError(
-                f"refused: unrecognised word {token!r} after /release "
+                f"refused: unrecognised word {token!r} after /release{hint} "
                 f"(commentary belongs on its own line; {_LINE_TO_SEND})"
             )
+        if not set(token) <= _SEPARATORS:
+            line_meant = " ".join([_RELEASE_WORD, *args])
+            raise ReleaseAuthoriseError(
+                f"refused: {token!r} after /release is not punctuation the line accepts; "
+                f"a symbol or emoji can ask, as '?' does, so send {line_meant!r} "
+                f"(commentary belongs on its own line)"
+            )
     return args
+
+
+def _edit_distance(left: str, right: str) -> int:
+    """The Levenshtein distance between two short words."""
+    previous = list(range(len(right) + 1))
+    for row, left_char in enumerate(left, start=1):
+        current = [row]
+        for column, right_char in enumerate(right, start=1):
+            current.append(
+                min(
+                    previous[column] + 1,
+                    current[column - 1] + 1,
+                    previous[column - 1] + (left_char != right_char),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _nearest_argument(word: str) -> str | None:
+    """The one bump or mode within the near-miss distance of ``word``; None when none or tied."""
+    scored = sorted((_edit_distance(word, name), name) for name in _BUMPS | _MODES | {_AUTO})
+    best, name = scored[0]
+    if best > _NEAR_MISS_EDITS or (len(scored) > 1 and scored[1][0] == best):
+        return None
+    return name
+
+
+def _closest_line_hint(args: list[str], token: str) -> str:
+    """``; did you mean '/release ...'?`` for a near-miss argument, else "" (N964).
+
+    A hint only: the line is refused either way. No guess is offered for a second
+    bump or mode, for a word far from every argument, or when the guess would be a
+    line the parser refuses (a hotfix that is not a patch).
+    """
+    word = token.lower()
+    bump = next((arg for arg in args if arg in _BUMPS or _VERSION.match(arg)), None)
+    mode = next((arg for arg in args if arg in _MODES), None)
+    guess = f"{word}.0" if _PARTIAL_VERSION.match(word) else _nearest_argument(word)
+    if guess is None:
+        return ""
+    if guess == _AUTO:
+        if bump is not None:
+            return ""
+        bump = guess
+    elif guess in _MODES:
+        if mode is not None:
+            return ""
+        mode = guess
+    else:
+        if bump is not None:
+            return ""
+        bump = guess
+    if mode == "hotfix" and bump in _NOT_HOTFIX_BUMPS:
+        return ""
+    line = " ".join([_RELEASE_WORD, *(part for part in (bump, mode) if part)])
+    return f"; did you mean {line!r}?"
 
 
 def _release_lines(text: str) -> list[str]:
@@ -223,6 +304,55 @@ def _refuse_held_paste(text: str, line: str) -> None:
         )
 
 
+def _asks_for_a_release(line: str) -> bool:
+    """Whether a refused ``/release`` line still asks for a release, so it is not commentary.
+
+    It does when the word after ``/release`` is an argument, a near miss of one, a
+    version-shaped word ("3.0.0,", "v1.2.3", "1.2.3x", "=1.2.3"), a bare number alone
+    on the line ("/release 3"), a symbol standing where an argument goes, or the first
+    half of a mode split by a space ("accept wip"). A line whose first word is prose
+    ("/release the next minor"), or a number that starts a sentence ("/release 2 things
+    to note", "/release 3rd party"), is commentary.
+    """
+    words = line.split()[1:]
+    if not words:
+        return False
+    first = words[0]
+    if not any(char.isalnum() for char in first):
+        return True
+    word = _argument_core(first)
+    if _DOTTED_NUMBER.match(word) or (word.isdigit() and len(words) == 1):
+        return True
+    if _names_an_argument(word):
+        return True
+    return len(words) > 1 and _names_an_argument(f"{word}-{_argument_core(words[1])}")
+
+
+def _argument_core(word: str) -> str:
+    """``word`` NFKC-normalised and lower-cased, with no punctuation at either end and no ``v`` before a digit.
+
+    "3.0.0,", "=1.2.3", "v1.2.3" and full-width "\uff11.\uff12.\uff13" then read as the
+    versions they name, and "major," as "major".
+    """
+    normal = unicodedata.normalize("NFKC", word)
+    start, end = 0, len(normal)
+    while start < end and not normal[start].isalnum():
+        start += 1
+    while end > start and not normal[end - 1].isalnum():
+        end -= 1
+    core = normal[start:end].lower()
+    if core[:1] == "v" and core[1:2].isdigit():
+        return core[1:]
+    return core
+
+
+def _names_an_argument(word: str) -> bool:
+    """Whether ``word`` is a bump, a mode, "auto", or a near miss of one."""
+    if word in _BUMPS or word in _MODES or word == _AUTO or _VERSION.match(word):
+        return True
+    return bool(_PARTIAL_VERSION.match(word)) or _nearest_argument(word) is not None
+
+
 def parse_release_args(text: str) -> list[str]:
     """The ``/release`` arguments a human's message carries (#646 part A).
 
@@ -231,7 +361,9 @@ def parse_release_args(text: str) -> list[str]:
     never counts, so a quoted command cannot authorise. A ``/release`` line with
     words after its arguments is prose and is passed over, but a line whose
     arguments are themselves invalid (a hotfix that is not a patch) refuses the
-    message. Two parseable lines asking for different releases refuse it too.
+    message. Two parseable lines asking for different releases refuse it too, and so
+    does a refused line that still asks for a release (:func:`_asks_for_a_release`)
+    beside one that parses: the message then names no single release.
 
     Raises:
         ReleaseAuthoriseError: When no line authorises, a line is invalid, or two
@@ -239,6 +371,7 @@ def parse_release_args(text: str) -> list[str]:
     """
     parsed: list[tuple[str, list[str]]] = []
     errors: list[ReleaseAuthoriseError] = []
+    refused_requests: list[str] = []
     for line in _release_lines(text):
         try:
             parsed.append((line.strip(), _parse_release_line(line)))
@@ -246,11 +379,18 @@ def parse_release_args(text: str) -> list[str]:
             raise
         except ReleaseAuthoriseError as exc:
             errors.append(exc)
+            if _asks_for_a_release(line):
+                refused_requests.append(line.strip())
     if not parsed:
         if errors:
             raise errors[0]
         raise ReleaseAuthoriseError(f"refused: no line starts with /release ({_LINE_TO_SEND})")
     first_line, args = parsed[0]
+    if refused_requests:
+        raise ReleaseAuthoriseError(
+            f"refused: {refused_requests[0]!r} asks for a release but was refused, so beside "
+            f"{first_line!r} the message names no single release; send one line"
+        )
     for line, other in parsed[1:]:
         if other != args:
             raise ReleaseAuthoriseError(

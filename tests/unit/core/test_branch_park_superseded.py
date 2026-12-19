@@ -106,6 +106,22 @@ class TestSupersededReason:
         park_branch(repo, "old", reason="superseded", remote="origin", superseded_by="newer")
         assert "Parked-Reason: superseded" in _git(repo, "log", "-1", "--format=%B", "old")
 
+    def test_a_generic_empty_commit_above_the_superseding_ref_is_accepted(self, repo: Path) -> None:
+        _git(repo, "checkout", "-q", "old")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "start over")
+        _git(repo, "checkout", "-q", "main")
+        park_branch(repo, "old", reason="superseded", remote="origin", superseded_by="newer")
+        assert "Parked-Reason: superseded" in _git(repo, "log", "-1", "--format=%B", "old")
+
+    def test_a_content_commit_above_the_superseding_ref_is_refused(self, repo: Path) -> None:
+        _git(repo, "checkout", "-q", "old")
+        _commit(repo, "extra")
+        _git(repo, "checkout", "-q", "main")
+        before = _git(repo, "rev-parse", "old")
+        with pytest.raises(BranchParkError, match="not contained in newer"):
+            park_branch(repo, "old", reason="superseded", remote="origin", superseded_by="newer")
+        assert _git(repo, "rev-parse", "old") == before
+
     def test_a_reason_that_does_not_claim_supersession_needs_no_ref(self, repo: Path) -> None:
         park_branch(repo, "old", reason="waiting for review", remote="origin")
         assert "Parked-Reason: waiting for review" in _git(repo, "log", "-1", "--format=%B", "old")

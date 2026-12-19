@@ -1,0 +1,17 @@
+# Added at the v3.80.5 release documentation review (Step 7): issue #857 changed
+# what the scratch sweep deletes, which a project's own docs are likely to assert.
+version: "3.80.5"
+
+truth_changes:
+  - topic: scratch-sweep
+    id: scratch-sweep-keeps-unproven
+    was: >
+      The scratch sweep (`housekeeping --run scratch-sweep-apply` and the
+      automatic branch-hygiene run) deletes every due scratch entry, and a
+      tracked file that names an entry does not keep it.
+    now: >
+      The scratch sweep deletes only due entries judged DISPOSABLE. An
+      UNCERTAIN entry (no no-value proof covers it) or a REFERENCED one (a
+      tracked file names it) is kept and reported with its verdict and reason.
+      The scratch cap guard does not count such entries as space the sweep can
+      free.

@@ -680,7 +680,6 @@ class TestRemovalVoteDispatchOverTheCap:
             default_sha="2" * 40,
             commits=(("3" * 40, "add feature"),),
             paths=("src/feature.py",),
-            keep_reasons=(),
             reasons="superseded by the merged rewrite",
         )
         RejectStore(repo / BranchesConfig().reject.state_dir).write_request(
@@ -732,8 +731,8 @@ class TestRemovalVoteDispatchOverTheCap:
         _nonce, prompt = self._request(vote_repo)
         stale = prompt.replace(_nonce, new_id())
         event = self._dispatch(vote_repo, stale, REVIEWER_AGENT_TYPE)
-        assert handler.matches(event) is True
-        assert handler.handle(event).decision == Decision.DENY
+        # The cap never judges the vote's agents; the reject dispatch gate refuses the call.
+        assert handler.matches(event) is False
 
     def test_a_dispatched_nonce_is_refused_over_the_cap(
         self, handler: BranchCreationGuardHandler, vote_repo: Path
@@ -743,8 +742,7 @@ class TestRemovalVoteDispatchOverTheCap:
             DispatchRecord(nonce=nonce, session_id="s0", tool_use_id="t0", agent_id="")
         )
         event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
-        assert handler.matches(event) is True
-        assert handler.handle(event).decision == Decision.DENY
+        assert handler.matches(event) is False
 
     def test_the_prompt_under_another_type_is_refused_over_the_cap(
         self, handler: BranchCreationGuardHandler, vote_repo: Path
@@ -773,13 +771,12 @@ class TestRemovalVoteDispatchOverTheCap:
     ) -> None:
         _nonce, prompt = self._request(vote_repo, VOTE_DECIDE)
         event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
-        assert handler.matches(event) is True
-        assert handler.handle(event).decision == Decision.DENY
+        assert handler.matches(event) is False
 
-    def test_a_disabled_dispatch_gate_gives_the_vote_no_exemption(
+    def test_a_disabled_dispatch_gate_does_not_make_the_vote_capped(
         self, handler: BranchCreationGuardHandler, vote_repo: Path
     ) -> None:
-        """With the gate off nothing records the dispatch, so its verdict could never count."""
+        """The vote's agents hold no write tool, so the cap never judges them."""
         config = vote_repo / ".claude" / "hooks-daemon.yaml"
         config.parent.mkdir(exist_ok=True)
         config.write_text(
@@ -788,22 +785,18 @@ class TestRemovalVoteDispatchOverTheCap:
         )
         _nonce, prompt = self._request(vote_repo)
         event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
-        assert handler.matches(event) is True
-        assert handler.handle(event).decision == Decision.DENY
+        assert handler.matches(event) is False
 
-    def test_the_vote_dispatch_is_still_branch_creating_by_its_declared_bash(
-        self, vote_repo: Path
-    ) -> None:
-        """The exemption is the guard's; what a declared Bash counts as is unchanged."""
+    def test_the_vote_dispatch_cannot_create_a_branch(self, vote_repo: Path) -> None:
         _nonce, prompt = self._request(vote_repo)
         event = self._dispatch(vote_repo, prompt, REVIEWER_AGENT_TYPE)
-        assert dispatch_may_create_branch(event, vote_repo) is True
+        assert dispatch_may_create_branch(event, vote_repo) is False
 
-    def test_an_ordinary_bash_bearing_dispatch_stays_capped(
+    def test_an_ordinary_writing_dispatch_stays_capped(
         self, handler: BranchCreationGuardHandler, vote_repo: Path
     ) -> None:
         agent = vote_repo / ".claude" / "agents" / "bash-worker.md"
-        agent.write_text("---\nname: bash-worker\ntools: Read, Bash\n---\nbody\n")
+        agent.write_text("---\nname: bash-worker\ntools: Read, Bash, Write\n---\nbody\n")
         event = self._dispatch(vote_repo, "do some work", "bash-worker")
         assert handler.matches(event) is True
         assert handler.handle(event).decision == Decision.DENY

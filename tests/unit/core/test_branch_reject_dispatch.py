@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.core.branch_reject import (
     is_reviewer_dispatch,
     new_id,
     prompt_digest,
+    release_dispatch,
 )
 
 NOW = 1_800_000_000.0
@@ -48,7 +49,6 @@ def _request(store: RejectStore) -> tuple[RejectRequest, str]:
         default_sha="2" * 40,
         commits=(("3" * 40, "add feature"),),
         paths=("src/feature.py",),
-        keep_reasons=(),
         reasons="superseded by the merged rewrite",
     )
     request = RejectRequest(
@@ -253,3 +253,49 @@ class TestBindAgent:
     def test_a_malformed_nonce_raises(self, store: RejectStore) -> None:
         with pytest.raises(RejectError):
             bind_agent(store, "../x", session_id="s1", tool_use_id="t", agent_id="a1")
+
+
+class TestReleaseDispatch:
+    """A dispatch whose Agent call never started an agent is released (GitHub #753)."""
+
+    def _admitted(self, store: RejectStore) -> tuple[DispatchRecord, str]:
+        _, prompt = _request(store)
+        return admit_dispatch(_call(prompt), store), prompt
+
+    def test_a_released_prompt_is_admitted_again(self, store: RejectStore) -> None:
+        record, prompt = self._admitted(store)
+        with pytest.raises(RejectRefusedError):
+            admit_dispatch(_call(prompt, tool_use_id="toolu_2"), store)
+        assert release_dispatch(store, record.nonce, session_id="s1", tool_use_id="toolu_1")
+        assert store.read_dispatch(record.nonce) is None
+        assert admit_dispatch(_call(prompt, tool_use_id="toolu_2"), store).nonce == record.nonce
+
+    def test_a_bound_dispatch_is_never_released(self, store: RejectStore) -> None:
+        record, prompt = self._admitted(store)
+        bind_agent(store, record.nonce, session_id="s1", tool_use_id="toolu_1", agent_id="a1")
+        assert not release_dispatch(store, record.nonce, session_id="s1", tool_use_id="toolu_1")
+        with pytest.raises(RejectRefusedError):
+            admit_dispatch(_call(prompt, tool_use_id="toolu_2"), store)
+
+    @pytest.mark.parametrize(("session_id", "tool_use_id"), [("s2", "toolu_1"), ("s1", "toolu_9")])
+    def test_another_call_does_not_release(
+        self, store: RejectStore, session_id: str, tool_use_id: str
+    ) -> None:
+        record, _ = self._admitted(store)
+        assert not release_dispatch(
+            store, record.nonce, session_id=session_id, tool_use_id=tool_use_id
+        )
+        assert store.read_dispatch(record.nonce) == record
+
+    def test_a_stopped_reviewer_is_not_released(self, store: RejectStore) -> None:
+        record, _ = self._admitted(store)
+        store.mark_stop(record.nonce)
+        assert not release_dispatch(store, record.nonce, session_id="s1", tool_use_id="toolu_1")
+        assert store.read_dispatch(record.nonce) == record
+
+    def test_no_record_is_a_no_op(self, store: RejectStore) -> None:
+        assert not release_dispatch(store, new_id(), session_id="s1", tool_use_id="t")
+
+    def test_a_malformed_nonce_raises(self, store: RejectStore) -> None:
+        with pytest.raises(RejectError):
+            release_dispatch(store, "../x", session_id="s1", tool_use_id="t")

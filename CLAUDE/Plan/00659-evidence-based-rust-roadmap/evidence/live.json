@@ -1,0 +1,95 @@
+{
+ "loadavg": [
+  5.7060546875,
+  7.5859375,
+  8.86279296875
+ ],
+ "loadavg_end": [
+  5.7060546875,
+  7.5859375,
+  8.86279296875
+ ],
+ "rss_kib_start": 179224,
+ "hwm_kib_start": 203448,
+ "hwm_kib_end": 203448,
+ "rounds": 60,
+ "payloads": {
+  "bash": {
+   "wall_p50_ms": 2.9699939987040125,
+   "daemon_cpu_ms_per_call": 1.8333333333335606,
+   "rss_kib_after": 179224.0,
+   "daemon_rchar_per_call": 2500.3333333333335,
+   "daemon_wchar_per_call": 180.8,
+   "daemon_syscr_per_call": 2.25,
+   "daemon_syscw_per_call": 1.0333333333333334,
+   "daemon_read_bytes_per_call": 0.0,
+   "daemon_write_bytes_per_call": 136.53333333333333
+  },
+  "edit": {
+   "wall_p50_ms": 3.069014499487821,
+   "daemon_cpu_ms_per_call": 1.5000000000005305,
+   "rss_kib_after": 179224.0,
+   "daemon_rchar_per_call": 2443.0,
+   "daemon_wchar_per_call": 171.0,
+   "daemon_syscr_per_call": 2.0,
+   "daemon_syscw_per_call": 1.0,
+   "daemon_read_bytes_per_call": 0.0,
+   "daemon_write_bytes_per_call": 0.0
+  },
+  "post_bash": {
+   "wall_p50_ms": 2.995333503349684,
+   "daemon_cpu_ms_per_call": 1.6666666666660983,
+   "rss_kib_after": 179224.0,
+   "daemon_rchar_per_call": 2443.0,
+   "daemon_wchar_per_call": 171.0,
+   "daemon_syscr_per_call": 2.0,
+   "daemon_syscw_per_call": 1.0,
+   "daemon_read_bytes_per_call": 0.0,
+   "daemon_write_bytes_per_call": 0.0
+  },
+  "read": {
+   "wall_p50_ms": 3.0227544993977062,
+   "daemon_cpu_ms_per_call": 1.5000000000005305,
+   "rss_kib_after": 179224.0,
+   "daemon_rchar_per_call": 2443.0,
+   "daemon_wchar_per_call": 171.0,
+   "daemon_syscr_per_call": 2.0,
+   "daemon_syscw_per_call": 1.0,
+   "daemon_read_bytes_per_call": 0.0,
+   "daemon_write_bytes_per_call": 0.0
+  },
+  "write16k": {
+   "wall_p50_ms": 3.1423145046574064,
+   "daemon_cpu_ms_per_call": 1.8333333333335606,
+   "rss_kib_after": 179224.0,
+   "daemon_rchar_per_call": 2443.0,
+   "daemon_wchar_per_call": 171.0,
+   "daemon_syscr_per_call": 2.0,
+   "daemon_syscw_per_call": 1.0,
+   "daemon_read_bytes_per_call": 0.0,
+   "daemon_write_bytes_per_call": 0.0
+  },
+  "write1k": {
+   "wall_p50_ms": 3.348976002598647,
+   "daemon_cpu_ms_per_call": 3.1666666666666288,
+   "rss_kib_after": 179224.0,
+   "daemon_rchar_per_call": 8517.45,
+   "daemon_wchar_per_call": 295.06666666666666,
+   "daemon_syscr_per_call": 10.416666666666666,
+   "daemon_syscw_per_call": 1.7833333333333334,
+   "daemon_read_bytes_per_call": 0.0,
+   "daemon_write_bytes_per_call": 68.26666666666667
+  },
+  "write4k": {
+   "wall_p50_ms": 3.0803945046500303,
+   "daemon_cpu_ms_per_call": 1.6666666666660983,
+   "rss_kib_after": 179224.0,
+   "daemon_rchar_per_call": 2443.0,
+   "daemon_wchar_per_call": 171.0,
+   "daemon_syscr_per_call": 2.0,
+   "daemon_syscw_per_call": 1.0,
+   "daemon_read_bytes_per_call": 0.0,
+   "daemon_write_bytes_per_call": 0.0
+  }
+ }
+}

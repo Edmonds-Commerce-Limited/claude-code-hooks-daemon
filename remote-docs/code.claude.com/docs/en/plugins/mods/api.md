@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/api
-fetched_at: '2026-12-15T15:57:40.665537+00:00'
+fetched_at: '2026-12-19T06:28:50.404759+00:00'
 fidelity: converted
-source_sha256: a10a610c05edf59a15bae4068883fba9feac3bdfccd7b03a8f2c649525e0d315
+source_sha256: fa1dc95b61a0995c1a0753fe1725fe94ef8ce40f1630060592e19c82b3848a70
 licence: unreviewed
-stale_after: '2027-03-15'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -454,7 +454,7 @@ Files, processes, and requests have a few rules of their own:
 * **`$.process.run`**: takes an argument list and uses no shell. It resolves to `{ exitCode, stdout, stderr }` whatever the exit code. It rejects if the program can't start or is still running at the timeout, which is 30 seconds by default, so wrap it in `try` and `catch`.
 * **`$.http.fetch`**: follows up to five redirects. On a redirect to a different origin, it keeps only the `accept`, `accept-language`, `content-type`, and `user-agent` request headers you set and drops the rest, so a request that depends on another header, such as `Authorization`, can fail after that redirect. The [limits](https://code.claude.com/docs/en/plugins/mods/reference.md#limits) give its timeout and body sizes.
 
-Every one of these calls is itself an event, named for its namespace and method without the `$.`, such as `fs.read` for `$.fs.read`. A mod [earlier in the chain](https://code.claude.com/docs/en/plugins/mods/events.md#the-order-mods-run-in) can observe, rewrite, or refuse your call, which is how an organization restricts what mods reach.
+File, process, network, and most other mods API calls are also [events](https://code.claude.com/docs/en/plugins/mods/reference.md#mods-api-calls), such as `fs.read` for `$.fs.read`. A mod [earlier in the chain](https://code.claude.com/docs/en/plugins/mods/events.md#the-order-mods-run-in) can observe, rewrite, or refuse those calls.
 
 A mod can refuse your `$.process.spawn` call after the command has produced output or exited, and nothing the command did is undone. The call then rejects with a message that ends with one of these strings and the refusing mod's reason:
 

@@ -81,7 +81,6 @@ def _request(root: Path) -> tuple[str, str]:
         default_sha="2" * 40,
         commits=(("3" * 40, "add feature"),),
         paths=("src/feature.py",),
-        keep_reasons=(),
         reasons="superseded by the merged rewrite",
     )
     _store(root).write_request(

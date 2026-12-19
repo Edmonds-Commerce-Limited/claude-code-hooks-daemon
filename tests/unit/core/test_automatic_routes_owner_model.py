@@ -3,7 +3,8 @@
 The handover sweep and the worktree reaper both ask the one delete decision: a branch
 goes only when it is an ancestor of the remote default, or of a live, up-to-date remote
 holder; a branch checked out in an idle, clean worktree is detached first when the
-default proves it, and kept when only a holder does; protected, release, default and
+default or a pushed, declared integration line proves it, and kept when only an
+ordinary holder does; protected, release, default and
 active-wip branches always stay, and an unreadable ledger keeps everything.
 """
 
@@ -40,7 +41,13 @@ from claude_code_hooks_daemon.core.branch_handover import (
 from claude_code_hooks_daemon.core.branch_inventory import Pool, build_inventory
 from claude_code_hooks_daemon.core.branch_sweep import ledger_extra, pool_count
 from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
-from claude_code_hooks_daemon.core.worktree_reaping import landed_proof_fn
+from claude_code_hooks_daemon.core.worktree_reaping import (
+    CommitVerdict,
+    LandedProof,
+    landed_proof_fn,
+)
+from tests.support.commit_refusal import assert_commits_refused
+from tests.support.git_fixtures import content_tree
 
 _CONFIG = BranchesConfig()
 _LATER = time.time() + 2 * WORKTREE_GRACE_SECONDS
@@ -84,7 +91,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _commit(repo: Path, name: str, base: str, message: str) -> str:
-    tree = _git(repo, "rev-parse", f"{base}^{{tree}}")
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{base}^{{tree}}"))
     tip = _git(repo, "commit-tree", tree, "-p", _git(repo, "rev-parse", base), "-m", message)
     _git(repo, "update-ref", f"refs/heads/{name}", tip)
     return tip
@@ -112,7 +119,7 @@ def _sweep(repo: Path) -> HandoverRemoval:
     )
 
 
-def _reap_proof(repo: Path, name: str) -> object:
+def _reap_proof(repo: Path, name: str) -> LandedProof | CommitVerdict | None:
     return landed_proof_fn(repo, _TARGETS, config=_CONFIG)(name)
 
 
@@ -137,8 +144,9 @@ class TestUnmergedReleaseLine:
         assert _on_remote(shaped, "fix")
 
     def test_the_reaper_proves_neither_branch(self, shaped: Path) -> None:
-        assert _reap_proof(shaped, "release/x") is None
-        assert _reap_proof(shaped, "fix") is None
+        # A refusal may carry the decision's words (a CommitVerdict with a reason); never a proof.
+        assert_commits_refused(_reap_proof(shaped, "release/x"))
+        assert_commits_refused(_reap_proof(shaped, "fix"))
 
 
 class TestHolderProof:
@@ -391,6 +399,53 @@ class TestIdleDefaultProvenWorktree:
         assert note is None
         assert _has(repo, "feat")
         assert _git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "feat"
+
+
+_LINES = BranchesConfig(integration_lines=["release/*"])
+
+
+class TestIdleLineProvenWorktree:
+    """A fix merged into the pushed, declared line is finished work (owner ruling Q33)."""
+
+    @pytest.fixture
+    def line_held(self, repo: Path) -> Path:
+        _commit(repo, "fix", "main", "fix work")
+        _push(repo, "fix")
+        _commit(repo, "release/1", "fix", "the batch moves on")
+        _push(repo, "release/1")
+        return _tree(repo, "fix")
+
+    def test_the_kept_worktree_release_detaches_and_deletes(
+        self, repo: Path, line_held: Path
+    ) -> None:
+        note = release_kept_branch(
+            repo, line_held, config=_LINES, default="main", process_cwds=_other_processes
+        )
+
+        assert note is not None
+        assert not _has(repo, "fix")
+        assert line_held.exists()
+        assert _git(line_held, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+
+    def test_an_undeclared_line_keeps_the_worktree_branch(
+        self, repo: Path, line_held: Path
+    ) -> None:
+        note = release_kept_branch(
+            repo, line_held, config=_CONFIG, default="main", process_cwds=_other_processes
+        )
+
+        assert note is None
+        assert _has(repo, "fix")
+        assert _git(line_held, "rev-parse", "--abbrev-ref", "HEAD") == "fix"
+
+    def test_the_handover_sweep_detaches_and_deletes(self, repo: Path, line_held: Path) -> None:
+        found = handed_over(repo, _LINES, "main")
+        removal = remove_handed_over(
+            repo, _LINES, "main", found, now=_LATER, live_check=lambda _name, _tree: None
+        )
+
+        assert "fix" in removal.local, removal.kept
+        assert not _has(repo, "fix")
 
 
 class TestLedgeredBranchSurvivesTheCleanupRoutes:

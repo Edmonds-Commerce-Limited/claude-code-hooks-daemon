@@ -36,7 +36,7 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
 )
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.git_repo import run_git
-from tests.support.git_fixtures import age_branch_reflog
+from tests.support.git_fixtures import age_branch_reflog, commit_content, content_tree
 
 SESSION = "sess-1"
 AGENT = "agent-1"
@@ -88,8 +88,8 @@ def _branch(repo: Path, name: str, *, push: bool = False, commit: bool = True) -
 
 
 def tmp_commit(repo: Path, name: str) -> str:
-    """A commit on top of ``name`` with an empty tree change (empty commit)."""
-    tree = _git(repo, "rev-parse", f"{name}^{{tree}}").strip()
+    """A content commit on top of ``name`` (its tree adds one file), not yet on any ref."""
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{name}^{{tree}}").strip())
     parent = _git(repo, "rev-parse", name).strip()
     return _git(repo, "commit-tree", tree, "-p", parent, "-m", f"work on {name}").strip()
 
@@ -182,7 +182,7 @@ def _main_checkout_on_merged_branch(repo: Path) -> None:
     _git(repo, "commit", "-q", "-m", "cfg")
     _git(repo, "push", "-q", "origin", "main")
     _git(repo, "checkout", "-q", "-b", "work")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "work")
+    commit_content(repo, "work")
     _git(repo, "push", "-q", "origin", "work")
     _git(repo, "checkout", "-q", "main")
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge work", "work")
@@ -352,7 +352,7 @@ class TestUnpushed:
         _git(repo, "push", "-q", "origin", "work")
         _git(repo, "branch", "-q", "--set-upstream-to=origin/work", "work")
         _git(repo, "checkout", "-q", "work")
-        _git(repo, "commit", "-q", "--allow-empty", "-m", "more work")
+        commit_content(repo, "more work")
         _git(repo, "checkout", "-q", "main")
         _touch(repo, "work")
 
@@ -369,7 +369,7 @@ class TestUnpushed:
 
     def test_a_branch_touched_then_switched_away_from_is_still_judged(self, repo: Path) -> None:
         _git(repo, "checkout", "-q", "-b", "work")
-        _git(repo, "commit", "-q", "--allow-empty", "-m", "unpushed work")
+        commit_content(repo, "unpushed work")
         _touch(repo, "work")
         _touch(repo, "work", AGENT)
         _git(repo, "checkout", "-q", "main")
@@ -449,7 +449,13 @@ class TestParkFollowsBranch:
         _park(repo, "work")
         # Rewritten history: a sibling commit off main replaces the parked line.
         rewritten = _git(
-            repo, "commit-tree", "main^{tree}", "-p", "main", "-m", "rewritten"
+            repo,
+            "commit-tree",
+            content_tree(repo, _git(repo, "rev-parse", "main^{tree}").strip()),
+            "-p",
+            "main",
+            "-m",
+            "rewritten",
         ).strip()
         _git(repo, "update-ref", "refs/heads/work", rewritten)
         _touch(repo, "work")
@@ -510,7 +516,7 @@ class TestMerged:
         _branch(repo, "fresh", push=True, commit=False)
         wt = tmp_path / "wt"
         _git(repo, "worktree", "add", "-q", str(wt), "fresh")
-        _git(repo, "commit", "-q", "--allow-empty", "-m", "main moves on")
+        commit_content(repo, "main moves on")
         _git(wt, "merge", "-q", "--ff-only", "main")
         _touch(repo, "fresh")
         assert ("fresh", StopCheck.MERGED) not in _checks(_judge(repo))
@@ -728,12 +734,12 @@ def _advise() -> BranchesConfig:
 
 class TestExclusions:
     def test_default_branch_excluded(self, repo: Path) -> None:
-        _git(repo, "commit", "-q", "--allow-empty", "-m", "ahead")
+        commit_content(repo, "ahead")
         _touch(repo, "main")
         assert _judge(repo).findings == ()
 
     def test_default_branch_included_on_request(self, repo: Path) -> None:
-        _git(repo, "commit", "-q", "--allow-empty", "-m", "ahead")
+        commit_content(repo, "ahead")
         _touch(repo, "main")
         config = BranchesConfig.model_validate({"stop_guard": {"include_default": True}})
         assert _checks(_judge(repo, config=config)) == {("main", StopCheck.UNPUSHED)}
@@ -816,7 +822,7 @@ class TestOverdueKeep:
             _git(repo, "push", "-q", "origin", "main")
         _git(repo, "branch", "-q", "-D", "kept")
         _git(repo, "push", "-q", "origin", "--delete", "kept")
-        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        tree = content_tree(repo, _git(repo, "rev-parse", "main^{tree}").strip())
         new = _git(repo, "commit-tree", tree, "-p", "main", "-m", "new work, old name").strip()
         _git(repo, "update-ref", "refs/heads/kept", new)
         _git(repo, "push", "-q", "origin", "kept")
@@ -834,7 +840,7 @@ class TestOverdueKeep:
     ) -> None:
         _branch(repo, "kept", push=True)
         _touch(repo, "kept")
-        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        tree = content_tree(repo, _git(repo, "rev-parse", "main^{tree}").strip())
         other = _git(repo, "commit-tree", tree, "-p", "main", "-m", "the remote's work").strip()
         _kept_for_completion(repo, "kept", age_days=self._DAYS + 1, remote="origin", tip=other)
         assert ("kept", StopCheck.OVERDUE_KEEP) not in _checks(_judge(repo))

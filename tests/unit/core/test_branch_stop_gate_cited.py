@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core.branch_stop_gate import (
     decide_stop,
 )
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck
+from tests.support.git_fixtures import content_tree
 
 SESSION = "sess-cited"
 
@@ -102,7 +103,7 @@ def untracked(tmp_path: Path) -> Path:
 
 def _pushed_branch(repo: Path, name: str) -> None:
     _git(repo, "branch", name, "main")
-    tree = _git(repo, "rev-parse", f"{name}^{{tree}}").strip()
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{name}^{{tree}}").strip())
     parent = _git(repo, "rev-parse", name).strip()
     tip = _git(repo, "commit-tree", tree, "-p", parent, "-m", name).strip()
     _git(repo, "update-ref", f"refs/heads/{name}", tip)
@@ -242,7 +243,7 @@ class TestOverCapExit:
         self, repo: Path, untracked: Path, over_cap: None
     ) -> None:
         tip = _git(repo, "rev-parse", "work-a").strip()
-        tree = _git(repo, "rev-parse", f"{tip}^{{tree}}").strip()
+        tree = content_tree(repo, _git(repo, "rev-parse", f"{tip}^{{tree}}").strip())
         local = _git(repo, "commit-tree", tree, "-p", tip, "-m", "unpushed").strip()
         _git(repo, "update-ref", "refs/heads/work-a", local)
         decision = _decide(repo, untracked, _Headlines(("work-a and work-b",)))

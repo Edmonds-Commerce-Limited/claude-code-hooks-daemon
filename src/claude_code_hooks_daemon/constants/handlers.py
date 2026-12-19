@@ -362,6 +362,18 @@ class HandlerID:
         config_key="host_seat_lane_guard",
         display_name="host-seat-lane-guard",
     )
+    # GitHub #843: a session holding a teamchat seat opens no tool that waits
+    # on a person at the terminal (plan mode, permission prompts).
+    SEAT_TERMINAL_WAIT_GUARD = HandlerIDMeta(
+        class_name="SeatTerminalWaitGuardHandler",
+        config_key="seat_terminal_wait_guard",
+        display_name="seat-terminal-wait-guard",
+    )
+    SEAT_PERMISSION_PROMPT_GUARD = HandlerIDMeta(
+        class_name="SeatPermissionPromptGuardHandler",
+        config_key="seat_permission_prompt_guard",
+        display_name="seat-permission-prompt-guard",
+    )
     # Backtick substitution in a git message (Plan 00219): backticks inside a
     # DOUBLE-quoted -m are executed by bash, not quoted, so the span is
     # replaced by the command's stdout and the text is silently lost.
@@ -770,6 +782,12 @@ class HandlerID:
         class_name="AgentTerminatedEarlyFailureDetectorHandler",
         config_key="agent_terminated_early_failure_detector",
         display_name="agent-terminated-early-failure-detector",
+    )
+    # GitHub #753: releases a branch-reject dispatch whose Agent call failed.
+    BRANCH_REJECT_DISPATCH_RELEASER = HandlerIDMeta(
+        class_name="BranchRejectDispatchReleaserHandler",
+        config_key="branch_reject_dispatch_releaser",
+        display_name="branch-reject-dispatch-releaser",
     )
     FAILSAFE_CRON_BLOCKAGE_SUPPRESSOR = HandlerIDMeta(
         class_name="FailsafeCronBlockageSuppressorHandler",
@@ -1646,6 +1664,23 @@ RETIRED_HANDLERS: dict[str, str] = {
     # user to know why. Surfaced by the manifest/registry guard added in
     # Plan 00237, not by hand: each was already documented as removed in a
     # config-changes manifest, and only the registry half was missing.
+    "workflow_state_pre_compact": (
+        "removed in v3.17.0 — the workflow-state-across-compaction subsystem "
+        "was removed. Safe to delete this key from your config."
+    ),
+    "workflow_state_restoration": (
+        "removed in v3.17.0 — the workflow-state-across-compaction subsystem "
+        "was removed. Safe to delete this key from your config."
+    ),
+    "thinking_mode": (
+        "removed in v3.31.0 — the status-line segment always showed the same "
+        "On state, because the daemon enforces always-thinking elsewhere. "
+        "Safe to delete this key from your config."
+    ),
+    "status_message": (
+        "removed in v3.44.0 — the standalone status-line handler was folded "
+        "into `supervisor_indicator`. Safe to delete this key from your config."
+    ),
     "eslint_disable": (
         "removed in v2.9.0 — replaced by the qa_suppression handler with a "
         "JavaScript/TypeScript strategy. Safe to delete this key from your "

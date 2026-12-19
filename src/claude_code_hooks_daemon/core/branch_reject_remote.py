@@ -554,6 +554,13 @@ def issue_remote_requests(
     return subject, issued
 
 
+class RejectPushFailedError(RejectRefusedError):
+    """Every vote was in and the delete was attempted; the leased push itself failed.
+
+    Distinct from a refusal by the route: nothing about the votes was wrong.
+    """
+
+
 @dataclass(frozen=True)
 class RemoteRemoval:
     """A remote branch the route deleted, with the reasons its removal was voted on."""
@@ -663,7 +670,7 @@ def delete_rejected_remote(
                 f"{detail}; AND the git-refused line could not be appended ({exc}); the "
                 f"ledger {route.ledger_path} wrongly records this branch as removed"
             ) from exc
-        raise RejectRefusedError(f"{detail}; the ledger records the refusal")
+        raise RejectPushFailedError(f"{detail}; the ledger records the refusal")
     outcome = _close_prs_after_delete(runner, subject, approval)
     return RemoteRemoval(
         remote=subject.remote,

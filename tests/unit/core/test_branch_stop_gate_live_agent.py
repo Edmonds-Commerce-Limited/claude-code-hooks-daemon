@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from claude_code_hooks_daemon.core.branch_stop_gate import (
 )
 from claude_code_hooks_daemon.utils.session_load import record_background_tasks
 from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path
+from tests.support.git_fixtures import content_tree
 
 SESSION = "sess-1"
 WORKER = "aworker0000000001"
@@ -39,6 +41,14 @@ NOW = 1_800_000_000.0
 BRANCH = "shared"
 #: The line a stop that gives way writes for an abandoned branch.
 ABANDONED_RECORD = "Branches abandoned at stop"
+
+
+def _work_commit(repo: Path, message: str) -> None:
+    """A commit that changes a file: real work, not an empty-tree commit."""
+    name = f"work-{uuid.uuid4().hex}.txt"
+    (repo / name).write_text(message, encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", message)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -132,7 +142,7 @@ def _dirty_shared_branch(repo: Path, *agents: str) -> None:
 
 def _unpushed_branch(repo: Path, name: str, *agents: str) -> None:
     _git(repo, "branch", name, "main")
-    tree = _git(repo, "rev-parse", f"{name}^{{tree}}").strip()
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{name}^{{tree}}").strip())
     parent = _git(repo, "rev-parse", name).strip()
     tip = _git(repo, "commit-tree", tree, "-p", parent, "-m", "work").strip()
     _git(repo, "update-ref", f"refs/heads/{name}", tip)
@@ -212,7 +222,7 @@ class TestALiveAuthorKeepsTheBranchInFlight:
     ) -> None:
         """Review blocker 1: a push never touches the agent's files, so it is still owed."""
         _dirty_shared_branch(repo, WORKER)
-        _git(repo, "commit", "-q", "--allow-empty", "-m", "lead work")
+        _work_commit(repo, "lead work")
         _agent(transcript, WORKER)
         decision = _decide(repo, untracked, transcript=transcript)
         assert decision.reason is not None

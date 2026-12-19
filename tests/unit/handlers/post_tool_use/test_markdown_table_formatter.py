@@ -805,3 +805,23 @@ class TestAdvisoryNamesEveryChange:
         message = self._advisory(handler, tmp_path / "doc.md", "1. a\n1. b\n\n* x\n* y\n")
         assert message.startswith(_WHOLE_FILE_HEADLINE)
         assert "renumbered ordered lists" in message
+
+
+class TestForeignGeneratedBlockSurvivesAnEdit:
+    """GitHub #920: an edit to CLAUDE.md must not reflow another tool's generated block."""
+
+    def test_the_block_is_byte_for_byte_and_the_edit_is_formatted(
+        self, handler: MarkdownTableFormatterHandler, tmp_path: Path
+    ) -> None:
+        block = (
+            "<!-- kotlin-qa:begin -->\nSummary:\n- one\n- two\n\n"
+            "| a | bee |\n|---|---|\n| 1 | 2 |\n<!-- kotlin-qa:end -->\n"
+        )
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_text(f"# Project\n\n{block}\n{_UNALIGNED_TABLE}")
+
+        handler.handle(_write_event(claude_md))
+
+        written = claude_md.read_text()
+        assert block in written
+        assert format_markdown_text(_UNALIGNED_TABLE) in written

@@ -22,12 +22,15 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_config_write import (
     GitConfigLockError,
     run_git_config_write,
@@ -134,6 +137,8 @@ class ParkResult:
     local_only: bool = False
     #: Why nothing was pushed, when the park chose not to (never published, no push remote).
     note: str | None = None
+    #: The branch that holds a finished branch's work, when an unpark found it finished.
+    finished_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -521,59 +526,12 @@ _PARKED_BY = "Parked-By: "
 _UNPARKED_BY = "Unparked: "
 
 
-def is_park_message(message: str) -> bool:
-    """Whether ``message`` is exactly what :func:`_message` writes for a park or an unpark.
-
-    The reason and user are read back out of the message and the writer's own text is
-    rebuilt from them, so any other wording, line or trailer is not a park message.
-    """
-    text = message.strip()
-    lines = text.split("\n")
-    if lines[0].startswith(_PARK_SUBJECT) and lines[-1].startswith(_PARKED_BY):
-        reason = lines[0].removeprefix(_PARK_SUBJECT)
-        user = lines[-1].removeprefix(_PARKED_BY)
-        return text == _message(reason, user, clear=False).strip()
-    if lines[0] == _UNPARK_SUBJECT and lines[-1].startswith(_UNPARKED_BY):
-        user = lines[-1].removeprefix(_UNPARKED_BY)
-        return text == _message(None, user, clear=True).strip()
-    return False
-
-
 # --- the park-commit classifier (Plan 00617) ------------------------------------------
 
 _WALK_UNIT = "\x1f"
 _WALK_FIELDS = 4
 _BOUNDARY_MARK = "-"
 _WALK_FORMAT = "--format=%m%x1f%H%x1f%T%x1f%P"
-#: Tip trailers that can mark a park commit; only a ref carrying one can be residue.
-_TIP_MARK_FORMAT = (
-    "--format=%(refname)%00%(trailers:key=Parked-Reason,valueonly,unfold)"
-    "%(trailers:key=Unparked,valueonly,unfold)"
-)
-
-
-@dataclass(frozen=True)
-class ParkWalk:
-    """The commits of ``target..tip``, which of them are park commits, and the merge count.
-
-    ``empties`` are the commits that change nothing: ONE parent and that parent's
-    tree, whatever their message (Plan 00622). Every park commit is one of them.
-    """
-
-    commits: tuple[str, ...]
-    parks: frozenset[str]
-    merges: int
-    empties: frozenset[str] = frozenset()
-
-    @property
-    def is_residue(self) -> bool:
-        """Every commit is a park commit, and there is at least one (:func:`is_park_residue`)."""
-        return bool(self.parks) and len(self.commits) == len(self.parks)
-
-    @property
-    def is_content_free(self) -> bool:
-        """Every commit is empty, and there is at least one (:func:`is_content_free`)."""
-        return bool(self.commits) and len(self.commits) == len(self.empties)
 
 
 @dataclass(frozen=True)
@@ -689,102 +647,115 @@ def _walk_shape(repo: Path, target: str, tip: str, timeout: float) -> _RangeShap
     )
 
 
-def is_content_free(
-    repo: Path, tip: str, target: str, *, timeout: float = Timeout.GIT_CONTEXT
-) -> bool | None:
-    """Whether every commit ``tip`` has beyond ``target`` is empty (at least one); None on failure.
+@dataclass(frozen=True)
+class EmptyTop:
+    """The run of empty-tree commits at the top of a branch, and what lies beneath it.
 
-    Then ``tip``'s tree is a tree ``target``'s history holds, and a delete loses only
-    those commits' messages. The message plays no part: an empty commit of any wording
-    qualifies, and a commit that changes a file never does, whatever it is called.
-    None when git cannot say, which every caller reads as unproven (fail closed).
+    ``dropped`` are the empty commits, newest first, from the tip down the first parent
+    chain. ``effective_tip`` is the first commit below them (the tip itself when none).
     """
-    shape = _walk_shape(repo, target, tip, timeout)
-    if shape is None:
-        return None
-    return bool(shape.in_range) and len(shape.empties) == len(shape.in_range)
+
+    effective_tip: str
+    dropped: tuple[str, ...]
 
 
-def _park_bodies_match(repo: Path, shas: list[str], timeout: float) -> set[str] | None:
-    """Which of ``shas`` carry exactly the park writer's message; None when git cannot say.
+def tips_may_be_empty(
+    repo: Path, tips: Sequence[str], timeout: float = Timeout.GIT_CONTEXT
+) -> dict[str, bool | None]:
+    """For each tip: whether its STORED commit has one parent and that parent's tree.
 
-    One ``git log --no-walk=unsorted -z`` call. Each NUL-separated record must start
-    with the sha asked for, in order, and the count must match, so a message holding a
-    NUL (or anything else) can never pass itself off as another commit's record.
+    The cheap gate before a range walk: a run of empties starts at the tip, so a tip
+    that is a merge, a root or a content commit has none. Two batched raw object reads
+    for all of ``tips`` (no commit-graph, replace ref or graft involved), not two per
+    tip. A tip git cannot read, or whose parent it cannot read, maps to None.
     """
-    if not shas:
-        return set()
-    log = run_git(
-        repo, "log", "--no-walk=unsorted", "-z", "--format=%H%n%B", *shas, timeout=timeout
+    unique = sorted(set(tips))
+    stored = read_blobs(repo, unique, timeout=timeout)
+    headers: dict[str, tuple[str, tuple[str, ...]] | None] = {}
+    for tip in unique:
+        body = None if stored is None else stored.get(tip)
+        headers[tip] = None if body is None else _stored_header(body)
+    parent_shas = sorted(
+        {header[1][0] for header in headers.values() if header is not None and len(header[1]) == 1}
     )
-    if log.returncode != 0:
-        return None
-    records = log.stdout.removesuffix("\0").split("\0")
-    if len(records) != len(shas):
-        return None
-    matched: set[str] = set()
-    for sha, record in zip(shas, records, strict=True):
-        head, _, body = record.partition("\n")
-        if head != sha:
+    parents = read_blobs(repo, parent_shas, timeout=timeout) if parent_shas else {}
+    answers: dict[str, bool | None] = {}
+    for tip, header in headers.items():
+        if header is None:
+            answers[tip] = None
+            continue
+        tree, parent_list = header
+        if len(parent_list) != 1:
+            answers[tip] = False
+            continue
+        parent_body = None if parents is None else parents.get(parent_list[0])
+        parent_header = None if parent_body is None else _stored_header(parent_body)
+        answers[tip] = None if parent_header is None else parent_header[0] == tree
+    return answers
+
+
+def empty_top_run(
+    repo: Path,
+    tip: str,
+    target: str,
+    *,
+    timeout: float = Timeout.GIT_CONTEXT,
+    known_empty: bool = False,
+) -> EmptyTop | None:
+    """The empty-tree commits at the top of ``target..tip``; None when git cannot say.
+
+    An empty commit has exactly one parent and that parent's tree, confirmed against the
+    stored objects (:func:`_walk_shape`); a merge or a root commit never is. Only a
+    run that starts AT the tip counts, so an empty commit beneath real work is left
+    where it is. The message plays no part: a park marker is one empty commit among others.
+    A tip that is not itself empty is answered without walking the range.
+
+    ``known_empty`` says the caller already read the tip with :func:`tips_may_be_empty`
+    and got True, so the gate is not read again.
+    """
+    if not known_empty:
+        may_be_empty = tips_may_be_empty(repo, [tip], timeout)[tip]
+        if may_be_empty is None:
             return None
-        if is_park_message(body):
-            matched.add(sha)
-    return matched
-
-
-def walk_park_range(repo: Path, target: str, tip: str, *, timeout: float) -> ParkWalk | None:
-    """Walk ``target..tip`` and name its park commits; None on any git failure.
-
-    A park commit is one the park writer wrote: its message is exactly the writer's
-    (:func:`is_park_message`), it has ONE parent, and its tree is that parent's tree,
-    so it changes nothing. The structural walk carries no free text (shas only); the
-    messages of the few tree-identical candidates are then read in one framed call.
-    """
+        if not may_be_empty:
+            return EmptyTop(effective_tip=tip, dropped=())
     shape = _walk_shape(repo, target, tip, timeout)
     if shape is None:
         return None
-    parks = _park_bodies_match(repo, list(shape.empties), timeout)
-    if parks is None:
+    return _top_run(shape, tip)
+
+
+def _top_run(shape: _RangeShape, tip: str) -> EmptyTop:
+    """The first-parent run of empty commits that starts at ``tip`` in ``shape``."""
+    parents = dict(shape.in_range)
+    empties = set(shape.empties)
+    current = tip
+    dropped: list[str] = []
+    while current in empties:
+        dropped.append(current)
+        current = parents[current][0]
+    return EmptyTop(effective_tip=current, dropped=tuple(dropped))
+
+
+@dataclass(frozen=True)
+class RangeWalk:
+    """``target..tip`` as the branch tools count it: commits, merges and the empty top run."""
+
+    commits: int
+    merges: int
+    top: EmptyTop
+
+
+def walk_range(repo: Path, target: str, tip: str, *, timeout: float) -> RangeWalk | None:
+    """Count ``target..tip`` and find its empty top run in one walk; None on any git failure."""
+    shape = _walk_shape(repo, target, tip, timeout)
+    if shape is None:
         return None
-    return ParkWalk(
-        commits=tuple(sha for sha, _parents in shape.in_range),
-        parks=frozenset(parks),
+    return RangeWalk(
+        commits=len(shape.in_range),
         merges=sum(1 for _sha, parents in shape.in_range if len(parents) > 1),
-        empties=frozenset(shape.empties),
+        top=_top_run(shape, tip),
     )
-
-
-def is_park_residue(
-    repo: Path, tip: str, target: str, *, timeout: float = Timeout.GIT_CONTEXT
-) -> bool:
-    """Whether ``tip`` differs from ``target`` ONLY by park commits (at least one).
-
-    The one test every branch consumer asks: then the work is in ``target`` and a
-    delete loses nothing but the park markers. False on any git failure (fail closed),
-    for a tip with no park commit, and when any commit beyond ``target`` is not a
-    park commit (:func:`walk_park_range`).
-    """
-    walked = walk_park_range(repo, target, tip, timeout=timeout)
-    return walked is not None and walked.is_residue
-
-
-def park_marked_refs(repo: Path, refnames: list[str], *, timeout: float) -> set[str]:
-    """Which of ``refnames`` have a tip carrying a park or unpark trailer: one call.
-
-    Only those can be park residue, so the walk is paid for no other ref. A failed
-    listing marks nothing, which leaves the ref to the other proofs: the safe direction.
-    """
-    if not refnames:
-        return set()
-    listing = run_git(repo, "for-each-ref", _TIP_MARK_FORMAT, *refnames, timeout=timeout)
-    if listing.returncode != 0:
-        return set()
-    marked: set[str] = set()
-    for line in listing.stdout.split("\n"):
-        refname, _, trailers = line.partition("\0")
-        if refname and trailers.strip():
-            marked.add(refname)
-    return marked
 
 
 def _refuse_same_reason(repo: Path, tip: str, name: str, reason: str) -> None:
@@ -1170,8 +1141,8 @@ def _require_superseding_proof(
 
     The branch is superseded only when ``superseded_by`` names an existing ref, other
     than the branch itself or a ref in its own history, holding all of its work: every
-    commit of ``superseded_by..tip`` is a park commit, which changes nothing
-    (:func:`walk_park_range`).
+    commit of ``superseded_by..tip`` is an empty-tree commit, which changes nothing
+    (:func:`walk_range`, :func:`empty_top_run`).
     """
     if _SUPERSEDED_CLAIM.search(reason) is None:
         return
@@ -1199,17 +1170,102 @@ def _require_superseding_proof(
             f"--superseded-by {superseded_by} is at or behind the branch tip, so it is the "
             "branch's own history and cannot supersede it"
         )
-    walked = walk_park_range(repo, superseding, tip, timeout=Timeout.GIT_CONTEXT)
+    walked = walk_range(repo, superseding, tip, timeout=Timeout.GIT_CONTEXT)
     if walked is None:
         raise BranchParkError(
             f"--superseded-by {superseded_by}: git could not prove containment; nothing changed"
         )
-    if len(walked.commits) != len(walked.parks):
-        unique = len(walked.commits) - len(walked.parks)
+    if len(walked.top.dropped) != walked.commits:
+        unique = walked.commits - len(walked.top.dropped)
         raise BranchParkError(
             f"the branch is not contained in {superseded_by}: it has {unique} commit(s) "
             f"{superseded_by} lacks, so it is not superseded"
         )
+
+
+def _finished_holder(
+    repo: Path, name: str, local_tip: str | None, branches: BranchesConfig
+) -> str | None:
+    """The default or declared line whose live remote copy holds the branch; None when none does.
+
+    The branch's remote copy must be the live remote tip and (when a local branch exists)
+    the local tip, so the proof is about the commit a park would move. Anything that
+    cannot be read, or a refused decision of any kind, reads as not finished: a pause
+    loses nothing, so doubt never blocks a park.
+    """
+    from claude_code_hooks_daemon.core.branch_delete_decision import (
+        Scope,
+        decide_deletions,
+        live_heads,
+        never_a_candidate,
+    )
+    from claude_code_hooks_daemon.core.merged_worktree_disposal import (
+        default_merged_commit_proof,
+    )
+    from claude_code_hooks_daemon.utils.git_repo import GIT_COMMAND_ERRORS
+    from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+
+    default = resolve_default_branch(branches, repo)
+    if default is None or never_a_candidate(name, branches, default) is not None:
+        return None
+    try:
+        decision = decide_deletions(
+            repo, branches, default, [name], scope=Scope.REMOTE, refusals=[]
+        ).get(name)
+        if (
+            decision is not None
+            and decision.allowed
+            and decision.holder is not None
+            and (local_tip is None or decision.tip == local_tip)
+        ):
+            return decision.holder
+        if local_tip is None:
+            return None
+        # Only when the live remote has no copy of the branch (deleted after the merge, or
+        # never pushed) is the local tip proved against the live default and declared
+        # lines; a live copy may hold newer work, and doubt never blocks a park.
+        live = live_heads(repo, branches.remote)
+        if live is None or name in live:
+            return None
+        proof = default_merged_commit_proof(branches, default)
+        if proof(repo, local_tip) is None:
+            return f"{default} or a declared integration line"
+    except GIT_COMMAND_ERRORS as exc:
+        log_and_continue(
+            logger, exc, reason=f"git could not prove {name} finished, so the park goes ahead"
+        )
+        return None
+    return None
+
+
+def _checkout_of(repo: Path, name: str) -> Path | None:
+    """The worktree (or the main checkout) that has ``name`` checked out; None when none."""
+    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain
+
+    listing = run_git(repo, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return None
+    for record in parse_worktree_porcelain(listing.stdout):
+        if record.branch == name:
+            return record.path
+    return None
+
+
+def _refuse_finished(name: str, holder: str, checkout: Path | None) -> BranchParkError:
+    """The refusal of a park of finished work: what holds it and the valid routes."""
+    reap = daemon_cli_command_for_docs("worktree-reap")
+    routes = (
+        f"it is checked out at {checkout}, which a delete refuses: switch away from it first, "
+        f"or let `{reap}` remove the worktree and the branch"
+        if checkout is not None
+        else f"delete it with `{daemon_cli_command_for_docs('delete-branch', name)}`, or let "
+        f"`{reap}` remove it and its worktree"
+    )
+    return BranchParkError(
+        f"{name} is already finished work: its tip is merged into {holder}. Parking it would "
+        f"write a marker commit that moves the tip off the merged line; {routes}. "
+        "Nothing was changed."
+    )
 
 
 def park_branch(
@@ -1223,8 +1279,13 @@ def park_branch(
     push: bool = True,
     max_age_days: int | None = None,
     superseded_by: str | None = None,
+    branches: BranchesConfig | None = None,
 ) -> ParkResult:
     """Park (or, with ``clear``, unpark) branch ``name`` and push it.
+
+    With ``branches`` given, a branch that is already finished work (its tip an ancestor
+    of the live remote default or of a declared integration line) is refused, and
+    nothing is written or pushed; an unpark of it drops the record and writes no commit.
 
     A branch with no local ref but a ``<remote>/<name>`` tracking ref is parked on
     the remote alone (no local branch is created).
@@ -1250,6 +1311,14 @@ def park_branch(
     ref = f"{_HEADS}{name}"
     verified = run_git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
     remote_ref = f"{_REMOTES}{remote}/{name}"
+    local_tip = verified.stdout.strip() if verified.returncode == 0 else None
+    holder = _finished_holder(repo, name, local_tip, branches) if branches is not None else None
+    if holder is not None:
+        if not clear:
+            raise _refuse_finished(name, holder, _checkout_of(repo, name))
+        tip = local_tip or run_git(repo, "rev-parse", f"{remote_ref}^{{commit}}").stdout.strip()
+        clear_park_record(repo, name)
+        return ParkResult(tip, False, None, None, local_only=True, finished_by=holder)
     if verified.returncode != 0:
         if not commit and not clear:
             raise BranchParkError(

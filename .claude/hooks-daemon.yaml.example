@@ -223,6 +223,10 @@ handlers:
       options:
         mode: advise           # off | advise | block
 
+    seat_terminal_wait_guard: # A teamchat seat opens no plan-mode dialog: nobody watches its terminal
+      enabled: true
+      priority: 21            # Silent with no team seat; EnterPlanMode only (ExitPlanMode stays allowed).
+
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
       priority: 19
@@ -739,6 +743,9 @@ handlers:
     agent_terminated_early_failure_detector:  # A foreground Agent/Task dispatch killed by a usage limit surfaces here (its error field), never on PostToolUse (Plan 00466 ledger 16 N46)
       enabled: true   # On by default (opt-out); advisory-only, never blocks.
       priority: 10
+    branch_reject_dispatch_releaser:  # Releases a branch-reject dispatch whose Agent call the harness rejected, so the prompt can run again; silent, never blocks
+      enabled: true   # On by default (opt-out).
+      priority: 20
 
   # SessionStart handlers (run when session starts)
   session_start:
@@ -1024,8 +1031,10 @@ handlers:
             enabled: false
           - id: commit-push-cadence
             enabled: false
-          # Unconfirmed expired-scratch cleanup through the archiving
-          # housekeeping step only (`housekeeping --run scratch-sweep-apply`).
+          # Unconfirmed expired-scratch cleanup: the deleting housekeeping step
+          # (`housekeeping --run scratch-sweep-apply`) runs without asking. The
+          # sweep is the safety net; seats still remove their own finished
+          # scratch directly with `rm`, never another seat's.
           - id: scratch-expired-cleanup
             enabled: false
           # Automatic upgrades to the latest published release, via the
@@ -1050,6 +1059,10 @@ handlers:
     auto_approve_reads:  # Auto-approves read-only file operations
       enabled: true
       priority: 10
+
+    seat_permission_prompt_guard:  # A teamchat seat's permission prompt is denied with a bus route
+      enabled: true
+      priority: 20          # After auto_approve_reads; silent with no team seat.
 
   # cron_stop_enforcer sits BELOW auto_continue_stop's priority 10 deliberately
   # (see priority: 7), so it is not shadowed -- a handler placed above it would
