@@ -3,8 +3,9 @@
 Every clause of the owner's ruling has its own test: the approver is a declared human
 verified on the bus; one remote, one branch and one full tip; used once; leased on that
 tip; no ref created; and refused unless another remote branch already holds the tip.
-Two shapes are accepted: a ``delete <branch>`` reply in a thread whose headline names
-the remote, branch and tip, and a top-level ``approve-delete <remote> <branch> <tip>``.
+Two shapes are accepted: a ``delete <branch>`` or closed-list agreement (``yes``, #937)
+reply in a thread whose headline names the remote, branch and tip, and a top-level
+``approve-delete <remote> <branch> <tip>``.
 The bus is behind the ``read_line`` seam, so no test needs a live one.
 """
 
@@ -307,14 +308,86 @@ def test_a_given_tip_that_differs_from_the_headline_is_refused(clone: Path, tip:
 # --- the reply, strictly ------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "reply", ["delete keeper", "delete pub now", "please delete pub", "yes", "delete  pub"]
-)
-def test_a_reply_that_is_not_exactly_delete_the_branch_is_refused(
+@pytest.mark.parametrize("reply", ["yes", "Yes", " approved ", "approve", "Go ahead", "delete pub"])
+def test_a_closed_list_agreement_reply_deletes_at_the_headline_tip(
     clone: Path, tip: str, reply: str
 ) -> None:
-    with pytest.raises(ApprovalRefusedError, match="delete pub"):
+    """#937: the headline binds the act, so a plain verified yes to it is the approval."""
+    removal = _run(clone, _thread_line(_headline(tip), reply=reply))
+    assert (removal.remote, removal.name, removal.tip) == ("origin", "pub", tip)
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "delete keeper",
+        "delete pub now",
+        "please delete pub",
+        "delete  pub",
+        "yes but not yet",
+        "yes?",
+        "go ahead with the other one",
+        "y",
+        "ok",
+        "no",
+        "",
+    ],
+)
+def test_a_reply_outside_the_closed_list_is_refused_and_named(
+    clone: Path, tip: str, reply: str
+) -> None:
+    with pytest.raises(ApprovalRefusedError) as refused:
         _run(clone, _thread_line(_headline(tip), reply=reply))
+    assert "the reply" in str(refused.value)
+    assert "`yes`" in str(refused.value) and "`delete pub`" in str(refused.value)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_yes_in_a_thread_whose_headline_names_no_branch_says_what_to_ask(clone: Path) -> None:
+    """#937: verify returns the original headline, so a retitle is not seen; say the form."""
+    with pytest.raises(ApprovalRefusedError) as refused:
+        _run(clone, _thread_line("Can I remove the leaked branch?", reply="yes"))
+    message = str(refused.value)
+    assert "Can I remove the leaked branch?" in message
+    assert "Delete origin/pub at <40-hex tip>" in message
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_yes_in_another_branchs_thread_is_refused_naming_both(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError) as refused:
+        _run(clone, _thread_line(_headline(tip, "origin/keeper"), reply="yes"))
+    assert "origin/keeper" in str(refused.value) and "origin/pub" in str(refused.value)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_yes_to_a_headline_with_a_stale_tip_is_refused(clone: Path) -> None:
+    other = _out(clone, "rev-parse", "origin/keeper")
+    with pytest.raises(ApprovalRefusedError, match="tip"):
+        _run(clone, _thread_line(_headline(other), reply="yes"))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_yes_from_a_non_human_is_refused(clone: Path, tip: str) -> None:
+    with pytest.raises(ApprovalRefusedError, match="declared human"):
+        _run(clone, _thread_line(_headline(tip), reply="yes", human=False))
+    assert "refs/heads/pub" in _heads(clone)
+
+
+def test_a_yes_as_a_top_level_post_is_refused(clone: Path) -> None:
+    """Outside a thread nothing names the act, so only the full statement counts."""
+    line = VerifiedLine(
+        "team-a",
+        EVENT_ID,
+        "questions",
+        True,
+        "",
+        1,
+        body_sha256=statement_digest("yes"),
+        text="yes",
+    )
+    with pytest.raises(ApprovalRefusedError, match="approve-delete"):
+        _run(clone, line)
     assert "refs/heads/pub" in _heads(clone)
 
 
