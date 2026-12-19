@@ -24,7 +24,10 @@ from typing import Final
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import simple_commands
 from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
-from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.path_containment import (
+    path_is_relative_to,
+    path_relative_to,
+)
 from claude_code_hooks_daemon.utils.simple_commands import command_verb_index
 
 logger = logging.getLogger(__name__)
@@ -160,7 +163,7 @@ def _targets_of(word: str, base: Path) -> tuple[list[Path], Path | None]:
     # resolves through a final symlink; without it only the link is removed.
     place = _through_links if word.endswith("/") else _placed
     if _GLOB.search(word):
-        pattern = full.relative_to(full.anchor).as_posix()
+        pattern = path_relative_to(full, full.anchor).as_posix()
         try:
             matches = sorted(Path(full.anchor).glob(pattern))
         except ValueError:
