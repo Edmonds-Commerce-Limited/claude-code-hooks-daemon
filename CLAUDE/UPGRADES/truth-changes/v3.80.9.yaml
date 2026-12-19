@@ -1,0 +1,25 @@
+# Added at the v3.80.9 release documentation review (Step 7): issues #768 and
+# #789 lifted the dated-grant cap and added until-withdrawn grants with
+# /release withdraw, and issue #846 moved removal appends off a tracked ledger.
+version: "3.80.9"
+
+truth_changes:
+  - topic: daemon-cli
+    id: release-grant-expiry
+    was: >
+      A teamchat `/release grant` names a dated expiry in UTC that is at most
+      7 days after the message.
+    now: >
+      A dated expiry has no cap on how far ahead it may be. `/release grant ...
+      until withdrawn [uses <N|unlimited>]` lasts until the owner posts a
+      `/release withdraw` line, which `release-authorise` records; from then on
+      every approval sent at or before the withdraw is refused.
+  - topic: git-safety
+    id: removal-ledger-tracked
+    was: >
+      Every branch removal appends a record to `.claude/branch-removals.jsonl`.
+    now: >
+      While `.claude/branch-removals.jsonl` is tracked, removals append to
+      `untracked/branch-removals.pending.jsonl` instead, every reader merges
+      both files, and the pending records are folded into the tracked ledger in
+      a commit of your own.

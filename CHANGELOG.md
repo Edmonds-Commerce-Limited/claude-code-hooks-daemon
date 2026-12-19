@@ -16,10 +16,9 @@ _Patch release: a branch that only rescues existing work passes every creation p
 - A rescue predicate and record (`branches.rescue`: `staged_cap` 3, `max_age_hours` 24): a branch created only to put existing work under a ref passes the open, dormant, parked and merged pools and single-branch mode, proven from git alone; staged-only rescues are capped (R-BRANCH-RESCUE-CAP) and every rescue is recorded with its proof in the removal ledger. The stop guard and `worktree-reap` stop flagging a commit whose patch is already on the default branch (Addresses #821, #832).
 - A teamchat release grant may say `until withdrawn` and `uses unlimited`; the owner ends it with `/release withdraw`, recorded once by `release-authorise`. A dated grant is no longer capped at 7 days (Plan 00643; Addresses #768, #789).
 - Plan QA check `niggle-number-unique` blocks a commit that gives two entries in one niggles ledger the same number (Plan 00649).
-- Hybrid plan storage (`plan_workflow.storage: hybrid`): plan QA on the plans side judges the plans, `mkplan.bash` writes the index row with `hooks-daemon plans index-add`, a `commit-msg` hook adds `Plan-Commit` and `Plan-Number` trailers, `hooks-daemon plans state` prints a plan as a commit saw it, a code push publishes the plans commits it names, and a v3.79.0 `plans` branch is upgraded by the next `plans mount` (Plan 00649; Addresses #671).
+- Hybrid plan storage (`plan_workflow.storage: hybrid`): plan QA on the plans side judges the plans, `mkplan.bash` writes the index row with `hooks-daemon plans index-add`, a `commit-msg` hook adds `Plan-Commit` and `Plan-Number` trailers, `hooks-daemon plans state` prints a plan as a commit saw it, a code push publishes the plans commits it names, and a v3.79.0 `plans` branch is upgraded by the next `plans mount`. The default stays `tree` and this repository stays on it, so the hybrid code ships dormant (Plan 00649; Addresses #671).
 - `hooks-relay --event <key> --untracked <dir>` finds its own socket so a hook command can call it without the bash forwarder; this release only recognises the form in the settings merge, the validator and the permission-surface strip. `hooks-daemon health` prints the share of calls through the bash forwarder (Plan 00652).
 - `delete-branch --remote-only --approval` accepts a declared human's verified `yes`, `approve`, `approved` or `go ahead` under a thread headed `Delete <remote>/<branch> at <40-hex tip>`, and a refusal quotes the headline it read (Plan 00663; Addresses #937, #945).
-- `secret_file_guard` consults the project's protected-file index before treating a dotted identifier as a name in code; the index being unavailable warns instead of denying (Addresses #969).
 - Plan 00658 records Phase 1 measurements, perf scripts with tests and the architecture roadmap (plan only).
 
 ### Changed
@@ -34,14 +33,13 @@ _Patch release: a branch that only rescues existing work passes every creation p
 - While the branch-removal ledger is tracked, the daemon appends to `untracked/branch-removals.pending.jsonl` instead and every reader merges both (Addresses #846).
 - The `branches.home_commit` deprecation notice appears only when a config sets the key (Addresses #782).
 - The "daemon version changed" advisory is held back while the upgrade's lock is live (Addresses #964).
-- Plan 00649 storage: the hybrid code ships dormant; this repository stays on `plan_workflow.storage: tree` until the losslessness check and reversible switch land (Plan 00649 Tasks 5.1 to 5.3).
 
 ### Fixed
 
 - `destructive_git` allows `gh alias list` and a message piped to `teamchat say`, and its refusal names the trigger it read (Addresses #757, #944).
 - `branch-park --clear` of a record-only park drops the `parked` label at once (Addresses #947).
 - `write_protected_paths` reads `go -C dir` and `make -C dir` as the directory the command runs in, not as a path it removes (Addresses #950).
-- `secret_file_guard` allows a dotted identifier or id in source code that holds the protected word inside a longer identifier (Addresses #969).
+- `secret_file_guard` allows a dotted identifier or id in source code that holds the protected word inside a longer identifier; it consults the project's protected-file index first, and warns instead of denying when the index is unavailable (Addresses #969).
 - `branch-sweep`'s flag tuple carries an explicit type, so mypy 2.5 accepts it (Addresses #971).
 - `plans mount` counts a v3.79.0 seed table only on its own rows, and the plan QA commit gate loads each ledger's index and write-ups.
 - `auto_continue_stop` reads the version stamp without swallowing errors.
