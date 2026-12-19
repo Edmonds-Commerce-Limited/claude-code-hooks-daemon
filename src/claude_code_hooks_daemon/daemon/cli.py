@@ -8376,12 +8376,27 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
 
     Advisory text only: the lookup asks whether the tracking ref resolves, and any
     answer other than yes (absent, or git failing) prints nothing. The route itself
-    re-checks every fact and fails closed.
+    re-checks every fact and fails closed. When the remote's repository cannot be named
+    here (an ssh host that cannot be judged, GitHub #909), the remote review cannot run,
+    so the route that can (a human's approval) is named instead, with the reason.
     """
+    from claude_code_hooks_daemon.core.branch_reject import RejectRefusedError
+    from claude_code_hooks_daemon.core.branch_reject_remote import configured_repository
     from claude_code_hooks_daemon.utils.git_repo import run_git
 
     tracking = f"refs/remotes/{branches.remote}/{name}^{{commit}}"
     if run_git(repo, "rev-parse", "--verify", "--quiet", tracking).returncode != 0:
+        return
+    try:
+        configured_repository(repo, branches.remote)
+    except RejectRefusedError as exc:
+        print(
+            f"{branches.remote}/{name} exists, but its remote copy cannot be reviewed here: "
+            f"{exc}. A merged copy is removed with: hooks-daemon delete-branch --remote-only "
+            f"{name}. An unmerged one needs a human's approval: hooks-daemon delete-branch "
+            f"--remote-only {name} --approval <event id> --approval-team <team>",
+            file=sys.stderr,
+        )
         return
     print(
         f"{branches.remote}/{name} exists. If it is unmerged, its remote copy is reviewed "

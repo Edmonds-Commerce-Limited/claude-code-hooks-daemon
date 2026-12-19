@@ -374,17 +374,17 @@ def test_an_ssh_alias_whose_hostname_is_github_is_accepted(repo: Path) -> None:
     _judge(repo, _PR.format(verb="close"), default="alias")
 
 
-def test_a_set_core_ssh_command_is_not_judgeable(repo: Path) -> None:
-    run_git(repo, "config", "core.sshCommand", "ssh -o ProxyCommand=none")
-    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*core\.sshCommand is set"):
+def test_a_core_ssh_command_wrapper_is_not_judgeable(repo: Path) -> None:
+    run_git(repo, "config", "core.sshCommand", "/opt/bin/wrapper -o ProxyCommand=none")
+    with pytest.raises(GhDeleteNotCanonical, match=r"unknown.*core\.sshCommand runs"):
         _judge(repo, _API)
 
 
 @pytest.mark.parametrize("variable", ["GIT_SSH_COMMAND", "GIT_SSH"])
-def test_an_ssh_override_in_the_environment_is_not_judgeable(
+def test_an_ssh_wrapper_in_the_environment_is_not_judgeable(
     repo: Path, monkeypatch: pytest.MonkeyPatch, variable: str
 ) -> None:
-    monkeypatch.setenv(variable, "ssh")
+    monkeypatch.setenv(variable, "/opt/bin/wrapper")
     with pytest.raises(GhDeleteNotCanonical, match="unknown"):
         _judge(repo, _API, default="alias")
 
