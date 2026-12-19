@@ -83,9 +83,6 @@ DENIED = [
 _GLOB = "*." + _PLURAL + "*"
 
 BASH_ALLOWED = [
-    "git commit -q -m x && teamchat say --to someone <<'EOF'\n" f"the pattern is {_GLOB} here\nEOF",
-    "git commit -q -m x && teamchat say --to someone <<'EOF'\n"
-    f"set gqaci.{_PLURAL}.local in config\nEOF",
     f"teamchat say --to someone <<'EOF'\nset gqaci.{_PLURAL}.local in config\nEOF",
     f"echo gqaci.{_PLURAL}.local",
     f"teamchat say --to someone <<'EOF'\nthe pattern is {_GLOB} here\nEOF",

@@ -1940,12 +1940,6 @@ def _stage_is_inert_sink(
     reader whose every written file is ``.md``.
     """
     word = _segment_command_word(stage)
-    if text_readers_only and word == _TEAMCHAT_COMMAND:
-        # A teamchat message verb posts its stdin; the closed grammar of the
-        # message sink decides, so `teamchat run` and any odd flag keep the body judged.
-        from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
-
-        return is_message_sink_stage(stage)
     if word == _GH_COMMAND and (prose_sinks or not text_readers_only):
         return _gh_reads_body_as_data(stage, fds_may_run)
     if word is None or (word not in DATA_SINKS and word not in extra_sinks):
@@ -1976,7 +1970,6 @@ def _stage_is_inert_sink(
 
 
 _GH_COMMAND = "gh"
-_TEAMCHAT_COMMAND = "teamchat"
 
 #: The `gh` flags whose value is the human-authored body of a PR, issue or comment.
 _GH_BODY_FLAGS: frozenset[str] = frozenset({"-b", "--body"})
