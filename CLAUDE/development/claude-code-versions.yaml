@@ -358,3 +358,14 @@ releases:
       reviewed through, so FROM and TO are the same and there is nothing to
       classify. The hook contract is still audited at 2.1.296, so 2.1.353 is
       not recorded as the tested version.
+  v3.80.8:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-19"
+    reviewed_through: "2.1.353"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261219-claude-code-review-v3.80.8.md
+    note: >-
+      The release host still runs Claude Code 2.1.353, the version v3.80.7
+      reviewed through, so FROM and TO are the same and there is nothing to
+      classify. The hook contract is still audited at 2.1.296, so 2.1.353 is
+      not recorded as the tested version.

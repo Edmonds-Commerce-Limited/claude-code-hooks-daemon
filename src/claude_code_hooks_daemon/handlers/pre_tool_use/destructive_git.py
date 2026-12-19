@@ -73,6 +73,7 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
 from claude_code_hooks_daemon.core.rm_worktree_targets import (
     reached_worktrees,
     recursive_rm_targets,
+    worktrees_a_variable_may_name,
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
@@ -1240,6 +1241,16 @@ def _rm_advisory(worktrees: Sequence[Path]) -> str:
     )
 
 
+def _variable_rm_advisory(worktrees: list[Path]) -> str:
+    """The advisory for an ``rm -r`` whose target is a variable this guard cannot read."""
+    named = ", ".join(f"`{path}`" for path in worktrees)
+    return (
+        "An `rm -r` target here is a variable the guard cannot read, so it is allowed "
+        f"unjudged. If it names the registered worktree {named}, use "
+        "`git worktree remove <path>` instead: that judges what the removal would lose."
+    )
+
+
 def _rm_worktree_verdict(command: str, cwd: Path, branches: BranchesConfig) -> _RmVerdict | None:
     """The verdict on the registered worktrees a recursive ``rm`` in ``command`` removes.
 
@@ -1252,7 +1263,7 @@ def _rm_worktree_verdict(command: str, cwd: Path, branches: BranchesConfig) -> _
     if branches.force_removal.mode == _MODE_OFF:
         return None
     targets = recursive_rm_targets(command, cwd)
-    if targets is None or not (targets.paths or targets.doubts):
+    if targets is None or not (targets.paths or targets.doubts or targets.variable_doubts):
         return None
     listing = run_git(cwd, "worktree", "list", "--porcelain", timeout=Timeout.GIT_CONTEXT)
     if listing.returncode != 0:
@@ -1291,7 +1302,11 @@ def _rm_worktree_verdict(command: str, cwd: Path, branches: BranchesConfig) -> _
             None,
         )
     if not reached:
-        return None
+        # A variable's value may be absolute, so the cwd anchor is only where a relative
+        # value lands: refusing on it would deny `rm -rf "$tmp"` on every seat whose
+        # checkout holds worktrees, and still miss an absolute value. Advise instead.
+        maybe = worktrees_a_variable_may_name(linked, targets)
+        return _RmVerdict(None, _variable_rm_advisory(maybe)) if maybe else None
     try:
         verdict = _ForceRemovalJudge(cwd, branches).judge_rm(command, cwd, reached)
     except _Unverifiable as exc:
