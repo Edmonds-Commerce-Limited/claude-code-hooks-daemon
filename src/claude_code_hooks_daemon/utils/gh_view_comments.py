@@ -23,6 +23,8 @@ _COMMENTS_FLAG = "--comments"
 _COMMENTS_SHORT_FLAG = "-c"
 #: Flags after which the view fetches no comments to miss: help text, or the browser.
 _NO_FETCH_FLAGS = frozenset({"--help", "-h", "--web", "-w"})
+#: Words whose next operand is run as shell code, so a quoted `gh ...` after one is a command.
+_CODE_OPERAND_WORDS = frozenset({"eval", "-c"})
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
 #: Fields a suggested `--json` request carries, per noun. `--comments` alone prints ONLY
@@ -68,13 +70,33 @@ def uncommented_view_segment(command: str, noun: str) -> str | None:
     """
     pattern = _view_pattern(noun)
     for segment in command_position_code_segments(command):
-        match = pattern.search(segment)
-        if match is None:
-            continue
-        view = segment[match.start() :]
-        if not _asks_for_comments(view):
-            return view
+        for match in pattern.finditer(segment):
+            if _inside_quoted_word(segment, match.start()):
+                continue
+            view = segment[match.start() :]
+            if not _asks_for_comments(view):
+                return view
     return None
+
+
+def _inside_quoted_word(segment: str, position: int) -> bool:
+    """Whether ``position`` sits inside a quoted argument rather than in code.
+
+    A `gh` that runs starts its word, follows a path or a substitution opener; one buried in a
+    quoted argument (`--search 'gh issue view x'`) is text, not a command. The one
+    quoted word that IS code is the operand of `eval` (or of a `-c` flag).
+    """
+    spans = shell_word_spans(segment)
+    for index, (start, end) in enumerate(spans):
+        if start < position < end:
+            prefix = segment[start:position]
+            if "$(" in prefix or "`" in prefix or not any(q in prefix for q in "'\""):
+                return False
+            if index == 0:
+                return True
+            previous = resolve_shell_word(segment[spans[index - 1][0] : spans[index - 1][1]])
+            return previous not in _CODE_OPERAND_WORDS
+    return False
 
 
 def suggest_with_comments(command: str, view: str, noun: str) -> str:

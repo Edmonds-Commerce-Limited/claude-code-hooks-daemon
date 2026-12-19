@@ -34,7 +34,7 @@ class GhIssueCommentsHandler(PreToolUseHandlerBase):
         )
         self._rule = Rule(
             rule_id=RuleID.GH_ISSUE_VIEW_NO_COMMENTS,
-            blocked="`gh issue view` without `--comments`",
+            blocked="`gh issue view` that does not request the comments (`--json` with `comments`)",
             why="Issue comments contain critical context, clarifications and "
             "updates not in the issue body",
             fix="Use --json with body and comments (--comments alone omits the body)",
@@ -115,15 +115,17 @@ class GhIssueCommentsHandler(PreToolUseHandlerBase):
 
     def get_claude_md(self) -> str | None:
         return (
-            "## gh_issue_comments — always include --comments on gh issue view\n\n"
-            "`gh issue view` without `--comments` is blocked. Issue comments often "
-            "contain critical context, clarifications, and updates not in the issue body.\n\n"
+            "## gh_issue_comments — read the comments with gh issue view\n\n"
+            "A `gh issue view` that does not request the comments is blocked. Issue comments "
+            "often contain critical context, clarifications, and updates not in the issue "
+            "body.\n\n"
             "**Blocked**: `gh issue view 123`, `gh issue view 123 --repo owner/repo`\n\n"
-            "**Allowed**: `gh issue view 123 --json title,body,state,comments`, "
-            "`gh issue view 123 --comments`\n\n"
-            "Prefer `--json title,body,state,comments`: in non-interactive output (always the "
+            "**Allowed**: `gh issue view 123 --json title,body,state,comments`\n\n"
+            "Use `--json` with body and comments: in non-interactive output (always the "
             "case in an agent's Bash tool) `--comments` alone omits the body and prints nothing "
-            "for an issue with no comments. If using `--json`, include `comments` in the field list."
+            "for an issue with no comments, and gh refuses `--comments` together with `--json`. "
+            "Include `comments` in the `--json` field list. A quoted argument that merely "
+            "mentions `gh issue view` (a `--search` value) is text, not a view, and is allowed."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

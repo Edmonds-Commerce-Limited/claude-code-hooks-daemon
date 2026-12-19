@@ -35,7 +35,7 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
         )
         self._rule = Rule(
             rule_id=RuleID.GH_PR_VIEW_NO_COMMENTS,
-            blocked="`gh pr view` without `--comments`",
+            blocked="`gh pr view` that does not request the comments (`--json` with `comments`)",
             why="PR comments contain review feedback and discussion context not in the PR body",
             fix="Use --json with body and comments (--comments alone omits the body)",
             verbose=(
@@ -115,16 +115,16 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
 
     def get_claude_md(self) -> str | None:
         return (
-            "## gh_pr_comments — always include --comments on gh pr view\n\n"
-            "`gh pr view` without `--comments` is blocked. PR comments often contain "
-            "review feedback, reviewer requests, and decisions not in the PR body.\n\n"
+            "## gh_pr_comments — read the comments with gh pr view\n\n"
+            "A `gh pr view` that does not request the comments is blocked. PR comments often "
+            "contain review feedback, reviewer requests, and decisions not in the PR body.\n\n"
             "**Blocked**: `gh pr view 123`, `gh pr view 123 --repo owner/repo`\n\n"
-            "**Allowed**: `gh pr view 123 --json title,body,state,author,comments`, "
-            "`gh pr view 123 --comments`\n\n"
-            "Prefer `--json title,body,state,author,comments`: in non-interactive output (always "
-            "the case in an agent's Bash tool) `--comments` alone omits the body and prints "
-            "nothing for a PR with no comments. If using `--json`, include `comments` in the "
-            "field list."
+            "**Allowed**: `gh pr view 123 --json title,body,state,author,comments`\n\n"
+            "Use `--json` with body and comments: in non-interactive output (always the case in "
+            "an agent's Bash tool) `--comments` alone omits the body and prints nothing for a PR "
+            "with no comments, and gh refuses `--comments` together with `--json`. Include "
+            "`comments` in the `--json` field list. A quoted argument that merely mentions "
+            "`gh pr view` is text, not a view, and is allowed."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
