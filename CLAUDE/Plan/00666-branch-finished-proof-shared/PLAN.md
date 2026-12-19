@@ -97,3 +97,6 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
 - Slice 6: delta review fixed. One empty-start rule for the creation guard, the inventory and the sweep (ancestor of
   a target, three-way, read once per tip, unknown holds); refusal tests assert a refusal; `--superseded-by` judges by
   empty tree; dead park walk removed. Report: `subagent-reports/slice6-report.md`.
+- Third review: nothing blocking. Slice 7 (ef7133387): a reflog commit entry of an empty-tree commit is never work,
+  so a young empty branch rebased or reset onto a moved default stays held; real work, even rebased, still ends the
+  grace. Test: `tests/unit/core/test_branch_empty_start_rewritten.py`.
