@@ -1,6 +1,6 @@
 # Plan 00667: branch reject prompt earlier reviews once
 
-**Status**: In Progress
+**Status**: Complete (2026-12-19)
 **Created**: 2026-12-19
 **Owner**: dev
 **Priority**: Medium
@@ -51,14 +51,21 @@ refused over one changed phrase.
 ### Phase 3: Ship
 
 - [x] ✅ **Task 3.1**: Release-note callout in the pending-release holding area.
-- [ ] ⬜ **Task 3.2**: PR, independent review, PR CI green, merge.
+- [x] ✅ **Task 3.2**: PR, independent review, PR CI green, merge.
 
 ## Success Criteria
 
-- [ ] In the four-branch stack case, every earlier reason appears exactly once in each prompt.
-- [ ] The earlier-review section never exceeds its stated bound.
-- [ ] The release-bound change is recorded as a callout in the pending-release holding area.
+- [x] In the four-branch stack case, every earlier reason appears exactly once in each prompt.
+- [x] The earlier-review section never exceeds its stated bound.
+- [x] The release-bound change is recorded as a callout in the pending-release holding area
+  (`CLAUDE/UPGRADES/UNRELEASED/release-notes/008-branch-reject-prompt-carries-each-earlier-review-once.md`).
 
 ## Delivery & Milestones
 
 - Plan filed.
+- PR #915 (3eef88907): each earlier review named once, each distinct reason quoted once, bounded at 4000 characters.
+- Review round 1 (b8780a268): the budget fills one reason at a time, newest review first, with long reasons clipped.
+  Unquoted reasons stand ("Doubt means keep"), because the git-only defender cannot read a keep file.
+- Review round 2 (02cf4dab2): a reason belongs to the newest review that gave it, and the "quoted" claim is checked
+  against what was printed. The independent review then approved.
+- Merged: PR #915, merge commit 4dd6dce26. #880 is client-reported, so it stays open awaiting the v3.80.7 re-run.
