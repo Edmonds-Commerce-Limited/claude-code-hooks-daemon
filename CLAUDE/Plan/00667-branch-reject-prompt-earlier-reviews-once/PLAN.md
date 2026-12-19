@@ -37,20 +37,20 @@ refused over one changed phrase.
 
 ### Phase 1: RED
 
-- [ ] ⬜ **Task 1.1**: Tests from the lts-infra.2 shape: four keep records over one stack, each repeating the earlier
+- [x] ✅ **Task 1.1**: Tests from the lts-infra.2 shape: four keep records over one stack, each repeating the earlier
   reasons. Each reason appears exactly once, each review is named once, and the prompt grows by far less than
   each record's full text per branch.
-- [ ] ⬜ **Task 1.2**: A test that the section stays under its bound and names the count and keep records of reasons
+- [x] ✅ **Task 1.2**: A test that the section stays under its bound and names the count and keep records of reasons
   past it.
 
 ### Phase 2: GREEN
 
-- [ ] ⬜ **Task 2.1**: `compose_prompt` takes the related keep records, renders them oldest first by reference, and
+- [x] ✅ **Task 2.1**: `compose_prompt` takes the related keep records, renders them oldest first by reference, and
   quotes each distinct reason once, within the bound.
 
 ### Phase 3: Ship
 
-- [ ] ⬜ **Task 3.1**: Release-note callout in the pending-release holding area.
+- [x] ✅ **Task 3.1**: Release-note callout in the pending-release holding area.
 - [ ] ⬜ **Task 3.2**: PR, independent review, PR CI green, merge.
 
 ## Success Criteria

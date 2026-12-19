@@ -118,6 +118,20 @@ def _prompt(
     keep_reasons: Sequence[str] = (),
     reasons: str = "superseded by the merged rewrite",
 ) -> str:
+    earlier = (
+        [
+            KeepRecord(
+                verdict_id="k" * 32,
+                branch=branch,
+                tip="1" * 40,
+                commits=tuple(sha for sha, _subject in commits),
+                reasons=tuple(keep_reasons),
+                recorded_at=NOW - 3600,
+            )
+        ]
+        if keep_reasons
+        else []
+    )
     return compose_prompt(
         nonce="0" * 32,
         branch=branch,
@@ -125,7 +139,7 @@ def _prompt(
         default_sha="2" * 40,
         commits=commits,
         paths=paths,
-        keep_reasons=keep_reasons,
+        earlier=earlier,
         reasons=reasons,
     )
 
@@ -149,10 +163,10 @@ class TestComposePrompt:
     def test_a_re_review_quotes_the_earlier_keep_reasons(self) -> None:
         prompt = _prompt(keep_reasons=("still needed by plan 00042",))
         assert "still needed by plan 00042" in prompt
-        assert "earlier review judged this work worth keeping" in prompt
+        assert "Earlier reviews judged this work worth keeping" in prompt
 
     def test_no_keep_section_on_a_first_review(self) -> None:
-        assert "earlier review" not in _prompt()
+        assert "Earlier review" not in _prompt()
 
     @pytest.mark.parametrize(
         "path",

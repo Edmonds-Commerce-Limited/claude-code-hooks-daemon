@@ -103,7 +103,6 @@ def _request(
         default_sha=default_sha,
         commits=tuple((sha, "subject") for sha in commits),
         paths=paths,
-        keep_reasons=(),
         reasons="superseded by the merged rewrite",
     )
     request = RejectRequest(

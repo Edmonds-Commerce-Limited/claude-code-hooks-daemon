@@ -2692,8 +2692,8 @@ def compose_prompt(
     default_sha: str,
     commits: Sequence[tuple[str, str]],
     paths: Sequence[str],
-    keep_reasons: Sequence[str],
     reasons: str,
+    earlier: Sequence[KeepRecord] = (),
     remote: str = "",
     pr_number: int | None = None,
     retire: bool = False,
@@ -2707,7 +2707,8 @@ def compose_prompt(
     request by NUMBER only (its title is caller text), and raises RejectError without
     one unless ``retire`` (no closed pull request carries the tip); a local prompt is
     unchanged by these parameters. ``evidence`` is a daemon-composed line (unresolved
-    review threads) quoted to the defender (D5).
+    review threads) quoted to the defender (D5). ``earlier`` are the keep records on the
+    same work (:func:`related_keeps`), rendered by :func:`_earlier_review_lines`.
     """
     stated = clean_reasons(reasons)
     subject = _subject(
@@ -2720,8 +2721,10 @@ def compose_prompt(
         pr_number=pr_number,
         retire=retire,
     )
-    for reason in keep_reasons:
-        _check_quotable("earlier keep reason", reason)
+    for keep in earlier:
+        _check_quotable("earlier keep branch", keep.branch)
+        for reason in keep.reasons:
+            _check_quotable("earlier keep reason", reason)
     lines = [
         f"{PROMPT_MARKER}{nonce}",
         "",
@@ -2744,11 +2747,10 @@ def compose_prompt(
     if evidence:
         lines += ["", f"Evidence the daemon found: {_quotable(evidence)}"]
     lines += subject.inventory_lines
-    if keep_reasons:
+    if earlier:
         lines += [
             "",
-            "An earlier review judged this work worth keeping, for these reasons:",
-            *(f"- {reason}" for reason in keep_reasons),
+            *_earlier_review_lines(earlier),
             "A concede verdict must answer each of them.",
         ]
     lines += [
@@ -2763,6 +2765,51 @@ def compose_prompt(
         VERDICT_BLOCK_END,
     ]
     return "\n".join(lines)
+
+
+#: The most characters the earlier-review section of a defender prompt may take (#880).
+EARLIER_REVIEWS_MAX_CHARS = 4000
+#: Room kept inside the bound for the line that counts the reasons left unquoted.
+_EARLIER_OMISSION_RESERVE = 240
+
+
+def _earlier_review_lines(earlier: Sequence[KeepRecord]) -> list[str]:
+    """The earlier keep reviews, oldest first: each named once, each distinct reason quoted once.
+
+    A stack's later branch shares the earlier commits, so every earlier keep is the same
+    work and repeats the earlier reasons; quoting them per record grew each prompt by the
+    whole history. A review whose reasons are all quoted is listed by reference only. The
+    section stays within :data:`EARLIER_REVIEWS_MAX_CHARS`; reasons past it are counted and
+    pointed at their keep records, never silently dropped.
+    """
+    lines = ["Earlier reviews judged this work worth keeping (each named once, each reason once):"]
+    used = len(lines[0])
+    budget = EARLIER_REVIEWS_MAX_CHARS - _EARLIER_OMISSION_RESERVE
+    seen: set[str] = set()
+    omitted_reasons = 0
+    omitted_reviews: list[str] = []
+    for keep in sorted(earlier, key=lambda record: (record.recorded_at, record.verdict_id)):
+        fresh = [r for r in dict.fromkeys(keep.reasons) if r not in seen]
+        named = f"- review {keep.verdict_id} ({keep.branch} at {keep.tip[:12]}, "
+        named += f"{_date(keep.recorded_at)})"
+        header = named + (":" if fresh else ": its reasons are quoted above.")
+        quoted = [f"  - {reason}" for reason in fresh]
+        cost = sum(len(line) + 1 for line in [header, *quoted])
+        if omitted_reviews or used + cost > budget:
+            omitted_reasons += len(fresh)
+            omitted_reviews.append(keep.verdict_id)
+            seen.update(fresh)
+            continue
+        lines += [header, *quoted]
+        used += cost
+        seen.update(fresh)
+    if omitted_reviews:
+        lines.append(
+            f"- {omitted_reasons} more reason(s) from {len(omitted_reviews)} later review(s), "
+            f"the newest {omitted_reviews[-1]}, are not quoted here: read each keep record, "
+            "named by its review id, in the branch-reject store's keeps directory."
+        )
+    return lines
 
 
 def _quotable(text: str) -> str:
@@ -2932,10 +2979,7 @@ def issue_requests(
     subjects = commit_subjects(repo, inventory.commits)
     listed = [(sha, subjects[sha]) for sha in inventory.commits]
     required = DEFENDERS_PER_VOTE
-    keeps = route.store.keeps()
-    keep_reasons = tuple(
-        reason for keep in related_keeps(branch, tip, inventory, keeps) for reason in keep.reasons
-    )
+    earlier = related_keeps(branch, tip, inventory, route.store.keeps())
     issued: list[IssuedRequest] = []
     for _ in range(required):
         nonce = new_id()
@@ -2962,7 +3006,7 @@ def issue_requests(
                 default_sha=default_sha,
                 commits=listed,
                 paths=inventory.paths,
-                keep_reasons=keep_reasons,
+                earlier=earlier,
                 reasons=stated,
                 remote=remote,
                 pr_number=pr_number,
