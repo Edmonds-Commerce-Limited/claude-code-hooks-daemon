@@ -28,6 +28,8 @@ ALLOWED = [
     f"git commit -q -F msg.txt && teamchat reply 'abc123' --team t <<'EOF'\n{_BODY}\nEOF",
     f"git commit -q -m x && printf '%s\\n' '{_BODY}' | teamchat say --to someone --team t",
     f"git add -A && git commit -q -m x && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
+    f"git commit -q -m x && teamchat say --to someone <<'EOF'\nthe function and alias {_BODY}\nEOF",
+    f"git commit -q -m x && teamchat say --to someone <<'EOF'\n$(teamchat x) {_BODY}\nEOF",
 ]
 
 
@@ -43,6 +45,12 @@ def _denied() -> list[str]:
         head + f"teamchat say --to someone --team t --file {protected} <<'EOF'\n{_BODY}\nEOF",
         head + f"teamchat say --to someone --team t < {protected}\necho {_SECRET_GLOB}",
         head + f"teamchat say --to someone --team t < {protected} && cat {_SECRET_GLOB}",
+        # The protected file is reached only by glob expansion, not named.
+        head + f"teamchat say --to someone --team t --file {_SECRET_GLOB} <<'EOF'\n{_BODY}\nEOF",
+        head + f"teamchat say --to someone --team t < {_SECRET_GLOB}\necho {_BODY}",
+        head + f"teamchat say --to someone --team t $(cat {_SECRET_GLOB}) <<'EOF'\n{_BODY}\nEOF",
+        head + f"teamchat say --to someone <<EOF\n$(cat {_SECRET_GLOB})\nEOF",
+        "alias teamchat='cat'; " + head + f"teamchat say --to x <<'EOF'\n{_BODY}\nEOF",
         head + f"teamchat run --to someone <<'EOF'\n{_BODY}\nEOF",
         head + f"teamchat say --to someone --bogus x <<'EOF'\n{_BODY}\nEOF",
         head + f"teamchat say --to someone > out.txt <<'EOF'\n{_BODY}\nEOF",

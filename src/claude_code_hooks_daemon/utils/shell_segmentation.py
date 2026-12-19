@@ -1829,8 +1829,14 @@ _TEAMCHAT_REBIND_OR_SUBSTITUTION = re.compile(
 
 
 def _teamchat_is_unshadowed(command: str) -> bool:
-    """True when nothing in ``command`` rebinds ``teamchat`` or runs its output."""
-    return _TEAMCHAT_REBIND_OR_SUBSTITUTION.search(command) is None
+    """True when nothing in ``command`` rebinds ``teamchat`` or runs its output.
+
+    A quoted-delimiter heredoc body is text bash never reads as shell, so prose
+    there ("function", "alias") is not a rebinding; an unquoted body is still
+    searched because bash expands a ``$(...)`` in it.
+    """
+    shell_text = _blank_bodies(command, _quoted_heredocs(command))
+    return _TEAMCHAT_REBIND_OR_SUBSTITUTION.search(shell_text) is None
 
 
 #: The word that closes a loop; a heredoc after it is the loop's standard input.
@@ -1961,7 +1967,7 @@ def _stage_is_inert_sink(
     where :func:`_teamchat_is_unshadowed` holds for the whole command.
     """
     word = _segment_command_word(stage)
-    if text_readers_only and word == _TEAMCHAT_COMMAND:
+    if text_readers_only and word == _TEAMCHAT_COMMAND and _TEAMCHAT_COMMAND not in extra_sinks:
         # A teamchat message verb posts its stdin; the closed grammar of the
         # message sink decides, so `teamchat run` and any odd flag keep the body judged.
         from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
