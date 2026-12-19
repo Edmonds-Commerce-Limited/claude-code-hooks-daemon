@@ -1,0 +1,4 @@
+Kept-Reason: merged into release/3.80.9; the coordinator sweeps it after v3.80.9 publishes
+Kept-Branch: fix/768-grant-no-limit
+Kept-By: dev
+Kept-At: 2026-12-19T21:08:15Z
