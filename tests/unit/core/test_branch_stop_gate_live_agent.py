@@ -235,12 +235,22 @@ class TestALiveAuthorKeepsTheBranchInFlight:
     def test_an_unpushed_branch_with_a_live_author_is_held_exactly_as_without_one(
         self, repo: Path, untracked: Path, transcript: str
     ) -> None:
+        """A live author changes nothing: the second stop reads as a second stop without one.
+
+        The comparison is the SECOND stop of an author-less control session, not the
+        first: a repeat stop says the standing principle once per session (#391), so
+        the first stop's text is longer for a reason that has nothing to do with the author.
+        """
         _unpushed_branch(repo, "feat-a", WORKER)
-        without = _decide(repo, untracked)
+        control = untracked.parent / "untracked-control"
+        control.mkdir()
+        _decide(repo, control)
+        without = _decide(repo, control)
+        _decide(repo, untracked)
         _agent(transcript, WORKER)
         with_agent = _decide(repo, untracked, transcript=transcript)
         assert with_agent.reason is not None
-        assert with_agent.reason == (without.reason or "").replace("Block 1 of", "Block 2 of")
+        assert with_agent.reason == without.reason
         assert not _in_flight_lines(with_agent)
 
     def test_the_in_flight_record_is_cleared_by_a_stop_with_nothing_left_behind(

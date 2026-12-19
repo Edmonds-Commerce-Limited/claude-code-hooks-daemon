@@ -401,6 +401,8 @@ class HygieneRunner:
         self._last: dict[str, float] = {}
         self._running: set[str] = set()
         self._reports: dict[str, str] = {}
+        #: The last line left per repository: an identical one is never left again (#391).
+        self._said: dict[str, str] = {}
         self._keys: dict[str, str] = {}
 
     def kick(self, repo: Path, config: BranchesConfig, session_id: str | None = None) -> None:
@@ -452,8 +454,10 @@ class HygieneRunner:
             )
             with self._lock:
                 self._running.discard(key)
-                if line is not None:
+                # A run that changed nothing ("removed nothing; kept N" again) is not news.
+                if line is not None and line != self._said.get(key):
                     self._reports[key] = line
+                    self._said[key] = line
 
         self._start(job)
 

@@ -518,6 +518,49 @@ jobs:
           print("All handler modules imported cleanly.")
           PY
 
+  # #868: the voted delete of a worktree-held branch judges which processes
+  # could hold the worktree. For a non-root user, a process of their own uid
+  # that may hold more privileges (sudo, setuid, setcap) is not dumpable, so
+  # its cwd cannot be read; one such process anywhere once made every holder
+  # read as in use. The other unit legs run as the same non-root `runner` user
+  # but with no such process alive, so they cannot see it. This job starts one
+  # (`sudo sleep`; the runner has passwordless sudo) and proves it unreadable
+  # before running the two delete suites, so a pass here is the real check.
+  unreadable-own-process:
+    name: Deletes beside an unreadable own-uid process
+    needs: classify
+    if: needs.classify.outputs.tier != 'docs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-env
+        with:
+          python-version: "3.12"
+          venv-location: project
+
+      - name: Voted and approved deletes, as non-root, with sudo alive
+        run: |
+          set -euo pipefail
+          if [ "$(id -u)" -eq 0 ]; then
+            echo "This job must run as a non-root user; it runs as root." >&2
+            exit 1
+          fi
+          sudo -n sleep 900 &
+          sudo_pid=$!
+          trap 'sudo -n kill "$sudo_pid"' EXIT
+          sleep 2
+          kill -0 "$sudo_pid"
+          if readlink "/proc/$sudo_pid/cwd"; then
+            echo "The sudo process's cwd is readable, so this run checks nothing." >&2
+            exit 1
+          fi
+          echo "sudo (pid $sudo_pid) is alive and its cwd is unreadable, as #868 needs."
+          python -m pytest -p no:cacheprovider -q --no-cov \
+            tests/unit/core/test_branch_reject_delete.py \
+            tests/unit/core/test_branch_approved_delete.py
+
   # Plan 00572 Task 3.1: the relay and hooks-screen are static musl binaries;
   # building them on each architecture's own runner and EXECUTING them is the
   # only check that an arm64 build actually runs. ubuntu-24.04-arm is free
@@ -624,7 +667,7 @@ jobs:
   # reshaped without touching branch protection.
   qa-gate:
     name: QA gate
-    needs: [classify, targeted, map, fallback-tests, qa, full-tools, full-tests, perf-sweep, shell, daemon-load, native-builds]
+    needs: [classify, targeted, map, fallback-tests, qa, full-tools, full-tests, perf-sweep, shell, daemon-load, unreadable-own-process, native-builds]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

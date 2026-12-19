@@ -191,4 +191,8 @@ class TestHandler:
         )
         assert handler.handle(hook_input).decision == Decision.ALLOW
         rm_input = _input(f"git -C {wt} diff main > {repo.parent}/p && rm -r {wt}", repo)
-        assert handler.matches(rm_input) is False
+        # #904: an `rm -r` of a worktree is now judged like `git worktree remove`, so the
+        # handler may match it for that reason; off mode only means the evacuation rule
+        # itself never decides it.
+        if handler.matches(rm_input):
+            assert handler.handle(rm_input).rule != RuleID.GIT_EVACUATE_THEN_DESTROY

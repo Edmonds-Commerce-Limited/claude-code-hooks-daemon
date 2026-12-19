@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE, VALID_ROUTES
+from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
@@ -31,7 +32,8 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     DormancyStage,
     build_inventory,
 )
-from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
+from claude_code_hooks_daemon.core.branch_keep import kept_branch_names
+from claude_code_hooks_daemon.core.branch_ladder import ladder_notice_keyed
 from claude_code_hooks_daemon.core.branch_open_pr_record import (
     OPEN_PR_RECORD_FILENAME,
     read_open_pr_record,
@@ -84,6 +86,10 @@ _UNPUSHED_TRUTH: Final[str] = (
 )
 #: State key: the branches the last stop let through as in flight with a live agent.
 _IN_FLIGHT_KEY: Final[str] = "in_flight"
+#: State key: the advisory branch lines this session was last told at a stop (#391).
+_ADVICE_KEY: Final[str] = "advice_told"
+#: State key: this session has been given the branch-limit paragraph (Plan 00668 Task 2.2).
+_PRINCIPLE_KEY: Final[str] = "principle_told"
 #: The main thread's id on a touch record.
 _MAIN_TOUCH: Final[str] = ""
 _LEAVE_IT_TO_THE_AGENT: Final[str] = (
@@ -110,8 +116,29 @@ def _describe(finding: StopFinding) -> list[str]:
     return lines
 
 
+def _principle(state: dict[str, Any]) -> str:
+    """The branch-limit paragraph the first time this session meets it, then a citation.
+
+    Plan 00668 Task 2.2: the paragraph rode every stop block and every noisy-stage line.
+    It is given once per session; later ones name the rule and keep the valid routes,
+    which are what the agent acts on, dropping only the prose before them.
+    """
+    if state.get(_PRINCIPLE_KEY):
+        return (
+            f"{RuleID.BRANCH_STOP_GUARD}: the branch limit exists so work finishes, "
+            f"never so it disappears. {VALID_ROUTES}"
+        )
+    state[_PRINCIPLE_KEY] = True
+    return BRANCH_LIMIT_PRINCIPLE
+
+
 def _deny_reason(
-    findings: list[StopFinding], tips: dict[str, str], *, block: int, handoff: bool
+    findings: list[StopFinding],
+    tips: dict[str, str],
+    *,
+    block: int,
+    handoff: bool,
+    principle: str = BRANCH_LIMIT_PRINCIPLE,
 ) -> str:
     lines = ["BRANCHES LEFT BEHIND: this stop leaves branch work unfinished."]
     for finding in findings:
@@ -133,7 +160,7 @@ def _deny_reason(
             f"branches are recorded as abandoned (or as {_UNPUSHED_RECORD} where unpushed "
             "commits are a branch's only finding)."
         )
-    lines.append(BRANCH_LIMIT_PRINCIPLE)
+    lines.append(principle)
     return "\n".join(lines)
 
 
@@ -167,7 +194,7 @@ def _record_given_way(state: dict[str, Any], blocking: list[StopFinding]) -> lis
     return lines
 
 
-def _noisy_line(inventory: BranchInventory) -> str | None:
+def _noisy_line(inventory: BranchInventory, state: dict[str, Any]) -> str | None:
     names = sorted(
         name for name, record in inventory.records.items() if record.dormancy_stage in _NOISY_STAGES
     )
@@ -178,7 +205,7 @@ def _noisy_line(inventory: BranchInventory) -> str | None:
     lines = [
         "Idle branches at the noisy dormancy stage or later: unfinished work. This session "
         "should take this work on now, before starting anything new.",
-        BRANCH_LIMIT_PRINCIPLE,
+        _principle(state),
     ]
     lines.extend(f"  {name}: {dormant_action(name)}" for name in shown)
     if more > 0:
@@ -192,7 +219,7 @@ def _noisy_context(
     last = state.get("noisy_last")
     if isinstance(last, (int, float)) and now - last < NOISY_INTERVAL_SECONDS:
         return ()
-    line = _noisy_line(inventory)
+    line = _noisy_line(inventory, state)
     if line is None:
         return ()
     state["noisy_last"] = now
@@ -536,7 +563,10 @@ def decide_stop(
     # is merged, parked or open, read from git.
     findings = list(judgement.findings)
     blocking = [f for f in findings if not f.advisory]
-    advisory = [f for f in findings if f.advisory]
+    # #391: a branch a standing completion record holds is still open work (D7), but
+    # it is proven to need keeping, so no advisory line names it. Blocking is unchanged.
+    kept = kept_branch_names(repo, branches, inventory.default_branch, now) if findings else ()
+    advisory = [f for f in findings if f.advisory and f.branch not in kept]
     flying, live = _live_reading(
         blocking,
         judgement.touched_by,
@@ -559,22 +589,29 @@ def decide_stop(
     blocks = _int(state.get(_BLOCKS_KEY))
     if branches.stop_guard.mode != "warn" and blocks < MAX_STOP_BLOCKS:
         blocking = _without_cited_over_cap(blocking, waiting_headlines)
-    context: list[str] = [
+    advice: list[str] = [
         f"Branch {'handed over' if f.check == StopCheck.HANDED_TO_PR else 'left behind (advisory)'}"
         f": {f.branch}: {f.check.value}" + (f" ({f.note})" if f.note else "")
         for f in advisory
     ]
+    context: list[str] = []
     if judgement.incomplete:
         context.append(_unjudged_line(judgement.incomplete_reason or "it did not finish"))
     context.extend(_in_flight_line(name, agents) for name, agents in flying.items())
     state_changed = _record_in_flight(state, flying)
     reason: str | None = None
     if blocking and branches.stop_guard.mode == "warn":
-        context.extend(f"Branch left behind: {f.branch}: {f.check.value}" for f in blocking)
+        advice.extend(f"Branch left behind: {f.branch}: {f.check.value}" for f in blocking)
     elif blocking:
         if blocks < MAX_STOP_BLOCKS:
             state[_BLOCKS_KEY] = blocks + 1
-            reason = _deny_reason(blocking, judgement.tips, block=blocks + 1, handoff=handoff)
+            reason = _deny_reason(
+                blocking,
+                judgement.tips,
+                block=blocks + 1,
+                handoff=handoff,
+                principle=_principle(state),
+            )
         else:
             context.extend(_record_given_way(state, blocking))
     if reason is None and agent_id is None:
@@ -582,10 +619,54 @@ def decide_stop(
         context.extend(_worktree_context(repo, branches, state, now=now))
     if state or state_changed:
         write_state(state_file, state)
+    ladder: list[str] = []
+    ladder_keys: list[str] = []
     if agent_id is None:
         # Plan 00619: the warning ladder, from the first warning up to the block. Context
         # only and read AFTER the decision and its counter are settled and persisted: it
         # holds nothing, and it cannot raise (a failed read is no lines), so the stop
         # decision above is exactly the one it was before the ladder existed.
-        context.extend(ladder_notice(repo, branches, session_id=None, throttle=None, now=now))
-    return StopDecision(reason, tuple(context))
+        ladder, ladder_keys = ladder_notice_keyed(
+            repo, branches, session_id=None, throttle=None, now=now
+        )
+    told_before = state.get(_ADVICE_KEY)
+    # #922 review: the record keys on each pool's ladder LEVEL, not its text, which
+    # carries the count and branch ages that change with any seat's branch or the day.
+    if _told_already(state, advice + ladder_keys):
+        advice, ladder = [], []
+    if state.get(_ADVICE_KEY) != told_before:
+        write_state(state_file, state)
+    return StopDecision(reason, tuple(advice + context + ladder))
+
+
+def forget_told(untracked: Path, session_id: str) -> None:
+    """Forget what this session's main thread was told at a stop (#391 review finding 2).
+
+    Called when a compaction or clear drops the context that held it, so the next stop
+    says the advice and the branch-limit paragraph in full again. The block counter
+    and every other record stay.
+    """
+    path = state_path(untracked, session_id, STATE_KIND, _MAIN_KEY)
+    state = read_state(path)
+    if _ADVICE_KEY not in state and _PRINCIPLE_KEY not in state:
+        return
+    state.pop(_ADVICE_KEY, None)
+    state.pop(_PRINCIPLE_KEY, None)
+    write_state(path, state)
+
+
+def _told_already(state: dict[str, Any], lines: list[str]) -> bool:
+    """True when this session was last told exactly ``lines``; records them otherwise.
+
+    #391 (the unmet Stop half of Plan 00656 R5): the advisory branch lines and the
+    pool ladder repeated on every stop. They are now said once and then held until
+    any of them changes; an empty set clears the record, so a pressure that goes and
+    comes back is said again. A blocking reason never passes through here.
+    """
+    if not lines:
+        state.pop(_ADVICE_KEY, None)
+        return False
+    if state.get(_ADVICE_KEY) == lines:
+        return True
+    state[_ADVICE_KEY] = list(lines)
+    return False

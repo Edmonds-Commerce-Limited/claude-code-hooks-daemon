@@ -12,11 +12,12 @@ from __future__ import annotations
 import hashlib
 import subprocess
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.config.models import BranchRejectConfig
+from claude_code_hooks_daemon.config.models import BranchesConfig, BranchRejectConfig
 from claude_code_hooks_daemon.core.branch_reject import (
     MAX_REASONS_CHARS,
     VOTE_DECIDE,
@@ -38,6 +39,7 @@ from claude_code_hooks_daemon.core.branch_reject_markers import (
     REVIEWER_AGENT_TYPE,
     prompt_nonce,
 )
+from claude_code_hooks_daemon.core.branch_removal_request import measurement_refs
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -288,6 +290,87 @@ class TestIssueRequests:
     def test_a_missing_branch_raises(self, repo: Path, route: RejectRoute) -> None:
         with pytest.raises(RejectError):
             issue_requests(repo, "absent", route, reasons=REASONS)
+
+
+class TestMeasuredAgainstTheLiveBases:
+    """GitHub #908, #809, #872: the vote measures against every base and names each one."""
+
+    def _stale_local_default(self, repo: Path) -> tuple[str, str]:
+        """``origin/main`` is 2 commits past the local main; ``work`` adds 1 on top of it."""
+        _git(repo, "switch", "-q", "-c", "upstream", "main")
+        _commit(repo, "landed/a.py", "a\n", "landed a")
+        remote_tip = _commit(repo, "landed/b.py", "b\n", "landed b")
+        _git(repo, "update-ref", "refs/remotes/origin/main", remote_tip)
+        _git(repo, "switch", "-q", "-c", "work", "upstream")
+        own = _commit(repo, "own.py", "own\n", "own work")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "branch", "-q", "-D", "upstream")
+        return remote_tip, own
+
+    def test_the_prompt_names_each_ref_and_sha_and_lists_only_own_work(
+        self, repo: Path, route: RejectRoute
+    ) -> None:
+        remote_tip, own = self._stale_local_default(repo)
+        lined = replace(route, also_refs=("refs/remotes/origin/main",))
+
+        (issued,) = issue_requests(repo, "work", lined, reasons=REASONS)
+
+        assert issued.request.inventory.commits == (own,)
+        assert f"`refs/remotes/origin/main` at {remote_tip}" in issued.prompt
+        assert "just fetched" in issued.prompt
+        assert "landed a" not in issued.prompt
+
+    def test_a_failed_fetch_is_named_in_the_prompt(self, repo: Path, route: RejectRoute) -> None:
+        self._stale_local_default(repo)
+        lined = replace(route, also_refs=("refs/remotes/origin/main",), bases_fetched=False)
+
+        (issued,) = issue_requests(repo, "work", lined, reasons=REASONS)
+
+        assert "as last fetched (the fetch failed)" in issued.prompt
+
+    def test_without_extra_bases_the_prompt_is_unchanged(
+        self, repo: Path, route: RejectRoute
+    ) -> None:
+        (issued,) = issue_requests(repo, "feat", route, reasons=REASONS)
+
+        assert "measured against the default branch at " in issued.prompt
+        assert "Commits not on the default branch:" in issued.prompt
+
+    def test_the_route_reads_the_remote_default_and_the_integration_lines(self, repo: Path) -> None:
+        _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        _git(repo, "branch", "-q", "release/next", "main")
+        _git(repo, "update-ref", "refs/remotes/origin/release/next", "main")
+        branches = BranchesConfig(integration_lines=["release/*"])
+
+        fetched, refs = measurement_refs(repo, branches, "main")
+
+        assert fetched
+        assert refs == (
+            "refs/remotes/origin/main",
+            "refs/heads/release/next",
+            "refs/remotes/origin/release/next",
+        )
+
+    @pytest.mark.parametrize("lines", [[], ["release/*"]], ids=["no-lines", "release-lines"])
+    def test_a_branch_that_is_itself_a_line_lists_its_own_work(
+        self, repo: Path, route: RejectRoute, lines: list[str]
+    ) -> None:
+        """Review of #928: release/1 was measured against its own refs and listed nothing."""
+        _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        _git(repo, "switch", "-q", "-c", "release/1", "main")
+        unique = _commit(repo, "release.py", "r\n", "release work")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "update-ref", "refs/remotes/origin/release/1", unique)
+        _fetched, refs = measurement_refs(
+            repo, BranchesConfig(integration_lines=lines), "main", fetch=False
+        )
+        lined = replace(route, also_refs=refs)
+
+        (issued,) = issue_requests(repo, "release/1", lined, reasons=REASONS)
+
+        assert issued.request.inventory.commits == (unique,)
+        assert "`refs/heads/release/1`" not in issued.prompt
+        assert "`refs/remotes/origin/release/1`" not in issued.prompt
 
 
 class TestRequesterReasons:

@@ -70,6 +70,10 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     LITERAL_BRANCH_NAME,
     branch_name,
 )
+from claude_code_hooks_daemon.core.rm_worktree_targets import (
+    reached_worktrees,
+    recursive_rm_targets,
+)
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
@@ -107,8 +111,10 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     placement_problem,
 )
 from claude_code_hooks_daemon.utils.git_repo import (
+    GIT_TIMED_OUT,
     HEADS_PREFIX,
     git_deadline,
+    parse_worktree_porcelain,
     run_git,
 )
 from claude_code_hooks_daemon.utils.github_issue_validity import GhRunner, make_gh_runner
@@ -611,7 +617,17 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "or remote-tracking ref the same command does not delete.\n\n"
     "To proceed: commit or push the work on the lane's branch, move each listed path to a "
     "tracked home, or delete it deliberately, then retry with a plain "
-    "`git worktree remove <path>`."
+    "`git worktree remove <path>`.\n\n"
+    "A recursive `rm` (`rm -rf`, `rm -fr`, `rm -r`, `rm --recursive`) of a registered "
+    "worktree, or of a directory holding one, is the same removal and is judged the same "
+    "way, each affected worktree named, also behind `sudo`, `env`, `command`, `timeout`, "
+    "`nice` and the like. `$HOME`, `$PWD` and `~` are expanded; a symlink is judged as the "
+    "worktree behind it only with a trailing slash (`rm -rf link/`), otherwise only the "
+    "link goes. A clean worktree is allowed with a reminder to run `git worktree prune`. A "
+    "target the guard cannot read (another `$VAR`, `$( )`, a brace expansion) is refused as "
+    "unverifiable when the directory it starts from holds a worktree, as is any `rm -r` "
+    "while `git worktree list` fails; a plain `rm` and an `rm -r` that reaches no "
+    "worktree are not judged."
 )
 # A remote ref deletion removes the ref from the SHARED repository, where this
 # checkout's reflog cannot bring it back and other people may be working from it.
@@ -1011,11 +1027,18 @@ class _ForceRemovalJudge:
         )
 
     def _add_removal(self, removal: _WorktreeRemoval) -> None:
-        directory = self._place(removal.run)
-        path = directory / Path(removal.path).expanduser()
+        self._add_worktree(self._place(removal.run), removal.path)
+
+    def _add_worktree(self, directory: Path, operand: str) -> None:
+        """Judge the removal of the worktree ``operand`` names, run from ``directory``.
+
+        The one judgement of a worktree's removal: ``git worktree remove`` and an ``rm``
+        that reaches the worktree both come through here.
+        """
+        path = directory / Path(operand).expanduser()
         if not path_is_dir(path, unreadable_means=False):
             try:
-                missing = missing_registered_record(directory, removal.path)
+                missing = missing_registered_record(directory, operand)
             except (RuntimeError, OSError) as exc:
                 raise _Unverifiable(
                     f"worktree `{path}` is not a directory and its record was not classified: "
@@ -1115,6 +1138,23 @@ class _ForceRemovalJudge:
         typed_note = self._typed_delete_note(typed_names) if deletions or typed_names else None
         for removal in removals:
             self._add_removal(removal)
+        return self._verdict(typed_note)
+
+    def judge_rm(
+        self, command: str, directory: Path, worktrees: Sequence[Path]
+    ) -> tuple[str, str] | None:
+        """None when an ``rm`` of ``worktrees`` loses nothing, else the rule and why.
+
+        Each worktree is judged exactly as ``git worktree remove`` of it would be.
+        """
+        with git_deadline(time.monotonic() + Timeout.GIT_FORCE_REMOVAL_JUDGE_BUDGET):
+            self._command = command
+            for worktree in worktrees:
+                self._add_worktree(directory, str(worktree))
+            return self._verdict(None)
+
+    def _verdict(self, typed_note: str | None) -> tuple[str, str] | None:
+        """The verdict on everything added so far: None when nothing would be lost."""
         self._prove()
         losses = [
             *self._worktree_losses,
@@ -1176,6 +1216,94 @@ def _force_removal_note(
     if verdict is None:
         return None
     return _RemovalVerdict(verdict[0], verdict[1])
+
+
+#: git's exit status and message for a directory that is no repository.
+_GIT_NOT_A_REPOSITORY: Final[int] = 128
+_NOT_A_REPOSITORY: Final[str] = "not a git repository"
+
+
+class _RmVerdict(NamedTuple):
+    """What a recursive ``rm`` of worktrees comes to: a denial, or an advisory when clean."""
+
+    denial: _RemovalVerdict | None
+    advisory: str | None
+
+
+def _rm_advisory(worktrees: Sequence[Path]) -> str:
+    named = ", ".join(f"`{path}`" for path in worktrees)
+    return (
+        f"This `rm` removes the registered worktree {named}, which loses nothing, so it is "
+        "allowed. It leaves git's admin entry for each behind as a prunable record: run "
+        "`git worktree prune` afterwards, and prefer `git worktree remove <path>`, which "
+        "removes both."
+    )
+
+
+def _rm_worktree_verdict(command: str, cwd: Path, branches: BranchesConfig) -> _RmVerdict | None:
+    """The verdict on the registered worktrees a recursive ``rm`` in ``command`` removes.
+
+    None when the command has no recursive ``rm``, the mode is off, or no worktree is
+    reached. Git is asked for the worktree list only once a recursive ``rm`` is read.
+    The main checkout, bare repositories, records whose directory is already gone, and
+    other repositories' worktrees are out of scope: only the linked worktrees of the
+    repository the command runs in are judged.
+    """
+    if branches.force_removal.mode == _MODE_OFF:
+        return None
+    targets = recursive_rm_targets(command, cwd)
+    if targets is None or not (targets.paths or targets.doubts):
+        return None
+    listing = run_git(cwd, "worktree", "list", "--porcelain", timeout=Timeout.GIT_CONTEXT)
+    if listing.returncode != 0:
+        if listing.returncode == _GIT_NOT_A_REPOSITORY and _NOT_A_REPOSITORY in listing.stderr:
+            return None  # git says so: no worktree is registered here
+        # A timeout is refused too, even for `rm -rf build`: a wedged git fails every other
+        # guard closed, the loss is unrecoverable, and a retry costs one command.
+        reason = (
+            "the worktree list could not be read in time"
+            if listing.returncode == GIT_TIMED_OUT
+            else f"the worktree list could not be read ({listing.stderr.strip()[:200]})"
+        )
+        return _RmVerdict(
+            _RemovalVerdict(RuleID.GIT_WORKTREE_REMOVE_FORCE, _with_principle(_unverified(reason))),
+            None,
+        )
+    linked = [
+        record.path
+        for record in parse_worktree_porcelain(listing.stdout)[1:]
+        if not record.bare
+        and not record.prunable
+        and path_is_dir(record.path, unreadable_means=True)
+    ]
+    reached, doubtful = reached_worktrees(linked, targets)
+    if doubtful:
+        shown = ", ".join(f"`{path}`" for path in doubtful)
+        return _RmVerdict(
+            _RemovalVerdict(
+                RuleID.GIT_WORKTREE_REMOVE_FORCE,
+                _with_principle(
+                    _unverified(
+                        f"an `rm -r` target cannot be read and may be the registered worktree {shown}"
+                    )
+                ),
+            ),
+            None,
+        )
+    if not reached:
+        return None
+    try:
+        verdict = _ForceRemovalJudge(cwd, branches).judge_rm(command, cwd, reached)
+    except _Unverifiable as exc:
+        return _RmVerdict(
+            _RemovalVerdict(
+                RuleID.GIT_WORKTREE_REMOVE_FORCE, _with_principle(_unverified(str(exc)))
+            ),
+            None,
+        )
+    if verdict is None:
+        return _RmVerdict(None, _rm_advisory(reached))
+    return _RmVerdict(_RemovalVerdict(verdict[0], verdict[1]), None)
 
 
 _RESTORE: Final[str] = "restore"
@@ -3345,7 +3473,8 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         RuleID.GIT_WORKTREE_REMOVE_FORCE,
-        "`git worktree remove [--force]` of a worktree holding dirty files, unregenerable "
+        "`git worktree remove [--force]`, or a recursive `rm` of a worktree or of a "
+        "directory holding one, when the worktree holds dirty files, unregenerable "
         "ignored content, or a HEAD no surviving ref holds (forced or not)",
         "The removal deletes that work with no recovery",
         "Commit, push or deliberately delete each listed path, then remove",
@@ -3423,6 +3552,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         # matches() and handle() judge one event once.
         self._meta_note_cache = threading.local()
         self._ref_note_cache = threading.local()
+        self._rm_note_cache = threading.local()
         # Compile the single source-of-truth mapping once, preserving order.
         self._pattern_reasons: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             (re.compile(pattern, re.IGNORECASE), reason)
@@ -3716,6 +3846,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         # A `gh` route deletes a remote branch with no `git` in the command at all.
         if names_a_gh_delete(command, self._payload_cwd(hook_input)):
             return True
+        # An `rm -r` of a worktree has no `git` in it at all (GitHub #904).
+        if self._rm_verdict(command, hook_input) is not None:
+            return True
         if "git" not in command.lower():
             return False
 
@@ -3731,6 +3864,27 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             return True
         # An `rm -r` of a worktree matches no git pattern; only its evacuation makes it ours.
         return self._evacuation(command, hook_input) is not None
+
+    def _rm_verdict(self, command: str, hook_input: dict[str, Any]) -> _RmVerdict | None:
+        """The verdict on the worktrees a recursive ``rm`` removes, kept for this hook call."""
+        cached: tuple[dict[str, Any], _RmVerdict | None] | None = getattr(
+            self._rm_note_cache, "entry", None
+        )
+        if cached is not None and cached[0] is hook_input:
+            return cached[1]
+        cwd: Path | None = None
+        try:
+            cwd = self._cwd(hook_input)
+        except RuntimeError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="with no starting directory an rm target cannot be placed; the "
+                "destructive patterns and their own fail-closed checks still apply",
+            )
+        verdict = None if cwd is None else _rm_worktree_verdict(command, cwd, self._branches)
+        self._rm_note_cache.entry = (hook_input, verdict)
+        return verdict
 
     def _meta_raw_note(self, command: str, hook_input: dict[str, Any]) -> str | None:
         """Why a raw commit/merge/push would run in the plans meta worktree, else None."""
@@ -3868,6 +4022,19 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         if not command:
             return GatingResult(decision=Decision.ALLOW)
 
+        # A recursive `rm` of a registered worktree is judged like `git worktree remove`.
+        rm = self._rm_verdict(command, hook_input)
+        if rm is not None and rm.denial is not None:
+            return self._deny(rm.denial.rule_id, rm.denial.note, hook_input)
+        result = self._handle_after_rm(command, hook_input, rm_only_advisory=rm is not None)
+        if rm is None or rm.advisory is None or result.decision != Decision.ALLOW:
+            return result
+        return GatingResult(decision=Decision.ALLOW, context=[*result.context, rm.advisory])
+
+    def _handle_after_rm(
+        self, command: str, hook_input: dict[str, Any], *, rm_only_advisory: bool
+    ) -> GatingResult:
+        """The verdict of every judgement but the ``rm`` one, which has already passed."""
         meta_note = self._meta_raw_note(command, hook_input)
         if meta_note is not None:
             return self._deny(RuleID.GIT_META_WORKTREE_RAW, meta_note, hook_input)
@@ -3887,8 +4054,11 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         # a removal that loses nothing to git has still moved the work out of history.
         found = self._evacuation(command, hook_input)
         if found is None:
-            if names_worktree_prune_or_remove(command) and not self._rule_ids(command, hook_input):
-                # Only the side rule named this command, and it found nothing to deny.
+            if (names_worktree_prune_or_remove(command) or rm_only_advisory) and not self._rule_ids(
+                command, hook_input
+            ):
+                # Only the side rule or the rm judgement named this command, and it found
+                # nothing to deny.
                 return GatingResult(decision=Decision.ALLOW)
             return self._judge(command, hook_input)
         note = self._evacuation_note(found)
@@ -4043,6 +4213,11 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
             "identical to its source in the main checkout, the HEAD is held by a surviving "
             "ref, and when forced the status is clean. Otherwise denied "
             "(R-GIT-WORKTREE-REMOVE-FORCE), listing each path to commit, push or delete |\n"
+            "| `rm -rf` / `rm -r` of a registered worktree or of a directory holding one "
+            "| Judged exactly like `git worktree remove` of each worktree it reaches "
+            "(R-GIT-WORKTREE-REMOVE-FORCE); a clean one is allowed with a "
+            "`git worktree prune` reminder; a target that cannot be read under a directory "
+            "holding a worktree is denied as unverifiable |\n"
             "| `git worktree prune` / `git worktree remove <path>` "
             "| DENIED (R-GIT-WORKTREE-PRUNE-OTHER-SIDE): a prune when any record is "
             "`foreign-side` or `unverifiable` (may be live on the other side of a checkout "

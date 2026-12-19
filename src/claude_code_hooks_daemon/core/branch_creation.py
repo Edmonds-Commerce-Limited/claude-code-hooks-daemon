@@ -210,8 +210,18 @@ class CreationReport:
 
 
 def render_creation_report(report: CreationReport) -> list[str]:
-    """The lines of every section, in order: what the deny and the preflight both print."""
-    return [line for section in report.sections for line in section.lines]
+    """The lines of every section, in order: what the deny and the preflight both print.
+
+    Each full pool's section carries the limit principle so it stands alone (the JSON
+    keeps it per blocker); one rendered message prints it once (#391).
+    """
+    lines: list[str] = []
+    for section in report.sections:
+        for line in section.lines:
+            if line == BRANCH_LIMIT_PRINCIPLE and line in lines:
+                continue
+            lines.append(line)
+    return lines
 
 
 def creation_report_json(report: CreationReport) -> dict[str, object]:
@@ -749,7 +759,7 @@ def _empty_topped_refnames(
     Offline: the targets are the remote-tracking and local refs already listed. The range
     is walked only for a tip that is itself empty (:func:`empty_started_bases`). A local branch
     still inside the unstarted grace is open work about to start, not held here
-    (:func:`empty_started_bases`).
+    (:func:`_young_empty_started`).
     """
     targets = [*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)]
     if not targets:

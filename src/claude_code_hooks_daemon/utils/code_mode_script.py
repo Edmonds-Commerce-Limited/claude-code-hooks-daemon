@@ -73,6 +73,25 @@ _SIMPLE_ESCAPES: Final[dict[str, str]] = {
 _MAX_CODE_POINT: Final[int] = 0x10FFFF
 #: The last significant character before a ``/`` that opens a regex literal.
 _REGEX_PRECEDERS: Final[frozenset[str]] = frozenset("(,=:[!&|?{};+-*%<>~^")
+#: Keywords after which a ``/`` opens a regex literal, never a division.
+_REGEX_PRECEDING_KEYWORDS: Final[frozenset[str]] = frozenset(
+    {
+        "return",
+        "typeof",
+        "case",
+        "in",
+        "of",
+        "void",
+        "yield",
+        "await",
+        "delete",
+        "throw",
+        "new",
+        "instanceof",
+        "do",
+        "else",
+    }
+)
 _QUOTES: Final[str] = "'\""
 _BACKTICK: Final[str] = "`"
 _HEX: Final[int] = 16
@@ -130,6 +149,15 @@ class _Lexer:
         #: Per open ``${``: (template id, its tag, brace depth inside it).
         self._expressions: list[list[int | bool]] = []
         self._last_significant = ""
+        #: The identifier the last significant character ended, when it was one.
+        self._last_word = ""
+        self._word_start = -1
+        self._word_is_property = False
+
+    def _regex_may_open(self) -> bool:
+        if not self._last_significant or self._last_significant in _REGEX_PRECEDERS:
+            return True
+        return self._last_significant == "a" and self._last_word in _REGEX_PRECEDING_KEYWORDS
 
     def run(self) -> _Lexed:
         code, position = self._code, 0
@@ -146,9 +174,7 @@ class _Lexer:
             elif code.startswith("/*", position):
                 end = code.find("*/", position + 2)
                 position = self._skip_to(position, end + 2 if end != -1 else -1, required=True)
-            elif char == "/" and (
-                self._last_significant in _REGEX_PRECEDERS or not self._last_significant
-            ):
+            elif char == "/" and self._regex_may_open():
                 position = self._regex(position)
             else:
                 position = self._code_char(position, char)
@@ -168,8 +194,27 @@ class _Lexer:
             else:
                 top[2] = int(top[2]) - 1
         if not char.isspace():
-            self._last_significant = "a" if _IDENTIFIER_CHAR_RE.match(char) else char
+            if _IDENTIFIER_CHAR_RE.match(char):
+                if self._last_significant != "a" or self._word_start < 0:
+                    self._word_start = position
+                    self._word_is_property = self._last_significant == "."
+                self._last_word = (
+                    "" if self._word_is_property else self._code[self._word_start : position + 1]
+                )
+                self._last_significant = "a"
+            else:
+                self._last_significant = char
+                self._word_start = -1
+                self._last_word = ""
+        else:
+            self._word_start = -1
         return position + 1
+
+    def _ended_operand(self) -> None:
+        """A literal just ended: what follows is an operator, never a keyword's operand."""
+        self._last_significant = "a"
+        self._last_word = ""
+        self._word_start = -1
 
     def _dollar_tag_before(self, position: int) -> bool:
         code = self._code
@@ -201,7 +246,7 @@ class _Lexer:
             raise _UnreadableScriptError("a string is not closed")
         self._lexed.literals.append(_Literal(opener + 1, position, opener, None, False))
         self._mark_data(opener, position + 1)
-        self._last_significant = "a"
+        self._ended_operand()
         return position + 1
 
     def _template_chunk(self, opener: int, start: int, template: int, tagged: bool) -> int:
@@ -212,7 +257,7 @@ class _Lexer:
             elif code[position] == _BACKTICK:
                 self._lexed.literals.append(_Literal(start, position, opener, template, tagged))
                 self._mark_data(opener, position + 1)
-                self._last_significant = "a"
+                self._ended_operand()
                 return position + 1
             elif code.startswith("${", position):
                 self._lexed.literals.append(_Literal(start, position, opener, template, tagged))
@@ -239,7 +284,7 @@ class _Lexer:
                 in_class = False
             elif char == "/" and not in_class:
                 self._mark_data(opener, position + 1)
-                self._last_significant = "a"
+                self._ended_operand()
                 return position + 1
             position += 1
         raise _UnreadableScriptError("a regular expression is not closed")
