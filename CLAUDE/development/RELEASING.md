@@ -506,6 +506,15 @@ Two non-negotiable rules close that gap:
    sat untouched for a week under the previous wording, which is exactly the
    silent tech debt this section exists to prevent.
 
+   **A finding is set aside only with a test that shows it harmless.** "That
+   cannot happen here" is a claim, and a claim is what the review was asked to
+   check. v3.80.6's #861 fix shipped a reviewer finding (an unreadable process
+   would make the scratch verdict unknown) set aside on argument alone; the
+   pull request's CI, on a runner that lists processes it cannot read, then
+   failed 17 tests on exactly that path. Write the test that drives the
+   finding's scenario: if it passes, the finding was harmless and the test
+   stays as the proof; if it fails, the finding is a defect and rule 2 applies.
+
    **What may be filed instead of fixed**: a finding that is not a defect — a
    refactoring suggestion, a design question, a judgement call the reviewer
    flagged as such. File it as a plan (`CLAUDE/Plan/NNNNN-*`) with file:line
@@ -1097,6 +1106,18 @@ its `headSha`, which must still equal `head_sha`), then set
 | `cancelled` because a newer push superseded it | Not a failure: record the newer run and wait for it                                                                                |
 | Still running at the cap                       | Wait again (same command); the cap only bounds one wait                                                                            |
 
+**On a failure, read every failed job before fixing any.** One run can fail
+in several places for unrelated reasons (a format check, a type error and a
+test shard), and fixing the first one found only to see the next a run later
+costs a whole CI cycle each time. List them all:
+`gh pr checks <N>` names every failed check. For each, read its log:
+`gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job_id>/logs`
+works while the rest of the run is still going, whereas `gh run view --log-failed` waits for the
+whole run. A test job's log only carries shard totals; the failing test names
+are in the run's artifacts (`gh run download <run> --pattern 'qa-tests-*'`,
+then the `FAILED` lines). A QA job that names only a count (pyright's `N errors`) leaves the detail in its report: run the same check locally on the
+changed files.
+
 **Every push to the release branch starts a new run**, and the record must
 always name the run for the branch's current head. A fix made in Steps 9–12
 is therefore followed by: push, record the new run as `pending`, wait,
@@ -1420,8 +1441,14 @@ that never reached CI: commit, push, and go back to Step 8c.
 to Step 8c); it prints one line naming the reason:
 
 ```bash
-scripts/release/check_release_ci.py
+scripts/release/check_release_ci.py --state-file /workspace/untracked/release-state.json
 ```
+
+Name the state file by its absolute path in the main checkout. Its default,
+`untracked/release-state.json`, is relative to the directory the script runs
+in, and run from the release worktree that is the worktree's own `untracked/`,
+which holds no state file: the check then refuses with `no-state-file` on a
+release that is in fact recorded.
 
 **13.3 The branch is up to date with `main`**, so the merge commit's tree is
 the gated tree ([why](#the-release-pull-request-and-the-merge-freeze)):
