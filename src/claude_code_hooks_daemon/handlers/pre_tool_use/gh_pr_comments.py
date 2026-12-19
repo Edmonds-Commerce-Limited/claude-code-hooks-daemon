@@ -1,4 +1,4 @@
-"""Handler to ensure gh pr view commands always include --comments."""
+"""Handler to ensure gh pr view commands request the body and the comments."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _NOUN = "pr"
 
 
 class GhPrCommentsHandler(PreToolUseHandlerBase):
-    """Ensure gh pr view commands always include --comments flag.
+    """Ensure gh pr view commands use --json with body and comments.
 
     Review comments and general conversation on GitHub pull requests often
     contain critical context, review feedback, and decisions that aren't in
@@ -52,7 +52,7 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
         return [self._rule]
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
-        """Check if this runs a gh pr view command without --comments."""
+        """Check if this runs a gh pr view command that does not request the comments."""
         command = get_bash_command(hook_input)
         if not command:
             return False
@@ -67,9 +67,9 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
         """Compute the suggested corrected command string.
 
         Scoped to the `gh pr view` segment that lacks the request, not the
-        whole command: a whole-command append put `--comments` after a chained
+        whole command: a whole-command append put the request after a chained
         command's own trailing arguments (`gh pr view 123 && echo done` ->
-        `... && echo done --comments`, fixing nothing).
+        `... && echo done --json ...`, fixing nothing).
 
         Args:
             command: Original bash command
@@ -133,10 +133,10 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
 
         return [
             AcceptanceTest(
-                title="gh pr view without --comments is blocked",
+                title="gh pr view without a --json request for comments is blocked",
                 command="bash -n -c 'gh pr view 999999999'",
                 dispatch_as_bash=True,
-                description="Blocks gh pr view without --comments flag",
+                description="Blocks gh pr view that does not request the comments",
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[r"BLOCKED", r"--comments"],
                 safety_notes="bash -n -c only parses the command, never executes it",

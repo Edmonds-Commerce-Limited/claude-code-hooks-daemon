@@ -1,4 +1,4 @@
-"""Handler to ensure gh issue view commands always include --comments."""
+"""Handler to ensure gh issue view commands request the body and the comments."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _NOUN = "issue"
 
 
 class GhIssueCommentsHandler(PreToolUseHandlerBase):
-    """Ensure gh issue view commands always include --comments flag.
+    """Ensure gh issue view commands use --json with body and comments.
 
     Comments on GitHub issues often contain critical context, clarifications,
     and updates that aren't in the issue body. Claude should always read them.
@@ -52,7 +52,7 @@ class GhIssueCommentsHandler(PreToolUseHandlerBase):
         return [self._rule]
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
-        """Check if this runs a gh issue view command without --comments."""
+        """Check if this runs a gh issue view command that does not request the comments."""
         command = get_bash_command(hook_input)
         if not command:
             return False
@@ -67,9 +67,9 @@ class GhIssueCommentsHandler(PreToolUseHandlerBase):
         """Compute the suggested corrected command string.
 
         Scoped to the `gh issue view` segment that lacks the request, not the
-        whole command: a whole-command append put `--comments` after a chained
+        whole command: a whole-command append put the request after a chained
         command's own trailing arguments (`gh issue view 123 && echo done` ->
-        `... && echo done --comments`, fixing nothing).
+        `... && echo done --json ...`, fixing nothing).
 
         Args:
             command: Original bash command
@@ -134,10 +134,10 @@ class GhIssueCommentsHandler(PreToolUseHandlerBase):
 
         return [
             AcceptanceTest(
-                title="gh issue view without --comments is blocked",
+                title="gh issue view without a --json request for comments is blocked",
                 command="bash -n -c 'gh issue view 999999999'",
                 dispatch_as_bash=True,
-                description="Blocks gh issue view without --comments flag",
+                description="Blocks gh issue view that does not request the comments",
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[r"BLOCKED", r"--comments"],
                 safety_notes="bash -n -c only parses the command, never executes it",

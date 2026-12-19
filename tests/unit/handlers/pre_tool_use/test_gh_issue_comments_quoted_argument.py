@@ -14,6 +14,7 @@ from claude_code_hooks_daemon.core.data_layer import reset_data_layer
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.gh_issue_comments import GhIssueCommentsHandler
 from claude_code_hooks_daemon.handlers.pre_tool_use.gh_pr_comments import GhPrCommentsHandler
+from claude_code_hooks_daemon.utils.gh_view_comments import _inside_quoted_word
 
 
 @pytest.fixture(autouse=True)
@@ -28,47 +29,87 @@ def _bash(command: str) -> dict[str, Any]:
 
 
 QUOTED_MENTIONS = [
-    "gh issue list --repo o/r --state all --search 'gh issue view comments json' "
+    "gh {n} list --repo o/r --state all --search 'gh {n} view comments json' "
     "--limit 8 --json number,state,title",
-    'gh issue list --search "gh issue view 5" --json number',
-    "gh issue list --search='gh issue view 5' --json number",
+    'gh {n} list --search "gh {n} view 5" --json number',
+    "gh {n} list --search='gh {n} view 5' --json number",
+    "bash script.sh 'gh {n} view 5'",
+    "bash -c 'echo hi' 'gh {n} view 5'",
 ]
 
 REAL_VIEWS = [
-    "gh issue view 7",
-    "gh issue view 7 --repo o/r --json title,body",
-    "cd /tmp && gh issue view 7",
-    "true; gh issue view 7",
-    "gh issue view 7 | cat",
-    "echo $(gh issue view 7)",
-    "bash -c 'gh issue view 7'",
-    "timeout 20 gh issue view 7",
-    'eval "gh issue view 7"',
-    'echo "$(gh issue view 7)"',
-    "/usr/bin/gh issue view 7",
-    "FOO=1 timeout 20 gh issue view 7 --repo o/r",
+    "gh {n} view 7",
+    "gh {n} view 7 --repo o/r --json title,body",
+    "cd /tmp && gh {n} view 7",
+    "true; gh {n} view 7",
+    "gh {n} view 7 | cat",
+    "echo $(gh {n} view 7)",
+    "bash -c 'gh {n} view 7'",
+    "timeout 20 gh {n} view 7",
+    'eval "gh {n} view 7"',
+    'echo "$(gh {n} view 7)"',
+    "/usr/bin/gh {n} view 7",
+    "FOO=1 timeout 20 gh {n} view 7 --repo o/r",
+    "bash -c -e 'gh {n} view 7'",
+    "sh -e -c 'gh {n} view 7'",
+    "bash -xc 'gh {n} view 7'",
+    "bash -o pipefail -c 'gh {n} view 7'",
+    "bash -ec 'gh {n} view 7'",
+    "zsh -c -- 'gh {n} view 7'",
+    "/bin/dash -c 'gh {n} view 7'",
 ]
+
+HANDLERS = [("issue", GhIssueCommentsHandler), ("pr", GhPrCommentsHandler)]
 
 
 class TestQuotedArgumentIsMention:
+    @pytest.mark.parametrize("noun,cls", HANDLERS)
     @pytest.mark.parametrize("command", QUOTED_MENTIONS)
-    def test_quoted_mention_allowed(self, command: str) -> None:
-        assert GhIssueCommentsHandler().matches(_bash(command)) is False
+    def test_quoted_mention_allowed(self, noun: str, cls: Any, command: str) -> None:
+        assert cls().matches(_bash(command.format(n=noun))) is False
 
+    @pytest.mark.parametrize("noun,cls", HANDLERS)
     @pytest.mark.parametrize("command", REAL_VIEWS)
-    def test_real_view_still_denied(self, command: str) -> None:
-        assert GhIssueCommentsHandler().matches(_bash(command)) is True
+    def test_real_view_still_denied(self, noun: str, cls: Any, command: str) -> None:
+        assert cls().matches(_bash(command.format(n=noun))) is True
 
-    def test_json_with_comments_allowed(self) -> None:
-        cmd = "gh issue view 7 --json title,body,comments"
-        assert GhIssueCommentsHandler().matches(_bash(cmd)) is False
+    @pytest.mark.parametrize("noun,cls", HANDLERS)
+    def test_json_with_comments_allowed(self, noun: str, cls: Any) -> None:
+        cmd = f"gh {noun} view 7 --json title,body,comments"
+        assert cls().matches(_bash(cmd)) is False
 
-    @pytest.mark.parametrize("command", ["gh pr list --search 'gh pr view 5'"])
-    def test_pr_quoted_mention_allowed(self, command: str) -> None:
-        assert GhPrCommentsHandler().matches(_bash(command)) is False
 
-    def test_pr_real_view_still_denied(self) -> None:
-        assert GhPrCommentsHandler().matches(_bash("timeout 20 gh pr view 7")) is True
+class TestInsideQuotedWord:
+    @pytest.mark.parametrize(
+        "segment",
+        [
+            "gh issue list --search 'gh issue view x'",
+            'gh issue list --search "gh issue view x"',
+            "bash script.sh 'gh issue view x'",
+            "bash -- -c 'gh issue view x'",
+        ],
+    )
+    def test_text(self, segment: str) -> None:
+        assert _inside_quoted_word(segment, segment.index("gh issue view")) is True
+
+    @pytest.mark.parametrize(
+        "segment",
+        [
+            "gh issue view x",
+            "echo $(gh issue view x)",
+            "echo '$(gh issue view x)'",
+            "/usr/bin/gh issue view x",
+            "eval 'gh issue view x'",
+            "bash -c 'gh issue view x'",
+            "bash -c -e 'gh issue view x'",
+            "sh -e -c 'gh issue view x'",
+            "bash -xc 'gh issue view x'",
+            "bash -o pipefail -c 'gh issue view x'",
+            "timeout 5 bash -euc 'gh issue view x'",
+        ],
+    )
+    def test_code(self, segment: str) -> None:
+        assert _inside_quoted_word(segment, segment.index("gh issue view")) is False
 
 
 class TestGuidanceDoesNotSuggestCommentsWithJson:
@@ -82,8 +123,14 @@ class TestGuidanceDoesNotSuggestCommentsWithJson:
     def test_claude_md_does_not_offer_comments_flag_as_allowed(self, cls: Any) -> None:
         text = cls().get_claude_md()
         assert text is not None
-        assert "123 --comments`" not in text
-        assert "always include --comments" not in text
+        # Every mention of the flag must sit in a sentence that warns against it.
+        for line in text.splitlines():
+            if "--comments" not in line:
+                continue
+            assert "**Allowed**" not in line, line
+            assert "**Blocked**" not in line or "--comments" not in line.split("**Blocked**")[1]
+            assert "alone omits the body" in line or "refuses" in line, line
+        assert "always include" not in text
 
     def test_deny_message_suggests_json(self) -> None:
         result = GhIssueCommentsHandler().handle(_bash("gh issue view 7"))

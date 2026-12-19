@@ -23,8 +23,12 @@ _COMMENTS_FLAG = "--comments"
 _COMMENTS_SHORT_FLAG = "-c"
 #: Flags after which the view fetches no comments to miss: help text, or the browser.
 _NO_FETCH_FLAGS = frozenset({"--help", "-h", "--web", "-w"})
-#: Words whose next operand is run as shell code, so a quoted `gh ...` after one is a command.
-_CODE_OPERAND_WORDS = frozenset({"eval", "-c"})
+#: `eval` runs its operand as shell code, so a quoted `gh ...` after it is a command.
+_EVAL_WORD = "eval"
+#: Shells whose `-c` option makes the first operand shell code.
+_SHELL_NAMES = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+#: Shell options that consume the following word as their value.
+_SHELL_OPTION_WITH_VALUE = frozenset({"-o", "+o", "-O", "+O"})
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
 #: Fields a suggested `--json` request carries, per noun. `--comments` alone prints ONLY
@@ -92,11 +96,38 @@ def _inside_quoted_word(segment: str, position: int) -> bool:
             prefix = segment[start:position]
             if "$(" in prefix or "`" in prefix or not any(q in prefix for q in "'\""):
                 return False
-            if index == 0:
-                return True
-            previous = resolve_shell_word(segment[spans[index - 1][0] : spans[index - 1][1]])
-            return previous not in _CODE_OPERAND_WORDS
+            words = [resolve_shell_word(segment[s:e]) for s, e in spans[:index]]
+            return not _is_code_operand(words)
     return False
+
+
+def _is_code_operand(words: list[str | None]) -> bool:
+    """Whether a quoted word following ``words`` is run as shell code.
+
+    That is the operand of `eval`, or the first operand of a shell invoked with a `-c`
+    option anywhere among its options (`-c`, `-ec`, `-c -e`, `-o pipefail -c`). Options end
+    at `--` or at the first non-option word (a script path, or the code itself).
+    """
+    if words and words[-1] == _EVAL_WORD:
+        return True
+    for shell_at in range(len(words) - 1, -1, -1):
+        word = words[shell_at]
+        if word is not None and word.rsplit("/", 1)[-1] in _SHELL_NAMES:
+            break
+    else:
+        return False
+    has_c = False
+    skip_next = False
+    for word in words[shell_at + 1 :]:
+        if skip_next:
+            skip_next = False
+        elif word is None or word == "--" or not word.startswith(("-", "+")):
+            return has_c and word == "--"
+        elif word in _SHELL_OPTION_WITH_VALUE:
+            skip_next = True
+        elif word.startswith("-") and not word.startswith("--") and "c" in word:
+            has_c = True
+    return has_c and not skip_next
 
 
 def suggest_with_comments(command: str, view: str, noun: str) -> str:
