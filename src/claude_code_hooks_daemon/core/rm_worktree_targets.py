@@ -8,9 +8,12 @@ hand the worktrees they reach to that same judgement.
 A non-recursive ``rm`` cannot delete a directory, so it is not read. A target the text
 cannot name (a variable, a substitution, a brace expansion) is a *doubt*: any worktree
 under its literal leading directory may be the target. A leading ``$HOME`` or ``$PWD`` is
-expanded first. A target with nothing literal in it (``$X``, ``$X/a``) starts from the
-directory the ``rm`` runs in, so that directory is the doubt. A wildcard is expanded like
-bash does without ``dotglob``: ``*`` never matches a name starting with ``.``.
+expanded first, and so is a leading variable that an earlier statement of the same
+command assigned a literal value (``d=/x; rm -rf "$d"``). A target led by any other
+variable is a *variable doubt* over the directory the ``rm`` runs in: its value may be
+absolute, so that directory is only where a relative value would land, and the caller
+advises rather than refuses. A wildcard is expanded like bash does without ``dotglob``
+or ``globstar``: ``*`` never matches a name starting with ``.``, and ``**`` is ``*``.
 """
 
 import logging
@@ -46,6 +49,20 @@ _UNREADABLE: Final[re.Pattern[str]] = re.compile(r"[$`\\]|\{[^}]*(?:,|\.\.)[^}]*
 # A leading `$HOME` / `$PWD` (or braced), whole name only, ending at `/` or the word's end.
 _KNOWN_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$(?:\{(HOME|PWD)\}|(HOME|PWD)\b)(?=/|$)")
 _GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
+# Bash without `globstar` reads any run of stars as one `*`; pathlib's `**` would walk
+# the whole tree inside the guard and name targets bash never removes.
+_STAR_RUN: Final[re.Pattern[str]] = re.compile(r"\*{2,}")
+# A statement that only assigns: `d=x`, `export d=x`, `declare -x d=x`.
+_ASSIGNING_BUILTINS: Final[frozenset[str]] = frozenset(
+    {"export", "readonly", "local", "declare", "typeset"}
+)
+_ASSIGNMENT_WORD: Final[re.Pattern[str]] = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.DOTALL)
+# A leading variable reference, whole name: `$name` or `${name}`.
+_LEADING_VARIABLE: Final[re.Pattern[str]] = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
+# A word whose first character makes bash substitute it: nothing literal leads it.
+_SUBSTITUTED_LEAD: Final[tuple[str, ...]] = ("$", "`")
 
 
 @dataclass(frozen=True)
@@ -56,10 +73,13 @@ class RmTargets:
         paths: Absolute targets, with every directory on the way resolved (a target that
             is itself a symlink stays the link: ``rm`` removes the link, not its target).
         doubts: Literal leading directories of targets that could not be read.
+        variable_doubts: Directories ``rm`` runs in whose targets are led by a variable
+            this reading cannot resolve; a relative value would land below them.
     """
 
     paths: tuple[Path, ...]
     doubts: tuple[Path, ...]
+    variable_doubts: tuple[Path, ...] = ()
 
 
 def _is_recursive(options: Iterable[str]) -> bool:
@@ -129,24 +149,53 @@ def _wildcard_hit_a_dot(pattern: Path, match: Path) -> bool:
     )
 
 
-def _expand_known(word: str, base: Path) -> str:
-    """``word`` with a leading ``$HOME`` or ``$PWD`` (also ``${...}``) spelled out.
+def _expand_known(word: str, base: Path, assigned: dict[str, str | None]) -> str:
+    """``word`` with a leading ``$HOME``, ``$PWD`` or literal-assigned variable spelled out.
 
     ``$PWD`` is the directory the ``rm`` runs in, as the git readings place it; ``$HOME``
-    is the home directory the daemon resolves ``~`` to. Any other variable stays as written.
+    is the home directory the daemon resolves ``~`` to; a name in ``assigned`` with a
+    value is what an earlier statement of the command set it to. Any other variable
+    stays as written.
     """
     match = _KNOWN_VARIABLE.match(word)
+    if match is not None:
+        value = Path.home() if (match.group(1) or match.group(2)) == "HOME" else base
+        return str(value) + word[match.end() :]
+    match = _LEADING_VARIABLE.match(word)
     if match is None:
         return word
-    value = Path.home() if (match.group(1) or match.group(2)) == "HOME" else base
-    return str(value) + word[match.end() :]
+    literal = assigned.get(match.group(1) or match.group(2))
+    return word if literal is None else literal + word[match.end() :]
 
 
-def _targets_of(word: str, base: Path) -> tuple[list[Path], Path | None]:
-    """The paths ``word`` removes, and the directory it may remove below when unreadable."""
-    word = _expand_known(word, base)
+def _assignments(words: tuple[str, ...]) -> dict[str, str | None] | None:
+    """What a statement that only assigns sets, name to literal value (None: unreadable).
+
+    None when the statement does anything besides assigning. A prefix assignment
+    (``d=x rm -rf $d``) is not one: bash expands the command's words before assigning.
+    """
+    listed = [word for word in words if word]
+    if listed and listed[0] in _ASSIGNING_BUILTINS:
+        listed = [word for word in listed[1:] if not word.startswith("-")]
+    matches = [_ASSIGNMENT_WORD.fullmatch(word) for word in listed]
+    if not matches or any(match is None for match in matches):
+        return None
+    return {
+        match.group(1): None if _UNREADABLE.search(match.group(2)) else match.group(2)
+        for match in matches
+        if match is not None
+    }
+
+
+def _targets_of(
+    word: str, base: Path, assigned: dict[str, str | None]
+) -> tuple[list[Path], Path | None, Path | None]:
+    """The paths ``word`` removes, its doubt when unreadable, and its variable doubt."""
+    word = _expand_known(word, base, assigned)
     if _UNREADABLE.search(word):
-        return [], _literal_prefix(word, base)
+        if word.startswith(_SUBSTITUTED_LEAD):
+            return [], None, _placed(base)
+        return [], _literal_prefix(word, base), None
     try:
         named = Path(word).expanduser()
     except RuntimeError as exc:
@@ -163,15 +212,16 @@ def _targets_of(word: str, base: Path) -> tuple[list[Path], Path | None]:
     # resolves through a final symlink; without it only the link is removed.
     place = _through_links if word.endswith("/") else _placed
     if _GLOB.search(word):
-        pattern = path_relative_to(full, full.anchor).as_posix()
+        pattern = _STAR_RUN.sub("*", path_relative_to(full, full.anchor).as_posix())
         try:
             matches = sorted(Path(full.anchor).glob(pattern))
         except ValueError:
             # A pattern pathlib refuses is still a pattern bash expands: it stays a doubt.
-            return [], _literal_prefix(word, base)
-        kept = [match for match in matches if not _wildcard_hit_a_dot(full, match)]
-        return [place(match) for match in kept], None
-    return [place(full)], None
+            return [], _literal_prefix(word, base), None
+        wanted = Path(full.anchor) / pattern
+        kept = [match for match in matches if not _wildcard_hit_a_dot(wanted, match)]
+        return [place(match) for match in kept], None, None
+    return [place(full)], None, None
 
 
 def _rm_words(words: tuple[str, ...]) -> list[str] | None:
@@ -205,8 +255,14 @@ def recursive_rm_targets(command: str, cwd: Path) -> RmTargets | None:
         return None
     paths: list[Path] = []
     doubts: list[Path] = []
+    variable_doubts: list[Path] = []
+    assigned: dict[str, str | None] = {}
     found = False
     for step in simple_commands(command):
+        assigning = _assignments(step.words)
+        if assigning is not None:
+            assigned.update(assigning)
+            continue
         words = _rm_words(step.words)
         if words is None or not _is_recursive(words):
             continue
@@ -218,16 +274,22 @@ def recursive_rm_targets(command: str, cwd: Path) -> RmTargets | None:
                 if move is not None:
                     base = base / move
         for word in _operands(words):
-            named, doubt = _targets_of(word, base)
+            named, doubt, variable_doubt = _targets_of(word, base, assigned)
             paths.extend(named)
             if doubt is not None:
                 doubts.append(doubt)
+            if variable_doubt is not None:
+                variable_doubts.append(variable_doubt)
         if problem is not None:
             # A `cd` that cannot be placed leaves every relative word in doubt.
             doubts.append(_placed(cwd))
     if not found:
         return None
-    return RmTargets(paths=tuple(paths), doubts=tuple(dict.fromkeys(doubts)))
+    return RmTargets(
+        paths=tuple(paths),
+        doubts=tuple(dict.fromkeys(doubts)),
+        variable_doubts=tuple(dict.fromkeys(variable_doubts)),
+    )
 
 
 def reached_worktrees(
@@ -247,3 +309,12 @@ def reached_worktrees(
         elif any(path_is_relative_to(placed, doubt) for doubt in targets.doubts):
             doubtful.append(worktree)
     return reached, doubtful
+
+
+def worktrees_a_variable_may_name(worktrees: Iterable[Path], targets: RmTargets) -> list[Path]:
+    """The worktrees under a variable doubt: where a relative value of it would land."""
+    return [
+        worktree
+        for worktree in worktrees
+        if any(path_is_relative_to(_placed(worktree), doubt) for doubt in targets.variable_doubts)
+    ]

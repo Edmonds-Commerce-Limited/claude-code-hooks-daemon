@@ -581,8 +581,11 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         self._mode, self._settings_notice = _load_mode(settings_path or _SETTINGS_PATH)
         super().__init__(
             handler_id="ci-batching-guard",
-            # 61 - a free slot in the workflow band, checked by
-            # tests/integration/test_project_handler_priority_collisions.py.
+            # 61, in the advisory band: the workflow band (36-55) has no PreToolUse
+            # slot free, and a project handler may not share one
+            # (tests/integration/test_project_handler_priority_collisions.py). Every
+            # safety and workflow deny still runs first; only non-denying advisories
+            # at 56-60 run before this guard.
             priority=61,
             terminal=True,
             tags=["project", "blocking", "workflow", "ci"],

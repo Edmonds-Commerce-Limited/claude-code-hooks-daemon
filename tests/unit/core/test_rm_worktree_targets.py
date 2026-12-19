@@ -8,6 +8,7 @@ from claude_code_hooks_daemon.core.rm_worktree_targets import (
     RmTargets,
     reached_worktrees,
     recursive_rm_targets,
+    worktrees_a_variable_may_name,
 )
 
 
@@ -92,6 +93,22 @@ class TestRecursiveRmTargets:
             paths=(root / ".hidden" / "x",), doubts=()
         )
 
+    @pytest.mark.parametrize("pattern", ["**/target", "**/**/target", "a**/target"])
+    def test_a_double_star_is_one_level_as_bash_reads_it_without_globstar(
+        self, root: Path, pattern: str
+    ) -> None:
+        # Bash without `globstar` reads `**` as `*`; a recursive walk here is unbounded
+        # work inside the guard's matches() and names targets bash never removes.
+        (root / "a" / "target").mkdir()
+        (root / "a" / "b" / "target").mkdir()
+        (root / "a" / "b" / "c" / "target").mkdir(parents=True)
+        found = recursive_rm_targets(f"rm -rf {pattern}", root)
+        assert found is not None
+        expected = (
+            [root / "a" / "b" / "target"] if pattern == "**/**/target" else [root / "a" / "target"]
+        )
+        assert sorted(found.paths) == expected
+
     def test_a_glob_with_no_match_removes_nothing(self, root: Path) -> None:
         found = recursive_rm_targets(f"rm -rf {root}/zzz*", root)
         assert found == RmTargets(paths=(), doubts=())
@@ -108,12 +125,53 @@ class TestRecursiveRmTargets:
         found = recursive_rm_targets(f"rm -rf {word}", root)
         assert found == RmTargets(paths=(), doubts=(root / "a",))
 
-    @pytest.mark.parametrize("word", ["$X", "$X/a", '"$X/a"', "${X}/a", "$OLDPWD/a", "*$X"])
-    def test_any_other_leading_variable_is_a_doubt_over_the_cwd(
+    @pytest.mark.parametrize("word", ["$X", "$X/a", '"$X/a"', "${X}/a", "$OLDPWD/a"])
+    def test_an_unresolved_leading_variable_is_a_variable_doubt_over_the_cwd(
         self, root: Path, word: str
     ) -> None:
+        # Its value may be absolute, so the cwd is only where a relative value would
+        # land: the caller advises on it instead of denying (see the handler tests).
         found = recursive_rm_targets(f"rm -rf {word}", root)
+        assert found == RmTargets(paths=(), doubts=(), variable_doubts=(root,))
+
+    def test_a_leading_wildcard_before_a_variable_is_still_a_doubt(self, root: Path) -> None:
+        found = recursive_rm_targets("rm -rf *$X", root)
         assert found == RmTargets(paths=(), doubts=(root,))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'd={a}; rm -rf "$d"',
+            "d={a} && rm -rf $d",
+            "export d={a}; rm -rf ${{d}}",
+            "d=/elsewhere; d={a}; rm -rf $d",
+        ],
+    )
+    def test_a_literal_assignment_earlier_in_the_command_is_followed(
+        self, root: Path, command: str
+    ) -> None:
+        found = recursive_rm_targets(command.format(a=root / "a"), root)
+        assert found == RmTargets(paths=(root / "a",), doubts=())
+
+    def test_a_followed_variable_keeps_the_rest_of_the_word(self, root: Path) -> None:
+        found = recursive_rm_targets(f'd={root}; rm -rf "$d"/a/b', root)
+        assert found == RmTargets(paths=(root / "a" / "b",), doubts=())
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'tmp=$(mktemp -d) && rm -rf "$tmp"',
+            "d={a}; d=$(pwd); rm -rf $d",
+            # A prefix assignment applies to the command's environment, not to the
+            # expansion of its own words: bash expands `$d` before assigning it.
+            "d={a} rm -rf $d",
+        ],
+    )
+    def test_a_variable_without_a_literal_value_stays_a_variable_doubt(
+        self, root: Path, command: str
+    ) -> None:
+        found = recursive_rm_targets(command.format(a=root / "a"), root)
+        assert found == RmTargets(paths=(), doubts=(), variable_doubts=(root,))
 
     @pytest.mark.parametrize(
         "command",
@@ -187,6 +245,15 @@ class TestReachedWorktrees:
             [],
             [root / "a" / "b"],
         )
+
+    def test_a_worktree_under_a_variable_doubt_is_one_the_variable_may_name(
+        self, root: Path
+    ) -> None:
+        targets = RmTargets(paths=(), doubts=(), variable_doubts=(root / "a",))
+        assert reached_worktrees([root / "a" / "b", root / "z"], targets) == ([], [])
+        assert worktrees_a_variable_may_name([root / "a" / "b", root / "z"], targets) == [
+            root / "a" / "b"
+        ]
 
     def test_a_symlinked_worktree_path_is_resolved(self, root: Path) -> None:
         (root / "alias").symlink_to(root / "a", target_is_directory=True)

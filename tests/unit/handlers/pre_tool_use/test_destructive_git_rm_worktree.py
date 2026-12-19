@@ -346,11 +346,54 @@ class TestWrappedAndExpandedTargets:
         _dirty(wt)
         _denied(handler, "rm -rf $PWD", wt)
 
-    def test_another_leading_variable_is_a_doubt_over_the_cwd(
+    def test_another_leading_variable_is_allowed_with_an_advisory_naming_the_worktree(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path
     ) -> None:
-        reason = _denied(handler, "rm -rf $SOMEWHERE", wt)
-        assert "could not be verified" in reason
+        """An unresolved leading variable is advised on, not denied.
+
+        Its value may be absolute, so anchoring the doubt at the cwd is unsound both ways:
+        it denied `rm -rf "$tmp"` after `mktemp -d` on every seat whose checkout holds
+        worktrees, yet allowed the same command run from elsewhere when the variable
+        named a worktree. The advisory names the worktrees a relative value would reach.
+        """
+        _dirty(wt)
+        result = _run(handler, "rm -rf $SOMEWHERE", wt)
+        assert result.decision == Decision.ALLOW
+        advisory = "\n".join(result.context)
+        assert str(wt) in advisory
+        assert "git worktree remove" in advisory
+
+    def test_a_variable_assigned_a_literal_earlier_is_judged_as_that_path(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        _dirty(wt)
+        reason = _denied(handler, f'd={wt}; rm -rf "$d"', repo)
+        assert str(wt) in reason
+        assert "notes.txt" in reason
+
+    @pytest.fixture
+    def inner(self, repo: Path) -> list[Path]:
+        """Two dirty worktrees inside the main checkout, as `untracked/worktrees/*` are."""
+        paths = [repo / "untracked" / "worktrees" / name for name in ("w1", "w2")]
+        for index, path in enumerate(paths):
+            _git(repo, "worktree", "add", "-b", f"inner{index}", str(path))
+            _dirty(path)
+        return paths
+
+    def test_an_rm_of_a_fresh_mktemp_directory_is_allowed_with_the_advisory(
+        self, handler: DestructiveGitHandler, repo: Path, inner: list[Path]
+    ) -> None:
+        result = _run(handler, 'tmp=$(mktemp -d) && rm -rf "$tmp"', repo)
+        assert result.decision == Decision.ALLOW
+        assert str(inner[0]) in "\n".join(result.context)
+
+    def test_a_quoted_variable_names_each_worktree_it_could_reach(
+        self, handler: DestructiveGitHandler, repo: Path, inner: list[Path]
+    ) -> None:
+        result = _run(handler, 'rm -rf "$X"', repo)
+        assert result.decision == Decision.ALLOW
+        advisory = "\n".join(result.context)
+        assert all(str(path) in advisory for path in inner)
 
     def test_a_trailing_slash_empties_the_worktree_a_symlink_points_at(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path, tmp_path: Path
