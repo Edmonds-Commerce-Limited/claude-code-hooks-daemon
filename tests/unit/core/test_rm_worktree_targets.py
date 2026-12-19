@@ -134,6 +134,23 @@ class TestRecursiveRmTargets:
         found = recursive_rm_targets(f"rm -rf {word}", root)
         assert found == RmTargets(paths=(), doubts=(), variable_doubts=(root,))
 
+    @pytest.mark.parametrize("word", ["build-$VERSION", '"build-${VERSION}"', "build-$(date)"])
+    def test_a_variable_after_a_literal_stem_doubts_only_the_names_it_can_match(
+        self, root: Path, word: str
+    ) -> None:
+        # `build-$V` can only remove `./build-*`, never the whole working directory.
+        (root / "build-1").mkdir()
+        found = recursive_rm_targets(f"rm -rf {word}", root)
+        assert found == RmTargets(paths=(), doubts=(root / "build-1",))
+
+    def test_a_stemmed_variable_matching_nothing_doubts_nothing(self, root: Path) -> None:
+        found = recursive_rm_targets('rm -rf "out_${NAME}"', root)
+        assert found == RmTargets(paths=(), doubts=())
+
+    def test_a_stemmed_variable_under_a_literal_directory_globs_there(self, root: Path) -> None:
+        found = recursive_rm_targets("rm -rf a/b$X", root)
+        assert found == RmTargets(paths=(), doubts=(root / "a" / "b",))
+
     def test_a_leading_wildcard_before_a_variable_is_still_a_doubt(self, root: Path) -> None:
         found = recursive_rm_targets("rm -rf *$X", root)
         assert found == RmTargets(paths=(), doubts=(root,))

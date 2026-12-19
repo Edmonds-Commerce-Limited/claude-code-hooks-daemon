@@ -23,7 +23,7 @@ _Patch release: branch-park writes nothing onto the branch by default, a stop sa
 
 ### Fixed
 
-- A recursive `rm` whose target is, or contains, a registered linked worktree of the repository is judged by R-GIT-WORKTREE-REMOVE-FORCE exactly like `git worktree remove` of that worktree. A variable assigned a literal earlier in the command is followed; a target led by any other variable is allowed with an advisory naming the worktrees it could reach; `**` is read as `*`, as bash does without `globstar` (Addresses #904).
+- A recursive `rm` whose target is, or contains, a registered linked worktree of the repository is judged by R-GIT-WORKTREE-REMOVE-FORCE exactly like `git worktree remove` of that worktree. A variable assigned a literal earlier in the command is followed; a target led by any other variable is allowed with an advisory naming the worktrees it could reach; a variable after a literal stem (`build-$V`) is judged only against the entries that name can match; `**` is read as `*`, as bash does without `globstar` (Addresses #904).
 - A merge after v3.80.7 shipped deleted the released `CLAUDE/UPGRADES/config-changes/v3.80.7.yaml` and re-created its staged copy. The released manifest is restored from the tag, so an upgrade across 3.80.7 again announces `branch_reject_dispatch_releaser`, and the staged copy is re-staged as v3.80.8, holding only the park-default changes; every pull request's integration leg was failing on it. `docs/guides/CONFIGURATION.md` no longer says the park defaults changed in v3.80.7.
 
 ## [3.80.7] - 2026-12-19

@@ -387,6 +387,18 @@ class TestWrappedAndExpandedTargets:
         assert result.decision == Decision.ALLOW
         assert str(inner[0]) in "\n".join(result.context)
 
+    def test_a_variable_after_a_literal_stem_matching_no_worktree_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, inner: list[Path]
+    ) -> None:
+        (repo / "build-1").mkdir()
+        assert handler.matches(_input("rm -rf build-$VERSION", repo)) is False
+
+    def test_a_variable_after_a_stem_that_can_match_a_worktree_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, inner: list[Path]
+    ) -> None:
+        reason = _denied(handler, "rm -rf untracked/worktrees/w$N", repo)
+        assert "could not be verified" in reason
+
     def test_a_quoted_variable_names_each_worktree_it_could_reach(
         self, handler: DestructiveGitHandler, repo: Path, inner: list[Path]
     ) -> None:

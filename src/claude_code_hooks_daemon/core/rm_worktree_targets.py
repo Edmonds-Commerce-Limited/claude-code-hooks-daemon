@@ -63,6 +63,12 @@ _LEADING_VARIABLE: Final[re.Pattern[str]] = re.compile(
 )
 # A word whose first character makes bash substitute it: nothing literal leads it.
 _SUBSTITUTED_LEAD: Final[tuple[str, ...]] = ("$", "`")
+# One span bash rewrites, whole: `${x}`, `$(...)`, `$x`, a bare `$` (the shared parser
+# cuts a word at a substitution), a backtick span, an escape, or a brace expansion.
+_UNREADABLE_SPAN: Final[re.Pattern[str]] = re.compile(
+    r"\$\{[^}]*\}|\$\([^)]*\)?|\$[A-Za-z_][A-Za-z0-9_]*|\$|`[^`]*`?|\\.?|\{[^}]*(?:,|\.\.)[^}]*\}"
+)
+_ANY: Final[str] = "*"
 
 
 @dataclass(frozen=True)
@@ -133,6 +139,30 @@ def _literal_prefix(word: str, base: Path) -> Path:
     return _placed(Path(joined) if joined.startswith("/") else base / joined)
 
 
+def _stemmed_doubts(word: str, base: Path) -> list[Path] | None:
+    """The entries an unreadable LAST name with a literal part can match, else None.
+
+    ``build-$V`` can only remove ``./build-*``: each unreadable span becomes ``*`` and
+    the name is globbed under its literal directory, dot entries included (a value may
+    start with a dot). None when a directory before the name is unreadable, or the name
+    has no literal part (``a/$X``: an empty value removes ``a`` itself), so the caller
+    keeps the wider reading.
+    """
+    head, slash, last = word.rpartition("/")
+    if _UNREADABLE.search(head) or _GLOB.search(head):
+        return None
+    pattern = _UNREADABLE_SPAN.sub(_ANY, last)
+    if not pattern.strip(_ANY) or _UNREADABLE.search(pattern):
+        return None
+    # `/name$X` has an empty head: the directory is the root, which `base / "/"` gives.
+    directory = base / (head or slash) if slash else base
+    try:
+        matches = sorted(Path(os.path.realpath(directory)).glob(pattern))
+    except ValueError:
+        return None
+    return [_placed(match) for match in matches]
+
+
 def _wildcard_hit_a_dot(pattern: Path, match: Path) -> bool:
     """Whether ``match`` has a dot entry a wildcard component produced.
 
@@ -189,13 +219,16 @@ def _assignments(words: tuple[str, ...]) -> dict[str, str | None] | None:
 
 def _targets_of(
     word: str, base: Path, assigned: dict[str, str | None]
-) -> tuple[list[Path], Path | None, Path | None]:
-    """The paths ``word`` removes, its doubt when unreadable, and its variable doubt."""
+) -> tuple[list[Path], list[Path], Path | None]:
+    """The paths ``word`` removes, its doubts when unreadable, and its variable doubt."""
     word = _expand_known(word, base, assigned)
     if _UNREADABLE.search(word):
         if word.startswith(_SUBSTITUTED_LEAD):
-            return [], None, _placed(base)
-        return [], _literal_prefix(word, base), None
+            return [], [], _placed(base)
+        stemmed = _stemmed_doubts(word, base)
+        if stemmed is not None:
+            return [], stemmed, None
+        return [], [_literal_prefix(word, base)], None
     try:
         named = Path(word).expanduser()
     except RuntimeError as exc:
@@ -217,11 +250,11 @@ def _targets_of(
             matches = sorted(Path(full.anchor).glob(pattern))
         except ValueError:
             # A pattern pathlib refuses is still a pattern bash expands: it stays a doubt.
-            return [], _literal_prefix(word, base), None
+            return [], [_literal_prefix(word, base)], None
         wanted = Path(full.anchor) / pattern
         kept = [match for match in matches if not _wildcard_hit_a_dot(wanted, match)]
-        return [place(match) for match in kept], None, None
-    return [place(full)], None, None
+        return [place(match) for match in kept], [], None
+    return [place(full)], [], None
 
 
 def _rm_words(words: tuple[str, ...]) -> list[str] | None:
@@ -274,10 +307,9 @@ def recursive_rm_targets(command: str, cwd: Path) -> RmTargets | None:
                 if move is not None:
                     base = base / move
         for word in _operands(words):
-            named, doubt, variable_doubt = _targets_of(word, base, assigned)
+            named, word_doubts, variable_doubt = _targets_of(word, base, assigned)
             paths.extend(named)
-            if doubt is not None:
-                doubts.append(doubt)
+            doubts.extend(word_doubts)
             if variable_doubt is not None:
                 variable_doubts.append(variable_doubt)
         if problem is not None:
