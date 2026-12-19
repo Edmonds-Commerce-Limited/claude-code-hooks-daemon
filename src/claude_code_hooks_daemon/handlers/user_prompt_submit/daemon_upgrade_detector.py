@@ -50,9 +50,11 @@ project-root layout agree.
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
 from claude_code_hooks_daemon.core import BlockingResult, Decision
@@ -63,8 +65,34 @@ from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command_for_docs,
     daemon_root,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.deployed_version import read_installed_source_version
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.version import __version__
+
+logger = logging.getLogger(__name__)
+
+#: The lock ``scripts/upgrade.sh`` holds for a whole upgrade, restart included (#964).
+UPGRADE_LOCK_NAME: Final = "hooks-daemon-upgrade.lock"
+#: upgrade.sh's ``_UPGRADE_LOCK_EXPIRY_SECONDS``: its heartbeat refreshes the lock far
+#: more often, so a lock older than this belongs to an upgrade that died.
+UPGRADE_LOCK_EXPIRY_SECONDS: Final = 600
+
+
+def upgrade_lock_path(project_root: Path) -> Path:
+    """Where upgrade.sh takes its lock: the git common directory, else ``.claude/``."""
+    common = run_git(project_root, "rev-parse", "--git-common-dir")
+    if common.returncode == 0 and common.stdout.strip():
+        directory = Path(common.stdout.strip())
+        if not directory.is_absolute():
+            directory = project_root / directory
+        return directory.resolve() / UPGRADE_LOCK_NAME
+    return project_root / ".claude" / UPGRADE_LOCK_NAME
+
+
+def _upgrade_lock_of_project() -> Path | None:
+    """The running project's upgrade lock path."""
+    return upgrade_lock_path(ProjectContext.project_root())
 
 
 class DaemonUpgradeDetectorHandler(UserPromptSubmitHandlerBase):
@@ -84,6 +112,7 @@ class DaemonUpgradeDetectorHandler(UserPromptSubmitHandlerBase):
         self.self_install_reader: Callable[[], bool] = ProjectContext.self_install_mode
         self.daemon_root_reader: Callable[[], Path] = daemon_root
         self.running_version_reader: Callable[[], str] = lambda: __version__
+        self.upgrade_lock_reader: Callable[[], Path | None] = _upgrade_lock_of_project
 
     def is_dormant(self) -> bool:
         """Whether self-install mode makes this check meaningless here.
@@ -108,13 +137,38 @@ class DaemonUpgradeDetectorHandler(UserPromptSubmitHandlerBase):
             return BlockingResult(decision=Decision.ALLOW, context=[])
 
         running = self.running_version_reader()
-        if installed == running:
+        if installed == running or self._upgrade_in_progress():
             return BlockingResult(decision=Decision.ALLOW, context=[])
 
         return BlockingResult(
             decision=Decision.ALLOW,
             context=[self._advisory(running=running, installed=installed)],
         )
+
+    def _upgrade_in_progress(self) -> bool:
+        """Whether upgrade.sh holds a live lock (#964): its own restart is coming.
+
+        Between the upgrade writing the new files and restarting, the old daemon
+        still serves prompts and would advise a restart the upgrade is about to do.
+        Anything unreadable means no upgrade is known, so the advisory stands.
+        """
+        try:
+            lock = self.upgrade_lock_reader()
+            if lock is None:
+                return False
+            age = time.time() - lock.stat().st_mtime
+        except FileNotFoundError:
+            return False
+        except (OSError, RuntimeError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="daemon_upgrade_detector: the upgrade lock is unreadable, so no upgrade "
+                "is known and the version advisory stands",
+                level=logging.DEBUG,
+            )
+            return False
+        return age < UPGRADE_LOCK_EXPIRY_SECONDS
 
     def _resolve_installed_daemon_version(self) -> str | None:
         """Return the CURRENTLY INSTALLED daemon's bare ``X.Y.Z`` version.
