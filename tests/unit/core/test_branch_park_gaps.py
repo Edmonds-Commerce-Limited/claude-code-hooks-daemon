@@ -109,7 +109,16 @@ class TestRemoteOnlyRefusedPush:
         _remote_only(repo)
         _refuse_pushes(repo)
         args = build_parser().parse_args(
-            ["--project-root", str(repo), "branch-park", "work", "--reason", "waiting"]
+            [
+                "--project-root",
+                str(repo),
+                "branch-park",
+                "work",
+                "--reason",
+                "waiting",
+                "--commit",
+                "--push",
+            ]
         )
         args.project_root = repo
         assert cmd_branch_park(args) == EXIT_PARKED_NOT_PUSHED

@@ -7907,6 +7907,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         BranchParkSameReason,
         park_branch,
         read_park_record,
+        remote_holds_tip,
         resolve_push_target,
     )
 
@@ -7918,7 +7919,19 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
     cleared_record = read_park_record(repo, args.name) if args.clear else None
     try:
         commit = branches.park.commit if args.commit is None else args.commit
-        push = branches.park.push if args.push is None else args.push
+        # A clear pushes by default only when the remote already holds the park it undoes
+        # (a pushed trailer commit): an unpushed unpark would leave the remote parked.
+        # Any other clear follows branches.park.push, so it never publishes work the
+        # agent chose not to push.
+        # The remote checked is the one the push goes to (branch.<name>.pushRemote,
+        # remote.pushDefault), not branches.remote: a park pushed to a fork is held there.
+        push_target = resolve_push_target(repo, args.name, branches.remote)[0]
+        default_push = branches.park.push or (
+            args.clear
+            and push_target is not None
+            and remote_holds_tip(repo, args.name, push_target)
+        )
+        push = default_push if args.push is None else args.push
         result = park_branch(
             repo,
             args.name,
@@ -16482,15 +16495,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--commit",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Write the empty trailer commit at the tip (default: branches.park.commit, true). "
-        "--no-commit records the park in git config only, leaves the tip untouched and "
-        "pushes nothing; such a park is local to this clone",
+        help="Write the empty trailer commit at the tip (default: branches.park.commit, false). "
+        "Without it the park is recorded in git config only, the tip is untouched and "
+        "nothing is pushed; such a park is local to this clone",
     )
     parser_branch_park.add_argument(
         "--push",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Push the branch after parking it (default: branches.park.push, true)",
+        help="Push the branch after parking it (default: branches.park.push, false)",
     )
     parser_branch_park.set_defaults(func=cmd_branch_park)
 

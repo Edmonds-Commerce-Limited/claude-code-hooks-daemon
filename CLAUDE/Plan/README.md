@@ -14,6 +14,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00666: branch finished proof shared](00666-branch-finished-proof-shared/PLAN.md) - In Progress, High (#802/#812/#224 for v3.80.7: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, from the one delete decision, with empty-tree commits such as park markers dropped first)
 
+- [00668: branch hook noise say once and ledger](00668-branch-hook-noise-say-once-and-ledger/PLAN.md) - Not Started, High (#391 and owner Q142: say a branch state once per change instead of on every Stop, never name a branch with a live park, keep or block record, then build the branch ledger; phases 1 and 2 (Stop, SessionStart, prompt and tool-call noise) ship in v3.80.7 on fix/391-stop-branch-noise; supersedes 00619's repeat-every-call warning and completes 00656 Task 2.5)
+
 - [00656: branch hygiene merged is handover](00656-branch-hygiene-merged-is-handover/PLAN.md) - In Progress, High (owner-approved Q14 spec: a branch whose tip is in another remote branch is handed over and auto-removed local and remote; selective over-cap blocking; quiet pool warning; one teamchat exit for an over-cap stop)
 
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - In Progress (owner request: plans and journals on an orphan `plans` branch mounted at `CLAUDE/Plan`, linked to code commits by trailers, so plan-only commits run no code CI; Phase 1 design written (DESIGN.md, TRIALS.md, INVENTORY.md); next: the owner's review in the hooks-daemon question 3 thread, then the Phase 2 dogfood)
@@ -26,13 +28,15 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00651: word roles quoted message data in bash guards](00651-word-roles-quoted-message-data-in-bash-guards/PLAN.md) - In Progress (#478 and #486: one shared word-role classifier, so text in a quoted message argument is no longer judged as a path, a move or a git sub-command; executed and file-operand words judged as before; design in DESIGN.md, phases shipped one guard at a time)
 
+- [00653: ci batching enforcement](00653-ci-batching-enforcement/PLAN.md) - In Progress (owner request: dogfood a project handler enforcing the batched CI gate of QA.md; `ci_batching_guard` denies a per-ticket `gh pr create` while another PR's CI is busy and advises on CI-rerunning pushes; evidence in EVIDENCE.md; next: dogfood, then the promotion decision)
+
 - [00652: hot path performance](00652-hot-path-performance/PLAN.md) - In Progress (owner request: measured per-tool-call hot path; Phase 0 done in MEASUREMENTS.md; top hot spot: two scratch handlers re-load the whole config on every Bash event, about 136 ms per Bash call; then the secret guard's content scan (N467) and the forwarder floor; permanent `scripts/perf/` tooling and a `perf_sweep` CPU budget)
 
 - [00600: user prompt quality scan](00600-user-prompt-quality-scan/PLAN.md) - Not Started (research done; narrow GO in RESEARCH.md: one advisory handler for three deterministic facts, a gated bare approval, a pasted credential with an opt-in block, and a command a guard will refuse; no model-backed quality judge; Phase 1 measures on recorded transcripts before anything ships)
 
 ### Next (ordered; work top to bottom)
 
-- [00663: remote delete agent routes 605](00663-remote-delete-agent-routes-605/PLAN.md) - Not Started, Medium (#605: gh api DELETE through the merged proof, a live tag as a surviving holder, branch-reject --remote-only with no pull request and with --repo for a nested clone; held for after v3.80.0; .4 reviews the plan before code)
+- [00663: remote delete agent routes 605](00663-remote-delete-agent-routes-605/PLAN.md) - Not Started, Medium (#605: gh api DELETE through the merged proof, a live tag as a surviving holder, branch-reject --remote-only with no pull request and with --repo for a nested clone; held for after v3.80.0; .4 reviews the plan before code; Phase 6: opt-in coordinator approval of a rhetorical removal (leaked or merged-but-blocking) and a verified human yes for #937, v3.80.8 group)
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 

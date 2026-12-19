@@ -1,0 +1,37 @@
+# Issue #391: branch-park writes nothing onto the branch by default, and
+# pushes nothing unless asked. Two changed defaults; nothing to migrate.
+version: "3.80.8"
+date: "2026-12-19"
+
+breaking: false
+
+config_changes:
+  changed:
+    - key: branches.park.commit
+      description: >-
+        Now false by default (issue #391, the owner's ruling): branch-park
+        records the park in git config only and leaves the branch tip
+        untouched. Such a park is local to the clone. Existing Parked-Reason
+        commits stay harmless; every reader still skips them.
+      recommended: true
+      recommended_value: false
+      migration_note: >-
+        Nothing to do. To keep writing the trailer commit, set
+        branches.park.commit: true, or pass --commit per call.
+      example_yaml: |
+        branches:
+          park:
+            commit: true
+    - key: branches.park.push
+      description: >-
+        Now false by default (issue #391): branch-park pushes nothing unless
+        asked. A park with no commit was never pushed anyway.
+      recommended: true
+      recommended_value: false
+      migration_note: >-
+        To keep pushing a committed park, set branches.park.push: true, or
+        pass --push per call.
+      example_yaml: |
+        branches:
+          park:
+            push: true
