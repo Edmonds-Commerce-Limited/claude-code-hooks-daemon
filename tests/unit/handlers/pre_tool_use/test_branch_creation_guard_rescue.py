@@ -18,7 +18,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import
 
 def git(cwd: Path, *args: str) -> str:
     done = subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=git_setup_timeout()
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=git_setup_timeout(),
     )
     return done.stdout.strip()
 
