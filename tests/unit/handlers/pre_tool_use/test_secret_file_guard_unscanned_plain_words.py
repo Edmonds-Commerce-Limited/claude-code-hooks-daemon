@@ -219,6 +219,7 @@ def test_a_literal_protected_read_after_a_computed_cd_is_denied(
         f"cat {_PROTECTED.upper()}",
         "cat up",
         "grep -r x w0",
+        "grep -rn TODO src",
     ],
     ids=[
         "relative-path",
@@ -230,6 +231,7 @@ def test_a_literal_protected_read_after_a_computed_cd_is_denied(
         "protected-name-other-case",
         "indexed-link-name",
         "directory-holding-a-link",
+        "relative-recursive-search-of-an-absent-directory",
     ],
 )
 def test_a_word_that_may_reach_a_protected_file_after_a_computed_cd_is_suspect(

@@ -2013,7 +2013,14 @@ def _command_reads(
             raise UncertainReadRootError(
                 tracker.unplaceable, "a reader runs after a move the guard cannot place"
             )
-    if tracker.lost and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
+    if (
+        tracker.lost
+        and not placed_only
+        and head not in _DIRECTORY_CHANGERS
+        and _reads_files(words, head)
+    ):
+        # After a budget stop only an absolute root is judged: the stand-in roots below
+        # (the project root and each place a move could land) stand for a relative one.
         yield Read(_EVERYTHING, view=TreeView.ALL)
         # A directory link out of the project is under no indexed file: each place a
         # move could have reached, the links among them, is read as a root too.
