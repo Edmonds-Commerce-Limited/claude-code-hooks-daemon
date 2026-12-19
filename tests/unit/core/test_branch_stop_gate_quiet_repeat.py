@@ -149,3 +149,40 @@ class TestQuietRepeat:
         assert first.reason is not None
         assert second.reason is not None
         assert StopCheck.OVER_CAP.value in second.reason
+
+
+class TestPrincipleOncePerSession:
+    """Plan 00668 Task 2.2: the limit paragraph is given once per session; later blocks
+    cite the rule ID and where to read it in full."""
+
+    def test_the_second_block_cites_the_rule_instead_of_the_paragraph(
+        self, repo: Path, untracked: Path
+    ) -> None:
+        from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+        from claude_code_hooks_daemon.constants.rule_ids import RuleID
+
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        config = _config(wip={"cap": 1, "creation_grace": 0, "mode": "block"})
+        first = _decide(repo, untracked, config)
+        second = _decide(repo, untracked, config)
+        assert first.reason is not None and second.reason is not None
+        assert BRANCH_LIMIT_PRINCIPLE in first.reason
+        assert BRANCH_LIMIT_PRINCIPLE not in second.reason
+        assert RuleID.BRANCH_STOP_GUARD in second.reason
+        assert "branch-preflight" in second.reason
+
+    def test_another_session_gets_the_paragraph_on_its_own_first_block(
+        self, repo: Path, untracked: Path
+    ) -> None:
+        from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        for name in ("work-a", "work-b"):
+            _git(repo, "config", "--add", f"branch.{name}.{TOUCHED_KEY}", "sess-other:")
+        config = _config(wip={"cap": 1, "creation_grace": 0, "mode": "block"})
+        _decide(repo, untracked, config)
+        other = _decide(repo, untracked, config, session="sess-other")
+        assert other.reason is not None
+        assert BRANCH_LIMIT_PRINCIPLE in other.reason

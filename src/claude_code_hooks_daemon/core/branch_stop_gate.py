@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Final
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
     BranchInventory,
@@ -44,6 +45,7 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
     judge_stop,
 )
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_load import (
     LiveAgent,
@@ -87,6 +89,8 @@ _UNPUSHED_TRUTH: Final[str] = (
 _IN_FLIGHT_KEY: Final[str] = "in_flight"
 #: State key: the advisory branch lines this session was last told at a stop (#391).
 _ADVICE_KEY: Final[str] = "advice_told"
+#: State key: this session has been given the branch-limit paragraph (Plan 00668 Task 2.2).
+_PRINCIPLE_KEY: Final[str] = "principle_told"
 #: The main thread's id on a touch record.
 _MAIN_TOUCH: Final[str] = ""
 _LEAVE_IT_TO_THE_AGENT: Final[str] = (
@@ -113,8 +117,29 @@ def _describe(finding: StopFinding) -> list[str]:
     return lines
 
 
+def _principle(state: dict[str, Any]) -> str:
+    """The branch-limit paragraph the first time this session meets it, then a citation.
+
+    Plan 00668 Task 2.2: the paragraph rode every stop block and every noisy-stage line.
+    It is given once per session; later ones name the rule and where to read it in full.
+    """
+    if state.get(_PRINCIPLE_KEY):
+        preflight = daemon_cli_command_for_docs("branch-preflight")
+        return (
+            f"{RuleID.BRANCH_STOP_GUARD}: the branch-limit principle was given earlier in "
+            f"this session; `{preflight}` prints it in full."
+        )
+    state[_PRINCIPLE_KEY] = True
+    return BRANCH_LIMIT_PRINCIPLE
+
+
 def _deny_reason(
-    findings: list[StopFinding], tips: dict[str, str], *, block: int, handoff: bool
+    findings: list[StopFinding],
+    tips: dict[str, str],
+    *,
+    block: int,
+    handoff: bool,
+    principle: str = BRANCH_LIMIT_PRINCIPLE,
 ) -> str:
     lines = ["BRANCHES LEFT BEHIND: this stop leaves branch work unfinished."]
     for finding in findings:
@@ -136,7 +161,7 @@ def _deny_reason(
             f"branches are recorded as abandoned (or as {_UNPUSHED_RECORD} where unpushed "
             "commits are a branch's only finding)."
         )
-    lines.append(BRANCH_LIMIT_PRINCIPLE)
+    lines.append(principle)
     return "\n".join(lines)
 
 
@@ -170,7 +195,7 @@ def _record_given_way(state: dict[str, Any], blocking: list[StopFinding]) -> lis
     return lines
 
 
-def _noisy_line(inventory: BranchInventory) -> str | None:
+def _noisy_line(inventory: BranchInventory, state: dict[str, Any]) -> str | None:
     names = sorted(
         name for name, record in inventory.records.items() if record.dormancy_stage in _NOISY_STAGES
     )
@@ -181,7 +206,7 @@ def _noisy_line(inventory: BranchInventory) -> str | None:
     lines = [
         "Idle branches at the noisy dormancy stage or later: unfinished work. This session "
         "should take this work on now, before starting anything new.",
-        BRANCH_LIMIT_PRINCIPLE,
+        _principle(state),
     ]
     lines.extend(f"  {name}: {dormant_action(name)}" for name in shown)
     if more > 0:
@@ -195,7 +220,7 @@ def _noisy_context(
     last = state.get("noisy_last")
     if isinstance(last, (int, float)) and now - last < NOISY_INTERVAL_SECONDS:
         return ()
-    line = _noisy_line(inventory)
+    line = _noisy_line(inventory, state)
     if line is None:
         return ()
     state["noisy_last"] = now
@@ -581,7 +606,13 @@ def decide_stop(
     elif blocking:
         if blocks < MAX_STOP_BLOCKS:
             state[_BLOCKS_KEY] = blocks + 1
-            reason = _deny_reason(blocking, judgement.tips, block=blocks + 1, handoff=handoff)
+            reason = _deny_reason(
+                blocking,
+                judgement.tips,
+                block=blocks + 1,
+                handoff=handoff,
+                principle=_principle(state),
+            )
         else:
             context.extend(_record_given_way(state, blocking))
     if reason is None and agent_id is None:
