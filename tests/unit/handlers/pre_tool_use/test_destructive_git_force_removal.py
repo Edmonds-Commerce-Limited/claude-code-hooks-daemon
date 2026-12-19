@@ -22,6 +22,9 @@ from claude_code_hooks_daemon.core import (
     branch_cleanup,
     branch_delete_decision,
 )
+from claude_code_hooks_daemon.core.force_removal import ContainmentUnknown
+from claude_code_hooks_daemon.core.scratch_worktree_release import PATCH_COMPARISONS
+from claude_code_hooks_daemon.handlers.pre_tool_use import destructive_git
 from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 from claude_code_hooks_daemon.utils import git_repo
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
@@ -637,6 +640,49 @@ class TestWorktreeHeadSavedByEquivalence:
         assert "would lose" in reason
         _git(repo, "push", "-q", "origin", f"{landed}:refs/heads/main", "--force")
         assert _allowed(handler, f"git worktree remove {wt}", repo)
+
+    def _detached_landed_chain(self, repo: Path, wt: Path, length: int) -> None:
+        """`wt` detached on `length` commits no ref holds, each one's patch then landed on main."""
+        base = _git(wt, "rev-parse", "main")
+        _git(wt, "checkout", "--detach", "main")
+        for index in range(length):
+            _commit(wt, f"chain-{index}")
+        tip = _git(wt, "rev-parse", "HEAD")
+        _git(repo, "commit", "--allow-empty", "-m", "main-moves-first")
+        _git(repo, "cherry-pick", f"{base}..{tip}")
+
+    def test_a_fully_landed_chain_at_the_comparison_cap_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        self._detached_landed_chain(repo, wt, PATCH_COMPARISONS)
+        assert _allowed(handler, f"git worktree remove {wt}", repo)
+
+    def test_a_fully_landed_chain_over_the_comparison_cap_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        self._detached_landed_chain(repo, wt, PATCH_COMPARISONS + 1)
+        rule, reason = _deny(handler, f"git worktree remove {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "would lose" in reason
+
+    def test_an_unheld_chain_git_cannot_read_is_denied(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        under, tip = self._detached_chain(repo, wt)
+        self._land(repo, under, tip)
+        assert _allowed(handler, f"git worktree remove {wt}", repo)
+
+        def unreadable(*_args: object, **_kwargs: object) -> list[str]:
+            raise ContainmentUnknown("rev-list failed")
+
+        monkeypatch.setattr(destructive_git, "unreached_commits", unreadable)
+        rule, reason = _deny(handler, f"git worktree remove {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "would lose" in reason
 
 
 class TestWorktreeRemoveIgnoredContent:

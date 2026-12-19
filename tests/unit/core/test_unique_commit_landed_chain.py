@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.scratch_worktree_release import PATCH_COMPARISONS
 from claude_code_hooks_daemon.core.worktree_side import unique_commit_reason
 from tests.support.git_fixtures import git_setup_timeout
 
@@ -109,6 +110,32 @@ def test_a_whole_chain_that_landed_is_removable(repo: Path, chain: tuple[Path, s
 def test_without_targets_the_chain_is_kept(repo: Path, chain: tuple[Path, str, str]) -> None:
     tree, _x, _t = chain
     reason = _reason(repo, tree, [])
+    assert reason is not None
+    assert _OWN_RECORD in reason
+
+
+def _landed_long_chain(repo: Path, length: int) -> Path:
+    """A detached worktree at the tip of ``length`` commits, each one's patch landed on main."""
+    git(repo, "checkout", "-q", "-b", "work")
+    base = git(repo, "rev-parse", "main")
+    for index in range(length):
+        _write_commit(repo, f"chain-{index}.txt")
+    tip = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    tree = _detach_at(repo, tip, drop=("work",))
+    git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated work on main")
+    git(repo, "cherry-pick", f"{base}..{tip}")
+    return tree
+
+
+def test_a_landed_chain_at_the_comparison_cap_is_removable(repo: Path) -> None:
+    tree = _landed_long_chain(repo, PATCH_COMPARISONS)
+    assert _reason(repo, tree, [_MAIN]) is None
+
+
+def test_a_landed_chain_over_the_comparison_cap_is_kept(repo: Path) -> None:
+    tree = _landed_long_chain(repo, PATCH_COMPARISONS + 1)
+    reason = _reason(repo, tree, [_MAIN])
     assert reason is not None
     assert _OWN_RECORD in reason
 
