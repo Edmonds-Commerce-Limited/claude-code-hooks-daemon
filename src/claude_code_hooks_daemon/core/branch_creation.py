@@ -357,6 +357,20 @@ def clear_label_stage(path: Path, name: str) -> None:
     _write_labels(path, labels, _REWRITE_REASON)
 
 
+def clear_label_park(path: Path, name: str) -> None:
+    """Undo the ``parked`` group :func:`clear_label_stage` staged, so an unpark shows at once.
+
+    #947: a no-commit park and its clear never move the tip, so the label would stay
+    trusted until the next SessionStart rewrites the snapshot. The group is dropped,
+    not guessed: that SessionStart writes the real one. Any other group is left alone.
+    """
+    labels = read_labels(path)
+    if labels.get(name, {}).get("group") != "parked":
+        return
+    labels[name] = {**labels[name], "group": None}
+    _write_labels(path, labels, _REWRITE_REASON)
+
+
 def clear_label_stale(path: Path, name: str) -> None:
     """Drop the stale mark of ``name`` so a fresh keep lifts the merged-pool block at once."""
     labels = read_labels(path)

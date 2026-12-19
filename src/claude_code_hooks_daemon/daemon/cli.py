@@ -7899,6 +7899,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
     """
     from claude_code_hooks_daemon.core.branch_creation import (
         LABELS_RELATIVE_PATH,
+        clear_label_park,
         clear_label_stage,
     )
     from claude_code_hooks_daemon.core.branch_park import (
@@ -7962,7 +7963,9 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         return 0
     verb = "Unparked" if args.clear else "Parked"
     print(f"{verb} {args.name} at {result.sha[:12]}.")
-    if not args.clear:
+    if args.clear:
+        clear_label_park(repo / LABELS_RELATIVE_PATH, args.name)
+    else:
         clear_label_stage(repo / LABELS_RELATIVE_PATH, args.name)
     if cleared_record is not None:
         print(f"Park record cleared: {args.name} ({cleared_record.reason})")
