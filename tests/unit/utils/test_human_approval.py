@@ -23,6 +23,7 @@ import pytest
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.utils import human_approval
 from claude_code_hooks_daemon.utils.human_approval import (
+    VERIFY_ANSWER_KEYS,
     ActClass,
     ApprovalCite,
     ApprovalRecords,
@@ -32,7 +33,6 @@ from claude_code_hooks_daemon.utils.human_approval import (
     LedgerOutcome,
     Refusal,
     TeamchatVerifyCli,
-    VERIFY_ANSWER_KEYS,
     VerifiedLine,
     VerifyFailure,
     check_approval,
