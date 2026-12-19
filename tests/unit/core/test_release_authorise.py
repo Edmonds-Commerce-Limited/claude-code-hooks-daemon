@@ -23,6 +23,7 @@ from claude_code_hooks_daemon.core.release_authorise import (
     WITHDRAWALS_FILE,
     InvalidReleaseLine,
     ReleaseAuthoriseError,
+    WithdrawLine,
     authorise,
     consume_authorisation,
     invoke_line,
@@ -737,7 +738,9 @@ class TestStandingGrant:
 
     def test_a_plain_release_message_still_lapses_after_a_day(self, tmp_path: Path) -> None:
         with pytest.raises(ReleaseAuthoriseError, match="24 hours"):
-            _authorise_grant(tmp_path, ["patch"], text="/release patch", sent_ms=NOW_MS - 25 * _HOUR_MS)
+            _authorise_grant(
+                tmp_path, ["patch"], text="/release patch", sent_ms=NOW_MS - 25 * _HOUR_MS
+            )
 
     def test_a_stopped_attempt_does_not_use_the_grant(self, tmp_path: Path) -> None:
         _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor"))
@@ -894,6 +897,60 @@ class TestWithdraw:
         path.write_text("not json\n", encoding="utf-8")
         with pytest.raises(ReleaseAuthoriseError, match="corrupt"):
             _authorise_grant(tmp_path, ["patch"], text=self._TEXT)
+
+    def test_authorise_hands_a_withdraw_message_back_to_be_recorded(self, tmp_path: Path) -> None:
+        """#789 review 1: the one teamchat route must reach withdraw(), never refuse it."""
+        with pytest.raises(WithdrawLine):
+            _authorise(tmp_path, _record(text="/release withdraw"))
+        assert not (tmp_path / AUTHORISATION_FILE).exists()
+
+    def test_an_old_withdraw_message_is_still_handed_back(self, tmp_path: Path) -> None:
+        """The 24-hour limit is for approvals; a withdraw only removes authority."""
+        old = _record(text="/release withdraw", sent_ms=NOW_MS - 30 * 24 * _HOUR_MS)
+        with pytest.raises(WithdrawLine):
+            _authorise(tmp_path, old)
+
+    def test_a_grant_sent_in_the_same_millisecond_as_a_withdraw_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """#789 review 3: a tie cannot be ordered, so it refuses."""
+        _withdraw(tmp_path, sent_ms=NOW_MS - 1000)
+        with pytest.raises(ReleaseAuthoriseError, match="withdrawn"):
+            _authorise_grant(tmp_path, ["patch"], text=self._TEXT, sent_ms=NOW_MS - 1000)
+
+    @pytest.mark.parametrize(
+        "line",
+        ['{"event_id": "$w"}', '{"sent_ms": "1"}', '{"sent_ms": true}', "[1]"],
+    )
+    def test_a_withdrawals_entry_without_an_integer_send_time_refuses(
+        self, tmp_path: Path, line: str
+    ) -> None:
+        path = tmp_path / WITHDRAWALS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(line + "\n", encoding="utf-8")
+        with pytest.raises(ReleaseAuthoriseError, match="corrupt"):
+            _authorise_grant(tmp_path, ["patch"], text=self._TEXT)
+
+    def test_an_unreadable_withdrawals_file_refuses_with_a_reason(self, tmp_path: Path) -> None:
+        """#789 review 4: an unreadable file refuses as a refusal, not a traceback."""
+        (tmp_path / WITHDRAWALS_FILE).mkdir(parents=True)
+        with pytest.raises(ReleaseAuthoriseError, match="unreadable"):
+            _authorise_grant(tmp_path, ["patch"], text=self._TEXT)
+
+    def test_a_withdrawals_file_that_is_not_utf8_refuses(self, tmp_path: Path) -> None:
+        path = tmp_path / WITHDRAWALS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xfe\n")
+        with pytest.raises(ReleaseAuthoriseError, match="unreadable"):
+            _authorise_grant(tmp_path, ["patch"], text=self._TEXT)
+
+    def test_a_corrupt_withdrawals_file_refuses_the_stage_0_consume(self, tmp_path: Path) -> None:
+        _authorise_grant(tmp_path, ["patch"], text=self._TEXT, sent_ms=NOW_MS - 5000)
+        path = tmp_path / WITHDRAWALS_FILE
+        path.write_text("not json\n", encoding="utf-8")
+        with pytest.raises(ReleaseAuthoriseError, match="corrupt"):
+            consume_authorisation(tmp_path, EVENT_ID, now_ms=NOW_MS)
+        assert (tmp_path / AUTHORISATION_FILE).exists()
 
 
 class TestHoldWordsOffLineOne:

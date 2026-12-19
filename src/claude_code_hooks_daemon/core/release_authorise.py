@@ -97,6 +97,14 @@ class InvalidReleaseLine(ReleaseAuthoriseError):
     """A ``/release`` line whose own arguments are invalid, not merely prose after them."""
 
 
+class WithdrawLine(ReleaseAuthoriseError):
+    """The message is a ``/release withdraw``: record it with :func:`withdraw`, never authorise.
+
+    Raised by :func:`authorise` so the one route an agent runs for a teamchat
+    ``/release`` message also records the owner's withdraw (#789 review 1).
+    """
+
+
 @dataclass(frozen=True)
 class Authorisation:
     """One accepted human release authorisation."""
@@ -511,7 +519,9 @@ def parse_grant(text: str) -> Grant | None:
     if not lines:
         return None
     if parse_withdraw(text):
-        raise _grant_refusal("the message carries a withdraw line as well as a grant; send them apart")
+        raise _grant_refusal(
+            "the message carries a withdraw line as well as a grant; send them apart"
+        )
     if len(lines) > 1:
         raise _grant_refusal(f"the message has two grant lines, {lines[0]!r} and {lines[1]!r}")
     grant = _parse_grant_line(lines[0])
@@ -655,6 +665,8 @@ def authorise(
             message_sent_ms=sent,
             root=root,
         )
+    if parse_withdraw(text):
+        raise WithdrawLine(f"event {event_id} is a /release withdraw, not a release request")
     if now_ms - sent > MAX_AGE_MS:
         raise ReleaseAuthoriseError("refused: the message is older than 24 hours")
     args = parse_release_args(text)
@@ -800,8 +812,12 @@ def _withdrawals(root: Path) -> list[dict[str, Any]]:
     path = root / WITHDRAWALS_FILE
     if not path.exists():
         return []
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReleaseAuthoriseError(f"refused: the withdrawals file {path} is unreadable") from exc
     entries: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in content.splitlines():
         if not line.strip():
             continue
         try:
@@ -816,10 +832,11 @@ def _withdrawals(root: Path) -> list[dict[str, Any]]:
 
 
 def _refuse_withdrawn(root: Path, message_sent_ms: object) -> None:
-    """Refuse an authorisation whose message was sent before the latest withdraw.
+    """Refuse an authorisation whose message was not sent after the latest withdraw.
 
     Call under the ledger lock. A message with no readable send time cannot be
-    placed against a withdraw, so it is refused once any withdraw exists.
+    placed against a withdraw, so it is refused once any withdraw exists; nor can
+    one sent in the same millisecond, so a tie refuses too.
     """
     entries = _withdrawals(root)
     if not entries:
@@ -828,7 +845,7 @@ def _refuse_withdrawn(root: Path, message_sent_ms: object) -> None:
     if (
         not isinstance(message_sent_ms, int)
         or isinstance(message_sent_ms, bool)
-        or message_sent_ms < latest
+        or message_sent_ms <= latest
     ):
         raise ReleaseAuthoriseError(
             "refused: the approval was sent before the owner's /release withdraw "

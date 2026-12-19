@@ -72,10 +72,12 @@ from claude_code_hooks_daemon.core.handler_bases import StatusLineSegmentHandler
 from claude_code_hooks_daemon.core.project_context import GitContextError, ProjectContext
 from claude_code_hooks_daemon.core.release_authorise import (
     ReleaseAuthoriseError,
+    WithdrawLine,
     authorise,
     consume_authorisation,
     invoke_line,
     main_checkout_root,
+    withdraw,
 )
 from claude_code_hooks_daemon.core.scratch_apply import (
     SCRATCH_SWEEP_DEFAULT_MAX_INODES,
@@ -10984,7 +10986,8 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
             the team list live at the main checkout, shared by every worktree.
 
     Returns:
-        0 when accepted, 1 when refused (including outside a git repository).
+        0 when accepted, or when an owner's ``/release withdraw`` is recorded
+        (#768); 1 when refused (including outside a git repository).
     """
     from claude_code_hooks_daemon.config.models import Config
 
@@ -10994,15 +10997,18 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     config = Config.load_or_default(Config.project_config_path(project_root))
+    allowed_teams = tuple(config.release_authorise.teams)
     try:
         accepted = authorise(
             event_id=args.teamchat,
             team=args.team,
-            allowed_teams=tuple(config.release_authorise.teams),
+            allowed_teams=allowed_teams,
             root=project_root,
             now_ms=int(time.time() * 1000),
             requested_args=getattr(args, "args", None),
         )
+    except WithdrawLine:
+        return _record_release_withdraw(args, allowed_teams, project_root)
     except ReleaseAuthoriseError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -11013,6 +11019,29 @@ def cmd_release_authorise(args: argparse.Namespace) -> int:
         print(f"Accepted human release request {accepted.event_id} from {accepted.sender}.")
         print(f"Arguments: {' '.join(accepted.args) or '(none)'}")
         print(f"Run: {invoke}")
+    return 0
+
+
+def _record_release_withdraw(
+    args: argparse.Namespace, allowed_teams: tuple[str, ...], project_root: Path
+) -> int:
+    """Record the owner's ``/release withdraw`` that ``release-authorise`` was handed."""
+    try:
+        recorded = withdraw(
+            event_id=args.teamchat,
+            team=args.team,
+            allowed_teams=allowed_teams,
+            root=project_root,
+            now_ms=int(time.time() * 1000),
+        )
+    except ReleaseAuthoriseError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({**recorded.as_record(), "withdrawn": True}))
+    else:
+        print(f"Recorded the /release withdraw {recorded.event_id} from {recorded.sender}.")
+        print("Every release approval sent before it is now refused, grants included.")
     return 0
 
 
