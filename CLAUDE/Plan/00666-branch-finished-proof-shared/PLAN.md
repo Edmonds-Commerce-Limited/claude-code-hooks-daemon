@@ -66,14 +66,14 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
 
 ### Phase 2: GREEN
 
-- [ ] ⬜ **Task 2.1**: The shared predicate, on the existing shape walk, in `core/`. `decide_deletions` drops
+- [x] ✅ **Task 2.1**: The shared predicate, on the existing shape walk, in `core/`. `decide_deletions` drops
   empty-tree commits before the default, holder and superseded tiers.
 - [ ] ⬜ **Task 2.2**: Find out why the superseded tier skips a checked-out branch (`branch_delete_decision.py:590`).
   Lift it for the worktree the reap is judging only if the reason is not uncommitted or untracked work. Record the
   reason in the journal.
 - [ ] ⬜ **Task 2.3**: worktree-reap reports the decision's outcome and reasons instead of the raw counts.
-- [ ] ⬜ **Task 2.4**: The branch-reject commit list is the decision's remaining commits.
-- [ ] ⬜ **Task 2.5**: Preflight's park-carried and local-default cases map onto the three outcomes or go; no fix
+- [x] ✅ **Task 2.4**: The branch-reject commit list is the decision's remaining commits.
+- [x] ✅ **Task 2.5**: Preflight's park-carried and local-default cases map onto the three outcomes or go; no fix
   line offers a route the decision refuses.
 
 ### Phase 3: Ship
