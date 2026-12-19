@@ -26,10 +26,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
+from claude_code_hooks_daemon.constants.protocol import (
+    TEAMCHAT_KIT_ENV_VAR,
+    TEAMCHAT_RUNTIME_ENV_VAR,
+)
 from claude_code_hooks_daemon.daemon.paths import get_socket_path
 
 #: The one branch the fixture holds, and the one HEAD is attached to.
 FIXTURE_BRANCH = "playbook-fixture"
+
+#: A teamchat seat of the session running the suite. The wrapper stamps these
+#: onto every payload, so inherited they turn each probe into a seat session and
+#: the seat denies (GitHub #843) answer ahead of the handler a probe declares.
+_SESSION_TEAMCHAT_VARIABLES = (TEAMCHAT_RUNTIME_ENV_VAR, TEAMCHAT_KIT_ENV_VAR)
 
 #: An address nothing listens on; the fixture never fetches or pushes.
 FIXTURE_REMOTE_URL = "https://example.invalid/playbook-fixture.git"
@@ -153,7 +162,12 @@ def _daemon_env(source_src: Path) -> dict[str, str]:
     """
     env = dict(os.environ)
     env["PYTHONPATH"] = str(source_src)
-    for ambient in ("CLAUDE_HOOKS_SOCKET_PATH", "CLAUDE_HOOKS_PID_PATH", "CLAUDE_HOOKS_LOG_PATH"):
+    for ambient in (
+        "CLAUDE_HOOKS_SOCKET_PATH",
+        "CLAUDE_HOOKS_PID_PATH",
+        "CLAUDE_HOOKS_LOG_PATH",
+        *_SESSION_TEAMCHAT_VARIABLES,
+    ):
         env.pop(ambient, None)
     return env
 
@@ -180,10 +194,16 @@ class PrivateDaemon:
         The wrapper run is the fixture's own, so it finds the fixture's daemon
         by the same rule a real project does. It needs only an interpreter
         (the fixture has no venv of its own) and no inherited override that
-        would send it to the checkout's daemon instead.
+        would send it to the checkout's daemon instead, and no teamchat seat of
+        the session running the suite, so each probe is judged as a no-team
+        session whoever runs it.
         """
         env = dict(os.environ)
-        for ambient in ("CLAUDE_HOOKS_SOCKET_PATH", "CLAUDE_HOOKS_PID_PATH"):
+        for ambient in (
+            "CLAUDE_HOOKS_SOCKET_PATH",
+            "CLAUDE_HOOKS_PID_PATH",
+            *_SESSION_TEAMCHAT_VARIABLES,
+        ):
             env.pop(ambient, None)
         env["HOOKS_DAEMON_VENV_PATH"] = sys.prefix
         return env

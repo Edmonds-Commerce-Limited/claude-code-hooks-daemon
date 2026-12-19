@@ -93,8 +93,8 @@ class GoneBranch:
 
     ``merged`` is True when the branch is fully merged into the default branch,
     i.e. deleting it with ``git branch -d`` loses no unique commits. When False
-    the branch carries commits not on the default branch — removal needs human
-    confirmation.
+    the branch carries commits not on the default branch — removal needs the
+    branch landed first (push it and merge it).
     """
 
     name: str

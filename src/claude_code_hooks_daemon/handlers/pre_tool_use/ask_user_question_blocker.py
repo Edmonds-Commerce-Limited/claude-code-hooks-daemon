@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -72,6 +72,15 @@ from claude_code_hooks_daemon.utils.human_presence import (
     HUMAN_PRESENCE_WINDOW_SECONDS,
     human_prompt_within,
 )
+from claude_code_hooks_daemon.utils.seat_terminal_wait import (
+    SeatResolver,
+    seat_wait_refusal,
+    seat_wait_rule,
+)
+from claude_code_hooks_daemon.utils.teamchat_seat import shared_resolver
+
+if TYPE_CHECKING:
+    from claude_code_hooks_daemon.config.models import TeamSeatConfig
 
 # Defaults / option keys — no magic strings
 DEFAULT_REQUIRED_PREFIX = "ASKING BECAUSE:"
@@ -158,6 +167,17 @@ _ADVISORY_GUIDANCE_TEMPLATE = (
 )
 
 
+_SEAT_CLAUDE_MD = (
+    "\n\n**In a teamchat seat, every question is denied** (any mode, prefix or not): "
+    "nobody watches a seat's terminal, so the dialog would lock the seat. Use "
+    "`teamchat ask-human` (coordinator seat) or `teamchat say --to-coordinator` "
+    "(worker seat). Rule `R-SEAT-ASK-QUESTION`."
+)
+
+
+_SEAT_RULE = seat_wait_rule(RuleID.SEAT_ASK_QUESTION, "AskUserQuestion")
+
+
 class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
     """Allow AskUserQuestion only when every question is prefix-justified.
 
@@ -181,6 +201,12 @@ class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
             tags=[HandlerTag.WORKFLOW, HandlerTag.TERMINAL, HandlerTag.BLOCKING],
         )
         self._formatter = RuleFormatter()
+        # Injected by the registry from the `team_seat:` block (GitHub #843).
+        self._team_seat: TeamSeatConfig | None = None
+        self._resolver: SeatResolver | None = None
+        # Option `deny_while_seat_connected` (default on): False turns off ONLY
+        # the seat deny, leaving the mode's own behaviour and every other check.
+        self._deny_while_seat_connected: bool = True
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Return True only for AskUserQuestion tool calls."""
@@ -225,7 +251,7 @@ class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
         )
 
     def get_rules(self) -> list[Rule]:
-        """Return the single Rule backing this handler's blocking, per mode.
+        """Return the mode's Rule plus the seat rule (#843), which applies in every mode.
 
         Mode-aware on purpose. This Rule is what the generated CLAUDE.md rule
         table renders, so returning the strict-mode Rule while running
@@ -234,13 +260,26 @@ class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
         where it never can.
         """
         if getattr(self, "_mode", MODE_STRICT) == MODE_UNATTENDED:
-            return [self._build_unattended_rule()]
-        return [self._build_rule(DEFAULT_REQUIRED_PREFIX)]
+            return [self._build_unattended_rule(), _SEAT_RULE]
+        return [self._build_rule(DEFAULT_REQUIRED_PREFIX), _SEAT_RULE]
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Allow if every question carries the required prefix; otherwise act per mode."""
         prefix = getattr(self, "_required_prefix", DEFAULT_REQUIRED_PREFIX)
         mode = getattr(self, "_mode", MODE_STRICT)
+
+        # A session holding a teamchat seat is denied in EVERY mode (#843):
+        # nobody watches a seat's terminal, so even a justified question locks
+        # the seat. Checked first because no mode or prefix changes the verdict.
+        # The `deny_while_seat_connected` option (default true) opts out of this
+        # check alone.
+        if self._deny_while_seat_connected:
+            resolver = (
+                self._resolver if self._resolver is not None else shared_resolver(self._team_seat)
+            )
+            seat_text = seat_wait_refusal(hook_input, resolver, waits_on="AskUserQuestion")
+            if seat_text is not None:
+                return GatingResult(decision=Decision.DENY, reason=seat_text).under_rule(_SEAT_RULE)
 
         # Checked BEFORE the justification test, because unattended the
         # justification does not change the verdict — there is no reader.
@@ -341,6 +380,9 @@ class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
 
     def get_claude_md(self) -> str | None:
         prefix = getattr(self, "_required_prefix", DEFAULT_REQUIRED_PREFIX)
+        return f"{self._mode_claude_md(prefix)}{_SEAT_CLAUDE_MD}"
+
+    def _mode_claude_md(self, prefix: str) -> str:
         if getattr(self, "_mode", MODE_STRICT) == MODE_UNATTENDED:
             return (
                 "## ask_user_question_blocker — UNATTENDED: never ask, assume "

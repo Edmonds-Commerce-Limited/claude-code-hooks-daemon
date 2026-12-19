@@ -15,8 +15,8 @@ anything lossy automatically) and then does two independent things:
 
 2. **Gone branches** — detects (non-destructively) local branches whose upstream
    was deleted on the remote, classifies each merged/not-merged, and advises the
-   agent to clean up safely (``hooks-daemon delete-branch`` for merged, ask the human for the
-   rest) and optionally ``git fetch --prune`` the stale remote-tracking refs
+   agent to clean up safely (``hooks-daemon delete-branch`` for merged, the listed
+   route for the rest) and optionally ``git fetch --prune`` the stale remote-tracking refs
    AFTER reviewing. The daemon never prunes or deletes a branch itself.
 
 The git mechanism lives in :mod:`claude_code_hooks_daemon.utils.git_sync`; this

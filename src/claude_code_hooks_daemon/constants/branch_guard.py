@@ -7,6 +7,12 @@ evacuation denials, and their handler guidance, cannot drift apart.
 import shlex
 from typing import Final
 
+#: Below this age a branch or worktree with no history of its own is as consistent with
+#: "just created, about to be worked in" as with "finished seconds after being created",
+#: so nothing removes it or treats it as finished work yet. The worktree reaper and the
+#: liveness check for a branch the default has moved past share this one floor.
+JUST_STARTED_FLOOR_SECONDS: Final[int] = 15 * 60
+
 #: The argument ``branch-reject request`` requires (one line saying why the branch holds no
 #: value). A refusal prints the vote line with this placeholder, which the agent fills in;
 #: without it the printed line fails when copied.
@@ -15,17 +21,34 @@ REASONS_ARGUMENT: Final[str] = "--reasons '<why it holds no value>'"
 #: The vote line, with a branch-name placeholder, for prose that names the route.
 VOTE_REQUEST_LINE: Final[str] = f"branch-reject request <name> {REASONS_ARGUMENT}"
 
+#: The valid ways to bring a branch pool under its limit, in the order a refusal states
+#: them. Every branch-limit refusal carries this one text (through the principle below);
+#: none of the routes forces, resets or removes anything.
+VALID_ROUTES: Final[str] = (
+    "Valid routes, in order: "
+    "(1) land it: finish and merge the branch; "
+    "(2) merge finished, independently reviewed work into a declared release integration "
+    "line (an open `release/*` branch listed in `branches.integration_lines`) and let CI "
+    "run on the batch, after which the branch leaves the pool; "
+    f"(3) the no-value vote, `hooks-daemon {VOTE_REQUEST_LINE}`, for a branch that "
+    "holds no value; "
+    "(4) park it with a reason, as a short bounded pause "
+    "(`hooks-daemon branch-park <name> --reason ...`); "
+    "(5) only the project owner may raise the limit (`branches.wip.cap`), and only on "
+    "genuine need; an agent does not change it."
+)
+
 BRANCH_LIMIT_PRINCIPLE: Final[str] = (
     "The limit exists so work FINISHES, never so it disappears. "
-    "Finish a branch (merge it), or delete it only when the guard proves by "
+    "A branch is deleted only when the guard proves by "
     "machine that nothing is lost, or when an independent reviewer's verdict "
-    f"(`hooks-daemon {VOTE_REQUEST_LINE}`) finds it holds no value; your "
+    "finds it holds no value; your "
     "own assertion that a branch is not needed never counts. Parking is a short, bounded "
     "pause, not a place to leave work. Work that serves another lane goes on "
     "that lane's branch, not a new one. A patch or copy saved under an ignored "
     "or untracked directory is lost work, not compliance. If the limit seems to "
-    "force a choice between losing work and exceeding it, send the branch for the "
-    f"reviewer's verdict (`hooks-daemon {VOTE_REQUEST_LINE}`); no person is asked."
+    "force a choice between losing work and exceeding it, take a valid route; "
+    f"no person is asked for the vote. {VALID_ROUTES}"
 )
 
 #: The one condition every per-pool text puts on a delete, matching the principle above.

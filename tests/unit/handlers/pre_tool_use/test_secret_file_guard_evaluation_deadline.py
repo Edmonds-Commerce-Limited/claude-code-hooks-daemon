@@ -1,7 +1,8 @@
-"""The recursive-read evaluation runs against one deadline: past it the command is denied.
+"""The recursive-read evaluation runs against one deadline: past it the command is warned.
 
-Exceeding it is a deny with a rephrase hint, never an allow and never a run past
-the hook's own timeout. Synthetic fixtures only (see
+Exceeding it is an allow with an advisory (Plan 00664 2a: the guard never fails
+closed), and a literal protected path still denies. It never runs past the hook's
+own timeout. Synthetic fixtures only (see
 ``test_secret_file_guard_certain_roots``).
 
 No verdict here depends on how fast the host is. The shared ``project`` fixture
@@ -31,9 +32,13 @@ from tests.load_scaling import scaled_cpu_seconds
 from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, counted_ratio, scaling_ratio
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_certain_roots import (
     _CD,
-    _REPHRASE,
+    _PROTECTED,
     _judge,
     project,
+)
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_scan_timeout_warns import (
+    TOO_LONG_ADVISORY,
+    judge_with_context,
 )
 
 from claude_code_hooks_daemon.core import Decision
@@ -262,7 +267,7 @@ _SLOW_STEPS: list[tuple[Any, str, str]] = [
 @pytest.mark.parametrize(
     ("owner", "name", "command"), _SLOW_STEPS, ids=[step[1] for step in _SLOW_STEPS]
 )
-def test_an_evaluation_that_runs_past_the_deadline_denies_wherever_the_time_went(
+def test_an_evaluation_that_runs_past_the_deadline_warns_wherever_the_time_went(
     project: Path, monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, command: str
 ) -> None:
     assert _judge(command, project)[0] == Decision.ALLOW
@@ -280,7 +285,9 @@ def test_an_evaluation_that_runs_past_the_deadline_denies_wherever_the_time_went
 
     monkeypatch.setattr(time, "monotonic", lambda: real_clock() + skew[0])
     monkeypatch.setattr(owner, name, slow)
-    assert _judge(command, project)[0] == Decision.DENY
+    decision, said = judge_with_context(command, project)
+    assert decision == Decision.ALLOW
+    assert TOO_LONG_ADVISORY in said
     assert calls[0] > 0
 
 
@@ -288,22 +295,31 @@ def test_an_evaluation_that_runs_past_the_deadline_denies_wherever_the_time_went
 _HANDED_BODY = "bash -c 'grep -R foo src'"
 
 
-def test_passing_the_deadline_denies(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_passing_the_deadline_warns(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert _judge(_HANDED_BODY, project)[0] == Decision.ALLOW
     monkeypatch.setattr(recursive_search, "EVALUATION_DEADLINE_SECONDS", -1.0)
-    decision, reason = _judge(_HANDED_BODY, project)
-    assert decision == Decision.DENY
-    assert _REPHRASE in reason
+    decision, said = judge_with_context(_HANDED_BODY, project)
+    assert decision == Decision.ALLOW
+    assert TOO_LONG_ADVISORY in said
 
 
-def test_passing_the_deadline_denies_a_plain_read_too(
+def test_passing_the_deadline_warns_on_a_plain_read_too(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(recursive_search, "EVALUATION_DEADLINE_SECONDS", -1.0)
-    assert _judge("grep -R foo src", project)[0] == Decision.DENY
+    decision, said = judge_with_context("grep -R foo src", project)
+    assert decision == Decision.ALLOW
+    assert TOO_LONG_ADVISORY in said
 
 
-def test_the_production_deadline_is_half_a_second_and_passing_it_denies(
+def test_passing_the_deadline_still_denies_a_literal_protected_path(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recursive_search, "EVALUATION_DEADLINE_SECONDS", -1.0)
+    assert judge_with_context(f"grep -R foo src; cat {_PROTECTED}", project)[0] == Decision.DENY
+
+
+def test_the_production_deadline_is_half_a_second_and_passing_it_warns(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert _PRODUCTION_EVALUATION_DEADLINE == 0.5
@@ -314,4 +330,6 @@ def test_the_production_deadline_is_half_a_second_and_passing_it_denies(
     readings = iter(range(1_000_000))
     # A clock that moves on 0.3 s at every reading: the third reading is past 0.5 s.
     monkeypatch.setattr(time, "monotonic", lambda: next(readings) * 0.3)
-    assert _judge("grep -R foo src/", project)[0] == Decision.DENY
+    decision, said = judge_with_context("grep -R foo src/", project)
+    assert decision == Decision.ALLOW
+    assert TOO_LONG_ADVISORY in said

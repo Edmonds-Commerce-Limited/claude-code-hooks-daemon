@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.branch_guard import (
     BRANCH_LIMIT_PRINCIPLE,
     REASONS_ARGUMENT,
+    VALID_ROUTES,
     local_fix_routes,
 )
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command, sweep_clean_line
@@ -243,7 +244,6 @@ class SweepGroups:
     contained_nowhere: tuple[BranchRecord, ...]
     merged: tuple[BranchRecord, ...]
     patch_equivalent: tuple[BranchRecord, ...]
-    park_carried: tuple[BranchRecord, ...]
     dormant: tuple[BranchRecord, ...]
     live: tuple[BranchRecord, ...]
     parked: tuple[BranchRecord, ...]
@@ -267,8 +267,6 @@ def _group_name(record: BranchRecord) -> str:
         return "merged"
     if state == BranchState.PATCH_EQUIVALENT:
         return "patch-equivalent"
-    if state == BranchState.PARK_CARRIED:
-        return "park-carried"
     if state == BranchState.DORMANT:
         if record.containment == Containment.NOWHERE:
             return "contained-nowhere"
@@ -296,7 +294,6 @@ def group_records(inventory: BranchInventory) -> SweepGroups:
         contained_nowhere=take("contained-nowhere"),
         merged=take("merged"),
         patch_equivalent=take("patch-equivalent"),
-        park_carried=take("park-carried"),
         dormant=take("dormant"),
         live=take("live"),
         parked=take("parked"),
@@ -835,26 +832,12 @@ def render_report(
         ],
     )
     out += _section(
-        "Park-carried (not merged: a park marker over work the default already holds, "
-        "never deleted by the sweep):",
-        [
-            f"  {r.name}: only the empty park marker is ahead of {r.merged_into}, but it is "
-            f"not an ancestor, {_age(r)}{_where(r)}"
-            + (f", park reason: {r.parked_reason}" if r.parked_reason else "")
-            for r in groups.park_carried
-        ],
-    )
-    out += _section(
         "Remote-only agent branches with no local copy or creator record (orphans):",
         [f"  {orphan_line(r.name)}" for r in orphans],
     )
     out += _section("Dormant:", _dormant_section(groups.dormant))
     if ownership_hints and (
-        groups.contained_nowhere
-        or groups.merged
-        or groups.patch_equivalent
-        or groups.park_carried
-        or groups.dormant
+        groups.contained_nowhere or groups.merged or groups.patch_equivalent or groups.dormant
     ):
         out += [HINT_TEXT[OwnershipHint.BRANCH_OWNED], ""]
     whole = [stack for stack in open_stacks(inventory) if stack.depth > 1]
@@ -1118,7 +1101,7 @@ def session_summary(
         if count >= cap and not open_pool_reported:
             notes.append(
                 f"Open work: {count} of {cap} (branches.wip.cap). Finish, park or delete "
-                f"branches; `{sweep_command()}` lists them."
+                f"branches; `{sweep_command()}` lists them. {VALID_ROUTES}"
             )
     shown = entries[:MAX_SUMMARY_LINES]
     hidden = len(entries) - len(shown)

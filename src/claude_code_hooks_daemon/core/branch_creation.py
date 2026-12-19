@@ -67,20 +67,23 @@ from claude_code_hooks_daemon.core.branch_keep import (
 from claude_code_hooks_daemon.core.branch_park import (
     EXPIRED_PARK_ROUTES,
     ParkRecord,
-    is_park_residue,
     park_covers_tip,
     park_expired,
-    park_marked_refs,
     read_park_records,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
+    CREATED_SUBJECT,
     ReflogEntry,
     created_at,
     creation_time,
+    empty_started_bases,
+    grace_keeping_shas,
+    loose_ref_mtime,
     made_commits,
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    remote_reflog_created,
     sits_at_a_target_tip,
     unstarted_names,
 )
@@ -250,6 +253,8 @@ class _Work:
     committed: float
     #: A remote ref is among the refs that join this work.
     on_remote: bool = False
+    #: A local branch is among the refs that join this work.
+    on_local: bool = True
     #: OPEN if any ref is open work, else PARKED if any is parked, else MERGED.
     #: None: a park marker over work the default holds, in no pool.
     pool: Pool | None = Pool.OPEN
@@ -351,25 +356,34 @@ def clear_label_stale(path: Path, name: str) -> None:
     _write_labels(path, labels, _REWRITE_REASON)
 
 
-def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
-    """The labels snapshot, or ``{}`` when it is absent or unreadable."""
+def labels_snapshot(path: Path) -> dict[str, dict[str, str | None]] | None:
+    """The labels snapshot, or None when it is absent, unreadable or not an object.
+
+    A snapshot that is present and empty is ``{}``: callers that must tell the two
+    apart (a label may be what marks a branch cleanable) read it here.
+    """
     try:
+        if not path.exists():
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
     except (OSError, ValueError) as exc:
         log_and_continue(
             logger, exc, reason="an unreadable labels snapshot means names-only ordering"
         )
-        return {}
+        return None
     if not isinstance(data, dict):
         logger.info("branch_creation: labels snapshot is not an object: %s", path)
-        return {}
+        return None
     return {
         str(name): {str(key): value for key, value in entry.items()}
         for name, entry in data.items()
         if isinstance(entry, dict)
     }
+
+
+def read_labels(path: Path) -> dict[str, dict[str, str | None]]:
+    """The labels snapshot, or ``{}`` when it is absent or unreadable."""
+    return labels_snapshot(path) or {}
 
 
 # --- reading refs ---------------------------------------------------------------------
@@ -547,6 +561,23 @@ def _default_targets(config: BranchesConfig, refs: list[_Ref], default: str | No
     ]
 
 
+def _pushed_line_targets(config: BranchesConfig, refs: list[_Ref]) -> list[str]:
+    """The remote copies of the declared integration lines, merge targets beside the default.
+
+    A merge into a declared integration line finishes a branch as a merge into the
+    default does (owner ruling Q33). Only the remote's copy of a line proves it: a
+    merge made only in a local line can still be lost. The inventory also accepts a
+    local line with no remote copy; the creation guard does not, so it never counts
+    less open work than a pushed line proves.
+    """
+    return [
+        ref.refname
+        for ref in refs
+        if ref.refname.startswith(f"{_REMOTES}{config.remote}/")
+        and matches_any_glob(ref.name, config.integration_lines)
+    ]
+
+
 def _merged_refnames(
     repo: Path,
     config: BranchesConfig,
@@ -555,7 +586,7 @@ def _merged_refnames(
     holders: Sequence[str] = (),
     reflogs: _Reflogs | None = None,
 ) -> set[str]:
-    """Refs already in the default branch (remote copy or local), in one git call.
+    """Refs already in the default branch (remote copy or local) or a pushed line, in one git call.
 
     Repeated ``--merged`` options OR together. A failed call returns the empty
     set, which leaves every branch in the pool its other facts decide: the
@@ -565,13 +596,14 @@ def _merged_refnames(
     if not targets:
         return set()
     namespaces = [_HEADS.rstrip("/"), f"{_REMOTES}{config.remote}"]
+    lines = _pushed_line_targets(config, refs)
     # A tip held by a copy of a remote holder ref (any configured non-branch namespace, refreshed
     # by the hygiene run) is handed over too (Plan 00656 R1), so it is not open work.
     # ``holders`` comes from the one :func:`_read_refs` listing.
     result = run_git(
         repo,
         "for-each-ref",
-        *(f"--merged={target}" for target in (*targets, *holders)),
+        *(f"--merged={target}" for target in (*targets, *lines, *holders)),
         "--format=%(refname)",
         *namespaces,
         timeout=branch_metadata_timeout(),
@@ -629,30 +661,37 @@ def _unstarted_refnames(
     merged: set[str],
     reflog_cache: _Reflogs,
 ) -> set[str]:
-    """The merged-looking local work refs that are just-created open work, not merged.
+    """The merged-looking work refs that are just-created open work, not merged.
 
     The inventory's rule (:func:`branch_reflog.judge_branch`), read through the one
-    batched ``git log -g`` its reflog read uses: a local branch with no commit of its
-    own, younger than ``unstarted_grace_hours``, sits at the default tip and so lists
-    as merged until its first commit. Remote refs are never unstarted. A failed
+    batched ``git log -g`` its reflog read uses: a branch with no commit of its own,
+    younger than ``unstarted_grace_hours``, sits at the tip of the default or of a
+    pushed integration line and so lists as merged until its first commit. The first
+    ref may be the remote one (a landing branch pushed before it exists locally): a
+    remote ref whose name has no local candidate has no local reflog, so it is aged by
+    its remote-tracking ref's own reflog, else that ref file's time, else the tip's
+    date. A name whose local ref is a candidate is one branch, judged by the local
+    reflog, and every ref of it is held open together; when the local ref is not a
+    candidate (it moved on, or is not merged) the remote ref is judged on its own. A failed
     reflog call leaves the batch unreadable, which ages every candidate by its
     creation time instead, so it is held open only while young: the guard over-counts
     open work rather than under-counting it, the direction this module already takes.
     """
-    target_refs = set(_default_targets(config, refs, default))
+    target_refs = {*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)}
     target_tips = {ref.tip for ref in refs if ref.refname in target_refs}
-    candidates = {
-        ref.name: ref
+    candidates = [
+        ref
         for ref in refs
-        if ref.local
-        and ref.refname in merged
+        if ref.refname in merged
         and is_work_branch(ref.name, config, default)
         and sits_at_a_target_tip(ref.tip, target_tips)
-    }
+    ]
+    local = {ref.name: ref for ref in candidates if ref.local}
+    remote_only = {ref.name: ref for ref in candidates if not ref.local and ref.name not in local}
     if not candidates:
         return set()
-    names = sorted(candidates)
-    reflogs = reflog_cache.read(names)
+    names = sorted(local)
+    reflogs = reflog_cache.read(names) if names else {}
     if reflogs is None:
         logger.info(
             "branch_creation: reflog read failed, ageing by creation time: %s", reflog_cache.stderr
@@ -668,48 +707,94 @@ def _unstarted_refnames(
 
     def created(name: str) -> int:
         return creation_time(
-            name, candidates[name].committed, worktrees=worktrees(), common_dir=common_dir()
+            name, local[name].committed, worktrees=worktrees(), common_dir=common_dir()
         )
 
-    return {
-        candidates[name].refname
-        for name in unstarted_names(
-            names,
-            reflogs,
-            now=time.time(),
-            grace_seconds=config.unstarted_grace_hours * 3600,
-            fallback_created=created,
-        )
-    }
+    def created_remote(name: str) -> int:
+        directory = common_dir()
+        if directory is not None:
+            stamps = (
+                remote_reflog_created(directory, config.remote, name),
+                loose_ref_mtime(directory, name, f"remotes/{config.remote}"),
+            )
+            found = next((stamp for stamp in stamps if stamp is not None), None)
+            if found is not None:
+                return found
+        return int(remote_only[name].committed)
+
+    now = time.time()
+    grace = config.unstarted_grace_hours * 3600
+    young = unstarted_names(
+        names, reflogs, now=now, grace_seconds=grace, fallback_created=created
+    ) | unstarted_names(
+        sorted(remote_only), {}, now=now, grace_seconds=grace, fallback_created=created_remote
+    )
+    return {ref.refname for ref in candidates if ref.name in young}
 
 
-def _carried_refnames(
+def _empty_topped_refnames(
     repo: Path,
     config: BranchesConfig,
     work_refs: list[_Ref],
     refs: list[_Ref],
     default: str | None,
     merged: set[str],
+    reflog_cache: _Reflogs,
 ) -> set[str]:
-    """Park-marked refs whose only unique commits are park markers over the default's work.
+    """Unmerged refs whose only commits beyond a merge target are empty-tree commits.
 
-    The one park-commit rule (:func:`is_park_residue`), walked only for a ref whose tip
-    carries a park or unpark trailer and is not already an ancestor of the default. The
-    unpark trailer is read by one batched listing, paid only when some unmerged ref is
-    not already known to be parked.
+    The delete decision's rule (:func:`empty_top_run`): empty-tree commits at the top of a
+    branch (a park marker is one) hold nothing, so a ref whose remaining tip is an ancestor
+    of the default, or of a pushed integration line, is merged and the decision deletes it.
+    Offline: the targets are the remote-tracking and local refs already listed. The range
+    is walked only for a tip that is itself empty (:func:`empty_started_bases`). A local branch
+    still inside the unstarted grace is open work about to start, not held here
+    (:func:`empty_started_bases`).
     """
-    targets = _default_targets(config, refs, default)
+    targets = [*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)]
     if not targets:
         return set()
-    unmerged = [ref for ref in work_refs if ref.refname not in merged]
-    unknown = [ref.refname for ref in unmerged if not ref.parked]
-    marked = park_marked_refs(repo, unknown, timeout=Timeout.GIT_CONTEXT)
-    return {
-        ref.refname
-        for ref in unmerged
-        if (ref.parked or ref.refname in marked)
-        and any(is_park_residue(repo, ref.tip, target) for target in targets)
-    }
+    open_refs = [ref for ref in work_refs if ref.refname not in merged]
+    # One batched read of every tip; a tip git cannot read stays open work (not held here).
+    starts = empty_started_bases(
+        repo, [ref.tip for ref in open_refs], targets, timeout=Timeout.GIT_CONTEXT
+    )
+    held = {ref.refname: base for ref in open_refs if (base := starts[ref.tip].base) is not None}
+    return set(held) - _young_empty_started(repo, config, work_refs, held, reflog_cache)
+
+
+def _young_empty_started(
+    repo: Path,
+    config: BranchesConfig,
+    work_refs: list[_Ref],
+    held: Mapping[str, str],
+    reflog_cache: _Reflogs,
+) -> set[str]:
+    """The local ``held`` refs created at their base and still inside the unstarted grace.
+
+    ``held`` maps a ref to the target tip its empty commits sit on.
+    """
+    local = {ref.name: ref for ref in work_refs if ref.local and ref.refname in held}
+    names = sorted(local)
+    if not names:
+        return set()
+    reflogs = reflog_cache.read(names)
+    common = read_common_dir(repo, timeout=branch_metadata_timeout())
+    kept = grace_keeping_shas(
+        repo, reflogs, {name: local[name].tip for name in names}, timeout=Timeout.GIT_CONTEXT
+    )
+    young = unstarted_names(
+        names,
+        reflogs,
+        now=time.time(),
+        grace_seconds=config.unstarted_grace_hours * 3600,
+        fallback_created=lambda name: creation_time(
+            name, local[name].committed, worktrees=None, common_dir=common
+        ),
+        empty_base={name: held[local[name].refname] for name in names},
+        kept_shas=kept,
+    )
+    return {local[name].refname for name in young}
 
 
 def _proven_refnames(
@@ -770,21 +855,16 @@ def _display_label(ref: _Ref, labels: Labels) -> Mapping[str, str | None]:
     return {} if recorded and recorded != ref.tip else label
 
 
-def _ref_pool(ref: _Ref, merged: set[str], carried: set[str], labels: Labels) -> Pool | None:
-    """One ref's pool, by the rule the sweep shares (:func:`pool_for_ref`); a carried ref is open work."""
+def _ref_pool(ref: _Ref, merged: set[str], labels: Labels) -> Pool | None:
+    """One ref's pool, by the rule the sweep shares (:func:`pool_for_ref`)."""
     return pool_for_ref(
         merged=ref.refname in merged or _tip_label(ref, labels).get("group") in CLEANABLE_GROUPS,
-        park_carried=ref.refname in carried,
         parked=ref.parked,
     )
 
 
 def _group_pool(pools: list[Pool | None]) -> Pool | None:
-    """A work group's pool; None (no pool) when it is done and carried only by a park marker.
-
-    The inventory's weakest-proof rule: open beats parked, and a done group with any
-    park-carried copy is park-carried as a whole.
-    """
+    """A work group's pool: open beats parked, and parked beats merged."""
     if Pool.OPEN in pools:
         return Pool.OPEN
     if Pool.PARKED in pools:
@@ -796,7 +876,6 @@ def _work_groups(
     refs: list[_Ref],
     merged: set[str] | None = None,
     labels: Labels | None = None,
-    carried: set[str] | None = None,
 ) -> list[_Work]:
     """Union-find over names and tips: one entry per connected piece of work."""
     parent: dict[str, str] = {}
@@ -815,20 +894,20 @@ def _work_groups(
         members.setdefault(find(f"n:{ref.name}"), []).append(ref)
     groups: list[_Work] = []
     for group in members.values():
-        local = sorted(ref.name for ref in group if ref.local)
-        name = local[0] if local else sorted(ref.name for ref in group)[0]
+        # A stale group is shown under a stale member: the verdict and the keep it
+        # advises must name a branch the keep can actually clear, never a kept sibling.
+        stale_refs = [ref for ref in group if _tip_label(ref, labels or {}).get("stale")]
+        shown = stale_refs or group
+        local = sorted(ref.name for ref in shown if ref.local)
+        name = local[0] if local else sorted(ref.name for ref in shown)[0]
         groups.append(
             _Work(
                 name=name,
                 names=frozenset(ref.name for ref in group),
                 committed=max(ref.committed for ref in group),
                 on_remote=any(not ref.local for ref in group),
-                pool=_group_pool(
-                    [
-                        _ref_pool(ref, merged or set(), carried or set(), labels or {})
-                        for ref in group
-                    ]
-                ),
+                on_local=any(ref.local for ref in group),
+                pool=_group_pool([_ref_pool(ref, merged or set(), labels or {}) for ref in group]),
                 stale=any(_tip_label(ref, labels or {}).get("stale") for ref in group),
                 label=next(
                     (_display_label(ref, labels or {}) for ref in group if ref.name == name),
@@ -1195,9 +1274,6 @@ def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
     return standing
 
 
-_CREATED_SUBJECT = "branch: Created from "
-
-
 def _monotonic() -> float:
     """The clock the stub budget runs on (a seam for tests)."""
     return time.monotonic()
@@ -1327,7 +1403,7 @@ def _made_nothing(ref: _Ref, entries: tuple[ReflogEntry, ...]) -> bool:
     return (
         bool(entries)
         and not made_commits(entries)
-        and entries[-1].subject.startswith(_CREATED_SUBJECT)
+        and entries[-1].subject.startswith(CREATED_SUBJECT)
         and bool(entries[-1].sha)
         and entries[-1].sha == ref.tip
     )
@@ -1412,13 +1488,21 @@ def _pool_groups(
     started = _verdict_start() if verdict_started is None else verdict_started
     stubs = _stub_refnames(repo, config, refs, work_refs, merged, kept, reflog_cache, started)
     work_refs = [ref for ref in work_refs if ref.refname not in stubs]
-    carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
-    return _work_groups(work_refs, merged, labels, carried)
+    merged = merged | _empty_topped_refnames(
+        repo, config, work_refs, refs, default, merged, reflog_cache
+    )
+    return _work_groups(work_refs, merged, labels)
 
 
-def _ledger_of(repo: Path, config: BranchesConfig, open_groups: list[_Work]) -> LedgerCharge:
-    """What the active-wip ledger adds to the open count (the local copy; never fatal)."""
-    counted = {name for work in open_groups for name in work.names}
+def _ledger_of(
+    repo: Path, config: BranchesConfig, open_groups: list[_Work], also: Sequence[str] = ()
+) -> LedgerCharge:
+    """What the active-wip ledger adds to the open count (the local copy; never fatal).
+
+    ``also`` names branches counted elsewhere (the branch being created), so a ledger
+    entry for one is not charged a second time.
+    """
+    counted = {name for work in open_groups for name in work.names} | set(also)
     return ledger_charge(repo, config.remote, counted)
 
 
@@ -1574,9 +1658,15 @@ def creation_report(
         holders,
         started,
     )
-    groups = [work for work in all_groups if work.pool == Pool.OPEN]
+    # A local copy of work that already exists (a pushed-first branch) adds no open work:
+    # the creation is judged on the pool without it, as the merged pool is (#797).
+    all_open = [work for work in all_groups if work.pool == Pool.OPEN]
+    creating = [new_name] if name_is_branch and new_name else []
+    groups = [work for work in all_open if not (name_is_branch and new_name in work.names)]
     stacks = _open_stacks(repo, config, refs, default, groups)
-    ledger = _ledger_of(repo, config, groups)
+    # The ledger is read against every open group and the new name: an entry for the
+    # branch being created is never charged as an extra.
+    ledger = _ledger_of(repo, config, all_open, creating)
     open_count = charge_streams(stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra)
     # An unreadable ledger leaves the held count unknown: creation fails CLOSED on it.
     ledger_blind = config.wip.mode != "off" and ledger.unreadable
@@ -1594,7 +1684,16 @@ def creation_report(
         len(parked) >= config.effective_pool_cap(Pool.PARKED) or bool(stale_parked)
     )
     merged = _without_standing_keeps(
-        repo, config, [work for work in all_groups if work.pool == Pool.MERGED], moment
+        repo,
+        config,
+        [
+            work
+            for work in all_groups
+            # The branch being created is never counted against its own creation (#797):
+            # a local copy of a merged-looking remote branch is not one more merged branch.
+            if work.pool == Pool.MERGED and not (name_is_branch and new_name in work.names)
+        ],
+        moment,
     )
     stale_merged = _stale_merged(merged)
     over_merged = config.merged.mode != "off" and (

@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.core.branch_ladder import (
     pool_pressures,
     pressure_lines,
 )
+from tests.support.git_fixtures import content_tree
 from tests.support.ladder_repo import (
     add_open_branches,
     git,
@@ -412,7 +413,7 @@ class TestOwnerAndRemoteCounting:
 
     def test_foreign_remote_only_branches_are_not_counted(self, tmp_path: Path) -> None:
         root = init_repo_with_remote(tmp_path)
-        tree = _git(root, "rev-parse", "main^{tree}")
+        tree = content_tree(root, _git(root, "rev-parse", "main^{tree}"))
         for name, email, keep_local in (
             ("own-a", "t@example.com", True),
             ("own-b", "t@example.com", False),

@@ -1,0 +1,3 @@
+## 15:21 · finding · — — phase one shipped in v3.80.0 as the deny version
+
+Phase one of this plan shipped in v3.80.0 as #676, the deny version: the secret-file guard refuses a Bash recursive read whose roots it cannot place, and a read search past its deadline (release note `CLAUDE/UPGRADES/v3/v3.79.0-to-v3.80.0/release-notes/012-recursive-reads-are-judged-with-certainty-or-refused.md`). That contradicts owner ruling A1 (Plan 00483). PLAN.md is rescoped as phase two: turn those refusals back into warnings, keep denies for placed roots reaching a protected file, close any silent drops, and ship a release note reversing note 012.

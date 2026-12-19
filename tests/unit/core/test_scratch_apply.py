@@ -48,7 +48,8 @@ def _project(tree: ScratchTree) -> Path:
 
 
 def _due(tree: ScratchTree, rel: str, now: float) -> None:
-    tree.file(f"{rel}/sub/a.txt", b"alpha")
+    # A log file: proven to hold no value (P1), so a due entry is DISPOSABLE (#857).
+    tree.file(f"{rel}/sub/a.log", b"alpha")
     tree.set_tree_mtime(rel, now - 5 * _DAY)
 
 
@@ -116,10 +117,10 @@ class TestALifetimeOnlyEntryWithAnUnreadableOwnProcess:
     processes cannot be read: the unreadable agent may be writing in it."""
 
     def _lifetime_only(self, tree: ScratchTree, monkeypatch: pytest.MonkeyPatch) -> float:
-        tree.file("busy/a.txt", b"alpha")
+        tree.file("busy/a.log", b"alpha")
         now = time.time() + 3600
         tree.set_tree_mtime("busy", now - 60)
-        tree.set_tree_mtime("busy/a.txt", now - 60)
+        tree.set_tree_mtime("busy/a.log", now - 60)
 
         def stamp(_fd: int, _name: str) -> BirthStamp:
             return BirthStamp(birth_ns=int((now - 200 * 3600) * 1_000_000_000), ino=1, dev=1)

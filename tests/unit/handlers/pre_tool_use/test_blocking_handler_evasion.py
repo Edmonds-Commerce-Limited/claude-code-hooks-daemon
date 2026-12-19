@@ -549,6 +549,7 @@ _MUST_NOT_MATCH: dict[str, tuple[str, ...]] = {
 # assumption that let the git bypasses survive.
 _NOT_COMMAND_ANCHORED: dict[str, str] = {
     "AbsolutePathHandler": "matches on the file_path parameter, not a command",
+    "SeatTerminalWaitGuardHandler": ("matches on tool_name EnterPlanMode, not a shell command"),
     "BranchRejectDispatchGateHandler": (
         "matches on tool_name in the subagent dispatch tools (Agent, Task) and on the "
         "call's subagent_type or prompt prefix, not a shell command - there is no command "

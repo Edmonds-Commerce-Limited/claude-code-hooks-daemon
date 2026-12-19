@@ -58,7 +58,8 @@ def now() -> float:
 
 def _due(tree: ScratchTree, now: float, *names: str) -> None:
     for name in names:
-        tree.file(f"{name}/a.txt", b"alpha")
+        # A log file: proven to hold no value (P1), so the entry is DISPOSABLE (#857).
+        tree.file(f"{name}/a.log", b"alpha")
         tree.set_tree_mtime(name, now - 5 * _DAY)
 
 
@@ -163,7 +164,7 @@ class TestAWalkCutShortResumes:
         assert _entries(tree) == ["b", "c", "d"]
         assert _step(tree, _SlowOn("b"), now) == 0
         assert _entries(tree) == ["b"]
-        assert (tree.root / "b" / "a.txt").exists()
+        assert (tree.root / "b" / "a.log").exists()
 
     def test_every_entry_is_applied_over_runs_of_many_budget_chunks(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str], now: float

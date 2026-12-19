@@ -1,7 +1,9 @@
 # Callout: Duplicate niggle numbers are caught, and plan QA on the plans branch now sees the plans
 
 **Plan**: 00649
-**Audience**: projects with niggles ledgers; projects trying `plan_workflow.storage: hybrid`
+**Audience**: client projects
+
+For projects with niggles ledgers, and projects trying `plan_workflow.storage: hybrid`.
 
 **A new plan QA check, `niggle-number-unique`, blocks a commit that gives two entries in one niggles ledger the same
 number.** It reads the ledger's index tables (`PLAN.md` and `STATUS-INDEX.md`, rows headed `N<number>`) and its write-up

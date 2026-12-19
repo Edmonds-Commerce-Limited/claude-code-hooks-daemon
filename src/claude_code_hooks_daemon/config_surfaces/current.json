@@ -1227,7 +1227,8 @@
      },
      "permission_request": {
       "handler_names": [
-       "auto_approve_reads"
+       "auto_approve_reads",
+       "seat_permission_prompt_guard"
       ],
       "kind": "map",
       "nullable": true,
@@ -1356,7 +1357,8 @@
      },
      "post_tool_use_failure": {
       "handler_names": [
-       "agent_terminated_early_failure_detector"
+       "agent_terminated_early_failure_detector",
+       "branch_reject_dispatch_releaser"
       ],
       "kind": "map",
       "nullable": true,
@@ -1482,6 +1484,7 @@
        "scratch_cap_guard",
        "scratch_keep_marker_guard",
        "scratch_unowned_entry",
+       "seat_terminal_wait_guard",
        "secret_file_guard",
        "security_antipattern",
        "sed_blocker",
@@ -2050,14 +2053,18 @@
      "python_qa_suppression_blocker",
      "remind_prompt_library",
      "remind_validator",
+     "status_message",
      "subagent_completion_logger",
      "task_completion_checker",
      "task_tdd_advisor",
+     "thinking_mode",
      "transcript_archiver",
      "upgrade_approval_guard",
      "usage_tracking",
      "validate_plan_number",
      "validate_sitemap",
+     "workflow_state_pre_compact",
+     "workflow_state_restoration",
      "yolo_container_detection"
     ],
     "unknown_keys": "degraded"

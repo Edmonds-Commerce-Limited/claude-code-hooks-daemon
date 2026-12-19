@@ -12,6 +12,10 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00662: v3.80.0 release, Sunday checklist](00662-v3800-release-sunday-checklist/PLAN.md) - In Progress (rebase, regenerate notes, guide, config surface and dates before the held release runs)
 
+- [00665: branch hygiene full solution](00665-branch-hygiene-full-solution/PLAN.md) - In Progress, High (owner direction: every branch and worktree hygiene gap inventoried with its status, testable acceptance for a complete solution, and three must-haves for v3.80.0: merged remote branches deleted with no backup, parking never publishes, a human-approval path for an accidentally published branch)
+
+- [00666: branch finished proof shared](00666-branch-finished-proof-shared/PLAN.md) - In Progress, High (#802/#812/#224 for v3.80.7: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, from the one delete decision, with empty-tree commits such as park markers dropped first)
+
 - [00656: branch hygiene merged is handover](00656-branch-hygiene-merged-is-handover/PLAN.md) - In Progress, High (owner-approved Q14 spec: a branch whose tip is in another remote branch is handed over and auto-removed local and remote; selective over-cap blocking; quiet pool warning; one teamchat exit for an over-cap stop)
 
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - In Progress (owner request: plans and journals on an orphan `plans` branch mounted at `CLAUDE/Plan`, linked to code commits by trailers, so plan-only commits run no code CI; Phase 1 design written (DESIGN.md, TRIALS.md, INVENTORY.md); next: the owner's review in the hooks-daemon question 3 thread, then the Phase 2 dogfood)
@@ -30,7 +34,13 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Next (ordered; work top to bottom)
 
+- [00663: remote delete agent routes 605](00663-remote-delete-agent-routes-605/PLAN.md) - Not Started, Medium (#605: gh api DELETE through the merged proof, a live tag as a surviving holder, branch-reject --remote-only with no pull request and with --repo for a nested clone; held for after v3.80.0; .4 reviews the plan before code)
+
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
+
+- [00664: recursive read certain roots](00664-recursive-read-certain-roots/PLAN.md) - Not Started, High (phase two, first in the next secret-guard hotfix; phase one shipped in v3.80.0 as the deny version: turn the secret guard's denies on doubt (unplaceable roots, deadline, cap, internal error, unbuilt index; Bash and the Grep tool) back into warnings per owner ruling A1, deny only a positive finding; 15 cases RR-01 to RR-12 with RR-10a-d; release note reversing v3.80.0 note 012)
+
+- [00659: evidence based rust roadmap](00659-evidence-based-rust-roadmap/PLAN.md) - Blocked, parked by the coordinator behind Plan 00649 (owner Q16 ruling via coordinator W9, GitHub #457: measure CPU, memory and disk I/O per tool call and per handler, then an honest verdict on Python plus Rust helpers or a staged move to Rust; Phase 1 part done, the forwarder costs about 15 ms per tool call and the secret-file content scan dominates large Writes)
 
 - [00645: config never ahead of expected version](00645-config-never-ahead-of-expected-version/PLAN.md) - In Progress, High (Task 1.1 config surface walker done; 00474 N798, owner ruling: config must never get ahead of `daemon.expected_version`; per-release config surfaces from each release's own models, a commit gate denying fields the pin does not know, pin-aware writers and upgrade, a session-start and diagnose line; owner decisions D1, D2)
 
@@ -208,6 +218,10 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00667: branch reject prompt earlier reviews once](Completed/00667-branch-reject-prompt-earlier-reviews-once/PLAN.md) - Complete at the merge of PR 915 (`4dd6dce26`) + the archiving commit (GitHub #880, open until the v3.80.7 re-run: the defender prompt names each earlier keep review once and quotes each distinct reason once, bounded at 4000 characters, with unquoted reasons standing; release note 008)
+
+- [00666: branch finished proof shared](Completed/00666-branch-finished-proof-shared/PLAN.md) - Complete at the merge of PR 894 (`f745bd399`) + the archiving commit (GitHub #802, #812, #224, open until the v3.80.7 re-run: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, with empty-tree commits dropped first; young empty branches and reflog-only work stay held; release note 007)
+
 - [00661: worktree seed from origin](Completed/00661-worktree-seed-from-origin/PLAN.md) - Complete at the merge of PR 664 + the archiving commit (GitHub #655: a new worktree branch starts at freshly fetched `<remote>/<default>`, falling back to the last-fetched tracking ref, or local HEAD with none, with a warning; `seed_from: head` keeps the old behaviour; release note 010, shipping in v3.80.0)
 
 - [00660: the daemon never commits CLAUDE.md](Completed/00660-claude-md-never-auto-commit/PLAN.md) - Complete at the merge of PR 665 (`b1980e792`) + the archiving commit (GitHub #648, closed: a restart's regenerated block is written uncommitted or reported stale, never auto-committed; single-branch repos still refreshed; `branches.home_commit` deprecated; live check: the main checkout's daemon restarted on main and made no commit; release note 007; follow-up question N964)
@@ -264,10 +278,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00614: secret guard resolves links against hook cwd](Completed/00614-secret-guard-resolves-links-against-hook-cwd/PLAN.md) - Complete at the archiving commit (a relative Bash token, a directory-link grep and a glob under a directory link are judged against the hook cwd and denied; merged through Plan 00623's branch and shipped in v3.76.0; release note 007; residuals N661 and N662 open in the Plan 00474 ledger)
 
-- [00613: worktree link secret verb](Completed/00613-worktree-link-secret-verb/PLAN.md) - Complete at merge `69e375788` + `2f1c14e80` (live-daemon check) + the archiving commit (a protected file is seeded into a worktree as a link from the committed seed list, by the creation hook or `seed-worktree`; copy refused; reads through the link denied on a live daemon, N683 to N685 open; release notes 009, 019; peer reply drafted, owner to send)
-
-- [00612: secret guard dir glob false allows](Completed/00612-secret-guard-dir-glob-false-allows/PLAN.md) - Complete at merge `245b6d98f` + `fbbf9ca5f` (main CI 43862059384 green) + the archiving commit (POSIX bracket classes, symlinked directories and bare globs no longer let a recursive reader past `secret_file_guard`; release note 088)
-
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -322,11 +332,11 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 666 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 552 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 554 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 81 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 87 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 

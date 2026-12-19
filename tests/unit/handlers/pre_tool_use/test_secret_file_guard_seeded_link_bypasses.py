@@ -143,9 +143,23 @@ class TestBraceOperandsOfARecursiveSearch:
     def test_controls_are_allowed(self, layout: _Layout, command: str) -> None:
         assert _decision(layout, command) == Decision.ALLOW
 
-    def test_too_many_spellings_is_denied(self, layout: _Layout) -> None:
+    # Plan 00664 phase 2b acceptance case: 2b judges the spellings it can reach, and
+    # this then becomes a judged deny again.
+    def test_too_many_spellings_is_allowed_with_an_advisory(self, layout: _Layout) -> None:
         command = "grep -r fixture " + "{a,b}" * 12
-        assert _decision(layout, command) == Decision.DENY
+        hook_input: dict[str, Any] = {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": str(layout.tree),
+        }
+        handler = SecretFileGuardHandler()
+        handler._protected_paths = _GLOBS
+        assert handler.matches(hook_input)
+        result = handler.handle(hook_input)
+        assert result.decision == Decision.ALLOW
+        assert "the command reached a size limit" in " ".join(result.context or [])
+        # The same limit beside a literal protected path still denies.
+        assert _decision(layout, command + " conf/vault.txt") == Decision.DENY
 
 
 class TestParentOfALinkLeavesTheProject:

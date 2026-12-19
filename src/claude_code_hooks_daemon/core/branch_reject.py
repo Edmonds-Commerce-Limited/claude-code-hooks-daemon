@@ -30,7 +30,7 @@ import re
 import secrets
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
 from claude_code_hooks_daemon.core.branch_keep import (
     completion_days as completion_days,  # re-export: callers name it here
 )
+from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.branch_records import branch_identities, identity
 from claude_code_hooks_daemon.core.branch_reject_markers import (
     DECIDER_AGENT_TYPE,
@@ -124,6 +125,7 @@ _REMOTES = "refs/remotes/"
 #: A review's remote scope: one path component, never ``.``-led, no ``/`` (N763).
 _REMOTE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _REMOTE_KEY = "remote"
+_BACKLOG_KEY = "backlog"
 
 _REQUESTS = "requests"
 _DISPATCHES = "dispatches"
@@ -254,6 +256,21 @@ def _remote(data: Mapping[str, Any]) -> str:
         raise RejectError(f"record field {_REMOTE_KEY!r} is not a remote name")
     subject_ref("x", value)
     return value
+
+
+def _backlog(data: Mapping[str, Any]) -> bool:
+    """The record's backlog flag: absent is False, so a record from before it counts."""
+    value = data.get(_BACKLOG_KEY, False)
+    if not isinstance(value, bool):
+        raise RejectError(f"record field {_BACKLOG_KEY!r} is not a boolean")
+    return value
+
+
+def _with_backlog(payload: dict[str, Any], backlog: bool) -> dict[str, Any]:
+    """``payload`` plus the backlog flag, written only when set (other bytes are unchanged)."""
+    if backlog:
+        payload[_BACKLOG_KEY] = True
+    return payload
 
 
 def _with_remote(payload: dict[str, Any], remote: str) -> dict[str, Any]:
@@ -595,9 +612,13 @@ class ConsumedRecord:
     tip: str
     reviewer_agent_ids: tuple[str, ...]
     removed_at: float
+    #: The removal's scope: empty for a local branch, else the remote.
+    remote: str = ""
+    #: The removal was a backlog removal (see :attr:`LedgerLine.backlog`).
+    backlog: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema": SCHEMA_VERSION,
             "verdict_id": self.verdict_id,
             "removal": self.removal,
@@ -606,6 +627,7 @@ class ConsumedRecord:
             "reviewer_agent_ids": list(self.reviewer_agent_ids),
             "removed_at": self.removed_at,
         }
+        return _with_backlog(_with_remote(payload, self.remote), self.backlog)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ConsumedRecord:
@@ -617,6 +639,8 @@ class ConsumedRecord:
             tip=_str(data, "tip"),
             reviewer_agent_ids=_strs(data, "reviewer_agent_ids"),
             removed_at=_float(data, "removed_at"),
+            remote=_remote(data),
+            backlog=_backlog(data),
         )
 
 
@@ -829,6 +853,20 @@ class RejectStore:
     def read_dispatch(self, nonce: str) -> DispatchRecord | None:
         data = self._read(_DISPATCHES, nonce)
         return None if data is None else DispatchRecord.from_dict(data)
+
+    def remove_dispatch(self, nonce: str) -> bool:
+        """Remove the nonce's dispatch record, if any; True when one was removed.
+
+        Raises RejectError when it cannot be removed.
+        """
+        path = self._path(_DISPATCHES, nonce)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise RejectError(f"could not remove {path}: {exc}") from exc
+        return True
 
     def dispatches(self) -> list[DispatchRecord]:
         """Every dispatch record; raises RejectError on damage or a misnamed file."""
@@ -1083,6 +1121,11 @@ class RejectRoute:
     #: Days a vote-3 ``complete`` stays final before its completion work is overdue: the
     #: keep date rule (``branches.merged.max_age_days``, Plan 00641; D7).
     completion_days: int = field(default_factory=lambda: completion_days(BranchesConfig()))
+    #: Reads the open branch pool for the removal of ``(branch, remote)`` as
+    #: ``(count, cap)``, or None when it cannot be read or the removal would not shrink
+    #: the pool. A removal made while ``count`` is over ``cap`` is a backlog removal.
+    #: None (no reader) and a None reading both leave the removal counted.
+    open_pool: Callable[[str, str], tuple[int, int] | None] | None = None
 
 
 # --- the inventory -------------------------------------------------------------------
@@ -1105,6 +1148,12 @@ def compute_inventory(repo: Path, branch: str, default_ref: str, *, remote: str 
     if unique is None:
         raise RejectError(f"git cherry {default} {tip_ref} failed")
     merges = _git_out(repo, "rev-list", "--merges", f"{base}..{tip}").split()
+    top = empty_top_run(repo, tip, base, timeout=_git_budget())
+    if top is None:
+        raise RejectError(f"the empty-commit walk of {tip_ref} against {default} failed")
+    # The delete decision drops empty-tree commits at the top before it judges anything,
+    # so they are not among what remains.
+    unique = [sha for sha in unique if sha not in top.dropped]
     try:
         reachable = branch_safety.reachable_object_shas(repo, base)
         paths = branch_safety.content_unique_paths_of(repo, tip, reachable)
@@ -2144,6 +2193,25 @@ def bind_agent(
     return True
 
 
+def release_dispatch(store: RejectStore, nonce: str, *, session_id: str, tool_use_id: str) -> bool:
+    """Release a dispatch whose Agent call started no agent; True when it was released.
+
+    The gate records a dispatch when it admits the call, before the harness runs it. A
+    call the harness then rejects (an agent type that is not found) starts no agent, so
+    its nonce would stay dispatched forever and the prompt could never run. Releases
+    only an unbound record whose session and ``tool_use_id`` match the failed call, and
+    only while the nonce's reviewer has not stopped: a bound or stopped dispatch ran an
+    agent, and keeps the one-agent-per-nonce guarantee. Anything else is a no-op.
+    Raises RejectError for a malformed nonce or an unreadable record.
+    """
+    record = store.read_dispatch(nonce)
+    if record is None or record.agent_id or store.stopped(nonce):
+        return False
+    if (record.session_id, record.tool_use_id) != (session_id, tool_use_id):
+        return False
+    return store.remove_dispatch(nonce)
+
+
 # --- the SubagentStop recorder ------------------------------------------------------
 
 #: The outcomes of :func:`record_review_stop`.
@@ -2624,8 +2692,8 @@ def compose_prompt(
     default_sha: str,
     commits: Sequence[tuple[str, str]],
     paths: Sequence[str],
-    keep_reasons: Sequence[str],
     reasons: str,
+    earlier: Sequence[KeepRecord] = (),
     remote: str = "",
     pr_number: int | None = None,
     retire: bool = False,
@@ -2639,7 +2707,8 @@ def compose_prompt(
     request by NUMBER only (its title is caller text), and raises RejectError without
     one unless ``retire`` (no closed pull request carries the tip); a local prompt is
     unchanged by these parameters. ``evidence`` is a daemon-composed line (unresolved
-    review threads) quoted to the defender (D5).
+    review threads) quoted to the defender (D5). ``earlier`` are the keep records on the
+    same work (:func:`related_keeps`), rendered by :func:`_earlier_review_lines`.
     """
     stated = clean_reasons(reasons)
     subject = _subject(
@@ -2652,8 +2721,10 @@ def compose_prompt(
         pr_number=pr_number,
         retire=retire,
     )
-    for reason in keep_reasons:
-        _check_quotable("earlier keep reason", reason)
+    for keep in earlier:
+        _check_quotable("earlier keep branch", keep.branch)
+        for reason in keep.reasons:
+            _check_quotable("earlier keep reason", reason)
     lines = [
         f"{PROMPT_MARKER}{nonce}",
         "",
@@ -2676,11 +2747,10 @@ def compose_prompt(
     if evidence:
         lines += ["", f"Evidence the daemon found: {_quotable(evidence)}"]
     lines += subject.inventory_lines
-    if keep_reasons:
+    if earlier:
         lines += [
             "",
-            "An earlier review judged this work worth keeping, for these reasons:",
-            *(f"- {reason}" for reason in keep_reasons),
+            *_earlier_review_lines(earlier),
             "A concede verdict must answer each of them.",
         ]
     lines += [
@@ -2695,6 +2765,105 @@ def compose_prompt(
         VERDICT_BLOCK_END,
     ]
     return "\n".join(lines)
+
+
+#: The most characters the earlier-review section of a defender prompt may take (#880).
+EARLIER_REVIEWS_MAX_CHARS = 4000
+#: Room kept inside the bound for the line that counts and names what is left unquoted.
+_EARLIER_OMISSION_RESERVE = 600
+#: The longest one quoted reason may be; a longer one is clipped, never dropped.
+_EARLIER_REASON_MAX_CHARS = 500
+#: The longest a branch name may be in a review's reference line.
+_EARLIER_BRANCH_MAX_CHARS = 60
+#: The most omitted review ids named on the omission line.
+_EARLIER_OMITTED_IDS_SHOWN = 10
+_CLIPPED = " ...(clipped; the rest stands)"
+_ALL_QUOTED = ": its reasons are quoted in this list."
+_NOT_QUOTED = ": its reasons are not all quoted (see the count below)."
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - len(_CLIPPED)] + _CLIPPED
+
+
+def _earlier_review_lines(earlier: Sequence[KeepRecord]) -> list[str]:
+    """The earlier keep reviews, oldest first: each named once, each distinct reason quoted once.
+
+    A stack's later branch shares the earlier commits, so every earlier keep is the same
+    work and repeats the earlier reasons; quoting them per record grew each prompt by the
+    whole history. A reason belongs to the NEWEST review that gave it, the one the budget
+    reaches first, so the reasons every keep repeats are the first quoted. A review is
+    said to have its reasons quoted only when every one of them is printed in the list.
+
+    The section stays within :data:`EARLIER_REVIEWS_MAX_CHARS`. The budget goes to the
+    newest reviews first, one reason at a time, each reason clipped to
+    :data:`_EARLIER_REASON_MAX_CHARS`. What does not fit is counted, its reviews named, and
+    stated as standing: the defender reads only git, so it could never follow a pointer,
+    and an unquoted reason must push towards keep, never towards a concede.
+    """
+    intro = "Earlier reviews judged this work worth keeping (each named once, each reason once):"
+    ordered = sorted(earlier, key=lambda record: (record.recorded_at, record.verdict_id))
+    seen: set[str] = set()
+    owned: list[tuple[KeepRecord, str, list[str]]] = []
+    for keep in reversed(ordered):
+        fresh = [r for r in dict.fromkeys(keep.reasons) if r not in seen]
+        seen.update(fresh)
+        branch = _clip(keep.branch, _EARLIER_BRANCH_MAX_CHARS)
+        named = f"- review {keep.verdict_id} ({branch} at {keep.tip[:12]}, "
+        named += f"{_date(keep.recorded_at)})"
+        owned.append((keep, named, fresh))
+    owned.reverse()
+    budget = EARLIER_REVIEWS_MAX_CHARS - _EARLIER_OMISSION_RESERVE - len(intro) - 1
+    used = 0
+    shown: dict[str, list[str]] = {}
+    printed: set[str] = set()
+    omitted_reasons = 0
+    omitted_ids: list[str] = []
+    for keep, named, fresh in reversed(owned):
+        header_cost = len(named) + len(_NOT_QUOTED) + 1
+        if used + header_cost > budget:
+            omitted_reasons += len(fresh)
+            omitted_ids.append(keep.verdict_id)
+            continue
+        used += header_cost
+        quoted: list[str] = []
+        for reason in fresh:
+            line = f"  - {_clip(reason, _EARLIER_REASON_MAX_CHARS)}"
+            if used + len(line) + 1 > budget:
+                omitted_reasons += 1
+                continue
+            quoted.append(line)
+            printed.add(reason)
+            used += len(line) + 1
+        shown[keep.verdict_id] = quoted
+    lines = [intro]
+    for keep, named, fresh in owned:
+        if keep.verdict_id not in shown:
+            continue
+        quoted = shown[keep.verdict_id]
+        if len(quoted) < len(fresh) or not printed.issuperset(keep.reasons):
+            suffix = _NOT_QUOTED
+        elif not fresh:
+            suffix = _ALL_QUOTED
+        else:
+            suffix = ":"
+        lines += [named + suffix, *quoted]
+    if omitted_reasons or omitted_ids:
+        lines.append(_omission_line(omitted_reasons, list(reversed(omitted_ids))))
+    return lines
+
+
+def _omission_line(reasons: int, review_ids: list[str]) -> str:
+    """The line that counts the earlier keep reasons the bound left out and names their reviews."""
+    text = (
+        f"- {reasons} more earlier keep reason(s) are not quoted "
+        f"(over the {EARLIER_REVIEWS_MAX_CHARS}-character bound)"
+    )
+    if review_ids:
+        named = ", ".join(review_ids[:_EARLIER_OMITTED_IDS_SHOWN])
+        more = len(review_ids) - _EARLIER_OMITTED_IDS_SHOWN
+        text += f"; reviews not shown: {named}" + (f" and {more} more" if more > 0 else "")
+    return text + ". Doubt means keep: do not concede an item one of them may cover."
 
 
 def _quotable(text: str) -> str:
@@ -2864,10 +3033,7 @@ def issue_requests(
     subjects = commit_subjects(repo, inventory.commits)
     listed = [(sha, subjects[sha]) for sha in inventory.commits]
     required = DEFENDERS_PER_VOTE
-    keeps = route.store.keeps()
-    keep_reasons = tuple(
-        reason for keep in related_keeps(branch, tip, inventory, keeps) for reason in keep.reasons
-    )
+    earlier = related_keeps(branch, tip, inventory, route.store.keeps())
     issued: list[IssuedRequest] = []
     for _ in range(required):
         nonce = new_id()
@@ -2894,7 +3060,7 @@ def issue_requests(
                 default_sha=default_sha,
                 commits=listed,
                 paths=inventory.paths,
-                keep_reasons=keep_reasons,
+                earlier=earlier,
                 reasons=stated,
                 remote=remote,
                 pr_number=pr_number,
@@ -2953,9 +3119,12 @@ class LedgerLine:
     remote: str = ""
     #: Vote 1: why the requester wanted the branch gone (Plan 00637 Phase 4, D1).
     reasons: str = ""
+    #: Made while the open pool was over its cap: it never counts toward ``refuse_after``.
+    #: A line written before the flag existed has none, and counts.
+    backlog: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return _with_remote(self._payload(), self.remote)
+        return _with_backlog(_with_remote(self._payload(), self.remote), self.backlog)
 
     def _payload(self) -> dict[str, Any]:
         return {
@@ -2985,6 +3154,7 @@ class LedgerLine:
             removed_at=_float(data, "removed_at"),
             remote=_remote(data),
             reasons=_optional_str(data, "reasons"),
+            backlog=_backlog(data),
         )
 
 
@@ -3127,9 +3297,9 @@ def consumed_verdict_ids(entries: Iterable[LedgerEntry]) -> frozenset[str]:
 def removals_in_window(
     lines: Iterable[LedgerLine], *, now: float, config: BranchRejectConfig
 ) -> int:
-    """Removals within the last ``window_days`` up to ``now``."""
+    """Counted removals within the last ``window_days`` up to ``now`` (backlog ones excluded)."""
     start = now - config.window_days * _SECONDS_PER_DAY
-    return sum(1 for line in lines if start <= line.removed_at <= now)
+    return sum(1 for line in lines if not line.backlog and start <= line.removed_at <= now)
 
 
 @dataclass(frozen=True)
@@ -3149,23 +3319,56 @@ class UsedState:
     removal_times: tuple[float, ...] = ()
 
 
-def used_state(
+def counted_removals(
     entries: Sequence[LedgerEntry], store: RejectStore, *, now: float, config: BranchRejectConfig
-) -> UsedState:
-    """Read single use and the removal count; raises RejectError on any damage."""
+) -> list[tuple[str, float]]:
+    """``(remote scope, time)`` of each removal in the window that counts toward the brake.
+
+    The ledger and the shared markers are united. A backlog removal is left out.
+    """
     shared = store.consumed()
     cancelled = store.cancelled()
     lines = effective_removals(entries)
     ledger_keys = {line.verdict_ids[0] for line in lines if line.verdict_ids}
     start = now - config.window_days * _SECONDS_PER_DAY
-    shared_times = {
-        record.removal: record.removed_at
+    shared_only = {
+        record.removal: record
         for record in shared
         if record.removal not in cancelled and record.removal not in ledger_keys
     }
+    # The shared marker is the authority on the flag: the checkout's ledger file is
+    # editable and never un-counts a removal the shared record counted.
+    shared_by_removal = {record.removal: record for record in shared}
+
+    def is_backlog(line: LedgerLine) -> bool:
+        record = shared_by_removal.get(line.verdict_ids[0]) if line.verdict_ids else None
+        return line.backlog if record is None else record.backlog
+
+    found = [(line.remote, line.removed_at) for line in lines if not is_backlog(line)]
+    found += [
+        (record.remote, record.removed_at) for record in shared_only.values() if not record.backlog
+    ]
+    return sorted((scope, at) for scope, at in found if start <= at <= now)
+
+
+def used_state(
+    entries: Sequence[LedgerEntry],
+    store: RejectStore,
+    *,
+    now: float,
+    config: BranchRejectConfig,
+    remote: str = "",
+) -> UsedState:
+    """Read single use and the removal count of one remote scope; raises RejectError on damage.
+
+    ``remote`` is the scope the count is taken over: empty for local removals, else a
+    remote's name. Removals of another scope and backlog removals are not counted.
+    """
+    shared = store.consumed()
     times = sorted(
-        [line.removed_at for line in lines if start <= line.removed_at <= now]
-        + [at for at in shared_times.values() if start <= at <= now]
+        at
+        for scope, at in counted_removals(entries, store, now=now, config=config)
+        if scope == remote
     )
     return UsedState(
         verdict_ids=consumed_verdict_ids(entries) | {r.verdict_id for r in shared},
@@ -3204,6 +3407,23 @@ class RemovalApproval:
     remote: str = ""
     #: Vote 1: the requester's reasons, read from the requests the verdicts answer.
     reasons: str = ""
+    #: Judged while the open pool was over its cap: recorded as a backlog removal.
+    backlog: bool = False
+
+
+def _over_cap(route: RejectRoute, branch: str, remote: str, *, removed: int) -> bool:
+    """True when removing ``branch`` shrinks an open pool that, less ``removed``, is over its cap.
+
+    A pool that cannot be read, or a removal that leaves it as it is (no reader, or a
+    reader that returns None), is not over its cap: the removal counts as it always did.
+    """
+    if route.open_pool is None:
+        return False
+    reading = route.open_pool(branch, remote)
+    if reading is None:
+        return False
+    count, cap = reading
+    return count - removed > cap
 
 
 def _verdict_refusal(verdicts: Sequence[Verdict], problems: Mapping[str, list[str]]) -> str:
@@ -3345,6 +3565,7 @@ def approve_removal(
     *,
     default_ref: str,
     pending: int = 0,
+    pending_backlog: int = 0,
     remote: str = "",
     decider_required: str = "",
 ) -> RemovalApproval:
@@ -3355,13 +3576,17 @@ def approve_removal(
     concessions from enough distinct defenders, with no keep among them and no
     ``decider_required`` evidence (unresolved review threads), which makes vote 3
     required even on a concession (D5). A vote-3 ``complete`` refuses: it is final.
-    Then the removal-rate window: past ``refuse_after`` an agreed deletion is deferred
-    with RejectDeferredError naming when the window reopens, never refused (D5). The
-    approval carries the requester's reasons from the requests.
+    Then the removal-rate window: past ``refuse_after`` counted removals of this scope
+    an agreed deletion is deferred with RejectDeferredError naming when the window
+    reopens, never refused (D5). A removal judged while the open pool is over its cap
+    is a backlog removal: it is recorded as one, never counts and is never deferred.
+    The approval carries the requester's reasons from the requests.
 
-    ``pending`` is the number of removals this same batch has already approved: none
-    of them is in the ledger yet, and the rate must count them all the same.
-    ``remote`` is the scope: only verdicts of exactly that scope are offered (N763).
+    ``pending`` is the number of counted removals this same batch has already approved
+    and ``pending_backlog`` the number of backlog ones: none of them is in the ledger
+    or the pool count yet, and the rate and the cap must see them all the same.
+    ``remote`` is the scope: only verdicts of exactly that scope are offered (N763),
+    and only removals of that scope count toward the rate.
     """
     route.store.prune_deferrals(
         now=route.now,
@@ -3369,7 +3594,7 @@ def approve_removal(
         window_days=route.config.window_days,
     )
     entries = read_ledger_entries(route.ledger_path)
-    used = used_state(entries, route.store, now=route.now, config=route.config)
+    used = used_state(entries, route.store, now=route.now, config=route.config, remote=remote)
     used = replace(used, removals=used.removals + pending)
     default_sha = _resolve(repo, _full_ref(default_ref))
     valid, requests = _agreed_verdicts(
@@ -3391,7 +3616,8 @@ def approve_removal(
             "no reasons were stated for removing this branch (its request predates vote 1); "
             "lodge a fresh branch-reject request that states why it should go"
         )
-    if used.removals >= route.config.refuse_after:
+    backlog = _over_cap(route, branch, remote, removed=pending + pending_backlog)
+    if not backlog and used.removals >= route.config.refuse_after:
         reopens = window_reopens_at(used.removal_times, pending, now=route.now, config=route.config)
         for verdict in valid:
             # The agreed votes stay usable until the window reopens, on this tip only.
@@ -3408,6 +3634,7 @@ def approve_removal(
         verdicts=tuple(valid),
         remote=remote,
         reasons=" | ".join(stated),
+        backlog=backlog,
     )
 
 
@@ -3440,6 +3667,7 @@ def record_removal(approval: RemovalApproval, route: RejectRoute) -> LedgerLine:
         removed_at=route.now,
         remote=approval.remote,
         reasons=approval.reasons,
+        backlog=approval.backlog,
     )
     # The exclusive claim is the single-use decision; the read above only names the
     # common case early. Of two checkouts racing on one verdict, exactly one claims it.
@@ -3453,6 +3681,8 @@ def record_removal(approval: RemovalApproval, route: RejectRoute) -> LedgerLine:
                     tip=approval.tip,
                     reviewer_agent_ids=agents,
                     removed_at=route.now,
+                    remote=approval.remote,
+                    backlog=approval.backlog,
                 )
                 for verdict_id in ids
             ]
@@ -3596,7 +3826,10 @@ def build_digest(
     keeps = store.keeps()
     state = read_digest_state(store.digest_path)
     fresh = [entry for entry in entries if entry_key(entry) not in state.ledger_keys]
-    removals = used_state(entries, store, now=now, config=config).removals
+    per_scope = Counter(
+        scope for scope, _ in counted_removals(entries, store, now=now, config=config)
+    )
+    removals = max(per_scope.values(), default=0)
     return Digest(
         removals=tuple(entry for entry in fresh if isinstance(entry, LedgerLine)),
         refusals=tuple(entry for entry in fresh if isinstance(entry, LedgerRefusal)),

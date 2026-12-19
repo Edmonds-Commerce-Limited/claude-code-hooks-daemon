@@ -22,10 +22,16 @@ The reading, shared by the PreToolUse push guard and the git pre-push hook:
   and whose author name, email and author date equal the candidate's too, is a
   re-landing of that candidate. ``git cherry-pick`` and ``git rebase`` keep all
   three; the same change written separately on two branches carries a different
-  author date, so it is not mistaken for a copy. Patch-ids are computed only for commits
-  whose changed-path set some commit on the other side shares (equal patches
-  change equal paths), by ONE ``git diff-tree --stdin`` fed to ONE
-  ``git patch-id``, not a process per commit.
+  author date, so it is not mistaken for a copy. A candidate committed after the
+  new commit whose ``git cherry-pick -x`` trailer names it is the copy, not the
+  original (issue #793), so a later probe copy does not refuse landing the
+  originals. Commit order alone excuses nothing, since an original rebased after
+  its copy was made is newer too: a newer candidate with no such trailer is
+  still refused, but the refusal names it as possibly a copy to retire rather
+  than a branch to merge. Patch-ids are computed only for commits whose
+  changed-path set some commit on the other side shares (equal patches change
+  equal paths), by ONE ``git diff-tree --stdin`` fed to ONE ``git patch-id``, not
+  a process per commit.
 
 * **Stacked branch**: when every ref holding an original is a branch stacked
   on it (the originals at its base, its own work above them), the push is a
@@ -78,6 +84,8 @@ _REMOTES: Final[str] = "refs/remotes/"
 _SHORT_SHA: Final[int] = 12
 _LISTED: Final[int] = 10
 _FIELD: Final[str] = "\x1f"
+#: The line ``git cherry-pick -x`` appends, followed by the source sha and ``)``.
+_PICKED_FROM: Final[str] = "(cherry picked from commit "
 _CAPPED_UNMATCHED: Final[str] = (
     f"The re-landing check found no copied commit, but its window was capped: only the "
     f"newest {RELAND_WINDOW:,} commits on each side were compared, older ones were not "
@@ -95,6 +103,9 @@ class Relanding:
     original: str
     #: The short name of a ref holding ``original`` (a local or remote-tracking branch).
     ref: str
+    #: ``original`` was committed AFTER ``sha``, so it may itself be a later copy of
+    #: ``sha`` (issue #793); the refusal then says to retire ``ref``, not merge it.
+    held_is_newer: bool = False
 
 
 @dataclass(frozen=True)
@@ -169,28 +180,77 @@ def _patch_ids(repo: Path, shas: Sequence[str]) -> dict[str, str]:
     return found
 
 
-def _authorship(repo: Path, shas: Sequence[str]) -> dict[str, str]:
-    """``{sha: author name, email and raw author date}`` from ONE ``git log --no-walk``.
+@dataclass(frozen=True)
+class _Authorship:
+    """A commit's author identity (name, email, raw author date), commit time and message."""
 
-    Empty when git cannot answer, so nothing matches: the reading fails open.
+    identity: str
+    committed: int
+    message: str
+
+
+def _authorship(repo: Path, shas: Sequence[str]) -> dict[str, _Authorship]:
+    """``{sha: author identity, committer time and message}`` from ONE ``git log --no-walk``.
+
+    The message rides in the same call so a ``cherry-pick -x`` trailer needs no git
+    call of its own. Empty when git cannot answer, so nothing matches: the reading
+    fails open.
     """
     result = run_git(
         repo,
         "log",
+        "-z",
         "--no-walk=unsorted",
         "--date=raw",
-        f"--format=%H{_FIELD}%an{_FIELD}%ae{_FIELD}%ad",
+        f"--format=%H{_FIELD}%ct{_FIELD}%an{_FIELD}%ae{_FIELD}%ad{_FIELD}%B",
         "--stdin",
         stdin_text="".join(f"{sha}\n" for sha in shas),
     )
     if result.returncode != 0:
         logger.debug("reland reading skipped: git log of authors failed: %s", result.stderr.strip())
         return {}
-    found: dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        sha, _, author = line.partition(_FIELD)
-        found[sha] = author
+    found: dict[str, _Authorship] = {}
+    for record in result.stdout.split("\0"):
+        sha, _, rest = record.lstrip("\n").partition(_FIELD)
+        committed, _, rest = rest.partition(_FIELD)
+        parts = rest.split(_FIELD, 3)
+        if committed.isdigit() and len(parts) == 4:
+            found[sha] = _Authorship(
+                identity=_FIELD.join(parts[:3]), committed=int(committed), message=parts[3]
+            )
     return found
+
+
+def _picked_from_trailer(message: str, pushed: str) -> bool:
+    """Whether a commit ``message`` records ``git cherry-pick -x`` of ``pushed``."""
+    return f"{_PICKED_FROM}{pushed})" in message
+
+
+def _copied_from(
+    sha: str, shas: Sequence[str], authors: dict[str, _Authorship]
+) -> tuple[str, bool] | None:
+    """The held commit ``sha`` re-lands, and whether it was committed after ``sha``.
+
+    Patch-id and author identity match both ways round, so the copy is told from
+    the original by evidence, not by assumption. A held commit made AFTER ``sha``
+    whose ``cherry picked from commit`` trailer names ``sha`` is the copy (issue
+    #793): pushing ``sha``, the original, re-lands nothing. Commit order alone is
+    never enough, since a rebase or amend of the original after the copy was made
+    leaves the original newer, so any other match is a re-landing, as it always
+    was, a same-second one included; the flag lets the refusal say the newer
+    held commit may be a copy to retire. A trailer git cannot read counts as absent.
+    """
+    pushed = authors.get(sha)
+    if pushed is None:
+        return None
+    for other in shas:
+        held = authors.get(other)
+        if other == sha or held is None or held.identity != pushed.identity:
+            continue
+        newer = held.committed > pushed.committed
+        if not (newer and _picked_from_trailer(held.message, sha)):
+            return other, newer
+    return None
 
 
 def _is_default_copy(refname: str, default: str) -> bool:
@@ -390,16 +450,19 @@ def relanded_commits(
     view = _TipView(repo, tip, base)
     matched: list[tuple[Relanding, list[str]]] = []
     for (sha, _parents, subject, _paths), shas in pairs:
-        author = authors.get(sha)
-        original = next((o for o in shas if o != sha and authors.get(o) == author), None)
-        if author is None or original is None:
+        found = _copied_from(sha, shas, authors)
+        if found is None:
             continue
+        original, newer = found
         holding = _holding_refs(repo, original, default)
         if holding:
             holding = [ref for ref in holding if not view.is_own_stale_copy(ref, sha)]
             if not holding:
                 continue
-        matched.append((Relanding(sha=sha, subject=subject, original=original, ref=""), holding))
+        relanding = Relanding(
+            sha=sha, subject=subject, original=original, ref="", held_is_newer=newer
+        )
+        matched.append((relanding, holding))
     return _classified(repo, tip, matched, capped, view, default)
 
 
@@ -509,13 +572,22 @@ def reland_advisory(reading: RelandReading, default: str) -> str | None:
     return "\n\n".join(parts) if parts else None
 
 
+def _describe(r: Relanding) -> str:
+    """One refusal line; a held commit made later is named as possibly a copy to retire."""
+    head = f"  {r.sha[:_SHORT_SHA]} re-lands {r.original[:_SHORT_SHA]} from {r.ref} under a new id"
+    if not r.held_is_newer:
+        return f"{head}: merge {r.ref} instead ({r.subject})"
+    original = r.original[:_SHORT_SHA]
+    return (
+        f"{head}, but {original} was committed later: retire {r.ref} only if {original} "
+        f"was cherry-picked FROM {r.sha[:_SHORT_SHA]}; if {r.ref} is a rebased or rebuilt "
+        f"topic, merge {r.ref} instead ({r.subject})"
+    )
+
+
 def describe_relandings(reading: RelandReading) -> str:
     """One line per re-landed commit for a refusal; says when a window was capped."""
-    lines = [
-        f"  {r.sha[:_SHORT_SHA]} re-lands {r.original[:_SHORT_SHA]} from {r.ref} "
-        f"under a new id: merge {r.ref} instead ({r.subject})"
-        for r in reading.relandings[:_LISTED]
-    ]
+    lines = [_describe(r) for r in reading.relandings[:_LISTED]]
     hidden = len(reading.relandings) - _LISTED
     if hidden > 0:
         lines.append(f"  ... and {hidden} more")

@@ -218,7 +218,7 @@ class TestTheRefusalRoutesToWhoeverIsReading:
 
     def test_it_names_the_command_that_removes_the_worktree(self) -> None:
         reason = reap_refusal_reason(_state(uncommitted_paths=("a.py",))) or ""
-        assert "git worktree remove --force" in reason
+        assert "git worktree remove <path>" in reason
 
     def test_it_gives_a_test_for_accounted_for_rather_than_the_phrase_alone(self) -> None:
         """ "If the work is accounted for" told the reader nothing checkable."""
@@ -229,6 +229,34 @@ class TestTheRefusalRoutesToWhoeverIsReading:
         """The rebase ambiguity is the real reason, and must survive the rewrite."""
         reason = reap_refusal_reason(_state(uncommitted_paths=("a.py",))) or ""
         assert "rebased or cherry-picked commit is not that" in reason
+
+
+class TestTheRefusalNamesTheSafeRoutesFirst:
+    """A refused dirty worktree is steered to commit-and-land or keep, never to discarding."""
+
+    def _reason(self) -> str:
+        return reap_refusal_reason(_state(uncommitted_paths=("a.py",))) or ""
+
+    def test_it_names_commit_and_land_before_any_force_remove(self) -> None:
+        reason = self._reason()
+        assert "Inspect the listed paths" in reason
+        assert "commit it on the worktree's branch, push, and merge" in reason
+        assert "--force" not in reason
+
+    def test_it_names_clearing_leftovers_with_rm_in_a_separate_command(self) -> None:
+        reason = self._reason()
+        assert "`rm` in a separate command" in reason
+        assert "at most 150 paths" in reason
+
+    def test_the_refusal_names_the_agent_route_not_a_human_decider(self) -> None:
+        reason = self._reason()
+        assert "a plain `git worktree remove <path>`" in reason
+        assert "human" not in reason.lower()
+
+    def test_it_does_not_invite_the_reader_to_deal_with_each_path_and_remove(self) -> None:
+        lowered = self._reason().lower()
+        assert "agent or human" not in lowered
+        assert "deal with each" not in lowered
 
 
 class TestTheTwoRealShapesInThisRepo:

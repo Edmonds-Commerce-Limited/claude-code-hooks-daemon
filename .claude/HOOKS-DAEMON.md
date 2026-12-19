@@ -1,10 +1,10 @@
 # Hooks Daemon - Active Configuration
 
-> Generated on 2026-12-15 (v3.80.1) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
+> Generated on 2026-12-19 (v3.80.6) by `generate-docs`. Regenerate: `bin/hooks-daemon generate-docs`
 
 ## Active Handlers
 
-### PreToolUse (91 handlers)
+### PreToolUse (92 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
@@ -45,6 +45,7 @@
 | 20 | merge_to_main_approval | BLOCKING | Deny a merge into the main checkout's default branch while the key is on |
 | 21 | host_seat_lane_guard | BLOCKING | Refuse a host-duty seat's test, build, lint or QA command |
 | 21 | pip_break_system | BLOCKING | Block pip install --break-system-packages commands |
+| 21 | seat_terminal_wait_guard | BLOCKING | Deny EnterPlanMode while a teamchat seat is connected |
 | 22 | host_command_guard | BLOCKING | Deny the four commands of owner ruling A6 that reach past the project |
 | 22 | sudo_pip | BLOCKING | Block sudo pip install commands |
 | 23 | ask_user_question_blocker | BLOCKING | Allow AskUserQuestion only when every question is prefix-justified |
@@ -197,11 +198,12 @@
 | 57 | standing_authorisations | ADVISORY | Inject the authorisations a project has recorded in its config |
 | 58 | daemon_upgrade_detector | ADVISORY | Advise when the INSTALLED daemon version has changed underneath this process |
 
-### PermissionRequest (1 handler)
+### PermissionRequest (2 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
 | 10 | auto_approve_reads | TERMINAL | Auto-approve read-only tool permission requests |
+| 20 | seat_permission_prompt_guard | TERMINAL | Deny a permission request while a teamchat seat is connected |
 
 ### Notification (1 handler)
 
@@ -272,11 +274,12 @@
 |----------|---------|----------|-------------|
 | 50 | worktree_remove | TERMINAL | Remove a worktree without loss, then delete its branch when proven merged |
 
-### PostToolUseFailure (1 handler)
+### PostToolUseFailure (2 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
 | 10 | agent_terminated_early_failure_detector | ADVISORY | PostToolUseFailure advisory: surfaces a foreground Agent/Task dispatch killed by a harness usage limit |
+| 20 | branch_reject_dispatch_releaser | NON-TERMINAL | Release a review dispatch record when its Agent call failed before any agent ran |
 
 ### StopFailure (1 handler)
 
@@ -294,7 +297,7 @@
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
-| 8 | ReleaseBlockerHandler | BLOCKING | Blocks Stop event while a release is in flight |
+| 8 | ReleaseBlockerHandler | BLOCKING | Blocks Stop event while a release past its version bump is in flight |
 | 24 | DaemonRestartVerifierHandler | ADVISORY | Advise verifying the daemon restarts before a commit, in this repo |
 | 41 | EnforceLlmQaHandler | BLOCKING | Block run_all.sh and direct LLM agents to llm_qa.py |
 | 51 | PlanDoneRequiresHoldingAreaHandler | BLOCKING | Deny a Complete flip whose Success Criteria never mention the holding area |

@@ -40,7 +40,7 @@ def _worktree(tmp_path: Path, ignore: str) -> Path:
     _git(main, "worktree", "add", "-q", "-b", "wt", str(wt))
     entry = wt / "untracked" / "scratch" / "s-x" / "entry"
     entry.mkdir(parents=True)
-    (entry / "a.txt").write_text("scratch")
+    (entry / "a.log").write_text("scratch")
     return wt
 
 
@@ -85,7 +85,7 @@ class TestScratchOnlyWorktree:
         assert _disposable(worktree, now=time.time()) is False
         result = _run(worktree, tmp_path, now=time.time())
         assert result.deleted is False
-        assert (worktree / "untracked" / "scratch" / "s-x" / "entry" / "a.txt").exists()
+        assert (worktree / "untracked" / "scratch" / "s-x" / "entry" / "a.log").exists()
 
     def test_only_a_fresh_ctime_keeps(self, worktree: Path) -> None:
         """A copy that restored old mtimes is not expired: the sweep's clock reads the ctime."""

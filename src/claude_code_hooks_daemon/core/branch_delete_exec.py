@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from enum import Enum
 from pathlib import Path
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
@@ -24,6 +25,48 @@ from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.remote_refs import remote_git_env
 
 logger = logging.getLogger(__name__)
+
+
+_GIT_REFUSED_TEXT = "git refused the remote delete"
+
+#: Lower-case stderr fragments of a git push that had no usable credential.
+_AUTH_MARKERS = (
+    "could not read username",
+    "could not read password",
+    "authentication failed",
+    "permission denied (publickey",
+    "terminal prompts disabled",
+)
+
+AUTH_FAILED_TEXT = (
+    "authentication failed: git has no credential for this remote, so nothing was "
+    "deleted and the proof was not refused. Configure a credential helper (for example "
+    "`git config --local credential.helper '!gh auth git-credential'`) or switch to an "
+    "ssh remote, then run the command again"
+)
+
+
+class PushFailureKind(Enum):
+    """Why a remote delete push failed after the proof had accepted the branch."""
+
+    REFUSED = "refused"
+    AUTHENTICATION = "authentication"
+
+
+class PushRefusal(str):
+    """A skip line for a delete whose push failed; ``kind`` says how.
+
+    A ``str`` so every caller that lists skip lines keeps working, and typed so a
+    reader routes on the kind instead of on the wording: such a branch passed the
+    proof, so the voted route does not apply to it.
+    """
+
+    kind: PushFailureKind
+
+    def __new__(cls, text: str, kind: PushFailureKind) -> PushRefusal:
+        obj = super().__new__(cls, text)
+        obj.kind = kind
+        return obj
 
 
 def _budget() -> float:
@@ -119,8 +162,16 @@ def push_leased_deletes(
             outcomes[name] = "-" if flag == "-" else summary or flag
     gone = [name for name in tips if outcomes.get(name) == "-"]
     detail = result.stderr.strip() or f"git push exited {result.returncode}"
-    refused = [
-        f"{remote}/{name}: git refused the remote delete: {outcomes.get(name) or detail}"
+    unauthenticated = any(marker in result.stderr.lower() for marker in _AUTH_MARKERS)
+    refused: list[str] = [
+        (
+            PushRefusal(f"{remote}/{name}: {AUTH_FAILED_TEXT}", PushFailureKind.AUTHENTICATION)
+            if unauthenticated and name not in outcomes
+            else PushRefusal(
+                f"{remote}/{name}: {_GIT_REFUSED_TEXT}: {outcomes.get(name) or detail}",
+                PushFailureKind.REFUSED,
+            )
+        )
         for name in tips
         if name not in gone
     ]

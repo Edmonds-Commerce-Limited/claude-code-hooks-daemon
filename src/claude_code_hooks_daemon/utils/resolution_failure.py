@@ -67,6 +67,15 @@ class UncertainReadRootError(ResolutionFailedError):
         self.token = token
 
 
+class ReadRootDeadlineError(UncertainReadRootError):
+    """The recursive-read search ran out of its own time before every root was placed.
+
+    A subclass, so a caller that treats every uncertain root alike still does;
+    the secret guard takes it as its deadline route (Plan 00664 2a, RR-10a),
+    where a literal protected path is still denied and anything else warns.
+    """
+
+
 class UnscannedWordError(LinkUnresolvedError):
     """A relative word read after a move the guard could not place; the caller must deny.
 
