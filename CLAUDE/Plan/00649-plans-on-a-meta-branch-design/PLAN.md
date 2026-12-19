@@ -113,6 +113,24 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
 - [ ] ⬜ **Task 3.1**: Move every existing plan in this repository to `plans` (`storage: meta_branch`, the whole-directory mount, `plans carry`, the plan-path gate), only when the owner asks after the hybrid dogfood.
 - [ ] ⬜ **Task 3.2**: An opt-in upgrade step for other repos that install the daemon (hybrid or full).
 
+### Phase 4: Daemon config and metadata on the meta branch (planned; design reviewed later)
+
+Owner request via lts-ops, 2026-12-19, relayed by the coordinator. The daemon's own configuration and metadata live on the `plans` meta branch, beside the plans, and are read the same whatever branch the code checkout has out.
+
+- [ ] ⬜ **Task 4.1**: Design: which config and which metadata move (daemon config; the branch ledger; park and keep records), how a checkout on any branch reads them through the meta worktree, and how a write reaches them under the `plans` lock. Written into DESIGN.md.
+- [ ] ⬜ **Task 4.2**: Independent review of the Task 4.1 design before any code.
+- [ ] ⬜ **Task 4.3**: Build behind the same reversible switch and losslessness check as the rollout stages (Phase 5); it ships through those stages, never ahead of them.
+
+### Phase 5: Staged rollout (owner, 2026-12-19)
+
+Each stage has a **reversible switch**: turning it off restores the previous storage with nothing lost. Each stage also has a **before/after losslessness check**, run before the switch and after it: every plan is present exactly once across the two stores, with no content lost (each plan's files byte-identical to the before snapshot, plus only what was written since). A stage starts only when the previous stage's check has passed and its dogfood findings are answered.
+
+- [ ] ⬜ **Task 5.1**: The losslessness check as a daemon verb, with tests: snapshot the plan set (number, path, content hash per file) and compare a later snapshot, naming any plan missing, duplicated or changed.
+- [ ] ⬜ **Task 5.2**: The reversible switch, with tests: switching off (`storage` back to `tree`) leaves every plan readable in the code tree, including plans created on `plans` while it was on.
+- [ ] ⬜ **Task 5.3**: Stage 1, this repository only. Switch on after v3.80.8 (Task 2.3's live steps), run the losslessness check before and after, then the Task 2.5 dogfood across our three seats. Record what breaks.
+- [ ] ⬜ **Task 5.4**: Stage 2, a pilot in one lts-ops repository: the switch, the check before and after, and a dogfood period, with the findings recorded.
+- [ ] ⬜ **Task 5.5**: Stage 3, the estate, one repository at a time, each with the switch and the check before and after. The next repository starts only when the previous one's check has passed.
+
 ## Success Criteria
 
 - [ ] `DESIGN.md` covers every item in Goals, and each claim about git behaviour cites the scratch-repository trial that showed it.
@@ -129,4 +147,5 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
 
 - **2026-12-08**, teamchat, hooks-daemon questions room, about this plan: "YES get it done". Under that instruction owner questions 1 to 6 and 8 in DESIGN.md are settled as their recommended answers; the owner may overrule any of them. Question 7 (a GitHub server-side rule on `plans`) stays open as a repository-admin step for the owner.
 - **2026-12-08 11:44Z**, same room: "i want this planning branch stuff up and runnign adn actively dog fooded in this repo as well - ASAP . Keep it lossless for now - (i.e dont delete the planning in the main branch) start using hte new system for new plans and lets see how it goes." Phase 2 is therefore the hybrid build (new plans on `plans`, existing plans untouched on `main`), and moving existing plans is deferred to Phase 3.
+- **2026-12-19 14:18Z**, relayed verbatim by the coordinator: "this needs rolling out carefully to ensure its robust, but I really think it can make a huge difference and solve some major problems". Hence Phase 5: three stages, each with a reversible switch and a before/after losslessness check. Also the same day, via lts-ops: daemon config and daemon metadata on the meta branch (Phase 4).
 - Engineering calls by the coordinator on round-3 findings 5 and 6: the orphan branch is created with `git commit-tree` and `git update-ref` (no minimum git version), and a stale `Plan-Commit` gets a warning from the `commit-msg` hook, never a block.
