@@ -11,4 +11,4 @@ A branch checked out in a worktree is still proven only by the default or a decl
 
 The state `park-carried` is gone from the branch inventory and the sweep report: such a branch is merged. The pair-facts cache moves to version 7, so the first run after upgrading re-reads every branch once.
 
-An agent branch whose first commit is `--allow-empty` is still protected while a ledger entry (active-wip) names it or an agent is working in it.
+An agent branch whose first commit is `--allow-empty` is still protected while a ledger entry (active-wip) names it or an agent is working in it. The unstarted grace (`branches.unstarted_grace_hours`) covers it too, with or without a ledger entry: a brand-new branch whose only commits are empty is open work, not offered for deletion by preflight, `branch-sweep --clean` or the merged pool, and reads as merged once the grace window has passed.

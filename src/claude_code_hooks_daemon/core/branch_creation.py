@@ -73,6 +73,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     read_park_records,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
+    CREATED_SUBJECT,
     ReflogEntry,
     created_at,
     creation_time,
@@ -737,6 +738,7 @@ def _empty_topped_refnames(
     refs: list[_Ref],
     default: str | None,
     merged: set[str],
+    reflog_cache: _Reflogs,
 ) -> set[str]:
     """Unmerged refs whose only commits beyond a merge target are empty-tree commits.
 
@@ -744,21 +746,53 @@ def _empty_topped_refnames(
     branch (a park marker is one) hold nothing, so a ref whose remaining tip is an ancestor
     of the default, or of a pushed integration line, is merged and the decision deletes it.
     Offline: the targets are the remote-tracking and local refs already listed. The range
-    is walked only for a tip that is itself empty (:func:`empty_top_run`).
+    is walked only for a tip that is itself empty (:func:`empty_top_run`). A local branch
+    still inside the unstarted grace is open work about to start, not held here
+    (:func:`empty_started_base`).
     """
     targets = [*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)]
     if not targets:
         return set()
-    held: set[str] = set()
+    held: dict[str, str] = {}
     for ref in work_refs:
         if ref.refname in merged:
             continue
         for target in targets:
             top = empty_top_run(repo, ref.tip, target, timeout=Timeout.GIT_CONTEXT)
             if top is not None and top.dropped and _is_ancestor(repo, top.effective_tip, target):
-                held.add(ref.refname)
+                held[ref.refname] = top.effective_tip
                 break
-    return held
+    return set(held) - _young_empty_started(repo, config, work_refs, held, reflog_cache)
+
+
+def _young_empty_started(
+    repo: Path,
+    config: BranchesConfig,
+    work_refs: list[_Ref],
+    held: Mapping[str, str],
+    reflog_cache: _Reflogs,
+) -> set[str]:
+    """The local ``held`` refs created at their base and still inside the unstarted grace.
+
+    ``held`` maps a ref to the target tip its empty commits sit on.
+    """
+    local = {ref.name: ref for ref in work_refs if ref.local and ref.refname in held}
+    names = sorted(local)
+    if not names:
+        return set()
+    reflogs = reflog_cache.read(names)
+    common = read_common_dir(repo, timeout=branch_metadata_timeout())
+    young = unstarted_names(
+        names,
+        reflogs,
+        now=time.time(),
+        grace_seconds=config.unstarted_grace_hours * 3600,
+        fallback_created=lambda name: creation_time(
+            name, local[name].committed, worktrees=None, common_dir=common
+        ),
+        empty_base={name: held[local[name].refname] for name in names},
+    )
+    return {local[name].refname for name in young}
 
 
 def _proven_refnames(
@@ -1238,9 +1272,6 @@ def _standing_blocks(repo: Path, default: str | None) -> frozenset[str]:
     return standing
 
 
-_CREATED_SUBJECT = "branch: Created from "
-
-
 def _monotonic() -> float:
     """The clock the stub budget runs on (a seam for tests)."""
     return time.monotonic()
@@ -1370,7 +1401,7 @@ def _made_nothing(ref: _Ref, entries: tuple[ReflogEntry, ...]) -> bool:
     return (
         bool(entries)
         and not made_commits(entries)
-        and entries[-1].subject.startswith(_CREATED_SUBJECT)
+        and entries[-1].subject.startswith(CREATED_SUBJECT)
         and bool(entries[-1].sha)
         and entries[-1].sha == ref.tip
     )
@@ -1455,7 +1486,9 @@ def _pool_groups(
     started = _verdict_start() if verdict_started is None else verdict_started
     stubs = _stub_refnames(repo, config, refs, work_refs, merged, kept, reflog_cache, started)
     work_refs = [ref for ref in work_refs if ref.refname not in stubs]
-    merged = merged | _empty_topped_refnames(repo, config, work_refs, refs, default, merged)
+    merged = merged | _empty_topped_refnames(
+        repo, config, work_refs, refs, default, merged, reflog_cache
+    )
     return _work_groups(work_refs, merged, labels)
 
 

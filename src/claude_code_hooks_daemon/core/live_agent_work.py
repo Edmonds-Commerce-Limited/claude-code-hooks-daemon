@@ -46,6 +46,7 @@ from claude_code_hooks_daemon.core.agent_ownership import (
 from claude_code_hooks_daemon.core.branch_reflog import (
     Unstarted,
     creation_time,
+    empty_started_base,
     judge_branch,
     parse_reflogs,
     read_common_dir,
@@ -251,6 +252,15 @@ def default_sources(
             for held in defaults
         )
 
+    def empty_base(name: str) -> str | None:
+        """The target tip a branch of only empty-tree commits rests on, else None."""
+        _defaults, every_target = target_tips()
+        timeout = branch_metadata_timeout()
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", timeout=timeout)
+        if tip.returncode != 0:
+            return None
+        return empty_started_base(repo, tip.stdout.strip(), every_target, timeout=timeout)
+
     def unstarted(name: str) -> bool:
         # A branch the default has moved past holds nothing new (#752), so it is not
         # held for the whole unstarted grace; it keeps only the just-started floor, so
@@ -275,6 +285,7 @@ def default_sources(
             fallback_created=lambda branch: creation_time(
                 branch, committed, worktrees=None, common_dir=common
             ),
+            empty_base=empty_base(name),
         )
         return found == Unstarted.YES
 

@@ -79,6 +79,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
     Unstarted,
     creation_time,
+    empty_started_base,
     judge_branch,
     parse_reflogs,
     read_common_dir,
@@ -1547,12 +1548,14 @@ def _unstarted_verdict(
     A branch made at the default (or a line) tip is an ancestor of it until its first
     commit, so ancestry reads it as merged: it counted in the merged pool and the
     sweep deleted it. It is open work when no reflog entry made a commit of its own
-    and it is younger than ``unstarted_grace_hours``. With no reflog (or one git
+    and it is younger than ``unstarted_grace_hours``. A branch whose only commits are
+    empty-tree ones reads the same way (:func:`empty_started_base`). With no reflog (or one git
     could not read) the age is the worktree's creation, else the loose ref file's
     time, else the tip commit's date, so a broken reflog never holds a branch for
     good. A spent budget leaves it UNCLASSIFIED with the budget's reason.
     """
-    if not sits_at_a_target_tip(row.sha, context.target_tips):
+    empty_base = empty_started_base(run.repo, row.sha, context.target_tips, timeout=_GIT_TIMEOUT)
+    if not (sits_at_a_target_tip(row.sha, context.target_tips) or empty_base is not None):
         return None
     name = row.refname.removeprefix(_HEADS)
     batch = run.reflogs(_merged_local_names(context))
@@ -1567,16 +1570,23 @@ def _unstarted_verdict(
             common_dir=run.common_dir(),
         )
 
+    entries = batch.entries
+    if empty_base is not None and (entries is None or name not in entries):
+        # Ancestry did not list this branch (its empty commits sit above the target), so
+        # the pass's one reflog read did not ask for it.
+        own = parse_reflogs(run_git(run.repo, *reflogs_args([name]), timeout=_GIT_TIMEOUT))
+        entries = None if own is None else {**(entries or {}), **own}
     found = judge_branch(
         name,
-        batch.entries,
+        entries,
         now=context.moment,
         grace_seconds=run.config.unstarted_grace_hours * 3600,
         fallback_created=created,
+        empty_base=empty_base,
     )
     if found == Unstarted.NO:
         return None
-    reason = _UNREADABLE_REASON if batch.entries is None else _UNSTARTED_REASON
+    reason = _UNREADABLE_REASON if entries is None else _UNSTARTED_REASON
     return _Verdict(
         BranchState.LIVE, ahead=merged.ahead, lines=merged.lines, reason=reason, unstarted=True
     )
