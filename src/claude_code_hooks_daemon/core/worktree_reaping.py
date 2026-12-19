@@ -261,8 +261,21 @@ class LandedProof:
     targets: tuple[str, ...]
 
 
-#: The proof for a branch name, or None when nothing proves it.
-LandedFn = Callable[[str], "LandedProof | None"]
+@dataclass(frozen=True)
+class CommitVerdict:
+    """What the delete decision found when it did NOT prove a branch's commits landed.
+
+    Attributes:
+        reason: The one sentence that says why the commits keep the worktree; empty when a
+            proof exists and a keep rule (not the commits) refuses.
+    """
+
+    reason: str
+
+
+#: The proof for a branch name, or the decision's reason when it has none, or None when the
+#: decision could not be read.
+LandedFn = Callable[[str], "LandedProof | CommitVerdict | None"]
 
 #: The proof for a commit of a worktree with no branch, or None when nothing proves it.
 LandedTipFn = Callable[[str], "LandedProof | None"]
@@ -453,7 +466,7 @@ def landed_proof_fn(
     refusals = standard_refusals(repo_root, remote=branches.remote)
     read_live = live_heads_fn if live_heads_fn is not None else LiveReads(repo_root)
 
-    def landed(branch: str) -> LandedProof | None:
+    def landed(branch: str) -> LandedProof | CommitVerdict | None:
         decision: DeleteDecision | None = None
         # A repository with no remote has no live default to read: the decision then
         # proves against the local default itself.
@@ -481,7 +494,14 @@ def landed_proof_fn(
                     "unproven and the worktree is kept; an unread proof never clears a reap"
                 ),
             )
-        if decision is None or not decision.allowed or decision.proof is None or not decision.tip:
+        if decision is None:
+            return None
+        if decision.proof_blocked:
+            return CommitVerdict("")
+        if not decision.allowed:
+            reason = describe_unproven(repo_root, decision)
+            return CommitVerdict(reason) if reason else None
+        if decision.proof is None or not decision.tip:
             return None
         return LandedProof(
             tier=decision.proof,
@@ -495,6 +515,31 @@ def landed_proof_fn(
         )
 
     return landed
+
+
+#: The most remaining commits a keep reason lists before it says how many more there are.
+REMAINING_LISTED: Final[int] = 5
+
+
+def describe_unproven(repo_root: Path, decision: DeleteDecision) -> str:
+    """The keep reason for a branch the decision did not prove: held elsewhere, or what remains.
+
+    Empty when the decision carries neither (the caller then falls back to its own counts).
+    """
+    if decision.held_by:
+        return decision.refusal or ""
+    if not decision.remaining:
+        return ""
+    lines = []
+    for sha in decision.remaining[:REMAINING_LISTED]:
+        done = run_git(repo_root, "log", "-1", "--format=%h %s", sha)
+        lines.append(done.stdout.strip() if done.returncode == 0 else sha[:_SHORT_SHA])
+    more = len(decision.remaining) - len(lines)
+    tail = f" (and {more} more)" if more > 0 else ""
+    return (
+        f"{len(decision.remaining)} commit(s) remain on {decision.name} that the default "
+        f"and every live holder lack: {'; '.join(lines)}{tail}"
+    )
 
 
 @dataclass(frozen=True)
@@ -550,6 +595,8 @@ class WorktreeState:
     side: WorktreeSide = WorktreeSide.LIVE
     #: `delete-branch`'s proof for the branch, read only when commits are ahead.
     landed: LandedProof | None = None
+    #: The delete decision's words when it did not prove the branch (see :class:`CommitVerdict`).
+    commit_verdict: CommitVerdict | None = None
     #: For a detached worktree, the newest commit only its HEAD reflog holds (#677): ""
     #: when none, None when the reflog could not be read. Read only when detached.
     reflog_unheld: str | None = ""
@@ -597,6 +644,10 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
                 "proves its commits are merged",
             )
         )
+    elif state.commit_verdict is not None and not proven:
+        # The delete decision's own words: one problem, not two raw counts.
+        if state.commit_verdict.reason:
+            problems.append(Problem(KeepReason.UNMERGED, state.commit_verdict.reason))
     elif state.commits_ahead_of_base != 0 and not proven:
         problems.append(
             Problem(
@@ -607,7 +658,12 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
             )
         )
 
-    if state.unlanded_patches != 0 and not proven and not state.base_unread:
+    if (
+        state.unlanded_patches != 0
+        and not proven
+        and not state.base_unread
+        and state.commit_verdict is None
+    ):
         problems.append(
             Problem(
                 KeepReason.UNMERGED,
@@ -971,9 +1027,14 @@ def collect_worktree_states(
         diverged = ahead != 0 or unlanded != 0
         tip = head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None
         landed: LandedProof | None = None
+        verdict: CommitVerdict | None = None
         if diverged and judged_base is not None:
             if entry.branch is not None and landed_fn is not None:
-                landed = landed_fn(entry.branch)
+                answer = landed_fn(entry.branch)
+                if isinstance(answer, CommitVerdict):
+                    verdict = answer
+                else:
+                    landed = answer
             elif entry.branch is None and landed_tip_fn is not None and tip is not None:
                 landed = landed_tip_fn(tip)
         states.append(
@@ -996,6 +1057,7 @@ def collect_worktree_states(
                     else ""
                 ),
                 landed=landed,
+                commit_verdict=verdict,
                 base_unread=judged_base is None,
             )
         )

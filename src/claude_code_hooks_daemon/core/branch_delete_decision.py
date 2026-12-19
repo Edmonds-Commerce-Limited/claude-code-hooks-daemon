@@ -96,6 +96,13 @@ class DeleteDecision:
             at its top dropped (``tip`` itself when there are none). The delete still
             removes the ref at ``tip``. None for a verdict made before a tip was read.
         empties_dropped: Those empty-tree commits, newest first.
+        remaining: For an unproven refusal, the commits of the effective tip that the
+            default lacks, newest first; empty when the work is held elsewhere.
+        held_by: For an unproven refusal, the refs that hold the work elsewhere (a
+            ``superseded`` search or an ordinary holder) that Q33 forbids as proof of a
+            checked-out branch; wording only, never a proof.
+        proof_blocked: True when a proof was found but a keep rule (a live, locked or
+            unclean worktree) still refuses: the commits are not the problem.
     """
 
     name: str
@@ -111,6 +118,9 @@ class DeleteDecision:
     holder_anchors: Mapping[str, str] = field(default_factory=dict)
     effective_tip: str | None = None
     empties_dropped: tuple[str, ...] = ()
+    remaining: tuple[str, ...] = ()
+    held_by: tuple[str, ...] = ()
+    proof_blocked: bool = False
 
     def proof_detail(self) -> str:
         """The proof in words, naming the ref(s) that hold the work (for a log or a report)."""
@@ -378,6 +388,27 @@ def _refuse(name: str, why: str, tip: str | None = None) -> DeleteDecision:
     return DeleteDecision(name=name, allowed=False, tip=tip, refusal=why)
 
 
+def _blocked(name: str, why: str, tip: str) -> DeleteDecision:
+    """A refusal by a keep rule of a branch some proof already covers."""
+    return replace(_refuse(name, why, tip), proof_blocked=True)
+
+
+def _remaining_commits(repo: Path, tip: str, default_ref: str) -> tuple[str, ...]:
+    """The commits of ``tip`` the default lacks, newest first; empty when git cannot say."""
+    done = run_git(repo, "rev-list", tip, f"^{default_ref}", timeout=Timeout.GIT_CONTEXT)
+    return tuple(done.stdout.split()) if done.returncode == 0 else ()
+
+
+def _checked_out_wording(name: str, labels: Sequence[str]) -> str:
+    """Why a checked-out branch whose work is held elsewhere is still refused, and the route."""
+    return (
+        f"{name} is held elsewhere on {', '.join(labels)} but checked out here; only the "
+        "default or a pushed, declared integration line may prove a checked-out branch "
+        "(owner ruling Q33). Merge it into the default, or remove its worktree and then run "
+        "delete-branch, which accepts patch-equivalent holders once it is not checked out"
+    )
+
+
 def decide_deletions(
     repo: Path,
     config: BranchesConfig,
@@ -593,19 +624,22 @@ def _decide_one(
         found = _holder(
             repo, config, name, judged, scope, prefix, batch, tracking, live_tips, lines=lines
         )
-        if (
-            found is None
-            and checked_out
-            and _holder(repo, config, name, judged, scope, prefix, batch, tracking, live_tips)
-            is not None
-        ):
+        ordinary = (
+            _holder(repo, config, name, judged, scope, prefix, batch, tracking, live_tips)
+            if found is None and checked_out
+            else None
+        )
+        if ordinary is not None:
             # Searched again only to word the refusal: an ordinary branch holds it.
             return finish(
-                _refuse(
-                    name,
-                    f"{name} is checked out; only the default or a pushed, declared "
-                    "integration line may prove it",
-                    tip,
+                replace(
+                    _refuse(
+                        name,
+                        f"{name} is checked out; only the default or a pushed, declared "
+                        "integration line may prove it",
+                        tip,
+                    ),
+                    held_by=(f"{config.remote}/{ordinary}",),
                 )
             )
         if found is not None:
@@ -676,29 +710,89 @@ def _decide_one(
                 deadline,
                 clock,
             )
-        return finish(
-            DeleteDecision(
-                name=name,
-                allowed=False,
-                tip=tip,
-                refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
-                unproven=True,
-            )
+        unproven = DeleteDecision(
+            name=name,
+            allowed=False,
+            tip=tip,
+            refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
+            unproven=True,
         )
+        if name in held_names and until_merged is None:
+            # Wording only, and the verdict stays a refusal: Q33 lets no holder prove it.
+            labels = _held_labels(
+                repo,
+                config,
+                name,
+                judged,
+                default_ref,
+                tracking,
+                live_tips,
+                scope,
+                default_fresh,
+                deadline,
+                clock,
+            )
+            if labels:
+                unproven = replace(
+                    unproven, refusal=_checked_out_wording(name, labels), held_by=labels
+                )
+        if not unproven.held_by:
+            unproven = replace(unproven, remaining=_remaining_commits(repo, judged, default_ref))
+        return finish(unproven)
 
     if scope is Scope.REMOTE or ignore_checkouts or name not in checkouts:
         return finish(DeleteDecision(name, True, proof, holder, holder_tip, tip))
     path, is_main, kept = checkouts[name]
     if is_main:
-        return finish(_refuse(name, f"{name} is checked out in the main checkout", tip))
+        return finish(_blocked(name, f"{name} is checked out in the main checkout", tip))
     if kept:
-        return finish(_refuse(name, f"its worktree {path} is locked or prunable", tip))
+        return finish(_blocked(name, f"its worktree {path} is locked or prunable", tip))
     live = live_check(name, path)
     if live is not None:
-        return finish(_refuse(name, f"its worktree {path} is live: {live}", tip))
+        return finish(_blocked(name, f"its worktree {path} is live: {live}", tip))
     if not _tree_is_clean(path):
-        return finish(_refuse(name, f"its worktree {path} is not clean", tip))
+        return finish(_blocked(name, f"its worktree {path} is not clean", tip))
     return finish(DeleteDecision(name, True, proof, holder, holder_tip, tip, checkout=path))
+
+
+def _held_labels(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    default_ref: str,
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str] | None,
+    scope: Scope,
+    default_fresh: bool,
+    deadline: float,
+    clock: Callable[[], float],
+) -> tuple[str, ...]:
+    """The refs holding all of a checked-out branch's work as patch-equivalents (wording only)."""
+    if live_tips is None or not default_fresh or scope is not Scope.LOCAL:
+        return ()
+    try:
+        # No tag read: wording must not add a second remote read to a run that makes one.
+        held = _superseded(
+            repo,
+            config,
+            name,
+            tip,
+            default_ref,
+            (),
+            tracking,
+            live_tips,
+            scope,
+            deadline,
+            clock,
+            with_tags=False,
+        )
+    except SupersededOutOfTime as exc:
+        log_and_continue(
+            logger, exc, reason=f"no time left to name where {name}'s work is held; unworded"
+        )
+        return ()
+    return held.labels if held is not None else ()
 
 
 def _holder(
@@ -959,6 +1053,8 @@ def _superseded(
     scope: Scope,
     deadline: float,
     clock: Callable[[], float],
+    *,
+    with_tags: bool = True,
 ) -> _Held | None:
     """The surviving refs holding all of ``name``'s work as patch-equivalents, or None.
 
@@ -992,7 +1088,18 @@ def _superseded(
     """
     with git_deadline(deadline, clock):
         held = _search_holders(
-            repo, config, name, tip, default_ref, batch, tracking, live_tips, scope, clock, deadline
+            repo,
+            config,
+            name,
+            tip,
+            default_ref,
+            batch,
+            tracking,
+            live_tips,
+            scope,
+            clock,
+            deadline,
+            with_tags=with_tags,
         )
     if held is None and clock() >= deadline:
         raise SupersededOutOfTime
@@ -1011,6 +1118,8 @@ def _search_holders(
     scope: Scope,
     clock: Callable[[], float],
     deadline: float,
+    *,
+    with_tags: bool = True,
 ) -> _Held | None:
     """:func:`_superseded`'s search; the caller bounds it with a git deadline."""
     unique = _rev_list(repo, "--no-merges", tip, f"^{default_ref}")
@@ -1030,7 +1139,7 @@ def _search_holders(
         (f"{prefix}{h}", f"{config.remote}/{h}", h) for h in names
     ]
     # A tag is never re-read live before a remote delete, so only a local delete counts one.
-    tags = read_live_tags(repo, config.remote) if scope is Scope.LOCAL else None
+    tags = read_live_tags(repo, config.remote) if scope is Scope.LOCAL and with_tags else None
     if tags is not None:
         local = _local_tags(repo)
         candidates += [
