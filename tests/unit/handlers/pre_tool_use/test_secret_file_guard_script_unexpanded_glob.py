@@ -71,6 +71,8 @@ def _write(root: Path, cwd: Path, body: str) -> Decision:
         "tool_name": "Write",
         "tool_input": {"file_path": str(root / "scripts" / "x.bash"), "content": _SHEBANG + body},
         "cwd": str(cwd),
+        # Its own transcript, so a deny here never marks the rule disclosed for another test.
+        "transcript_path": str(root.parent / "transcript.jsonl"),
     }
     if not handler.matches(hook_input):
         return Decision.ALLOW

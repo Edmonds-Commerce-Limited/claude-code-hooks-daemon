@@ -85,6 +85,26 @@ class TestAStoppedWalkIsReportedNotMatched:
         assert found is None
         assert stopped == ["the walk passed its directory cap"]
 
+    def test_a_stop_that_is_not_for_time_or_size_still_fails_closed(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (project / "tree" / "v").symlink_to(project / _GLOB)
+
+        def unreadable(_link: str) -> link_reach._Kind:
+            raise link_reach._Stopped("a link whose target cannot be stat-ed")
+
+        monkeypatch.setattr(link_reach, "_kind", unreadable)
+        stopped: list[str] = []
+        found = reached_through_links(
+            str(project / "tree"), LinkFollow.ALL, _index(project), on_stopped=stopped.append
+        )
+        assert found == _GLOB
+        assert stopped == []
+
+    def test_a_root_holding_a_nul_byte_raises(self, project: Path) -> None:
+        with pytest.raises(ValueError):
+            reached_through_links(str(project / "tr\0ee"), LinkFollow.ALL, _index(project))
+
     @pytest.mark.usefixtures("spent")
     def test_without_a_listener_a_stopped_walk_still_fails_closed(self, project: Path) -> None:
         found = reached_through_links(str(project / "tree"), LinkFollow.ALL, _index(project))

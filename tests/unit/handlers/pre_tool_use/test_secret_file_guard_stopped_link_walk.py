@@ -72,6 +72,8 @@ def _judge(command: str, root: Path) -> tuple[Decision, str]:
         "tool_name": "Bash",
         "tool_input": {"command": command},
         "cwd": str(root),
+        # Its own transcript, so a deny here never marks the rule disclosed for another test.
+        "transcript_path": str(root.parent / "transcript.jsonl"),
     }
     if not handler.matches(hook_input):
         return Decision.ALLOW, ""
