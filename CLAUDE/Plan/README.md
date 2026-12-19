@@ -10,6 +10,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00662: v3.80.0 release, Sunday checklist](00662-v3800-release-sunday-checklist/PLAN.md) - In Progress (rebase, regenerate notes, guide, config surface and dates before the held release runs)
 
+- [00667: branch reject prompt earlier reviews once](00667-branch-reject-prompt-earlier-reviews-once/PLAN.md) - In Progress (#880: the defender prompt names each earlier keep review once by reference and quotes each distinct reason once, within a stated bound, so a stack's prompts stop growing with every vote)
+
 - [00665: branch hygiene full solution](00665-branch-hygiene-full-solution/PLAN.md) - In Progress, High (owner direction: every branch and worktree hygiene gap inventoried with its status, testable acceptance for a complete solution, and three must-haves for v3.80.0: merged remote branches deleted with no backup, parking never publishes, a human-approval path for an accidentally published branch)
 
 - [00666: branch finished proof shared](00666-branch-finished-proof-shared/PLAN.md) - In Progress, High (#802/#812/#224 for v3.80.7: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, from the one delete decision, with empty-tree commits such as park markers dropped first)
