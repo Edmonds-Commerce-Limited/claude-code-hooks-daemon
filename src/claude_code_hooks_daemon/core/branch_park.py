@@ -722,6 +722,29 @@ class EmptyTop:
     dropped: tuple[str, ...]
 
 
+def _tip_may_be_empty(repo: Path, tip: str, timeout: float) -> bool | None:
+    """Whether ``tip``'s STORED commit has one parent and that parent's tree; None on failure.
+
+    The cheap gate before the range walk: a run of empties starts at the tip, so a tip
+    that is a merge, a root or a content commit has none. Two raw object reads, no
+    commit-graph, replace ref or graft involved.
+    """
+    stored = read_blobs(repo, [tip], timeout=timeout)
+    body = None if stored is None else stored.get(tip)
+    header = None if body is None else _stored_header(body)
+    if header is None:
+        return None
+    tree, parents = header
+    if len(parents) != 1:
+        return False
+    parent_stored = read_blobs(repo, [parents[0]], timeout=timeout)
+    parent_body = None if parent_stored is None else parent_stored.get(parents[0])
+    parent_header = None if parent_body is None else _stored_header(parent_body)
+    if parent_header is None:
+        return None
+    return parent_header[0] == tree
+
+
 def empty_top_run(
     repo: Path, tip: str, target: str, *, timeout: float = Timeout.GIT_CONTEXT
 ) -> EmptyTop | None:
@@ -731,7 +754,13 @@ def empty_top_run(
     stored objects (:func:`_walk_shape`); a merge or a root commit never is. Only a
     run that starts AT the tip counts, so an empty commit beneath real work is left
     where it is. The message plays no part: a park marker is one empty commit among others.
+    A tip that is not itself empty is answered without walking the range.
     """
+    may_be_empty = _tip_may_be_empty(repo, tip, timeout)
+    if may_be_empty is None:
+        return None
+    if not may_be_empty:
+        return EmptyTop(effective_tip=tip, dropped=())
     shape = _walk_shape(repo, target, tip, timeout)
     if shape is None:
         return None
