@@ -369,8 +369,14 @@ def run_sweep(
     evacuating: bool = False,
     resume_from: str | None = None,
     progress: SweepProgressFn | None = None,
+    ignore_container_live: bool = False,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
+
+    ``ignore_container_live`` drops the LIVE holds a session directory puts on its
+    children (a process working in the directory, a command naming it): an entry's own
+    liveness still holds it. Only ``scratch retire`` sets it, for the caller's own
+    session directory; every other hold of the directory still applies.
 
     The root comes from :func:`~claude_code_hooks_daemon.core.untracked_roots.resolve_sweep_root`,
     so a refused root (``untracked/repos``, a reference root, a ``"*"`` TTL) is
@@ -409,6 +415,7 @@ def run_sweep(
             classify_young_repos,
             evacuating,
             progress,
+            ignore_container_live,
         ),
         hash_budget or HashBudget(),
         None,
@@ -431,6 +438,7 @@ class _Context:
     classify_young_repos: bool = False
     evacuating: bool = False
     progress: SweepProgressFn | None = None
+    ignore_container_live: bool = False
 
 
 #: ``(root, entries judged, entries in all)``: see :class:`~.scratch_progress.SweepProgress`.
@@ -534,6 +542,7 @@ def _run(
                     inputs,
                     dependency_unknown
                     or (dependencies.deferred if row.name in dependencies.exposed else ""),
+                    live_holds=not ctx.ignore_container_live,
                 )
                 held = dataclasses.replace(held, identity=identity)
                 sub_root = dataclasses.replace(sweep_root, path=root / row.name, skip=(), notes=())
@@ -891,6 +900,8 @@ def _container_holds(
     parent: _Parent,
     inputs: LivenessInputs,
     dependency_unknown: str,
+    *,
+    live_holds: bool = True,
 ) -> _Container:
     """What holds every child of session directory ``name``, computed from the directory itself.
 
@@ -901,16 +912,17 @@ def _container_holds(
     session = root / name
     if keep_marker_present(session, root):
         holds.append((Verdict.KEPT, "the session directory holds a keep marker"))
-    holds.extend(
-        (Verdict.LIVE, reason)
-        for reason in session_hold_reasons(
-            resolved=parent.resolved_root / name,
-            relative=f"{parent.relative_root}/{name}" if parent.relative_root else None,
-            cwds=inputs.cwds,
-            commands=(*inputs.background.commands, *inputs.background.finished),
-            process_texts=inputs.process_texts,
+    if live_holds:
+        holds.extend(
+            (Verdict.LIVE, reason)
+            for reason in session_hold_reasons(
+                resolved=parent.resolved_root / name,
+                relative=f"{parent.relative_root}/{name}" if parent.relative_root else None,
+                cwds=inputs.cwds,
+                commands=(*inputs.background.commands, *inputs.background.finished),
+                process_texts=inputs.process_texts,
+            )
         )
-    )
     if parent.references.root_sites:
         holds.append((Verdict.REFERENCED, "a tracked file names the root above the session"))
     if name in parent.depended_on:

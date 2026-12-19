@@ -1,0 +1,129 @@
+"""`hooks-daemon scratch retire` (GitHub #858): the verb around ``retire_entries``.
+
+The verdicts and refusals are pinned in ``tests/unit/core/test_scratch_retire.py``; these
+tests cover the wiring: the parser, the session found by ``CLAUDE_CODE_SESSION_ID``, the
+printed line per entry and the exit code.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from tests.support.scratch_tree import build_git_project
+
+from claude_code_hooks_daemon.core.scratch_session import find_session_dir
+from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_new, cmd_scratch_retire
+
+_SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+_OTHER_SID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+_NOW = datetime(2026, 11, 21, 10, 0, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    project = build_git_project(tmp_path).project
+    (project / ".claude" / "hooks-daemon").mkdir(parents=True)
+    return project
+
+
+def _new(project: Path, name: str, sid: str = _SID) -> Path:
+    args = argparse.Namespace(
+        project_root=project, name=name, purpose=None, plan=None, ttl_hours=None
+    )
+    assert cmd_scratch_new(args, environ={"CLAUDE_CODE_SESSION_ID": sid}, cwd=project) == 0
+    session = find_session_dir(project / "untracked" / "scratch", sid)
+    assert session is not None
+    return session / name
+
+
+def _retire(
+    project: Path,
+    *entries: str,
+    dry_run: bool = False,
+    sid: str | None = _SID,
+) -> int:
+    args = argparse.Namespace(project_root=project, entries=list(entries), dry_run=dry_run)
+    environ = {} if sid is None else {"CLAUDE_CODE_SESSION_ID": sid}
+    return cmd_scratch_retire(
+        args, environ=environ, cwd=project, process_cwds=lambda: {1: Path("/elsewhere")}
+    )
+
+
+class TestParser:
+    def test_it_parses_entries_and_dry_run(self) -> None:
+        args = build_parser().parse_args(["scratch", "retire", "a", "b", "--dry-run"])
+        assert args.func is cmd_scratch_retire
+        assert (args.entries, args.dry_run) == (["a", "b"], True)
+
+    def test_dry_run_defaults_off_and_an_entry_is_required(self) -> None:
+        args = build_parser().parse_args(["scratch", "retire", "a"])
+        assert args.dry_run is False
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["scratch", "retire"])
+
+
+class TestRetire:
+    def test_it_deletes_a_finished_entry_prints_one_line_and_exits_zero(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        entry = _new(project, "probe")
+        (entry / "run.log").write_text("noise\n")
+        capsys.readouterr()
+        assert _retire(project, "probe") == 0
+        out = capsys.readouterr().out.strip().splitlines()
+        assert len(out) == 1
+        assert "probe" in out[0]
+        assert "retired" in out[0]
+        assert not entry.exists()
+
+    def test_a_refusal_is_named_and_the_exit_code_is_non_zero(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        good = _new(project, "good")
+        (good / "run.log").write_text("noise\n")
+        work = _new(project, "work")
+        (work / "draft.py").write_text("def unfinished():\n    return 42\n")
+        capsys.readouterr()
+        assert _retire(project, "work", "good") == 1
+        out = capsys.readouterr().out.strip().splitlines()
+        assert len(out) == 2
+        assert "work" in out[0]
+        assert "UNCERTAIN" in out[0]
+        assert "retired" in out[1]
+        assert work.exists()
+        assert not good.exists()
+
+    def test_dry_run_deletes_nothing_and_exits_zero(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        entry = _new(project, "probe")
+        (entry / "run.log").write_text("noise\n")
+        capsys.readouterr()
+        assert _retire(project, "probe", dry_run=True) == 0
+        assert "would retire" in capsys.readouterr().out
+        assert (entry / "run.log").exists()
+
+    def test_another_sessions_entry_is_refused(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _new(project, "mine")
+        theirs = _new(project, "theirs", sid=_OTHER_SID)
+        (theirs / "run.log").write_text("noise\n")
+        capsys.readouterr()
+        assert _retire(project, str(theirs)) == 1
+        assert (theirs / "run.log").exists()
+
+    def test_a_session_with_no_directory_is_refused(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _retire(project, "probe") == 1
+        assert "no session directory" in capsys.readouterr().err
+
+    def test_a_missing_session_id_is_refused(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert _retire(project, "probe", sid=None) == 1
+        assert "refused" in capsys.readouterr().err

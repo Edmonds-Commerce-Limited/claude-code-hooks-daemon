@@ -92,6 +92,10 @@ class ScratchSources:
     #: classification of the run starts its walk where the last APPLY pass was cut short
     #: (issue #617). Only the apply core records the next start. None: start at the beginning.
     walk_cursor: Any = None
+    #: ``scratch retire``: judge the caller's own session directory's entries now. The
+    #: minimum age and the session directory's LIVE holds are dropped; an entry's own
+    #: liveness and every other rung of the verdict still apply.
+    retiring: bool = False
 
     def with_shared_reading(self) -> ScratchSources:
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -224,7 +228,7 @@ class ScratchSources:
         inputs = LivenessInputs(
             cwds=reading.cwds,
             background=self.background(),
-            min_age_minutes=self.config.scratch.min_age_minutes,
+            min_age_minutes=0 if self.retiring else self.config.scratch.min_age_minutes,
             now=now,
             unreadable_pids=reading.unreadable,
             unreadable_own_pids=reading.unreadable_own,
@@ -249,6 +253,7 @@ class ScratchSources:
             evacuating=self.evacuating,
             resume_from=resume_from,
             progress=self.progress,
+            ignore_container_live=self.retiring,
         )
 
 
