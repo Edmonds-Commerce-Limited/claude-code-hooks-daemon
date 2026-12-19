@@ -62,10 +62,22 @@ Phase 1 is the slice .4 builds for v3.80.7 on `fix/391-stop-branch-noise`, and t
 - [ ] ⬜ **Task 1.0**: In Plan 00656, mark Task 2.5 partial (done for prompts and tools, not for Stop and SessionStart), with a pointer to this plan.
 - [ ] ⬜ **Task 1.7**: Tests: with 11 open branches and no change, a second Stop adds 0 branch characters, and a new branch or a pool change shows once. Measure again and record the after figures.
 
-### Phase 2: The same rule on prompt and tool events
+### Phase 2: The same rule on prompt and tool events (also v3.80.7, same pull request)
+
+Coordinator decision (2026-12-19): moved into the v3.80.7 slice, because prompt and tool-call noise is the largest share measured (lts-infra.2: about 2.7 KB of dormant-branch text before tool calls, about 1 KB of ladder on most prompts).
+
+- [ ] ⬜ **Task 2.0**: Find and fix why the prompt and tool-call ladder repeats although `LadderThrottle` (`core/branch_ladder.py`, Plan 00656 R5) should hold it. Hypotheses to test, in order:
+
+  - The throttle's ledger is the pool count plus every branch name in the pool, including other seats' short-lived agent branches. Any branch created or removed anywhere re-arms it. Evidence: this seat's own ladder flipped between 10 and 11 of 12 several times an hour, from branches it never touched.
+  - `SESSION_THROTTLE` is per daemon process, so every daemon restart re-arms it.
+  - The level wobbles at a threshold, so warn and strong alternate.
+
+  The fix keys the throttle on what the reader can act on (the level, and the seat's own branches), not on every name in the pool. A regression test churns another seat's branch and expects no new ladder.
 
 - [ ] ⬜ **Task 2.1**: The UserPromptSubmit `Branch hygiene: removed nothing` line and the PreToolUse pool and dormant-branch advisories follow the Phase 1 rule.
+
 - [ ] ⬜ **Task 2.2**: The repeated `The limit exists so work FINISHES` paragraph is given once per session; later block messages cite the rule ID instead of repeating it.
+
 - [ ] ⬜ **Task 2.3**: The parked-pool warning never repeats an unchanged count and named branch.
 
 ### Phase 3: The branch ledger (#391)
