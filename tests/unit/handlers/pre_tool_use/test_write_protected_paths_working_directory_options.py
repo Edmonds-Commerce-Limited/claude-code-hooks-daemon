@@ -85,6 +85,7 @@ class TestOperandsArePlacedUnderTheDirectory:
             "make --directory=qa clean record.toml",
             "make -C sub -C ../qa clean record.toml",
             "make clean qa/record.toml -C",
+            "make -C qa -- clean record.toml",
             "cd qa && go run x.go record.toml",
         ],
     )
@@ -116,6 +117,39 @@ class TestAnOptionTheToolDoesNotReadIsNoCover:
     )
     def test_refused(self, guard: WriteProtectedPathsHandler, root: Path, command: str) -> None:
         assert _decision(guard, root, command) == "deny"
+
+
+class TestADirectoryTheShellWouldExpandIsStillAnOperand:
+    """A `-C` value with a variable or `~` cannot be followed.
+
+    The command is then judged as without the option, exactly as on main.
+    """
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "make -C $D clean qa/record.toml",
+            "go -C ~ run x.go qa/record.toml",
+        ],
+    )
+    def test_refused(self, guard: WriteProtectedPathsHandler, root: Path, command: str) -> None:
+        assert _decision(guard, root, command) == "deny"
+
+
+class TestHowEachToolReadsItsOption:
+    """Shapes where the tool's own reading decides the directory."""
+
+    def test_make_reads_a_short_option_with_an_equals_sign_as_part_of_the_directory(
+        self, guard: WriteProtectedPathsHandler, root: Path
+    ) -> None:
+        """make's getopt reads `-C=qa` as the directory `=qa`, so `qa/` lies under it."""
+        assert _decision(guard, root, "make -C=qa clean qa/record.toml") == "allow"
+
+    def test_go_reads_only_the_first_working_directory_option(
+        self, guard: WriteProtectedPathsHandler, root: Path
+    ) -> None:
+        """The second `-C` is not read as a directory (go itself rejects a repeat)."""
+        assert _decision(guard, root, "go -C sub -C qa run x.go record.toml") == "allow"
 
 
 class TestOtherShapesAreUnchanged:
