@@ -937,6 +937,15 @@ def single_command_problem(command: str, program: str) -> str | None:
     return _not_simple_reason(text, _command_words(text), simple_commands(text), program)
 
 
+class GhDeleteAliasUnjudgeable(GhDeleteNotCanonical):
+    """A ``gh`` alias whose expansion cannot be read, so its words say nothing about a delete."""
+
+
+def _alias_refusal(reason: str) -> GhDeleteAliasUnjudgeable:
+    """The refusal for a ``gh`` alias that cannot be expanded."""
+    return GhDeleteAliasUnjudgeable(reason, "")
+
+
 def _non_canonical(reason: str, kind: str, verb: str) -> GhDeleteNotCanonical:
     """The refusal for a ref-deleting ``gh`` command that is not in its canonical form."""
     if kind == _PR_KIND:
@@ -1592,7 +1601,7 @@ def _expand_without_config(arguments: Sequence[str]) -> list[str] | None:
         GhDeleteNotCanonical: When the ``gh`` step's own words could delete a ref.
     """
     if any(_is_trigger_token(word) for word in arguments):
-        raise _non_canonical(_ALIAS_UNREAD_REASON, _SYNC_KIND, "")
+        raise _alias_refusal(_ALIAS_UNREAD_REASON)
     return None
 
 
@@ -1621,11 +1630,11 @@ def _expand_alias(command: str, arguments: Sequence[str]) -> list[str] | None:
     if value is None:
         return None
     if value.startswith("!"):
-        raise _non_canonical(_SHELL_ALIAS_REASON.format(name=name), _SYNC_KIND, "")
+        raise _alias_refusal(_SHELL_ALIAS_REASON.format(name=name))
     try:
         tokens = linear_shlex.split(value)
     except ValueError as exc:
-        raise _non_canonical(f"the alias `{name}` cannot be read ({exc})", _SYNC_KIND, "") from exc
+        raise _alias_refusal(f"the alias `{name}` cannot be read ({exc})") from exc
     rest = list(arguments[index + 1 :])
     used: set[int] = set()
 
@@ -1645,12 +1654,29 @@ def _is_trigger_token(word: str) -> bool:
     return lowered in _TRIGGER_WORDS or any(part in lowered for part in _TRIGGER_PARTS)
 
 
+_COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
+    r"delete|refs/heads|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
+    r"|\balias\b|\brepo\W+sync\b"
+    r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,]-\w*d"
+    r"|\bapi\s+(?:-\S+\s+)*[\"']?\$"
+    r"|(?:-X|--method)[\s=]*[\"']?\$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
-    """Whether ``command`` deletes a remote branch through ``gh``; a doubt counts as yes."""
+    """Whether ``command`` deletes a remote branch through ``gh``.
+
+    A command that cannot be read counts as a delete only when its text could carry a
+    ref delete: an HTTP ``DELETE`` method, a git refs path, ``--delete-branch`` or a
+    ``gh pr merge|close`` delete flag. Unreadable text with none of those is not one.
+    """
     try:
         return bool(gh_delete_routes(command, cwd))
-    except GhDeleteUnreadable:
+    except GhDeleteAliasUnjudgeable:
         return True
+    except GhDeleteUnreadable:
+        return _COULD_CARRY_REF_DELETE.search(command) is not None
 
 
 def pull_request_head(

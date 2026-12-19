@@ -266,13 +266,19 @@ def test_a_config_dir_set_inside_the_command_is_not_trusted(config_dir: Path) ->
     [
         "( gh pr merge 1 -d ) ; echo $'it\\'s'",
         "gh pr merge 1 -d; echo $'it\\'s'",
-        "echo $'it\\'s'; gh issue list",
     ],
 )
 def test_an_unsplittable_command_naming_gh_is_refused_as_not_judgeable(command: str) -> None:
     with pytest.raises(GhDeleteUnreadable, match="could not be split"):
         gh_delete_routes(command)
     assert names_a_gh_delete(command) is True
+
+
+def test_an_unsplittable_command_with_no_delete_marker_is_no_delete() -> None:
+    command = "echo $'it\\'s'; gh issue list"
+    with pytest.raises(GhDeleteUnreadable, match="could not be split"):
+        gh_delete_routes(command)
+    assert names_a_gh_delete(command) is False
 
 
 @pytest.mark.parametrize("command", ["echo $'it\\'s'", "echo it's", "ghost $'it\\'s'"])

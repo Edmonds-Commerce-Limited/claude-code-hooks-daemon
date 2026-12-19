@@ -4,7 +4,7 @@ import pytest
 
 from claude_code_hooks_daemon.core.gh_delete_routes import names_a_gh_delete
 
-_PROSE = 'printf \'%s\\n\' "the merge\'s head sha gh run list"'
+_PROSE = "printf '%s\\n' \"the merge's head sha gh run list\""
 
 _NOT_DELETES = [
     "printf '%s\\n' \"the merge's head sha gh run list\" | cat >/dev/null",
@@ -12,8 +12,9 @@ _NOT_DELETES = [
     "printf '%s\\n' \"the merge's head sha gh run list\" | cat",
     "printf '%s\\n' \"the merge head sha gh run list\" | cat >/dev/null",
     "printf '%s\\n' \"the merge's head sha run list\" | cat >/dev/null",
-    "gh issue create --repo o/r --title \"the branch's restart\" --body-file f.md",
-    "gh issue close 604 --comment \"the play's own copy\"",
+    'gh issue create --repo o/r --title "the branch\'s restart" --body-file f.md',
+    'gh issue close 604 --comment "the play\'s own copy"',
+    "gh api -X PATCH repos/a/b/issues/1 -f state=closed",
     "gh api 'repos/o/r/git/trees/abc?recursive=1' --jq "
     "'.truncated, (.tree[] | select(.path | test(\"^src/.*_(linux|windows)(_test)?\\\\.go$\")) | .path)'",
     "gh api repos/o/r/issues --jq '.[] | \"the default branch's name\"' >/dev/null; echo \"it's\"",
