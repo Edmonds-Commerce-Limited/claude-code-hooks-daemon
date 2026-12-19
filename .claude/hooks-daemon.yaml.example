@@ -1028,8 +1028,10 @@ handlers:
             enabled: false
           - id: commit-push-cadence
             enabled: false
-          # Unconfirmed expired-scratch cleanup through the archiving
-          # housekeeping step only (`housekeeping --run scratch-sweep-apply`).
+          # Unconfirmed expired-scratch cleanup: the deleting housekeeping step
+          # (`housekeeping --run scratch-sweep-apply`) runs without asking. The
+          # sweep is the safety net; seats still remove their own finished
+          # scratch directly with `rm`, never another seat's.
           - id: scratch-expired-cleanup
             enabled: false
           # Automatic upgrades to the latest published release, via the
