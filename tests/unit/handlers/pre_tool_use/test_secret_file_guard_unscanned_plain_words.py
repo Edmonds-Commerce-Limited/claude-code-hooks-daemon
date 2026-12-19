@@ -17,6 +17,7 @@ Synthetic fixtures only; protected names are assembled so this file never spells
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -438,3 +439,44 @@ def test_a_search_that_raises_after_a_budget_stop_warns_and_never_crashes(
     with patch.object(SecretFileGuardHandler, "_search_reach", side_effect=error):
         verdict = _suspect_word_verdict(project, 'cd "$dir" && cat sub/notes')
     assert verdict == "warn"
+
+
+def _warning_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING and "after a budget stop" in record.getMessage()
+    ]
+
+
+def test_a_crash_in_the_search_after_a_budget_stop_is_logged_as_a_warning(
+    project: Project, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A real defect (here RuntimeError) is not "found no protected read": it is
+    logged at WARNING, and the budget stop's advisory still follows (GitHub #958)."""
+    if project.unlisted:
+        pytest.skip("an unlistable directory is not a budget stop")
+    with (
+        caplog.at_level(logging.INFO),
+        patch.object(SecretFileGuardHandler, "_search_reach", side_effect=RuntimeError("bug")),
+    ):
+        verdict = _suspect_word_verdict(project, 'cd "$dir" && cat sub/notes')
+    assert verdict == "warn"
+    assert any("raised unexpectedly" in r.getMessage() for r in _warning_records(caplog))
+
+
+def test_a_known_search_error_after_a_budget_stop_stays_at_info(
+    project: Project, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The known search errors are an expected outcome of a stopped scan: INFO only."""
+    if project.unlisted:
+        pytest.skip("an unlistable directory is not a budget stop")
+    with (
+        caplog.at_level(logging.INFO),
+        patch.object(
+            SecretFileGuardHandler, "_search_reach", side_effect=IncompleteScanError("stopped")
+        ),
+    ):
+        verdict = _suspect_word_verdict(project, 'cd "$dir" && cat sub/notes')
+    assert verdict == "warn"
+    assert not _warning_records(caplog)
