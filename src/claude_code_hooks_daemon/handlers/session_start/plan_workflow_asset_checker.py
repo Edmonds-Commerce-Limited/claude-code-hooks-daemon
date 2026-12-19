@@ -16,6 +16,7 @@ trigger; they are only named as also-missing once ``mkplan.bash`` is gone.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, Priority
@@ -32,6 +33,12 @@ from claude_code_hooks_daemon.install.plan_workflow import (
 from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command,
     daemon_cli_command_for_docs,
+)
+from claude_code_hooks_daemon.utils.git_repo import (
+    is_mounted_worktree,
+    load_plan_workflow_config,
+    main_checkout_of,
+    meta_spec_for_checkout,
 )
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
 
@@ -51,6 +58,56 @@ def _deploy_cli_hint() -> str:
     ``ProjectContext`` only knows after daemon startup.
     """
     return daemon_cli_command(_DEPLOY_SUBCOMMAND)
+
+
+def _unmounted_context(project_root: Path) -> list[str]:
+    """Advise ``plans mount`` when storage is hybrid but this clone has no plans worktree.
+
+    Plans other seats made on the ``plans`` branch are invisible here until then
+    (Plan 00649). Advisory only, and it mounts nothing: a mount runs git worktree
+    and fetch commands, which a session start should not do unasked. An unreadable
+    config says nothing here; the config validators report it.
+    """
+    try:
+        spec = meta_spec_for_checkout(project_root)
+    except ValueError:
+        return []
+    if spec is None or is_mounted_worktree(spec.worktree):
+        return []
+    return [
+        f"Plans branch not mounted: plan_workflow.storage is hybrid but {spec.worktree} "
+        f"is not a mounted worktree, so plans made on the '{spec.branch}' branch are not visible "
+        "in this checkout.",
+        "",
+        f"  {daemon_cli_command('plans', 'mount')}",
+    ]
+
+
+def _mismatch_context(project_root: Path) -> list[str]:
+    """Say so when this worktree's config asks for the plans branch but the main checkout's does not.
+
+    Storage follows the main checkout's config, so a worktree on a branch that already
+    carries ``storage: hybrid`` still creates plans in the tree while the main checkout
+    is parked on an older branch or has not pulled. Advisory only; two small file reads.
+    """
+    try:
+        main = main_checkout_of(project_root)
+        if main == project_root:
+            return []
+        here = load_plan_workflow_config(project_root)
+        there = load_plan_workflow_config(main)
+    except ValueError:
+        return []
+    if here.storage == "tree" or there.storage != "tree":
+        return []
+    return [
+        f"Plan storage mismatch: this worktree's config says storage '{here.storage}' but the "
+        f"main checkout ({main}) says 'tree', and storage follows the main checkout, so plans "
+        "made here still land in the tree.",
+        "",
+        f"  git -C {main} pull   (or check out the branch that carries the change there)",
+        "",
+    ]
 
 
 class PlanWorkflowAssetCheckerHandler(SessionStartHandlerBase):
@@ -92,7 +149,10 @@ class PlanWorkflowAssetCheckerHandler(SessionStartHandlerBase):
         mkplan = plan_dir / MKPLAN_SCRIPT_NAME
         if mkplan.exists():
             # Daemon-owned scaffolder present => provisioning is intact.
-            return AdvisoryResult(decision=Decision.ALLOW, context=[])
+            return AdvisoryResult(
+                decision=Decision.ALLOW,
+                context=[*_mismatch_context(project_root), *_unmounted_context(project_root)],
+            )
 
         # mkplan.bash is missing — the plan tooling is broken. Name every core
         # asset that is also absent so a single deploy fixes them all.

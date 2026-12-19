@@ -210,7 +210,6 @@ class TestTheReviewExamplesAgainstThisRepository:
     @pytest.mark.parametrize(
         "path",
         [
-            "CLAUDE/Plan/README.md",
             "CLAUDE/HANDLER_DEVELOPMENT.md",
             "CLAUDE/CodeLifecycle/General.md",
             "CLAUDE/core/PlanWorkflow.core.md",
@@ -238,6 +237,9 @@ class TestTheReviewExamplesAgainstThisRepository:
             "CLAUDE/Plan/00463-full-qa-is-a-main-thread-gate/run_me.sh",
             # Read by over 40 test files, so the mapper cannot target it.
             "README.md",
+            # The plan index: its reach through scripts/qa/check_repo_hygiene.py passed
+            # MAX_IMPORT_SELECTION once the plans-store tests (Plan 00649) joined it.
+            "CLAUDE/Plan/README.md",
         ],
     )
     def test_runtime_executable_and_untargetable_paths_need_the_full_gate(

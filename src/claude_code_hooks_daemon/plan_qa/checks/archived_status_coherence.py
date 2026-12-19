@@ -38,7 +38,7 @@ _REMEDIATION: Final[str] = (
 
 def _archive_dir_for_path(path: str, context: CheckContext) -> str | None:
     """First path component when ``path`` is a staged PLAN.md under an archive dir."""
-    prefix = context.plan_dir_rel.rstrip("/") + "/"
+    prefix = context.plan_dir_prefix
     if not path.startswith(prefix) or not path.endswith(_PLAN_MD_SUFFIX):
         return None
     remainder = path[len(prefix) :]

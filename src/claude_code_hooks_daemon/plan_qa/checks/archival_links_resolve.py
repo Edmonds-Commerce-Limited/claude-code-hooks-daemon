@@ -52,9 +52,8 @@ def _archived_renames(
     context: CheckContext, changes: tuple[StagedChange, ...]
 ) -> list[StagedChange]:
     """Markdown files this commit moves INTO an archive directory, journals excluded."""
-    plan_dir = context.plan_dir_rel.rstrip("/")
     archives = [name for name in (context.completed_dir, context.cancelled_dir) if name]
-    prefixes = tuple(f"{plan_dir}/{name}/" for name in archives)
+    prefixes = tuple(f"{context.plan_dir_prefix}{name}/" for name in archives)
     moved: list[StagedChange] = []
     for change in changes:
         if not change.status.startswith(_RENAME_STATUS_PREFIX) or change.old_path is None:

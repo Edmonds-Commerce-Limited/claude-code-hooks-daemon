@@ -118,7 +118,7 @@ def _run(context: CheckContext) -> list[Finding]:
     findings: list[Finding] = []
     for number in sorted(plan_numbers):
         plan_doc_re = re.compile(
-            rf"^{re.escape(context.plan_dir_rel)}/(?:[^/]+/)?0*{number}-[^/]+/PLAN\.md$"
+            rf"^{re.escape(context.plan_dir_prefix)}(?:[^/]+/)?0*{number}-[^/]+/PLAN\.md$"
         )
         touches_plan_doc = any(
             plan_doc_re.match(change.path) or plan_doc_re.match(change.old_path or "")
