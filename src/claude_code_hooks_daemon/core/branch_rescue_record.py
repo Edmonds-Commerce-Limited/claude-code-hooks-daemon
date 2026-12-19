@@ -80,15 +80,26 @@ def read_rescue_records(repo: Path) -> dict[str, RescueRecord]:
     An unreadable record is not a rescue: the branch is then counted like any other, never
     laxer than the record it could not read.
     """
+    records = read_rescue_records_or_none(repo)
+    return {} if records is None else records
+
+
+def read_rescue_records_or_none(repo: Path) -> dict[str, RescueRecord] | None:
+    """The rescue records, or None when git could not read them.
+
+    A count that must not come out low (the staged cap) reads this: no records read is
+    not the same answer as no records.
+    """
     leaves = "|".join(key.lower() for key in _KEYS)
     result = run_git(repo, "config", "-z", "--get-regexp", rf"^branch\..+\.({leaves})$")
     if result.returncode == _CONFIG_KEY_ABSENT:
         return {}
     if result.returncode != 0:
         logger.warning("rescue records could not be read: %s", result.stderr.strip())
-        return {}
+        return None
     fields: dict[str, dict[str, str]] = {}
-    for entry in result.stdout.split("\0"):
+    # `-z` ends every entry in a NUL, so the split leaves an empty tail that is no entry.
+    for entry in filter(None, result.stdout.split("\0")):
         key, _sep, value = entry.partition("\n")
         name, _dot, leaf = key[len("branch.") :].rpartition(".")
         fields.setdefault(name, {})[leaf] = value

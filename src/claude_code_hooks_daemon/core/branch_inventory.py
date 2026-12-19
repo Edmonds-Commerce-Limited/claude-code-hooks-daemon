@@ -1477,7 +1477,11 @@ def _classify(
             **unmeasured,
         )
 
-    if isinstance(local, _RefRow) and run.standing_rescue(name, local.sha, context.moment):
+    if (
+        isinstance(local, _RefRow)
+        and all(row.sha == local.sha for row in parsed)
+        and run.standing_rescue(name, local.sha, context.moment)
+    ):
         return BranchRecord(
             state=BranchState.RESCUED,
             reason="rescued: made only to put existing work under a ref",

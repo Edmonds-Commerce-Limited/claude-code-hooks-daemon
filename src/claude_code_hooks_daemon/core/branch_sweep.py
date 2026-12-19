@@ -903,6 +903,11 @@ def render_report(
         [f"{_work_line(r)}, blocked on {r.blocked_on}" for r in groups.blocked],
     )
     out += _section(
+        "Rescued (existing work put under a ref; in no pool until its first new commit or "
+        f"branches.rescue.max_age_hours, {config.rescue.max_age_hours}h; land it before then):",
+        [_work_line(r) for r in groups.rescued],
+    )
+    out += _section(
         "Not yet classified:",
         [f"  {r.name}: {r.reason}" for r in groups.unclassified],
     )

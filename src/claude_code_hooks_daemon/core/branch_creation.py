@@ -93,6 +93,7 @@ from claude_code_hooks_daemon.core.branch_rescue import (
     lapsed_rescues,
     standing_rescues,
 )
+from claude_code_hooks_daemon.core.branch_rescue_record import RescueRecord
 from claude_code_hooks_daemon.core.branch_stacks import (
     LedgerCharge,
     WorkStack,
@@ -1439,6 +1440,18 @@ def _worktree_clean(worktree: Path | None, timeout: float) -> bool:
     return result.returncode == 0 and not result.stdout.strip()
 
 
+def rescued_names(refs: Sequence[_Ref], standing: Mapping[str, RescueRecord]) -> frozenset[str]:
+    """The standing rescues whose every copy, local and remote, is at the rescued commit.
+
+    A copy past that commit is new work on the name, so the rescue no longer holds it.
+    """
+    return frozenset(
+        name
+        for name, record in standing.items()
+        if all(ref.tip == record.sha for ref in refs if ref.name == name)
+    )
+
+
 def _pool_groups(
     repo: Path,
     config: BranchesConfig,
@@ -1454,7 +1467,8 @@ def _pool_groups(
     """Every connected piece of work with its pool: the one builder verdict and report use.
 
     ``parks`` is the park records, read once by the caller (one git config process).
-    A local branch in ``rescued`` (a standing rescue, #821) is in no pool.
+    A branch in ``rescued`` (a standing rescue, #821, every copy at the rescued commit)
+    is in no pool, its pushed copy included.
     A branch in ``kept`` (a vote-3 ``complete`` holds it, D7) is open work even when
     parked: completion work counts in the open pool until it merges.
     """
@@ -1469,7 +1483,7 @@ def _pool_groups(
                 for ref in refs
                 if is_work_branch(ref.name, config, default)
                 and ref.name not in blocked
-                and not (ref.local and ref.name in rescued)
+                and ref.name not in rescued
             ],
         ),
         parks,
@@ -1539,7 +1553,7 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     groups: dict[Pool, list[_Work]] = {pool: [] for pool in Pool}
     kept = kept_branch_names(repo, config, default, time.time())
     parks = read_park_records(repo)
-    rescued = frozenset(standing_rescues(repo, config))
+    rescued = rescued_names(refs, standing_rescues(repo, config))
     for work in _pool_groups(
         repo, config, refs, default, labels or {}, parks, kept, holders, started, rescued
     ):

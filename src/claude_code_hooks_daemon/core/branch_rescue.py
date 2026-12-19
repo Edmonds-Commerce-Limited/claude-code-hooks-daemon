@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_rescue_record import (
     expired,
     is_standing,
     read_rescue_records,
+    read_rescue_records_or_none,
 )
 from claude_code_hooks_daemon.core.scratch_worktree_release import (
     ReflogGitResult,
@@ -346,11 +347,15 @@ def _staged_case(
         return RescueRefusal(
             RescueCheck.START_NOT_HEAD, "the branch must start at this worktree's HEAD", None, True
         )
-    staged = sum(
-        1
-        for record in standing_rescues(directory, config, now=now).values()
-        if record.kind is RescueKind.STAGED
-    )
+    standing = _standing_or_none(directory, config, now=now)
+    if standing is None:
+        return RescueRefusal(
+            RescueCheck.UNREADABLE,
+            "the standing rescues could not be counted against branches.rescue.staged_cap",
+            None,
+            True,
+        )
+    staged = sum(1 for record in standing.values() if record.kind is RescueKind.STAGED)
     if staged >= config.rescue.staged_cap:
         return RescueRefusal(
             RescueCheck.CAP,
@@ -441,6 +446,7 @@ def rescue_proof(
             f"the start point is HEAD, which `git {mover}` earlier in the same command moves; "
             "name the commit instead",
             claimed=True,
+            targets=landing_targets(directory, config, run=run),
         )
     sha = git.text("rev-parse", "--verify", "--quiet", f"{start}^{{commit}}")
     state = git("symbolic-ref", "-q", "HEAD").returncode
@@ -467,12 +473,22 @@ def rescue_proof(
 
 
 def _local_tips(repo: Path) -> dict[str, str]:
-    """Local branch name -> tip; empty when git cannot list them."""
+    """Local branch name -> tip; empty when git cannot list them.
+
+    No tip known means no record is tip-bound, so every branch is counted normally.
+    """
+    tips = _local_tips_or_none(repo)
+    return {} if tips is None else tips
+
+
+def _local_tips_or_none(repo: Path) -> dict[str, str] | None:
+    """Local branch name -> tip; None when git cannot list them."""
     result = run_git(repo, "for-each-ref", "--format=%(refname)%00%(objectname)", HEADS_PREFIX)
     if result.returncode != 0:
-        # No tip is known, so no record is tip-bound and every branch is counted normally.
-        logger.warning("local branches could not be listed for the rescues: %s", result.stderr.strip())
-        return {}
+        logger.warning(
+            "local branches could not be listed for the rescues: %s", result.stderr.strip()
+        )
+        return None
     tips: dict[str, str] = {}
     for line in result.stdout.splitlines():
         refname, _nul, sha = line.partition("\x00")
@@ -492,12 +508,25 @@ def _tip_bound(repo: Path) -> dict[str, RescueRecord]:
 def standing_rescues(
     repo: Path, config: BranchesConfig, *, now: float | None = None
 ) -> dict[str, RescueRecord]:
-    """The rescues still standing: branch at the recorded tip and inside the window."""
+    """The rescues still standing: branch at the recorded tip and inside the window.
+
+    Empty when git cannot answer, so every branch is counted in its pool as usual.
+    """
+    standing = _standing_or_none(repo, config, now=now)
+    return {} if standing is None else standing
+
+
+def _standing_or_none(
+    repo: Path, config: BranchesConfig, *, now: float | None = None
+) -> dict[str, RescueRecord] | None:
+    """The standing rescues, or None when the records or the branch tips cannot be read."""
     moment = time.time() if now is None else now
-    records = read_rescue_records(repo)
+    records = read_rescue_records_or_none(repo)
     if not records:
-        return {}
-    tips = _local_tips(repo)
+        return records
+    tips = _local_tips_or_none(repo)
+    if tips is None:
+        return None
     return {
         name: record
         for name, record in records.items()

@@ -25,6 +25,7 @@ from claude_code_hooks_daemon.config.models import (
     BranchWipConfig,
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
+from claude_code_hooks_daemon.core import branch_rescue, branch_rescue_record
 from claude_code_hooks_daemon.core.branch_creation import (
     CreationReport,
     creation_report,
@@ -43,6 +44,7 @@ from claude_code_hooks_daemon.core.branch_rescue import (
 )
 from claude_code_hooks_daemon.core.branch_rescue_record import record_rescue
 from claude_code_hooks_daemon.utils.git_branch_creation import Creation, created_branches
+from claude_code_hooks_daemon.utils.git_commit_parsing import git_invocations
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_git
 from tests.support.git_fixtures import git_setup_timeout
 
@@ -58,7 +60,13 @@ def git(cwd: Path, *args: str, date_days_ago: int = 0) -> str:
         env["GIT_COMMITTER_DATE"] = stamp
         env["GIT_AUTHOR_DATE"] = stamp
     done = subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env, timeout=git_setup_timeout()
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=git_setup_timeout(),
     )
     return done.stdout.strip()
 
@@ -303,6 +311,62 @@ class TestTheStagedCase:
         report = creation_report(tree, config, "saved-last", rescue=refusal)
         assert not report.may_create
         assert RuleID.BRANCH_RESCUE_CAP in _refusing(report)
+
+    @pytest.mark.parametrize(
+        ("module", "failing"),
+        [
+            (branch_rescue, "for-each-ref"),
+            (branch_rescue_record, "config"),
+        ],
+    )
+    def test_the_cap_refuses_when_the_standing_rescues_cannot_be_read(
+        self,
+        repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        module: Any,
+        failing: str,
+    ) -> None:
+        """A cap that cannot count must not count zero: one stands, the next is refused."""
+        config = _fill_every_pool(repo).model_copy(
+            update={"rescue": BranchRescueConfig(staged_cap=1)}
+        )
+        first = _staged_worktree(repo, tmp_path, "staged-first")
+        proof = rescue_proof(first, _creation("git switch -c saved-first"), config)
+        assert isinstance(proof, RescueProof), proof
+        git(first, "switch", "-q", "-c", "saved-first")
+        record_rescue(first, "saved-first", proof, config)
+        tree = _staged_worktree(repo, tmp_path, "staged-next")
+
+        def unanswered(directory: Path, *argv: str, **kwargs: Any) -> Any:
+            if argv and argv[0] == failing:
+                return subprocess.CompletedProcess(["git", *argv], 128, "", "fatal: busy")
+            return run_git(directory, *argv, **kwargs)
+
+        monkeypatch.setattr(module, "run_git", unanswered)
+        refusal = rescue_proof(tree, _creation("git switch -c saved-next"), config)
+        assert isinstance(refusal, RescueRefusal), refusal
+        assert refusal.check is RescueCheck.UNREADABLE
+        assert not creation_report(tree, config, "saved-next", rescue=refusal).may_create
+
+
+class TestTheAdviceNeverNamesALandedCommit:
+    def test_a_head_moving_refusal_offers_no_commit_already_on_the_default_branch(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        config = _fill_every_pool(repo)
+        tree, lost, _ = _lost_commit(repo, tmp_path)
+        git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated work on main")
+        git(repo, "cherry-pick", lost)
+        command = "git checkout -q --detach main && git branch rescued HEAD"
+        creation = _creation(command)
+        earlier = [
+            run for run in git_invocations(command) if run.position < creation.invocation.position
+        ]
+        refusal = rescue_proof(tree, creation, config, earlier=earlier)
+        assert isinstance(refusal, RescueRefusal), refusal
+        assert refusal.check is RescueCheck.HEAD_MOVES
+        assert refusal.candidate is None
 
 
 class TestARescueEnds:
