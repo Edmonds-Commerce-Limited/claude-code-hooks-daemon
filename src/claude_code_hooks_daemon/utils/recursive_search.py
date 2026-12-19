@@ -68,11 +68,13 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
 )
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
+    IncompleteScanOnBudgetError,
     ReadRootDeadlineError,
     UncertainReadRootError,
     fails_closed,
 )
 from claude_code_hooks_daemon.utils.secret_file_matching import (
+    BUDGET_SCAN_STOPS,
     CDPATH_VARIABLE,
     EXTGLOB_OPENERS,
     LINK_DIRECTORY_CAP,
@@ -1584,6 +1586,8 @@ class _SearchCwds:
     cdpath: bool = False
     # A computed move's link scan did not finish: a later reader is denied (review D2).
     unscanned: bool = False
+    # Why each scan that left it unscanned stopped (GitHub #958: only time or size warns).
+    unscanned_causes: list[str] = field(default_factory=list)
     # The whole command, for what a move's spelling depends on (git's top level).
     command: str = ""
     # The directory links a computed move's scan found: a later reader may pass through one.
@@ -1616,6 +1620,7 @@ class _SearchCwds:
         scan = scan_project_links(root) if root else None
         if scan is not None and not scan.complete:
             self.unscanned = True
+            self.unscanned_causes.append(scan.reason)
         if scan is not None:
             self.computed_links.extend(scan.value.directory_links)
         if scan is not None and scan.value.named is not None:
@@ -1959,9 +1964,12 @@ def _command_reads(
     head = posixpath.basename(words[0])
     if tracker.unscanned and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
         # Review D2: the reader may run from a directory the unfinished scan never reached.
-        raise IncompleteScanError(
-            "a computed directory change's link scan stopped before it finished"
-        )
+        detail = "a computed directory change's link scan stopped before it finished"
+        causes = tracker.unscanned_causes
+        if causes and all(cause in BUDGET_SCAN_STOPS for cause in causes):
+            # GitHub #958: a scan stopped on time or size only is the guard unable to judge.
+            raise IncompleteScanOnBudgetError(detail, causes[0])
+        raise IncompleteScanError(detail)
     if tracker.computed_links and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
         # Round 6 class sweep: after a computed move the shell may sit above a directory
         # link, and a deeper root (`sub/a/dl`) reaches it; each such link is read as a root.

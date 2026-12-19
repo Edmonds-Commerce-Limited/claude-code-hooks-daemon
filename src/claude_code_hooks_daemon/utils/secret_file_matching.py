@@ -77,6 +77,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     LinkUnresolvedError,
     ProcessViewRefusedError,
     ResolutionFailedError,
+    UnscannedOnBudgetError,
     UnscannedWordError,
     fails_closed,
     refuse_process_view,
@@ -3749,7 +3750,7 @@ def iter_protected_mentions(
             try:
                 pattern = judge_extglob(word)
             except LinkUnresolvedError as exc:
-                unresolved = unresolved or exc
+                unresolved = _graver_unresolved(unresolved, exc)
                 continue
             if pattern is not None and word not in yielded_tokens:
                 yielded_tokens.add(word)
@@ -3792,7 +3793,7 @@ def iter_protected_mentions(
                     ):
                         pattern = whole
             except LinkUnresolvedError as exc:
-                unresolved = unresolved or exc
+                unresolved = _graver_unresolved(unresolved, exc)
                 pattern = None
             mention_cache[token] = pattern
         if views_only and pattern != PROCESS_VIEW_PATTERN:
@@ -3802,6 +3803,21 @@ def iter_protected_mentions(
             yield (pattern, token)
     if unresolved is not None:
         raise unresolved
+
+
+def _graver_unresolved(
+    held: LinkUnresolvedError | None, new: LinkUnresolvedError
+) -> LinkUnresolvedError:
+    """The unresolved word to raise once the scan ends: the first, unless only a warning.
+
+    GitHub #958: an :class:`UnscannedOnBudgetError` is allowed with an advisory,
+    so a later word the guard denies takes its place rather than being lost.
+    """
+    if held is None or (
+        isinstance(held, UnscannedOnBudgetError) and not isinstance(new, UnscannedOnBudgetError)
+    ):
+        return new
+    return held
 
 
 #: What ends an unquoted shell word outside an extglob group.
@@ -6296,6 +6312,14 @@ def _glob_link_mention(
 _SCAN_PAST_CAP: Final[str] = "the project link scan stopped at its directory cap"
 _SCAN_UNCLASSIFIED: Final[str] = "the project link scan met a link whose target cannot be told"
 _SCAN_UNLISTED: Final[str] = "the project link scan met a directory it cannot list"
+#: Why a walk marked itself unscanned without a scan stopping.
+_MOVES_PAST_CAP: Final[str] = "the directories a move could land in passed their cap"
+_CDPATH_UNEXPANDED: Final[str] = "a CDPATH entry is only known to the shell"
+#: The unscanned causes that are only time or size (GitHub #958): the guard warns on them.
+BUDGET_SCAN_STOPS: Final[frozenset[str]] = link_index.BUDGET_STOP_REASONS | {
+    _SCAN_PAST_CAP,
+    _MOVES_PAST_CAP,
+}
 
 
 def scan_project_links(root: str) -> Bounded[LinkScan]:
@@ -6519,6 +6543,9 @@ class CwdSet(tuple[str, ...]):
     link_dirs: tuple[str, ...]
     overflowed: bool
     unscanned: bool
+    #: When every cause of ``unscanned`` is only time or size, the first of them (GitHub
+    #: #958): the guard then warns instead of denying. None otherwise.
+    budget_stop: str | None
     named: LinkNames | None
     #: Words every occurrence of which is a command's name or a ``cd`` operand
     #: (GitHub #406): neither is a path the shell reads, so an unfinished scan
@@ -6542,6 +6569,7 @@ class CwdSet(tuple[str, ...]):
         named: LinkNames | None = None,
         not_read: frozenset[str] = frozenset(),
         moved_only: frozenset[str] = frozenset(),
+        unscanned_causes: Sequence[str] = (),
     ) -> "CwdSet":
         instance = super().__new__(cls, tuple(dict.fromkeys(lexical)))
         instance.not_read = not_read
@@ -6553,6 +6581,10 @@ class CwdSet(tuple[str, ...]):
         instance.named = named
         # A computed move's link scan did not finish (review D2).
         instance.unscanned = unscanned
+        budget_only = bool(unscanned_causes) and all(
+            cause in BUDGET_SCAN_STOPS for cause in unscanned_causes
+        )
+        instance.budget_stop = unscanned_causes[0] if unscanned and budget_only else None
         instance._by_name = {}
         for directory in scanned:
             instance._by_name.setdefault(Path(directory).name, []).append(directory)
@@ -6765,6 +6797,8 @@ class _DirectoryWalk:
         self.cdpath = cdpath
         # A computed move's link scan did not finish: where it lands is not known.
         self.unscanned = False
+        # Why it is unscanned, in order (GitHub #958: only time or size warns).
+        self.unscanned_causes: dict[str, None] = {}
         # What a computed move's scan found: a deeper word may pass through one of them.
         self.scanned: dict[str, None] = {}
         # Past the scan cap: the project's link paths, judged by name (N669/N670).
@@ -6816,12 +6850,18 @@ class _DirectoryWalk:
         if root:
             self._add(os.path.normpath(root))
             scan = scan_project_links(root)
-            self.unscanned = self.unscanned or not scan.complete
+            if not scan.complete:
+                self.mark_unscanned(scan.reason)
             if scan.value.named is not None:
                 self.named = scan.value.named
             for directory in scan.value.directories:
                 self._add(directory, exists=True)
                 self.scanned[directory] = None
+
+    def mark_unscanned(self, why: str) -> None:
+        """Where a later word lands is not known, because of ``why``."""
+        self.unscanned = True
+        self.unscanned_causes[why] = None
 
     def to_toplevel(self) -> None:
         """A move to git's top level: an ancestor of where the command is, each one kept.
@@ -6871,7 +6911,7 @@ class _DirectoryWalk:
         if len(bases) > LINK_DIRECTORY_CAP + 1 or self.named is not None:
             # Plan 00623 item 6: the bases past the slice are not looked at, so
             # where the move lands from them is unknown (a later word denies).
-            self.unscanned = True
+            self.mark_unscanned(_MOVES_PAST_CAP)
         for base in bases[: LINK_DIRECTORY_CAP + 1]:
             matches = expand_directory_glob(base, target)
             if not matches.complete:
@@ -6928,11 +6968,11 @@ class _DirectoryWalk:
             self.indeterminate()
             self.cdpath_moves += 1
             if self.cdpath_moves > LINK_DIRECTORY_CAP:
-                self.unscanned = True
+                self.mark_unscanned(_MOVES_PAST_CAP)
             else:
                 for entry in self.cdpath_entries():
                     if entry is None:
-                        self.unscanned = True
+                        self.mark_unscanned(_CDPATH_UNEXPANDED)
                     elif Path(entry).is_absolute() or here is not None:
                         self._add(os.path.normpath(str(Path(here or "/") / entry / target)))
         if any(char in _GLOB_CHARACTERS for char in target):
@@ -6950,7 +6990,7 @@ class _DirectoryWalk:
         if len(self.existing) > LINK_DIRECTORY_CAP + 1 or self.named is not None:
             # Plan 00623 item 6: the directories past the slice (or judged by name
             # only) are not joined.
-            self.unscanned = True
+            self.mark_unscanned(_MOVES_PAST_CAP)
         for base in list(self.existing)[: LINK_DIRECTORY_CAP + 1]:
             joined = os.path.normpath(str(Path(base) / target))
             if joined not in self.existing and path_is_dir(joined, unreadable_means=True):
@@ -6964,6 +7004,7 @@ class _DirectoryWalk:
             self.directories,
             list(self.existing),
             unscanned=self.unscanned,
+            unscanned_causes=tuple(self.unscanned_causes),
             scanned=tuple(self.scanned),
             named=self.named,
             not_read=frozenset(exempt - self.read),
@@ -8431,9 +8472,11 @@ def _overflow_mention(
         and _may_be_relative_path(token)
         and _unscanned_word_may_reach(token, cwds, patterns)
     ):
-        raise UnscannedWordError(
-            token, "a computed directory change's link scan stopped before it finished"
-        )
+        detail = "a computed directory change's link scan stopped before it finished"
+        if cwds.budget_stop is not None:
+            # GitHub #958: a scan stopped on time or size only is the guard unable to judge.
+            raise UnscannedOnBudgetError(token, detail, cwds.budget_stop)
+        raise UnscannedWordError(token, detail)
     if not cwds.overflowed or not cwds.could_be_link(token):
         return None
     if token in cwds.moved_only:

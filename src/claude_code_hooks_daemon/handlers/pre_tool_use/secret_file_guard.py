@@ -103,10 +103,12 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
+    IncompleteScanOnBudgetError,
     LinkUnresolvedError,
     ReadRootDeadlineError,
     ResolutionFailedError,
     UncertainReadRootError,
+    UnscannedOnBudgetError,
     UnscannedWordError,
     fail_closed_finding,
     fails_closed,
@@ -339,6 +341,18 @@ _GAVE_UP_CAUSE: Final[str] = (
 _STOPPED_WALK_REASON: Final[str] = (
     "what lies behind the links below a recursive read's root, because {why} before "
     "every link was judged (a slow evaluation, or a project too large to walk in time)"
+)
+#: Advisory text for a word read after a move whose link scan stopped on time or size
+#: (GitHub #958): the owner's rule is to warn on what the guard could not judge.
+_UNSCANNED_ON_BUDGET_REASON: Final[str] = (
+    "whether `{word}` reaches a protected file through a link, because it is read after "
+    "a move the guard could not place and {why} (a project too large to scan for links "
+    "in full, or a slow evaluation)"
+)
+_UNSCANNED_READ_ON_BUDGET_REASON: Final[str] = (
+    "where this read reaches through links, because it follows a move the guard could "
+    "not place and {why} (a project too large to scan for links in full, or a slow "
+    "evaluation)"
 )
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
@@ -1811,6 +1825,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "a word after a change of directory could not be placed"
                 )
+            if isinstance(exc, UnscannedOnBudgetError):
+                # GitHub #958, owner's rule: a scan stopped on time or size warns; a
+                # literal protected path in the command is still denied by the re-check.
+                return self._gave_up_finding_or_advisory(
+                    hook_input,
+                    # The word passes the redactor: no secret-list term enters an advisory.
+                    _UNSCANNED_ON_BUDGET_REASON.format(word=_quoted(exc.token), why=exc.why),
+                    warn_on_doubt=True,
+                )
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNSCANNED_WORD_PATTERN
             )
@@ -1837,6 +1860,18 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 )
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNCERTAIN_READ_ROOT_PATTERN
+            )
+        except IncompleteScanOnBudgetError as exc:
+            logger.info("secret_file_guard: a read follows a move whose link scan ran out")
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "placing its words raised an error"
+                )
+            # GitHub #958, owner's rule: as for a word, a scan stopped on time or size warns.
+            return self._gave_up_finding_or_advisory(
+                hook_input,
+                _UNSCANNED_READ_ON_BUDGET_REASON.format(why=exc.why),
+                warn_on_doubt=True,
             )
         except ResolutionFailedError:
             logger.exception("secret_file_guard: placing the command's words raised")
@@ -1907,6 +1942,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     cwd,
                     deadline=deadline_within(_RECHECK_GRACE_SECONDS),
                 ) or self._brace_spelled_literal(command, cwd)
+            except (UnscannedOnBudgetError, IncompleteScanOnBudgetError) as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="GitHub #958: the re-check met the same budget-stopped scan it stands in for; a real match is yielded before the scan raises, so none was found and the advisory follows",
+                    level=logging.INFO,
+                )
+                literal = None
             except ResolutionFailedError:
                 logger.exception("secret_file_guard: the literal re-check could not place a word")
                 return self._unresolved_finding(hook_input)
