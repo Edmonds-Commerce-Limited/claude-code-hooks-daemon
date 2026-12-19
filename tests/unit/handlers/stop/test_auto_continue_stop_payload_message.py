@@ -141,6 +141,24 @@ def test_no_reason_in_either_place_is_denied(tmp_path: Path, instant_poll: None)
     assert result.rule == module.RuleID.STOP_NO_REASON
 
 
+def test_the_transcript_tail_is_read_once_per_stop(
+    tmp_path: Path, no_poll: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that reaches the confirmation branch still reads the version tail once."""
+    transcript = _transcript(tmp_path, _line("user", "go"))
+    reads: list[object] = []
+    real = module._session_claude_code_version
+
+    def counting(path: object) -> str | None:
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(module, "_session_claude_code_version", counting)
+    result = AutoContinueStopHandler().handle(_stop(transcript, "I made the change."))
+    assert result.decision == Decision.DENY
+    assert len(reads) == 1
+
+
 @pytest.mark.parametrize("payload", [None, "", "   \n\t "])
 def test_without_a_payload_message_the_transcript_is_read(
     tmp_path: Path, instant_poll: None, payload: str | None

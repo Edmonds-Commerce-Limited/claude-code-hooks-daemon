@@ -77,6 +77,12 @@ DENIED = [
     ("rules.py", f'p = "app.{_WORD}"\n'),
     ("rules.py", f'p = "x/gqaci.{_PLURAL}.local"\n'),
     ("rules.ts", f"const p = 'prod.{_WORD}.key';\n"),
+    # A name ending in a config or data extension is a real secret file name, not an id.
+    ("rules.go", f'const x = "config.{_PLURAL}.yaml"\n'),
+    ("rules.py", f'p = "app.{_PLURAL}.json"\n'),
+    ("rules.ts", f"const p = 'app.{_PLURAL}.toml';\n"),
+    ("rules.go", f'const x = "app.{_PLURAL}.env"\n'),
+    ("rules.go", f'const x = "app.{_PLURAL}.properties"\n'),
 ]
 
 
@@ -184,6 +190,15 @@ class TestDottedIdentifierInSource:
         result = _edit_result(project, "rules.go", f'const x = "gqaci.{_PLURAL}.local"\n')
         assert result.decision == Decision.ALLOW
         assert not result.context
+
+    @pytest.mark.parametrize(
+        "extension", ["json", "yaml", "yml", "toml", "ini", "env", "conf", "cfg", "txt"]
+    )
+    def test_a_config_or_data_extension_keeps_the_mention(
+        self, project: Project, extension: str
+    ) -> None:
+        text = f'const x = "app.{_PLURAL}.{extension}"\n'
+        assert _edit(project, "rules.go", text) == Decision.DENY
 
     def test_a_non_dot_led_stem_keeps_its_mention(self, project: Project) -> None:
         text = 'const x = "ops.vault_' + "pass" + 'word"\n'

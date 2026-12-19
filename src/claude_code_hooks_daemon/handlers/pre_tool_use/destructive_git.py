@@ -1115,7 +1115,15 @@ class _ForceRemovalJudge:
             self._unheld.extend(h for h in held if h.tip in stranded and not self._head_saved(h))
 
     def _head_saved(self, held: _HeldTip) -> bool:
-        """Whether a worktree HEAD is saved on a landing target; False when anything is unread."""
+        """Whether a worktree HEAD is saved on a landing target.
+
+        False when the landing targets or the commit chain are unread, or the chain is over
+        the comparison cap. An unlistable tracking-ref set is not False: it raises.
+
+        Raises:
+            _Unverifiable: When the tracking refs cannot be listed (fail closed: the caller
+                denies; ``_prove`` has normally listed them already, so this is a backstop).
+        """
         if held.rule_id != RuleID.GIT_WORKTREE_REMOVE_FORCE or held.tip is None:
             return False
         found = landing_targets(held.directory, self._branches)

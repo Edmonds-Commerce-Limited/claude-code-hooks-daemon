@@ -123,7 +123,7 @@ _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 )
 #: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
 _SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
-    r"(?:ba|z|da|k|mk|c|tc|fi|nu)?sh|busybox|(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun"
+    r"(?:a|ba|z|da|k|mk|c|tc|fi|nu)?sh|busybox|(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun"
     r"|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|lua[0-9.]*|tclsh|Rscript|pwsh|osascript"
 )
 
@@ -1951,6 +1951,8 @@ def _runs_a_program(words: list[str], head: str) -> bool:
             return True  # the first operand is the script file
         if _is_inline_code_option(word, head):
             return False  # `bash -c BODY`, `python3 -c`, `node -e`: no script file
+        if _PYTHON_HEAD.fullmatch(head) and _PYTHON_MODULE_FLAG.fullmatch(word):
+            return False  # `python3 -m pytest tests/`: a module run, its operands are not scripts
     return False
 
 
@@ -1958,8 +1960,15 @@ def _runs_a_program(words: list[str], head: str) -> bool:
 _INLINE_CODE_OPTIONS: Final[frozenset[str]] = frozenset(
     {"-c", "-e", "-E", "-r", "-p", "--eval", "--print", "--command", "-Command"}
 )
-#: Shells take `-c` inside a cluster of short options (`bash -lc`, `sh -ec`).
-_SHELL_HEADS: Final[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+#: Shells take `-c` inside a cluster of short options (`bash -lc`, `sh -ec`, `tcsh -fc`).
+#: Every member must also match :data:`_SCRIPT_INTERPRETER` (a test holds the two together).
+_SHELL_HEADS: Final[frozenset[str]] = frozenset(
+    {"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "csh", "tcsh", "fish"}
+)
+#: Python-family interpreters, whose `-m MODULE` runs a module rather than a script file.
+_PYTHON_HEAD: Final[re.Pattern[str]] = re.compile(r"(?:python|pypy)[0-9.]*")
+#: `-m`, alone or last in a cluster of short options (`-Im`), or with the module attached.
+_PYTHON_MODULE_FLAG: Final[re.Pattern[str]] = re.compile(r"-[A-Za-z]*m|-m\S+")
 #: The background operator; the shell splitter leaves a lone `&` among a segment's words.
 _BACKGROUND: Final[str] = "&"
 

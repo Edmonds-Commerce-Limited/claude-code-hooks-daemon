@@ -23,12 +23,15 @@ Two properties matter more than any of the mechanics:
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
 from claude_code_hooks_daemon.core import Decision
@@ -187,6 +190,17 @@ class TestAnUpgradeInProgressHoldsTheAdvisoryBack:
         """An upgrade that died leaves a lock past its expiry; the old daemon is still old."""
         result = self._with_lock(tmp_path, age_seconds=3600).handle(_hook_input())
         assert any("DAEMON VERSION CHANGED" in line for line in result.context)
+
+    def test_a_missing_lock_is_logged_and_the_advisory_stands(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _write_installed_version(tmp_path / "daemon", "2.0.0")
+        handler = _handler(tmp_path / "daemon")
+        handler.upgrade_lock_reader = lambda: tmp_path / "absent.lock"
+        with caplog.at_level(logging.DEBUG):
+            result = handler.handle(_hook_input())
+        assert any("DAEMON VERSION CHANGED" in line for line in result.context)
+        assert "no upgrade lock" in caplog.text
 
     def test_no_upgrade_lock_reports_as_before(self, tmp_path: Path) -> None:
         result = self._with_lock(tmp_path, age_seconds=None).handle(_hook_input())

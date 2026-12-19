@@ -157,7 +157,14 @@ class DaemonUpgradeDetectorHandler(UserPromptSubmitHandlerBase):
             if lock is None:
                 return False
             age = time.time() - lock.stat().st_mtime
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="daemon_upgrade_detector: no upgrade lock exists, so no upgrade is "
+                "running and the version advisory stands",
+                level=logging.DEBUG,
+            )
             return False
         except (OSError, RuntimeError) as exc:
             log_and_continue(

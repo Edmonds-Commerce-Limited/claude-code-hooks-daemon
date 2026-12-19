@@ -26,6 +26,11 @@ from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
+from claude_code_hooks_daemon.utils.recursive_search import (
+    _SCRIPT_INTERPRETER,
+    _SHELL_HEADS,
+    _runs_a_program,
+)
 
 _ = (_fresh_index_cache, _host_independent_deadlines, _reset_disclosure_tracker, handler)
 
@@ -140,6 +145,67 @@ def test_a_background_run_or_an_inline_body_is_no_script_operand(
 ) -> None:
     payload = _hook_input("Bash", {"command": command}, cwd=project)
     assert handler.handle(payload).decision == Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"python3 -m pytest {_PLAN}",
+        f"python -m pytest -q {_PLAN}",
+        f"pypy3 -m json.tool {_PLAN}/PLAN.md",
+        "python3 -m pytest tests/",
+        "csh -fc 'echo hi'",
+        "tcsh -fc 'echo hi'",
+        "fish -lc 'echo hi'",
+        "fish -c 'echo hi'",
+        "ash -c 'echo hi'",
+    ],
+)
+def test_a_module_run_or_a_clustered_inline_body_is_no_script_operand(
+    handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
+) -> None:
+    """``python3 -m MODULE ARGS`` runs a module, not a script file; ``-c`` may sit in a cluster."""
+    payload = _hook_input("Bash", {"command": command}, cwd=project)
+    assert handler.handle(payload).decision == Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"ash scan.sh {_PLAN}",
+        f"csh scan.sh {_PLAN}",
+        f"tcsh scan.sh {_PLAN}",
+        f"fish scan.sh {_PLAN}",
+        f"mksh scan.sh {_PLAN}",
+        f"python3 scan.py {_PLAN}",
+    ],
+)
+def test_every_shell_run_on_a_script_is_judged_a_program_run(
+    handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
+) -> None:
+    payload = _hook_input("Bash", {"command": command}, cwd=project)
+    assert handler.handle(payload).decision == Decision.DENY
+
+
+def test_every_shell_head_is_a_script_interpreter() -> None:
+    """The two sets agree: a head read as a shell is also recognised as an interpreter."""
+    for shell in _SHELL_HEADS:
+        assert _SCRIPT_INTERPRETER.fullmatch(shell), shell
+
+
+@pytest.mark.parametrize(
+    ("words", "head", "expected"),
+    [
+        (["python3", "-m", "pytest", "tests/"], "python3", False),
+        (["pypy3", "-m", "pytest", "tests/"], "pypy3", False),
+        (["python3", "scan.py", "tests/"], "python3", True),
+        (["python3", "-u", "scan.py"], "python3", True),
+        (["csh", "-fc", "echo hi"], "csh", False),
+        (["ash", "x.sh", "qdir"], "ash", True),
+    ],
+)
+def test_runs_a_program_stops_at_a_module_run(words: list[str], head: str, expected: bool) -> None:
+    assert _runs_a_program(words, head) is expected
 
 
 @pytest.mark.parametrize(

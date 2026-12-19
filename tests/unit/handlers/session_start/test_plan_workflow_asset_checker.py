@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.handlers.session_start.plan_workflow_asset_checker import (
     PlanWorkflowAssetCheckerHandler,
+    _mismatch_context,
+    _unmounted_context,
 )
 from claude_code_hooks_daemon.install.plan_workflow import DEDUPE_AGENT_NAME
 
@@ -290,3 +295,29 @@ class TestStorageMismatch:
         main, linked = self._setup(tmp_path, "hybrid", "tree")
         (main / "untracked").mkdir()
         assert "pull" not in self._context(linked)
+
+
+class TestUnreadableConfigIsLogged:
+    """An unreadable plan_workflow config says nothing to the user but is logged."""
+
+    _MODULE = "claude_code_hooks_daemon.handlers.session_start.plan_workflow_asset_checker"
+
+    def test_unmounted_context_logs_when_the_spec_is_unreadable(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with (
+            caplog.at_level(logging.DEBUG, logger=self._MODULE),
+            patch(f"{self._MODULE}.meta_spec_for_checkout", side_effect=ValueError("bad yaml")),
+        ):
+            assert _unmounted_context(tmp_path) == []
+        assert "bad yaml" in caplog.text
+
+    def test_mismatch_context_logs_when_the_config_is_unreadable(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with (
+            caplog.at_level(logging.DEBUG, logger=self._MODULE),
+            patch(f"{self._MODULE}.main_checkout_of", side_effect=ValueError("bad config")),
+        ):
+            assert _mismatch_context(tmp_path) == []
+        assert "bad config" in caplog.text

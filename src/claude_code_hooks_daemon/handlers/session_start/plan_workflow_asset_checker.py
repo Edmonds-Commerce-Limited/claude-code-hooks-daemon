@@ -34,6 +34,7 @@ from claude_code_hooks_daemon.utils.cli_command import (
     daemon_cli_command,
     daemon_cli_command_for_docs,
 )
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
     is_mounted_worktree,
     load_plan_workflow_config,
@@ -70,7 +71,14 @@ def _unmounted_context(project_root: Path) -> list[str]:
     """
     try:
         spec = meta_spec_for_checkout(project_root)
-    except ValueError:
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="plan_workflow_asset_checker: the plan_workflow config is unreadable, so "
+            "no mount advice is given (the config validators report it)",
+            level=logging.DEBUG,
+        )
         return []
     if spec is None or is_mounted_worktree(spec.worktree):
         return []
@@ -96,7 +104,14 @@ def _mismatch_context(project_root: Path) -> list[str]:
             return []
         here = load_plan_workflow_config(project_root)
         there = load_plan_workflow_config(main)
-    except ValueError:
+    except ValueError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="plan_workflow_asset_checker: a plan_workflow config is unreadable, so "
+            "no storage-mismatch advice is given (the config validators report it)",
+            level=logging.DEBUG,
+        )
         return []
     if here.storage == "tree" or there.storage != "tree":
         return []

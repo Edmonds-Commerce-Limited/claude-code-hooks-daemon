@@ -3421,6 +3421,10 @@ _SOURCE_DOTTED_IDENTIFIER: Final = re.compile(
 _IDENTIFIER_CONTINUATION: Final = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 )
+# A dotted token ending in one of these is a file name (`app.secrets.json`), not an id.
+_CONFIG_DATA_EXTENSIONS: Final = frozenset(
+    {"json", "yaml", "yml", "toml", "ini", "env", "conf", "cfg", "txt", "properties"}
+)
 
 
 def _is_source_identifier(token: str, pattern: str) -> bool:
@@ -3434,6 +3438,8 @@ def _is_source_identifier(token: str, pattern: str) -> bool:
     the file name the pattern describes and stays a mention (GitHub #969).
     """
     if _SOURCE_DOTTED_IDENTIFIER.fullmatch(token) is None:
+        return False
+    if token.rsplit(".", 1)[-1].lower() in _CONFIG_DATA_EXTENSIONS:
         return False
     stems = _pattern_literal_stems((pattern,))
     if not stems:

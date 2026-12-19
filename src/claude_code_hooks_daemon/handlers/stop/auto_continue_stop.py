@@ -974,7 +974,9 @@ class AutoContinueStopHandler(StopHandlerBase):
         # BECAUSE:. Previously this branch ALLOWed on the prefix alone, so the
         # prefix acted as a bypass of the auto-continue guardrail.
         # #948: the payload's last_assistant_message is read before the transcript.
-        text = self._current_turn_explanation(hook_input, reader)
+        # Read once: the version stamp costs a transcript tail read, and branch 3 needs it too.
+        payload = _payload_message(hook_input)
+        text = self._current_turn_explanation(reader, payload)
         if text is not None:
             asked = self._strip_mentioned_spans(text)
             if self._contains_confirmation_pattern(asked) and "?" in asked:
@@ -1027,7 +1029,6 @@ class AutoContinueStopHandler(StopHandlerBase):
         # Branch 2's retry logic reloads internally but doesn't propagate back.
         # By this point the transcript is more likely to have been flushed.
         reader = get_transcript_reader(hook_input)
-        payload = _payload_message(hook_input)
         if payload is not None or reader:
             last_message = (
                 payload
@@ -1275,18 +1276,17 @@ class AutoContinueStopHandler(StopHandlerBase):
         )
 
     def _current_turn_explanation(
-        self, hook_input: dict[str, Any], reader: TranscriptReader | None
+        self, reader: TranscriptReader | None, payload: str | None
     ) -> str | None:
         """The current turn's text when it explains the stop, else None.
 
         Claude Code puts the final assistant message on the Stop payload as
         ``last_assistant_message``, and writes it to the transcript seconds later, after
-        a bounded poll can give up (#948). So a non-empty payload message is the
-        authority for this turn, both ways: an earlier explained line in the transcript
-        never excuses a payload without the prefix. The transcript is read only when the
-        payload carries no message.
+        a bounded poll can give up (#948). So a non-empty payload message (``payload``,
+        as :func:`_payload_message` judged it) is the authority for this turn, both
+        ways: an earlier explained line in the transcript never excuses a payload
+        without the prefix. The transcript is read only when there is no payload message.
         """
-        payload = _payload_message(hook_input)
         if payload is not None:
             return payload if _text_has_stop_prefix(payload) else None
         if reader is None:
