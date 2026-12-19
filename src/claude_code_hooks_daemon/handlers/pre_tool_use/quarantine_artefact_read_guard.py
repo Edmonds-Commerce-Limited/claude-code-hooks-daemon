@@ -439,8 +439,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                     index is None and sfm.has_name_agnostic_glob(segment)
                 )
         # A recursive search reads every artefact under its roots without
-        # naming one (Plan 00483 D1, ledger 00474 N144).
-        reads = recursive_search.search_reads(command, cwd)
+        # naming one (Plan 00483 D1, ledger 00474 N144). A directory handed to a
+        # script or program run counts too (GitHub #911): its text is never read.
+        reads = recursive_search.search_reads(command, cwd, program_operands=True)
         if not reads:
             return _NOT_JUDGED_PATTERN if glob_unjudged else None
         index = self._index(patterns)
