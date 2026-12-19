@@ -76,10 +76,12 @@ from claude_code_hooks_daemon.core.branch_park import (
 )
 from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
 from claude_code_hooks_daemon.core.branch_reflog import (
+    NOT_EMPTY_STARTED,
+    EmptyStart,
     ReflogEntry,
     Unstarted,
     creation_time,
-    empty_started_base,
+    empty_started_bases,
     judge_branch,
     parse_reflogs,
     read_common_dir,
@@ -147,6 +149,11 @@ _SHORTSTAT_COUNT = re.compile(r"(\d+) (?:insertion|deletion)")
 BUDGET_REASON = (
     "the sweep budget ran out before this tip was measured against every target; "
     "raise branches.sweep.budget_ms, or run branch-sweep --budget-ms N"
+)
+#: Why a local tip is UNCLASSIFIED when git could not say whether it is only empty commits.
+_EMPTY_START_UNREADABLE_REASON = (
+    "git could not read whether this branch holds only empty commits over merged history, "
+    "so it is not called merged"
 )
 #: Why a tip is UNCLASSIFIED when git itself failed on it; ``{target}`` names the target.
 _GIT_FAILED_REASON = (
@@ -995,6 +1002,9 @@ class _Pass:
         self._common_dir: Path | None = None
         self._reflogs: _ReflogRead | None = None
         self._common_dir_known = False
+        #: Every local branch's name and tip: the branches whose empty start is read.
+        self.local_heads: dict[str, str] = {}
+        self._empty_starts: dict[str, EmptyStart] | None = None
 
     def common_dir(self) -> Path | None:
         """The repository's common git directory, resolved once per pass; None when git cannot say.
@@ -1016,6 +1026,25 @@ class _Pass:
                 result = run_git(self.repo, *reflogs_args(names), timeout=_GIT_TIMEOUT)
                 self._reflogs = _ReflogRead(parse_reflogs(result))
         return self._reflogs
+
+    def empty_start(self, tip: str, target_tips: frozenset[str]) -> EmptyStart:
+        """The shared :class:`EmptyStart` of a local tip, read once per pass.
+
+        Every local tip that does not sit at a target tip is read in ONE batch (two cheap
+        git reads plus a walk of each empty tip) the first time any is asked for, so no tip
+        is read twice whatever the number of targets. Like :meth:`common_dir` it runs
+        outside the budget: a spent budget must not turn a merged branch into a guess.
+        """
+        if self._empty_starts is None:
+            tips = {
+                sha
+                for sha in self.local_heads.values()
+                if not sits_at_a_target_tip(sha, target_tips)
+            }
+            self._empty_starts = empty_started_bases(
+                self.repo, tips, target_tips, timeout=_GIT_TIMEOUT
+            )
+        return self._empty_starts.get(tip, NOT_EMPTY_STARTED)
 
     def park_records(self) -> dict[str, ParkRecord]:
         """Every readable park record, read once per pass (one git process)."""
@@ -1310,6 +1339,11 @@ def build_inventory(
     resolved_cache = repo / CACHE_RELATIVE_PATH if cache_path == "default" else cache_path
     cache = _Cache() if resolved_cache is None else _load_cache(resolved_cache)
     run = _Pass(repo, config, cache, remote_refs, prove_content)
+    run.local_heads = {
+        row.refname.removeprefix(_HEADS): row.sha
+        for row in rows
+        if isinstance(row, _RefRow) and row.refname.startswith(_HEADS)
+    }
 
     records = {name: _record(run, context, name, *by_name[name]) for name in sorted(by_name)}
     records, stale_tracking = _without_stale_tracking(records, remote_refs)
@@ -1549,16 +1583,20 @@ def _unstarted_verdict(
     commit, so ancestry reads it as merged: it counted in the merged pool and the
     sweep deleted it. It is open work when no reflog entry made a commit of its own
     and it is younger than ``unstarted_grace_hours``. A branch whose only commits are
-    empty-tree ones reads the same way (:func:`empty_started_base`). With no reflog (or one git
+    empty-tree ones reads the same way (:func:`empty_started_bases`). With no reflog (or one git
     could not read) the age is the worktree's creation, else the loose ref file's
     time, else the tip commit's date, so a broken reflog never holds a branch for
     good. A spent budget leaves it UNCLASSIFIED with the budget's reason.
     """
-    empty_base = empty_started_base(run.repo, row.sha, context.target_tips, timeout=_GIT_TIMEOUT)
-    if not (sits_at_a_target_tip(row.sha, context.target_tips) or empty_base is not None):
+    at_a_tip = sits_at_a_target_tip(row.sha, context.target_tips)
+    start = NOT_EMPTY_STARTED if at_a_tip else run.empty_start(row.sha, context.target_tips)
+    if start.unknown:
+        return _Verdict(BranchState.UNCLASSIFIED, reason=_EMPTY_START_UNREADABLE_REASON)
+    empty_base = start.base
+    if not (at_a_tip or empty_base is not None):
         return None
     name = row.refname.removeprefix(_HEADS)
-    batch = run.reflogs(_merged_local_names(context))
+    batch = run.reflogs(_reflog_names(run, context))
     if batch.spent:
         return _Verdict(BranchState.UNCLASSIFIED, reason=BUDGET_REASON)
 
@@ -1571,11 +1609,6 @@ def _unstarted_verdict(
         )
 
     entries = batch.entries
-    if empty_base is not None and (entries is None or name not in entries):
-        # Ancestry did not list this branch (its empty commits sit above the target), so
-        # the pass's one reflog read did not ask for it.
-        own = parse_reflogs(run_git(run.repo, *reflogs_args([name]), timeout=_GIT_TIMEOUT))
-        entries = None if own is None else {**(entries or {}), **own}
     found = judge_branch(
         name,
         entries,
@@ -1592,13 +1625,20 @@ def _unstarted_verdict(
     )
 
 
-def _merged_local_names(context: _Context) -> list[str]:
-    """Every local branch some target already holds: the only ones whose reflog is read."""
+def _reflog_names(run: _Pass, context: _Context) -> list[str]:
+    """The local branches whose reflog the pass reads, in its ONE batched read.
+
+    Every local branch some target already holds, plus each one that is only empty-tree
+    commits over merged history (ancestry does not list those: their empty commits sit
+    above the target). Both read from the pass's one empty-start batch.
+    """
     held = [merged for _ref, merged in context.merged_default]
     held += [merged for _line, merged in context.merged_lines]
-    return sorted(
-        {ref.removeprefix(_HEADS) for refs in held for ref in refs if ref.startswith(_HEADS)}
-    )
+    names = {ref.removeprefix(_HEADS) for refs in held for ref in refs if ref.startswith(_HEADS)}
+    for name, tip in run.local_heads.items():
+        if run.empty_start(tip, context.target_tips).base is not None:
+            names.add(name)
+    return sorted(names)
 
 
 def _tip_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:

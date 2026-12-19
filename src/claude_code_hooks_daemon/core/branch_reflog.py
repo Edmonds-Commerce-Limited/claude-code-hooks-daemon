@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Protocol
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core.branch_park import empty_top_run
+from claude_code_hooks_daemon.core.branch_park import empty_top_run, tips_may_be_empty
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import run_git
 
@@ -257,30 +257,78 @@ def sits_at_a_target_tip(tip: str, target_tips: Collection[str]) -> bool:
     return tip in target_tips
 
 
-def empty_started_base(
+@dataclass(frozen=True)
+class EmptyStart:
+    """Whether a branch is empty-tree commits over a merge target's history: three answers.
+
+    ``base`` set: every commit above it is an empty-tree commit and it is an ancestor of a
+    target (:func:`empty_started_bases`). ``unknown``: git could not say, so a caller holds
+    the branch rather than reading it as merged. Neither: the branch is not of that shape.
+    """
+
+    base: str | None = None
+    unknown: bool = False
+
+
+NOT_EMPTY_STARTED = EmptyStart()
+UNKNOWN_EMPTY_START = EmptyStart(unknown=True)
+
+
+def _is_ancestor(repo: Path, ancestor: str, descendant: str, timeout: float) -> bool | None:
+    """Whether ``ancestor`` is in ``descendant``'s history; None when git cannot say."""
+    result = run_git(repo, "merge-base", "--is-ancestor", ancestor, descendant, timeout=timeout)
+    if result.returncode not in (0, 1):
+        return None
+    return result.returncode == 0
+
+
+def _empty_start_of(
+    repo: Path, tip: str, targets: Sequence[str], may_be_empty: bool | None, timeout: float
+) -> EmptyStart:
+    """:class:`EmptyStart` of ONE tip whose empty gate has already been read."""
+    if may_be_empty is None:
+        return UNKNOWN_EMPTY_START
+    if not may_be_empty:
+        return NOT_EMPTY_STARTED
+    unreadable = False
+    for target in targets:
+        top = empty_top_run(repo, tip, target, timeout=timeout, known_empty=True)
+        if top is None:
+            unreadable = True
+            continue
+        if not top.dropped:
+            continue
+        held = _is_ancestor(repo, top.effective_tip, target, timeout)
+        if held:
+            return EmptyStart(base=top.effective_tip)
+        unreadable = unreadable or held is None
+    return UNKNOWN_EMPTY_START if unreadable else NOT_EMPTY_STARTED
+
+
+def empty_started_bases(
     repo: Path,
-    tip: str,
-    target_tips: Collection[str],
+    tips: Collection[str],
+    targets: Collection[str],
     *,
     timeout: float = Timeout.GIT_CONTEXT,
-) -> str | None:
-    """The target tip ``tip`` rests on when every commit beyond it is an empty-tree commit.
+) -> dict[str, EmptyStart]:
+    """For each tip: the commit it rests on when every commit above it is an empty-tree commit.
 
-    None for a tip that sits AT a target tip, for one with a content commit, and when git
-    cannot answer (the branch is then judged as it was). An agent that starts a branch
-    with ``git commit --allow-empty`` reads as merged (:func:`branch_park.empty_top_run`)
-    yet has made no work; the returned base is what :func:`judge_unstarted` compares with
-    the branch's creation point to tell that from empty commits over work the target
-    already holds. The inventory, the creation guard and the sweep's live check all ask
-    this, so they cannot disagree.
+    That commit (``base``, the tip once the empty top run is dropped) must be an ANCESTOR of
+    some target, not equal to its tip, so a branch cut from a target that has since moved on
+    still counts. An agent that starts a branch with ``git commit --allow-empty`` reads as
+    merged (:func:`branch_park.empty_top_run`) yet has made no work; ``base`` is what
+    :func:`judge_unstarted` compares with the branch's creation point to tell that from
+    empty commits over work the target already holds. The inventory, the creation guard and
+    the sweep's live check all ask this, so they cannot disagree. ``targets`` are refs or
+    shas. Every tip is read once, in one batch; a read that fails is an unknown answer.
     """
-    if sits_at_a_target_tip(tip, target_tips):
-        return None
-    for target in sorted(target_tips):
-        top = empty_top_run(repo, tip, target, timeout=timeout)
-        if top is not None and top.dropped and sits_at_a_target_tip(top.effective_tip, target_tips):
-            return top.effective_tip
-    return None
+    wanted = sorted(set(tips))
+    if not wanted:
+        return {}
+    gate = tips_may_be_empty(repo, wanted, timeout)
+    ordered = sorted(targets)
+    return {tip: _empty_start_of(repo, tip, ordered, gate.get(tip), timeout) for tip in wanted}
 
 
 def _started_empty(entries: tuple[ReflogEntry, ...], empty_base: str | None) -> bool:
@@ -308,7 +356,7 @@ def judge_unstarted(
     else the loose ref file's time, else the tip's committer date): a broken reflog
     must never hold a branch open for good.
 
-    ``empty_base`` is :func:`empty_started_base` of the branch: when the reflog shows the
+    ``empty_base`` is :attr:`EmptyStart.base` of the branch: when the reflog shows the
     branch was created at that base, its ``commit:`` entries are empty commits and made no
     work, so they do not end the grace.
     """

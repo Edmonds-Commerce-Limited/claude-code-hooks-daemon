@@ -67,17 +67,16 @@ from claude_code_hooks_daemon.core.branch_keep import (
 from claude_code_hooks_daemon.core.branch_park import (
     EXPIRED_PARK_ROUTES,
     ParkRecord,
-    empty_top_run,
     park_covers_tip,
     park_expired,
     read_park_records,
-    tips_may_be_empty,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
     CREATED_SUBJECT,
     ReflogEntry,
     created_at,
     creation_time,
+    empty_started_bases,
     loose_ref_mtime,
     made_commits,
     parse_reflogs,
@@ -747,27 +746,19 @@ def _empty_topped_refnames(
     branch (a park marker is one) hold nothing, so a ref whose remaining tip is an ancestor
     of the default, or of a pushed integration line, is merged and the decision deletes it.
     Offline: the targets are the remote-tracking and local refs already listed. The range
-    is walked only for a tip that is itself empty (:func:`empty_top_run`). A local branch
+    is walked only for a tip that is itself empty (:func:`empty_started_bases`). A local branch
     still inside the unstarted grace is open work about to start, not held here
-    (:func:`empty_started_base`).
+    (:func:`empty_started_bases`).
     """
     targets = [*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)]
     if not targets:
         return set()
-    held: dict[str, str] = {}
     open_refs = [ref for ref in work_refs if ref.refname not in merged]
-    # One batched read of every tip: only an empty tip is walked, once per target.
-    gate = tips_may_be_empty(repo, [ref.tip for ref in open_refs], Timeout.GIT_CONTEXT)
-    for ref in open_refs:
-        if not gate.get(ref.tip):
-            continue
-        for target in targets:
-            top = empty_top_run(
-                repo, ref.tip, target, timeout=Timeout.GIT_CONTEXT, known_empty=True
-            )
-            if top is not None and top.dropped and _is_ancestor(repo, top.effective_tip, target):
-                held[ref.refname] = top.effective_tip
-                break
+    # One batched read of every tip; a tip git cannot read stays open work (not held here).
+    starts = empty_started_bases(
+        repo, [ref.tip for ref in open_refs], targets, timeout=Timeout.GIT_CONTEXT
+    )
+    held = {ref.refname: base for ref in open_refs if (base := starts[ref.tip].base) is not None}
     return set(held) - _young_empty_started(repo, config, work_refs, held, reflog_cache)
 
 
