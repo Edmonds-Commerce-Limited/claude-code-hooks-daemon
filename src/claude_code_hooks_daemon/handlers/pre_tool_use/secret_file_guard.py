@@ -1957,18 +1957,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         found: tuple[str, str, str] | None = None
         try:
             found = self._search_reach(command, patterns, cwd)
-        except IncompleteScanOnBudgetError as exc:
+        except Exception as exc:
+            # The caller never raises (:meth:`_timed_pattern_and_route`): whatever the search
+            # meets (the same stopped scan, its own deadline, an unplaceable root, a defect)
+            # leaves the budget stop's advisory, which already says what went unjudged.
             log_and_continue(
                 logger,
                 exc,
-                reason="GitHub #958: the search met the same budget-stopped scan and found no protected read, so the budget stop's advisory follows",
-                level=logging.INFO,
-            )
-        except TimeoutError as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason="the search ran out of time after a budget stop; the advisory that follows already says only literal names were checked",
+                reason="GitHub #958: the search after a budget stop found no protected read, so the budget stop's advisory follows",
                 level=logging.INFO,
             )
         return found if found is not None and found[2] == _SEARCH_ROUTE else None

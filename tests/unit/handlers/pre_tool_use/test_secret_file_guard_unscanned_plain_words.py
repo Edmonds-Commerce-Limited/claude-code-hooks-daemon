@@ -34,6 +34,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 )
 from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+from claude_code_hooks_daemon.utils.resolution_failure import (
+    IncompleteScanError,
+    ReadRootDeadlineError,
+    ResolutionFailedError,
+    UncertainReadRootError,
+)
 
 _PROTECTED = "id_" + "rsa"
 _SECRET_NAMED = "app.sec" + "ret"
@@ -407,3 +413,28 @@ def test_a_grep_after_a_lone_ampersand_starts_a_new_command_and_is_blanked() -> 
 def test_a_lone_ampersand_ends_grep_blanking_and_the_cd_is_followed(project: Project) -> None:
     command = f"grep x f & cd 'sub'\ncat {_PROTECTED}"
     assert _bash_denied(project, command)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ReadRootDeadlineError("t", "out of time"),
+        UncertainReadRootError("t", "unplaceable"),
+        IncompleteScanError("a scan stopped"),
+        ResolutionFailedError("failed"),
+        TimeoutError("slow"),
+        RuntimeError("unexpected"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_a_search_that_raises_after_a_budget_stop_warns_and_never_crashes(
+    project: Project, error: Exception
+) -> None:
+    """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+    warning". The recursive-read search run after a budget stop may raise whatever it
+    likes; the guard never raises, and the budget stop's advisory follows."""
+    if project.unlisted:
+        pytest.skip("an unlistable directory is not a budget stop")
+    with patch.object(SecretFileGuardHandler, "_search_reach", side_effect=error):
+        verdict = _suspect_word_verdict(project, 'cd "$dir" && cat sub/notes')
+    assert verdict == "warn"
