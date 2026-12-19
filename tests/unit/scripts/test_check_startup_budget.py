@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -216,47 +218,17 @@ class TestLoadPerCore:
 
 
 class TestGate:
-    """``gate`` is the whole decision with the measuring and the load reading injected."""
+    """``gate`` is the whole decision with the measuring injected (the load check is main's)."""
 
     def _run(
-        self, mod: ModuleType, tmp_path: Path, *, load: float, candidate: float, **overrides: object
+        self, mod: ModuleType, tmp_path: Path, *, candidate: float, **overrides: object
     ) -> tuple[int, str]:
         return mod.gate(
             _budget(mod, tmp_path, **overrides),
             measure_baseline=lambda: 2.2,
             measure_candidate=lambda: candidate,
             baseline_label="v3.80.5",
-            load_per_core=load,
-            max_load_per_core=_budget(mod, tmp_path, **overrides).max_load_per_core,
         )
-
-    def test_a_loaded_host_is_refused_with_its_own_exit_code(
-        self, mod: ModuleType, tmp_path: Path
-    ) -> None:
-        code, text = self._run(mod, tmp_path, load=0.9, candidate=2.2)
-        assert code == mod.EXIT_TOO_LOADED
-        assert code not in (mod.EXIT_PASS, mod.EXIT_FAIL, mod.EXIT_MEASUREMENT_FAILED)
-        assert "too loaded" in text
-        assert "0.90" in text
-        assert "PASS" not in text and "FAIL" not in text
-
-    def test_a_loaded_host_is_never_measured(self, mod: ModuleType, tmp_path: Path) -> None:
-        def explode() -> float:
-            raise AssertionError("measured on a loaded host")
-
-        code, _ = mod.gate(
-            _budget(mod, tmp_path),
-            measure_baseline=explode,
-            measure_candidate=explode,
-            baseline_label="v3.80.5",
-            load_per_core=2.0,
-            max_load_per_core=0.5,
-        )
-        assert code == mod.EXIT_TOO_LOADED
-
-    def test_a_load_exactly_at_the_limit_is_measured(self, mod: ModuleType, tmp_path: Path) -> None:
-        code, _ = self._run(mod, tmp_path, load=0.5, candidate=2.2)
-        assert code == mod.EXIT_PASS
 
     def test_a_candidate_as_slow_as_the_baseline_passes_and_warns_about_867(
         self, mod: ModuleType, tmp_path: Path
@@ -301,11 +273,309 @@ class TestGate:
             measure_baseline=broken,
             measure_candidate=lambda: 1.0,
             baseline_label="v3.80.5",
-            load_per_core=0.1,
-            max_load_per_core=0.5,
         )
         assert code == mod.EXIT_MEASUREMENT_FAILED
         assert "MEASUREMENT FAILED" in text
+
+
+class TestMainRefusals:
+    """``main`` exits 2 or 3 before measuring anything when it cannot or should not."""
+
+    def test_a_missing_budget_file_exits_2_with_a_message(
+        self, mod: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert mod.main(["--budget-file", str(tmp_path / "absent.json")]) == 2
+        assert "MEASUREMENT FAILED" in capsys.readouterr().err
+
+    def test_a_malformed_budget_file_exits_2(
+        self, mod: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = tmp_path / "b.json"
+        path.write_text("{not json", encoding="utf-8")
+        assert mod.main(["--budget-file", str(path)]) == 2
+        assert "MEASUREMENT FAILED" in capsys.readouterr().err
+
+    def test_a_non_number_budget_value_exits_2(
+        self, mod: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = _write_budget(tmp_path / "b.json", cpu_seconds="two")
+        assert mod.main(["--budget-file", str(path)]) == 2
+        assert "MEASUREMENT FAILED" in capsys.readouterr().err
+
+    def test_a_loaded_host_exits_3_and_measures_nothing(
+        self,
+        mod: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def explode(*args: object, **kwargs: object) -> None:
+            raise AssertionError("provisioned or measured on a loaded host")
+
+        monkeypatch.setattr(mod, "load_per_core", lambda: 0.9)
+        monkeypatch.setattr(mod, "baseline_checkout", explode)
+        monkeypatch.setattr(mod, "measure_start_cpu", explode)
+        path = _write_budget(tmp_path / "b.json")
+        assert mod.main(["--budget-file", str(path)]) == mod.EXIT_TOO_LOADED
+        captured = capsys.readouterr()
+        assert "too loaded" in captured.err and "0.90" in captured.err
+        assert "PASS" not in captured.out + captured.err
+        assert "FAIL" not in captured.out + captured.err
+
+    def test_the_load_limit_can_be_overridden(
+        self,
+        mod: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setattr(mod, "load_per_core", lambda: 0.9)
+        path = _write_budget(tmp_path / "b.json")
+        code = mod.main(
+            [
+                "--budget-file",
+                str(path),
+                "--max-load-per-core",
+                "1.0",
+                "--baseline-source",
+                str(tmp_path / "no-such-source"),
+            ]
+        )
+        assert code != mod.EXIT_TOO_LOADED
+        assert "too loaded" not in capsys.readouterr().err
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, env=env
+    )
+    return result.stdout.strip()
+
+
+def _commit(repo: Path, version: str, *, tag: str | None = None) -> str:
+    """Commit a pyproject version and a package marker; optionally tag the commit."""
+    (repo / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
+    package = repo / "src" / "claude_code_hooks_daemon"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text(f'MARKER = "{version}"\n', encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", f"v{version}")
+    if tag:
+        _git(repo, "tag", tag)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    path = tmp_path / "repo"
+    path.mkdir()
+    _git(path, "init", "-q", "-b", "main")
+    return path
+
+
+class TestBaselineSelection:
+    """The baseline is the latest release merged into HEAD, never the candidate itself."""
+
+    def test_picks_the_latest_merged_release(self, mod: ModuleType, repo: Path) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        _commit(repo, "1.1.0", tag="v1.1.0")
+        _commit(repo, "1.2.0")
+        assert mod.select_baseline_tag(repo) == "v1.1.0"
+
+    def test_the_candidates_own_tag_at_head_is_not_the_baseline(
+        self, mod: ModuleType, repo: Path
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        _commit(repo, "1.1.0", tag="v1.1.0")
+        assert mod.select_baseline_tag(repo) == "v1.0.0"
+
+    def test_a_tag_of_the_pyproject_version_is_not_the_baseline(
+        self, mod: ModuleType, repo: Path
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        _commit(repo, "1.1.0", tag="v1.1.0")
+        _commit(repo, "1.1.0")  # the candidate keeps the version; the old tag is stale
+        assert mod.select_baseline_tag(repo) == "v1.0.0"
+
+    def test_a_release_on_another_line_is_not_the_baseline(
+        self, mod: ModuleType, repo: Path
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        _git(repo, "switch", "-q", "-c", "next")
+        _commit(repo, "2.0.0", tag="v2.0.0")
+        _git(repo, "switch", "-q", "main")
+        _commit(repo, "1.0.1")  # the hotfix line
+        assert mod.select_baseline_tag(repo) == "v1.0.0"
+
+    def test_no_merged_release_is_an_error(self, mod: ModuleType, repo: Path) -> None:
+        _commit(repo, "1.0.0")
+        with pytest.raises(mod.MeasurementError, match="no release tag"):
+            mod.select_baseline_tag(repo)
+
+    def test_an_explicit_ref_that_is_head_is_refused(self, mod: ModuleType, repo: Path) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        with pytest.raises(mod.MeasurementError, match="is the candidate"):
+            mod.resolve_baseline_ref(repo, "v1.0.0")
+
+    def test_an_explicit_ref_that_is_older_is_used(self, mod: ModuleType, repo: Path) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        _commit(repo, "1.1.0")
+        assert mod.resolve_baseline_ref(repo, "v1.0.0") == "v1.0.0"
+
+    def test_the_default_is_selected_when_no_ref_is_given(
+        self, mod: ModuleType, repo: Path
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        _commit(repo, "1.1.0")
+        assert mod.resolve_baseline_ref(repo, None) == "v1.0.0"
+
+
+class TestBaselineCheckout:
+    """The baseline source is a detached worktree of the tag, removed afterwards."""
+
+    def _worktrees(self, repo: Path) -> list[str]:
+        return [
+            line for line in _git(repo, "worktree", "list").splitlines() if "startup-baseline" in line
+        ]
+
+    def test_the_checkout_holds_the_tags_source(
+        self, mod: ModuleType, repo: Path, tmp_path: Path
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        _commit(repo, "1.1.0")
+        scratch = tmp_path / "scratch"
+        with mod.baseline_checkout("v1.0.0", repo=repo, scratch_root=scratch) as checkout:
+            assert self._worktrees(repo)
+            code = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]);"
+                    "import claude_code_hooks_daemon as p; print(p.__file__, p.MARKER)",
+                    str(checkout / "src"),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.split()
+            assert Path(code[0]).resolve().is_relative_to(checkout.resolve())
+            assert code[1] == "1.0.0"
+
+    def test_the_worktree_and_directory_are_removed_afterwards(
+        self, mod: ModuleType, repo: Path, tmp_path: Path
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        scratch = tmp_path / "scratch"
+        with mod.baseline_checkout("v1.0.0", repo=repo, scratch_root=scratch):
+            pass
+        assert self._worktrees(repo) == []
+        assert list(scratch.iterdir()) == []
+
+    def test_a_failing_worktree_add_leaves_nothing_behind(
+        self, mod: ModuleType, repo: Path, tmp_path: Path
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        scratch = tmp_path / "scratch"
+        with (
+            pytest.raises(mod.MeasurementError, match="worktree add"),
+            mod.baseline_checkout("v9.9.9", repo=repo, scratch_root=scratch),
+        ):
+            raise AssertionError("not reached")
+        assert list(scratch.iterdir()) == []
+        assert self._worktrees(repo) == []
+
+    def test_a_removal_failure_does_not_replace_the_original_error(
+        self,
+        mod: ModuleType,
+        repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        real_git = mod._git
+
+        def fail_remove(*args: str, repo: Path = mod.REPO_ROOT) -> str:
+            if args[:2] == ("worktree", "remove"):
+                raise mod.MeasurementError("remove refused")
+            return str(real_git(*args, repo=repo))
+
+        monkeypatch.setattr(mod, "_git", fail_remove)
+        with (
+            pytest.raises(ValueError, match="the body failed"),
+            mod.baseline_checkout("v1.0.0", repo=repo, scratch_root=tmp_path / "scratch"),
+        ):
+            raise ValueError("the body failed")
+        err = capsys.readouterr().err
+        assert "remove refused" in err
+        assert "startup-baseline" in err
+
+    def test_a_removal_failure_after_a_clean_body_is_logged_not_raised(
+        self,
+        mod: ModuleType,
+        repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        real_git = mod._git
+
+        def fail_remove(*args: str, repo: Path = mod.REPO_ROOT) -> str:
+            if args[:2] == ("worktree", "remove"):
+                raise mod.MeasurementError("remove refused")
+            return str(real_git(*args, repo=repo))
+
+        monkeypatch.setattr(mod, "_git", fail_remove)
+        with mod.baseline_checkout("v1.0.0", repo=repo, scratch_root=tmp_path / "scratch"):
+            pass
+        assert "remove refused" in capsys.readouterr().err
+
+
+class _Completed:
+    def __init__(self, stdout: str, returncode: int = 0) -> None:
+        self.stdout = stdout
+        self.stderr = ""
+        self.returncode = returncode
+
+
+class TestProbeSource:
+    """The probe must have imported the package from the side's own source."""
+
+    def _measure(
+        self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, printed: str
+    ) -> float:
+        monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: _Completed(printed))
+        source = tmp_path / "source"
+        (source / "src" / "claude_code_hooks_daemon").mkdir(parents=True)
+        return float(mod.measure_start_cpu("python", tmp_path, source))
+
+    def test_an_import_from_the_expected_source_is_read(
+        self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        init = tmp_path / "source" / "src" / "claude_code_hooks_daemon" / "__init__.py"
+        assert self._measure(mod, monkeypatch, tmp_path, f"{init}\n1.5\n") == 1.5
+
+    def test_an_import_from_elsewhere_is_a_measurement_error(
+        self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        elsewhere = "/workspace/src/claude_code_hooks_daemon/__init__.py"
+        with pytest.raises(mod.MeasurementError, match="not from"):
+            self._measure(mod, monkeypatch, tmp_path, f"{elsewhere}\n1.5\n")
+
+    def test_a_missing_source_line_is_a_measurement_error(
+        self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        with pytest.raises(mod.MeasurementError):
+            self._measure(mod, monkeypatch, tmp_path, "1.5\n")
 
 
 class TestLatestReleaseTag:
