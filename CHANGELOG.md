@@ -18,6 +18,8 @@ _Patch release: branch-park writes nothing onto the branch by default, a stop sa
 - `branch-reject request` fetches first and measures a branch against the local default, the remote's copy of it and every declared integration line, local and remote. Commits already held on any of them are no longer listed as the branch's own work. `delete-branch` checks a verdict against the same refs without fetching (Addresses #908, #809, #872).
 - `worktree-reap` removes a gitignored symlink as the link alone, treats a gitignored `*.log` directly under `untracked/` as disposable, and accepts a recorded no-value verdict for the worktree's own branch at or after the judged tip as proof its commits hold no value (Addresses #696).
 - CI runs the voted and approved delete suites beside an unreadable process of the runner's own uid, the case #876 fixed (Addresses #868).
+- This repository's own project handler `ci_batching_guard` refuses `gh pr create` to `main` from a branch outside `batch/*` and `release/*` while another non-release pull request has CI queued or running, and advises on a push to a branch with an open pull request; `# ci-urgent: <reason>` lets a hotfix through. It is a project handler and does not ship to client installs (Plan 00653).
+- Plan 00663 gains Phase 6: opt-in coordinator approval of a rhetorical branch removal, and `delete-branch --approval` accepting a verified human yes to a thread naming the exact branch and tip (plan only; Addresses #937).
 
 ### Fixed
 
