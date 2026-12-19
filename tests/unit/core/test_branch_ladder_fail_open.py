@@ -150,6 +150,39 @@ class TestWhatClearsTheThrottle:
         monkeypatch.undo()
         assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache) == []
 
+    def test_an_unchanged_parked_pool_is_said_once(self, tmp_path: Path) -> None:
+        """Plan 00668 Task 2.3: the parked-pool warning never repeats an unchanged count,
+        and a different branch named first at the same level re-arms nothing."""
+        from claude_code_hooks_daemon.config.models import BranchParkedConfig
+        from claude_code_hooks_daemon.core.branch_park import park_branch
+
+        parked_repo = init_repo(tmp_path)
+        add_open_branches(parked_repo, 3)
+        for name in ("work-00", "work-01", "work-02"):
+            park_branch(
+                parked_repo, name, reason="pause", remote="origin", commit=False, push=False
+            )
+        config = BranchesConfig(
+            wip=BranchWipConfig(cap=100, count_remote=False), parked=BranchParkedConfig(cap=2)
+        )
+        throttle = LadderThrottle()
+        cache = PressureCache(ttl=0.0)
+        first = ladder_notice(parked_repo, config, session_id="s1", throttle=throttle, cache=cache)
+        assert any("parked" in line.lower() for line in first)
+        for _ in range(5):
+            assert (
+                ladder_notice(parked_repo, config, session_id="s1", throttle=throttle, cache=cache)
+                == []
+            )
+        park_branch(parked_repo, "work-00", reason=None, remote="origin", clear=True, push=False)
+        park_branch(
+            parked_repo, "work-00", reason="pause again", remote="origin", commit=False, push=False
+        )
+        assert (
+            ladder_notice(parked_repo, config, session_id="s1", throttle=throttle, cache=cache)
+            == []
+        )
+
     def test_a_readable_pass_below_warn_re_arms_it(self, repo: Path) -> None:
         throttle = LadderThrottle()
         cache = PressureCache(ttl=0.0)
