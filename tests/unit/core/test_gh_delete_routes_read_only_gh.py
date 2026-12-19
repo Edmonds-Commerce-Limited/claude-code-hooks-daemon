@@ -61,7 +61,6 @@ def test_a_quoted_pattern_of_a_non_gh_program_is_data() -> None:
         "gh pr close 5 -d > out.txt",
         "rg --pre ./x 'gh pr close -d' notes.md; gh pr view 1",
         "for n in 1 2; do n='x -X DELETE'; gh api repos/o/r/pulls/$n; done",
-        "for n in $(seq 2); do gh api repos/o/r/pulls/$n; done",
         "for n in refs; do gh api repos/o/r/git/$n/heads/x; done",
         "gh release delete v1 -y --cleanup-tag",
         "gh release delete --cleanup-tag v1; gh pr checks 3",
@@ -81,9 +80,15 @@ _BEFORE_THE_CALL = [
 
 
 @pytest.mark.parametrize("before", _BEFORE_THE_CALL)
-def test_a_loop_value_read_unquoted_in_an_endpoint_is_refused(before: str) -> None:
+def test_a_loop_value_read_unquoted_in_a_pulls_endpoint_is_unreadable_but_no_delete(
+    before: str,
+) -> None:
     command = f"for n in 1 2; do {before}gh api repos/o/r/pulls/$n; done"
-    assert names_a_gh_delete(command) is True
+    assert names_a_gh_delete(command) is False
+
+
+def test_a_loop_value_over_a_command_substitution_is_unreadable_but_no_delete() -> None:
+    assert names_a_gh_delete("for n in $(seq 2); do gh api repos/o/r/pulls/$n; done") is False
 
 
 @pytest.mark.parametrize("before", _BEFORE_THE_CALL)
@@ -115,12 +120,14 @@ def test_a_double_quoted_plain_variable_in_an_option_value_is_a_plain_get() -> N
 
 def test_a_quote_inside_a_comment_does_not_make_a_later_read_look_quoted() -> None:
     command = 'for n in 1 2; do # a " quote\n gh api repos/o/r/pulls/$n; done; echo "'
-    assert names_a_gh_delete(command) is True
+    assert names_a_gh_delete(command) is False
+    assert names_a_gh_delete(command.replace("pulls/$n", "git/refs/heads/$n")) is True
 
 
 def test_a_comment_makes_the_quoting_untrusted_so_any_expansion_is_refused() -> None:
     command = 'for n in 1 2; do # note\n gh api "repos/o/r/pulls/$n"; done'
-    assert names_a_gh_delete(command) is True
+    assert names_a_gh_delete(command) is False
+    assert names_a_gh_delete(command.replace("pulls/$n", "git/refs/heads/$n")) is True
 
 
 def test_a_quoted_loop_value_in_a_verb_is_refused() -> None:
