@@ -16,6 +16,7 @@ fallback for one release (DESIGN.md section 1).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from collections.abc import Callable
@@ -65,10 +66,13 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
+from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
 
 logger = logging.getLogger(__name__)
 
 _ICON = "🌿"
+#: The per-session record of the branch report a session last saw (#391).
+_TOLD_STATE_KIND = "branch_sweep_told"
 _NOTICE_ICON = "⚠️"
 _REJECT_ICON = "🗑️"
 
@@ -90,6 +94,8 @@ class BranchSweepHandler(SessionStartHandlerBase):
         )
         # Injected by the registry from the top-level `branches:` block.
         self._branches: BranchesConfig = BranchesConfig()
+        # Where the per-session "already told" record lives; None reads the daemon's own.
+        self._untracked_override: Path | None = None
         # The retired branch_count_advisor options, read for one release only
         # when the matching `branches.*` key is unset (DESIGN.md section 1).
         self._max_open_branches: int | None = None
@@ -285,7 +291,49 @@ class BranchSweepHandler(SessionStartHandlerBase):
         out = [f"{_ICON}  GIT BRANCHES:", *lines] if lines else []
         # The warning ladder (Plan 00619): every level, from the first warning up to the block.
         ladder = ladder_notice(root, self._branches, session_id=None, throttle=None)
-        return [*out, *self._pool_lines(report, owned_hint), *ladder]
+        return [
+            *out,
+            *self._said_once(hook_input, [*self._pool_lines(report, owned_hint), *ladder]),
+        ]
+
+    def _said_once(self, hook_input: dict[str, Any], full: list[str]) -> list[str]:
+        """``full``, or one pointer line when this session last saw exactly ``full`` (#391).
+
+        ``full`` is the pool report and the warning ladder, the same on every source. The
+        record is keyed by session id, so a brand-new session always gets it whole; a
+        compaction, resume or clear of the same session that would repeat it word for word
+        gets a pointer instead. The summary
+        lines above it (already trimmed on a resume, and carrying every CONTAINED NOWHERE
+        line) are never replaced.
+        """
+        session_id = hook_input.get(HookInputField.SESSION_ID)
+        untracked = self._untracked()
+        if not full or not isinstance(session_id, str) or not session_id or untracked is None:
+            return full
+        path = state_path(untracked, session_id, _TOLD_STATE_KIND, "main")
+        digest = hashlib.sha256("\n".join(full).encode("utf-8")).hexdigest()
+        if read_state(path).get("digest") == digest:
+            preflight = daemon_cli_command_for_docs("branch-preflight")
+            return [
+                f"{_ICON}  Branches and pools unchanged since this session last saw them; "
+                f"`{preflight}` prints the full report.",
+            ]
+        write_state(path, {"digest": digest})
+        return full
+
+    def _untracked(self) -> Path | None:
+        if self._untracked_override is not None:
+            return self._untracked_override
+        try:
+            return ProjectContext.daemon_untracked_dir()
+        except RuntimeError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="without a project context the full branch report is printed every time",
+                level=logging.DEBUG,
+            )
+            return None
 
     def _pool_lines(
         self, report: CreationReport, owned_hint: Callable[[], str | None]

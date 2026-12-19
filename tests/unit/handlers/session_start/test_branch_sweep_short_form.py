@@ -1,0 +1,104 @@
+"""SessionStart says an unchanged branch report once per session (#391, Plan 00668).
+
+A compaction, resume or clear of the same session re-ran the whole branch report
+(about 3 KB on a seat with a full pool) although nothing had changed. A brand-new
+session still gets the full report; a repeat of exactly what this session last saw
+becomes one pointer line, keeping any CONTAINED NOWHERE line, which is named on
+every source on purpose.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from tests.unit.handlers.session_start.test_branch_sweep import _commit, _git
+
+from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
+from claude_code_hooks_daemon.constants import HookInputField
+from claude_code_hooks_daemon.handlers.session_start.branch_sweep import BranchSweepHandler
+
+_ROOT = "claude_code_hooks_daemon.handlers.session_start.branch_sweep.ProjectContext.project_root"
+_SESSION = "sess-short-form"
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _commit(root, "base", days_ago=40)
+    for name in ("one", "two", "three"):
+        _git(root, "checkout", "-q", "-b", name)
+        _commit(root, name)
+        _git(root, "checkout", "-q", "main")
+    return root
+
+
+def _handler(untracked: Path) -> BranchSweepHandler:
+    handler = BranchSweepHandler()
+    handler._branches = BranchesConfig(wip=BranchWipConfig(cap=1, count_remote=False))
+    handler._untracked_override = untracked
+    return handler
+
+
+def _payload(tmp_path: Path, source: str, session: str = _SESSION) -> dict[str, Any]:
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text('{"type": "user"}\n' * 3)
+    return {
+        HookInputField.HOOK_EVENT_NAME: "SessionStart",
+        HookInputField.SESSION_ID: session,
+        HookInputField.TRANSCRIPT_PATH: str(transcript),
+        "source": source,
+    }
+
+
+def _branch_text(handler: BranchSweepHandler, repo: Path, payload: dict[str, Any]) -> str:
+    with patch(_ROOT, return_value=repo):
+        return "\n".join(handler._branch_lines(payload))
+
+
+def test_a_compaction_with_nothing_changed_gets_one_pointer_line(
+    repo: Path, tmp_path: Path
+) -> None:
+    handler = _handler(tmp_path / "untracked")
+    first = _branch_text(handler, repo, _payload(tmp_path, "startup"))
+    again = _branch_text(handler, repo, _payload(tmp_path, "compact"))
+    assert "BRANCH POOLS" in first
+    assert "BRANCH POOLS" not in again
+    assert "unchanged" in again and "branch-preflight" in again
+    assert len(again) < len(first) // 3
+
+
+def test_a_change_brings_the_full_report_back(repo: Path, tmp_path: Path) -> None:
+    handler = _handler(tmp_path / "untracked")
+    _branch_text(handler, repo, _payload(tmp_path, "startup"))
+    _git(repo, "checkout", "-q", "-b", "four")
+    _commit(repo, "four")
+    _git(repo, "checkout", "-q", "main")
+    assert "BRANCH POOLS" in _branch_text(handler, repo, _payload(tmp_path, "resume"))
+
+
+def test_a_new_session_always_gets_the_full_report(repo: Path, tmp_path: Path) -> None:
+    handler = _handler(tmp_path / "untracked")
+    _branch_text(handler, repo, _payload(tmp_path, "startup"))
+    other = _branch_text(handler, repo, _payload(tmp_path, "startup", session="another"))
+    assert "BRANCH POOLS" in other
+
+
+def test_the_record_survives_a_daemon_restart(repo: Path, tmp_path: Path) -> None:
+    _branch_text(_handler(tmp_path / "untracked"), repo, _payload(tmp_path, "startup"))
+    restarted = _handler(tmp_path / "untracked")
+    assert "BRANCH POOLS" not in _branch_text(restarted, repo, _payload(tmp_path, "compact"))
+
+
+def test_a_contained_nowhere_branch_is_still_named(repo: Path, tmp_path: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "lost")
+    _commit(repo, "lost", days_ago=10)
+    _git(repo, "checkout", "-q", "main")
+    handler = _handler(tmp_path / "untracked")
+    _branch_text(handler, repo, _payload(tmp_path, "startup"))
+    again = _branch_text(handler, repo, _payload(tmp_path, "compact"))
+    assert "CONTAINED NOWHERE: lost" in again
