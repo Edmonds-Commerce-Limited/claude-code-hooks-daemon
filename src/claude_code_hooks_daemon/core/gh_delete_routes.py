@@ -121,8 +121,12 @@ _API_VALUE_NAMES: Final[frozenset[str]] = frozenset(
 _DELETE_METHOD: Final[str] = "DELETE"
 _REFS_PATH: Final[str] = "git/refs"
 _GRAPHQL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"(?:https?://[^/]+)?/?graphql")
-#: Receivers, besides the shared list, that read a heredoc body as text and run nothing.
+#: Receivers, besides the shared list, that read a heredoc body or a pipe as text and run nothing.
 _TEXT_RECEIVERS: Final[frozenset[str]] = frozenset({"teamchat"})
+_ALIAS: Final[str] = "alias"
+#: `timeout <duration>` may stand before a text receiver (`| timeout 28 teamchat say`).
+_TIMEOUT: Final[str] = "timeout"
+_DURATION: Final[re.Pattern[str]] = re.compile(r"[0-9]+(?:\.[0-9]+)?[smhd]?")
 #: A REST endpoint written out literally: no encoding, template, query or scheme.
 _LITERAL_ENDPOINT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
 #: A bare repository endpoint (`repos/<owner>/<name>`), whose DELETE removes the repository.
@@ -1192,6 +1196,9 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     reason = _not_simple_reason(text, words, steps)
     if reason is None:
         return _judge_gh_step(steps[0], text, tokens, cwd)
+    # #757: the refusal names what it read, so a false positive can be diagnosed.
+    named = ", ".join(f"`{name}`" for name in sorted(tokens))
+    reason = f"{reason}; it carries {named}"
     if _SUBSTITUTION_TEXT.search(text) or any(
         word and set(word) <= _PUNCTUATION and word not in _LIST_OPERATORS for word in words
     ):
@@ -1242,6 +1249,8 @@ _REF_FREE_VERBS: Final[dict[str, frozenset[str]]] = {
         {"view", "list", "checks", "diff", "status", "checkout", "create", "comment", "review"}
     ),
     "release": frozenset({"view", "list", "download", "create", "upload", "edit"}),
+    # #757: listing aliases writes nothing; `set`, `import` and `delete` stay judged.
+    _ALIAS: frozenset({"list"}),
 }
 _MAX_LOOP_ITEMS: Final[int] = 20
 _LOOP_ITEM: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]+")
@@ -1380,9 +1389,26 @@ def _pipes_into_a_program(words: Sequence[str]) -> bool:
             continue
         rest = words[index + 1 :]
         end = next((i for i, other in enumerate(rest) if other in _LIST_OPERATORS), len(rest))
-        if not _is_data_only(_without_leading_keywords(rest[:end])):
+        receiver = _without_leading_keywords(rest[:end])
+        if not _is_data_only(receiver) and not _is_text_receiver(receiver):
             return True
     return False
+
+
+def _is_text_receiver(statement: Sequence[str]) -> bool:
+    """Whether the statement is a program that reads its stdin as message text (#757).
+
+    That is one of :data:`_TEXT_RECEIVERS`, bare or behind ``timeout <duration>``. Any
+    other wrapper, an option of ``timeout``, or a receiver that names ``gh`` is not one.
+    """
+    program = list(statement)
+    if len(program) > 2 and program[0] == _TIMEOUT and _DURATION.fullmatch(program[1]):
+        program = program[2:]
+    return (
+        bool(program)
+        and program[0] in _TEXT_RECEIVERS
+        and not any(posixpath.basename(word) == _GH for word in program[1:])
+    )
 
 
 def _plain_get_of_a_plain_endpoint(arguments: Sequence[str]) -> bool:
@@ -1628,6 +1654,8 @@ def _unexplained_triggers(tokens: set[str], arguments: Sequence[str]) -> set[str
     remaining = tokens - {_SUBCOMMAND_TRIGGER}
     if arguments[:2] == [_PR, "create"]:
         remaining.discard("-d")
+    if _is_ref_free_gh([_GH, *arguments]) and _first_subcommand(arguments) == (0, _ALIAS):
+        remaining.discard(_ALIAS)  # `gh alias list` prints the config and writes nothing
     if arguments[:1] == [API] and any(_GRAPHQL_ENDPOINT.fullmatch(word) for word in arguments):
         remaining -= {"graphql", "POST", "--input", _EXPANSION_TRIGGER}
     return remaining

@@ -88,9 +88,15 @@ def test_a_command_that_defines_an_alias_and_runs_gh_after_it_is_refused(command
 
 @pytest.mark.parametrize(
     "command",
-    ["gh alias set x 'pr list'", "gh alias list", "gh issue list && gh alias set x 'pr list'"],
+    [
+        "gh alias set x 'pr list'",
+        "gh alias import aliases.yml",
+        "gh issue list && gh alias set x 'pr list'",
+    ],
 )
-def test_any_command_naming_the_alias_word_is_refused(command: str) -> None:
+def test_any_command_writing_an_alias_is_refused(command: str) -> None:
+    # `gh alias list` writes nothing and is allowed (#757): see
+    # test_gh_delete_routes_alias_list_and_text_receivers.py.
     with pytest.raises(GhDeleteUnreadable):
         gh_delete_routes(command)
 

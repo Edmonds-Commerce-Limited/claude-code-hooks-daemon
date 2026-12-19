@@ -3365,6 +3365,7 @@ def _remote_delete_note(
     """
     names: list[str] = []
     unnamed = False
+    read_as = ""
     try:
         for run in git_invocations(command):
             if run.subcommand != _PUSH:
@@ -3380,9 +3381,12 @@ def _remote_delete_note(
     except _Unverifiable:
         gh_routes = []
         unnamed = True
-    except GhDeleteUnreadable:
+    except GhDeleteUnreadable as refused:
         gh_routes = []
         unnamed = True
+        # #757: say which trigger the command was read by, so a false positive is diagnosable.
+        first = str(refused).split(". ", 1)[0].rstrip(".")
+        read_as = f" Read as a possible delete because {first}." if first else ""
     for route in gh_routes:
         if route.kind == API and route.ref is not None:
             names.append(branch_name(route.ref))
@@ -3420,6 +3424,7 @@ def _remote_delete_note(
         "the proven tip, then prints the restore line. A branch it refuses goes through "
         f"`{_REJECT_REMOTE}` (an independent reviewer's verdict) or a human's approval. "
         "The default branch, an exempt or protected name and any tag are left in place."
+        f"{read_as}"
     )
 
 
