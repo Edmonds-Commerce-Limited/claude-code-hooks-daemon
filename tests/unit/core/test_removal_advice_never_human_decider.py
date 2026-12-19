@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core import worktree_reaping
+from claude_code_hooks_daemon.core import branch_stop_gate
+from claude_code_hooks_daemon.core.branch_cleanup import blockers_line
 from claude_code_hooks_daemon.core.worktree_reaping import (
     MINIMUM_AGE_SECONDS,
     WorktreeState,
@@ -20,6 +21,7 @@ from claude_code_hooks_daemon.core.worktree_reaping import (
 )
 from claude_code_hooks_daemon.core.worktree_verdict import VerdictCounts, verdict_summary
 from claude_code_hooks_daemon.handlers.pre_tool_use import destructive_git
+from claude_code_hooks_daemon.utils import git_sync
 
 _HUMAN_DECIDER = re.compile(
     r"(a|the) human('s)?\s+(decision|decides|decide|must|needs?|approv\w*|sign\w*)"
@@ -28,7 +30,10 @@ _HUMAN_DECIDER = re.compile(
     r"|human is needed"
     r"|never an agent"
     r"|sign.?off"
-    r"|human-only",
+    r"|human-only"
+    r"|owner'?s? (approval|approves?|sign\w*|decision|decides?|confirm\w*)"
+    r"|human confirmation"
+    r"|confirm(ation)? (with|from) (a|the) (human|owner)",
     re.IGNORECASE,
 )
 
@@ -77,6 +82,10 @@ def _rendered_refusals() -> dict[str, str]:
 def _all_advice() -> dict[str, str]:
     advice = {f"reap refusal ({k})": v for k, v in _rendered_refusals().items()}
     advice["destructive_git worktree-remove verbose"] = destructive_git._WORKTREE_REMOVE_VERBOSE
+    advice["stop guard: unpushed truth"] = branch_stop_gate._UNPUSHED_TRUTH
+    advice["stop guard: live agent"] = branch_stop_gate._LEAVE_IT_TO_THE_AGENT
+    advice["sweep blockers_line"] = blockers_line(Path("/repo/wt"), ("a.log", "b.txt"))
+    advice["gone-branch removal note"] = git_sync.GoneBranch.__doc__ or ""
     advice["verdict summary"] = "\n".join(
         verdict_summary(
             VerdictCounts(kept=1, removable=1, human=1, foreign_side=1), reap_command="reap"
@@ -87,7 +96,7 @@ def _all_advice() -> dict[str, str]:
 
 @pytest.mark.parametrize("label", sorted(_all_advice()))
 def test_no_removal_advice_makes_a_human_the_decider(label: str) -> None:
-    text = _all_advice()[label]
+    text = " ".join(_all_advice()[label].split())  # wrapped docstrings read as prose
     match = _HUMAN_DECIDER.search(text)
     found = match.group(0) if match else None
     assert found is None, f"{label}: human-decider wording {found!r}"
@@ -99,12 +108,11 @@ def test_the_guard_pattern_catches_the_wording_it_exists_for() -> None:
         "Ask a human if none of those fits.",
         "A human is needed for the rest",
         "needs human sign-off",
+        "removal needs human confirmation",
+        "wait for the owner's approval",
+        "confirm with a human first",
     ):
         assert _HUMAN_DECIDER.search(bad), bad
-
-
-def test_the_module_constant_is_read_not_copied() -> None:
-    assert worktree_reaping._REFUSAL_ADVICE  # the advice the renderings are built from
 
 
 class TestTheAgentRoute:
@@ -124,6 +132,11 @@ class TestTheAgentRoute:
 
     def test_unproven_commits_get_a_land_action(self) -> None:
         assert "push the branch and merge it" in _rendered_refusals()["unmerged"]
+
+    def test_unproven_commits_are_not_told_to_rm_then_remove(self) -> None:
+        text = _rendered_refusals()["unmerged"]
+        assert "`rm`" not in text
+        assert "Inspect the listed paths" not in text
 
     def test_an_unreadable_remote_gets_a_reachability_action(self) -> None:
         assert "git ls-remote" in _rendered_refusals()["remote-unread"]

@@ -663,13 +663,13 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
 
 
 #: The most paths one `rm` removes in the route below.
-_RM_PATH_LIMIT = 150
+RM_PATH_LIMIT = 150
 
 #: The agent route for a worktree whose leftovers or commits are the reason it is kept.
 _CLEAR_ROUTE_ADVICE = (
     "Inspect the listed paths. Land anything worth keeping: commit it on the worktree's "
     "branch, push, and merge. Remove leftovers that are only agent logs, caches or "
-    f"generated output with `rm` in a separate command (at most {_RM_PATH_LIMIT} paths per "
+    f"generated output with `rm` in a separate command (at most {RM_PATH_LIMIT} paths per "
     "`rm`), then run a plain `git worktree remove <path>`: it is allowed only when nothing "
     "would be lost, and R-GIT-WORKTREE-REMOVE-FORCE names any path that still blocks it."
 )
@@ -691,7 +691,7 @@ _REASON_ACTIONS: dict[KeepReason, str] = {
 }
 
 #: The reasons whose action is the clear route.
-_CLEAR_ROUTE_REASONS: frozenset[KeepReason] = frozenset({KeepReason.DIRTY, KeepReason.UNMERGED})
+_CLEAR_ROUTE_REASONS: frozenset[KeepReason] = frozenset({KeepReason.DIRTY})
 
 _REFUSAL_ADVICE = (
     "The work is accounted for when "
