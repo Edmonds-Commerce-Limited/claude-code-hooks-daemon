@@ -437,9 +437,7 @@ def ladder_notice(
                 if pool not in pressing:
                     throttle.clear(session_id, pool)
         for pressure in reading.pressures:
-            if throttle is None or throttle.should_show(
-                session_id, pressure.pool, pressure.level
-            ):
+            if throttle is None or throttle.should_show(session_id, pressure.pool, pressure.level):
                 lines.extend(pressure_lines(pressure, now=moment))
     except Exception as exc:  # advisory only: the ladder must never deny or hide a decision
         log_and_continue(
