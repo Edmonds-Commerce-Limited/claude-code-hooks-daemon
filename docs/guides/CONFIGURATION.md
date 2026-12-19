@@ -448,11 +448,11 @@ The park record (git config `branch.<name>.hooksDaemonParked*`, written before a
 
 Every work branch is in exactly one pool, and each pool has a cap, a maximum age and a mode:
 
-| Pool      | Members                                      | Cap                             | Stale when                                                                           | Deny rule              |
-| --------- | -------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------ | ---------------------- |
-| open work | unmerged, unparked branches                  | `wip.cap` (10)                  | the dormancy block stage                                                             | `R-BRANCH-WIP-CAP`     |
-| parked    | branches whose tip carries `Parked-Reason`   | `parked.cap` (null = `wip.cap`) | the park is older than `parked.max_age_days` (null = `block_days`)                   | `R-BRANCH-PARKED-POOL` |
-| merged    | branches merged by ancestry, not yet deleted | `merged.cap` (null = `wip.cap`) | unkept: at once (unless a worktree holds it); kept: older than `merged.max_age_days` | `R-BRANCH-MERGED-POOL` |
+| Pool      | Members                                                                                              | Cap                             | Stale when                                                                           | Deny rule              |
+| --------- | ---------------------------------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------ | ---------------------- |
+| open work | unmerged, unparked branches                                                                          | `wip.cap` (10)                  | the dormancy block stage                                                             | `R-BRANCH-WIP-CAP`     |
+| parked    | branches with a park record (git config `branch.<name>.hooksDaemonParked*`) or a `Parked-Reason` tip | `parked.cap` (null = `wip.cap`) | the park is older than `parked.max_age_days` (null = `block_days`)                   | `R-BRANCH-PARKED-POOL` |
+| merged    | branches merged by ancestry, not yet deleted                                                         | `merged.cap` (null = `wip.cap`) | unkept: at once (unless a worktree holds it); kept: older than `merged.max_age_days` | `R-BRANCH-MERGED-POOL` |
 
 In `block` mode, creating a branch is denied while a parked or merged pool is past its cap (at the cap it only warns) or holds a stale member, and the deny names that pool's own way out: merge, re-park with a new reason, or delete a parked branch; `branch-sweep --clean --apply` (plus `--remote` when a remote copy exists; `--clean` alone only previews) for merged ones. `warn` turns the deny into a context line and `off` stops counting the pool. `preset: strict` shortens every default age together, and leaves the caps alone.
 
