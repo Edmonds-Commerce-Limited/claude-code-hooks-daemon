@@ -468,6 +468,10 @@ handlers:
       options:
         mode: advise           # off | advise | block (promote to block when ruled)
 
+    seat_terminal_wait_guard:  # A teamchat seat opens no plan-mode dialog: nobody watches its
+      enabled: true             # terminal, so it would lock the seat (GitHub #843). Silent with no seat.
+      priority: 22
+
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
       priority: 20
@@ -1488,6 +1492,10 @@ handlers:
     auto_approve_reads:  # Auto-approves read-only file operations
       enabled: true
       priority: 10
+
+    seat_permission_prompt_guard:  # A teamchat seat's permission prompt is denied with a bus route:
+      enabled: true                 # nobody watches its terminal (GitHub #843). Silent with no seat.
+      priority: 20
 
   # Notification handlers. `notification_logger` was removed in Plan 00237 (it wrote
   # a JSONL nothing ever read); the one handler now records what limit_rebrief acts on.

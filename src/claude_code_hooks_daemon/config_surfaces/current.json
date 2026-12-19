@@ -1227,7 +1227,8 @@
      },
      "permission_request": {
       "handler_names": [
-       "auto_approve_reads"
+       "auto_approve_reads",
+       "seat_permission_prompt_guard"
       ],
       "kind": "map",
       "nullable": true,
@@ -1482,6 +1483,7 @@
        "scratch_cap_guard",
        "scratch_keep_marker_guard",
        "scratch_unowned_entry",
+       "seat_terminal_wait_guard",
        "secret_file_guard",
        "security_antipattern",
        "sed_blocker",

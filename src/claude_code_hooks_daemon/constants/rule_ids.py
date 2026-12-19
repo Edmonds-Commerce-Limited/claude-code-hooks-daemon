@@ -248,6 +248,10 @@ class RuleID:
     #: resolved a seat).
     HOST_SEAT_LANE: str = "R-HOST-SEAT-LANE"
 
+    #: A tool that waits on a person at the terminal (AskUserQuestion, plan
+    #: mode, a permission prompt) in a session holding a teamchat seat (#843).
+    SEAT_TERMINAL_WAIT: str = "R-SEAT-TERMINAL-WAIT"
+
     # ------------------------------------------------------------------
     # docs_qa_edit / docs_qa_commit_gate handlers (gate-level granularity)
     # ------------------------------------------------------------------
