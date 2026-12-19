@@ -980,6 +980,7 @@ class TestARefusedRequestBesideAnAuthorisingLineRefuses:
             "/release major\n/release (1.2.3)",
             "/release major\n/release 3",
             "/release major\n/release 3.",
+            "/release patch\n/release \u0663.0.0",
         ],
     )
     def test_a_refused_request_beside_an_authorising_line_refuses(self, text: str) -> None:

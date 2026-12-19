@@ -76,7 +76,7 @@ _VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 #: A version missing its patch number: the refusal suggests the `.0` release (N964).
 _PARTIAL_VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+$")
 #: A word that starts like a dotted version ("1.2", "3.0.0,", "1.2.3x"), after normalising.
-_DOTTED_NUMBER: Final = re.compile(r"^[0-9]+\.[0-9]")
+_DOTTED_NUMBER: Final = re.compile(r"^\d+\.\d")
 #: Edits within which an unrecognised word is taken as a misspelt argument (N964).
 _NEAR_MISS_EDITS: Final = 2
 #: Bumps a hotfix may not take: invoke.sh refuses them, so the parser does too.
