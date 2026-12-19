@@ -71,6 +71,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_covers_tip,
     park_expired,
     read_park_records,
+    tips_may_be_empty,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
     CREATED_SUBJECT,
@@ -754,11 +755,16 @@ def _empty_topped_refnames(
     if not targets:
         return set()
     held: dict[str, str] = {}
-    for ref in work_refs:
-        if ref.refname in merged:
+    open_refs = [ref for ref in work_refs if ref.refname not in merged]
+    # One batched read of every tip: only an empty tip is walked, once per target.
+    gate = tips_may_be_empty(repo, [ref.tip for ref in open_refs], Timeout.GIT_CONTEXT)
+    for ref in open_refs:
+        if not gate.get(ref.tip):
             continue
         for target in targets:
-            top = empty_top_run(repo, ref.tip, target, timeout=Timeout.GIT_CONTEXT)
+            top = empty_top_run(
+                repo, ref.tip, target, timeout=Timeout.GIT_CONTEXT, known_empty=True
+            )
             if top is not None and top.dropped and _is_ancestor(repo, top.effective_tip, target):
                 held[ref.refname] = top.effective_tip
                 break

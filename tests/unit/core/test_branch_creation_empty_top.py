@@ -6,11 +6,13 @@ branch is in the MERGED pool and the fix line it prints names a route the decisi
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from claude_code_hooks_daemon.core import branch_cleanup
+from claude_code_hooks_daemon.core import branch_cleanup, branch_park
 from claude_code_hooks_daemon.core.branch_creation import creation_verdict, read_pools
 from claude_code_hooks_daemon.core.branch_inventory import Pool
 from tests.unit.core.test_branch_pools import NOW, _config, _git, _park, _unique, repo
@@ -96,3 +98,24 @@ def test_the_fix_line_for_empty_topped_branches_names_a_route_the_decision_accep
     branch_cleanup.clean_sweep(repo, _config(), dry_run=False)
     remaining = _git(repo, "branch", "--format=%(refname:short)").split()
     assert "one" not in remaining and "two" not in remaining
+
+
+def test_preflight_reads_every_tip_in_one_batch_and_walks_only_empty_ones(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tip gate costs the same two batched reads for 1 ref or 6, not two per ref and target."""
+    for index in range(6):
+        _unique(repo, f"work{index}")
+    real = branch_park.read_blobs
+    reads: list[int] = []
+
+    def counting(cwd: Path, shas: Sequence[str], *args: Any, **kwargs: Any) -> Any:
+        reads.append(len(shas))
+        return real(cwd, shas, *args, **kwargs)
+
+    monkeypatch.setattr(branch_park, "read_blobs", counting)
+    pools = read_pools(repo, _config())
+    assert len(pools.groups[Pool.OPEN]) == 6
+    # Every tip in the first read, every parent in the second; no per-ref read, no range walk.
+    assert len(reads) == 2
+    assert reads[0] >= 6

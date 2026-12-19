@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -565,16 +565,6 @@ class ParkWalk:
     merges: int
     empties: frozenset[str] = frozenset()
 
-    @property
-    def is_residue(self) -> bool:
-        """Every commit is a park commit, and there is at least one (:func:`is_park_residue`)."""
-        return bool(self.parks) and len(self.commits) == len(self.parks)
-
-    @property
-    def is_content_free(self) -> bool:
-        """Every commit is empty, and there is at least one (:func:`is_content_free`)."""
-        return bool(self.commits) and len(self.commits) == len(self.empties)
-
 
 @dataclass(frozen=True)
 class _RangeShape:
@@ -689,22 +679,6 @@ def _walk_shape(repo: Path, target: str, tip: str, timeout: float) -> _RangeShap
     )
 
 
-def is_content_free(
-    repo: Path, tip: str, target: str, *, timeout: float = Timeout.GIT_CONTEXT
-) -> bool | None:
-    """Whether every commit ``tip`` has beyond ``target`` is empty (at least one); None on failure.
-
-    Then ``tip``'s tree is a tree ``target``'s history holds, and a delete loses only
-    those commits' messages. The message plays no part: an empty commit of any wording
-    qualifies, and a commit that changes a file never does, whatever it is called.
-    None when git cannot say, which every caller reads as unproven (fail closed).
-    """
-    shape = _walk_shape(repo, target, tip, timeout)
-    if shape is None:
-        return None
-    return bool(shape.in_range) and len(shape.empties) == len(shape.in_range)
-
-
 @dataclass(frozen=True)
 class EmptyTop:
     """The run of empty-tree commits at the top of a branch, and what lies beneath it.
@@ -717,31 +691,48 @@ class EmptyTop:
     dropped: tuple[str, ...]
 
 
-def _tip_may_be_empty(repo: Path, tip: str, timeout: float) -> bool | None:
-    """Whether ``tip``'s STORED commit has one parent and that parent's tree; None on failure.
+def tips_may_be_empty(
+    repo: Path, tips: Sequence[str], timeout: float = Timeout.GIT_CONTEXT
+) -> dict[str, bool | None]:
+    """For each tip: whether its STORED commit has one parent and that parent's tree.
 
-    The cheap gate before the range walk: a run of empties starts at the tip, so a tip
-    that is a merge, a root or a content commit has none. Two raw object reads, no
-    commit-graph, replace ref or graft involved.
+    The cheap gate before a range walk: a run of empties starts at the tip, so a tip
+    that is a merge, a root or a content commit has none. Two batched raw object reads
+    for all of ``tips`` (no commit-graph, replace ref or graft involved), not two per
+    tip. A tip git cannot read, or whose parent it cannot read, maps to None.
     """
-    stored = read_blobs(repo, [tip], timeout=timeout)
-    body = None if stored is None else stored.get(tip)
-    header = None if body is None else _stored_header(body)
-    if header is None:
-        return None
-    tree, parents = header
-    if len(parents) != 1:
-        return False
-    parent_stored = read_blobs(repo, [parents[0]], timeout=timeout)
-    parent_body = None if parent_stored is None else parent_stored.get(parents[0])
-    parent_header = None if parent_body is None else _stored_header(parent_body)
-    if parent_header is None:
-        return None
-    return parent_header[0] == tree
+    unique = sorted(set(tips))
+    stored = read_blobs(repo, unique, timeout=timeout)
+    headers: dict[str, tuple[str, tuple[str, ...]] | None] = {}
+    for tip in unique:
+        body = None if stored is None else stored.get(tip)
+        headers[tip] = None if body is None else _stored_header(body)
+    parent_shas = sorted(
+        {header[1][0] for header in headers.values() if header is not None and len(header[1]) == 1}
+    )
+    parents = read_blobs(repo, parent_shas, timeout=timeout) if parent_shas else {}
+    answers: dict[str, bool | None] = {}
+    for tip, header in headers.items():
+        if header is None:
+            answers[tip] = None
+            continue
+        tree, parent_list = header
+        if len(parent_list) != 1:
+            answers[tip] = False
+            continue
+        parent_body = None if parents is None else parents.get(parent_list[0])
+        parent_header = None if parent_body is None else _stored_header(parent_body)
+        answers[tip] = None if parent_header is None else parent_header[0] == tree
+    return answers
 
 
 def empty_top_run(
-    repo: Path, tip: str, target: str, *, timeout: float = Timeout.GIT_CONTEXT
+    repo: Path,
+    tip: str,
+    target: str,
+    *,
+    timeout: float = Timeout.GIT_CONTEXT,
+    known_empty: bool = False,
 ) -> EmptyTop | None:
     """The empty-tree commits at the top of ``target..tip``; None when git cannot say.
 
@@ -750,12 +741,16 @@ def empty_top_run(
     run that starts AT the tip counts, so an empty commit beneath real work is left
     where it is. The message plays no part: a park marker is one empty commit among others.
     A tip that is not itself empty is answered without walking the range.
+
+    ``known_empty`` says the caller already read the tip with :func:`tips_may_be_empty`
+    and got True, so the gate is not read again.
     """
-    may_be_empty = _tip_may_be_empty(repo, tip, timeout)
-    if may_be_empty is None:
-        return None
-    if not may_be_empty:
-        return EmptyTop(effective_tip=tip, dropped=())
+    if not known_empty:
+        may_be_empty = tips_may_be_empty(repo, [tip], timeout)[tip]
+        if may_be_empty is None:
+            return None
+        if not may_be_empty:
+            return EmptyTop(effective_tip=tip, dropped=())
     shape = _walk_shape(repo, target, tip, timeout)
     if shape is None:
         return None
@@ -842,20 +837,6 @@ def walk_park_range(repo: Path, target: str, tip: str, *, timeout: float) -> Par
         merges=sum(1 for _sha, parents in shape.in_range if len(parents) > 1),
         empties=frozenset(shape.empties),
     )
-
-
-def is_park_residue(
-    repo: Path, tip: str, target: str, *, timeout: float = Timeout.GIT_CONTEXT
-) -> bool:
-    """Whether ``tip`` differs from ``target`` ONLY by park commits (at least one).
-
-    The one test every branch consumer asks: then the work is in ``target`` and a
-    delete loses nothing but the park markers. False on any git failure (fail closed),
-    for a tip with no park commit, and when any commit beyond ``target`` is not a
-    park commit (:func:`walk_park_range`).
-    """
-    walked = walk_park_range(repo, target, tip, timeout=timeout)
-    return walked is not None and walked.is_residue
 
 
 def _refuse_same_reason(repo: Path, tip: str, name: str, reason: str) -> None:
