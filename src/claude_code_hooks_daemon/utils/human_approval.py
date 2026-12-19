@@ -69,7 +69,9 @@ QUESTIONS_ROOM: Final[str] = "questions"
 #: The only ``verify`` record kind and version this module reads.
 VERIFY_ANSWER_KIND: Final[str] = "verified"
 VERIFY_ANSWER_VERSION: Final[int] = 1
-#: Exactly the keys of one ``verify`` record; a missing or extra key refuses.
+#: The keys every ``verify`` record must carry; a missing key refuses. A key
+#: outside this set is ignored, because teamchat adds keys to the record over
+#: time (#906: v0.1.25 added six) and nothing here reads them.
 VERIFY_ANSWER_KEYS: Final[frozenset[str]] = frozenset(
     {
         "kind",
@@ -329,15 +331,16 @@ def _well_typed(document: Mapping[str, Any]) -> bool:
 def parse_verify_answer(text: str, cite: ApprovalCite) -> VerifiedLine | VerifyFailure:
     """Read one ``verify`` record line about ``cite``. Never raises.
 
-    Exactly one line, kind ``verified``, exactly :data:`VERIFY_ANSWER_KEYS`,
-    each of its contract type. A line about another team or event is a
+    Exactly one line, kind ``verified``, every key of
+    :data:`VERIFY_ANSWER_KEYS` present and each of its contract type; any
+    other key is ignored. A line about another team or event is a
     mismatch; a sender who is not a declared human is refused here.
     """
     line = text[:-1] if text.endswith("\n") else text
     if not line or "\n" in line or "\r" in line:
         return VerifyFailure(Refusal.ANSWER_UNREADABLE)
     document: object = decode_json_document(line)
-    if not isinstance(document, dict) or set(document) != VERIFY_ANSWER_KEYS:
+    if not isinstance(document, dict) or not document.keys() >= VERIFY_ANSWER_KEYS:
         return VerifyFailure(Refusal.ANSWER_UNREADABLE)
     if not _well_typed(document) or document["kind"] != VERIFY_ANSWER_KIND:
         return VerifyFailure(Refusal.ANSWER_UNREADABLE)
