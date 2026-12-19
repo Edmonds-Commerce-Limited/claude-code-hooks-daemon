@@ -120,7 +120,7 @@ def test_a_merged_clean_worktree_is_reaped_on_a_machine_with_no_gh(
 def test_an_ignored_scratch_note_of_a_merged_worktree_is_deleted_with_it(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    note = _worktree(repo) / "untracked" / "scratch" / "notes.md"
+    note = _worktree(repo) / "untracked" / "scratch" / "notes.log"
     note.parent.mkdir(parents=True)
     note.write_text("work that exists nowhere else\n", encoding="utf-8")
 
@@ -137,7 +137,7 @@ def test_an_ignored_scratch_note_of_a_merged_worktree_is_deleted_with_it(
 def test_the_dry_run_reports_keep_not_a_removal(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    note = _worktree(repo) / "untracked" / "scratch" / "notes.md"
+    note = _worktree(repo) / "untracked" / "scratch" / "notes.log"
     note.parent.mkdir(parents=True)
     note.write_text("x\n", encoding="utf-8")
 

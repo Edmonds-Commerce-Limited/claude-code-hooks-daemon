@@ -212,9 +212,9 @@ _SESSION = "untracked/scratch/s-20261101T000000Z-abcdefgh"
 def test_scratch_past_its_ttl_is_not_work(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The scratch TTL judges a consumed output; what it holds is never read."""
+    """Scratch past its TTL that the sweep proves holds no value (a log) is not work."""
     monkeypatch.setattr(merged_worktree_disposal, "_now", lambda: time.time() + 48 * 3600)
-    _put(_worktree(repo), f"{_SESSION}/notes.md", "consumed\n")
+    _put(_worktree(repo), f"{_SESSION}/run.log", "consumed\n")
     _assert_reaped(repo, capsys)
 
 
