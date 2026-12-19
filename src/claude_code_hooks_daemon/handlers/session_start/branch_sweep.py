@@ -16,6 +16,7 @@ fallback for one release (DESIGN.md section 1).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from collections.abc import Callable
@@ -25,7 +26,7 @@ from typing import Any
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
-from claude_code_hooks_daemon.core import AdvisoryResult, Decision, ownership
+from claude_code_hooks_daemon.core import AdvisoryResult, Decision, branch_ladder, ownership
 from claude_code_hooks_daemon.core.branch_block import (
     BranchBlockError,
     announce_ended_blocks,
@@ -50,6 +51,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     announce_ended_parks,
     default_ref_of,
 )
+from claude_code_hooks_daemon.core.branch_stop_gate import forget_told
 from claude_code_hooks_daemon.core.branch_sweep import (
     deprecation_line,
     effective_behind_threshold,
@@ -65,10 +67,16 @@ from claude_code_hooks_daemon.core.project_context import ProjectContext
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_helpers import is_resume_session
+from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
 
 logger = logging.getLogger(__name__)
 
 _ICON = "🌿"
+#: The per-session record of the branch report a session last saw (#391).
+_TOLD_STATE_KIND = "branch_sweep_told"
+_SOURCE_FIELD = "source"
+#: SessionStart sources that drop the conversation's context: what it was told is gone.
+_CONTEXT_LOST_SOURCES = frozenset({"compact", "clear"})
 _NOTICE_ICON = "⚠️"
 _REJECT_ICON = "🗑️"
 
@@ -90,6 +98,8 @@ class BranchSweepHandler(SessionStartHandlerBase):
         )
         # Injected by the registry from the top-level `branches:` block.
         self._branches: BranchesConfig = BranchesConfig()
+        # Where the per-session "already told" record lives; None reads the daemon's own.
+        self._untracked_override: Path | None = None
         # The retired branch_count_advisor options, read for one release only
         # when the matching `branches.*` key is unset (DESIGN.md section 1).
         self._max_open_branches: int | None = None
@@ -121,6 +131,7 @@ class BranchSweepHandler(SessionStartHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
         """Run the inventory within its budget and print the summary, or nothing."""
+        self._forget_on_context_loss(hook_input)
         context = [
             *self._ended_park_lines(),
             *self._branch_lines(hook_input),
@@ -285,7 +296,63 @@ class BranchSweepHandler(SessionStartHandlerBase):
         out = [f"{_ICON}  GIT BRANCHES:", *lines] if lines else []
         # The warning ladder (Plan 00619): every level, from the first warning up to the block.
         ladder = ladder_notice(root, self._branches, session_id=None, throttle=None)
-        return [*out, *self._pool_lines(report, owned_hint), *ladder]
+        return [
+            *out,
+            *self._said_once(hook_input, [*self._pool_lines(report, owned_hint), *ladder]),
+        ]
+
+    def _said_once(self, hook_input: dict[str, Any], full: list[str]) -> list[str]:
+        """``full``, or one pointer line when this session last saw exactly ``full`` (#391).
+
+        ``full`` is the pool report and the warning ladder, the same on every source. The
+        record is keyed by session id, so a brand-new session always gets it whole, and
+        only a resume, whose context still holds the earlier report, gets the pointer. A
+        compaction or clear drops that context, so it gets the report whole and also makes
+        the next stop and the next ladder warning say theirs in full. The summary lines
+        above it (already trimmed on a resume, and carrying every CONTAINED NOWHERE line)
+        are never replaced.
+        """
+        session_id = hook_input.get(HookInputField.SESSION_ID)
+        untracked = self._untracked()
+        if not full or not isinstance(session_id, str) or not session_id or untracked is None:
+            return full
+        context_lost = hook_input.get(_SOURCE_FIELD) in _CONTEXT_LOST_SOURCES
+        path = state_path(untracked, session_id, _TOLD_STATE_KIND, "main")
+        digest = hashlib.sha256("\n".join(full).encode("utf-8")).hexdigest()
+        if not context_lost and read_state(path).get("digest") == digest:
+            preflight = daemon_cli_command_for_docs("branch-preflight")
+            return [
+                f"{_ICON}  Branches and pools unchanged since this session last saw them; "
+                f"`{preflight}` prints the full report.",
+            ]
+        write_state(path, {"digest": digest})
+        return full
+
+    def _forget_on_context_loss(self, hook_input: dict[str, Any]) -> None:
+        """On compact or clear, make the next stop and ladder warning say theirs in full.
+
+        Run first in :meth:`handle`, before anything that can return early (single-branch
+        mode, a failed inventory), because the Stop gate still runs in those cases.
+        """
+        if hook_input.get(_SOURCE_FIELD) not in _CONTEXT_LOST_SOURCES:
+            return
+        session_id = hook_input.get(HookInputField.SESSION_ID)
+        untracked = self._untracked()
+        if not isinstance(session_id, str) or not session_id or untracked is None:
+            return
+        forget_told(untracked, session_id)
+        for pool in Pool:
+            branch_ladder.SESSION_THROTTLE.clear(session_id, pool)
+
+    def _untracked(self) -> Path | None:
+        if self._untracked_override is not None:
+            return self._untracked_override
+        # daemon_untracked_dir fails only when no context is initialised, so asking
+        # first leaves no error to catch.
+        if not ProjectContext.is_initialized():
+            logger.debug("No project context: the full branch report is printed every time")
+            return None
+        return ProjectContext.daemon_untracked_dir()
 
     def _pool_lines(
         self, report: CreationReport, owned_hint: Callable[[], str | None]

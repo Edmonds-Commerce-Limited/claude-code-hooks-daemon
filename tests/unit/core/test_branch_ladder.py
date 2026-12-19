@@ -155,24 +155,75 @@ class TestThrottle:
         assert throttle.should_show("s2", Pool.OPEN, W) is True
 
     @pytest.mark.parametrize("level", [V, B])
-    def test_every_level_is_said_once_until_the_ledger_changes(self, level: LadderLevel) -> None:
-        """Plan 00656 R5: no level repeats on every call; a changed ledger says it again."""
+    def test_every_level_is_said_once_and_held(self, level: LadderLevel) -> None:
+        """Plan 00656 R5: no level repeats on every call."""
         throttle = LadderThrottle()
-        ledger = (11, ("a", "b"))
-        assert throttle.should_show("s1", Pool.OPEN, level, ledger) is True
-        assert not any(throttle.should_show("s1", Pool.OPEN, level, ledger) for _ in range(50))
-        assert throttle.should_show("s1", Pool.OPEN, level, (11, ("a", "c"))) is True
-        assert throttle.should_show("s1", Pool.OPEN, level, (12, ("a", "c"))) is True
-        assert throttle.should_show("s1", Pool.OPEN, level, (12, ("a", "c"))) is False
+        assert throttle.should_show("s1", Pool.OPEN, level) is True
+        assert not any(throttle.should_show("s1", Pool.OPEN, level) for _ in range(50))
 
-    def test_a_drop_and_a_return_to_the_same_ledger_is_said_again(self) -> None:
+    def test_a_wobble_at_a_threshold_is_not_said_again(self) -> None:
+        """#391: another seat's short-lived branch moves the count across a threshold and
+        back; the session was already told the higher level, so neither move is news."""
         throttle = LadderThrottle()
-        assert throttle.should_show("s1", Pool.OPEN, V, (11, ("a",))) is True
-        assert throttle.should_show("s1", Pool.OPEN, S, (10, ())) is True
-        assert throttle.should_show("s1", Pool.OPEN, V, (11, ("a",))) is True
+        assert throttle.should_show("s1", Pool.OPEN, B) is True
+        assert throttle.should_show("s1", Pool.OPEN, V) is False
+        assert throttle.should_show("s1", Pool.OPEN, B) is False
 
-    def test_none_is_never_shown(self) -> None:
-        assert LadderThrottle().should_show("s1", Pool.OPEN, N) is False
+    def test_a_rise_above_what_was_told_is_said(self) -> None:
+        throttle = LadderThrottle()
+        assert throttle.should_show("s1", Pool.OPEN, S) is True
+        assert throttle.should_show("s1", Pool.OPEN, V) is True
+        assert throttle.should_show("s1", Pool.OPEN, B) is True
+
+    def test_a_pool_that_falls_below_warn_is_said_again_when_it_returns(self) -> None:
+        throttle = LadderThrottle()
+        assert throttle.should_show("s1", Pool.OPEN, V) is True
+        throttle.clear("s1", Pool.OPEN)
+        assert throttle.should_show("s1", Pool.OPEN, V) is True
+
+    def test_none_is_never_shown_and_clears_the_record(self) -> None:
+        throttle = LadderThrottle()
+        assert throttle.should_show("s1", Pool.OPEN, V) is True
+        assert throttle.should_show("s1", Pool.OPEN, N) is False
+        assert throttle.should_show("s1", Pool.OPEN, V) is True
+
+    def test_what_was_told_survives_a_daemon_restart(self, tmp_path: Path) -> None:
+        """#391: the daemon restarts after every merge; an in-memory record re-told
+        every session the whole ladder each time."""
+        assert LadderThrottle(untracked=lambda: tmp_path).should_show("s1", Pool.OPEN, B)
+        restarted = LadderThrottle(untracked=lambda: tmp_path)
+        assert restarted.should_show("s1", Pool.OPEN, B) is False
+        assert restarted.should_show("s2", Pool.OPEN, B) is True
+
+    def test_a_cleared_record_is_cleared_on_disk_too(self, tmp_path: Path) -> None:
+        first = LadderThrottle(untracked=lambda: tmp_path)
+        assert first.should_show("s1", Pool.OPEN, B)
+        first.clear("s1", Pool.OPEN)
+        assert LadderThrottle(untracked=lambda: tmp_path).should_show("s1", Pool.OPEN, B)
+
+    def test_a_repeated_clear_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review finding 4: clear runs on every quiet tool call; only the first after
+        a told record may write."""
+        throttle = LadderThrottle(untracked=lambda: tmp_path)
+        assert throttle.should_show("s1", Pool.OPEN, B)
+        writes: list[Path] = []
+        real = branch_ladder.write_state
+
+        def counting(path: Path, data: dict[str, object]) -> None:
+            writes.append(path)
+            real(path, data)
+
+        monkeypatch.setattr(branch_ladder, "write_state", counting)
+        for _ in range(5):
+            throttle.clear("s1", Pool.OPEN)
+        assert len(writes) == 1
+
+    def test_no_untracked_dir_keeps_the_record_in_memory(self) -> None:
+        throttle = LadderThrottle(untracked=lambda: None)
+        assert throttle.should_show("s1", Pool.OPEN, B) is True
+        assert throttle.should_show("s1", Pool.OPEN, B) is False
 
 
 # --- against a real repository ----------------------------------------------------------

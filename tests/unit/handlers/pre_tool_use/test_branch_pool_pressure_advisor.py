@@ -38,7 +38,8 @@ def _handler(root: Path) -> BranchPoolPressureAdvisorHandler:
 
 
 class TestToolHandler:
-    def test_very_strong_is_said_once_until_the_pool_changes(self, tmp_path: Path) -> None:
+    def test_very_strong_is_said_once_until_the_level_rises(self, tmp_path: Path) -> None:
+        """#391: a renamed or churned branch is not news; a higher level is."""
         root = _repo(tmp_path, 11)
         handler = _handler(root)
         assert handler.matches(TOOL) is True
@@ -49,7 +50,10 @@ class TestToolHandler:
         work = git(root, "rev-parse", "refs/heads/work-00")
         git(root, "update-ref", "refs/heads/renamed-work", work)
         git(root, "update-ref", "-d", "refs/heads/work-00")
+        assert handler.matches(TOOL) is False
+        add_open_branches(root, 1)
         assert handler.matches(TOOL) is True
+        assert "12 of 12" in "\n".join(handler.handle(TOOL).context or [])
 
     def test_silent_below_the_warn_level(self, tmp_path: Path) -> None:
         assert _handler(_repo(tmp_path, 3)).matches(TOOL) is False

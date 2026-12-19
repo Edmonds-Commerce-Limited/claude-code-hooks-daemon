@@ -26,8 +26,8 @@ source). Reaping the teammate is the agent's call, exactly as
 must never be read as *empty*, so an absent or malformed field says nothing
 here. An empty list is the post-reap state and needs no nudge. And because a
 Stop handler fires on every single stop, a present non-empty list is advised
-on the first stop of a session and then only every ``ADVISE_INTERVAL``-th --
-the same rate limit, for the same reason, as ``background_process_tracker``.
+once per distinct set of tasks and then held until the set changes (#391): an
+unchanged set repeated on every stop was the noise the owner asked to remove.
 
 **Ordering.** Priority 9 puts it below ``auto_continue_stop`` (10 in this
 project's config), whose deny would otherwise shadow it on every stop lacking a
@@ -50,18 +50,11 @@ from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import StopHandlerBase
 from claude_code_hooks_daemon.core.handler_scope import HandlerScope
 from claude_code_hooks_daemon.handlers.utils.session_advice_counter import (
-    SessionAdviceCounter,
+    SessionChangeTracker,
 )
 from claude_code_hooks_daemon.utils.stop_hook_helpers import reported_background_tasks
 
-#: Advise on the first qualifying stop of a session, then every Nth. Public
-#: because the rate-limit test must assert against the real interval rather
-#: than a second copy of the number. Matched to
-#: ``background_process_tracker``'s interval on purpose: both are default-on
-#: advisories on a high-frequency event.
-ADVISE_INTERVAL: Final[int] = 10
-
-# Bound the per-session counter map on the daemon-lifetime singleton.
+# Bound the per-session record on the daemon-lifetime singleton.
 _MAX_TRACKED_SESSIONS: Final[int] = 256
 
 _UNKNOWN_SESSION: Final[str] = "unknown"
@@ -77,6 +70,14 @@ def _background_task_count(hook_input: dict[str, Any]) -> int:
     would be inventing the very fact it exists to report.
     """
     return len(reported_background_tasks(hook_input))
+
+
+def _task_identities(tasks: list[Any]) -> frozenset[str]:
+    """Each reported task's id, or its whole entry when it carries none: order-free."""
+    return frozenset(
+        str(task.get("id")) if isinstance(task, dict) and task.get("id") else repr(task)
+        for task in tasks
+    )
 
 
 def _advisory(count: int) -> str:
@@ -120,13 +121,9 @@ class TeammateReapAdvisorHandler(StopHandlerBase):
                 HandlerTag.NON_TERMINAL,
             ],
         )
-        # Shared with background_process_tracker rather than copied from it:
-        # the two copies of this bookkeeping each carried an unlocked eviction
-        # that could raise under the dispatch thread pool (ledger 00422 N5 row
-        # (c), Plan 00437).
-        self._advice_counter = SessionAdviceCounter(
-            interval=ADVISE_INTERVAL, max_sessions=_MAX_TRACKED_SESSIONS
-        )
+        # #391: said once per distinct set of tasks, then held until the set
+        # changes. The shared helper keeps the locked eviction of Plan 00437.
+        self._told = SessionChangeTracker(max_sessions=_MAX_TRACKED_SESSIONS)
 
     def get_default_enabled(self) -> bool:
         """Opt-OUT handler — ON by default.
@@ -141,18 +138,15 @@ class TeammateReapAdvisorHandler(StopHandlerBase):
         """True only when the payload REPORTS at least one background task."""
         return _background_task_count(hook_input) > 0
 
-    def _should_advise(self, session_id: str) -> bool:
-        """Record a qualifying stop for ``session_id`` and say whether to speak."""
-        return self._advice_counter.should_advise(session_id)
-
     def handle(self, hook_input: dict[str, Any]) -> BlockingResult:
         """Advise, or stay silent — never refuse."""
-        count = _background_task_count(hook_input)
+        tasks = reported_background_tasks(hook_input)
+        count = len(tasks)
         if count <= 0:
             return BlockingResult(decision=Decision.ALLOW)
 
         session_id = str(hook_input.get(HookInputField.SESSION_ID, "") or _UNKNOWN_SESSION)
-        if not self._should_advise(session_id):
+        if not self._told.is_new(session_id, _task_identities(tasks)):
             return BlockingResult(decision=Decision.ALLOW)
 
         return BlockingResult(decision=Decision.ALLOW, context=[_advisory(count)])

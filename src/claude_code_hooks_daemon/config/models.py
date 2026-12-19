@@ -2462,16 +2462,20 @@ class BranchParkedConfig(BranchPoolConfig):
 class BranchParkConfig(BaseModel):
     """``branches.park``: what ``branch-park`` does by default (a flag overrides per call).
 
-    ``commit: false`` records the park in git config only (no trailer commit at
-    the tip, so QA already run on the tip stays valid); such a park is local to
-    this clone and invisible to other checkouts. ``push: false`` skips the push.
-    A park with no commit is never pushed, because the record is not a ref.
+    By default (#391, the owner's ruling) a park is recorded in git config only: no
+    trailer commit at the tip, so the branch and any QA already run on it are
+    untouched, and nothing is pushed. Such a park is local to this clone and
+    invisible to other checkouts. ``commit: true`` writes the empty
+    ``Parked-Reason`` commit instead, and ``push: true`` pushes it. A park with no
+    commit is never pushed, because the record is not a ref.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    commit: bool = Field(default=True, description="Write the empty Parked-Reason trailer commit")
-    push: bool = Field(default=True, description="Push the branch after parking it")
+    commit: bool = Field(
+        default=False, description="Write the empty Parked-Reason trailer commit (opt-in)"
+    )
+    push: bool = Field(default=False, description="Push the branch after parking it (opt-in)")
 
 
 class BranchMergedConfig(BranchPoolConfig):

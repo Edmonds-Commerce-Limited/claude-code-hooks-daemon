@@ -55,6 +55,25 @@ def _publish(project: Path) -> None:
     _git(project, "push", "-q", "origin", "work")
 
 
+#: The opt-in a test of the committed (and pushed) park asks for; neither is the default.
+_COMMIT_AND_PUSH = ("--commit", "--push")
+
+
+def test_a_plain_park_leaves_the_tip_and_the_remote_alone(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#391: with no flag and no config, branch-park records the park and writes nothing."""
+    _publish(project)
+    tip = _git(project, "rev-parse", "work")
+    remote = _git(project, "ls-remote", "--heads", "origin", "work")
+    assert _run(project, "work", "--reason", "waiting") == 0
+    assert _git(project, "rev-parse", "work") == tip
+    assert _git(project, "ls-remote", "--heads", "origin", "work") == remote
+    assert _git(project, "config", "--get", "branch.work.hooksDaemonParkedReason") == "waiting"
+    assert _run(project, "work", "--clear") == 0
+    assert _git(project, "rev-parse", "work") == tip
+
+
 def _run(project: Path, *argv: str) -> int:
     args = build_parser().parse_args(["--project-root", str(project), "branch-park", *argv])
     args.project_root = project
@@ -66,7 +85,7 @@ def test_park_reports_a_failed_push_with_retry(
 ) -> None:
     _publish(project)
     _git(project, "remote", "set-url", "origin", str(project / "missing.git"))
-    assert _run(project, "work", "--reason", "waiting") == EXIT_PARKED_NOT_PUSHED
+    assert _run(project, "work", "--reason", "waiting", *_COMMIT_AND_PUSH) == EXIT_PARKED_NOT_PUSHED
     out = capsys.readouterr().out
     assert "Parked work" in out and "Retry: git push origin work" in out
     assert "Parked-Reason: waiting" in _git(project, "log", "-1", "--format=%B", "work")
@@ -91,9 +110,70 @@ def test_a_same_reason_repark_exits_two(project: Path, capsys: pytest.CaptureFix
     assert "new reason" in capsys.readouterr().err
 
 
-def test_clear_unparks(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_plain_clear_of_a_pushed_trailer_park_unparks_the_remote_too(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding 3: a park made before the no-commit default (a pushed trailer
+    commit) must not be left parked on the remote by a plain `--clear`."""
+    _publish(project)
+    assert _run(project, "work", "--reason", "waiting", *_COMMIT_AND_PUSH) == 0
+    assert _run(project, "work", "--clear") == 0
+    local = _git(project, "rev-parse", "work")
+    assert "Unparked:" in _git(project, "log", "-1", "--format=%B", "work")
+    assert _git(project, "ls-remote", "--heads", "origin", "work").split()[0] == local
+
+
+def test_a_plain_clear_unparks_the_push_remote_the_park_went_to(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Confirming review: with branch.<name>.pushRemote set, the park was pushed there,
+    so the clear must check (and push to) that remote, not branches.remote."""
+    fork = tmp_path / "fork.git"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(fork)], check=True, timeout=git_setup_timeout()
+    )
+    _git(project, "remote", "add", "fork", str(fork))
+    _git(project, "config", "branch.work.pushRemote", "fork")
+    _git(project, "push", "-q", "fork", "work")
+    assert _run(project, "work", "--reason", "waiting", *_COMMIT_AND_PUSH) == 0
+    assert _run(project, "work", "--clear") == 0
+    local = _git(project, "rev-parse", "work")
+    assert "Unparked:" in _git(project, "log", "-1", "--format=%B", "work")
+    assert _git(project, "ls-remote", "--heads", "fork", "work").split()[0] == local
+
+
+def test_a_plain_clear_never_pushes_a_park_that_was_not_pushed(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Re-review of finding 3: a clear pushes by default only when the remote already
+    holds the park; otherwise it would publish work the agent chose not to push."""
+    _publish(project)
+    remote = _git(project, "ls-remote", "--heads", "origin", "work")
+    _git(project, "checkout", "-q", "work")
+    (project / "g").write_text("g")
+    _git(project, "add", "g")
+    _git(project, "commit", "-q", "-m", "unpushed work")
+    _git(project, "checkout", "-q", "main")
+    assert _run(project, "work", "--reason", "w", "--commit") == 0
+    assert _run(project, "work", "--clear") == 0
+    assert _git(project, "ls-remote", "--heads", "origin", "work") == remote
+
+
+def test_a_plain_clear_follows_a_no_push_config(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _publish(project)
+    remote = _git(project, "ls-remote", "--heads", "origin", "work")
+    config = project / ".claude" / "hooks-daemon.yaml"
+    config.write_text("version: '2.0'\nbranches:\n  park:\n    commit: true\n    push: false\n")
     assert _run(project, "work", "--reason", "w") == 0
     assert _run(project, "work", "--clear") == 0
+    assert _git(project, "ls-remote", "--heads", "origin", "work") == remote
+
+
+def test_clear_unparks(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(project, "work", "--reason", "w", "--commit") == 0
+    assert _run(project, "work", "--clear", "--commit") == 0
     assert "Unparked:" in _git(project, "log", "-1", "--format=%B", "work")
     assert "Unparked work" in capsys.readouterr().out
 
@@ -117,7 +197,7 @@ def test_a_refused_push_exits_distinctly_and_names_git_reason_and_retry(
     hook = project / ".git" / "hooks" / "pre-push"
     hook.write_text("#!/bin/sh\necho 'gate: full-QA verdict required' >&2\nexit 1\n")
     hook.chmod(0o755)
-    assert _run(project, "work", "--reason", "waiting") == EXIT_PARKED_NOT_PUSHED
+    assert _run(project, "work", "--reason", "waiting", *_COMMIT_AND_PUSH) == EXIT_PARKED_NOT_PUSHED
     out = capsys.readouterr().out
     assert "parked locally, not pushed" in out
     assert "gate: full-QA verdict required" in out
@@ -138,10 +218,10 @@ def test_an_unpublished_branch_is_parked_and_cleared_locally_with_a_note(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _git(project, "branch", "draft")
-    assert _run(project, "draft", "--reason", "waiting") == 0
+    assert _run(project, "draft", "--reason", "waiting", *_COMMIT_AND_PUSH) == 0
     out = capsys.readouterr().out
     assert "no origin/draft remote-tracking ref" in out and "stands in this clone only" in out
-    assert _run(project, "draft", "--clear") == 0
+    assert _run(project, "draft", "--clear", *_COMMIT_AND_PUSH) == 0
     assert "no origin/draft remote-tracking ref" in capsys.readouterr().out
     assert "draft" not in _git(project, "ls-remote", "--heads", "origin")
 
@@ -186,7 +266,7 @@ def test_a_no_push_park_names_the_branchs_own_push_remote(
 
 
 def test_no_push_commits_but_does_not_push(project: Path) -> None:
-    assert _run(project, "work", "--reason", "waiting", "--no-push") == 0
+    assert _run(project, "work", "--reason", "waiting", "--commit", "--no-push") == 0
     assert "Parked-Reason: waiting" in _git(project, "log", "-1", "--format=%B", "work")
     assert _git(project, "ls-remote", "--heads", "origin", "work") == ""
 

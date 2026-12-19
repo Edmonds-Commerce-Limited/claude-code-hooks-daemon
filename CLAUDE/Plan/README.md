@@ -14,6 +14,8 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00666: branch finished proof shared](00666-branch-finished-proof-shared/PLAN.md) - In Progress, High (#802/#812/#224 for v3.80.7: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, from the one delete decision, with empty-tree commits such as park markers dropped first)
 
+- [00668: branch hook noise say once and ledger](00668-branch-hook-noise-say-once-and-ledger/PLAN.md) - Not Started, High (#391 and owner Q142: say a branch state once per change instead of on every Stop, never name a branch with a live park, keep or block record, then build the branch ledger; phases 1 and 2 (Stop, SessionStart, prompt and tool-call noise) ship in v3.80.7 on fix/391-stop-branch-noise; supersedes 00619's repeat-every-call warning and completes 00656 Task 2.5)
+
 - [00656: branch hygiene merged is handover](00656-branch-hygiene-merged-is-handover/PLAN.md) - In Progress, High (owner-approved Q14 spec: a branch whose tip is in another remote branch is handed over and auto-removed local and remote; selective over-cap blocking; quiet pool warning; one teamchat exit for an over-cap stop)
 
 - [00649: plans on a meta branch design](00649-plans-on-a-meta-branch-design/PLAN.md) - In Progress (owner request: plans and journals on an orphan `plans` branch mounted at `CLAUDE/Plan`, linked to code commits by trailers, so plan-only commits run no code CI; Phase 1 design written (DESIGN.md, TRIALS.md, INVENTORY.md); next: the owner's review in the hooks-daemon question 3 thread, then the Phase 2 dogfood)
