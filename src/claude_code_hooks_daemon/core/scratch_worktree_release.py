@@ -58,6 +58,10 @@ _REFLOG_BATCH: Final[int] = 500
 #: Unheld reflog commits compared by patch before the next one is reported unread.
 _PATCH_COMPARISONS: Final[int] = 50
 
+#: Nested unsaved merges followed before a merge is called not saved (fails closed).
+_MERGE_DEPTH: Final[int] = 20
+_TWO_PARENTS: Final[int] = 2
+
 _HEADS: Final[str] = "refs/heads/"
 _REMOTES: Final[str] = "refs/remotes/"
 _SHORT_SHA: Final[int] = 12
@@ -126,15 +130,20 @@ def unlanded_commits(
     """The ``candidates`` of ``tip`` whose patch no ref in ``targets`` carries; None if unread.
 
     Patch-equivalence is git's own (``log --cherry-pick``: patch-ids from the merge-base),
-    so a cherry-pick or a rebase of the same change counts as landed. A merge commit has
-    no patch to compare and is never landed. With no ``targets`` nothing is landed.
+    so a cherry-pick or a rebase of the same change counts as landed. A merge commit is
+    saved when it has exactly two parents, each saved (reachable from a target, patch
+    landed, or itself a saved merge), and its tree is the one ``git merge-tree
+    --write-tree`` makes of those parents: a clean automatic merge adds nothing of its
+    own. A conflicted or octopus merge is never saved. With no ``targets`` nothing is
+    landed.
     """
     if not candidates or not targets:
         return list(candidates)
     merges = run("rev-list", "--no-walk", "--merges", *candidates)
     if merges.returncode != 0:
         return None
-    unlanded = set(candidates)
+    merge_set = set(merges.stdout.split())
+    unlanded_patches: list[set[str]] = []
     for target in targets:
         listed = run(
             "log",
@@ -146,8 +155,75 @@ def unlanded_commits(
         )
         if listed.returncode != 0:
             return None
-        unlanded &= set(listed.stdout.split()) | set(merges.stdout.split())
-    return [sha for sha in candidates if sha in unlanded]
+        unlanded_patches.append(set(listed.stdout.split()))
+    judge = _MergeJudge(run, targets, unlanded_patches)
+    unlanded: list[str] = []
+    for sha in candidates:
+        saved = judge.merge_saved(sha) if sha in merge_set else judge.patch_saved(sha)
+        if saved is None:
+            return None
+        if not saved:
+            unlanded.append(sha)
+    return unlanded
+
+
+class _MergeJudge:
+    """Whether a commit is saved on a landing target, memoised over one comparison."""
+
+    def __init__(
+        self, run: ReflogGit, targets: Sequence[str], unlanded_patches: list[set[str]]
+    ) -> None:
+        self._run = run
+        self._targets = targets
+        self._unlanded_patches = unlanded_patches
+        self._memo: dict[str, bool | None] = {}
+
+    def patch_saved(self, sha: str) -> bool:
+        """Whether a non-merge commit is absent from the unlanded patches of some target."""
+        return any(sha not in unlanded for unlanded in self._unlanded_patches)
+
+    def merge_saved(self, sha: str, depth: int = 0) -> bool | None:
+        """Whether merge ``sha`` is a clean two-parent merge of saved parents; None if unread."""
+        if sha not in self._memo:
+            self._memo[sha] = self._judge_merge(sha, depth)
+        return self._memo[sha]
+
+    def _judge_merge(self, sha: str, depth: int) -> bool | None:
+        if depth > _MERGE_DEPTH:
+            return False
+        listed = self._run("rev-list", "--parents", "-n", "1", sha)
+        if listed.returncode != 0:
+            return None
+        parents = listed.stdout.split()[1:]
+        if len(parents) != _TWO_PARENTS:
+            return False
+        for parent in parents:
+            saved = self._parent_saved(parent, depth)
+            if not saved:
+                return saved
+        made = self._run("merge-tree", "--write-tree", *parents)
+        if made.returncode == 1:
+            return False
+        if made.returncode != 0:
+            return None
+        own = self._run("rev-parse", f"{sha}^{{tree}}")
+        if own.returncode != 0:
+            return None
+        return made.stdout.split("\n", 1)[0].strip() == own.stdout.strip()
+
+    def _parent_saved(self, parent: str, depth: int) -> bool | None:
+        for target in self._targets:
+            held = self._run("merge-base", "--is-ancestor", parent, target)
+            if held.returncode == 0:
+                return True
+            if held.returncode != 1:
+                return None
+        merges = self._run("rev-list", "--no-walk", "--merges", parent)
+        if merges.returncode != 0:
+            return None
+        if merges.stdout.split():
+            return self.merge_saved(parent, depth + 1)
+        return self.patch_saved(parent)
 
 
 def _first_unlanded(run: ReflogGit, lost: Sequence[str], landed_on: Sequence[str]) -> str | None:

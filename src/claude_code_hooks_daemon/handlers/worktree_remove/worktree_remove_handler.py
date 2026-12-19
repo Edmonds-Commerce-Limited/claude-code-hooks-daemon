@@ -49,6 +49,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     split_check_failures,
 )
 from claude_code_hooks_daemon.core.branch_records import worktree_branch_deletable
+from claude_code_hooks_daemon.core.branch_rescue import landing_targets
 from claude_code_hooks_daemon.core.handler_bases import WorktreeRemoveHandlerBase
 from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
 from claude_code_hooks_daemon.core.worktree_side import (
@@ -251,6 +252,7 @@ class WorktreeRemoveHandler(WorktreeRemoveHandlerBase):
                 record.path,
                 timeout=unique_slot,
                 live_heads_fn=LiveReads(record.path, timeout=unique_slot),
+                landed_on=landing_targets(record.path, self._branches) or (),
             )
         if unique is not None:
             logger.warning(

@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
     split_check_failures,
     worktree_blocker_groups,
 )
+from claude_code_hooks_daemon.core.branch_rescue import landing_targets
 from claude_code_hooks_daemon.core.evacuation import (
     Evacuation,
     EvacuationMatch,
@@ -76,6 +77,7 @@ from claude_code_hooks_daemon.core.rm_worktree_targets import (
     worktrees_a_variable_may_name,
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
+from claude_code_hooks_daemon.core.scratch_worktree_release import unlanded_commits
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
 from claude_code_hooks_daemon.core.worktree_side import stale_tracking_refs
@@ -1104,8 +1106,28 @@ class _ForceRemovalJudge:
             except ContainmentUnknown as exc:
                 labels = ", ".join(h.label for h in held)
                 raise _Unverifiable(f"what holds {labels} could not be read ({exc})") from exc
-            # Ancestry is the only proof: a cherry-pick copy of a commit holds nothing.
-            self._unheld.extend(h for h in held if h.tip in stranded)
+            # Ancestry is the proof for a branch or tag; a worktree's HEAD is also saved
+            # when the default or a declared line carries its patch or its clean merge (#832).
+            self._unheld.extend(h for h in held if h.tip in stranded and not self._head_saved(h))
+
+    def _head_saved(self, held: _HeldTip) -> bool:
+        """Whether a worktree HEAD is saved on a landing target; False when anything is unread."""
+        if held.rule_id != RuleID.GIT_WORKTREE_REMOVE_FORCE or held.tip is None:
+            return False
+        found = landing_targets(held.directory, self._branches)
+        # A tracking ref the live remote does not confirm saves nothing.
+        stale = self._not_holders(held.directory)
+        targets = [ref for ref in found or () if ref not in stale]
+        if not targets:
+            return False
+        tip = held.tip
+        unlanded = unlanded_commits(
+            lambda *argv: run_git(held.directory, *argv, timeout=Timeout.GIT_CONTEXT),
+            tip,
+            [tip],
+            targets,
+        )
+        return unlanded == []
 
     def _describe(self, held: _HeldTip) -> str:
         if held.tip is None:

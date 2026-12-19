@@ -918,6 +918,8 @@ def _reflog_ids(
 LiveHeadsFn = Callable[[str], Mapping[str, str] | None]
 
 _REMOTES_PREFIX = "refs/remotes/"
+#: A full commit id (SHA-1 or SHA-256) as a landing target, rather than a ref name.
+_COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def stale_tracking_refs(
@@ -983,11 +985,17 @@ def unique_commit_reason(
     timeout: float,
     live_heads_fn: LiveHeadsFn,
     covered_fn: Callable[[str], bool] | None = None,
+    landed_on: Sequence[str] = (),
 ) -> str | None:
     """Why removing a linked worktree could lose a commit, or None when it cannot.
 
     ``covered_fn`` (#696) answers True for a commit a recorded no-value removal already
     judged (see :mod:`conceded_removals`): such a commit is not counted as lost.
+
+    ``landed_on`` (#832) are refs (the default branch, declared integration lines): a
+    commit saved on one (its patch landed, or a clean merge of saved parents; see
+    :func:`unlanded_commits`) is not counted as lost either. A comparison git cannot
+    answer keeps the worktree.
 
     A removal deletes the registration's HEAD, HEAD reflog and per-worktree refs
     (:data:`_PER_WORKTREE_REFS`), the same record a prune deletes, so this asks the
@@ -1024,11 +1032,66 @@ def unique_commit_reason(
         return f"its commits could not be checked ({listed.stderr.strip()[:200]})"
     lost = set(listed.stdout.split())
     unheld = [sha for sha in commits if sha in lost and (covered_fn is None or not covered_fn(sha))]
+    targets = _surviving_targets(repo, landed_on, stale, timeout) if unheld else []
+    if unheld and targets:
+        unlanded = _unlanded_by_equivalence(repo, unheld, targets, timeout)
+        if unlanded is None:
+            return "its commits could not be compared with the landing targets (git failed)"
+        unheld = unlanded
     if unheld:
         return (
             f"commit {unheld[0]} is held only by its own record (HEAD, reflog or per-worktree refs)"
         )
     return None
+
+
+def _surviving_targets(
+    repo: Path, landed_on: Sequence[str], stale: Sequence[str], timeout: float
+) -> list[str]:
+    """The ``landed_on`` targets that still save anything: no stale ref, a held commit id.
+
+    A tracking ref the live remote does not confirm saves nothing. A target given as a
+    commit id (a remote tip read earlier) counts only while a surviving ref still holds
+    it, so a remote that has since dropped it cannot save a commit. An id whose holders
+    cannot be read is dropped: the worktree is then kept, as without targets.
+    """
+    kept: list[str] = []
+    for target in landed_on:
+        if target in stale:
+            continue
+        if _COMMIT_ID.fullmatch(target):
+            holders = run_git(
+                repo, "for-each-ref", "--contains", target, "--format=%(refname)", timeout=timeout
+            )
+            if holders.returncode != 0 or not any(
+                ref and ref not in stale and not ref.startswith(_PER_WORKTREE_REFS)
+                for ref in holders.stdout.split()
+            ):
+                continue
+        kept.append(target)
+    return kept
+
+
+def _unlanded_by_equivalence(
+    repo: Path, commits: Sequence[str], landed_on: Sequence[str], timeout: float
+) -> list[str] | None:
+    """The ``commits`` no ``landed_on`` ref saves (see :func:`unlanded_commits`); None if unread.
+
+    Each commit is compared as its own tip, so commits on separate histories (a HEAD and
+    an older reflog line) cannot hide one another.
+    """
+    from claude_code_hooks_daemon.core.scratch_worktree_release import unlanded_commits
+
+    def run(*argv: str) -> GitResult:
+        return run_git(repo, *argv, timeout=timeout)
+
+    unlanded: list[str] = []
+    for sha in commits:
+        result = unlanded_commits(run, sha, [sha], landed_on)
+        if result is None:
+            return None
+        unlanded.extend(result)
+    return unlanded
 
 
 def _unheld_detached_heads(

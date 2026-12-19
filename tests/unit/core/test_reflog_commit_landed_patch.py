@@ -26,7 +26,12 @@ from tests.support.git_fixtures import git_setup_timeout
 
 def git(cwd: Path, *args: str) -> str:
     done = subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=git_setup_timeout()
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=git_setup_timeout(),
     )
     return done.stdout.strip()
 
@@ -109,7 +114,12 @@ def test_a_patch_comparison_git_cannot_read_leaves_the_commit_at_risk(
     assert _unheld(repo, tree) is None
 
 
-def test_a_merge_commit_in_the_reflog_is_never_landed(tmp_path: Path) -> None:
+@pytest.fixture
+def merged(tmp_path: Path) -> tuple[Path, str, str, str]:
+    """A repo on main with two side branches merged cleanly into ``other``.
+
+    Returns (repo, merge commit, side tip, other tip); main holds none of them yet.
+    """
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
@@ -125,10 +135,137 @@ def test_a_merge_commit_in_the_reflog_is_never_landed(tmp_path: Path) -> None:
         (repo / name).write_text(f"{name}\n")
         git(repo, "add", name)
         git(repo, "commit", "-q", "-m", name)
+    other_tip = git(repo, "rev-parse", "HEAD")
+    side_tip = git(repo, "rev-parse", "side")
     git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
     merge = git(repo, "rev-parse", "HEAD")
     git(repo, "switch", "-q", "main")
-    _land_the_patch(repo, git(repo, "rev-parse", "side"))
-    _land_the_patch(repo, git(repo, "rev-parse", "other^"))
-    unlanded = unlanded_commits(lambda *argv: run_git(repo, *argv), merge, [merge], ["main"])
-    assert unlanded == [merge]
+    return repo, merge, side_tip, other_tip
+
+
+def _saved(repo: Path, tip: str, candidates: list[str]) -> list[str] | None:
+    return unlanded_commits(lambda *argv: run_git(repo, *argv), tip, candidates, ["main"])
+
+
+def test_a_clean_merge_of_two_landed_parents_is_saved(merged: tuple[Path, str, str, str]) -> None:
+    repo, merge, side_tip, other_tip = merged
+    assert _saved(repo, merge, [merge]) == [merge]
+    _land_the_patch(repo, side_tip)
+    _land_the_patch(repo, other_tip)
+    assert _saved(repo, merge, [merge]) == []
+
+
+def test_a_merge_with_a_parent_not_held_is_not_saved(merged: tuple[Path, str, str, str]) -> None:
+    repo, merge, side_tip, _ = merged
+    _land_the_patch(repo, side_tip)
+    assert _saved(repo, merge, [merge]) == [merge]
+
+
+def test_a_merge_whose_parent_is_an_ancestor_of_the_target_is_saved(
+    merged: tuple[Path, str, str, str],
+) -> None:
+    repo, merge, side_tip, other_tip = merged
+    git(repo, "merge", "-q", "--ff-only", other_tip)
+    _land_the_patch(repo, side_tip)
+    assert _saved(repo, merge, [merge]) == []
+
+
+def test_a_merge_with_a_nested_saved_merge_parent_is_saved(
+    merged: tuple[Path, str, str, str],
+) -> None:
+    repo, _merge, side_tip, other_tip = merged
+    git(repo, "switch", "-q", "-c", "third", git(repo, "merge-base", "main", "side"))
+    (repo / "c.txt").write_text("c\n")
+    git(repo, "add", "c.txt")
+    git(repo, "commit", "-q", "-m", "c")
+    third_tip = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "other")
+    git(repo, "merge", "-q", "--no-ff", "-m", "outer", "third")
+    outer = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    for tip in (side_tip, other_tip, third_tip):
+        _land_the_patch(repo, tip)
+    assert _saved(repo, outer, [outer]) == []
+
+
+def test_a_merge_whose_tree_differs_from_the_clean_merge_is_not_saved(
+    merged: tuple[Path, str, str, str],
+) -> None:
+    repo, _, side_tip, other_tip = merged
+    git(repo, "switch", "-q", "--detach", other_tip)
+    git(repo, "merge", "-q", "--no-ff", "--no-commit", side_tip)
+    (repo / "evil.txt").write_text("smuggled\n")
+    git(repo, "add", "evil.txt")
+    git(repo, "commit", "-q", "-m", "evil merge")
+    evil = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    _land_the_patch(repo, side_tip)
+    _land_the_patch(repo, other_tip)
+    assert _saved(repo, evil, [evil]) == [evil]
+
+
+def test_a_conflicted_merge_resolved_by_hand_is_not_saved(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "commit.gpgsign", "false")
+    (repo / "f.txt").write_text("base\n")
+    git(repo, "add", "f.txt")
+    git(repo, "commit", "-q", "-m", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    tips = []
+    for branch, text in (("left", "left\n"), ("right", "right\n")):
+        git(repo, "switch", "-q", "-c", branch, base)
+        (repo / "f.txt").write_text(text)
+        git(repo, "commit", "-q", "-am", branch)
+        tips.append(git(repo, "rev-parse", "HEAD"))
+    merge = subprocess.run(
+        ["git", "merge", "--no-ff", "-m", "m", "left"], cwd=repo, capture_output=True, text=True
+    )
+    assert merge.returncode == 1
+    (repo / "f.txt").write_text("resolved\n")
+    git(repo, "commit", "-q", "-am", "resolved")
+    resolved = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", tips[0])
+    other = subprocess.run(
+        ["git", "merge", "--no-ff", "-m", "m2", tips[1]], cwd=repo, capture_output=True, text=True
+    )
+    assert other.returncode == 1
+    (repo / "f.txt").write_text("resolved differently\n")
+    git(repo, "commit", "-q", "-am", "main resolution")
+    # Both parents are now held by main, yet the conflicted merge is not a clean one.
+    assert _saved(repo, resolved, [resolved]) == [resolved]
+
+
+def test_an_octopus_merge_is_never_saved(merged: tuple[Path, str, str, str]) -> None:
+    repo, _, side_tip, other_tip = merged
+    base = git(repo, "merge-base", "side", "other")
+    git(repo, "switch", "-q", "-c", "third", base)
+    (repo / "c.txt").write_text("c\n")
+    git(repo, "add", "c.txt")
+    git(repo, "commit", "-q", "-m", "c")
+    third_tip = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "--detach", base)
+    git(repo, "merge", "-q", "--no-ff", "-m", "octopus", side_tip, other_tip, third_tip)
+    octopus = git(repo, "rev-parse", "HEAD")
+    assert len(git(repo, "rev-list", "--parents", "-n1", octopus).split()) == 4
+    git(repo, "switch", "-q", "main")
+    for tip in (side_tip, other_tip, third_tip):
+        _land_the_patch(repo, tip)
+    assert _saved(repo, octopus, [octopus]) == [octopus]
+
+
+def test_a_merge_tree_failure_is_unreadable(merged: tuple[Path, str, str, str]) -> None:
+    repo, merge, side_tip, other_tip = merged
+    _land_the_patch(repo, side_tip)
+    _land_the_patch(repo, other_tip)
+
+    def failing(*argv: str) -> subprocess.CompletedProcess[str]:
+        if argv[0] == "merge-tree":
+            return subprocess.CompletedProcess(argv, 128, "", "fatal")
+        return run_git(repo, *argv)
+
+    assert unlanded_commits(failing, merge, [merge], ["main"]) is None

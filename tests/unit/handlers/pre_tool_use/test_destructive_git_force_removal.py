@@ -532,6 +532,38 @@ class TestPatchEquivalenceIsNoProofOfRemoval:
         assert "`foo`" in reason
 
 
+class TestWorktreeHeadSavedByEquivalence:
+    """A HEAD that is saved on the default (#832) holds nothing a removal would lose."""
+
+    def _detached_clean_merge(self, repo: Path, wt: Path, *, land: tuple[str, ...]) -> None:
+        """`wt` detached on a clean merge of commits `a` and `b`; `land` names the ones whose
+        patch is then cherry-picked onto main (a different object each, main moves first)."""
+        picks: dict[str, str] = {}
+        for name in ("a", "b"):
+            _git(wt, "checkout", "--detach", "main")
+            _commit(wt, f"merge-{name}")
+            picks[name] = _git(wt, "rev-parse", "HEAD")
+        _git(wt, "checkout", "--detach", picks["a"])
+        _git(wt, "merge", "--no-ff", "-m", "clean merge", picks["b"])
+        _commit(repo, "main-moves-first")
+        for name in land:
+            _git(repo, "cherry-pick", picks[name])
+
+    def test_a_clean_merge_of_two_landed_parents_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        self._detached_clean_merge(repo, wt, land=("a", "b"))
+        assert _allowed(handler, f"git worktree remove {wt}", repo)
+
+    def test_a_clean_merge_with_a_parent_not_landed_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        self._detached_clean_merge(repo, wt, land=("a",))
+        rule, reason = _deny(handler, f"git worktree remove {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "would lose" in reason
+
+
 class TestWorktreeRemoveIgnoredContent:
     def test_unforced_removal_with_scratch_notes_is_denied(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path

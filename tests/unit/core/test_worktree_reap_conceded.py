@@ -203,7 +203,7 @@ def _reflog_landed_beyond_the_judged_tip(repo: Path) -> tuple[Path, str]:
 class TestThePatchCheckAndTheConcededRemovalCombine:
     """#821 meets #696: each proof clears the commits it covers, together all of them."""
 
-    def test_a_landed_patch_and_a_conceded_removal_clear_the_verdict(self, repo: Path) -> None:
+    def test_a_landed_patch_and_a_conceded_removal_reap_the_worktree(self, repo: Path) -> None:
         worktree, first = _reflog_landed_beyond_the_judged_tip(repo)
         _record_removal(repo, "feat", first)
 
@@ -211,12 +211,22 @@ class TestThePatchCheckAndTheConcededRemovalCombine:
 
         assert state.reflog_unheld == ""
         assert reap_refusal_reason(state) is None
-        # The last check before the removal counts a conceded removal but not a landed
-        # patch yet, so it still keeps the worktree: the safe side. GitHub #832 gives every
-        # check one predicate, and this then becomes a removal.
         outcome = _reap(repo, state)
+        assert outcome.removed is True, outcome.detail
+        assert not worktree.exists()
+
+    def test_a_comparison_that_fails_at_the_last_check_keeps_it_and_says_so(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        worktree, first = _reflog_landed_beyond_the_judged_tip(repo)
+        _record_removal(repo, "feat", first)
+        state = _state(repo)
+        monkeypatch.setattr(scratch_worktree_release, "unlanded_commits", lambda *_a, **_k: None)
+
+        outcome = _reap(repo, state)
+
         assert outcome.removed is False
-        assert "held only by its own record" in outcome.detail
+        assert "could not be compared with the landing targets" in outcome.detail
         assert worktree.exists()
 
     def test_a_patch_comparison_that_fails_keeps_it(
