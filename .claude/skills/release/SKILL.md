@@ -13,7 +13,9 @@ session, or sends a `/release` message in teamchat that
 `bin/hooks-daemon release-authorise --teamchat <event-id> --team <team>`
 accepted (it prints the exact `invoke.sh` line to run, ending in a
 `teamchat:<event-id>` token that must be kept; an agent's or a peer's
-message never counts). An agent must never start a release on its own
+message never counts). A human's `/release withdraw` goes through the same
+`release-authorise` command, which records it (RELEASING.md, "The owner
+withdraws"). An agent must never start a release on its own
 initiative. The
 `/release` invocation is the ONLY authorisation there is: once the pipeline's
 blocking gates pass, the release proceeds through merge, tag and publish with
