@@ -85,7 +85,10 @@ branch's tip is always an ancestor of the branch it landed in.
   advisories; the parked cap is unchanged.
 - [x] ✅ **Task 2.4**: R4 drop the running-agent hand-over state from the stop
   gate. Out of scope: `branch_block` keeps its own state.
-- [x] ✅ **Task 2.5**: R5 pool warning once per pool or ledger change.
+- [ ] 🔄 **Task 2.5**: R5 pool warning once per pool or ledger change. Partial: the
+  Stop gate passes no throttle and SessionStart repeats the full ladder, so the
+  warning still prints on every Stop with nothing changed. Finished by
+  [Plan 00668](../00668-branch-hook-noise-say-once-and-ledger/PLAN.md) phase 1.
 - [x] ✅ **Task 2.8**: R2 expired-scratch sweep in the same automatic run. Taken out
   of the v3.80.0 PR: run as a child process, it needs a bandit suppression only the
   owner may add, and run in-process it prints into the daemon's output. Route: move

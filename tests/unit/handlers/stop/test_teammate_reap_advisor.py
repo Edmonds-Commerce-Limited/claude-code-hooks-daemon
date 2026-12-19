@@ -37,9 +37,11 @@ from typing import Any
 from claude_code_hooks_daemon.constants.priority import Priority
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.stop.teammate_reap_advisor import (
-    ADVISE_INTERVAL,
     TeammateReapAdvisorHandler,
 )
+
+#: More stops than the old every-10th interval ever allowed in silence.
+_MANY_STOPS = 30
 
 #: The observed count in the captured record. Seven idle teammates, seven
 #: entries -- kept as a named constant so the assertions below cannot drift
@@ -142,17 +144,39 @@ class TestTheAdvisory:
 
 
 class TestRateLimiting:
-    """Fires on every stop, so it must not speak on every stop."""
+    """Fires on every stop, so it must not speak on every stop.
 
-    def test_advises_on_the_first_stop_then_every_nth(self) -> None:
+    #391: said once per distinct set of background tasks, not every Nth stop.
+    An unchanged set is never repeated; a new task is said once.
+    """
+
+    def test_an_unchanged_set_is_said_once_and_never_repeated(self) -> None:
         handler = TeammateReapAdvisorHandler()
         payload = _captured_payload()
 
-        spoke = [bool(handler.handle(payload).context) for _ in range(ADVISE_INTERVAL * 2)]
+        spoke = [bool(handler.handle(payload).context) for _ in range(_MANY_STOPS)]
 
         assert spoke[0] is True
-        assert not any(spoke[1:ADVISE_INTERVAL])
-        assert spoke[ADVISE_INTERVAL] is True
+        assert not any(spoke[1:])
+
+    def test_a_new_task_is_said_once(self) -> None:
+        handler = TeammateReapAdvisorHandler()
+        handler.handle(_captured_payload())
+        grown = _stop_payload(
+            [_captured_task(index) for index in range(1, _CAPTURED_TASK_COUNT + 2)],
+            session_id="captured-session",
+        )
+
+        assert handler.handle(grown).context
+        assert not handler.handle(grown).context
+
+    def test_the_same_tasks_in_another_order_are_not_new(self) -> None:
+        handler = TeammateReapAdvisorHandler()
+        tasks = [_captured_task(index) for index in range(1, _CAPTURED_TASK_COUNT + 1)]
+        handler.handle(_stop_payload(tasks, session_id="captured-session"))
+
+        reordered = _stop_payload(list(reversed(tasks)), session_id="captured-session")
+        assert not handler.handle(reordered).context
 
     def test_each_session_is_counted_separately(self) -> None:
         """One session's chatter must not silence another's first warning."""
