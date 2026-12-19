@@ -1,7 +1,7 @@
 # Issue #391: branch-park writes nothing onto the branch by default, and
 # pushes nothing unless asked. Two changed defaults; nothing to migrate.
 version: "3.80.8"
-date: "UNRELEASED"
+date: "2026-12-19"
 
 breaking: false
 

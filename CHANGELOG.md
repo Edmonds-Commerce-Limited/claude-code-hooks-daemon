@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.8] - 2026-12-19
+
+_Patch release: branch-park writes nothing onto the branch by default, a stop says unchanged branch advice once, the branch removal vote measures against the fetched default and every integration line, an `rm -rf` of a worktree is judged like `git worktree remove`, and `worktree-reap` clears links, run logs and voted-out worktrees. No breaking changes; two config defaults change (`branches.park.commit` and `branches.park.push`, now `false`), nothing to migrate; no handlers removed or renamed._
+
+### Changed
+
+- `branches.park.commit` and `branches.park.push` default to `false`: `branch-park` records the park in git config only, leaves the branch tip untouched and pushes nothing. `--commit`/`--push`, or setting both keys to `true`, keep the old behaviour. Existing `Parked-Reason` commits stay harmless (Plan 00668; Addresses #391, #810, #653).
+- A main-thread stop says its advisory branch lines, the branch-pool warning and the unreaped-background-work reminder once per change in a session, not on every stop. Blocking stops are unchanged and still give their full reason every time (Plan 00668; Addresses #391).
+- `branch-reject request` fetches first and measures a branch against the local default, the remote's copy of it and every declared integration line, local and remote. Commits already held on any of them are no longer listed as the branch's own work. `delete-branch` checks a verdict against the same refs without fetching (Addresses #908, #809, #872).
+- `worktree-reap` removes a gitignored symlink as the link alone, treats a gitignored `*.log` directly under `untracked/` as disposable, and accepts a recorded no-value verdict for the worktree's own branch at or after the judged tip as proof its commits hold no value (Addresses #696).
+- CI runs the voted and approved delete suites beside an unreadable process of the runner's own uid, the case #876 fixed (Addresses #868).
+
+### Fixed
+
+- A recursive `rm` whose target is, or contains, a registered linked worktree of the repository is judged by R-GIT-WORKTREE-REMOVE-FORCE exactly like `git worktree remove` of that worktree (Addresses #904).
+- The staged config-changes manifest re-created by a merge after v3.80.7 shipped is re-staged as v3.80.8, holding only the park-default changes; every pull request's integration leg was failing on it. `docs/guides/CONFIGURATION.md` no longer says the park defaults changed in v3.80.7.
+
 ## [3.80.7] - 2026-12-19
 
 _Patch release: an upgrade from an old version no longer switches on handlers that did not exist there, the four branch tools give one verdict, human approvals read newer teamchat verify records, a `gh` command the guard cannot parse is no longer taken for a remote delete, and Code Mode REPL scripts are judged for protected paths. No breaking changes, no config changes required, no handlers removed or renamed._
