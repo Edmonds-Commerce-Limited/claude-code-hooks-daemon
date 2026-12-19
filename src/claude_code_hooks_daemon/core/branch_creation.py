@@ -1668,7 +1668,7 @@ def creation_report(
         frozenset(work.keep.branch for work in kept_work),
         holders,
         started,
-        frozenset(standing_rescues(repo, config, now=moment)),
+        rescued_names(refs, standing_rescues(repo, config, now=moment)),
     )
     lapsed_lines = tuple(
         f"Rescued branch `{name}` is past its {config.rescue.max_age_hours}h rescue window "

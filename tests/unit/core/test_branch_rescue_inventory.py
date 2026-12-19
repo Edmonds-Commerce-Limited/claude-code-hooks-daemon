@@ -17,7 +17,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_rescue_record
-from claude_code_hooks_daemon.core.branch_creation import read_pools
+from claude_code_hooks_daemon.core.branch_creation import creation_report, read_pools
 from claude_code_hooks_daemon.core.branch_inventory import BranchState, Pool, build_inventory
 from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY
 from claude_code_hooks_daemon.core.branch_rescue import rescue_proof
@@ -173,6 +173,8 @@ class TestAPushedRescue:
         pools = read_pools(repo, config)
         assert all("rescued" not in work.names for work in pools.groups[Pool.OPEN])
         assert pools.counts[Pool.OPEN] == guard_before
+        assert guard_before < config.wip.cap
+        assert creation_report(repo, config, "next-work").may_create
 
     def test_a_remote_copy_past_the_rescued_commit_is_open_work_in_both(
         self, repo: Path, tmp_path: Path
@@ -195,6 +197,8 @@ class TestAPushedRescue:
         pools = read_pools(repo, config)
         assert any("rescued" in work.names for work in pools.groups[Pool.OPEN])
         assert pools.counts[Pool.OPEN] == guard_before + 1
+        assert guard_before + 1 == config.wip.cap
+        assert not creation_report(repo, config, "next-work").may_create
 
 
 class TestTheRecordReader:
