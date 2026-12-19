@@ -53,6 +53,7 @@ Gap list: [JOURNAL/2026-12-12/043659Z-decision-16558b.md](JOURNAL/2026-12-12/043
   - The first three requested changes, each fixed test-first at 9423a35e3, 57024a174 and d47222fa6: a create allowed when a push lookup failed first, attached flags, `--repo`/`GH_REPO`, compound commands, the urgent escape after a heredoc, and unplaced directories.
   - The fourth approved at d47222fa6. Its suggestions were applied at 76012d9e6: a word-boundary pre-filter, unplaced creates judged in the hook's directory, and the known limits written into the docstring.
   - Following a later coordinator ruling, an invalid settings file fails open to the default `conditional` mode with a visible warning, and only QUEUED, IN_PROGRESS and PENDING checks count as busy.
+  - Fifth review requested changes at ed0f24b3b: a plan-only or docs-only pull request is now allowed in both modes, judged by the workflow's own docs-tier classifier (an unreadable diff is judged as before); a check QUEUED for over an hour no longer counts as busy. The one-letter `ci-urgent` reason is a follow-up issue on the shared helper.
 
 ### Phase 2: Dogfood
 

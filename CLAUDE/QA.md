@@ -226,6 +226,17 @@ command; the command is then allowed and logged.
 
 Only queued, in-progress and pending checks count as CI being busy; a check
 left `EXPECTED`, `WAITING` or `REQUESTED` on an abandoned pull request does not.
+A check `QUEUED` for more than **one hour** (`QUEUED_STALE_SECONDS`, 3600)
+stops counting too: no runner is taking it, so it is a stuck queue, not CI
+about to run. A queued check whose start time is missing or unreadable still
+counts.
+
+A pull request that changes only markdown (a plan-only or docs-only change) is
+never denied, in either mode: CI runs only its narrow docs tier for it. The
+guard decides this with the workflow's own classifier,
+`scripts/ci/classify_changes.py`, over `git diff origin/main...<head>`, so the
+guard and CI cannot disagree. When that diff cannot be read, the pull request
+is judged as any other.
 An invalid settings file fails **open**: the guard runs `conditional`, logs a
 warning, and every command it judges carries a notice naming the file, so a
 typo cannot deny every ticket pull request.

@@ -10,12 +10,13 @@ on a push that re-runs CI on an open pull request.
 import json
 import logging
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any
 
 import pytest
-from ci_batching_guard import RULE_ID, CiBatchingGuardHandler
+from ci_batching_guard import QUEUED_STALE_SECONDS, RULE_ID, CiBatchingGuardHandler
 
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.utils.github_issue_validity import GhError
@@ -68,10 +69,16 @@ class FakeGit:
 
     def __init__(self) -> None:
         self.url: str | None = f"git@github.com-lts:{_OURS}.git"
+        #: The paths ``git diff --name-only`` lists; None: the diff cannot be read.
+        self.diff: list[str] | None = None
         self.calls: list[tuple[Path, tuple[str, ...]]] = []
 
     def __call__(self, cwd: Path, *args: str, **_kwargs: Any) -> CompletedProcess[str]:
         self.calls.append((cwd, args))
+        if args and args[0] == "diff":
+            if self.diff is None:
+                return CompletedProcess(["git", *args], 128, "", "fatal: bad revision")
+            return CompletedProcess(["git", *args], 0, "".join(f"{p}\n" for p in self.diff), "")
         if self.url is None:
             return CompletedProcess(["git", *args], 2, "", "error: No such remote 'origin'")
         return CompletedProcess(["git", *args], 0, f"{self.url}\n", "")
@@ -331,6 +338,113 @@ class TestPush:
         handler = _handler(FakeGh([_pr(610, "agent-fix")]))
         assert handler.matches(_input("git push origin --delete agent-fix", tmp_path)) is False
         assert handler.matches(_input("git push origin :agent-fix", tmp_path)) is False
+
+
+class TestDocsTier:
+    """A plan-only or docs-only pull request runs CI's narrow docs tier: never denied.
+
+    The tier comes from the workflow's own classifier (scripts/ci/classify_changes.py),
+    so the guard and CI cannot disagree. A diff that cannot be read is judged as before.
+    """
+
+    @pytest.mark.parametrize(
+        "paths",
+        [
+            ["CLAUDE/Plan/00999-x/PLAN.md"],
+            ["CLAUDE/Plan/README.md", "CLAUDE/QA.md", "docs/guides/X.md"],
+        ],
+    )
+    def test_a_docs_only_pr_is_allowed_while_ci_is_busy(
+        self, paths: list[str], fake_git: FakeGit, tmp_path: Path
+    ) -> None:
+        fake_git.diff = paths
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+        assert any("docs" in line for line in result.context)
+
+    def test_a_docs_only_pr_is_allowed_in_unconditional_mode(
+        self, fake_git: FakeGit, tmp_path: Path
+    ) -> None:
+        fake_git.diff = ["CLAUDE/Plan/00999-x/PLAN.md"]
+        handler = _unconditional(FakeGh([]), tmp_path)
+        result = handler.handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        "paths",
+        [
+            ["CLAUDE/Plan/00999-x/PLAN.md", "src/x.py"],
+            ["README.md", ".github/workflows/qa.yml.md"],
+            [".claude/hooks-daemon.yaml"],
+            [],
+        ],
+        ids=["code-beside-docs", "ci-config", "full-tier-config", "empty-diff"],
+    )
+    def test_a_pr_ci_runs_wider_than_docs_for_is_judged_as_before(
+        self, paths: list[str], fake_git: FakeGit, tmp_path: Path
+    ) -> None:
+        fake_git.diff = paths
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_an_unreadable_diff_is_judged_as_before(
+        self, fake_git: FakeGit, tmp_path: Path
+    ) -> None:
+        fake_git.diff = None
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_the_diff_is_taken_against_main_for_the_named_head(
+        self, fake_git: FakeGit, tmp_path: Path
+    ) -> None:
+        fake_git.diff = ["CLAUDE/QA.md"]
+        _handler(FakeGh([BUSY_TICKET])).handle(
+            _input("gh pr create --head agent-docs --fill", tmp_path)
+        )
+        diffs = [args for _cwd, args in fake_git.calls if args and args[0] == "diff"]
+        assert diffs
+        assert any("agent-docs" in " ".join(args) and "main" in " ".join(args) for args in diffs)
+
+
+def _queued_since(seconds_ago: float) -> dict[str, str]:
+    started = datetime.now(UTC) - timedelta(seconds=seconds_ago)
+    return {
+        "__typename": "CheckRun",
+        "name": "QA",
+        "status": "QUEUED",
+        "startedAt": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+class TestStaleQueue:
+    """A check QUEUED past QUEUED_STALE_SECONDS is a stuck queue, not a busy CI."""
+
+    def test_a_long_queued_check_does_not_count_as_busy(self, tmp_path: Path) -> None:
+        stuck = _pr(601, "agent-stuck", _queued_since(QUEUED_STALE_SECONDS + 60))
+        result = _handler(FakeGh([stuck])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+
+    def test_a_recently_queued_check_still_counts(self, tmp_path: Path) -> None:
+        fresh = _pr(601, "agent-fresh", _queued_since(60))
+        result = _handler(FakeGh([fresh])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+
+    @pytest.mark.parametrize("started", ["", "0001-01-01T00:00:00Z", "not a time"])
+    def test_a_queued_check_with_no_readable_start_still_counts(
+        self, started: str, tmp_path: Path
+    ) -> None:
+        check = {"__typename": "CheckRun", "name": "QA", "status": "QUEUED", "startedAt": started}
+        result = _handler(FakeGh([_pr(601, "agent-q", check)])).handle(
+            _input("gh pr create --fill", tmp_path)
+        )
+        assert result.decision == Decision.DENY
+
+    def test_a_long_running_check_still_counts(self, tmp_path: Path) -> None:
+        running = dict(_queued_since(QUEUED_STALE_SECONDS + 60), status="IN_PROGRESS")
+        result = _handler(FakeGh([_pr(601, "agent-slow", running)])).handle(
+            _input("gh pr create --fill", tmp_path)
+        )
+        assert result.decision == Decision.DENY
 
 
 class TestEscapeHatch:

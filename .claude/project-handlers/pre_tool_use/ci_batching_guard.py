@@ -15,7 +15,10 @@ What it does, on a Bash command:
   while another non-release pull request to `main` has CI queued or in
   progress, and names it and the open `batch/*` one if there is one;
   `unconditional` denies always, with no `gh` call. An invalid settings file
-  falls back to `conditional` with a visible warning and notice.
+  falls back to `conditional` with a visible warning and notice. A pull request
+  CI would run only its docs tier for (every changed path markdown, by the
+  workflow's own classifier) is allowed in both modes; a check QUEUED longer
+  than `QUEUED_STALE_SECONDS` is a stuck queue and does not count as busy.
 * `git push` to a branch with an open pull request to `main` (not `batch/*` or
   `release/*`): ADVISE that each push is a full CI run, so batch the fixes.
 
@@ -37,12 +40,14 @@ same line is accepted, although bash treats that line as heredoc body.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -129,6 +134,21 @@ _MAX_NAMED: Final[int] = 3
 #: abandoned pull request, and counting them would deny every ticket PR with no
 #: time limit. Excluding them is simpler and safer than a start-time bound.
 _BUSY_STATES: Final[frozenset[str]] = frozenset({"QUEUED", "IN_PROGRESS", "PENDING"})
+_QUEUED: Final[str] = "QUEUED"
+#: A check QUEUED longer than this is a stuck queue (no runner will take it), not CI
+#: that is about to run, so it stops counting as busy. A QUEUED check whose start
+#: time is missing or unreadable keeps counting: its age cannot be told.
+QUEUED_STALE_SECONDS: Final[float] = 3600.0
+#: gh's placeholder for a time that never happened.
+_NO_TIME_YEAR: Final[int] = 1
+
+#: The workflow's own change classifier: a pull request it would run only the
+#: narrow docs tier for is never denied, so the guard and CI cannot disagree.
+_CLASSIFIER_PATH: Final[Path] = (
+    Path(__file__).resolve().parents[3] / "scripts" / "ci" / "classify_changes.py"
+)
+_TIER_DOCS: Final[str] = "docs"
+_DIFF_BASE: Final[str] = "origin/main"
 
 #: The marker at the start of a trailing shell comment (see `_trailing_comment`).
 _URGENT: Final[re.Pattern[str]] = re.compile(r"\A#\s*ci-urgent:(.*)\Z", re.DOTALL)
@@ -446,16 +466,69 @@ def _push_intents(run: GitInvocation, directory: Path) -> list[_Intent]:
     return intents
 
 
+def _queued_too_long(check: dict[str, Any], now: datetime) -> bool:
+    """True when a QUEUED check's readable start is over QUEUED_STALE_SECONDS ago."""
+    started = check.get("startedAt")
+    if not isinstance(started, str) or not started:
+        return False
+    try:
+        when = datetime.fromisoformat(started.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if when.year <= _NO_TIME_YEAR or when.tzinfo is None:
+        return False
+    return (now - when).total_seconds() > QUEUED_STALE_SECONDS
+
+
 def _busy(rollup: object) -> bool:
     if not isinstance(rollup, list):
         return False
+    now = datetime.now(UTC)
     for check in rollup:
         if not isinstance(check, dict):
             continue
         state = check.get("status") or check.get("state")
-        if isinstance(state, str) and state.upper() in _BUSY_STATES:
-            return True
+        if not isinstance(state, str) or state.upper() not in _BUSY_STATES:
+            continue
+        if state.upper() == _QUEUED and _queued_too_long(check, now):
+            continue
+        return True
     return False
+
+
+def _classify_paths() -> Callable[[Sequence[str]], str] | None:
+    """The workflow classifier's ``classify_paths``, or None when it cannot be loaded."""
+    spec = importlib.util.spec_from_file_location("_ci_classify_changes", _CLASSIFIER_PATH)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except (OSError, ImportError, SyntaxError) as exc:
+        logger.warning("%s: cannot load %s (%s)", _GUARD, _CLASSIFIER_PATH, exc)
+        return None
+    classify = getattr(module, "classify_paths", None)
+    if not callable(classify):
+        return None
+    return lambda paths: str(classify(paths))
+
+
+def _docs_tier_only(directory: Path, branch: str | None) -> bool:
+    """True when CI would run only its docs tier for ``branch`` against main.
+
+    Any doubt (no branch, a diff git cannot produce, no classifier) is False, so
+    the pull request is judged exactly as it was before this exemption.
+    """
+    if branch is None:
+        return False
+    diff = run_git(directory, "diff", "--name-only", "--no-renames", f"{_DIFF_BASE}...{branch}")
+    if diff.returncode != 0:
+        return False
+    classify = _classify_paths()
+    if classify is None:
+        return False
+    paths = [line for line in diff.stdout.splitlines() if line]
+    return bool(paths) and classify(paths) == _TIER_DOCS
 
 
 def _parse_prs(text: str) -> list[_OpenPr]:
@@ -624,6 +697,17 @@ class CiBatchingGuardHandler(PreToolUseHandlerBase):
         # never turn a create deny into an allow.
         creates = [i for i in intents if i.kind == "create"]
         pushes = [i for i in intents if i.kind == "push" and i.branch is not None]
+        docs_only = [i for i in creates if _docs_tier_only(i.directory, i.branch)]
+        creates = [i for i in creates if i not in docs_only]
+        if docs_only and not creates and not pushes:
+            return GatingResult(
+                decision=Decision.ALLOW,
+                context=[
+                    f"{_GUARD}: `{i.branch}` changes only markdown, so CI runs its narrow "
+                    "docs tier for it; allowed whatever CI is doing."
+                    for i in docs_only
+                ],
+            )
         if self._mode == _UNCONDITIONAL and creates:
             return GatingResult(
                 decision=Decision.DENY, reason=self._unconditional_reason(creates[0].branch)
