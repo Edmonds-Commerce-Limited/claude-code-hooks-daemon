@@ -277,7 +277,7 @@ class Priority:
     # GitHub #843: EnterPlanMode/ExitPlanMode only, so it shares no tool with
     # any other handler here. The PermissionRequest guard sits AFTER
     # auto_approve_reads (10), so a read that handler approves is never denied.
-    SEAT_TERMINAL_WAIT_GUARD = 22
+    SEAT_TERMINAL_WAIT_GUARD = 21
     SEAT_PERMISSION_PROMPT_GUARD = 20
 
     # Plan 00275: safety-band guard on git messages, beside git_message_backtick

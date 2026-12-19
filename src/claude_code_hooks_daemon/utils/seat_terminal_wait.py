@@ -167,3 +167,33 @@ def seat_wait_acceptance_test(
         recommended_model=RecommendedModel.HAIKU,
         harness_cannot_produce=HARNESS_CANNOT_PRODUCE,
     )
+
+
+#: Why the near-miss allow cannot be driven either.
+NEAR_MISS_CANNOT_PRODUCE: Final[str] = (
+    "The allow case is the SAME call from a session holding no team seat; it opens the "
+    "very dialog the guard exists to refuse, so no unattended harness session can run it."
+)
+
+
+def seat_wait_near_miss_acceptance_test(*, title: str, command: str, requires_event: str) -> Any:
+    """The near-miss ALLOW case: the same call from a session holding no team seat."""
+    from claude_code_hooks_daemon.core import (
+        AcceptanceTest,
+        Decision,
+        RecommendedModel,
+        TestType,
+    )
+
+    return AcceptanceTest(
+        title=title,
+        command=command,
+        description="A session holding no teamchat seat is not refused.",
+        expected_decision=Decision.ALLOW,
+        expected_message_patterns=[],
+        safety_notes="Describes a seatless session; nothing is executed.",
+        test_type=TestType.BLOCKING,
+        requires_event=requires_event,
+        recommended_model=RecommendedModel.HAIKU,
+        harness_cannot_produce=NEAR_MISS_CANNOT_PRODUCE,
+    )

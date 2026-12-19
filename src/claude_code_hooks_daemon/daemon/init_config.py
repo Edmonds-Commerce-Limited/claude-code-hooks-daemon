@@ -319,7 +319,7 @@ class ConfigTemplate:
             "# A coordinator team seat's push/delete/chmod/merge-to-main cites a human's questions-room line (advise only annotates)\n"
             "    host_seat_lane_guard: {enabled: true, priority: 21, options: {mode: advise}}  "
             "# A teamchat seat with duty host runs no test/build/lint/QA command\n"
-            "    seat_terminal_wait_guard: {enabled: true, priority: 22}  "
+            "    seat_terminal_wait_guard: {enabled: true, priority: 21}  "
             "# A teamchat seat opens no plan-mode dialog (EnterPlanMode/ExitPlanMode): nobody watches its terminal\n"
             "\n"
             "    # CODE QUALITY HANDLERS (Priority 25-35)\n"

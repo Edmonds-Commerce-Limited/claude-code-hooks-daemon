@@ -20,6 +20,7 @@ from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.utils.seat_terminal_wait import (
     SeatResolver,
     seat_wait_acceptance_test,
+    seat_wait_near_miss_acceptance_test,
     seat_wait_refusal,
     seat_wait_rule,
 )
@@ -92,4 +93,10 @@ class SeatTerminalWaitGuardHandler(TeamOnlyGuidance, PreToolUseHandlerBase):
                 rule_id=RuleID.SEAT_PLAN_MODE,
             )
             for tool in (ToolName.ENTER_PLAN_MODE,)
+        ] + [
+            seat_wait_near_miss_acceptance_test(
+                title="seat terminal wait guard - EnterPlanMode is allowed with no seat",
+                command="Call EnterPlanMode from a session holding no teamchat seat",
+                requires_event=f"PreToolUse for {ToolName.ENTER_PLAN_MODE}",
+            )
         ]

@@ -44,6 +44,7 @@ from tests.support import teamchat as fx
 #: it is given an arming payload below.
 TEAM_HANDLER_CLASSES: Final[frozenset[str]] = frozenset(
     {
+        "AskUserQuestionBlockerHandler",
         "AutoContinueStopHandler",
         "CiStateReadingHandler",
         "CoordinatorBoardHandler",
@@ -52,6 +53,8 @@ TEAM_HANDLER_CLASSES: Final[frozenset[str]] = frozenset(
         "HumanApprovalCheckHandler",
         "OwnerDirectivesRegisterHandler",
         "OwnerWaitStopGuardHandler",
+        "SeatPermissionPromptGuardHandler",
+        "SeatTerminalWaitGuardHandler",
     }
 )
 WIND_DOWN_ONLY: Final[str] = "AutoContinueStopHandler"
@@ -74,6 +77,27 @@ def _bash(command: str) -> PayloadFactory:
         }
 
     return build
+
+
+def _tool(name: str, tool_input: dict[str, Any]) -> PayloadFactory:
+    def build(_root: Path) -> dict[str, Any]:
+        return {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s1",
+            HookInputField.TOOL_NAME: name,
+            HookInputField.TOOL_INPUT: tool_input,
+        }
+
+    return build
+
+
+def _permission_request(_root: Path) -> dict[str, Any]:
+    return {
+        "hook_event_name": "PermissionRequest",
+        "session_id": "s1",
+        HookInputField.TOOL_NAME: "Bash",
+        HookInputField.TOOL_INPUT: {"command": "rm -rf build"},
+    }
 
 
 def _gh_run_list_queued(_root: Path) -> dict[str, Any]:
@@ -125,7 +149,10 @@ PAYLOADS: Final[Mapping[str, tuple[PayloadFactory, ...]]] = {
     "pre_tool_use": (
         _bash("pytest tests/"),
         _bash("git push origin main"),
+        _tool("EnterPlanMode", {}),
+        _tool("AskUserQuestion", {"questions": [{"question": "ASKING BECAUSE: which branch?"}]}),
     ),
+    "permission_request": (_permission_request,),
     "post_tool_use": (_gh_run_list_queued,),
     "session_start": (_session_start_resume,),
     "user_prompt_submit": (_prompt,),
@@ -376,7 +403,7 @@ def _run_every_team_payload(tmp_path: Path, *, fresh_resolver_each: bool) -> Non
             _run(handler, _with_teamchat(build(tmp_path)))
 
 
-def test_all_eight_team_handlers_share_one_whoami(
+def test_all_team_handlers_share_one_whoami(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     count = _count_whoami(monkeypatch)
