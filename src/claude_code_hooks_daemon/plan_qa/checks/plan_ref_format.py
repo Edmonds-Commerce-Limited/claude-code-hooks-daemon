@@ -32,7 +32,7 @@ def _run(context: CheckContext) -> list[Finding]:
     if context.commit_message is None or context.gitfacts is None:
         return []
 
-    prefix = context.plan_dir_rel.rstrip("/") + "/"
+    prefix = context.plan_dir_prefix
     touches_plan_dir = any(
         change.path.startswith(prefix) for change in context.gitfacts.staged_changes()
     )

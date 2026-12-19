@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.plan_qa.types import (
     Finding,
     Level,
     Stage,
+    plan_dir_prefix,
 )
 from claude_code_hooks_daemon.utils.authored_paths import (
     authored_path,
@@ -437,7 +438,7 @@ def staged_plan_md_folder(path: str, plan_dir_rel: str) -> str | None:
     ``None`` means the path is not a ``PLAN.md`` under the configured plan
     directory — a documented no-match, not an error.
     """
-    prefix = plan_dir_rel.rstrip("/") + "/"
+    prefix = plan_dir_prefix(plan_dir_rel)
     if not path.startswith(prefix) or not path.endswith(_PLAN_MD_SUFFIX):
         return None
     return path[: -len(_PLAN_MD_SUFFIX)]
@@ -505,7 +506,7 @@ def commit_touches_plan(context: CheckContext, plan_number: int | None) -> bool:
     gitfacts = context.gitfacts
     if gitfacts is None or plan_number is None:
         return False
-    prefix = re.escape(context.plan_dir_rel.rstrip("/") + "/")
+    prefix = re.escape(context.plan_dir_prefix)
     pattern = re.compile(rf"^{prefix}(?:[^/]+/)?0*{plan_number}-[^/]+/")
     for change in gitfacts.staged_changes():
         if pattern.match(change.path) or pattern.match(change.old_path or ""):
@@ -524,7 +525,7 @@ def commit_changes_the_folder_set(context: CheckContext) -> bool:
     gitfacts = context.gitfacts
     if gitfacts is None:
         return False
-    prefix = context.plan_dir_rel.rstrip("/") + "/"
+    prefix = context.plan_dir_prefix
     for change in gitfacts.staged_changes():
         if change.status == _COMMIT_MODIFY_STATUS:
             continue
@@ -547,7 +548,7 @@ def head_readme_index(context: CheckContext) -> ReadmeIndex | None:
     gitfacts = context.gitfacts
     if gitfacts is None:
         return None
-    text = gitfacts.head_file_text(f"{context.plan_dir_rel.rstrip('/')}/{README_FILENAME}")
+    text = gitfacts.head_file_text(f"{context.plan_dir_prefix}{README_FILENAME}")
     return ReadmeIndex.parse(text) if text is not None else None
 
 
