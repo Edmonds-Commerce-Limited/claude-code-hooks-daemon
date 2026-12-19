@@ -102,7 +102,7 @@ class TestNoCommitPark:
 
     def test_a_remote_only_branch_cannot_be_parked_without_a_commit(self, repo: Path) -> None:
         _git(repo, "update-ref", "refs/remotes/origin/ghost", _git(repo, "rev-parse", "work"))
-        with pytest.raises(BranchParkError, match="local branch"):
+        with pytest.raises(BranchParkError, match="local branch.*pass --commit"):
             park_branch(repo, "ghost", reason=_REASON, remote="origin", commit=False)
 
     def test_clear_drops_the_record_without_a_commit(self, repo: Path) -> None:
@@ -140,11 +140,30 @@ class TestNoPushPark:
         assert not _remote_has(repo, "work")
         assert read_park_record(repo, "work") is not None
 
-    def test_the_default_still_commits_and_pushes(self, repo: Path) -> None:
+    def test_an_explicit_commit_and_push_still_works(self, repo: Path) -> None:
         _git(repo, "push", "-q", "origin", "work")  # a park only updates a published branch
-        result = park_branch(repo, "work", reason=_REASON, remote="origin")
+        result = park_branch(repo, "work", reason=_REASON, remote="origin", commit=True, push=True)
         assert result.pushed is True and result.local_only is False
         assert _remote_has(repo, "work")
+
+    def test_the_default_leaves_the_tip_unchanged_and_pushes_nothing(self, repo: Path) -> None:
+        """#391: a default park is a record, not a commit."""
+        _git(repo, "push", "-q", "origin", "work")
+        before = _git(repo, "rev-parse", "work")
+        remote_before = _git(repo, "rev-parse", "origin/work")
+        defaults = BranchesConfig().park  # what `branch-park` passes with no flag
+        result = park_branch(
+            repo,
+            "work",
+            reason=_REASON,
+            remote="origin",
+            commit=defaults.commit,
+            push=defaults.push,
+        )
+        assert _git(repo, "rev-parse", "work") == before
+        assert _git(repo, "rev-parse", "origin/work") == remote_before
+        assert result.pushed is False
+        assert read_park_record(repo, "work") is not None
 
 
 class TestInventoryAndPools:
@@ -268,8 +287,15 @@ class TestStopGuard:
 
 
 class TestParkConfig:
-    def test_defaults_keep_current_behaviour(self) -> None:
+    def test_defaults_record_the_park_with_no_commit_and_no_push(self) -> None:
+        """#391: a park commit moves the tip and churns branch hygiene; the owner wants
+        a park recorded with no commit and no push unless the project opts back in."""
         config = BranchesConfig()
+        assert config.park.commit is False
+        assert config.park.push is False
+
+    def test_the_old_behaviour_is_one_setting_away(self) -> None:
+        config = BranchesConfig.model_validate({"park": {"commit": True, "push": True}})
         assert config.park.commit is True
         assert config.park.push is True
 

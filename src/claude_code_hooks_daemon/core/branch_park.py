@@ -1322,7 +1322,8 @@ def park_branch(
     if verified.returncode != 0:
         if not commit and not clear:
             raise BranchParkError(
-                f"a park with no commit needs a local branch, and {name} has none"
+                f"a park with no commit needs a local branch, and {name} has none; "
+                "pass --commit to park the remote branch with a trailer commit"
             )
         remote_tip = run_git(repo, "rev-parse", "--verify", "--quiet", f"{remote_ref}^{{commit}}")
         if remote_tip.returncode != 0:

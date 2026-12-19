@@ -16475,15 +16475,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--commit",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Write the empty trailer commit at the tip (default: branches.park.commit, true). "
-        "--no-commit records the park in git config only, leaves the tip untouched and "
-        "pushes nothing; such a park is local to this clone",
+        help="Write the empty trailer commit at the tip (default: branches.park.commit, false). "
+        "Without it the park is recorded in git config only, the tip is untouched and "
+        "nothing is pushed; such a park is local to this clone",
     )
     parser_branch_park.add_argument(
         "--push",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Push the branch after parking it (default: branches.park.push, true)",
+        help="Push the branch after parking it (default: branches.park.push, false)",
     )
     parser_branch_park.set_defaults(func=cmd_branch_park)
 
