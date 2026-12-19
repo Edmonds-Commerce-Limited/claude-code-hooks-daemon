@@ -114,3 +114,44 @@ def test_a_run_handed_only_clean_paths_or_a_content_free_command_is_allowed(
 ) -> None:
     payload = _hook_input("Bash", {"command": command}, cwd=project)
     assert handler.handle(payload).decision == Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The acceptance playbook's own probes (#933 CI): a background `&` ends the run,
+        # so `wait $!` is a separate command, never the script's operands.
+        "false && setsid ./scan.sh & wait $!",
+        "set -euo pipefail; false && timeout 600 ./scan.sh & wait $!",
+        "./scan.sh clean & wait $!",
+        # An inline body is shell or program text, never a script file or a path.
+        "bash -n -c 'git commit -m \"now allows `git branch` so it holds\"'",
+        "bash -c 'echo `date`'",
+        "bash -lc 'echo hi'",
+        "sh -ec 'echo hi'",
+        "python3 -c 'print(1)'",
+        "node -e 'console.log(1)'",
+        "perl -e 'print 1'",
+        "ruby -e 'puts 1'",
+    ],
+)
+def test_a_background_run_or_an_inline_body_is_no_script_operand(
+    handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
+) -> None:
+    payload = _hook_input("Bash", {"command": command}, cwd=project)
+    assert handler.handle(payload).decision == Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"./scan.sh {_PLAN} & wait $!",
+        f"bash -e scan.sh {_PLAN} & wait",
+        f"bash -c 'grep -rn x {_PLAN}'",
+    ],
+)
+def test_a_run_before_a_background_amp_or_an_inline_reader_is_still_judged(
+    handler: QuarantineArtefactReadGuardHandler, project: Path, command: str
+) -> None:
+    payload = _hook_input("Bash", {"command": command}, cwd=project)
+    assert handler.handle(payload).decision == Decision.DENY

@@ -1946,7 +1946,38 @@ def _runs_a_program(words: list[str], head: str) -> bool:
         return True
     if not _SCRIPT_INTERPRETER.fullmatch(head):
         return False
-    return any(not word.startswith("-") for word in words[1:])
+    for word in _before_background(words[1:]):
+        if not word.startswith("-"):
+            return True  # the first operand is the script file
+        if _is_inline_code_option(word, head):
+            return False  # `bash -c BODY`, `python3 -c`, `node -e`: no script file
+    return False
+
+
+#: Interpreter options whose value is program text to run, not a script file.
+_INLINE_CODE_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"-c", "-e", "-E", "-r", "-p", "--eval", "--print", "--command", "-Command"}
+)
+#: Shells take `-c` inside a cluster of short options (`bash -lc`, `sh -ec`).
+_SHELL_HEADS: Final[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+#: The background operator; the shell splitter leaves a lone `&` among a segment's words.
+_BACKGROUND: Final[str] = "&"
+
+
+def _is_inline_code_option(word: str, head: str) -> bool:
+    """Is ``word`` an option that hands ``head`` program text rather than a script?
+
+    A shell's only such option is ``-c``, alone or in a cluster (``-lc``); its ``-e``
+    is errexit. Every other interpreter is judged by :data:`_INLINE_CODE_OPTIONS`.
+    """
+    if head in _SHELL_HEADS:
+        return not word.startswith("--") and len(word) > 1 and "c" in word[1:]
+    return word in _INLINE_CODE_OPTIONS
+
+
+def _before_background(words: list[str]) -> list[str]:
+    """``words`` up to an unquoted background ``&``, which ends the command it follows."""
+    return words[: words.index(_BACKGROUND)] if _BACKGROUND in words else words
 
 
 def _segment_reads(
@@ -2033,7 +2064,7 @@ def _command_reads(
     yield from _reads_through_made_links(words, segment, here, tracker)
     if _program_operands_read.get() and _runs_a_program(words, head):
         # GitHub #911: the run's operands may be searched by a script no one reads.
-        yield from _reads_from_each(tuple(_path_operands(words[1:])), here)
+        yield from _reads_from_each(tuple(_path_operands(_before_background(words[1:]))), here)
     if head in _TAR_COMMANDS:
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
