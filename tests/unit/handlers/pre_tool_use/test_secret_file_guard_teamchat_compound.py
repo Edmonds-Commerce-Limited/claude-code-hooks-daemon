@@ -9,6 +9,8 @@ Synthetic fixtures only: protected words are assembled at run time.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_quoted_text import (
     _SECRET_GLOB,
@@ -18,6 +20,7 @@ from tests.unit.handlers.pre_tool_use.test_secret_file_guard_quoted_text import 
 )
 
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.utils import shell_segmentation
 
 _ = project
 
@@ -30,6 +33,11 @@ ALLOWED = [
     f"git add -A && git commit -q -m x && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
     f"git commit -q -m x && teamchat say --to someone <<'EOF'\nthe function and alias {_BODY}\nEOF",
     f"git commit -q -m x && teamchat say --to someone <<'EOF'\n$(teamchat x) {_BODY}\nEOF",
+    # A `.` or `source` that is not a command word does not count as sourcing a file.
+    f"ls ./x && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
+    f"cd . && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
+    f"git commit -q -m \"fix. Then x\" && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
+    f"x=1; source=2 && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
 ]
 
 
@@ -68,3 +76,11 @@ def _denied() -> list[str]:
 @pytest.mark.parametrize("command", _denied())
 def test_teamchat_stage_that_reads_a_file_stays_judged(project: Project, command: str) -> None:
     assert _bash(command, project.root).decision == Decision.DENY
+
+
+def test_the_rebind_check_is_linear_on_many_blank_lines() -> None:
+    """A long run of blank lines before a word costs time in proportion to its length."""
+    command = "\n" * 50_000 + "x && teamchat say --to someone"
+    started = time.monotonic()
+    shell_segmentation._teamchat_is_unshadowed(command)
+    assert time.monotonic() - started < 1.0

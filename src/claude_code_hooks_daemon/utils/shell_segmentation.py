@@ -1826,7 +1826,7 @@ def _receiver_is_data_sink(
 #: sourced file (`.` or `source` in command position), which may define either.
 _TEAMCHAT_REBIND_OR_SUBSTITUTION = re.compile(
     r"\balias\b|\bfunction\b|\bteamchat\s*\(\s*\)|(?:\$\(|`)\s*teamchat\b"
-    r"|(?:^|[;&|(\n])\s*(?:\.|source)\s+\S"
+    r"|(?:^|[;&|(\n])[ \t]*(?:\.|source)[ \t]+\S"
 )
 
 
