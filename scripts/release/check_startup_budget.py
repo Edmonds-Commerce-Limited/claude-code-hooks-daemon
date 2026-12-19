@@ -369,8 +369,20 @@ def resolve_baseline_ref(repo: Path, explicit: str | None) -> str:
     return ref
 
 
-def _log_cleanup_failure(what: str, exc: Exception) -> None:
-    print(f"startup-budget: WARNING: could not {what}: {exc}", file=sys.stderr)
+def _remove_baseline(checkout: Path | None, parent: Path | None, repo: Path) -> list[str]:
+    """Remove the baseline worktree (never forced) and its directory; return what failed."""
+    problems: list[str] = []
+    if checkout is not None and checkout.exists():
+        try:
+            _git("worktree", "remove", str(checkout), repo=repo)
+        except MeasurementError as exc:
+            problems.append(f"could not remove the baseline worktree {checkout}: {exc}")
+    if parent is not None and parent.exists():
+        try:
+            parent.rmdir()
+        except OSError as exc:
+            problems.append(f"could not remove the baseline directory {parent}: {exc}")
+    return problems
 
 
 @contextlib.contextmanager
@@ -379,8 +391,11 @@ def baseline_checkout(
 ) -> Iterator[Path]:
     """A detached worktree of ``ref`` under ``scratch_root``, removed (not forced) afterwards.
 
-    A failure while removing it is logged with the leftover path and never replaces the
-    caller's own exception or turns a computed verdict into an error.
+    A failure to remove it never replaces the caller's own exception: it is added to
+    that exception as a note. After a clean body it raises, naming the leftover path.
+
+    Raises:
+        MeasurementError: the worktree could not be added, or could not be removed.
     """
     parent: Path | None = None
     checkout: Path | None = None
@@ -390,17 +405,13 @@ def baseline_checkout(
         checkout = parent / "checkout"
         _git("worktree", "add", "--detach", str(checkout), ref, repo=repo)
         yield checkout
-    finally:
-        if checkout is not None and checkout.exists():
-            try:
-                _git("worktree", "remove", str(checkout), repo=repo)
-            except MeasurementError as exc:
-                _log_cleanup_failure(f"remove the baseline worktree {checkout}", exc)
-        if parent is not None:
-            try:
-                parent.rmdir()
-            except OSError as exc:
-                _log_cleanup_failure(f"remove the baseline directory {parent}", exc)
+    except BaseException as body_error:
+        for problem in _remove_baseline(checkout, parent, repo):
+            body_error.add_note(problem)
+        raise
+    problems = _remove_baseline(checkout, parent, repo)
+    if problems:
+        raise MeasurementError("; ".join(problems))
 
 
 def _measure(python: str, project: Path, source: Path) -> Callable[[], float]:

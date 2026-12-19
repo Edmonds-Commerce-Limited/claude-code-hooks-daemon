@@ -459,6 +459,7 @@ class TestBaselineCheckout:
                 [
                     sys.executable,
                     "-I",
+                    "-B",
                     "-c",
                     "import sys; sys.path.insert(0, sys.argv[1]);"
                     "import claude_code_hooks_daemon as p; print(p.__file__, p.MARKER)",
@@ -494,15 +495,7 @@ class TestBaselineCheckout:
         assert list(scratch.iterdir()) == []
         assert self._worktrees(repo) == []
 
-    def test_a_removal_failure_does_not_replace_the_original_error(
-        self,
-        mod: ModuleType,
-        repo: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        _commit(repo, "1.0.0", tag="v1.0.0")
+    def _fail_remove(self, mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
         real_git = mod._git
 
         def fail_remove(*args: str, repo: Path = mod.REPO_ROOT) -> str:
@@ -511,35 +504,40 @@ class TestBaselineCheckout:
             return str(real_git(*args, repo=repo))
 
         monkeypatch.setattr(mod, "_git", fail_remove)
+
+    def test_a_removal_failure_is_a_note_on_the_original_error(
+        self,
+        mod: ModuleType,
+        repo: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _commit(repo, "1.0.0", tag="v1.0.0")
+        self._fail_remove(mod, monkeypatch)
         with (
-            pytest.raises(ValueError, match="the body failed"),
+            pytest.raises(ValueError, match="the body failed") as caught,
             mod.baseline_checkout("v1.0.0", repo=repo, scratch_root=tmp_path / "scratch"),
         ):
             raise ValueError("the body failed")
-        err = capsys.readouterr().err
-        assert "remove refused" in err
-        assert "startup-baseline" in err
+        notes = "\n".join(getattr(caught.value, "__notes__", []))
+        assert "remove refused" in notes
+        assert "startup-baseline" in notes
 
-    def test_a_removal_failure_after_a_clean_body_is_logged_not_raised(
+    def test_a_removal_failure_after_a_clean_body_raises_naming_the_leftover(
         self,
         mod: ModuleType,
         repo: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
     ) -> None:
         _commit(repo, "1.0.0", tag="v1.0.0")
-        real_git = mod._git
-
-        def fail_remove(*args: str, repo: Path = mod.REPO_ROOT) -> str:
-            if args[:2] == ("worktree", "remove"):
-                raise mod.MeasurementError("remove refused")
-            return str(real_git(*args, repo=repo))
-
-        monkeypatch.setattr(mod, "_git", fail_remove)
-        with mod.baseline_checkout("v1.0.0", repo=repo, scratch_root=tmp_path / "scratch"):
+        self._fail_remove(mod, monkeypatch)
+        with (
+            pytest.raises(mod.MeasurementError, match="remove refused") as caught,
+            mod.baseline_checkout("v1.0.0", repo=repo, scratch_root=tmp_path / "scratch"),
+        ):
             pass
-        assert "remove refused" in capsys.readouterr().err
+        assert "startup-baseline" in str(caught.value)
 
 
 class _Completed:
