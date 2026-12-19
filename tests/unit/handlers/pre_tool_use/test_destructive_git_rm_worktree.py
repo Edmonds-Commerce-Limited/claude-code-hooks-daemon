@@ -294,3 +294,94 @@ class TestCost:
         for command in (f"rm -f {wt}/a", f"rm {wt}", "ls -la", "echo rm -rf x"):
             assert handler.matches(_input(command, repo)) is False
         assert calls == []
+
+
+class TestWrappedAndExpandedTargets:
+    @pytest.mark.parametrize(
+        "prefix",
+        ["command", "sudo", "env", "env A=1", "timeout 5", "nice", "nice -n 5", "xargs"],
+    )
+    def test_an_rm_behind_a_wrapper_is_judged(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, prefix: str
+    ) -> None:
+        _dirty(wt)
+        _denied(handler, f"{prefix} rm -rf {wt.parent}", repo)
+
+    @pytest.mark.parametrize("spelling", ["$HOME/scratch", '"$HOME/scratch"', "${HOME}/scratch"])
+    def test_a_home_relative_target_is_judged(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        wt: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        spelling: str,
+    ) -> None:
+        monkeypatch.setenv("HOME", str(repo.parent))
+        _dirty(wt)
+        _denied(handler, f"rm -rf {spelling}", repo)
+
+    def test_pwd_is_the_directory_the_command_runs_in(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        _dirty(wt)
+        _denied(handler, "rm -rf $PWD", wt)
+
+    def test_another_leading_variable_is_a_doubt_over_the_cwd(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        reason = _denied(handler, "rm -rf $SOMEWHERE", wt)
+        assert "could not be verified" in reason
+
+    def test_a_trailing_slash_empties_the_worktree_a_symlink_points_at(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, tmp_path: Path
+    ) -> None:
+        _dirty(wt)
+        (tmp_path / "wtlink").symlink_to(wt, target_is_directory=True)
+        reason = _denied(handler, f"rm -rf {tmp_path / 'wtlink'}/", repo)
+        assert str(wt) in reason
+        assert handler.matches(_input(f"rm -rf {tmp_path / 'wtlink'}", repo)) is False
+
+
+class TestListingFailures:
+    @staticmethod
+    def _failing_listing(monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str) -> None:
+        real = destructive_git.run_git
+
+        def fake(directory: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:2] == ("worktree", "list"):
+                return subprocess.CompletedProcess(args, returncode, "", stderr)
+            return real(directory, *args, **kwargs)
+
+        monkeypatch.setattr(destructive_git, "run_git", fake)
+
+    def test_not_a_repository_allows(
+        self, handler: DestructiveGitHandler, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._failing_listing(monkeypatch, 128, "fatal: not a git repository (or any parent)")
+        assert handler.matches(_input("rm -rf build", tmp_path)) is False
+
+    @pytest.mark.parametrize(
+        ("returncode", "stderr"),
+        [(128, "fatal: unable to read config"), (1, "boom"), (124, "timed out")],
+    )
+    def test_any_other_failure_is_unverifiable(
+        self,
+        handler: DestructiveGitHandler,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        returncode: int,
+        stderr: str,
+    ) -> None:
+        self._failing_listing(monkeypatch, returncode, stderr)
+        reason = _denied(handler, "rm -rf build", repo)
+        assert "could not be verified" in reason
+
+    def test_only_the_missing_directory_error_is_narrowed(
+        self, handler: DestructiveGitHandler, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("judgement bug")
+
+        monkeypatch.setattr(destructive_git, "_rm_worktree_verdict", boom)
+        with pytest.raises(RuntimeError, match="judgement bug"):
+            handler.matches(_input("rm -rf build", repo))

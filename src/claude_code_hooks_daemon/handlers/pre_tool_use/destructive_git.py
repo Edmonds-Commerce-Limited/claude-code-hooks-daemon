@@ -620,10 +620,14 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "`git worktree remove <path>`.\n\n"
     "A recursive `rm` (`rm -rf`, `rm -fr`, `rm -r`, `rm --recursive`) of a registered "
     "worktree, or of a directory holding one, is the same removal and is judged the same "
-    "way, each affected worktree named. A clean worktree is allowed with a reminder to run "
-    "`git worktree prune`. A target the guard cannot read (`$VAR`, `$( )`, a brace "
-    "expansion) under a directory holding a worktree is refused as unverifiable; a plain "
-    "`rm` and an `rm -r` that reaches no worktree are not judged."
+    "way, each affected worktree named, also behind `sudo`, `env`, `command`, `timeout`, "
+    "`nice` and the like. `$HOME`, `$PWD` and `~` are expanded; a symlink is judged as the "
+    "worktree behind it only with a trailing slash (`rm -rf link/`), otherwise only the "
+    "link goes. A clean worktree is allowed with a reminder to run `git worktree prune`. A "
+    "target the guard cannot read (another `$VAR`, `$( )`, a brace expansion) is refused as "
+    "unverifiable when the directory it starts from holds a worktree, as is any `rm -r` "
+    "while `git worktree list` fails; a plain `rm` and an `rm -r` that reaches no "
+    "worktree are not judged."
 )
 # A remote ref deletion removes the ref from the SHARED repository, where this
 # checkout's reflog cannot bring it back and other people may be working from it.
@@ -1214,6 +1218,11 @@ def _force_removal_note(
     return _RemovalVerdict(verdict[0], verdict[1])
 
 
+#: git's exit status and message for a directory that is no repository.
+_GIT_NOT_A_REPOSITORY: Final[int] = 128
+_NOT_A_REPOSITORY: Final[str] = "not a git repository"
+
+
 class _RmVerdict(NamedTuple):
     """What a recursive ``rm`` of worktrees comes to: a denial, or an advisory when clean."""
 
@@ -1246,16 +1255,20 @@ def _rm_worktree_verdict(command: str, cwd: Path, branches: BranchesConfig) -> _
     if targets is None or not (targets.paths or targets.doubts):
         return None
     listing = run_git(cwd, "worktree", "list", "--porcelain", timeout=Timeout.GIT_CONTEXT)
-    if listing.returncode == GIT_TIMED_OUT:
+    if listing.returncode != 0:
+        if listing.returncode == _GIT_NOT_A_REPOSITORY and _NOT_A_REPOSITORY in listing.stderr:
+            return None  # git says so: no worktree is registered here
+        # A timeout is refused too, even for `rm -rf build`: a wedged git fails every other
+        # guard closed, the loss is unrecoverable, and a retry costs one command.
+        reason = (
+            "the worktree list could not be read in time"
+            if listing.returncode == GIT_TIMED_OUT
+            else f"the worktree list could not be read ({listing.stderr.strip()[:200]})"
+        )
         return _RmVerdict(
-            _RemovalVerdict(
-                RuleID.GIT_WORKTREE_REMOVE_FORCE,
-                _with_principle(_unverified("the worktree list could not be read in time")),
-            ),
+            _RemovalVerdict(RuleID.GIT_WORKTREE_REMOVE_FORCE, _with_principle(_unverified(reason))),
             None,
         )
-    if listing.returncode != 0:
-        return None  # not inside a repository: no worktree is registered
     linked = [
         record.path
         for record in parse_worktree_porcelain(listing.stdout)[1:]
@@ -3859,8 +3872,9 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
         )
         if cached is not None and cached[0] is hook_input:
             return cached[1]
+        cwd: Path | None = None
         try:
-            verdict = _rm_worktree_verdict(command, self._cwd(hook_input), self._branches)
+            cwd = self._cwd(hook_input)
         except RuntimeError as exc:
             log_and_continue(
                 logger,
@@ -3868,7 +3882,7 @@ class DestructiveGitHandler(PreToolUseHandlerBase):
                 reason="with no starting directory an rm target cannot be placed; the "
                 "destructive patterns and their own fail-closed checks still apply",
             )
-            verdict = None
+        verdict = None if cwd is None else _rm_worktree_verdict(command, cwd, self._branches)
         self._rm_note_cache.entry = (hook_input, verdict)
         return verdict
 

@@ -90,9 +90,66 @@ class TestRecursiveRmTargets:
         found = recursive_rm_targets(f"rm -rf {word}", root)
         assert found == RmTargets(paths=(), doubts=(root / "a",))
 
-    def test_an_unreadable_target_with_nothing_literal_names_no_path(self, root: Path) -> None:
-        assert recursive_rm_targets("rm -rf $X", root) == RmTargets(paths=(), doubts=())
-        assert recursive_rm_targets("rm -rf $X/a", root) == RmTargets(paths=(), doubts=())
+    @pytest.mark.parametrize("word", ["$X", "$X/a", '"$X/a"', "${X}/a", "$OLDPWD/a", "*$X"])
+    def test_any_other_leading_variable_is_a_doubt_over_the_cwd(
+        self, root: Path, word: str
+    ) -> None:
+        found = recursive_rm_targets(f"rm -rf {word}", root)
+        assert found == RmTargets(paths=(), doubts=(root,))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "command rm -rf a",
+            "sudo rm -rf a",
+            "sudo -u root rm -rf a",
+            "env rm -rf a",
+            "env A=1 rm -rf a",
+            "timeout 5 rm -rf a",
+            "nice rm -rf a",
+            "nice -n 5 rm -rf a",
+            "nohup rm -rf a",
+            "time rm -rf a",
+            "xargs rm -rf a",
+            "A=1 /bin/rm -rf a",
+            "sudo command rm -rf a",
+        ],
+    )
+    def test_an_rm_behind_a_wrapper_is_read(self, root: Path, command: str) -> None:
+        found = recursive_rm_targets(command, root)
+        assert found == RmTargets(paths=(root / "a",), doubts=())
+
+    @pytest.mark.parametrize("command", ["sudo ls -r a", "env FOO=rm ls -r a", "xargs ls -r a"])
+    def test_a_wrapper_around_something_else_is_not_an_rm(self, root: Path, command: str) -> None:
+        assert recursive_rm_targets(command, root) is None
+
+    @pytest.mark.parametrize("word", ["$HOME/a", '"$HOME/a"', "${HOME}/a", "~/a"])
+    def test_home_is_expanded(self, root: Path, monkeypatch: pytest.MonkeyPatch, word: str) -> None:
+        monkeypatch.setenv("HOME", str(root))
+        found = recursive_rm_targets(f"rm -rf {word}", root / "a" / "b")
+        assert found == RmTargets(paths=(root / "a",), doubts=())
+
+    @pytest.mark.parametrize("word", ["$PWD/b", "${PWD}/b", "$PWD"])
+    def test_pwd_is_the_directory_the_rm_runs_in(self, root: Path, word: str) -> None:
+        found = recursive_rm_targets(f"rm -rf {word}", root / "a")
+        expected = root / "a" / "b" if word.endswith("b") else root / "a"
+        assert found == RmTargets(paths=(expected,), doubts=())
+
+    def test_a_home_prefix_with_an_unreadable_rest_is_a_doubt_below_home(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HOME", str(root))
+        found = recursive_rm_targets("rm -rf $HOME/a/$X", root)
+        assert found == RmTargets(paths=(), doubts=(root / "a",))
+
+    def test_a_trailing_slash_resolves_through_a_symlink(self, root: Path) -> None:
+        (root / "alias").symlink_to(root / "a", target_is_directory=True)
+        found = recursive_rm_targets(f"rm -rf {root / 'alias'}/", root)
+        assert found == RmTargets(paths=(root / "a",), doubts=())
+
+    def test_a_trailing_slash_on_a_plain_directory_changes_nothing(self, root: Path) -> None:
+        found = recursive_rm_targets(f"rm -rf {root / 'a'}/", root)
+        assert found == RmTargets(paths=(root / "a",), doubts=())
 
 
 class TestReachedWorktrees:

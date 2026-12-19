@@ -21,8 +21,12 @@ from typing import Final
 from claude_code_hooks_daemon.utils.git_commit_parsing import simple_commands
 from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
+from claude_code_hooks_daemon.utils.simple_commands import command_verb_index
 
 _RM: Final[str] = "rm"
+_RM_VERBS: Final[frozenset[str]] = frozenset({_RM})
+_XARGS: Final[str] = "xargs"
+_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _OPTIONS_END: Final[str] = "--"
 _RECURSIVE_LETTERS: Final[frozenset[str]] = frozenset("rR")
 # A cheap text test so a command with no `rm` word is never parsed.
@@ -30,6 +34,8 @@ _MENTIONS_RM: Final[re.Pattern[str]] = re.compile(r"(?<![\w.-])(?:[\w./-]*/)?rm(
 # A word bash rewrites in a way this reading cannot follow: a variable, a command or
 # arithmetic substitution, a backslash escape, or a brace expansion (`{a,b}`, `{1..3}`).
 _UNREADABLE: Final[re.Pattern[str]] = re.compile(r"[$`\\]|\{[^}]*(?:,|\.\.)[^}]*\}")
+# A leading `$HOME` / `$PWD` (or braced), whole name only, ending at `/` or the word's end.
+_KNOWN_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$(?:\{(HOME|PWD)\}|(HOME|PWD)\b)(?=/|$)")
 _GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
 
 
@@ -78,7 +84,12 @@ def _placed(path: Path) -> Path:
     return Path(os.path.realpath(path.parent)) / path.name
 
 
-def _literal_prefix(word: str, base: Path) -> Path | None:
+def _through_links(path: Path) -> Path:
+    """``path`` with every symlink on the way, its last name included, resolved."""
+    return Path(os.path.realpath(path))
+
+
+def _literal_prefix(word: str, base: Path) -> Path:
     """The leading directories of ``word`` before the first part this reading cannot follow."""
     literal: list[str] = []
     # The last part is a name, not a directory: only the parts before it can be a prefix.
@@ -87,13 +98,28 @@ def _literal_prefix(word: str, base: Path) -> Path | None:
             break
         literal.append(part)
     if not literal:
-        return None
+        # Nothing literal leads (`$X/a`, `*$X`): whatever it names, it starts from here.
+        return _placed(base)
     joined = "/".join(literal) or "/"
     return _placed(Path(joined) if joined.startswith("/") else base / joined)
 
 
+def _expand_known(word: str, base: Path) -> str:
+    """``word`` with a leading ``$HOME`` or ``$PWD`` (also ``${...}``) spelled out.
+
+    ``$PWD`` is the directory the ``rm`` runs in, as the git readings place it; ``$HOME``
+    is the home directory the daemon resolves ``~`` to. Any other variable stays as written.
+    """
+    match = _KNOWN_VARIABLE.match(word)
+    if match is None:
+        return word
+    value = Path.home() if (match.group(1) or match.group(2)) == "HOME" else base
+    return str(value) + word[match.end() :]
+
+
 def _targets_of(word: str, base: Path) -> tuple[list[Path], Path | None]:
     """The paths ``word`` removes, and the directory it may remove below when unreadable."""
+    word = _expand_known(word, base)
     if _UNREADABLE.search(word):
         return [], _literal_prefix(word, base)
     try:
@@ -102,6 +128,9 @@ def _targets_of(word: str, base: Path) -> tuple[list[Path], Path | None]:
         # `~user` of an unknown user: bash leaves the word as written, a path under cwd.
         named = Path(word)
     full = named if named.is_absolute() else base / named
+    # GNU rm of `link/` empties the directory the link points at, so a trailing slash
+    # resolves through a final symlink; without it only the link is removed.
+    place = _through_links if word.endswith("/") else _placed
     if _GLOB.search(word):
         pattern = full.relative_to(full.anchor).as_posix()
         try:
@@ -109,8 +138,28 @@ def _targets_of(word: str, base: Path) -> tuple[list[Path], Path | None]:
         except ValueError:
             # A pattern pathlib refuses is still a pattern bash expands: it stays a doubt.
             return [], _literal_prefix(word, base)
-        return [_placed(match) for match in matches], None
-    return [_placed(full)], None
+        return [place(match) for match in matches], None
+    return [place(full)], None
+
+
+def _rm_words(words: tuple[str, ...]) -> list[str] | None:
+    """The words after ``rm`` when this simple command runs it (behind wrappers), else None.
+
+    The wrapper reading is the shared one (``sudo``, ``env``, ``timeout 5``, ``nice -n 5``,
+    ``command``...). ``xargs`` is not a wrapper there; its operands come from stdin, so the
+    words after its ``rm`` are only the ones typed.
+    """
+    listed = [word for word in words if word]
+    while listed and _ASSIGNMENT.match(listed[0]):
+        listed = listed[1:]
+    if not listed:
+        return None
+    index = command_verb_index(listed, _RM_VERBS)
+    if Path(listed[index]).name == _XARGS:
+        index = next((i for i in range(index + 1, len(listed)) if Path(listed[i]).name == _RM), -1)
+    if index < 0 or Path(listed[index]).name != _RM:
+        return None
+    return listed[index + 1 :]
 
 
 def recursive_rm_targets(command: str, cwd: Path) -> RmTargets | None:
@@ -126,9 +175,8 @@ def recursive_rm_targets(command: str, cwd: Path) -> RmTargets | None:
     doubts: list[Path] = []
     found = False
     for step in simple_commands(command):
-        if not step.words or Path(step.words[0]).name != _RM:
-            continue
-        if not _is_recursive(step.words[1:]):
+        words = _rm_words(step.words)
+        if words is None or not _is_recursive(words):
             continue
         found = True
         moves, problem = placed_moves(step.directory, cwd)
@@ -137,7 +185,7 @@ def recursive_rm_targets(command: str, cwd: Path) -> RmTargets | None:
             for move in moves:
                 if move is not None:
                     base = base / move
-        for word in _operands(step.words[1:]):
+        for word in _operands(words):
             named, doubt = _targets_of(word, base)
             paths.extend(named)
             if doubt is not None:
