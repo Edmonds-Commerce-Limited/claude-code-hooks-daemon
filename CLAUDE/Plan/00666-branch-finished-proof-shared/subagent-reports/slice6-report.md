@@ -35,9 +35,10 @@ Venv `untracked/scratch/v313`; targeted pytest, ruff, black, mypy only. Each fix
 ## Verification
 
 - Touched files: ruff, black, mypy clean (the two `tests/conftest.py` mypy errors are pre-existing, untouched).
-- Targeted: `test_branch_inventory.py`, `test_branch_empty_top_protections.py`, owner-model and rewound files, park and
-  proof files passed. A wider run `tests/unit/core tests/unit/daemon -k "branch or ... delete"` result is in the final
-  line of this report if it finished (see below).
+- Wider targeted run (`tests/unit/core tests/unit/daemon -k "branch or unstarted or live or reflog or cleanup or preflight or creation or empty or owner or worktree or reap or inventory or park or proof or delete"`): 6409 passed,
+  2 failed. Both failures were in `tests/unit/daemon/test_cli_worktree_reap_holder_proof.py` (asserted `is None` where
+  the decision now answers a `CommitVerdict`; same cause as finding 2, introduced by the branch). Fixed with
+  `assert_commits_refused` in a fifth commit; that file now passes (6 tests).
 
 ## Plan
 
