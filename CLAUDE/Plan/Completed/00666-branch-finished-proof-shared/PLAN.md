@@ -1,6 +1,6 @@
 # Plan 00666: branch finished proof shared
 
-**Status**: In Progress
+**Status**: Complete (2026-12-19)
 **Created**: 2026-12-19
 **Owner**: dev
 **Priority**: High
@@ -61,14 +61,14 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
   Each case asserts the outcome and reasons of all four tools, and they must agree.
 - [x] ✅ **Task 1.2**: Guard tests that must stay green: a branch with a real unique commit is refused everywhere; a
   dirty worktree is still refused by the reap whatever the commit verdict; the #861 scratch verdict still applies.
-- [ ] ⬜ **Task 1.3**: Rewrite `tests/unit/daemon/test_branch_safety_survivor.py`
+- [x] ✅ **Task 1.3**: Rewrite `tests/unit/daemon/test_branch_safety_survivor.py`
   `test_empty_commits_above_a_pushed_surviving_ref_are_unproven` to the new ruling.
 
 ### Phase 2: GREEN
 
 - [x] ✅ **Task 2.1**: The shared predicate, on the existing shape walk, in `core/`. `decide_deletions` drops
   empty-tree commits before the default, holder and superseded tiers.
-- [ ] ⬜ **Task 2.2**: Find out why the superseded tier skips a checked-out branch (`branch_delete_decision.py:590`).
+- [x] ✅ **Task 2.2**: Find out why the superseded tier skips a checked-out branch (`branch_delete_decision.py:590`).
   Lift it for the worktree the reap is judging only if the reason is not uncommitted or untracked work. Record the
   reason in the journal.
 - [x] ✅ **Task 2.3**: worktree-reap reports the decision's outcome and reasons instead of the raw counts.
@@ -79,21 +79,21 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
 ### Phase 3: Ship
 
 - [x] ✅ **Task 3.1**: Release-note callout in the pending-release holding area.
-- [ ] ⬜ **Task 3.2**: PR, independent review, PR CI green; merge after the v3.80.6 release freeze lifts.
+- [x] ✅ **Task 3.2**: PR, independent review, PR CI green; merge after the v3.80.6 release freeze lifts.
 
 ## Success Criteria
 
-- [ ] For every case in the Task 1.1 matrix, all four tools give the same outcome and reasons.
-- [ ] A branch whose only commits beyond the default are empty-tree commits is deletable by `delete-branch`.
-- [ ] No proof of merged other than ancestry exists; the superseded tier is unchanged.
-- [ ] The release-bound consequence (branches stranded by park markers become deletable) is recorded as a callout in
-  the pending-release holding area.
+- [x] For every case in the Task 1.1 matrix, all four tools give the same outcome and reasons.
+- [x] A branch whose only commits beyond the default are empty-tree commits is deletable by `delete-branch`.
+- [x] No proof of merged other than ancestry exists; the superseded tier is unchanged.
+- [x] The release-bound consequence (branches stranded by park markers become deletable) is recorded as a callout in
+  the pending-release holding area
+  (`CLAUDE/UPGRADES/UNRELEASED/release-notes/007-branch-tools-give-one-verdict-empty-tops-hold-nothing.md`).
 
 ## Delivery & Milestones
 
 - Plan filed.
-- Task 3.2 in progress: draft PR #894 opened; independent review done and its findings fixed (slice 5). PR CI and
-  the merge (after the v3.80.6 freeze lifts) remain.
+- PR #894: the first independent review's findings were fixed in slice 5.
 - Slice 6: delta review fixed. One empty-start rule for the creation guard, the inventory and the sweep (ancestor of
   a target, three-way, read once per tip, unknown holds); refusal tests assert a refusal; `--superseded-by` judges by
   empty tree; dead park walk removed. Report: `subagent-reports/slice6-report.md`.
@@ -101,4 +101,6 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
   so a young empty branch rebased or reset onto a moved default stays held; real work, even rebased, still ends the
   grace. Test: `tests/unit/core/test_branch_empty_start_rewritten.py`.
 - Slice 7 review (.2), fixed in 8ee802dc8: a content commit only the reflog holds (reset or rebase left it behind)
-  keeps a young empty branch held, never offered; the inventory caches that read per name set.
+  keeps a young empty branch held, never offered; the inventory reads it for the judged branch only (da08a8f34).
+- Merged: PR #894, merge commit f745bd399. #802, #812 and #224 stay open, each with a "fixed in main, awaiting the
+  v3.80.7 re-run" comment; they close on the client's re-run evidence after the release.
