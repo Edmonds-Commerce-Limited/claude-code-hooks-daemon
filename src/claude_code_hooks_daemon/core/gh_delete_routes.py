@@ -795,14 +795,74 @@ def _has_non_builtin_subcommand(words: Sequence[str]) -> bool:
     Such a subcommand is an alias or an extension. It carries no trigger token of its
     own, and an alias can expand to a command that deletes a branch.
     """
-    for index, word in enumerate(words):
-        if posixpath.basename(word) != _GH or not _starts_a_command(words, index):
+    return bool(_non_builtin_gh_calls(words))
+
+
+#: Programs that run the text of a ``-c`` word as a command line.
+_SHELLS: Final[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+
+
+def _gh_is_run_at(flat: Sequence[str], index: int) -> bool:
+    """Whether the ``gh`` word at ``index`` of ``flat`` is run: as a command, or behind a wrapper.
+
+    The words of its statement before it are skipped past assignments and command-start
+    words; what they lead with must be nothing, a wrapper (``timeout``, ``env``, ``xargs``)
+    or a shell (``bash -c '...'``).
+    """
+    start = index
+    while start and flat[start - 1] not in _LIST_OPERATORS:
+        start -= 1
+    lead = [
+        word
+        for word in flat[start:index]
+        if word not in _COMMAND_STARTS and not is_assignment_word(word)
+    ]
+    if not lead:
+        return True
+    head = posixpath.basename(lead[0])
+    return head in _WRAPPERS or head in _SHELLS
+
+
+def _non_builtin_gh_calls(words: Sequence[str]) -> list[list[str]]:
+    """The words after ``gh`` of each run ``gh`` whose subcommand is no built-in."""
+    flat = _nested_words(words)
+    calls: list[list[str]] = []
+    for index, word in enumerate(flat):
+        if posixpath.basename(word) != _GH or not _gh_is_run_at(flat, index):
             continue
-        end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
-        found = _first_subcommand(words[index + 1 : end])
+        end = next((i for i in range(index + 1, len(flat)) if flat[i] in _LIST_OPERATORS), None)
+        arguments = flat[index + 1 : end]
+        found = _first_subcommand(arguments)
         if found is not None and found[1] not in _BUILTINS:
+            calls.append(list(arguments))
+    return calls
+
+
+def _has_unharmless_alias_call(text: str, words: Sequence[str]) -> bool:
+    """Whether a run ``gh`` names a non-built-in subcommand that is not a harmless alias.
+
+    The alias is expanded as for a bare ``gh`` command; an extension and an alias that
+    deletes or moves a ref both count. A config that cannot be read raises its own refusal.
+
+    Raises:
+        GhDeleteRecognised: When the alias config cannot be read.
+    """
+    for arguments in _non_builtin_gh_calls(words):
+        expanded = _expand_alias(text, arguments)
+        if expanded is None:
+            return True
+        if _could_delete_a_ref(expanded) is not None or not _is_ref_free_gh([_GH, *expanded]):
             return True
     return False
+
+
+def _statement_refusal(reason: str, words: Sequence[str], text: str) -> GhDeleteNotCanonical:
+    """The refusal for ``words``, a recognised one when they hold a delete, sync or alias."""
+    kind, verb = _words_kind(words)
+    refusal = _non_canonical(reason, kind, verb, recognised=kind == _SYNC_KIND)
+    if _has_unharmless_alias_call(text, words):
+        return GhDeleteAliasUnjudgeable(refusal.reason, refusal.template)
+    return refusal
 
 
 def _trigger_tokens(text: str, words: Sequence[str]) -> set[str]:
@@ -982,7 +1042,7 @@ def _words_kind(words: Sequence[str]) -> tuple[str, str]:
     arguments = list(words[index + 1 :]) if index is not None else []
     kind = _could_delete_a_ref(arguments) if arguments else None
     verb = next((word for word in arguments if word in _PR_VERBS), "merge")
-    if kind is not None and kind in (_PR_KIND, _API_KIND, _TAG_KIND):
+    if kind is not None and kind in (_PR_KIND, _API_KIND, _TAG_KIND, _SYNC_KIND):
         return kind, verb
     return _ANY_KIND, verb
 
@@ -1135,7 +1195,7 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     if _SUBSTITUTION_TEXT.search(text) or any(
         word and set(word) <= _PUNCTUATION and word not in _LIST_OPERATORS for word in words
     ):
-        raise _non_canonical(reason, *_words_kind(words))
+        raise _statement_refusal(reason, words, text)
     return _judge_statements(text, words, steps, reason)
 
 
@@ -1423,7 +1483,7 @@ def _judge_statements(
     Raises:
         GhDeleteNotCanonical: When a statement could delete or move a ref, or is not judged.
     """
-    refusal = _non_canonical(reason, *_words_kind(words))
+    refusal = _statement_refusal(reason, words, text)
     if _pipes_into_a_program(words):
         raise refusal
     unquoted = _unquoted_expansions(text)
