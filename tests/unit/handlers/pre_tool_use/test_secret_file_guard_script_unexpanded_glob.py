@@ -117,3 +117,38 @@ class TestARealGlobIsStillJudged:
     def test_an_exit_status_beside_a_real_glob_keeps_the_glob_judged(self, project: Path) -> None:
         body = f"make || rc=$?\ncat .claude/*{_SUFFIX}\n"
         assert _write(project, project, body) == Decision.DENY
+
+
+class TestOnlyTextNoShellRunsIsMasked:
+    """A quoted glob is literal only in glued option text; a body some shell runs is not."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git log --format='%G?'",
+            "x='a?b'",
+            "echo what\\?",
+            "rc=$?",
+            'echo "$?"',
+            "bash -c 'exit $?'",
+        ],
+    )
+    def test_a_glob_character_no_shell_expands_is_masked(self, command: str) -> None:
+        assert "?" not in sfm.unexpanded_globs_masked(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "bash -c 'cat d/*'",
+            "echo 'cat d/*' | bash",
+            'x "`cat d/*`"',
+            "cat 'd/*'",
+            "x='$(cat d/*)'",
+            "x='a b/*'",
+            "echo \\$?",
+        ],
+    )
+    def test_a_glob_character_a_shell_may_expand_is_kept(self, command: str) -> None:
+        masked = sfm.unexpanded_globs_masked(command)
+        assert masked == command
+        assert len(masked) == len(command)

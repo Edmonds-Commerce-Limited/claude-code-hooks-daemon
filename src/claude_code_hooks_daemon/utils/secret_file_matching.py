@@ -2518,18 +2518,75 @@ def unexpanded_globs_masked(command: str) -> str:
 
     Offsets are kept, and every other character is left as written, so the words
     tokenised from it differ from the command's own only where a glob character
-    was literal: inside quotes, escaped, or the name of a special parameter
-    (``$?``, ``$*``). A word whose every glob character is literal is then absent
-    from this view's words (GitHub #938).
+    was literal. A word whose every glob character is literal is then absent
+    from this view's words (GitHub #938). Literal here is: escaped outside
+    quotes, the name of a special parameter (``$?``, ``$*``), or inside a quoted
+    span glued to the word before it that holds no whitespace, separator or
+    substitution (``--format='%G?'``). A quoted span that could be a body some
+    shell runs (``bash -c 'cat d/*'``, ``echo 'cat d/*' | bash``) is left as
+    written, so a glob in it is still judged.
     """
-    literal = mask_quoted(command, keep_double=False)
     out = list(command)
-    for position, (written, seen) in enumerate(zip(command, literal, strict=True)):
-        if written in _GLOB_CHARACTERS and seen != written:
+    quoted: set[int] = set()
+    for start, end in _quoted_spans(command):
+        quoted.update(range(start, end + 1))
+        if _is_glued_option_text(command, start, end):
+            for position in range(start + 1, end):
+                if command[position] in _GLOB_CHARACTERS:
+                    out[position] = _UNEXPANDED_GLOB_STAND_IN
+    for position, char in enumerate(command):
+        if char in _GLOB_CHARACTERS and position not in quoted and _is_escaped(command, position):
             out[position] = _UNEXPANDED_GLOB_STAND_IN
-    for parameter in _GLOB_SPECIAL_PARAMETER.finditer(literal):
-        out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
+    for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
+        # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
+        if not _is_escaped(command, parameter.start()):
+            out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
     return "".join(out)
+
+
+#: Characters whose presence in a quoted span means some shell may run it as commands.
+_RUNNABLE_TEXT_CHARACTERS: Final = frozenset(" \t\n;|&<>()`$")
+
+
+def _quoted_spans(command: str) -> list[tuple[int, int]]:
+    """``(open, close)`` offsets of each closed single- or double-quoted span in ``command``."""
+    spans: list[tuple[int, int]] = []
+    quote = ""
+    opened = 0
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote:
+            if char == _BACKSLASH and quote == '"':
+                index += 1
+            elif char == quote:
+                spans.append((opened, index))
+                quote = ""
+        elif char == _BACKSLASH:
+            index += 1
+        elif char in "'\"":
+            quote, opened = char, index
+        index += 1
+    return spans
+
+
+def _is_escaped(command: str, position: int) -> bool:
+    """Whether ``command[position]`` follows an odd run of backslashes."""
+    run = 0
+    while position - run - 1 >= 0 and command[position - run - 1] == _BACKSLASH:
+        run += 1
+    return run % 2 == 1
+
+
+def _is_glued_option_text(command: str, start: int, end: int) -> bool:
+    """Whether the quoted span ``command[start:end + 1]`` is glued text no shell runs.
+
+    It must follow word text directly (``--format='...'``, ``x='...'``), and hold
+    no whitespace, separator, redirect, substitution or expansion character.
+    """
+    if start == 0 or command[start - 1] in _AFTER_WORD_CHARS or command[start - 1] in "'\"":
+        return False
+    return not any(char in _RUNNABLE_TEXT_CHARACTERS for char in command[start + 1 : end])
 
 
 # ── Bare dotted tokens (#145, #143) ──────────────────────────────────────────
@@ -3017,7 +3074,9 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
         and not command[:segment_start].endswith(_COMMAND_SUBSTITUTION_OPENER)
     ):
         return False
-    segment = command[segment_start : end + len(_segment_tail(command, end))]
+    # GitHub #961: the tail is read from the segment's start, never from inside the word,
+    # so a `|` quoted in the program is not taken for the end of the command.
+    segment = command[segment_start : segment_start + len(_segment_tail(command, segment_start))]
     spans = shell_word_spans(segment)
     if not spans or spans[-1][1] != len(segment.rstrip()):
         return False
@@ -3044,10 +3103,7 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     )
     if host is None or host >= target:
         return False
-    if not all(
-        _ASSIGNMENT_WORD.match(word) or word in _JQ_COMPOUND_COMMAND_KEYWORDS
-        for word in words[:host]
-    ):
+    if not _jq_host_prefix_is_placed(words[:host]):
         return False
     args = words[host + 1 :]
     position = target - host - 1
@@ -3061,6 +3117,50 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     return _jq_filter_index(args) == position
 
 
+def _jq_host_prefix_is_placed(words: list[str]) -> bool:
+    """Whether the words before ``gh``/``jq`` hand it its arguments unchanged.
+
+    Assignments, compound-command keywords and a ``timeout`` whose options this
+    reading knows (GitHub #961). Anything else (another wrapper, an unknown
+    ``timeout`` option, a duration that is not one) leaves the program judged.
+    """
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if _ASSIGNMENT_WORD.match(word) or word in _JQ_COMPOUND_COMMAND_KEYWORDS:
+            index += 1
+        elif word == _TIMEOUT_COMMAND:
+            after = _after_timeout_arguments(words, index + 1)
+            if after is None:
+                return False
+            index = after
+        else:
+            return False
+    return True
+
+
+def _after_timeout_arguments(words: list[str], index: int) -> int | None:
+    """The index after ``timeout``'s options and duration, from ``index``; None if unread."""
+    while index < len(words) and words[index].startswith("-"):
+        word = words[index]
+        if word in _TIMEOUT_VALUE_OPTIONS:
+            index += 2
+        elif word in _TIMEOUT_VALUELESS_OPTIONS or word.startswith(_TIMEOUT_ATTACHED_PREFIXES):
+            index += 1
+        else:
+            return None
+    if index >= len(words) or not _TIMEOUT_DURATION.fullmatch(words[index]):
+        return None
+    return index + 1
+
+
+_TIMEOUT_COMMAND: Final = "timeout"
+_TIMEOUT_VALUE_OPTIONS: Final = frozenset({"-s", "-k", "--signal", "--kill-after"})
+_TIMEOUT_VALUELESS_OPTIONS: Final = frozenset(
+    {"--preserve-status", "--foreground", "-v", "--verbose"}
+)
+_TIMEOUT_ATTACHED_PREFIXES: Final = ("--signal=", "--kill-after=")
+_TIMEOUT_DURATION: Final = re.compile(r"\d+(?:\.\d+)?[smhd]?")
 _JQ_PROGRAM_HOSTS: Final = frozenset({_JQ_COMMAND, _GH_COMMAND})
 #: ``$(`` opens a command substitution whose first word is a command like any other.
 _COMMAND_SUBSTITUTION_OPENER: Final = "$("
