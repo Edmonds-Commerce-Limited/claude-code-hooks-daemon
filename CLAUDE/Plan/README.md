@@ -216,6 +216,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00666: branch finished proof shared](Completed/00666-branch-finished-proof-shared/PLAN.md) - Complete at the merge of PR 894 (`f745bd399`) + the archiving commit (GitHub #802, #812, #224, open until the v3.80.7 re-run: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, with empty-tree commits dropped first; young empty branches and reflog-only work stay held; release note 007)
+
 - [00661: worktree seed from origin](Completed/00661-worktree-seed-from-origin/PLAN.md) - Complete at the merge of PR 664 + the archiving commit (GitHub #655: a new worktree branch starts at freshly fetched `<remote>/<default>`, falling back to the last-fetched tracking ref, or local HEAD with none, with a warning; `seed_from: head` keeps the old behaviour; release note 010, shipping in v3.80.0)
 
 - [00660: the daemon never commits CLAUDE.md](Completed/00660-claude-md-never-auto-commit/PLAN.md) - Complete at the merge of PR 665 (`b1980e792`) + the archiving commit (GitHub #648, closed: a restart's regenerated block is written uncommitted or reported stale, never auto-committed; single-branch repos still refreshed; `branches.home_commit` deprecated; live check: the main checkout's daemon restarted on main and made no commit; release note 007; follow-up question N964)
@@ -274,8 +276,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00613: worktree link secret verb](Completed/00613-worktree-link-secret-verb/PLAN.md) - Complete at merge `69e375788` + `2f1c14e80` (live-daemon check) + the archiving commit (a protected file is seeded into a worktree as a link from the committed seed list, by the creation hook or `seed-worktree`; copy refused; reads through the link denied on a live daemon, N683 to N685 open; release notes 009, 019; peer reply drafted, owner to send)
 
-- [00612: secret guard dir glob false allows](Completed/00612-secret-guard-dir-glob-false-allows/PLAN.md) - Complete at merge `245b6d98f` + `fbbf9ca5f` (main CI 43862059384 green) + the archiving commit (POSIX bracket classes, symlinked directories and bare globs no longer let a recursive reader past `secret_file_guard`; release note 088)
-
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -330,11 +330,11 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 ## Plan Statistics
 
-- **Total Plans Created**: 652 (count = `hooksdaemon.latestPlanNumber` git counter)
+- **Total Plans Created**: 666 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 552 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 553 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 81 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 86 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 

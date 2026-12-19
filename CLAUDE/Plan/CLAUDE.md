@@ -14,10 +14,10 @@ Directory shape: `NNNNN-description/PLAN.md` (+ supporting docs and
   one — see [core/PlanWorkflow.core.md](../core/PlanWorkflow.core.md).
 
 - **Plan sources**: a plan may originate from a GitHub issue — record
-  `**GitHub Issue**: #N` in the PLAN.md header. On completion, comment an
-  implementation summary and close it
-  (`gh issue close N --reason completed`). Internal plans are tracked
-  entirely through the plan files and `README.md`.
+  `**GitHub Issue**: #N` in the PLAN.md header. A client-reported issue stays
+  open at merge ("fixed in main by PR #M, awaiting the vX.Y.Z re-run") until
+  their re-run after the release; one we found may close at merge, naming the
+  PR. Internal plans live in the plan files and `README.md`.
 
 - **Always commit the plan folder alongside the work it tracks.**
   `CLAUDE/Plan/*` files are tracked source, not temporary artifacts — check
