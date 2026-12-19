@@ -2514,7 +2514,11 @@ script (`PreToolUse:REPL`) whose read call (`file(...)`, `readFileSync(...)`)
 names such a path literally is denied in any context, while `write()`/`edit()`
 stay allowed for the quarantine subagent. A main-thread script naming one
 literally anywhere is denied too. A path computed at run time (variables,
-function results) is not judged.
+function results) is not judged. A read call is recognised only when its
+literal path directly follows the opening parenthesis (whitespace and comments
+between them are fine); an extra pair of parentheses around the literal
+(`file(('…'))`) is not read as a read call, so in a subagent that form is not
+judged.
 
 Writing/creating the artefact is deliberately ALLOWED — the subagent authors
 it — so `Write` is never checked, and a Bash command that AUTHORS the path
