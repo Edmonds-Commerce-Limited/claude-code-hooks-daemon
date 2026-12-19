@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.config.models import PlanWorkflowQaConfig
 from claude_code_hooks_daemon.plan_qa.checks.niggle_number_unique import CHECKS
+from claude_code_hooks_daemon.plan_qa.context import staged_context
 from claude_code_hooks_daemon.plan_qa.gitfacts import GitFacts
 from claude_code_hooks_daemon.plan_qa.model import PlanTree
 from claude_code_hooks_daemon.plan_qa.types import CheckContext, Level, Stage
@@ -223,6 +225,22 @@ class TestCommitScope:
         index.write_text(index.read_text() + _row(9, "b"))
         _git(repo, "add", "-A")
         assert self._levels(repo) == [Level.BLOCK]
+
+    def test_the_commit_gates_view_reads_the_ledger_index_and_write_ups(self, repo: Path) -> None:
+        """PR #671 CI: the gate's index view had no text for STATUS-INDEX.md (KeyError)."""
+        ledger = repo / _PLAN_DIR_REL / "00474-niggles-ledger-seventeen"
+        (ledger / "STATUS-INDEX.md").write_text(
+            (ledger / "STATUS-INDEX.md").read_text() + _row(9, "b")
+        )
+        (ledger / "NIGGLES.md").write_text("### N3 — one\n\n### N3 — two\n")
+        _git(repo, "add", "-A")
+        context = staged_context(repo, _PLAN_DIR_REL, PlanWorkflowQaConfig())
+
+        findings = CHECKS[0].run(context)
+
+        assert [finding.message for finding in findings] == [
+            "Niggles ledger 00474-niggles-ledger-seventeen numbers more than one entry N3, N9"
+        ]
 
     def test_a_duplicate_already_committed_only_advises(self, repo: Path) -> None:
         index = repo / _PLAN_DIR_REL / "00474-niggles-ledger-seventeen" / "STATUS-INDEX.md"

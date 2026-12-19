@@ -140,6 +140,12 @@ def _normalised_exclude_paths(exclude_paths: Sequence[str] | None) -> tuple[str,
     return () if exclude_paths is None else tuple(exclude_paths)
 
 
+#: The documents a scan reads from each plan folder through the committed view: every
+#: PLAN.md, and a niggles ledger's index and write-ups (``niggle-number-unique``).
+#: A document the view does not load raises KeyError when read, by design.
+_VIEW_DOCUMENTS: frozenset[str] = frozenset({PLAN_DOC_FILENAME, "STATUS-INDEX.md", "NIGGLES.md"})
+
+
 def _committed_view(
     project_root: Path, plan_dir: Path, policy: QaPolicy, gitfacts: GitFacts
 ) -> TreeView | None:
@@ -168,7 +174,7 @@ def _committed_view(
     wanted = [
         path
         for path in listing
-        if path.rsplit("/", 1)[-1] == PLAN_DOC_FILENAME or path in index_readmes
+        if path.rsplit("/", 1)[-1] in _VIEW_DOCUMENTS or path in index_readmes
     ]
     texts = gitfacts.index_texts(listing, wanted)
     if texts is None:
