@@ -82,7 +82,7 @@ def test_a_review_whose_reasons_are_all_quoted_is_listed_by_reference_only() -> 
     prompt = _prompt([first, repeat])
     assert prompt.count(_REASONS[0]) == 1
     assert repeat.verdict_id in prompt
-    assert "its reasons are quoted above" in prompt
+    assert "its reasons are quoted in this list" in prompt
 
 
 def test_the_reviews_are_listed_oldest_first() -> None:
@@ -156,7 +156,7 @@ def test_a_long_reason_is_clipped_not_dropped() -> None:
     )
     section = _section(_prompt([keep]))
     assert "start of a very long reason" in section
-    assert "(clipped)" in section
+    assert "(clipped; the rest stands)" in section
     assert len(section) <= EARLIER_REVIEWS_MAX_CHARS
 
 
@@ -192,6 +192,35 @@ def test_long_branch_names_keep_the_section_inside_its_bound() -> None:
         for index in range(40)
     ]
     assert len(_section(_prompt(many))) <= EARLIER_REVIEWS_MAX_CHARS
+
+
+def test_a_review_never_claims_reasons_are_quoted_when_they_are_not() -> None:
+    old = [
+        KeepRecord(
+            verdict_id=f"{index:02d}" + "f" * 30,
+            branch=f"s-{index}",
+            tip=f"{index:02d}" * 20,
+            commits=(f"{index:02d}" * 20,),
+            reasons=(f"distinct reason {index} " + "q" * 470,),
+            recorded_at=NOW - 60 * (20 - index),
+        )
+        for index in range(9)
+    ]
+    newest = KeepRecord(
+        verdict_id="99" + "e" * 30,
+        branch="s-new",
+        tip="9" * 40,
+        commits=("9" * 40,),
+        reasons=old[0].reasons,
+        recorded_at=NOW,
+    )
+    section = _section(_prompt([*old, newest]))
+    # The reason every later keep repeats belongs to the newest review, so it is quoted.
+    assert "distinct reason 0 " in section
+    for keep in [*old, newest]:
+        line = next((ln for ln in section.splitlines() if keep.verdict_id in ln), "")
+        if "its reasons are quoted" in line:
+            assert all(reason[:40] in section for reason in keep.reasons), keep.verdict_id
 
 
 def test_no_earlier_section_on_a_first_review() -> None:

@@ -2777,8 +2777,8 @@ _EARLIER_REASON_MAX_CHARS = 500
 _EARLIER_BRANCH_MAX_CHARS = 60
 #: The most omitted review ids named on the omission line.
 _EARLIER_OMITTED_IDS_SHOWN = 10
-_CLIPPED = " ...(clipped)"
-_ALL_QUOTED = ": its reasons are quoted above."
+_CLIPPED = " ...(clipped; the rest stands)"
+_ALL_QUOTED = ": its reasons are quoted in this list."
 _NOT_QUOTED = ": its reasons are not all quoted (see the count below)."
 
 
@@ -2791,8 +2791,9 @@ def _earlier_review_lines(earlier: Sequence[KeepRecord]) -> list[str]:
 
     A stack's later branch shares the earlier commits, so every earlier keep is the same
     work and repeats the earlier reasons; quoting them per record grew each prompt by the
-    whole history. A reason belongs to the first review that gave it; a review whose
-    reasons are all quoted is listed by reference only.
+    whole history. A reason belongs to the NEWEST review that gave it, the one the budget
+    reaches first, so the reasons every keep repeats are the first quoted. A review is
+    said to have its reasons quoted only when every one of them is printed in the list.
 
     The section stays within :data:`EARLIER_REVIEWS_MAX_CHARS`. The budget goes to the
     newest reviews first, one reason at a time, each reason clipped to
@@ -2804,16 +2805,18 @@ def _earlier_review_lines(earlier: Sequence[KeepRecord]) -> list[str]:
     ordered = sorted(earlier, key=lambda record: (record.recorded_at, record.verdict_id))
     seen: set[str] = set()
     owned: list[tuple[KeepRecord, str, list[str]]] = []
-    for keep in ordered:
+    for keep in reversed(ordered):
         fresh = [r for r in dict.fromkeys(keep.reasons) if r not in seen]
         seen.update(fresh)
         branch = _clip(keep.branch, _EARLIER_BRANCH_MAX_CHARS)
         named = f"- review {keep.verdict_id} ({branch} at {keep.tip[:12]}, "
         named += f"{_date(keep.recorded_at)})"
         owned.append((keep, named, fresh))
+    owned.reverse()
     budget = EARLIER_REVIEWS_MAX_CHARS - _EARLIER_OMISSION_RESERVE - len(intro) - 1
     used = 0
     shown: dict[str, list[str]] = {}
+    printed: set[str] = set()
     omitted_reasons = 0
     omitted_ids: list[str] = []
     for keep, named, fresh in reversed(owned):
@@ -2830,6 +2833,7 @@ def _earlier_review_lines(earlier: Sequence[KeepRecord]) -> list[str]:
                 omitted_reasons += 1
                 continue
             quoted.append(line)
+            printed.add(reason)
             used += len(line) + 1
         shown[keep.verdict_id] = quoted
     lines = [intro]
@@ -2837,10 +2841,10 @@ def _earlier_review_lines(earlier: Sequence[KeepRecord]) -> list[str]:
         if keep.verdict_id not in shown:
             continue
         quoted = shown[keep.verdict_id]
-        if not fresh:
-            suffix = _ALL_QUOTED
-        elif len(quoted) < len(fresh):
+        if len(quoted) < len(fresh) or not printed.issuperset(keep.reasons):
             suffix = _NOT_QUOTED
+        elif not fresh:
+            suffix = _ALL_QUOTED
         else:
             suffix = ":"
         lines += [named + suffix, *quoted]
