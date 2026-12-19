@@ -200,3 +200,39 @@ class TestTheProjectLedger:
         prove = conceded_removal_fn(linked, config)
 
         assert prove(b, None) == ConcededRemoval(branch="feat", tip=b)
+
+    def test_a_linked_worktrees_uncommitted_ledger_edit_never_counts(
+        self, chain: tuple[Path, str, str, str]
+    ) -> None:
+        """Review of #930: only the reaped worktree's committed ledger is read."""
+        repo, _a, b, _c = chain
+        config = BranchesConfig()
+        linked = repo / "untracked" / "worktrees" / "wt"
+        _git(repo, "worktree", "add", "-q", "-b", "wt", str(linked), "main")
+        ledger = linked / config.reject.ledger_path
+        _write_ledger(ledger, _line("feat", b))
+        prove = conceded_removal_fn(linked, config)
+
+        assert prove(b, None) is None
+
+        _git(linked, "add", "-f", config.reject.ledger_path)
+        _git(linked, "commit", "-qm", "ledger")
+
+        assert prove(b, None) == ConcededRemoval(branch="feat", tip=b)
+
+    def test_a_committed_ledger_with_a_dirty_edit_reads_the_committed_lines(
+        self, chain: tuple[Path, str, str, str]
+    ) -> None:
+        repo, a, b, _c = chain
+        config = BranchesConfig()
+        linked = repo / "untracked" / "worktrees" / "wt"
+        _git(repo, "worktree", "add", "-q", "-b", "wt", str(linked), "main")
+        ledger = linked / config.reject.ledger_path
+        _write_ledger(ledger, _line("feat", a))
+        _git(linked, "add", "-f", config.reject.ledger_path)
+        _git(linked, "commit", "-qm", "ledger")
+        _write_ledger(ledger, _line("feat", a), _line("other", b))
+        prove = conceded_removal_fn(linked, config)
+
+        assert prove(b, None) is None
+        assert prove(a, None) == ConcededRemoval(branch="feat", tip=a)

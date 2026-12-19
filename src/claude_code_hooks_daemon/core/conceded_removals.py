@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.utils.git_repo import run_git
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import BranchesConfig
+    from claude_code_hooks_daemon.core.branch_reject import LedgerEntry
 
 _LOG = logging.getLogger(__name__)
 
@@ -55,32 +56,45 @@ class ConcededRemoval:
 ConcededFn = Callable[[str, "str | None"], "ConcededRemoval | None"]
 
 
+@dataclass(frozen=True)
+class CommittedLedger:
+    """A ledger as committed at ``HEAD`` of ``checkout``: its working copy is never read."""
+
+    checkout: Path
+    relative: str
+
+
 def conceded_removal(
     repo: Path,
     commit: str,
     branch: str | None,
     *,
-    ledger_paths: Sequence[Path],
+    ledger_paths: Sequence[Path] = (),
+    committed: Sequence[CommittedLedger] = (),
     run_fn: Callable[..., Any] = run_git,
 ) -> ConcededRemoval | None:
     """The recorded removal whose judged tip covers ``commit``, or None.
 
-    ``branch`` is the worktree's branch, or None when it is detached. Every ledger in
-    ``ledger_paths`` is read; one that is missing holds nothing, one that is damaged
-    proves nothing from any of them.
+    ``branch`` is the worktree's branch, or None when it is detached. Every ledger file in
+    ``ledger_paths`` and every ledger in ``committed`` is read; one that is missing holds
+    nothing, one that is damaged or unreadable proves nothing from any of them.
     """
-    from claude_code_hooks_daemon.core.branch_reject import RejectError, read_ledger
+    from claude_code_hooks_daemon.core.branch_reject import (
+        RejectError,
+        effective_removals,
+        read_ledger_entries,
+    )
 
-    lines = []
-    for path in dict.fromkeys(ledger_paths):
-        try:
-            lines.extend(read_ledger(path))
-        except RejectError as exc:
-            log_and_continue(
-                _LOG, exc, reason=f"{path}: the removal ledger is unreadable, so it proves nothing"
-            )
-            return None
-    for line in lines:
+    entries = []
+    try:
+        for path in dict.fromkeys(ledger_paths):
+            entries.extend(read_ledger_entries(path))
+        for source in dict.fromkeys(committed):
+            entries.extend(_committed_entries(source, run_fn))
+    except RejectError as exc:
+        log_and_continue(_LOG, exc, reason="a removal ledger is unreadable, so it proves nothing")
+        return None
+    for line in effective_removals(entries):
         if branch is not None and line.branch != branch:
             continue
         covered = run_fn(repo, "merge-base", "--is-ancestor", commit, line.tip)
@@ -89,23 +103,54 @@ def conceded_removal(
     return None
 
 
-def project_ledger_paths(repo: Path, config: BranchesConfig) -> tuple[Path, ...]:
+def _committed_entries(source: CommittedLedger, run_fn: Callable[..., Any]) -> list[LedgerEntry]:
+    """The entries of ``source`` as committed at its ``HEAD``; none when ``HEAD`` lacks it.
+
+    Raises:
+        RejectError: git cannot list or show it, or a committed line is damaged.
+    """
+    from claude_code_hooks_daemon.core.branch_reject import RejectError, ledger_entries_from_text
+
+    listed = run_fn(source.checkout, "ls-tree", "--name-only", "HEAD", "--", source.relative)
+    if listed.returncode != 0:
+        raise RejectError(f"{source.checkout}: git could not list {source.relative} at HEAD")
+    if not listed.stdout.strip():
+        return []
+    shown = run_fn(source.checkout, "show", f"HEAD:{source.relative}")
+    if shown.returncode != 0:
+        raise RejectError(f"{source.checkout}: git could not show {source.relative} at HEAD")
+    return ledger_entries_from_text(shown.stdout, f"{source.checkout}:HEAD:{source.relative}")
+
+
+@dataclass(frozen=True)
+class ProjectLedgers:
+    """Where a removal of a checkout's branches is recorded, and how each copy is read."""
+
+    files: tuple[Path, ...]
+    committed: tuple[CommittedLedger, ...]
+
+
+def project_ledgers(repo: Path, config: BranchesConfig) -> ProjectLedgers:
     """The ledgers a removal of ``repo``'s branches may be recorded in.
 
-    The ledger is tracked, so each checkout holds its own copy: the main checkout's, where
-    the route writes it, and ``repo``'s own when that is a linked worktree.
+    The ledger is tracked, so each checkout holds its own copy. The main checkout's file is
+    read as it stands: the removal route writes it there. A linked worktree's copy is read
+    only as committed at its ``HEAD`` (review of #930): an uncommitted edit in the worktree
+    being reaped must never count as proof that its commits hold no value.
     """
     from claude_code_hooks_daemon.core.branch_reject import RejectError, main_checkout
 
     relative = config.reject.ledger_path
-    paths = [repo / relative]
     try:
-        paths.insert(0, main_checkout(repo) / relative)
+        main = main_checkout(repo)
     except RejectError as exc:
         log_and_continue(
-            _LOG, exc, reason=f"{repo}: no main checkout, so only its own ledger is read"
+            _LOG, exc, reason=f"{repo}: no main checkout, so only its committed ledger is read"
         )
-    return tuple(dict.fromkeys(paths))
+        return ProjectLedgers((), (CommittedLedger(repo, relative),))
+    if repo.resolve() == main:
+        return ProjectLedgers((main / relative,), ())
+    return ProjectLedgers((main / relative,), (CommittedLedger(repo, relative),))
 
 
 def conceded_removal_fn(
@@ -114,8 +159,14 @@ def conceded_removal_fn(
     """A :data:`ConcededFn` reading ``repo``'s ledgers at the moment it is asked."""
 
     def prove(commit: str, branch: str | None) -> ConcededRemoval | None:
+        ledgers = project_ledgers(repo, config)
         return conceded_removal(
-            repo, commit, branch, ledger_paths=project_ledger_paths(repo, config), run_fn=run_fn
+            repo,
+            commit,
+            branch,
+            ledger_paths=ledgers.files,
+            committed=ledgers.committed,
+            run_fn=run_fn,
         )
 
     return prove
