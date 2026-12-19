@@ -1232,9 +1232,7 @@ def reap_worktree(
         timeout=removal_budget,
         live_heads_fn=read_live,
         covered_fn=(
-            None
-            if conceded_fn is None
-            else lambda sha: conceded_fn(sha, state.branch) is not None
+            None if conceded_fn is None else lambda sha: conceded_fn(sha, state.branch) is not None
         ),
     )
     if unique is not None:

@@ -1033,9 +1033,12 @@ def default_merged_proof(
     """A proof, read at the moment of deletion, that a worktree's HEAD is finished work.
 
     The returned callable gives the reason a worktree is NOT proven, or None: its HEAD
-    must pass :func:`default_merged_commit_proof`. A worktree whose branch is the
-    default or an integration line is never proven.
+    must pass :func:`default_merged_commit_proof`, or be covered by a recorded no-value
+    removal (#696, :mod:`conceded_removals`: HEAD equal to or an ancestor of the judged
+    tip; a branch worktree counts only a removal of its own branch). A worktree whose
+    branch is the default or an integration line is never proven.
     """
+    from claude_code_hooks_daemon.core.conceded_removals import conceded_removal_fn
     from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
 
     prove_commit = default_merged_commit_proof(config, default, run_fn=run_fn, live_fn=live_fn)
@@ -1054,7 +1057,11 @@ def default_merged_proof(
         tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", "HEAD")
         if tip.returncode != 0 or not tip.stdout.strip():
             return "its HEAD could not be read"
-        return prove_commit(worktree, tip.stdout.strip())
+        unproven = prove_commit(worktree, tip.stdout.strip())
+        if unproven is None:
+            return None
+        conceded = conceded_removal_fn(worktree, config, run_fn=run_fn)(tip.stdout.strip(), branch)
+        return None if conceded is not None else unproven
 
     return prove
 

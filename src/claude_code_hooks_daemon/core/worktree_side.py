@@ -1023,11 +1023,7 @@ def unique_commit_reason(
     if listed.returncode != 0:
         return f"its commits could not be checked ({listed.stderr.strip()[:200]})"
     lost = set(listed.stdout.split())
-    unheld = [
-        sha
-        for sha in commits
-        if sha in lost and (covered_fn is None or not covered_fn(sha))
-    ]
+    unheld = [sha for sha in commits if sha in lost and (covered_fn is None or not covered_fn(sha))]
     if unheld:
         return (
             f"commit {unheld[0]} is held only by its own record (HEAD, reflog or per-worktree refs)"

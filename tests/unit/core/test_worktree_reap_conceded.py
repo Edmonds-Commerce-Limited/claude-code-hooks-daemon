@@ -22,6 +22,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.conceded_removals import CONCEDED_TIER, conceded_removal_fn
+from claude_code_hooks_daemon.core.merged_worktree_disposal import default_merged_proof
 from claude_code_hooks_daemon.core.worktree_reaping import (
     MINIMUM_AGE_SECONDS,
     ReapOutcome,
@@ -186,7 +187,7 @@ class TestABranchWorktreeCountsOnlyItsOwnBranch:
     def test_a_removal_of_the_same_branch_reaps_the_worktree_and_keeps_the_branch(
         self, repo: Path
     ) -> None:
-        worktree, tip = self._on_branch(repo)
+        _worktree, tip = self._on_branch(repo)
         _record_removal(repo, "feat", tip)
 
         state = _state(repo)
@@ -213,3 +214,38 @@ class TestABranchWorktreeCountsOnlyItsOwnBranch:
         _commit(worktree, "more")
 
         assert reap_refusal_reason(_state(repo)) is not None
+
+
+class TestTheLeftoverDisposalProofIsTheSame:
+    """The merged-worktree disposal proof accepts the same record, on the same rule."""
+
+    def _prove(self, worktree: Path) -> str | None:
+        return default_merged_proof(BranchesConfig(), "main")(worktree)
+
+    def test_a_detached_head_at_the_judged_tip_is_proven(self, repo: Path) -> None:
+        worktree, _first, second = _detached(repo)
+        _record_removal(repo, "feat", second)
+
+        assert self._prove(worktree) is None
+
+    def test_a_detached_head_beyond_the_judged_tip_is_not(self, repo: Path) -> None:
+        worktree, first, _second = _detached(repo)
+        _record_removal(repo, "feat", first)
+
+        assert self._prove(worktree) is not None
+
+    def test_a_branch_worktree_counts_only_its_own_branch(self, repo: Path) -> None:
+        worktree = repo / "untracked" / "worktrees" / "wt"
+        _git(repo, "worktree", "add", "-q", "-b", "feat", str(worktree), "main")
+        tip = _commit(worktree, "work")
+        _record_removal(repo, "other", tip)
+        assert self._prove(worktree) is not None
+
+        _record_removal(repo, "feat", tip)
+        assert self._prove(worktree) is None
+
+    def test_a_worktree_on_the_default_is_never_proven(self, repo: Path) -> None:
+        tip = _git(repo, "rev-parse", "HEAD")
+        _record_removal(repo, "main", tip)
+
+        assert self._prove(repo) is not None
