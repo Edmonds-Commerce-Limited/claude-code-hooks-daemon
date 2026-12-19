@@ -763,23 +763,44 @@ def protected_reached(
     judging (a root holding a NUL byte) is a :class:`ResolutionFailedError`, which
     every caller denies: a read that could not be judged is never allowed.
     """
+    reach = protected_reach(reads, index, is_exempt=is_exempt)
+    return None if reach is None else (reach.pattern, reach.root)
+
+
+@dataclass(frozen=True)
+class Reach:
+    """How a read reached a protected file: the pattern, the searched root, and the route.
+
+    ``through_link`` is True when the file lies behind a link below the root, or the
+    root stepped out of a link to a place the project's index never listed (#927).
+    """
+
+    pattern: str
+    root: str
+    through_link: bool
+
+
+def protected_reach(
+    reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
+) -> Reach | None:
+    """:func:`protected_reached`, saying also whether a link was followed to the file."""
     for read in reads:
         if read.physical and _outside_project(read.root, index):
             # `link/..` stepped out of a link to a place the project's index never listed
             # (a worktree-root daemon, the main checkout): no file there is vouched for.
-            return (index.patterns[0], read.root) if index.patterns else None
+            return Reach(index.patterns[0], read.root, True) if index.patterns else None
         for searched in _directories_read(read, index):
             hit = index.find_under(
                 searched.root, view=searched.view, skip=searched.skip, is_exempt=is_exempt
             )
             if hit is not None:
-                return hit, searched.root
+                return Reach(hit, searched.root, False)
         if read.follows is LinkFollow.NONE:
             continue
         root = _glob_literal_directory(read.root) if read.glob else read.root
         hit = reached_through_links(root, read.follows, index, is_exempt=is_exempt)
         if hit is not None:
-            return hit, root
+            return Reach(hit, root, True)
     return None
 
 
@@ -2628,41 +2649,26 @@ def _reads_through_made_links(
                 yield Read(source, view=TreeView.ALL, physical=True)
 
 
-#: git builtins (an alias never shadows one) that walk a work tree or history by lstat,
-#: recording a link as a link: none opens what a link in the tree points to (#931).
-_GIT_LINK_BLIND_SUBCOMMANDS: Final[frozenset[str]] = frozenset(
-    {"status", "merge", "log", "add", "commit", "fetch", "pull", "push", "checkout"}
-    | {"switch", "branch", "worktree", "rebase", "reset", "rev-parse", "show-ref", "tag"}
-    | {"remote", "cherry-pick", "revert", "diff", "show", "ls-files", "rm", "mv", "restore"}
-)
 #: The value-taking global option that only moves where git starts.
 _GIT_DIRECTORY_OPTION: Final[str] = "-C"
-_GIT_NO_INDEX: Final[str] = "--no-index"
 
 
 def _git_follows_no_link(words: list[str]) -> bool:
-    """Is ``words`` a git builtin that never opens a link's target while it walks?
+    """Is ``words`` a git command that never opens a link's target in the tree (#931)?
 
-    Only literal ``-C <dir>`` and print-only global options may come first (``-c`` can
-    define a shell alias or hook), the subcommand must be a known builtin, no ``--no-index``
-    (which reads plain files from disk) and no variable that steers git may be named.
+    Exactly the commands :func:`_git_reads_no_tree` trusts (a status, commit, merge or
+    pull with every option in its allowlist, so no strategy, editor or program it may
+    run), here also after literal ``-C <dir>`` options: they move where git starts, and
+    git records a link in the work tree as a link wherever it starts.
     """
-    if posixpath.basename(words[0]) != TOOL_GIT or _git_environment_named.get():
+    if posixpath.basename(words[0]) != TOOL_GIT:
         return False
-    position = 1
-    while position < len(words):
-        word = words[position]
-        if word == _GIT_DIRECTORY_OPTION and position + 1 < len(words):
-            if _EXPANSION_MARK.search(words[position + 1]):
-                return False
-            position += 2
-        elif word in _GIT_PRINT_ONLY_OPTIONS:
-            position += 1
-        else:
-            break
-    if position >= len(words) or words[position] not in _GIT_LINK_BLIND_SUBCOMMANDS:
-        return False
-    return _GIT_NO_INDEX not in words[position + 1 :]
+    rest = words[1:]
+    while rest and rest[0] == _GIT_DIRECTORY_OPTION and len(rest) > 1:
+        if _GIT_NON_LITERAL.search(rest[1]):
+            return False
+        rest = rest[2:]
+    return _git_reads_no_tree([words[0], *rest])
 
 
 def _reaches(place: str, landed: str, *, descends: bool) -> bool:
@@ -2789,8 +2795,10 @@ _GIT_TREELESS_GRAMMARS: Final[dict[str, _GitOptionGrammar]] = {
             }
         ),
     ),
+    # `-S`/`--gpg-sign` signs the commit object: it reads no work tree (#853). A key id
+    # attached to `-S` is not parsed, so it leaves the commit a possible reader.
     "commit": _GitOptionGrammar(
-        flags=frozenset("aqsn"),
+        flags=frozenset("aqsnS"),
         short_valued=frozenset("mF"),
         long_flags=frozenset(
             {
@@ -2808,6 +2816,7 @@ _GIT_TREELESS_GRAMMARS: Final[dict[str, _GitOptionGrammar]] = {
                 "only",
                 "reset-author",
                 "no-gpg-sign",
+                "gpg-sign",
             }
         ),
         long_valued=frozenset({"message", "file", "author", "date", "cleanup"}),
@@ -2925,7 +2934,15 @@ def _git_options_named(arguments: list[str], grammar: _GitOptionGrammar) -> set[
     """The options ``arguments`` name, or ``None`` when one is outside ``grammar`` or not literal."""
     named: set[str] = set()
     expects_value = False
+    message_value = False
     for position, word in enumerate(arguments):
+        if message_value:
+            # A message is one argument git takes whole (#853): only text the shell may
+            # still split into more words (an expansion, a glob, a brace) is a risk.
+            if _GIT_SPLITTABLE.search(word):
+                return None
+            expects_value = message_value = False
+            continue
         if _GIT_NON_LITERAL.search(word):
             return None
         if expects_value:
@@ -2942,6 +2959,7 @@ def _git_options_named(arguments: list[str], grammar: _GitOptionGrammar) -> set[
             name, has_value, _value = word[2:].partition("=")
             if name in grammar.long_valued:
                 expects_value = not has_value
+                message_value = expects_value and name in _GIT_MESSAGE_OPTIONS
             elif name not in grammar.long_flags or (has_value and name not in _GIT_OPTIONAL_VALUED):
                 return None
             named.add(name)
@@ -2950,8 +2968,15 @@ def _git_options_named(arguments: list[str], grammar: _GitOptionGrammar) -> set[
             if cluster is None:
                 return None
             letters, expects_value = cluster
+            message_value = expects_value and word[-1] in _GIT_MESSAGE_OPTIONS
             named.update(letters)
     return None if expects_value else named
+
+
+#: Options whose value is a commit or tag message: one argument, never an option (#853).
+_GIT_MESSAGE_OPTIONS: Final[frozenset[str]] = frozenset({"m", "message"})
+#: What lets the shell turn one written word into several: an expansion, a glob, a brace.
+_GIT_SPLITTABLE: Final[re.Pattern[str]] = re.compile(r"[$`*?\[\]{}]")
 
 
 # Long status options whose value is optional and attached (`--porcelain=v2`).
@@ -2963,6 +2988,7 @@ _GIT_OPTIONAL_VALUED: Final[frozenset[str]] = frozenset(
         "ignore-submodules",
         "column",
         "find-renames",
+        "gpg-sign",
     }
 )
 

@@ -44,9 +44,10 @@ def _made(layout: Path) -> str:
     "reader",
     [
         "git -C wt1 status",
+        "git -C wt1 status --short -b",
         "git -C wt1 merge --no-ff origin/other",
-        "git -C wt1 log --oneline",
-        "git -C wt1 add file.txt",
+        "git -C wt1 commit -q -m 'a message'",
+        "git -C wt1 -C . pull --ff-only",
         "cat wt1/file.txt",
         "ls wt1",
     ],
@@ -70,6 +71,8 @@ def test_a_reader_above_the_link_that_never_descends_reaches_nothing(
         "git -C wt1 grep --no-index -e x",
         "git -c alias.st=x -C wt1 status",
         "git -C wt1 my-alias",
+        "git -C wt1 merge -s ours origin/other",
+        "git -C wt1 log -p",
     ],
 )
 def test_a_reader_that_reaches_the_link_still_reads_its_target(layout: Path, reader: str) -> None:
