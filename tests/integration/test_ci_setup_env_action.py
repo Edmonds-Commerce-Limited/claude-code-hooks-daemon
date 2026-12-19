@@ -66,8 +66,8 @@ def test_every_job_that_sets_up_the_suite_environment_uses_the_action() -> None:
     ]
 
     # qa.yml: targeted, qa, full-tools, map, perf-sweep, daemon-load,
-    # arm64-tests; release-gate: two; test-shards: two.
-    assert len(users) == 11, users
+    # unreadable-own-process, arm64-tests; release-gate: two; test-shards: two.
+    assert len(users) == 12, users
 
 
 def test_checkout_precedes_the_action_in_every_job() -> None:
