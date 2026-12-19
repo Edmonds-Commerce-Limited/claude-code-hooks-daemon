@@ -329,8 +329,8 @@ class TestPublishBeforeCodePush:
         """The git calls do not grow with the number of commits pushed."""
         _with_origin(meta, tmp_path)
         plans_meta.push_plans(meta)
-        for index in range(12):
-            head = _stamped_code_commit(meta, tmp_path, f"commit {index}")
+        heads = [_stamped_code_commit(meta, tmp_path, f"commit {index}") for index in range(12)]
+        head = heads[-1]
         calls: list[tuple[str, ...]] = []
         real = plans_link.run_git
 

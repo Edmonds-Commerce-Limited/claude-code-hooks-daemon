@@ -43,7 +43,7 @@ _PLAN_DOC: Final[str] = "PLAN.md"
 _NUMBER_WIDTH: Final[int] = 5
 _PUSH_LINE_FIELDS: Final[int] = 4
 _RECORD_SEPARATOR: Final[str] = "\x1e"
-_SCISSORS: Final[str] ="------------------------ >8 ------------------------"
+_SCISSORS: Final[str] = "------------------------ >8 ------------------------"
 
 
 @dataclass(frozen=True)
