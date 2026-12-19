@@ -133,10 +133,48 @@ class TestLinearTime:
         script_scan_views(code)
         assert time.process_time() - started < 4.0
 
-    def test_a_name_ending_in_a_read_call_name_past_the_window_is_not_a_read(self) -> None:
-        code = "my" + "file" + "(" + " " * 125 + "'conf/app.keep-out')"
+    def test_a_name_ending_in_a_read_call_name_is_not_a_read(self) -> None:
+        code = "my" + "file" + "(" + " " * 300 + "'conf/app.keep-out')"
 
         assert "conf/app.keep-out" not in read_call_literals(code)
+
+
+class TestNothingToPadPast:
+    """PR #924 review: whitespace and comments between the call and its literal hide nothing."""
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "await file(" + " " * 300 + "'conf/app.keep-out').text()",
+            "await file(" + "\n" * 300 + "'conf/app.keep-out').text()",
+            "await file(/* a comment */'conf/app.keep-out').text()",
+            "await file( // a comment\n 'conf/app.keep-out').text()",
+            "await file /* x */ ( /* y */ 'conf/app.keep-out').text()",
+            "await tools.Bash({command: 'echo ' + await file("
+            + " " * 300
+            + "'conf/app.keep-out')})",
+        ],
+    )
+    def test_the_read_argument_is_found(self, code: str) -> None:
+        assert "conf/app.keep-out" in read_call_literals(code)
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "await file(/* a comment */'conf/app.keep-out').text(",
+            "await file( // c\n 'conf/app.keep-out').text(); const s = 'open",
+            "await file(" + " " * 300 + "'conf/app.keep-out'); const s = 'open",
+        ],
+    )
+    def test_the_read_argument_is_found_in_an_unreadable_script(self, code: str) -> None:
+        assert "conf/app.keep-out" in read_call_literals(code)
+
+    def test_a_long_comment_run_is_read_quickly(self) -> None:
+        code = "file(" + "/* x */" * 20_000 + "'a'); const s = 'open"
+
+        started = time.process_time()
+        read_call_literals(code)
+        assert time.process_time() - started < 2.0
 
 
 class TestCommentsAndRegexes:

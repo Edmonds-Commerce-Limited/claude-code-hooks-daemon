@@ -32,20 +32,31 @@ _TOOLS_CALL_RE: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z0-9_$.])tools\s*\.\s*[A-Za-z_$][A-Za-z0-9_$]*\s*\("
 )
 #: Script calls that read a file named by their first argument.
-_READ_CALL_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?<![A-Za-z0-9_$])(?:file|readFileSync|readFile|createReadStream|readTextFile"
-    r"|readTextFileSync|openSync)\s*\(\s*$"
+_READ_CALL_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "file",
+        "readFileSync",
+        "readFile",
+        "createReadStream",
+        "readTextFile",
+        "readTextFileSync",
+        "openSync",
+    }
 )
+#: Whitespace and comments between tokens, each alternative unambiguous (the
+#: unrolled block-comment form), so the fallback below cannot backtrack.
+_GAP: Final[str] = r"(?:\s|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//[^\n]*\n)*"
 #: The fallback for a script the lexer cannot read: a read call with a quoted argument.
 _READ_CALL_FALLBACK_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?<![A-Za-z0-9_$])(?:file|readFileSync|readFile|createReadStream|readTextFile"
-    r"|readTextFileSync|openSync)\s*\(\s*(['\"`])((?:\\.|(?!\1)[^\\])*)\1",
+    r"(?<![A-Za-z0-9_$])(?:"
+    + "|".join(sorted(_READ_CALL_NAMES))
+    + r")"
+    + _GAP
+    + r"\("
+    + _GAP
+    + r"(['\"`])((?:\\.|(?!\1)[^\\])*)\1",
     re.DOTALL,
 )
-#: How far before a literal the read-call name is looked for: the longest name,
-#: its parenthesis and generous whitespace. Bounded, so the search per literal
-#: does not grow with the script.
-_READ_CALL_WINDOW: Final[int] = 128
 _ESCAPE_RE: Final[re.Pattern[str]] = re.compile(
     r"\\(x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|[0-7]{1,3}|\r\n|.)", re.DOTALL
 )
@@ -89,6 +100,7 @@ class _Lexed:
 
     literals: list[_Literal] = field(default_factory=list)
     is_code: list[bool] = field(default_factory=list)
+    is_comment: list[bool] = field(default_factory=list)
 
 
 def _decode(raw: str) -> str:
@@ -113,7 +125,7 @@ class _Lexer:
 
     def __init__(self, code: str) -> None:
         self._code = code
-        self._lexed = _Lexed(is_code=[True] * len(code))
+        self._lexed = _Lexed(is_code=[True] * len(code), is_comment=[False] * len(code))
         self._templates = 0
         #: Per open ``${``: (template id, its tag, brace depth inside it).
         self._expressions: list[list[int | bool]] = []
@@ -175,6 +187,8 @@ class _Lexer:
                 raise _UnreadableScriptError("a comment is not closed")
             end = len(self._code)
         self._mark_data(start, end)
+        for index in range(start, end):
+            self._lexed.is_comment[index] = True
         return end
 
     def _string(self, opener: int) -> int:
@@ -293,6 +307,35 @@ def script_scan_views(code: str) -> list[str]:
     return views
 
 
+def _before_gap(code: str, lexed: _Lexed, position: int) -> int:
+    """The last index before ``position`` that is neither whitespace nor a comment, or -1.
+
+    Each literal walks back only over the gap that ends at it, and the gaps of
+    different literals do not overlap, so the walks together read each
+    character at most once: nothing can be padded past.
+    """
+    index = position - 1
+    while index >= 0 and (code[index].isspace() or lexed.is_comment[index]):
+        index -= 1
+    return index
+
+
+def _follows_read_call(code: str, lexed: _Lexed, opener: int) -> bool:
+    """Whether the literal opening at ``opener`` is the first argument of a read call."""
+    paren = _before_gap(code, lexed, opener)
+    if paren < 0 or code[paren] != "(" or not lexed.is_code[paren]:
+        return False
+    name_end = _before_gap(code, lexed, paren)
+    name_start = name_end
+    while (
+        name_start >= 0
+        and lexed.is_code[name_start]
+        and _IDENTIFIER_CHAR_RE.match(code[name_start])
+    ):
+        name_start -= 1
+    return code[name_start + 1 : name_end + 1] in _READ_CALL_NAMES
+
+
 def read_call_literals(code: str) -> list[str]:
     """The decoded literal first argument of each read call in ``code``.
 
@@ -310,10 +353,7 @@ def read_call_literals(code: str) -> list[str]:
         if literal.template is not None and literal.template in by_template:
             by_template[literal.template].append(text)
             continue
-        # `pos`/`endpos`, not a slice: the lookbehind still sees the character
-        # before the window, so `myfile(` never reads as `file(`.
-        window_start = max(0, literal.opener - _READ_CALL_WINDOW)
-        if not _READ_CALL_RE.search(code, window_start, literal.opener):
+        if not _follows_read_call(code, lexed, literal.opener):
             continue
         if literal.template is None:
             found.append(text)
