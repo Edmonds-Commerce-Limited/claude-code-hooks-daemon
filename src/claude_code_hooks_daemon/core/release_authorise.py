@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess  # nosec B404 - argv only, never a shell
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -74,8 +75,8 @@ _SEPARATORS: Final = frozenset(".,;:!-\u2013\u2014")
 _VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 #: A version missing its patch number: the refusal suggests the `.0` release (N964).
 _PARTIAL_VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+$")
-#: Trailing characters that are not part of a word ("3.0.0," and "major!" end in one).
-_TRAILING_NON_WORD: Final = re.compile(r"[^0-9A-Za-z]+$")
+#: A word that starts like a dotted version ("1.2", "3.0.0,", "1.2.3x"), after normalising.
+_DOTTED_NUMBER: Final = re.compile(r"^[0-9]+\.[0-9]")
 #: Edits within which an unrecognised word is taken as a misspelt argument (N964).
 _NEAR_MISS_EDITS: Final = 2
 #: Bumps a hotfix may not take: invoke.sh refuses them, so the parser does too.
@@ -307,9 +308,11 @@ def _asks_for_a_release(line: str) -> bool:
     """Whether a refused ``/release`` line still asks for a release, so it is not commentary.
 
     It does when the word after ``/release`` is an argument, a near miss of one, a
-    version-shaped word ("3.0.0,", "v1.2.3", "1.2.3x"), a symbol standing where an
-    argument goes, or the first half of a mode split by a space ("accept wip"). Only a
-    line whose first word is prose ("/release the next minor") is commentary.
+    version-shaped word ("3.0.0,", "v1.2.3", "1.2.3x", "=1.2.3"), a bare number alone
+    on the line ("/release 3"), a symbol standing where an argument goes, or the first
+    half of a mode split by a space ("accept wip"). A line whose first word is prose
+    ("/release the next minor"), or a number that starts a sentence ("/release 2 things
+    to note", "/release 3rd party"), is commentary.
     """
     words = line.split()[1:]
     if not words:
@@ -318,7 +321,7 @@ def _asks_for_a_release(line: str) -> bool:
     if not any(char.isalnum() for char in first):
         return True
     word = _argument_core(first)
-    if word[:1].isdigit():
+    if _DOTTED_NUMBER.match(word) or (word.isdigit() and len(words) == 1):
         return True
     if _names_an_argument(word):
         return True
@@ -326,11 +329,18 @@ def _asks_for_a_release(line: str) -> bool:
 
 
 def _argument_core(word: str) -> str:
-    """``word`` lower-cased, its trailing punctuation and a leading ``v`` before a digit removed.
+    """``word`` NFKC-normalised and lower-cased, with no punctuation at either end and no ``v`` before a digit.
 
-    "3.0.0," and "v1.2.3" then read as the versions they name, and "major," as "major".
+    "3.0.0,", "=1.2.3", "v1.2.3" and full-width "\uff11.\uff12.\uff13" then read as the
+    versions they name, and "major," as "major".
     """
-    core = _TRAILING_NON_WORD.sub("", word).lower()
+    normal = unicodedata.normalize("NFKC", word)
+    start, end = 0, len(normal)
+    while start < end and not normal[start].isalnum():
+        start += 1
+    while end > start and not normal[end - 1].isalnum():
+        end -= 1
+    core = normal[start:end].lower()
     if core[:1] == "v" and core[1:2].isdigit():
         return core[1:]
     return core

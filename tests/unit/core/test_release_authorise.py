@@ -975,6 +975,11 @@ class TestARefusedRequestBesideAnAuthorisingLineRefuses:
             "/release patch\n/release accept wip",
             "/release patch\n/release hot fix",
             "/release minor\n/release major,",
+            "/release major\n/release \uff11.\uff12.\uff13",
+            "/release major\n/release =1.2.3",
+            "/release major\n/release (1.2.3)",
+            "/release major\n/release 3",
+            "/release major\n/release 3.",
         ],
     )
     def test_a_refused_request_beside_an_authorising_line_refuses(self, text: str) -> None:
@@ -987,6 +992,11 @@ class TestARefusedRequestBesideAnAuthorisingLineRefuses:
             "/release the next minor once it lands\n/release minor",
             "/release notes look good\n/release patch",
             "/release when ready, thanks\n/release patch",
+            "/release 2 things to note\n/release patch",
+            "/release 10 minutes ago\n/release patch",
+            "/release 4 pm please\n/release patch",
+            "/release 3rd party\n/release patch",
+            "/release 2nd attempt\n/release patch",
         ],
     )
     def test_prose_first_words_stay_commentary(self, text: str) -> None:
