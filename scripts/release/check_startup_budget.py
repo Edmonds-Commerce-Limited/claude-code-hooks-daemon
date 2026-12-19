@@ -15,7 +15,7 @@ slower than the baseline's median by more than ``baseline_margin_seconds`` in
 ``CLAUDE/Performance/startup-budget.json``. The candidate's median is always reported
 against the absolute ``cpu_seconds`` budget; while it is over and ``absolute_blocking``
 is false that is a WARNING naming #867, and the 2 s absolute becomes blocking again when
-#867 lands (v3.80.7), by flipping that one value.
+#867 lands, by flipping that one value.
 
 CPU seconds, plus a load limit: CPU does not grow with the host's run queue, but it does
 inflate under heavy contention, so the check refuses to measure when the one-minute load
@@ -77,7 +77,7 @@ EXIT_FAIL = 1
 EXIT_MEASUREMENT_FAILED = 2
 EXIT_TOO_LOADED = 3
 
-ABSOLUTE_ADVISORY_NOTE = "the 2 s absolute becomes blocking again when #867 lands (v3.80.7)"
+ABSOLUTE_ADVISORY_NOTE = "the 2 s absolute becomes blocking again when #867 lands"
 
 # The work cmd_start does before the socket is bound. Total process CPU is printed, so
 # interpreter start-up counts too.

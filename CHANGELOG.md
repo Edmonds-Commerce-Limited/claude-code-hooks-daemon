@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.7] - 2026-12-19
+
+_Patch release: an upgrade from an old version no longer switches on handlers that did not exist there, the four branch tools give one verdict, human approvals read newer teamchat verify records, a `gh` command the guard cannot parse is no longer taken for a remote delete, and Code Mode REPL scripts are judged for protected paths. No breaking changes, no config changes required, no handlers removed or renamed._
+
+### Added
+
+- `branch_reject_dispatch_releaser` (PostToolUseFailure, on by default, silent) releases the dispatch record of a branch-reject reviewer or decider whose Agent call failed, so the same printed prompt is admitted again (Addresses #753).
+- `secret_file_guard` and `quarantine_artefact_read_guard` judge a Code Mode REPL script on `PreToolUse:REPL` before it runs: a literal protected path, or a read call naming a DETAIL artefact, is denied. With `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` set, `secret_file_hygiene_checker` says at session start that paths computed at run time are not judged (Addresses #913).
+- A teamchat `/release` line accepts `auto` in the bump position, meaning no explicit bump.
+
+### Changed
+
+- `branch-preflight`, `worktree-reap`, `delete-branch` and `branch-reject request` read a branch the same way, with three outcomes (merged, held elsewhere, remaining). Empty-tree commits at a branch top hold nothing and are dropped before every proof. The `park-carried` state is gone, and the pair-facts cache moves to version 7 (Plan 00666; Addresses #802, #812, #224).
+- The branch-reject defender prompt names each earlier keep review once and quotes each distinct reason once, bounded at 4000 characters (Plan 00667; Addresses #880).
+- The scratch-cleanup standing authorisation says a seat removes its own finished scratch with `rm` (at most 150 paths per call) and the sweep is the safety net (Plan 00627).
+- A daemon restart formats only the daemon's own `<hooksdaemon>` block of CLAUDE.md; `markdown_table_formatter`, `format-markdown` and the injector keep another tool's generated block byte for byte (Addresses #920).
+- A teamchat `/release` line with a symbol after its arguments is refused, and a refused line that still asks for a release refuses the whole message (version-shaped first words, a bare number, a split mode).
+- Plan 00663 records the remote-delete agent routes for #605 (plan only). The vendored remote docs are refreshed, and the Claude Code version record carries the v3.80.7 entry. The release start-up gate's advisory note no longer names a release for #867, and `RELEASING.md` Step 1b shows `active-wip add` without the `--seat` flag the command does not take.
+
+### Fixed
+
+- An upgrade restores only opt-in handlers that existed in the version upgraded from; it used to write `enabled: true` for every opt-in handler added since, denying guards included (Addresses #897).
+- A leftover `handlers.status_line.thinking_mode` or `status_message` block is accepted as retired instead of putting the daemon in degraded mode (Addresses #900).
+- The upgrade relocates moved handler keys when there is no previous default config to diff against and on a rerun, backing up the config first when it rewrites it (Addresses #896).
+- R-GIT-PUSH-DELETE-REMOTE refuses a `gh` command it cannot parse only when the text could carry a delete or a ref move (Addresses #757, #851).
+- Human approvals accept a `teamchat verify` record with keys beyond the 13 the daemon reads; every key it reads is still required and type-checked (Addresses #906).
+
 ## [3.80.6] - 2026-12-19
 
 _Patch release: the secret-file guard warns instead of denying when it runs out of time, a session holding a teamchat seat can no longer open a dialog nobody watches, the voted branch delete works for a non-root user, and the release start-up gate compares against the previous release. No breaking changes, no config changes required, no handlers removed or renamed._
