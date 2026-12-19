@@ -374,7 +374,7 @@ class RuleID:
     # gh_issue_comments handler
     # ------------------------------------------------------------------
 
-    #: gh issue view without --comments — misses issue discussion context.
+    #: gh issue view that does not request the comments — misses issue discussion context.
     GH_ISSUE_VIEW_NO_COMMENTS: str = "R-GH-ISSUE-VIEW-NO-COMMENTS"
 
     # ------------------------------------------------------------------
@@ -394,7 +394,7 @@ class RuleID:
     # gh_pr_comments handler
     # ------------------------------------------------------------------
 
-    #: gh pr view without --comments — misses PR review discussion context.
+    #: gh pr view that does not request the comments — misses PR review discussion context.
     GH_PR_VIEW_NO_COMMENTS: str = "R-GH-PR-VIEW-NO-COMMENTS"
 
     # ------------------------------------------------------------------
