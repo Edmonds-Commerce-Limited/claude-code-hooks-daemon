@@ -59,6 +59,31 @@ class TestHygieneRunner:
         runner.kick(tmp_path, CONFIG)
         assert runner.take_report(tmp_path) is None
 
+    def test_an_unchanged_kept_only_line_is_said_once(self, tmp_path: Path) -> None:
+        """#391: 'removed nothing; kept 8' came back after every interval."""
+        clock = [1000.0]
+        runner = _runner(HandoverRemoval(kept=("a", "b")), [], clock)
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is not None
+        clock[0] += 601.0
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is None
+
+    def test_a_changed_kept_count_is_said(self, tmp_path: Path) -> None:
+        clock = [1000.0]
+        removal = [HandoverRemoval(kept=("a", "b"))]
+
+        def sweep(repo: Path, config: BranchesConfig) -> HandoverRemoval:
+            return removal[0]
+
+        runner = HygieneRunner(sweep=sweep, start=_inline, clock=lambda: clock[0], interval=600.0)
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is not None
+        removal[0] = HandoverRemoval(kept=("a",))
+        clock[0] += 601.0
+        runner.kick(tmp_path, CONFIG)
+        assert runner.take_report(tmp_path) is not None
+
     def test_a_failed_run_is_silent_and_does_not_raise(self, tmp_path: Path) -> None:
         def sweep(repo: Path, config: BranchesConfig) -> HandoverRemoval:
             raise RuntimeError("git broke")
