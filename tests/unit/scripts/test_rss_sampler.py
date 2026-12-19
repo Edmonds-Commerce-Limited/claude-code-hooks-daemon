@@ -101,6 +101,16 @@ class TestRun:
         assert clock.sleeps == [10.0, 10.0]
         assert all("exited" not in line for line in lines)
 
+    def test_a_vanished_process_is_a_named_result(self, mod: ModuleType, tmp_path: Path) -> None:
+        got = mod.read_or_exit(77, proc_root=tmp_path / "empty-proc", now=1_000_000.0)
+        assert got == mod.ProcessExited(pid=77, epoch=1_000_000.0)
+        assert got.to_line() == {"utc": "1970-01-12T13:46:40+00:00", "pid": 77, "exited": True}
+
+    def test_a_live_process_is_sampled(self, mod: ModuleType, proc: Path) -> None:
+        got = mod.read_or_exit(77, proc_root=proc, now=1_000_000.0)
+        assert not isinstance(got, mod.ProcessExited)
+        assert got["pid"] == 77
+
     def test_a_vanished_process_ends_with_an_exited_line(
         self, mod: ModuleType, tmp_path: Path
     ) -> None:

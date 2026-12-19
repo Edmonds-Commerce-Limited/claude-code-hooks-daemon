@@ -28,6 +28,7 @@ import os
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -94,6 +95,34 @@ def sample(pid: int, *, proc_root: Path = PROC_ROOT, now: float | None = None) -
     }
 
 
+@dataclass(frozen=True)
+class ProcessExited:
+    """``pid`` had exited by the time of the sample at ``epoch``: the run's last line."""
+
+    pid: int
+    epoch: float
+
+    def to_line(self) -> dict[str, Any]:
+        """The ``"exited": true`` line that ends the output file."""
+        return {"utc": _utc(self.epoch), "pid": self.pid, "exited": True}
+
+
+def _append(out: Path, line: dict[str, Any]) -> None:
+    with out.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(line) + "\n")
+
+
+def read_or_exit(pid: int, *, proc_root: Path, now: float) -> dict[str, Any] | ProcessExited:
+    """One sample of ``pid``, or :class:`ProcessExited` when it exited before or during it.
+
+    Any other failure to read ``/proc`` raises: only a process that has gone is an answer.
+    """
+    try:
+        return sample(pid, proc_root=proc_root, now=now)
+    except (FileNotFoundError, ProcessLookupError):
+        return ProcessExited(pid=pid, epoch=now)
+
+
 def run(
     out: Path,
     pid: int,
@@ -119,16 +148,13 @@ def run(
     deadline = monotonic() + duration
     count = 0
     while True:
-        now = wall()
-        try:
-            line = sample(pid, proc_root=proc_root, now=now)
-        except (FileNotFoundError, ProcessLookupError):
-            # The process exited before or during the read: record it and stop sampling.
-            line = {"utc": _utc(now), "pid": pid, "exited": True}
-        with out.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(line) + "\n")
+        read = read_or_exit(pid, proc_root=proc_root, now=wall())
+        if isinstance(read, ProcessExited):
+            _append(out, read.to_line())
+            return count + 1
+        _append(out, read)
         count += 1
-        if line.get("exited") or deadline - monotonic() < interval:
+        if deadline - monotonic() < interval:
             return count
         sleep(interval)
 

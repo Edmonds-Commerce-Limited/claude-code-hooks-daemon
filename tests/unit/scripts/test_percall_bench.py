@@ -156,6 +156,31 @@ class TestRefuseExistingDaemon:
         mod.refuse_existing_daemon(tmp_path, [path, tmp_path / "absent.sock"])
 
 
+class TestReadStat:
+    """A PID with no process is a named result, never None standing in for it."""
+
+    def test_a_live_process_gives_its_fields(self, mod: ModuleType, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        _proc_entry(proc, 4242, start=999)
+        fields = mod.read_stat(4242, proc)
+        assert not isinstance(fields, mod.ProcessGone)
+        assert int(fields[mod._STAT_STARTTIME]) == 999
+
+    def test_a_pid_with_no_process_is_gone(self, mod: ModuleType, tmp_path: Path) -> None:
+        assert mod.read_stat(4242, tmp_path / "proc") == mod.ProcessGone(pid=4242)
+
+    def test_a_gone_process_is_not_the_one_this_run_started(
+        self, mod: ModuleType, tmp_path: Path
+    ) -> None:
+        daemon = mod.StartedDaemon(pid=4242, pgid=4242, start_ticks=777)
+        assert mod.is_same_process(daemon, tmp_path / "proc") is False
+
+    def test_a_started_pid_already_gone_is_refused(self, mod: ModuleType, tmp_path: Path) -> None:
+        cli = FakeCli({"start": "Daemon started successfully (PID: 4242)\n"})
+        with pytest.raises(RuntimeError, match=r"PID 4242\) is not running"):
+            mod.start_daemon("py", tmp_path, cli=cli, proc_root=tmp_path / "proc")
+
+
 class TestStartDaemon:
     def test_the_reuse_branch_never_yields_a_daemon(self, mod: ModuleType, tmp_path: Path) -> None:
         cli = FakeCli({"start": "Daemon already running (PID: 3037166)\n"})
