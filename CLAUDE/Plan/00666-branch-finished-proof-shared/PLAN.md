@@ -55,11 +55,11 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
 
 ### Phase 1: RED
 
-- [ ] ⬜ **Task 1.1**: A test matrix over throwaway repositories (bare origin plus work clone): empty commit on merged
+- [x] ✅ **Task 1.1**: A test matrix over throwaway repositories (bare origin plus work clone): empty commit on merged
   work, park marker on merged work, park marker on work landed in a declared integration line, cherry-picked branch,
   cherry-picked branch checked out in a worktree, merge commit contained and not contained, a real unique commit.
   Each case asserts the outcome and reasons of all four tools, and they must agree.
-- [ ] ⬜ **Task 1.2**: Guard tests that must stay green: a branch with a real unique commit is refused everywhere; a
+- [x] ✅ **Task 1.2**: Guard tests that must stay green: a branch with a real unique commit is refused everywhere; a
   dirty worktree is still refused by the reap whatever the commit verdict; the #861 scratch verdict still applies.
 - [ ] ⬜ **Task 1.3**: Rewrite `tests/unit/daemon/test_branch_safety_survivor.py`
   `test_empty_commits_above_a_pushed_surviving_ref_are_unproven` to the new ruling.
@@ -71,14 +71,14 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
 - [ ] ⬜ **Task 2.2**: Find out why the superseded tier skips a checked-out branch (`branch_delete_decision.py:590`).
   Lift it for the worktree the reap is judging only if the reason is not uncommitted or untracked work. Record the
   reason in the journal.
-- [ ] ⬜ **Task 2.3**: worktree-reap reports the decision's outcome and reasons instead of the raw counts.
+- [x] ✅ **Task 2.3**: worktree-reap reports the decision's outcome and reasons instead of the raw counts.
 - [x] ✅ **Task 2.4**: The branch-reject commit list is the decision's remaining commits.
 - [x] ✅ **Task 2.5**: Preflight's park-carried and local-default cases map onto the three outcomes or go; no fix
   line offers a route the decision refuses.
 
 ### Phase 3: Ship
 
-- [ ] ⬜ **Task 3.1**: Release-note callout in the pending-release holding area.
+- [x] ✅ **Task 3.1**: Release-note callout in the pending-release holding area.
 - [ ] ⬜ **Task 3.2**: PR, independent review, PR CI green; merge after the v3.80.6 release freeze lifts.
 
 ## Success Criteria
