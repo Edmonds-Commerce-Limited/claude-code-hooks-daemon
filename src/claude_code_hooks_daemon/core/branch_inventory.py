@@ -1642,7 +1642,7 @@ def _unstarted_verdict(
         grace_seconds=run.config.unstarted_grace_hours * 3600,
         fallback_created=created,
         empty_base=empty_base,
-        kept_shas=run.kept_shas(batch, names) if empty_base is not None else frozenset(),
+        kept_shas=run.kept_shas(batch, [name]) if empty_base is not None else frozenset(),
     )
     if found == Unstarted.NO:
         return None

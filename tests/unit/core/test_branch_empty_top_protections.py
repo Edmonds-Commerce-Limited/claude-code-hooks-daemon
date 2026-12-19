@@ -221,6 +221,7 @@ def test_the_inventory_reads_every_tip_once(repo: Path, monkeypatch: pytest.Monk
 
     monkeypatch.setattr(_REFLOG_TIPS_GATE, counting)
     build_inventory(repo, _config())
-    # One batch gates every tip; one more batch judges the reflogs' commit entries.
-    assert len(reads) == 2
+    # One batch gates every tip; each empty-started branch then judges only its own
+    # reflog's commit entries, once.
     assert tips <= reads[0]
+    assert len(reads) == 1 + len(tips)

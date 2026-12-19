@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core import branch_cleanup
+from claude_code_hooks_daemon.core import branch_cleanup, branch_reflog
 from claude_code_hooks_daemon.core.branch_creation import read_pools
 from claude_code_hooks_daemon.core.branch_inventory import BranchState, Pool, build_inventory
 from claude_code_hooks_daemon.core.branch_reflog import ReflogEntry, Unstarted, judge_unstarted
@@ -93,6 +93,32 @@ def test_young_branch_whose_real_work_only_its_reflog_holds_is_held(repo: Path) 
     _git(repo, "commit", "-q", "--allow-empty", "-m", "start again")
     _git(repo, "checkout", "-q", "main")
     _assert_held(repo, "fresh")
+
+
+def test_the_inventory_checks_no_ancestry_for_a_branch_not_empty_started(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish_default(repo)
+    _git(repo, "checkout", "-q", "-b", "done", "main")
+    (repo / "done.txt").write_text("done")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "real work")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--ff-only", "done")
+    merged_work = _git(repo, "rev-parse", "refs/heads/done").strip()
+    _main_moves(repo)
+    _start_with_an_empty_commit(repo, "fresh")
+    asked: list[str] = []
+    real = branch_reflog._is_ancestor
+
+    def counting(repo_path: Path, ancestor: str, descendant: str, timeout: float) -> bool | None:
+        asked.append(ancestor)
+        return real(repo_path, ancestor, descendant, timeout)
+
+    monkeypatch.setattr(branch_reflog, "_is_ancestor", counting)
+    records = build_inventory(repo, _config()).records
+    assert records["fresh"].state not in _MERGED_STATES
+    assert merged_work not in asked
 
 
 def test_rebased_real_work_merged_then_young_empty_is_held(repo: Path) -> None:
