@@ -10,9 +10,12 @@ protected. The answer is a lookup in memory: nothing here walks the filesystem.
 
 The roots are placed from the directory the command runs in, which follows a
 literal ``cd`` earlier in the command, and a literal ``git -C`` for a ``git
-grep`` (:func:`git_placement`). A root that cannot be placed (a variable, a
-glob, a ``cd`` whose target is computed) is not judged; a ``git`` move that
-cannot be placed is judged over every indexed file instead.
+grep`` (:func:`git_placement`). A glob root is answered from the index; a root
+only the running shell can place (a variable, a substitution, ``$PWD`` once the
+command may have moved) raises :class:`UncertainReadRootError` rather than being
+left out; a ``git`` move that cannot be placed is judged over every indexed file.
+A read inside another command (a ``<( )`` group, a script a shell reads on stdin,
+a ``find -exec`` action, a function or alias body) is judged as a command too.
 
 The option reader (:func:`search_command`, :func:`scan_options`) and the
 command splitter (:func:`command_segments`) live here because
@@ -29,13 +32,18 @@ that hand a whole directory to a reader (``find -exec``, ``xargs``, ``tar``, ``c
 
 import contextvars
 import fnmatch
+import functools
+import itertools
 import logging
 import os
 import posixpath
 import re
+import shlex
 import stat
-from collections.abc import Callable, Iterator, Sequence
+import time
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Final
 
 from claude_code_hooks_daemon.utils import linear_shlex, path_exclusion
@@ -43,6 +51,7 @@ from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_sta
 from claude_code_hooks_daemon.utils.command_evasion import GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE
 from claude_code_hooks_daemon.utils.command_position import SHELL_NAMES
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.evaluation_clock import deadline_within
 from claude_code_hooks_daemon.utils.find_expression import FIND_EXEC_ACTIONS, find_exec_end
 from claude_code_hooks_daemon.utils.git_repo import RELOCATING_VARIABLES
 from claude_code_hooks_daemon.utils.grep_option_grammar import (
@@ -57,7 +66,12 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
     ProtectedFileIndex,
     TreeView,
 )
-from claude_code_hooks_daemon.utils.resolution_failure import IncompleteScanError, fails_closed
+from claude_code_hooks_daemon.utils.resolution_failure import (
+    IncompleteScanError,
+    ReadRootDeadlineError,
+    UncertainReadRootError,
+    fails_closed,
+)
 from claude_code_hooks_daemon.utils.secret_file_matching import (
     CDPATH_VARIABLE,
     EXTGLOB_OPENERS,
@@ -77,6 +91,7 @@ from claude_code_hooks_daemon.utils.shell_expansion import (
     expand_braces,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    iter_shell_words,
     peel_command_wrappers,
     split_unquoted_spans,
 )
@@ -194,6 +209,10 @@ _UNPLACEABLE_ROOT: Final[re.Pattern[str]] = re.compile(r"[$`*?\[{]")
 # Of those, the ones that are not a glob: a glob root carrying one is not judged.
 _EXPANSION_ROOT: Final[re.Pattern[str]] = re.compile(r"[$`{]")
 _DIRECTORY_GLOB: Final[re.Pattern[str]] = re.compile(r"[*?\[]")
+# What is left of ANSI-C/locale quoting, an expansion or a substitution once the word is split.
+_EXPANSION_MARK: Final[re.Pattern[str]] = re.compile(r"[$`]")
+# Beside one of those, a glob, an escape or a `..` makes where the root reads unknowable.
+_PATH_SIGNIFICANT: Final[re.Pattern[str]] = re.compile(r"[*?\[\\]|\.\.")
 
 
 @dataclass
@@ -230,14 +249,23 @@ def command_segments(command: str) -> list[tuple[str, bool]]:
     operand reads that stdin instead of the working directory.
     """
     segments: list[tuple[str, bool]] = []
-    for statement in split_statements(command, heredoc_bodies_executable=True):
+    for statement in split_statements(
+        command, heredoc_bodies_executable=True, quoted_continuations_kept=True
+    ):
         for start, end in split_unquoted_spans(statement, SPAN_SEPARATORS):
             segment = statement[start:end].strip()
-            if not segment:
-                continue
-            before = statement[:start].rstrip()
-            segments.append((segment, before.endswith("|") and not before.endswith("||")))
+            piped = statement[:start].rstrip().endswith("|")
+            piped = piped and not statement[:start].rstrip().endswith("||")
+            if piped and segment.startswith(_PIPE_STDERR_TAIL):
+                # `a |& b` pipes stdout and stderr: the `&` is the operator's, not b's.
+                segment = segment[len(_PIPE_STDERR_TAIL) :].lstrip()
+            if segment:
+                segments.append((segment, piped))
     return segments
+
+
+#: What the ``|`` split leaves of a ``|&`` operator at the head of the next segment.
+_PIPE_STDERR_TAIL: Final[str] = "&"
 
 
 def search_command(words: list[str]) -> tuple[str, int, bool] | None:
@@ -576,27 +604,101 @@ class Read:
     physical: bool = False
 
 
+#: How long the whole recursive-read evaluation of one command may run, well under the
+#: hook's own timeout: past it the command is denied, never left to run unjudged.
+EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
+#: The longest a token naming the statement that ran out of time is shown.
+_TOKEN_PREVIEW: Final[int] = 60
+
+
+@dataclass
+class _Evaluation:
+    """One :func:`search_reads` call's deadline, and the text it already split."""
+
+    deadline: float
+    #: Each text's statements, as :func:`command_segments` splits them.
+    segments: dict[str, list[tuple[str, bool]]] = field(default_factory=dict)
+    #: Each segment's command words (:func:`_command_words`), split once.
+    words: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Each segment's shell words (:func:`_split_words`).
+    split: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The segments that cannot be split, and why.
+    unsplittable: dict[str, ValueError] = field(default_factory=dict)
+
+    def check_deadline(self, token: str) -> None:
+        """Raise :class:`ReadRootDeadlineError` once the evaluation has run out of time."""
+        if time.monotonic() > self.deadline:
+            raise ReadRootDeadlineError(
+                token.strip()[:_TOKEN_PREVIEW], "the command takes too long to judge"
+            )
+
+    def statements(self, text: str) -> list[tuple[str, bool]]:
+        """:func:`command_segments` of ``text``, split once per evaluation."""
+        found = self.segments.get(text)
+        if found is None:
+            found = self.segments[text] = command_segments(text)
+        return found
+
+
+#: The evaluation in progress: set by :func:`search_reads` for the duration of one call.
+_evaluation: Final[contextvars.ContextVar[_Evaluation | None]] = contextvars.ContextVar(
+    "_evaluation", default=None
+)
+
+
+def _check_any_deadline(token: str) -> None:
+    """Check the deadline of the evaluation in progress, when there is one."""
+    evaluation = _evaluation.get()
+    if evaluation is not None:
+        evaluation.check_deadline(token)
+
+
+def _current_evaluation() -> _Evaluation:
+    """The evaluation :func:`search_reads` started; a read judged outside one is a defect."""
+    evaluation = _evaluation.get()
+    if evaluation is None:
+        raise RuntimeError("a recursive read was judged outside search_reads")
+    return evaluation
+
+
 @fails_closed
 def search_reads(command: str, cwd: str | None) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
     Relative roots are placed from ``cwd``, moved by any literal ``cd`` that
     precedes the search; with no absolute directory to place them from they are
-    left out, because a guess at where a search reads is worse than no answer.
+    left out (the hook always supplies one). A root only the running shell can
+    place raises :class:`UncertainReadRootError`.
     """
     bases = (cwd,) if cwd is not None and posixpath.isabs(cwd) else ()
+    evaluation_reset = _evaluation.set(
+        _Evaluation(deadline=deadline_within(EVALUATION_DEADLINE_SECONDS))
+    )
     reset = _rg_config_named.set(RG_CONFIG_ENV in command)
     git_reset = _git_environment_named.set(_GIT_STEERING_VARIABLE.search(command) is not None)
     follow_reset = _follow_steering_named.set(_FOLLOW_STEERING.search(command) is not None)
-    tracker = _SearchCwds(cwd, cdpath=CDPATH_VARIABLE in command, command=command)
+    pwd_reset = _unmoved_pwd.set(_hook_pwd(command, cwd))
+    home_reset = _home_rebound.set(_HOME_REBINDING.search(command) is not None)
+    tracker = _SearchCwds(
+        cwd,
+        cdpath=CDPATH_VARIABLE in command,
+        command=command,
+        physical_possible=_PHYSICAL_STEERING.search(command) is not None,
+        startup_environment=_STARTUP_ENVIRONMENT.search(command) is not None,
+    )
     try:
         # One link scan for the command's many computed moves, even outside a guard's scope.
         with link_scan_scope():
             reads = list(dict.fromkeys(_reads(command, bases, 0, tracker)))
     finally:
+        _home_rebound.reset(home_reset)
+        _unmoved_pwd.reset(pwd_reset)
         _follow_steering_named.reset(follow_reset)
         _git_environment_named.reset(git_reset)
         _rg_config_named.reset(reset)
+        _evaluation.reset(evaluation_reset)
+    if tracker.physical_places:
+        reads = _marked_physical(reads, tracker.physical_places)
     if not any(read.glob for read in reads):
         return reads
     default_expansion = default_glob_semantics(command)
@@ -605,6 +707,27 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
     ]
 
 
+def _marked_physical(reads: list[Read], places: Sequence[str]) -> list[Read]:
+    """``reads`` with each one at or below a physical landing place marked ``physical``.
+
+    A move that followed a link may land outside the project, where the index lists
+    nothing: such a read is judged as a ``link/..`` root is (:func:`protected_reached`).
+    """
+    return [
+        (
+            read
+            if read.physical or not any(_at_or_below(read.root, place) for place in places)
+            else replace(read, physical=True)
+        )
+        for read in reads
+    ]
+
+
+def _at_or_below(path: str, place: str) -> bool:
+    return path == place or path.startswith(place.rstrip("/") + "/")
+
+
+@fails_closed
 def protected_reached(
     reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
 ) -> tuple[str, str] | None:
@@ -612,7 +735,9 @@ def protected_reached(
 
     ``is_exempt`` skips a protected file the caller confirmed safe to read. A read
     that follows links is also judged on what lies behind each link below its root
-    (Plan 00613: a worktree's seeded links into the main checkout).
+    (Plan 00613: a worktree's seeded links into the main checkout). A raise while
+    judging (a root holding a NUL byte) is a :class:`ResolutionFailedError`, which
+    every caller denies: a read that could not be judged is never allowed.
     """
     for read in reads:
         if read.physical and _outside_project(read.root, index):
@@ -685,6 +810,8 @@ _GLOB_CHARACTERS: Final[frozenset[str]] = frozenset("*?[")
 #: A redirection with its file glued on (``>/dev/null``, ``2>&1``), and one without (``2>``).
 _REDIRECTION_WORD: Final[re.Pattern[str]] = re.compile(r"\d*(?:&>>?|>>?|<>?|>&|<&)\S+")
 _BARE_REDIRECTION: Final[re.Pattern[str]] = re.compile(r"\d*(?:&>>?|>>?|<>?|>&|<&)")
+#: The start of any redirection word, its operand attached or not (``<<<$'...'``, ``2>f``).
+_REDIRECTION_START: Final[re.Pattern[str]] = re.compile(r"\d*(?:&>|[<>])")
 
 
 #: A segment head that opens a subshell: a ``cd`` behind it ADDS a directory.
@@ -693,7 +820,26 @@ _SUBSHELL_HEAD: Final[re.Pattern[str]] = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_
 _RESERVED_HEAD: Final[re.Pattern[str]] = re.compile(
     r"\s*(?:[{!]|if|then|else|elif|do|while|until|time)(?:\s+|$)"
 )
-_TRAILING_CLOSERS: Final[re.Pattern[str]] = re.compile(r"[\s)}`]+$")
+#: The characters a segment's trailing run of closers is made of, besides whitespace.
+_CLOSER_CHARACTERS: Final[frozenset[str]] = frozenset(")}`")
+
+
+def _trailing_closers_start(segment: str) -> int:
+    """Where the run of whitespace, ``)``, ``}`` and backticks ending ``segment`` starts.
+
+    A backward scan, linear in the run: a regex anchored at the end would retry
+    from every position of every whitespace run in the text.
+    """
+    start = len(segment)
+    while start and (segment[start - 1].isspace() or segment[start - 1] in _CLOSER_CHARACTERS):
+        start -= 1
+    return start
+
+
+#: A function definition's head (``f()``, ``function f``, ``function f()``) before its body.
+_FUNCTION_HEAD: Final[re.Pattern[str]] = re.compile(
+    r"\s*(?:function\s+[^\s(){}]+(?:\s*\(\s*\))?|[^\s(){}=$`'\"]+\s*\(\s*\))\s*(?=[{(])"
+)
 _QUOTED_SUBSTITUTION: Final[tuple[tuple[str, str], ...]] = (("$(", ")"), ("`", "`"))
 
 
@@ -706,20 +852,44 @@ def _unwrapped(segment: str) -> tuple[str, int, int]:
     command over.
     """
     opens = 0
+    # Each head is matched where the last one ended, so the text is copied once.
+    position = 0
     while True:
-        opened = _SUBSHELL_HEAD.match(segment)
-        if opened:
-            segment, opens = segment[opened.end() :], opens + 1
+        opened = _SUBSHELL_HEAD.match(segment, position)
+        if opened and opened.end() > position:
+            position, opens = opened.end(), opens + 1
             continue
-        reserved = _RESERVED_HEAD.match(segment)
-        if not reserved:
+        defined = _FUNCTION_HEAD.match(segment, position)
+        if defined and defined.end() > position:
+            # `f() { grep -r x "$1"`: the body's command is judged where it is defined. The
+            # body may never run, or run later: like a subshell, the directories it moves
+            # to are ADDED to the ones before it when its `}` closes.
+            position, opens = defined.end(), opens + 1
+            continue
+        reserved = _RESERVED_HEAD.match(segment, position)
+        if not reserved or reserved.end() == position:
             break
-        segment = segment[reserved.end() :]
-    closers = _TRAILING_CLOSERS.search(segment)
-    if closers is None:
+        position = reserved.end()
+    segment = segment[position:]
+    start = _trailing_closers_start(segment)
+    if start == len(segment):
         return segment, opens, 0
-    tail = closers.group(0)
-    return segment[: closers.start()], opens, tail.count(")") + tail.count("`")
+    kept, tail = segment[:start], segment[start:]
+    unclosed = kept.count("{") - kept.count("}")
+    if unclosed > 0 and "}" in tail:
+        # The `}` of a `${NAME}` or `{a,b}` ending the segment is part of its last word:
+        # as many as the kept text leaves open are given back to it, in one pass.
+        given = 0
+        cut = 0
+        for position, char in enumerate(tail):
+            if char == "}":
+                given += 1
+                cut = position + 1
+                if given == unclosed:
+                    break
+        kept, tail = kept + tail[:cut], tail[cut:]
+    # A `}` closes a function body (or a group, whose pop only widens the directories).
+    return kept, opens, tail.count(")") + tail.count("`") + tail.count("}")
 
 
 def _substitution_bodies(segment: str) -> list[str]:
@@ -735,10 +905,601 @@ def _substitution_bodies(segment: str) -> list[str]:
     return bodies
 
 
+class _Resolution(Enum):
+    """How a directory change resolves a ``..`` that follows a link.
+
+    LOGICAL steps out of the link's spelling (bash's default ``cd``), PHYSICAL out of
+    its target (``cd -P``, ``set -P``, ``chdir``), BOTH when either may be true.
+    """
+
+    LOGICAL = "logical"
+    PHYSICAL = "physical"
+    BOTH = "both"
+
+
+_CD: Final[str] = "cd"
+_PUSHD: Final[str] = "pushd"
+#: The ``pushd`` option bash accepts; any other (``-P``) fails, and the shell stays.
+_PUSHD_NO_CHANGE: Final[str] = "-n"
+_SET: Final[str] = "set"
+_SHOPT: Final[str] = "shopt"
+_ALIAS: Final[str] = "alias"
+#: A ``-c`` body that may use its positional parameters: ``$0``..``$9``, ``$@``, ``$*``,
+#: ``$#``, ``${1}``, an indirect ``${!i}``, a ``for NAME`` loop with no list (it walks
+#: ``"$@"``), ``shift`` or ``getopts``.
+_POSITIONAL: Final[re.Pattern[str]] = re.compile(
+    r"\$(?:[0-9@*#]|\{\s*[0-9@*#!])|\bfor\s+\w+\s*(?:;|\n|do\b)|\b(?:shift|getopts)\b"
+)
+_PHYSICAL_OPTION: Final[str] = "physical"
+_PHYSICAL_FLAG: Final[str] = "P"
+_LOGICAL_FLAG: Final[str] = "L"
+_SET_OPTION_NAME_FLAG: Final[str] = "o"
+#: Words that may turn physical resolution on where no ``set`` word is read (a shell's own
+#: ``-o physical``, an inherited SHELLOPTS): every move is then judged both ways.
+_PHYSICAL_STEERING: Final[re.Pattern[str]] = re.compile(r"\bphysical\b|SHELLOPTS")
+#: Variables naming a file a shell runs before a ``-c`` body (bash's, and sh's when interactive).
+_STARTUP_ENVIRONMENT: Final[re.Pattern[str]] = re.compile(r"\b(?:BASH_)?ENV\b")
+#: Option letters that make a shell interactive or a login shell, which reads startup files.
+_SHELL_STARTUP_LETTERS: Final[frozenset[str]] = frozenset("il")
+#: Option letters whose value is the next word (``-o name``, ``-O name``).
+_SHELL_NAMED_OPTION_LETTERS: Final[frozenset[str]] = frozenset("oO")
+_SHELL_NAMED_OPTION_SET: Final[str] = "o"
+_SHELL_BODY_LETTER: Final[str] = "c"
+#: Long options that make a shell read a startup file; the valued ones take the next word.
+_SHELL_STARTUP_LONG: Final[frozenset[str]] = frozenset({"--login"})
+_SHELL_STARTUP_VALUED_LONG: Final[frozenset[str]] = frozenset({"--rcfile", "--init-file"})
+#: Shells that read a startup file (``.zshenv``) before every body, interactive or not.
+_ALWAYS_STARTUP_SHELLS: Final[frozenset[str]] = frozenset({"zsh"})
+
+
+@dataclass(frozen=True)
+class _ShellBody:
+    """The ``-c`` body a shell runs, and how its own options start that body.
+
+    ``physical`` is True when the body starts with physical moves or may (``-P``,
+    ``-o physical``, an option the reader cannot see), False when it starts logical
+    (``+P``, ``+o physical``), None when the options say nothing. ``startup_files``
+    says a startup file may run first, which can set any option or move anywhere.
+    """
+
+    text: str
+    invocation: str
+    physical: bool | None
+    startup_files: bool
+    #: The words after a ``-c`` body: ``$0``, ``$1``... inside it.
+    arguments: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ShellOptions:
+    """What a shell's own options say, read up to its first operand (at ``index``)."""
+
+    physical: bool | None
+    startup_files: bool
+    takes_body: bool
+    reads_stdin: bool
+    index: int
+
+
+def _shell_body(words: list[str]) -> _ShellBody | None:
+    """The body ``words`` run when they are a ``bash``/``sh``/... ``-c`` call, else None.
+
+    Options are read up to the first operand: ``c`` in any cluster (``-Pc``, ``-ec``)
+    makes that operand the body. A ``-c`` past an operand is still read as the body,
+    as before, because a body there is better judged than missed.
+    """
+    if posixpath.basename(words[0]) not in SHELL_NAMES:
+        return None
+    options = _shell_options(words)
+    index = options.index
+    if options.takes_body and index < len(words):
+        body_index = index
+    elif _SHELL_COMMAND_FLAG in words[1:-1]:
+        body_index = words.index(_SHELL_COMMAND_FLAG, 1) + 1
+    else:
+        return None
+    return _ShellBody(
+        text=words[body_index],
+        invocation=" ".join(words[:body_index]),
+        physical=options.physical,
+        startup_files=options.startup_files,
+        arguments=tuple(words[body_index + 1 :]),
+    )
+
+
+def _shell_options(words: list[str]) -> _ShellOptions:
+    """Read the options of the shell ``words`` run, up to its first operand."""
+    head = posixpath.basename(words[0])
+    physical: bool | None = None
+    startup = head in _ALWAYS_STARTUP_SHELLS
+    takes_body = False
+    reads_stdin = False
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word in (_END_OF_OPTIONS, _LONE_DASH):
+            index += 1
+            break
+        if _REDIRECTION_START.match(word):
+            # `bash <<<$'...' -s`: a redirection, attached or spaced, is no option (nor an
+            # unknown one for its `$`); the stdin reader collects it from every word.
+            index += 2 if _takes_next_word(word) else 1
+            continue
+        if not takes_body and _EXPANSION_MARK.search(word):
+            # Options only known at run time: any of them may be `-P` or `-i`.
+            physical, startup = True, True
+            index += 1
+            continue
+        if word.startswith(_LONG_OPTION_PREFIX):
+            name, equals, _value = word.partition("=")
+            startup = startup or name in _SHELL_STARTUP_LONG or name in _SHELL_STARTUP_VALUED_LONG
+            index += 2 if name in _SHELL_STARTUP_VALUED_LONG and not equals else 1
+            continue
+        if len(word) < 2 or word[0] not in "-+":
+            break
+        on = word[0] == "-"
+        index += 1
+        for letter in word[1:]:
+            if letter == _SHELL_BODY_LETTER:
+                takes_body = takes_body or on
+            elif letter == _SHELL_STDIN_LETTER:
+                reads_stdin = reads_stdin or on
+            elif letter == _PHYSICAL_FLAG:
+                physical = on
+            elif letter in _SHELL_STARTUP_LETTERS:
+                startup = startup or on
+            elif letter in _SHELL_NAMED_OPTION_LETTERS:
+                name = words[index] if index < len(words) else ""
+                index += 1
+                if _EXPANSION_MARK.search(name):
+                    physical = True
+                elif letter == _SHELL_NAMED_OPTION_SET and name == _PHYSICAL_OPTION:
+                    physical = on
+    return _ShellOptions(physical, startup, takes_body, reads_stdin, index)
+
+
+def _takes_next_word(word: str) -> bool:
+    """Is ``word`` a redirection operator whose operand is the next word (``<<<``, ``2>``)?"""
+    return word == _HERE_STRING or _BARE_REDIRECTION.fullmatch(word) is not None
+
+
+_SHELL_STDIN_LETTER: Final[str] = "s"
+_HERE_STRING: Final[str] = "<<<"
+_HEREDOC: Final[str] = "<<"
+_ECHO: Final[str] = "echo"
+_PRINTF: Final[str] = "printf"
+_CAT: Final[str] = "cat"
+#: Producers whose operands ARE the text they write: a pipe from one hands it to the shell.
+_ECHOING_PRODUCERS: Final[frozenset[str]] = frozenset({_ECHO, _PRINTF})
+#: A leading ``echo`` option cluster (``-n``, ``-neE``): any other leading word is text.
+_ECHO_OPTION_CLUSTER: Final[re.Pattern[str]] = re.compile(r"-[neE]+")
+_ECHO_NO_NEWLINE: Final[str] = "n"
+_ECHO_ESCAPES: Final[str] = "e"
+#: The one printf format modelled with arguments: each argument written on its own line.
+_PRINTF_LINE_FORMAT: Final[str] = "%s\\n"
+#: The one escape modelled in a printf format with no directive.
+_PRINTF_NEWLINE: Final[str] = "\\n"
+#: ANSI-C or locale quoting: the splitter keeps its ``$`` and none of its escapes are decoded.
+_DECODED_QUOTING: Final[re.Pattern[str]] = re.compile(r"\$['\"]")
+#: Script operands that read the shell's own stdin: ``bash /dev/stdin <<< '...'``, and
+#: the spellings of its descriptor 0.
+_STDIN_SCRIPTS: Final[frozenset[str]] = frozenset(
+    {
+        "/dev/stdin",
+        "/".join(("", "dev", "fd", "0")),
+        "/".join(("", "proc", "self", "fd", "0")),
+        "/".join(("", "proc", "thread-self", "fd", "0")),
+    }
+)
+#: The producer recorded for a pipe a command group feeds: the text it writes is not
+#: rebuilt, so a shell that runs it is denied.
+_GROUPED_OUTPUT: Final[str] = "<command group>"
+#: Compound-command closers: what such a command writes is a group's output.
+_COMPOUND_CLOSERS: Final[frozenset[str]] = frozenset({"fi", "done", "esac"})
+#: Commands that pass their stdin through to their stdout unchanged (with no file operand).
+_PASS_THROUGH: Final[frozenset[str]] = frozenset({"cat", "tee"})
+
+
+def _stdin_shell_body(words: list[str], producer: str | None, segment: str) -> _ShellBody | None:
+    """The script text the command itself writes into a shell's stdin, judged like ``-c``.
+
+    ``segment`` is the text ``words`` were split from. A here-string
+    (``bash <<< '...'``) and a pipe from ``echo``/``printf`` of literal words
+    carry their script in the command; one the outer shell expands first
+    (``bash <<< "$X"``) is not known and is denied. A file redirected in
+    (``bash < f``), a pipe from ``cat f`` or from any other command, and a
+    script FILE operand are programs the command does not show: None, and no
+    file is read. A heredoc's body is judged as part of the command.
+    """
+    head = posixpath.basename(words[0])
+    # `source` or `.` of a stdin path (_STDIN_SCRIPTS) runs the stdin as a shell does.
+    sourcing = head in _SOURCING
+    if head not in SHELL_NAMES and not sourcing:
+        return None
+    options = _shell_options(words)
+    if options.takes_body:
+        return None
+    here_strings: list[str] = []
+    redirected: list[str] = []
+    operands: list[str] = []
+    # Redirections are read wherever they stand, before the options too (`bash <<<'x' -s`).
+    index = 1
+    while index < len(words):
+        word = words[index]
+        following = words[index + 1] if index + 1 < len(words) else ""
+        if word == _HERE_STRING:
+            here_strings.append(following)
+            index += 2
+            continue
+        if word.startswith(_HERE_STRING):
+            here_strings.append(word[len(_HERE_STRING) :])
+        elif word == _INPUT_REDIRECT:
+            redirected.append(following)
+            index += 2
+            continue
+        elif word.startswith(_INPUT_REDIRECT) and not word.startswith((_HEREDOC, "<(", "<&", "<>")):
+            redirected.append(word[1:])
+        elif _BARE_REDIRECTION.fullmatch(word):
+            index += 1
+        elif not _REDIRECTION_WORD.fullmatch(word) and index >= options.index:
+            operands.append(word)
+        index += 1
+    if operands and operands[0] in _STDIN_SCRIPTS:
+        # The script operand is the shell's own stdin: the rest are its arguments.
+        operands = []
+    elif sourcing:
+        # A sourced file is a program the command does not show.
+        return None
+    if operands and not options.reads_stdin:
+        return None
+    if here_strings:
+        if _outer_shell_expands(segment):
+            raise UncertainReadRootError(
+                words[0], "a here-string the outer shell expands before a shell runs it"
+            )
+        text = "\n".join(here_strings)
+    elif redirected or producer is None:
+        return None
+    else:
+        literal = _literal_producer_text(producer)
+        if literal is None:
+            return None
+        text = literal
+    return _ShellBody(
+        text=text,
+        invocation=" ".join(words[: options.index]),
+        physical=options.physical,
+        startup_files=options.startup_files,
+    )
+
+
+def _literal_producer_text(producer: str) -> str | None:
+    """The exact text ``producer`` writes, when it is script text the command carries.
+
+    ``echo``/``printf`` of literal words, or ``cat`` of a here-string. None for
+    any other command, or words only the running shell expands (another
+    command's output gets main's verdict). Text the guard cannot rebuild exactly
+    (ANSI-C or locale quoting, an escape, a printf format other than
+    ``'%s\\n'`` or plain text with ``\\n``, ``echo -e``) raises
+    :class:`UncertainReadRootError`: a shell runs it, and it cannot be judged.
+    """
+    if producer == _GROUPED_OUTPUT:
+        raise UncertainReadRootError(producer, "a shell runs what a command group writes")
+    words = _command_words(producer)
+    head = posixpath.basename(words[0]) if words else ""
+    arguments = words[1:]
+    if head == _CAT:
+        here_strings = _cat_here_strings(arguments)
+        if here_strings is None:
+            return None
+        arguments = here_strings
+    elif head not in _ECHOING_PRODUCERS:
+        return None
+    if _DECODED_QUOTING.search(producer):
+        raise UncertainReadRootError(head, "script text written with $'...' or $\"...\" quoting")
+    if _outer_shell_expands(producer):
+        # A `$` or backtick inside single quotes is literal text the shell is handed; any
+        # other one is expanded first, so the text the shell runs is not known.
+        raise UncertainReadRootError(
+            head, "script text the outer shell expands before a shell runs it"
+        )
+    if head == _CAT:
+        return "".join(f"{text}\n" for text in arguments)
+    text = _echo_text(arguments) if head == _ECHO else _printf_text(arguments)
+    if text is None:
+        raise UncertainReadRootError(head, "script text the guard cannot rebuild exactly")
+    return text
+
+
+def _outer_shell_expands(text: str) -> bool:
+    """Does the shell running ``text`` expand a ``$`` or backtick in it before using it?
+
+    One linear scan: a single-quoted or ANSI-C quoted span is skipped, as nothing
+    in it is expanded. A ``$`` or backtick anywhere else counts, an escaped one too (it is
+    literal, but counting it only denies more), and so does an unclosed quote.
+    """
+    index, length = 0, len(text)
+    in_double = False
+    while index < length:
+        char = text[index]
+        if not in_double and text.startswith("$'", index):
+            # ANSI-C quoting expands nothing either; it is decoded where it is judged.
+            decoded = _ansi_c_body(text, index + 2)
+            if decoded is None:
+                return True
+            index = decoded[1]
+            continue
+        if char in _EXPANSION_CHARACTERS:
+            return True
+        if char == "\\":
+            index += 2
+            if text[index - 1 : index] in _EXPANSION_CHARACTERS:
+                return True
+            continue
+        if char == '"':
+            in_double = not in_double
+        elif char == "'" and not in_double:
+            close = text.find("'", index + 1)
+            if close == -1:
+                return True
+            index = close
+        index += 1
+    return in_double
+
+
+_EXPANSION_CHARACTERS: Final[frozenset[str]] = frozenset("$`")
+
+
+#: The single-letter ANSI-C escapes bash decodes, and what each stands for.
+_ANSI_C_LETTERS: Final[dict[str, str]] = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+#: ANSI-C escapes not decoded here (Unicode, control characters): the text is denied.
+_ANSI_C_UNMODELLED: Final[frozenset[str]] = frozenset("uUc")
+_HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789abcdefABCDEF")
+_OCTAL_DIGITS: Final[frozenset[str]] = frozenset("01234567")
+
+
+def _decoded_or_denied(segment: str) -> str:
+    """``segment`` with each ``$'...'`` decoded (:func:`_ansi_c_decoded`); raise if it cannot be."""
+    decoded = _ansi_c_decoded(segment)
+    if decoded is None:
+        raise UncertainReadRootError(
+            segment.strip()[:_TOKEN_PREVIEW], "script text in quoting not decoded exactly"
+        )
+    return decoded
+
+
+def _ansi_c_decoded(segment: str) -> str | None:
+    """``segment`` with each ``$'...'`` replaced by a single-quoted word of its decoded text.
+
+    One linear scan that follows quoting: ``$'`` is decoded only outside quotes.
+    None where the text cannot be decoded exactly: locale quoting (``$"..."``),
+    a Unicode or control escape, a NUL (bash cuts the word there), or an
+    unclosed quote.
+    """
+    out: list[str] = []
+    index, length = 0, len(segment)
+    while index < length:
+        char = segment[index]
+        if char == "\\":
+            out.append(segment[index : index + 2])
+            index += 2
+        elif char == "'" or char == '"':
+            close = _quote_end(segment, index)
+            if close is None:
+                return None
+            out.append(segment[index:close])
+            index = close
+        elif segment.startswith('$"', index):
+            return None
+        elif segment.startswith("$'", index):
+            decoded = _ansi_c_body(segment, index + 2)
+            if decoded is None:
+                return None
+            text, index = decoded
+            out.append(shlex.quote(text))
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+def _ansi_c_body(segment: str, index: int) -> tuple[str, int] | None:
+    """The decoded text of the ``$'`` body starting at ``index``, and where it ends."""
+    text: list[str] = []
+    length = len(segment)
+    while index < length:
+        char = segment[index]
+        if char == "'":
+            decoded = "".join(text)
+            return None if "\0" in decoded else (decoded, index + 1)
+        if char != "\\":
+            text.append(char)
+            index += 1
+            continue
+        letter = segment[index + 1 : index + 2]
+        if not letter or letter in _ANSI_C_UNMODELLED:
+            return None
+        if letter in _ANSI_C_LETTERS:
+            text.append(_ANSI_C_LETTERS[letter])
+            index += 2
+        elif letter == "x":
+            end = index + 2
+            while end < min(index + 4, length) and segment[end] in _HEX_DIGITS:
+                end += 1
+            if end == index + 2:
+                text.append("\\x")
+            else:
+                text.append(_ascii_byte(int(segment[index + 2 : end], 16)))
+            index = end
+        elif letter in _OCTAL_DIGITS:
+            end = index + 1
+            while end < min(index + 4, length) and segment[end] in _OCTAL_DIGITS:
+                end += 1
+            text.append(_ascii_byte(int(segment[index + 1 : end], 8)))
+            index = end
+        else:
+            # bash keeps an unknown escape as written.
+            text.append(segment[index : index + 2])
+            index += 2
+    return None
+
+
+#: The first byte value that is not ASCII: a lone such byte has no exact text form.
+_FIRST_NON_ASCII: Final[int] = 0x80
+
+
+def _ascii_byte(value: int) -> str:
+    """The character an escaped byte stands for; NUL for a byte with no exact text form.
+
+    A NUL makes the caller deny the text, as it does for a decoded NUL.
+    """
+    return chr(value) if value < _FIRST_NON_ASCII else "\0"
+
+
+def _cat_here_strings(arguments: list[str]) -> list[str] | None:
+    """The here-strings a ``cat`` with no file operand writes, else None."""
+    here_strings: list[str] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word == _HERE_STRING and index + 1 < len(arguments):
+            here_strings.append(arguments[index + 1])
+            index += 2
+            continue
+        if word.startswith(_HERE_STRING):
+            here_strings.append(word[len(_HERE_STRING) :])
+        elif word != "-":
+            return None
+        index += 1
+    return here_strings or None
+
+
+def _echo_text(arguments: list[str]) -> str | None:
+    """What ``echo`` writes for ``arguments``; None where an escape may be interpreted."""
+    newline = "\n"
+    while arguments and _ECHO_OPTION_CLUSTER.fullmatch(arguments[0]):
+        if _ECHO_ESCAPES in arguments[0]:
+            return None
+        if _ECHO_NO_NEWLINE in arguments[0]:
+            newline = ""
+        arguments = arguments[1:]
+    if any("\\" in word for word in arguments):
+        # Some shells' echo interprets escapes with no option: not exact.
+        return None
+    return " ".join(arguments) + newline
+
+
+def _printf_text(arguments: list[str]) -> str | None:
+    """What ``printf`` writes for the two modelled formats; None for any other."""
+    if not arguments:
+        return None
+    form, rest = arguments[0], arguments[1:]
+    if form == _PRINTF_LINE_FORMAT:
+        return "".join(f"{word}\n" for word in rest or [""])
+    if rest or form.startswith("-") or "%" in form or "\\" in form.replace(_PRINTF_NEWLINE, ""):
+        return None
+    return form.replace(_PRINTF_NEWLINE, "\n")
+
+
+def _change_resolution(words: list[str], start: int, physical_possible: bool) -> _Resolution:
+    """How the ``cd``/``pushd`` at ``words[start - 1]`` resolves its operand.
+
+    ``cd``'s last ``-L``/``-P`` decides; with neither, the shell's mode does.
+    """
+    explicit = ""
+    if posixpath.basename(words[start - 1]) == _CD:
+        for word in words[start:]:
+            if word == _END_OF_OPTIONS or word == "-" or not word.startswith("-"):
+                break
+            for letter in word[1:]:
+                if letter in (_PHYSICAL_FLAG, _LOGICAL_FLAG):
+                    explicit = letter
+    if explicit == _PHYSICAL_FLAG:
+        return _Resolution.PHYSICAL
+    if explicit == _LOGICAL_FLAG or not physical_possible:
+        return _Resolution.LOGICAL
+    return _Resolution.BOTH
+
+
+def _pushd_refused(words: list[str], start: int) -> bool:
+    """Does the ``pushd`` at ``words[start - 1]`` carry an option bash rejects, so stays put?"""
+    if posixpath.basename(words[start - 1]) != _PUSHD:
+        return False
+    for word in words[start:]:
+        if word == _END_OF_OPTIONS or not word.startswith("-") or word[1:].isdigit():
+            return False
+        if word != _PUSHD_NO_CHANGE:
+            return True
+    return False
+
+
+#: A ``pushd``/``popd`` operand that names a place on the directory stack (``+1``, ``-0``).
+_STACK_ENTRY: Final[re.Pattern[str]] = re.compile(r"[+-]\d+")
+
+
+def _pushd_rotates(words: list[str]) -> bool:
+    """Does the ``pushd`` ``words`` move to a directory-stack entry (no operand, ``+N``, ``-N``)?"""
+    rest = [word for word in words[1:] if word not in (_PUSHD_NO_CHANGE, _END_OF_OPTIONS)]
+    return not rest or _STACK_ENTRY.fullmatch(rest[0]) is not None
+
+
+def _physical_after_set(arguments: list[str], physical_possible: bool) -> bool:
+    """Whether a ``cd`` may resolve physically after ``set`` with ``arguments``.
+
+    ``-P``/``-o physical`` turn it on; the first word that is not an option ends
+    them. A word carrying an expansion may be ``-P``. ``+P``/``+o physical`` never
+    turn it off: within one command the mode only turns on, because the ``set``
+    may run in a subshell (``$(set +P)``, a pipe stage) or be skipped
+    (``false && set +P``), and neither is visible here.
+    """
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if _EXPANSION_ROOT.search(word):
+            return True
+        if word in (_END_OF_OPTIONS, "-") or not word.startswith(("-", "+")):
+            break
+        on = word.startswith("-")
+        if on and _PHYSICAL_FLAG in word[1:]:
+            physical_possible = True
+        if _SET_OPTION_NAME_FLAG in word[1:]:
+            index += 1
+            name = arguments[index] if index < len(arguments) else ""
+            if _EXPANSION_ROOT.search(name):
+                return True
+            if on and name == _PHYSICAL_OPTION:
+                physical_possible = True
+        index += 1
+    return physical_possible
+
+
+def _physical_after_shopt(arguments: list[str], physical_possible: bool) -> bool:
+    """``shopt -o`` reaches ``set``'s options: naming ``physical`` (or an expansion) may set it."""
+    if any(_EXPANSION_ROOT.search(word) or word == _PHYSICAL_OPTION for word in arguments):
+        return True
+    return physical_possible
+
+
 def _directory_change(
     words: list[str], start: int, current: tuple[str, ...], cwds: "_SearchCwds"
 ) -> tuple[str, ...]:
     """Where a ``cd``/``pushd`` at ``words[start - 1]`` leaves the search, from each of ``current``."""
+    if _pushd_refused(words, start):
+        return current
     operands = _operands(words[start:])
     if not operands or operands[0] == "-":
         return cwds.indeterminate()
@@ -752,7 +1513,8 @@ def _directory_change(
         root = path_exclusion.resolve_project_root()
         above = (ancestor for base in current for ancestor in directory_ancestors(base, root))
         return tuple(dict.fromkeys((*above, *cwds.indeterminate())))
-    return cwds.moved(operands[0], current)
+    resolution = _change_resolution(words, start, cwds.physical_possible)
+    return cwds.moved(operands[0], current, resolution)
 
 
 _POPD: Final[str] = "popd"
@@ -820,6 +1582,19 @@ class _SearchCwds:
     computed_links: list[str] = field(default_factory=list)
     # Links earlier statements of the command create: the filesystem the hook sees lacks them.
     made_links: list[_MadeLink] = field(default_factory=list)
+    # A `cd` may resolve physically (`set -P`, or a mode the hook cannot rule out).
+    physical_possible: bool = False
+    # Where a physical move landed apart from the lexical place: a read below one is physical.
+    physical_places: list[str] = field(default_factory=list)
+    # The command names BASH_ENV or ENV: a nested shell may run a startup file before its body.
+    startup_environment: bool = False
+    # Aliases an earlier statement defined: a later command word may run one.
+    aliases: dict[str, str] = field(default_factory=dict)
+    # The segment piping into the one being judged: a shell reading stdin runs its output.
+    producer: str | None = None
+    # The word of a move no walk can place (`popd`, `pushd +1`, a `cd` under CDPATH, a
+    # `~` after HOME is reassigned): a later reader is denied naming it.
+    unplaceable: str | None = None
 
     def indeterminate(self) -> tuple[str, ...]:
         """A move that cannot be placed: the project root, every named target and the hook cwd.
@@ -844,7 +1619,13 @@ class _SearchCwds:
         found = [root, *self.targets, self.hook_cwd, *linked]
         return tuple(dict.fromkeys(path for path in found if path and posixpath.isabs(path)))
 
-    def moved(self, target: str, current: tuple[str, ...]) -> tuple[str, ...]:
+    def moved(
+        self,
+        target: str,
+        current: tuple[str, ...],
+        resolution: _Resolution = _Resolution.LOGICAL,
+    ) -> tuple[str, ...]:
+        """Where a move to ``target`` leaves the search, from each of ``current``."""
         outside = place_outside_project(target, self.command)
         if outside:
             # Plan 00623: ~, $HOME or $TMPDIR outside the project is placed there, and
@@ -855,15 +1636,23 @@ class _SearchCwds:
             # Review 614c N3: an extended glob names no directory this walk can list.
             return tuple(dict.fromkeys((*self.indeterminate(), *current)))
         if self.cdpath and not posixpath.isabs(target):
-            # Review 614c N3: bash may find a relative operand under a CDPATH entry instead.
-            return tuple(dict.fromkeys((*self._moved(target, current), *self.indeterminate())))
-        return self._moved(target, current)
+            # Review 614c N3: bash may find a relative operand under a CDPATH entry instead,
+            # anywhere CDPATH names: no walk lists those places, so a later reader is denied.
+            self.unplaceable = target
+            return tuple(
+                dict.fromkeys((*self._moved(target, current, resolution), *self.indeterminate()))
+            )
+        return self._moved(target, current, resolution)
 
-    def _moved(self, target: str, current: tuple[str, ...]) -> tuple[str, ...]:
+    def _moved(
+        self, target: str, current: tuple[str, ...], resolution: _Resolution
+    ) -> tuple[str, ...]:
         bases: tuple[str | None, ...] = current or (None,)
         if any(char in _GLOB_CHARACTERS for char in target):
             return self._globbed(target, bases)
-        placed = [(base, _place(target, base)) for base in bases]
+        placed = [
+            (base, path) for base in bases for path in self._placements(target, base, resolution)
+        ]
         result = tuple(dict.fromkeys(path for _base, path in placed if path is not None))
         if not result:
             return self.indeterminate()
@@ -877,8 +1666,63 @@ class _SearchCwds:
         ]
         return tuple(dict.fromkeys((*result, *stayed)))
 
+    def _placements(
+        self, target: str, base: str | None, resolution: _Resolution
+    ) -> tuple[str | None, ...]:
+        """Where a move to ``target`` from ``base`` lands under ``resolution``.
+
+        A logical move whose place is no directory falls back to the physical path, as
+        bash's ``cd`` does, so ``link/../name`` may land beside the link's target. Only a
+        ``..`` makes the two differ, and only then is the filesystem asked.
+        """
+        logical = _place(target, base)
+        if resolution is _Resolution.LOGICAL and (
+            _PARENT not in target.split("/")
+            or (logical is not None and path_is_dir(logical, unreadable_means=False))
+        ):
+            return (logical,)
+        physical = _physical_place(target, base)
+        if physical is not None and physical != logical:
+            self.physical_places.append(physical)
+        if resolution is _Resolution.PHYSICAL:
+            return (physical,)
+        return (logical, physical)
+
     def _globbed(self, target: str, bases: tuple[str | None, ...]) -> tuple[str, ...]:
-        """The directories a globbed ``cd`` target matches from each base, as bash expands it."""
+        """The directories a globbed ``cd`` target matches from each base, as bash expands it.
+
+        Bash expands the glob physically, so a ``..`` after a link also lists the
+        directories beside the link's target: those are added to the lexical answer.
+        """
+        stayed = tuple(base for base in bases if base is not None)
+        beside_targets = self._physical_glob_matches(target, bases)
+        if beside_targets is None:
+            return tuple(dict.fromkeys((*self.indeterminate(), *stayed)))
+        return tuple(dict.fromkeys((*self._lexical_globbed(target, bases), *beside_targets)))
+
+    def _physical_glob_matches(
+        self, target: str, bases: tuple[str | None, ...]
+    ) -> tuple[str, ...] | None:
+        """The directories a glob after ``link/..`` matches beside each target; None: unplaceable."""
+        matched: dict[str, None] = {}
+        for base in bases:
+            anchored = _anchored(target, base, _EXPANSION_ROOT)
+            if anchored is None or _PARENT not in anchored.split("/"):
+                continue
+            if _parent_follows_wildcard(anchored):
+                return None
+            physical = _physical_glob(anchored)
+            if physical is None:
+                continue
+            found = expand_directory_glob("/", physical)
+            if not found.complete:
+                return None
+            matched.update(dict.fromkeys(found.value))
+        self.physical_places.extend(matched)
+        self.targets.extend(matched)
+        return tuple(matched)
+
+    def _lexical_globbed(self, target: str, bases: tuple[str | None, ...]) -> tuple[str, ...]:
         stayed = tuple(base for base in bases if base is not None)
         matched: dict[str, None] = {}
         for base in bases:
@@ -899,6 +1743,10 @@ class _SearchCwds:
         return tuple(dict.fromkeys((*matched, *stayed)))
 
 
+#: A statement that is one comment and nothing else: no newline, so no code after it.
+_COMMENT_LINE: Final[re.Pattern[str]] = re.compile(r"[ \t]*(?:#[^\n]*)?")
+
+
 def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds) -> Iterator[Read]:
     """Every tree a search anywhere in ``command`` reads, from each of ``cwds``.
 
@@ -917,17 +1765,39 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
     feeder: tuple[str, ...] | None = None
     current = cwds
     saved: list[tuple[str, ...]] = []
-    for raw, piped_in in command_segments(command):
+    # The resolution mode each open subshell started with: a `set +P` inside one ends there.
+    saved_modes: list[bool] = []
+    lifted = _lifted_process_substitutions(command)
+    command = lifted.command
+    for body in lifted.bodies:
+        # Each `<( )`/`>( )` runs its own command, from where the shell is: judged as one.
+        yield from _reads(body, current, depth + 1, tracker)
+    for consumer, body in lifted.run:
+        yield from _sourced_group_reads(consumer, body, current, depth, tracker)
+    previous: str | None = None
+    # What wrote the previous segment's stdin, for a stage that passes it on unchanged.
+    previous_source: str | None = None
+    evaluation = _current_evaluation()
+    for raw, piped_in in evaluation.statements(command):
+        evaluation.check_deadline(raw)
+        if _COMMENT_LINE.fullmatch(raw):
+            # A whole-line comment (a script's are most of its lines) runs nothing.
+            continue
         for body in _substitution_bodies(raw):
             yield from _reads(body, current, depth + 1, tracker)
         segment, opens, closes = _unwrapped(raw)
         saved.extend([current] * opens)
+        saved_modes.extend([tracker.physical_possible] * opens)
         fed_by = feeder if piped_in else None
+        source = _stdin_source(previous, previous_source) if piped_in else None
         # The segment as written is judged too: unwrapping is a guess that can
         # misread one (`FOO=$(true) grep -r x .`, `grep -r x a\(1\)`), and it
         # may only ever add reads.
         for judged in dict.fromkeys((raw, segment)):
+            tracker.producer = source
             yield from _segment_reads(judged, piped_in, fed_by, current, depth, tracker)
+        previous_source = source
+        previous = _GROUPED_OUTPUT if _ends_a_group(segment, opens, closes) else segment
         feeder, current = _segment_state(segment, fed_by, current, tracker)
         if len(current) > SEARCH_DIRECTORY_CAP:
             # Each failed `cd` keeps its base beside its target, so the set can double
@@ -937,6 +1807,38 @@ def _reads(command: str, cwds: tuple[str, ...], depth: int, tracker: _SearchCwds
             current = current[:SEARCH_DIRECTORY_CAP]
         for _ in range(min(closes, len(saved))):
             current = tuple(dict.fromkeys((*saved.pop(), *current)))
+            # As for the directories, which closer ends which group is a guess: a mode
+            # either side of it may hold, so a physical one is kept.
+            tracker.physical_possible = saved_modes.pop() or tracker.physical_possible
+
+
+def _ends_a_group(segment: str, opens: int, closes: int) -> bool:
+    """Does the segment close a group or compound command opened in an earlier statement?
+
+    ``{ echo a; echo b; } | bash`` pipes the whole group's output, which no single
+    statement's text describes.
+    """
+    if closes > opens:
+        return True
+    words = _command_words(segment)
+    return bool(words) and words[0] in _COMPOUND_CLOSERS
+
+
+def _stdin_source(previous: str | None, previous_source: str | None) -> str | None:
+    """The command whose output a piped segment reads: ``previous``, or what fed it.
+
+    A ``cat`` or ``tee`` stage passes its own stdin on unchanged, so the text
+    ``echo '...' | cat | bash`` hands the shell is what ``echo`` wrote.
+    """
+    if previous is None or previous_source is None or previous == _GROUPED_OUTPUT:
+        return previous
+    words = _command_words(previous)
+    if not words or posixpath.basename(words[0]) not in _PASS_THROUGH:
+        return previous
+    if posixpath.basename(words[0]) == _CAT and any(not word.startswith("-") for word in words[1:]):
+        # `cat f` writes the file, not its stdin; `cat <<< '...'` is a producer of its own.
+        return previous
+    return previous_source
 
 
 def _segment_state(
@@ -951,13 +1853,37 @@ def _segment_state(
     if not words:
         return fed_by, current
     head = posixpath.basename(words[0])
+    if head == _POPD or (head == _PUSHD and _pushd_rotates(words)):
+        # The directory stack is not tracked: where `popd`/`pushd +N` lands is unplaceable.
+        _unmoved_pwd.set(None)
+        tracker.unplaceable = " ".join(words)
+        return fed_by, current
     if head in _DIRECTORY_CHANGERS:
+        # The shell may have moved: a later `$PWD` may differ from the hook cwd.
+        _unmoved_pwd.set(None)
         # A `cd ~-` (a tilde the hook cannot place) loses the directory: every later read fails closed.
         tracker.lost = tracker.lost or any(unknown_tilde(word) for word in words[1:])
+        operands = _operands(words[1:])
+        if operands and _home_tilde(operands[0]) and _home_rebound.get():
+            tracker.unplaceable = operands[0]
+        elif (
+            operands and posixpath.isabs(operands[0]) and not _UNPLACEABLE_ROOT.search(operands[0])
+        ):
+            # A literal absolute move places the shell again, whatever came before it.
+            tracker.unplaceable = None
         if tracker.overflowed:
             # Every later read is judged over every indexed file: the move is not followed.
             return fed_by, current
         return fed_by, _directory_change(words, 1, current, tracker)
+    if head == _ALIAS:
+        for word in words[1:]:
+            name, equals, value = word.partition("=")
+            if equals:
+                tracker.aliases[name] = value
+    if head == _SET:
+        tracker.physical_possible = _physical_after_set(words[1:], tracker.physical_possible)
+    elif head == _SHOPT:
+        tracker.physical_possible = _physical_after_shopt(words[1:], tracker.physical_possible)
     if head in _FIND_COMMANDS:
         return _find_roots(words), current
     return fed_by, current
@@ -972,20 +1898,52 @@ def _segment_reads(
     tracker: _SearchCwds,
 ) -> Iterator[Read]:
     """The trees the one command of ``segment`` reads, from each of ``current``."""
+    pieces = _process_substitution_pieces.set(_pieces_of_process_substitutions(segment))
+    raw = _raw_segment.set(segment)
+    try:
+        yield from _command_reads(segment, piped_in, fed_by, current, depth, tracker)
+    finally:
+        _raw_segment.reset(raw)
+        _process_substitution_pieces.reset(pieces)
+
+
+def _command_reads(
+    segment: str,
+    piped_in: bool,
+    fed_by: tuple[str, ...] | None,
+    current: tuple[str, ...],
+    depth: int,
+    tracker: _SearchCwds,
+) -> Iterator[Read]:
+    """:func:`_segment_reads` once the segment's process-substitution pieces are bound."""
+    producer = tracker.producer
     words = _command_words(segment)
+    if not words and _DECODED_QUOTING.search(segment):
+        # `bash -c $'echo it\'s'`: the splitter cannot read an escaped quote in ANSI-C
+        # text, so the segment is judged with each `$'...'` decoded, or denied.
+        segment = _decoded_or_denied(segment)
+        words = _command_words(segment)
     if not words:
         # `$(<file)` runs no command word and still reads its redirect (re-review R4).
         yield from _reads_through_made_links(words, segment, current, tracker)
         return
     here = current
+    alias = tracker.aliases.get(words[0])
+    if alias is not None:
+        if _EXPANSION_MARK.search(alias):
+            raise UncertainReadRootError(words[0], "an alias only the running shell can expand")
+        # An alias defined earlier in the command may run in place of the command word.
+        yield from _reads(f"{alias} {shlex.join(words[1:])}", here, depth + 1, tracker)
     relocating_env = _assigns_a_relocating_variable(segment, words)
     # `env -C dir cmd` runs cmd in dir; the wrapper is peeled from `words`. The
     # segment already split cleanly into `words`, so this split cannot raise.
-    raw_words = _past_command_prefix(linear_shlex.split(segment))
+    raw_words = _past_command_prefix(_split_words(segment))
     wrapper = posixpath.basename(raw_words[0]) if raw_words else ""
     if wrapper in _CHDIR_WRAPPERS:
+        _unmoved_pwd.set(None)
         for target in chdir_wrapper_targets(wrapper, raw_words, 1):
-            here = tracker.moved(target, here)
+            # The wrapper calls chdir(2), which follows a link before a `..`.
+            here = tracker.moved(target, here, _Resolution.BOTH)
         # The scan reads a `-C` of the wrapped command as the wrapper's too
         # (`env git -C d grep`), and git places its own `-C`: where the command
         # started stays a base, so a move read twice never loses the real one.
@@ -1001,6 +1959,11 @@ def _segment_reads(
         # link, and a deeper root (`sub/a/dl`) reaches it; each such link is read as a root.
         for link in dict.fromkeys(tracker.computed_links):
             yield Read(link, view=TreeView.ALL)
+    if tracker.unplaceable is not None and head not in _DIRECTORY_CHANGERS:
+        if _reads_files(words, head):
+            raise UncertainReadRootError(
+                tracker.unplaceable, "a reader runs after a move the guard cannot place"
+            )
     if tracker.lost and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
         yield Read(_EVERYTHING, view=TreeView.ALL)
         # A directory link out of the project is under no indexed file: each place a
@@ -1011,19 +1974,85 @@ def _segment_reads(
     made = _made_link(words, here, segment)
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
-    if head in SHELL_NAMES and _SHELL_COMMAND_FLAG in words[1:-1]:
-        inner = words[words.index(_SHELL_COMMAND_FLAG, 1) + 1]
-        yield from _reads(inner, here, depth + 1, tracker)
+    fed = producer if piped_in else None
+    body_flag = _shell_body(words)
+    if body_flag is not None and _body_word_expands(segment, body_flag):
+        substituted = _substituted_script(segment, body_flag.text, body_flag.invocation)
+        if substituted is None or _DECODED_QUOTING.search(segment):
+            # A decoded segment is split again below, which would lose the text found here.
+            raise UncertainReadRootError(
+                body_flag.invocation, "a -c body the outer shell expands before a shell runs it"
+            )
+        yield from _reads(substituted.producer, here, depth + 1, tracker)
+        if substituted.text is None:
+            # Another command's output is the body: main's verdict, unless words are
+            # handed to that unknown body, which may run them.
+            if body_flag.arguments:
+                raise UncertainReadRootError(
+                    body_flag.invocation, "words handed to a -c body that is not known"
+                )
+            if fed is not None:
+                yield from _written_script_reads(fed, body_flag.invocation, here, depth, tracker)
+            return
+        body_flag = replace(body_flag, text=substituted.text.rstrip("\n"))
+    if head == _EVAL and _outer_shell_expands(segment):
+        argument = words[1] if len(words) == 2 else None
+        substituted = _substituted_script(segment, argument, _EVAL)
+        if substituted is None:
+            raise UncertainReadRootError(
+                _EVAL, "eval text the outer shell expands before eval runs it"
+            )
+        yield from _reads(substituted.producer, here, depth + 1, tracker)
+        if substituted.text is None and fed is not None:
+            # `echo '...' | eval "$(cat)"`: the command may pass on the text it is fed.
+            yield from _written_script_reads(fed, _EVAL, here, depth, tracker)
+        if substituted.text is not None:
+            yield from _reads(substituted.text, here, depth + 1, tracker)
+            # eval runs in this shell: a move inside it leaves later readers unplaceable.
+            _note_sourced_state(_EVAL, substituted.text, tracker)
+        return
+    shell_body = body_flag or _stdin_shell_body(words, fed, segment)
+    if (shell_body is not None or head == _EVAL) and _DECODED_QUOTING.search(segment):
+        # `bash -c $'grep -r x\nd'`, `eval $'...'`: the splitter decodes no ANSI-C escape,
+        # so the segment is judged with each `$'...'` decoded exactly, or denied.
+        invocation = shell_body.invocation if shell_body is not None else _EVAL
+        decoded = _decoded_or_denied(segment)
+        words = _command_words(decoded)
+        if head == _EVAL and shell_body is None:
+            if not words or posixpath.basename(words[0]) != _EVAL:
+                raise UncertainReadRootError(invocation, "an eval whose decoded text is not found")
+        else:
+            body_flag = _shell_body(words) if words else None
+            shell_body = body_flag or (_stdin_shell_body(words, None, decoded) if words else None)
+            if shell_body is None:
+                raise UncertainReadRootError(
+                    invocation, "a shell whose decoded script is not found"
+                )
+    if body_flag is not None and fed is not None:
+        # `echo '...' | bash -c 'bash'`: the body may run its stdin as a script (a nested
+        # shell, `source /dev/stdin`, `"$(cat)"`), so written text it is fed is judged too.
+        yield from _written_script_reads(fed, body_flag.invocation, here, depth, tracker)
+    if shell_body is not None:
+        yield from _shell_body_reads(shell_body, here, depth, tracker)
+        if head in _SOURCING:
+            _note_sourced_state(head, shell_body.text, tracker)
     elif head == _EVAL:
-        yield from _reads(" ".join(words[1:]), here, depth + 1, tracker)
+        evaluated = " ".join(words[1:])
+        yield from _reads(evaluated, here, depth + 1, tracker)
+        # eval runs in this shell: a move inside it leaves later readers unplaceable.
+        _note_sourced_state(_EVAL, evaluated, tracker)
     elif head in _FIND_COMMANDS:
         if _find_execs_a_reader(words):
             # find hands each link it lists to its command, which may follow it
             # (`-exec grep -r {}`, `-exec cat {}/x`): no find proves it follows none.
             yield from _reads_from_each(_find_roots(words), here)
+            yield from _find_exec_reads(words, here, depth, tracker)
     elif (fd_roots := _fd_exec_roots(words)) is not None:
         # fd hands each file it lists to its `-x`/`-X` command, as find does.
         yield from _reads_from_each(fd_roots, here)
+    elif head == _CPIO and _cpio_reads_listed(words):
+        # `cpio -o`/`-p` reads every path its stdin lists: what `find` lists, else the tree.
+        yield from _reads_from_each(fed_by or (".",), here)
     elif head == _XARGS:
         inner_words = _xargs_command(words)
         if inner_words and _is_search(inner_words):
@@ -1034,10 +2063,255 @@ def _segment_reads(
             # unknown, so the tree it runs in is judged.
             yield from _reads_from_each(fed_by or (".",), here)
     elif (directory_roots := _directory_reader_roots(words)) is not None:
-        yield from _reads_from_each(directory_roots, here)
+        yield from _reads_from_each(directory_roots, here, single_files=_single_file_words(words))
     elif _is_search(words):
         for base in here or (None,):
             yield from _search_reads(words, base, piped_in=piped_in, relocating_env=relocating_env)
+
+
+def _body_word_expands(segment: str, body: _ShellBody) -> bool:
+    """Does the outer shell expand anything in the ``-c`` body word of ``segment``?
+
+    A body with no ``$`` or backtick holds nothing to expand. Otherwise the body
+    word is found as written (counted back from the end past its arguments) and
+    checked with :func:`_outer_shell_expands`; a word that cannot be found or does
+    not unquote to the body counts as expanded.
+    """
+    if not _EXPANSION_MARK.search(body.text):
+        return False
+    written = list(iter_shell_words(segment))
+    position = len(written) - len(body.arguments) - 1
+    raw = written[position] if position >= 0 and None not in written else None
+    if raw is None:
+        return True
+    try:
+        unquoted = linear_shlex.split(raw)
+    except ValueError:
+        return True
+    return unquoted != [body.text] or _outer_shell_expands(raw)
+
+
+@dataclass(frozen=True)
+class _SubstitutedScript:
+    """Script text one command substitution hands to ``eval`` or a ``-c`` shell.
+
+    ``producer`` is the command inside the substitution. ``text`` is what it
+    writes when that is literal text the command carries, None when it is
+    another command's output (main's verdict).
+    """
+
+    producer: str
+    text: str | None
+
+
+#: A whole word that is one command substitution, ``$( )`` or backticks.
+_WHOLE_SUBSTITUTION: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"\$\((?P<inner>.*)\)", re.DOTALL),
+    re.compile(r"`(?P<inner>[^`\\]*)`"),
+)
+#: Commands whose output may be literal text: their text is judged, never trusted.
+_TEXT_WRITERS: Final[frozenset[str]] = frozenset({*_ECHOING_PRODUCERS, _CAT})
+
+
+def _substituted_script(
+    segment: str, word: str | None, invocation: str
+) -> _SubstitutedScript | None:
+    """The script text ``word`` hands on, when it is exactly one quoted command substitution.
+
+    ``word`` is the eval argument or ``-c`` body as split. None (denied) for a
+    word that is anything else: a variable, text mixed with a substitution, an
+    unquoted substitution (split and globbed, and its extent is guessed when a
+    segment is unwrapped), one whose extent is not certain. A literal writer
+    whose text cannot be rebuilt exactly (a heredoc, several statements) raises.
+    """
+    if word is None:
+        return None
+    inner = next(
+        (found.group("inner") for p in _WHOLE_SUBSTITUTION if (found := p.fullmatch(word))), None
+    )
+    if inner is None or not inner.strip() or not _plain_substituted_command(inner):
+        return None
+    if f'"{word}"' not in segment:
+        # Unquoted, or unquoting changed the word (an escape, a nested quote).
+        return None
+    statements = command_segments(inner)
+    writers = [
+        words[0]
+        for raw, _piped in statements
+        if (words := _command_words(_unwrapped(raw)[0]))
+        and posixpath.basename(words[0]) in _TEXT_WRITERS
+    ]
+    # A heredoc or here-string is literal script input: whatever command reads it
+    # (`sort`, `tr`, `tee`) may pass it on to the shell unchanged, so it is never
+    # another command's unknown output.
+    literal_input = _HEREDOC in inner
+    if len(statements) != 1:
+        if writers or literal_input:
+            raise UncertainReadRootError(invocation, "a shell runs what several commands write")
+        return _SubstitutedScript(inner, None)
+    text = _literal_producer_text(inner)
+    if text is None and literal_input:
+        raise UncertainReadRootError(invocation, "a shell runs literal input a command passes on")
+    return _SubstitutedScript(inner, text)
+
+
+def _plain_substituted_command(inner: str) -> bool:
+    """Is ``inner`` one substitution's command, with no nested group or substitution?
+
+    A quote-aware scan: an unquoted ``(`` or ``)``, any backtick or ``$(``, or an
+    unclosed quote means the substitution's extent is not certain.
+    """
+    if "`" in inner or "$(" in inner:
+        return False
+    quote = ""
+    index = 0
+    while index < len(inner):
+        char = inner[index]
+        if quote:
+            if char == quote:
+                quote = ""
+            elif char == "\\" and quote == '"':
+                index += 1
+        elif char in "'\"":
+            quote = char
+        elif char == "\\":
+            index += 1
+        elif char in "()":
+            return False
+        index += 1
+    return not quote
+
+
+def _shell_body_reads(
+    body: _ShellBody, here: tuple[str, ...], depth: int, tracker: _SearchCwds
+) -> Iterator[Read]:
+    """The trees a nested shell's body reads, started in the mode the shell's options set.
+
+    A shell that may run a startup file first (which can set any option or move
+    anywhere) has no body read placed: a body the plain-shell judgement finds a
+    tree read in is not placeable. A body with no tree read is judged exactly as a
+    plain ``-c`` body is. The mode the options set lasts for the body only: the
+    shell is a child process.
+    """
+    _refuse_a_handed_reader(body)
+    outer = tracker.physical_possible
+    if body.physical is not None:
+        tracker.physical_possible = body.physical
+    try:
+        reads = list(_reads(body.text, here, depth + 1, tracker))
+    finally:
+        tracker.physical_possible = outer
+    if reads and (body.startup_files or tracker.startup_environment):
+        raise UncertainReadRootError(
+            body.invocation, "a shell that may run a startup file reads a tree"
+        )
+    yield from reads
+
+
+#: Commands after which the sourcing shell is no longer where the walk placed it.
+_SHELL_STATE_CHANGERS: Final[frozenset[str]] = frozenset(
+    {*_DIRECTORY_CHANGERS, _POPD, _SET, _SHOPT, _ALIAS}
+)
+
+
+def _sourced_group_reads(
+    consumer: str, body: str, here: tuple[str, ...], depth: int, tracker: _SearchCwds
+) -> Iterator[Read]:
+    """The trees the script a ``<( )`` group writes reads, when ``consumer`` runs it.
+
+    ``source <(echo ...)``, ``. <(printf ...)`` and ``bash <(echo ...)`` run the
+    text the group's ``echo``/``printf``/``cat <<<`` writes: it is judged as a
+    script (text that cannot be rebuilt exactly is denied). A group of several
+    statements writes text that is not rebuilt: denied. Any other command's
+    output gets main's verdict. A sourced script that moves the shell or changes
+    how it resolves leaves every later reader unplaceable.
+    """
+    statements = command_segments(body)
+    if len(statements) != 1:
+        raise UncertainReadRootError(consumer, "a shell runs what several commands write")
+    producer, opens, closes = _unwrapped(statements[0][0])
+    if opens != closes:
+        # `<((echo ...) )`, `<({ echo ...; })`: a group writes it, which is not rebuilt.
+        raise UncertainReadRootError(consumer, "a shell runs what a command group writes")
+    text = yield from _written_script_reads(producer, consumer, here, depth, tracker)
+    if text is not None and consumer in _SOURCING:
+        _note_sourced_state(consumer, text, tracker)
+
+
+def _written_script_reads(
+    producer: str, invocation: str, here: tuple[str, ...], depth: int, tracker: _SearchCwds
+) -> Generator[Read, None, str | None]:
+    """The trees the script text ``producer`` writes reads when a shell runs it.
+
+    Returns that text; None when ``producer`` is another command, whose output
+    keeps main's verdict. Text that cannot be rebuilt exactly raises.
+    """
+    text = _literal_producer_text(producer)
+    if text is None:
+        return None
+    script = _ShellBody(text=text, invocation=invocation, physical=None, startup_files=False)
+    yield from _shell_body_reads(script, here, depth, tracker)
+    return text
+
+
+def _note_sourced_state(consumer: str, text: str, tracker: _SearchCwds) -> None:
+    """Leave later readers unplaceable when a sourced script moves the shell or its modes."""
+    for raw, _piped_in in command_segments(text):
+        words = _command_words(_unwrapped(raw)[0])
+        if words and posixpath.basename(words[0]) in _SHELL_STATE_CHANGERS:
+            tracker.unplaceable = consumer
+            return
+
+
+#: A body that may run its handed words from past ``$1``: ``$2``.., ``${N}``, an indirect
+#: ``${!n}``, a slice ``${@:n}``, a copy into an array, ``shift``, ``set``, ``getopts``.
+_POSITIONAL_SHIFT: Final[re.Pattern[str]] = re.compile(
+    r"\$[2-9]|\$\{\s*(?:!|[2-9]|[1-9]\d|[@*]\s*:)|\(\s*\"?\$[@*]|\b(?:shift|set|getopts)\b"
+)
+#: A handed word that is a statement on its own line and nothing more: no quoting, escape,
+#: expansion, redirection, operator, group or comment that could reach the next line.
+_PLAIN_HANDED_WORD: Final[re.Pattern[str]] = re.compile(r"[\w ./:=,+%@^~*?\[\]-]*")
+#: Past this many handed words, a body that may shift them is denied rather than judged
+#: from every position (each position costs a judgement of the words after it).
+_HANDED_WORDS_CAP: Final[int] = 256
+
+
+def _refuse_a_handed_reader(body: _ShellBody) -> None:
+    """Raise when a body that runs its handed words as a command could be handed a reader.
+
+    ``bash -c '"$@"' _ grep -r x d`` runs the words after ``$0``. A body that only
+    names ``$0``, ``$1``, ``$@`` or ``$*`` runs them from the first or second
+    position, so those two runs and each word on its own (``for w; do eval "$w"``)
+    are judged: linear in the words. A body that may shift them is judged from
+    every position, up to :data:`_HANDED_WORDS_CAP` words, past which it is denied.
+    The evaluation deadline is checked before each judgement.
+    """
+    arguments = body.arguments
+    if not arguments or not _POSITIONAL.search(body.text):
+        return
+    if _POSITIONAL_SHIFT.search(body.text):
+        if len(arguments) > _HANDED_WORDS_CAP:
+            raise UncertainReadRootError(
+                body.invocation, "a shell handed too many words to judge from every position"
+            )
+        starts = range(len(arguments))
+    else:
+        starts = range(min(len(arguments), 2))
+    evaluation = _current_evaluation()
+    runs = (" ".join(arguments[start:]) for start in starts)
+    distinct = list(dict.fromkeys(arguments))
+    # Plain words are judged together, one per line: each line is a statement of its
+    # own. A word that could join the next line (a quote, an escape, an operator, a
+    # redirection, an expansion) is judged alone.
+    plain = [word for word in distinct if _PLAIN_HANDED_WORD.fullmatch(word)]
+    alone = [word for word in distinct if not _PLAIN_HANDED_WORD.fullmatch(word)]
+    together = ["\n".join(plain)] if plain else []
+    for text in itertools.chain(runs, together, alone):
+        evaluation.check_deadline(body.invocation)
+        if _could_read(text):
+            raise UncertainReadRootError(
+                body.invocation, "a shell runs the words it is handed as a command"
+            )
 
 
 # --- A link made earlier in the same command (Plan 00613 F-BYPS F5) ------------------------------
@@ -1288,10 +2562,14 @@ def _overlaps(place: str, landed: str) -> bool:
 
 
 def _reads_from_each(
-    roots: tuple[str, ...], bases: tuple[str, ...], *, follows: LinkFollow = LinkFollow.ALL
+    roots: tuple[str, ...],
+    bases: tuple[str, ...],
+    *,
+    follows: LinkFollow = LinkFollow.ALL,
+    single_files: frozenset[str] = frozenset(),
 ) -> Iterator[Read]:
     for base in bases or (None,):
-        yield from _reads_of_roots(roots, base, follows=follows)
+        yield from _reads_of_roots(roots, base, follows=follows, single_files=single_files)
 
 
 def _could_read(command: str) -> bool:
@@ -1299,9 +2577,12 @@ def _could_read(command: str) -> bool:
 
     A ``bash -c`` or ``eval`` body is looked into rather than counted as a reader,
     so a harmless body stays harmless however deep; each level is shorter text,
-    so this ends.
+    so this ends. Inside an evaluation, its deadline is checked at every statement.
     """
+    evaluation = _evaluation.get()
     for raw, _piped_in in command_segments(command):
+        if evaluation is not None:
+            evaluation.check_deadline(raw)
         if any(_could_read(body) for body in _substitution_bodies(raw)):
             return True
         for text in dict.fromkeys((raw, _unwrapped(raw)[0])):
@@ -1309,8 +2590,9 @@ def _could_read(command: str) -> bool:
             if not words:
                 continue
             head = posixpath.basename(words[0])
-            if head in SHELL_NAMES and _SHELL_COMMAND_FLAG in words[1:-1]:
-                inner = words[words.index(_SHELL_COMMAND_FLAG, 1) + 1]
+            shell_body = _shell_body(words)
+            if shell_body is not None:
+                inner = shell_body.text
                 # A body no shorter than its command is not looked into: it may read.
                 if len(inner) >= len(command) or _could_read(inner):
                     return True
@@ -1330,7 +2612,8 @@ def _reads_files(words: list[str], head: str) -> bool:
         head in _FIND_COMMANDS
         or head in (_XARGS, _EVAL)
         or _fd_exec_roots(words) is not None
-        or (head in SHELL_NAMES and _SHELL_COMMAND_FLAG in words[1:-1])
+        or (head == _CPIO and _cpio_reads_listed(words))
+        or _shell_body(words) is not None
         or _directory_reader_roots(words) is not None
         or (_is_search(words) and not _git_reads_no_tree(words))
     )
@@ -1406,6 +2689,79 @@ _GIT_TREELESS_GRAMMARS: Final[dict[str, _GitOptionGrammar]] = {
         long_valued=frozenset({"message", "file", "author", "date", "cleanup"}),
         message_options=frozenset({"m", "F", "message", "file"}),
     ),
+    # A merge or pull prints refs, a diffstat and conflict paths, never file
+    # content (#849). Left out on purpose: `-s`/`--strategy` (runs
+    # `git-merge-<name>` from PATH), `-X`/`--strategy-option` (its options),
+    # `--rebase` (`=interactive` runs an editor over a todo list), `--edit`,
+    # and pull's `--upload-pack` (runs a program) and `--recurse-submodules`.
+    "merge": _GitOptionGrammar(
+        flags=frozenset("qvn"),
+        short_valued=frozenset("m"),
+        long_flags=frozenset(
+            {
+                "no-edit",
+                "ff",
+                "no-ff",
+                "ff-only",
+                "quiet",
+                "verbose",
+                "stat",
+                "no-stat",
+                "summary",
+                "no-summary",
+                "log",
+                "no-log",
+                "squash",
+                "no-squash",
+                "commit",
+                "no-commit",
+                "abort",
+                "continue",
+                "quit",
+                "progress",
+                "no-progress",
+                "signoff",
+                "no-signoff",
+                "verify",
+                "no-verify",
+                "allow-unrelated-histories",
+                "autostash",
+                "no-autostash",
+                "no-gpg-sign",
+            }
+        ),
+        long_valued=frozenset({"message"}),
+    ),
+    "pull": _GitOptionGrammar(
+        flags=frozenset("qv"),
+        long_flags=frozenset(
+            {
+                "quiet",
+                "verbose",
+                "ff",
+                "no-ff",
+                "ff-only",
+                "no-rebase",
+                "no-edit",
+                "stat",
+                "no-stat",
+                "autostash",
+                "no-autostash",
+                "tags",
+                "no-tags",
+                "prune",
+                "progress",
+                "no-progress",
+                "verify",
+                "no-verify",
+                "commit",
+                "no-commit",
+                "signoff",
+                "no-signoff",
+                "all",
+            }
+        ),
+    ),
 }
 # Global options that change only how git prints.
 _GIT_PRINT_ONLY_OPTIONS: Final[frozenset[str]] = frozenset({"--no-pager", "-P"})
@@ -1415,7 +2771,7 @@ _GIT_NON_LITERAL: Final[re.Pattern[str]] = re.compile(r"[$`*?\[\]{}\\~()!]")
 
 
 def _git_reads_no_tree(words: list[str]) -> bool:
-    """Is ``words`` a ``git commit``/``git status`` that recurses into no tree and prints no file?
+    """Is ``words`` a git status/commit/merge/pull that recurses into no tree and prints no file?
 
     ``git`` is otherwise a possible reader after a computed move, so every
     directory link is judged as a root of it. Only a literal subcommand, after
@@ -1445,13 +2801,18 @@ def _git_options_named(arguments: list[str], grammar: _GitOptionGrammar) -> set[
     """The options ``arguments`` name, or ``None`` when one is outside ``grammar`` or not literal."""
     named: set[str] = set()
     expects_value = False
-    for word in arguments:
+    for position, word in enumerate(arguments):
         if _GIT_NON_LITERAL.search(word):
             return None
         if expects_value:
             expects_value = False
             continue
         if word == _END_OF_OPTIONS:
+            # A dash-led word after `--` is not trusted to be an operand: some git
+            # subcommands (pull) pass words on to another command (security review).
+            rest = arguments[position + 1 :]
+            if any(after.startswith("-") or _GIT_NON_LITERAL.search(after) for after in rest):
+                return None
             break
         if word.startswith("--"):
             name, has_value, _value = word[2:].partition("=")
@@ -1503,7 +2864,7 @@ def _assigns_a_relocating_variable(segment: str, words: list[str]) -> bool:
     segment holds before its command word, as a prefix or after ``env``.
     """
     try:
-        every_word = linear_shlex.split(segment)
+        every_word = _split_words(segment)
     except ValueError:
         return False
     stripped = every_word[: len(every_word) - len(words)]
@@ -1517,19 +2878,102 @@ def _command_words(segment: str) -> list[str]:
     """The words of the command a segment runs, past assignments and wrappers.
 
     An unparseable segment yields nothing: the text scan already denies an
-    unclosed quote, and nothing here can place its roots.
+    unclosed quote, and nothing here can place its roots. Within one evaluation a
+    segment is split once, however many times it is asked about.
     """
+    evaluation = _evaluation.get()
+    if evaluation is None:
+        return _split_command_words(segment)
+    found = evaluation.words.get(segment)
+    if found is None:
+        found = evaluation.words[segment] = tuple(_split_command_words(segment))
+    return list(found)
+
+
+def _split_words(segment: str) -> list[str]:
+    """``linear_shlex.split(segment)``, split once per evaluation; ValueError when unparseable."""
+    evaluation = _evaluation.get()
+    if evaluation is None:
+        return linear_shlex.split(segment)
+    refused = evaluation.unsplittable.get(segment)
+    if refused is not None:
+        raise ValueError(f"unparseable segment: {segment[:_TOKEN_PREVIEW]}") from refused
+    found = evaluation.split.get(segment)
+    if found is None:
+        try:
+            found = evaluation.split[segment] = tuple(linear_shlex.split(segment))
+        except ValueError as exc:
+            # Remembered so the next caller is refused the same way, then raised to this one.
+            evaluation.unsplittable[segment] = exc
+            raise
+    return list(found)
+
+
+def _split_command_words(segment: str) -> list[str]:
+    """:func:`_command_words`, split afresh."""
     try:
-        words = linear_shlex.split(segment)
+        words = _joined_substitutions(_split_words(segment))
     except ValueError:
         return []
+    return _command_of(words)
+
+
+#: Wrappers the shared wrapper table does not peel, which take no valued option.
+_PLAIN_WRAPPERS: Final[frozenset[str]] = frozenset({"setsid"})
+
+
+def _command_of(words: list[str]) -> list[str]:
+    """``words`` from the command they run: past assignments, redirections and wrappers."""
     while True:
         words = _past_command_prefix(words)
         _names, start = peel_command_wrappers(words)
+        if start == 0 and len(words) > 1 and posixpath.basename(words[0]) in _MULTI_CALL:
+            # `busybox sh -c ...`, `toybox grep -r ...`: the applet is the command.
+            start = 1
+        if start == 0 and words and posixpath.basename(words[0]) in _PLAIN_WRAPPERS:
+            # `setsid -f bash`: the options, then the command.
+            start = 1
+            while start < len(words) and words[start].startswith("-"):
+                start += 1
         if start == 0:
             return words
         # ``env VAR=x rg ...``: assignments can follow a wrapper too.
         words = words[start:]
+
+
+_BACKTICK: Final[str] = "`"
+_SUBSTITUTION_OPEN: Final[str] = "$("
+
+
+def _joined_substitutions(words: list[str]) -> list[str]:
+    """``words`` with each ``$( )`` or backtick group the splitter broke at a space rejoined.
+
+    The shell reads ``\\`pwd -P\\`/..`` as ONE word; split, ``-P\\`/..`` passes for an
+    option and the ``..`` never reaches the root checks. A group that does not close
+    within the words is left split, as the segment splitter may have cut it.
+    """
+    joined: list[str] = []
+    index = 0
+    while index < len(words):
+        end = _substitution_group_end(words, index)
+        joined.append(" ".join(words[index : end + 1]))
+        index = end + 1
+    return joined
+
+
+def _substitution_group_end(words: list[str], start: int) -> int:
+    """The index of the word that closes a group opened in ``words[start]``, else ``start``."""
+    word = words[start]
+    if _BACKTICK not in word and _SUBSTITUTION_OPEN not in word:
+        return start
+    backticks = 0
+    depth = 0
+    for index in range(start, len(words)):
+        backticks += words[index].count(_BACKTICK)
+        depth += words[index].count("(") - words[index].count(")")
+        if backticks % 2 == 0 and depth <= 0:
+            return index
+    return start
 
 
 def _past_command_prefix(words: list[str]) -> list[str]:
@@ -1611,6 +3055,7 @@ def _relocated_git_grep_reads(
     placed (an expansion, ``--git-dir``, ``core.worktree``, a relocating
     environment variable) fails closed: every indexed file is read.
     """
+    _refuse_git_parent_through_link(words, cwd)
     placement = git_placement(words, cwd)
     if placement.unplaceable or relocating_env:
         yield Read(_EVERYTHING, view=TreeView.ALL)
@@ -1618,6 +3063,31 @@ def _relocated_git_grep_reads(
     yield from _git_grep_reads(words[start:], scan, placement.directory, foreign=placement.foreign)
     for tree in placement.work_trees:
         yield Read(tree, view=TreeView.ALL)
+
+
+def _refuse_git_parent_through_link(words: list[str], cwd: str | None) -> None:
+    """Raise when a ``-C``/``--work-tree`` value's ``..`` steps out of a link.
+
+    :func:`git_placement` places each value lexically, as a logical ``cd`` does:
+    ``-C a/link/..`` names the link's parent. git's own chdir steps out of the
+    link's TARGET instead, so where the two differ the search is not placed.
+    """
+    git_index = _running_git_index(words)
+    if git_index is None:
+        return
+    here = cwd
+    for option, value in _git_global_options(words, git_index):
+        name = option.partition("=")[0]
+        if name not in (_GIT_DASH_C, _GIT_WORK_TREE):
+            continue
+        if _PARENT in value.split("/"):
+            for base in dict.fromkeys((here, cwd)):
+                lexical = _place(value, base)
+                physical = _physical_place(value, base)
+                if lexical is not None and os.path.realpath(lexical) != physical:
+                    raise UncertainReadRootError(value, "a git directory whose `..` follows a link")
+        if name == _GIT_DASH_C and value:
+            here = _place(value, here)
 
 
 def _git_grep_reads(
@@ -1641,8 +3111,27 @@ def _git_grep_reads(
         if foreign or any(word in _GIT_GREP_WORKING_TREE_FLAGS for word in arguments)
         else TreeView.TRACKED
     )
+    named = (
+        arguments[arguments.index(_END_OF_OPTIONS) + 1 :]
+        if _END_OF_OPTIONS in arguments
+        else scan.operands
+    )
+    for word in named:
+        if _EXPANSION_MARK.search(word):
+            # A pathspec (or a path that may be one) only the running shell can place.
+            raise UncertainReadRootError(word, "a git grep path only the running shell can place")
+    climbing = next((word for word in named if _PARENT in word.split("/")), None)
+    if (
+        climbing is not None
+        and cwd is not None
+        and os.path.realpath(cwd) != posixpath.normpath(cwd)
+    ):
+        # git runs from where the directory's links really lead, and resolves `..` from there.
+        raise UncertainReadRootError(
+            climbing, "a git pathspec that climbs from a directory reached through a link"
+        )
     if _END_OF_OPTIONS in arguments:
-        candidates = arguments[arguments.index(_END_OF_OPTIONS) + 1 :]
+        candidates = named
     else:
         candidates = [operand for operand in scan.operands if _exists(operand, cwd)]
     roots = tuple(c for c in candidates if not c.startswith(_PATHSPEC_MAGIC_PREFIX))
@@ -1680,6 +3169,57 @@ def _find_execs_a_reader(words: list[str]) -> bool:
         if _runs_a_reader(words[index + 1 : end]):
             return True
     return False
+
+
+#: ``find`` actions that run their command in the directory of each match.
+_FIND_DIRECTORY_ACTIONS: Final[frozenset[str]] = frozenset({"-execdir", "-okdir"})
+_FIND_MATCH: Final[str] = "{}"
+#: A ``..`` component anywhere in a word, which may be a whole ``sh -c`` body.
+_PARENT_COMPONENT: Final[re.Pattern[str]] = re.compile(r"(?:^|[/\s'\"=])\.\.(?:$|[/\s'\";)])")
+
+
+def _find_exec_reads(
+    words: list[str], here: tuple[str, ...], depth: int, tracker: "_SearchCwds"
+) -> Iterator[Read]:
+    """The trees the command of each ``-exec``-style action of a ``find`` reads.
+
+    The command is judged as a command in its own right, once per ``find`` root,
+    with each ``{}`` standing for that root: every match lies under it, and the
+    root's own read covers the links below it. ``-execdir``/``-okdir`` run from
+    each match's directory, which lies under the root, so the command is placed
+    from the root. A word built from ``{}`` that climbs with ``..``, or a relative
+    ``..`` word in a command run from a match's directory, names a place relative
+    to a match the guard cannot list: it is denied.
+    """
+    roots = _find_roots(words)
+    for index, action in enumerate(words):
+        if action not in FIND_EXEC_ACTIONS:
+            continue
+        end = find_exec_end(words, index + 1)
+        inner = words[index + 1 : end]
+        if not _runs_a_reader(inner):
+            continue
+        in_match_directory = action in _FIND_DIRECTORY_ACTIONS
+        for word in inner:
+            climbs = _PARENT_COMPONENT.search(word) is not None
+            if climbs and (
+                _FIND_MATCH in word or (in_match_directory and not word.startswith("/"))
+            ):
+                raise UncertainReadRootError(word, "a find action path that climbs out of a match")
+        for root in roots:
+            _check_any_deadline(root)
+            command = shlex.join(word.replace(_FIND_MATCH, root) for word in inner)
+            if in_match_directory:
+                bases = tuple(
+                    placed for base in here or (None,) if (placed := _place(root, base)) is not None
+                )
+                if not bases:
+                    raise UncertainReadRootError(
+                        root, "a find root only the running shell can place"
+                    )
+            else:
+                bases = here
+            yield from _reads(command, bases, depth + 1, tracker)
 
 
 def _fd_exec_roots(words: list[str]) -> tuple[str, ...] | None:
@@ -1814,6 +3354,74 @@ _PARENT: Final[str] = ".."
 _LONG_OPTION_PREFIX: Final[str] = "--"
 
 
+_CPIO: Final[str] = "cpio"
+#: ``cpio`` modes that read the paths listed on stdin: copy-out and pass-through.
+_CPIO_READING_LETTERS: Final[frozenset[str]] = frozenset("op")
+_CPIO_READING_LONG: Final[frozenset[str]] = frozenset({"--create", "--pass-through"})
+#: ``python -m <module> -c|--create`` archives every path it is handed, recursively.
+_PYTHON: Final[re.Pattern[str]] = re.compile(r"python[0-9.]*")
+_PYTHON_ARCHIVE_MODULES: Final[frozenset[str]] = frozenset({"zipfile", "tarfile"})
+_PYTHON_ARCHIVE_CREATE: Final[frozenset[str]] = frozenset({"-c", "--create"})
+_PYTHON_MODULE_OPTION: Final[str] = "-m"
+_PAX: Final[str] = "pax"
+_PAX_WRITE_LETTER: Final[str] = "w"
+_JAR: Final[str] = "jar"
+#: ``jar`` modes that add files: create and update, as a bundle (``cf``) or option.
+_JAR_WRITING_LETTERS: Final[frozenset[str]] = frozenset("cu")
+_JAR_WRITING_LONG: Final[frozenset[str]] = frozenset({"--create", "--update"})
+
+
+def _short_letters(arguments: list[str]) -> set[str]:
+    """Every letter of the short option clusters in ``arguments`` (``-ov`` gives o, v)."""
+    return {
+        letter
+        for word in arguments
+        if word.startswith("-") and not word.startswith(_LONG_OPTION_PREFIX)
+        for letter in word[1:]
+    }
+
+
+def _cpio_reads_listed(words: list[str]) -> bool:
+    """Is ``words`` a ``cpio`` in copy-out or pass-through mode (it reads what stdin lists)?"""
+    arguments = words[1:]
+    return bool(_short_letters(arguments) & _CPIO_READING_LETTERS) or any(
+        word in _CPIO_READING_LONG for word in arguments
+    )
+
+
+def _python_archive_roots(arguments: list[str]) -> tuple[str, ...] | None:
+    """The paths ``python -m zipfile|tarfile -c ARCHIVE PATH...`` reads, else None."""
+    for index, word in enumerate(arguments):
+        if word == _PYTHON_MODULE_OPTION and index + 1 < len(arguments):
+            module, after = arguments[index + 1], arguments[index + 2 :]
+        elif word.startswith(_PYTHON_MODULE_OPTION) and len(word) > len(_PYTHON_MODULE_OPTION):
+            module, after = word[len(_PYTHON_MODULE_OPTION) :], arguments[index + 1 :]
+        else:
+            continue
+        if module in _PYTHON_ARCHIVE_MODULES and any(w in _PYTHON_ARCHIVE_CREATE for w in after):
+            return tuple(_path_operands(after))
+        return None
+    return None
+
+
+def _pax_roots(arguments: list[str]) -> tuple[str, ...] | None:
+    """The paths ``pax -w`` (write mode) archives, else None."""
+    if _PAX_WRITE_LETTER not in _short_letters(arguments):
+        return None
+    return tuple(_path_operands(arguments))
+
+
+def _jar_roots(arguments: list[str]) -> tuple[str, ...] | None:
+    """The paths ``jar`` adds in create or update mode (``cf``, ``-c``, ``--create``), else None."""
+    if not arguments:
+        return None
+    bundled = not arguments[0].startswith("-")
+    letters = set(arguments[0]) if bundled else _short_letters(arguments)
+    if not letters & _JAR_WRITING_LETTERS and not any(w in _JAR_WRITING_LONG for w in arguments):
+        return None
+    return tuple(_path_operands(arguments[1:] if bundled else arguments))
+
+
 def _runs_a_reader(command: list[str]) -> bool:
     """Does the command a ``find -exec`` or ``xargs`` runs possibly open what it is handed?
 
@@ -1847,7 +3455,36 @@ def _directory_reader_roots(words: list[str]) -> tuple[str, ...] | None:
         return _copy_sources(head, arguments)
     if head == TOOL_GIT:
         return _git_no_index_roots(arguments)
+    if _PYTHON.fullmatch(head):
+        return _python_archive_roots(arguments)
+    if head == _PAX:
+        return _pax_roots(arguments)
+    if head == _JAR:
+        return _jar_roots(arguments)
+    if head in _RECURSIVE_COMPRESSORS:
+        return _recursive_compressor_roots(arguments)
     return None
+
+
+#: Compressors whose ``-r``/``--recursive`` descends into every directory they are handed.
+#: ``bzip2`` and ``xz`` take no recursive option, so they read only the files named.
+_RECURSIVE_COMPRESSORS: Final[frozenset[str]] = frozenset(
+    {"gzip", "gunzip", "pigz", "unpigz", "zstd", "unzstd", "zstdmt"}
+)
+_RECURSIVE_LETTER: Final[str] = "r"
+_RECURSIVE_LONG: Final[str] = "--recursive"
+#: The shortest abbreviation of ``--recursive`` GNU getopt is taken to accept (``--rec``).
+_RECURSIVE_ABBREVIATION: Final[int] = len("--rec")
+
+
+def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
+    """The paths a compressor reads recursively (``gzip -r``, ``zstd -r -c``), else None."""
+    recursive = _RECURSIVE_LETTER in _short_letters(arguments) or any(
+        len(name := word.partition("=")[0]) >= _RECURSIVE_ABBREVIATION
+        and _RECURSIVE_LONG.startswith(name)
+        for word in arguments
+    )
+    return tuple(_path_operands(arguments)) if recursive else None
 
 
 def _path_operands(arguments: list[str]) -> list[str]:
@@ -1898,6 +3535,63 @@ def _copy_sources(command: str, arguments: list[str]) -> tuple[str, ...]:
     if not destination_is_option and len(operands) > 1:
         operands = operands[:-1]
     return tuple(operands)
+
+
+#: Option letters that make a copier descend into a directory it is handed.
+_COPY_RECURSIVE_LETTERS: Final[dict[str, str]] = {"cp": "rRa", "rsync": "ra", "scp": "r"}
+_COPY_RECURSIVE_LONG: Final[tuple[str, ...]] = ("--recursive", "--archive")
+_TAR_FILE_LONG: Final[str] = "--file"
+
+
+def _single_file_words(words: list[str]) -> frozenset[str]:
+    """The words a directory reader takes as one file, never as a tree it descends.
+
+    Every operand of ``cp``/``rsync``/``scp`` without a recursive option (a
+    directory there is skipped, not read), the archive ``zip`` writes, and the
+    archive ``tar`` names with ``f``. An option only known at run time may be the
+    recursive one, so it proves nothing.
+    """
+    head = posixpath.basename(words[0])
+    arguments = words[1:]
+    letters = _COPY_RECURSIVE_LETTERS.get(head)
+    if letters is not None:
+        recursive = any(
+            _EXPANSION_MARK.search(word)
+            or (
+                # GNU getopt takes any unambiguous abbreviation (`--rec`).
+                len(word.partition("=")[0]) > 3
+                and any(full.startswith(word.partition("=")[0]) for full in _COPY_RECURSIVE_LONG)
+            )
+            or (
+                not word.startswith(_LONG_OPTION_PREFIX)
+                and any(letter in word[1:] for letter in letters)
+            )
+            for word in arguments
+            if word.startswith("-")
+        )
+        return frozenset() if recursive else frozenset(_path_operands(arguments))
+    if head in _ARCHIVE_COMMANDS:
+        operands = _path_operands(arguments)
+        return frozenset(operands[:1])
+    if head in _TAR_COMMANDS:
+        return frozenset(_tar_archive_names(arguments))
+    return frozenset()
+
+
+def _tar_archive_names(arguments: list[str]) -> list[str]:
+    """The archive names ``tar`` takes with ``f`` (``cf NAME``, ``-czf NAME``, ``--file=NAME``)."""
+    names: list[str] = []
+    for index, word in enumerate(arguments):
+        following = arguments[index + 1] if index + 1 < len(arguments) else ""
+        if word.startswith(_TAR_FILE_LONG + "="):
+            names.append(word.partition("=")[2])
+        elif word == _TAR_FILE_LONG or (
+            (word.startswith("-") or index == 0)
+            and not word.startswith(_LONG_OPTION_PREFIX)
+            and word.endswith("f")
+        ):
+            names.append(following)
+    return names
 
 
 def _tar_roots(arguments: list[str]) -> tuple[str, ...]:
@@ -1962,6 +3656,19 @@ def _place(
 
 _TILDE: Final[str] = "~"
 _TILDE_SHELL_STATE: Final[tuple[str, ...]] = ("+", "-")
+#: A ``HOME`` that is not read as ``$HOME``/``${HOME}``: an assignment, ``export``,
+#: ``declare``, ``read``, ``printf -v``, ``for``, ``unset``. A bare ``~`` then expands to
+#: whatever the command set, which the hook cannot know.
+_HOME_REBINDING: Final[re.Pattern[str]] = re.compile(r"(?<![\w$])(?<!\$\{)HOME\b")
+#: Whether the command being read may reassign HOME: set by :func:`search_reads`.
+_home_rebound: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
+    "home_rebound", default=False
+)
+
+
+def _home_tilde(word: str) -> bool:
+    """Is ``word`` a bare ``~`` or ``~/...``, which expands from ``$HOME``?"""
+    return word.partition("/")[0] == _TILDE
 
 
 def expand_tilde(word: str) -> str | None:
@@ -1974,6 +3681,9 @@ def expand_tilde(word: str) -> str | None:
     """
     if not word.startswith(_TILDE):
         return word
+    if _home_rebound.get() and _home_tilde(word):
+        # The command may set HOME before the tilde expands: where it leads is unknown.
+        return None
     name = word.partition("/")[0][1:]
     if name.startswith(_TILDE_SHELL_STATE) or name.isdigit():
         return None
@@ -2009,8 +3719,47 @@ def _physical_root(root: str, cwd: str | None) -> str | None:
     """
     if _PARENT not in root.split("/"):
         return None
+    return _physical_place(root, cwd)
+
+
+def _physical_place(root: str, cwd: str | None) -> str | None:
+    """Where ``root`` lands when every link on the way is followed, as ``chdir`` follows them."""
     anchored = _anchored(root, cwd, _UNPLACEABLE_ROOT)
     return None if anchored is None else os.path.realpath(anchored)
+
+
+def _parent_follows_wildcard(pattern: str) -> bool:
+    """Does a ``..`` follow a wildcard component of ``pattern`` (``a/d*/..``)?
+
+    Each match steps out of its own target, which no single resolved prefix
+    describes: such a root cannot be placed.
+    """
+    seen_wildcard = False
+    for part in pattern.split("/"):
+        if part == _PARENT and seen_wildcard:
+            return True
+        seen_wildcard = seen_wildcard or any(char in part for char in _GLOB_CHARACTERS)
+    return False
+
+
+def _physical_glob(pattern: str) -> str | None:
+    """``pattern`` with the literal directories before its first wildcard resolved physically.
+
+    Bash expands a glob through the filesystem, so ``a/link/../*`` lists the
+    directory beside the link's TARGET. None when the literal prefix carries no
+    ``..``, or resolves to the place its lexical form names.
+    """
+    parts = pattern.split("/")
+    first = next(
+        index for index, part in enumerate(parts) if any(c in part for c in _GLOB_CHARACTERS)
+    )
+    if _PARENT not in parts[:first]:
+        return None
+    prefix = "/".join(parts[:first]) or "/"
+    physical = os.path.realpath(prefix)
+    if physical == posixpath.normpath(prefix):
+        return None
+    return posixpath.normpath(posixpath.join(physical, *parts[first:]))
 
 
 def _placed(roots: tuple[str, ...], cwd: str | None) -> list[str]:
@@ -2063,8 +3812,16 @@ def _reads_of_roots(
     rules: _Rules = _NO_RULES,
     *,
     follows: LinkFollow = LinkFollow.ALL,
+    single_files: frozenset[str] = frozenset(),
 ) -> Iterator[Read]:
     unlistable = False
+    written = roots
+    placed_literals: list[str] = []
+    for root in written:
+        _check_any_deadline(root)
+        placed_literals.append(_quoted_literal(_pwd_placed(root)))
+    roots = tuple(placed_literals)
+    spelled_as = dict(zip(roots, written, strict=True))
     try:
         roots = _brace_spellings(roots)
     except TooManyToEnumerateError as exc:
@@ -2079,20 +3836,26 @@ def _reads_of_roots(
     if unlistable:
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
         return
+    for root in roots:
+        _check_any_deadline(root)
+        _require_placeable_root(root, spelled_as.get(root, root), single_files)
     if any(unknown_tilde(root) for root in roots):
         # `~-`/`~N` is a real directory this hook cannot see: judge every indexed file.
         yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
     for root in roots:
+        _check_any_deadline(root)
         glob_root = _place_directory_glob(root, cwd)
         if glob_root is not None:
             # Answered from the index when judged: no directory is listed here. The shell
             # expands it to command-line operands, which every reader follows, so it is
             # judged as following every link below its literal directory.
             yield Read(glob_root, view=_view_for(rules), glob=True, rules=rules)
+            yield from _physical_glob_reads(root, cwd, rules, follows)
     placed = _placed(roots, cwd)
     for root in placed:
         yield Read(root, view=_view_for(rules), skip=rules.predicate(root), follows=follows)
     for root in roots:
+        _check_any_deadline(root)
         physical = _physical_root(root, cwd)
         if physical is not None and physical not in placed:
             yield Read(
@@ -2102,6 +3865,396 @@ def _reads_of_roots(
                 follows=follows,
                 physical=True,
             )
+
+
+def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str]) -> None:
+    """Raise :class:`UncertainReadRootError` for a root whose spelling hides where it reads.
+
+    An extended glob (``+(sub)``, ``@(a|b)``) names directories no plain glob lists.
+    ANSI-C or locale quoting, an expansion or a substitution leaves a ``$`` or a
+    backtick in the split word: beside a glob, an escape or a ``..`` the word the
+    reader sees is not the one written (``$'..'``, ``$'s'*``, ``$PWD/a/../*``).
+
+    Any other root still carrying an expansion, a substitution or a brace once
+    ``$PWD``, brace groups and plain quoted literals are placed (``$d``,
+    ``$OLDPWD``, ``$(pwd)/x``, a ``{}`` placeholder, a group the segment splitter
+    cut open) names a directory only the running shell knows: it is denied too,
+    never left out.
+
+    ``spelled`` is the root as written, before ``$PWD`` was placed. A word in
+    ``single_files`` is one the command takes as a single file, never as a tree
+    (``cp`` without recursion, an archive's own name): an expansion there is no
+    recursive read, and it is left to the mention scan.
+
+    A word the segment holds only inside a process substitution is a piece of that
+    command's text (a grep regex), not a root the reader is handed: it is placed,
+    or left out, as any other word, and never raises here.
+    """
+    if root in _process_substitution_pieces.get():
+        return
+    if _home_tilde(root) and _home_rebound.get():
+        raise UncertainReadRootError(root, "a tilde root after the command may reassign HOME")
+    if any(opener in root for opener in EXTGLOB_OPENERS):
+        raise UncertainReadRootError(root, "an extended glob root")
+    if _EXPANSION_MARK.search(root) and _PATH_SIGNIFICANT.search(root):
+        raise UncertainReadRootError(root, "a quoted or expanded root beside a glob or `..`")
+    if any(_matches_parent(part) for part in root.split("/")):
+        raise UncertainReadRootError(root, "a dot glob that can match `..`")
+    if _EXPANSION_ROOT.search(root) and spelled not in single_files:
+        raise UncertainReadRootError(root, "a root only the running shell can place")
+
+
+#: The raw text of the segment being judged, so a split word can be traced to its quoting.
+_raw_segment: contextvars.ContextVar[str] = contextvars.ContextVar("_raw_segment", default="")
+#: A quoted body that is its own literal: no expansion, escape, glob, brace or separator.
+_PLAIN_QUOTED_BODY: Final[re.Pattern[str]] = re.compile(r"[^\s$`\\'\"*?\[\]{}()|&;<>]+")
+#: How many segments' blank-split words are kept: the roots of one segment are placed together.
+_SPLIT_CACHE_SIZE: Final[int] = 8
+
+
+def _quoted_literal(root: str) -> str:
+    """``root``, or the literal it names when it is a lone ``$'...'``/``$"..."`` word.
+
+    The splitter keeps the ``$`` of ANSI-C and locale quoting (``$'c'`` becomes
+    ``$c``), so the split word alone cannot tell it from a variable; the raw
+    segment can. A quoted body with nothing the shell would change is exactly the
+    literal the reader is handed, so it is placed as that literal.
+    """
+    if not root.startswith("$"):
+        return root
+    body = root[1:]
+    if not _PLAIN_QUOTED_BODY.fullmatch(body):
+        return root
+    segment = _raw_segment.get()
+    quoted = (f"$'{body}'", f'$"{body}"')
+    if not any(form in _blank_split(segment) for form in quoted):
+        return root
+    if any(f"${form}" in segment for form in quoted):
+        # `$$'c'c`: the PID beside the quoting; read as the variable, never as the literal.
+        return root
+    # The same name as a variable anywhere else in the segment: the split word may be it.
+    # A quoted form holds neither `$NAME` nor `${NAME`, so the whole segment is searched.
+    return root if f"${body}" in segment or f"${{{body}" in segment else body
+
+
+@functools.lru_cache(maxsize=_SPLIT_CACHE_SIZE)
+def _blank_split(segment: str) -> frozenset[str]:
+    """The blank-separated words of ``segment``, split once however many roots ask."""
+    return frozenset(segment.split())
+
+
+#: The words of the segment being judged that occur only inside a ``<( )``/``>( )`` group.
+_process_substitution_pieces: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "_process_substitution_pieces", default=frozenset()
+)
+_PROCESS_SUBSTITUTION_OPENERS: Final[tuple[str, ...]] = ("<(", ">(")
+#: Unquoted text the scan does not model: a backtick, and a newline that may start a heredoc
+#: body. A ``$`` before a quote (ANSI-C or locale quoting) is refused beside them.
+_UNMODELLED_UNQUOTED: Final[str] = "`\n"
+_BACKTICK_CHAR: Final[str] = "`"
+
+
+def _pieces_of_process_substitutions(segment: str) -> frozenset[str]:
+    """The words ``segment`` holds only inside an unquoted ``<( )``/``>( )`` group.
+
+    ``diff <(grep "re" a) b`` splits into ``<(grep``, ``re``, ``a)``: the middle words
+    are the inner command's text. Each group is found in the raw text, quotes
+    respected, so a quoted ``'<('`` opens none. A word that also stands outside
+    every group is left out, so it is still checked as a root. Text the scan does
+    not model, or a group that never closes, exempts nothing.
+    """
+    spans = _process_substitution_spans(segment)
+    if not spans:
+        return frozenset()
+    outer: list[str] = []
+    inside: set[str] = set()
+    last = 0
+    try:
+        for start, end in spans:
+            outer.append(segment[last:start])
+            inside.update(linear_shlex.split(segment[start:end]))
+            last = end
+        outer.append(segment[last:])
+        outside = set(linear_shlex.split(" ".join(outer)))
+    except ValueError:
+        return frozenset()
+    return frozenset(inside - outside)
+
+
+def _process_substitution_spans(segment: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of each top-level unquoted ``<(...)``/``>(...)``, opener and closer kept.
+
+    Empty when any group does not close, a comment starts, or the text holds
+    quoting the scan does not model (a backtick, ``$'...'``, ``$"..."``, a newline
+    outside quotes): a scan that may have lost its place exempts nothing.
+    """
+    return _scanned_process_substitutions(segment) or []
+
+
+#: How many ``<(``/``>(`` openers an unmodelled text may hold before it is denied unread.
+_UNMODELLED_OPENER_CAP: Final[int] = 64
+#: The word a lifted ``<( )`` group leaves, so the outer command keeps its operand positions.
+#: Relative and absent: an absolute place outside the project could not be vouched for.
+_LIFTED_GROUP: Final[str] = ".lifted-process-substitution"
+
+
+@dataclass(frozen=True)
+class _LiftedGroups:
+    """A command with its ``<( )`` groups lifted out (:func:`_lifted_process_substitutions`)."""
+
+    command: str
+    #: Every group's body, each judged as a command of its own.
+    bodies: list[str]
+    #: The groups whose OUTPUT a shell runs (``source <(...)``): the consumer and the body.
+    run: list[tuple[str, str]]
+
+
+#: Commands that run the script a file names in the current shell.
+_SOURCING: Final[frozenset[str]] = frozenset({"source", "."})
+#: Reserved words a command may follow in the same statement.
+_GROUP_RESERVED_WORDS: Final[frozenset[str]] = frozenset(
+    {"then", "do", "else", "elif", "if", "while", "until", "!", "time", "{"}
+)
+#: What ends the statement a ``<( )`` group stands in, looking back from the group.
+_STATEMENT_START: Final[frozenset[str]] = frozenset(";&|(){}`\n")
+
+
+def _group_consumer(line: str, start: int) -> str | None:
+    """The ``source``/``.``/shell that runs the output of the group at ``line[start]``, or None.
+
+    A shell given ``-c`` takes the group as an argument, not as its script. The
+    text is read back from the group only to the nearest statement boundary (an
+    earlier group's own ``)`` is one), so the groups of a line cost one pass.
+    """
+    begin = start
+    while begin and line[begin - 1] not in _STATEMENT_START:
+        begin -= 1
+    words = line[begin:start].split()
+    while words and words[0] in _GROUP_RESERVED_WORDS:
+        # `then source <(...)`, `do bash <(...)`: the command follows the keyword.
+        words = words[1:]
+    redirected = bool(words) and words[-1] == _INPUT_REDIRECT
+    if redirected:
+        # `bash < <(...)`, `source /dev/stdin < <(...)`: the group is the command's stdin.
+        words = words[:-1]
+    # `builtin source`, `command source`, `sudo bash`, `env bash`: the command they run.
+    words = _command_of(words)
+    if not words:
+        return None
+    head = posixpath.basename(words[0])
+    if head in _SOURCING:
+        sourced_stdin = len(words) == 2 and words[1] in _STDIN_SCRIPTS
+        return (
+            head if (len(words) == 1 and not redirected) or (redirected and sourced_stdin) else None
+        )
+    if head in SHELL_NAMES and not any(
+        word.startswith("-")
+        and not word.startswith(_LONG_OPTION_PREFIX)
+        and _SHELL_BODY_LETTER in word
+        for word in words[1:]
+    ):
+        return head
+    return None
+
+
+def _lifted_process_substitutions(command: str) -> _LiftedGroups:
+    """``command`` with each ``<( )``/``>( )`` group replaced, and the bodies it held.
+
+    The segment splitter would cut a group at its inner ``&&``/``|`` and hand its
+    words to the outer command (``diff <(cd a`` / ``grep -r x .) o``), so the
+    groups are lifted out first and each body judged as a command of its own. A
+    line holding a group the scan cannot model (a backtick, ANSI-C quoting, an
+    unclosed group, a heredoc) is denied when the text after an opener could
+    read a tree, or when a shell runs the group's output: a body that cannot be
+    found cannot be judged.
+    """
+    if not any(opener in command for opener in _PROCESS_SUBSTITUTION_OPENERS):
+        return _LiftedGroups(command, [], [])
+    if _HEREDOC in command:
+        _refuse_unmodelled_groups(command)
+        return _LiftedGroups(command, [], [])
+    lines: list[str] = []
+    bodies: list[str] = []
+    run: list[tuple[str, str]] = []
+    for line in command.split("\n"):
+        if not any(opener in line for opener in _PROCESS_SUBSTITUTION_OPENERS):
+            lines.append(line)
+            continue
+        spans = _scanned_process_substitutions(line)
+        if spans is None:
+            _refuse_unmodelled_groups(line)
+            lines.append(line)
+            continue
+        kept: list[str] = []
+        last = 0
+        for start, end in spans:
+            kept.append(line[last:start])
+            kept.append(f" {_LIFTED_GROUP} ")
+            body = line[start + 2 : end - 1]
+            bodies.append(body)
+            consumer = _group_consumer(line, start)
+            if consumer is not None:
+                run.append((consumer, body))
+            last = end
+        kept.append(line[last:])
+        lines.append("".join(kept))
+    return _LiftedGroups("\n".join(lines), bodies, run)
+
+
+def _refuse_unmodelled_groups(text: str) -> None:
+    """Raise when a ``<(``/``>(`` the scan could not model is followed by text that could read.
+
+    Each opener costs a read of the rest of the text; past
+    :data:`_UNMODELLED_OPENER_CAP` of them the text is denied without looking.
+    """
+    if sum(text.count(opener) for opener in _PROCESS_SUBSTITUTION_OPENERS) > (
+        _UNMODELLED_OPENER_CAP
+    ):
+        raise UncertainReadRootError("<(", "too many process substitutions to look into")
+    for opener in _PROCESS_SUBSTITUTION_OPENERS:
+        start = text.find(opener)
+        while start != -1:
+            _current_evaluation().check_deadline(opener)
+            if _group_consumer(text, start) is not None or _could_read(text[start + len(opener) :]):
+                raise UncertainReadRootError(
+                    opener, "a process substitution whose command cannot be found"
+                )
+            start = text.find(opener, start + 1)
+
+
+def _scanned_process_substitutions(segment: str) -> list[tuple[int, int]] | None:
+    """The spans :func:`_process_substitution_spans` describes; None when the scan lost its place."""
+    spans: list[tuple[int, int]] = []
+    index = 0
+    depth = 0
+    start = 0
+    length = len(segment)
+    while index < length:
+        char = segment[index]
+        if char in _UNMODELLED_UNQUOTED or segment.startswith(("$'", '$"'), index):
+            return None
+        if char == "\\":
+            index += 2
+            continue
+        if char in "'\"":
+            close = _quote_end(segment, index)
+            if close is None:
+                return None
+            index = close
+            continue
+        if char == "#" and (index == 0 or segment[index - 1] in " \t;&|("):
+            return None
+        if depth == 0 and segment.startswith(_PROCESS_SUBSTITUTION_OPENERS, index):
+            start, depth, index = index, 1, index + 2
+            continue
+        if depth and char == "(":
+            depth += 1
+        elif depth and char == ")":
+            depth -= 1
+            if depth == 0:
+                spans.append((start, index + 1))
+        index += 1
+    return None if depth else spans
+
+
+def _quote_end(segment: str, index: int) -> int | None:
+    """The index just past the quote opened at ``segment[index]``, else None.
+
+    None too for a backtick inside double quotes, a substitution this scan does not model.
+    """
+    quote = segment[index]
+    position = index + 1
+    while position < len(segment):
+        char = segment[position]
+        if quote == '"' and char == _BACKTICK_CHAR:
+            return None
+        if quote == '"' and char == "\\":
+            position += 2
+            continue
+        if char == quote:
+            return position + 1
+        position += 1
+    return None
+
+
+#: A component naming its leading dot literally, then a wildcard: only these can match `..`.
+_DOT_GLOB: Final[re.Pattern[str]] = re.compile(r"\.[*?\[]")
+
+
+def _matches_parent(part: str) -> bool:
+    """Can the glob component ``part`` match ``..`` (``.*``, ``.?``, ``.[.]``, ``.[!a]``)?
+
+    dash, and bash without ``globskipdots``, list ``..`` for such a component, which
+    steps out of a link's target. A leading dot must be literal, so ``[.][.]`` and
+    ``?.`` never match it. The shell negates a set with ``^`` as with ``!``; fnmatch
+    reads only ``!``. A set holding a POSIX class, collating symbol or equivalence
+    class (``[[:punct:]]``, ``[[.].]]``, ``[[=.=]]``) is one fnmatch cannot read, so
+    it is taken to match.
+    """
+    if _DOT_GLOB.match(part) is None:
+        return False
+    if part.startswith(".[") and any(marker in part for marker in _BRACKET_CLASS_MARKERS):
+        return True
+    return fnmatch.fnmatchcase(_PARENT, part.replace("[^", "[!"))
+
+
+#: Openers of a bracket expression's classes fnmatch does not model.
+_BRACKET_CLASS_MARKERS: Final[tuple[str, ...]] = ("[:", "[.", "[=")
+
+
+#: The hook cwd while no statement of the command may have moved the shell: ``$PWD``.
+_unmoved_pwd: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_unmoved_pwd", default=None
+)
+#: Any word that may move the shell or rebind ``PWD``: ``$PWD`` is then not placed.
+_PWD_MOVERS: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:cd|pushd|popd|chdir|env|sudo)\b|--chdir|(?<![${])\bPWD\b"
+)
+#: ``$PWD``/``${PWD}`` as a whole leading component.
+_PWD_PREFIX: Final[re.Pattern[str]] = re.compile(r"\$(?:PWD|\{PWD\})(?=/|$)")
+#: A cwd the shell would split or glob when ``$PWD`` is unquoted: not substituted.
+_SHELL_SAFE_PATH: Final[re.Pattern[str]] = re.compile(r"[^\s*?\[\]{}$`\\'\"]+")
+
+
+def _hook_pwd(command: str, cwd: str | None) -> str | None:
+    """What ``$PWD`` holds for ``command``: ``cwd`` unless a move or rebinding may change it."""
+    if cwd is None or not posixpath.isabs(cwd) or _PWD_MOVERS.search(command):
+        return None
+    return cwd if _SHELL_SAFE_PATH.fullmatch(cwd) else None
+
+
+def _pwd_placed(root: str) -> str:
+    """``root`` with a leading ``$PWD`` replaced by the hook cwd, while no move preceded it."""
+    pwd = _unmoved_pwd.get()
+    match = _PWD_PREFIX.match(root)
+    if pwd is None or match is None:
+        return root
+    return pwd + root[match.end() :]
+
+
+def _physical_glob_reads(
+    root: str, cwd: str | None, rules: _Rules, follows: LinkFollow
+) -> Iterator[Read]:
+    """The read of a glob root as bash expands it, when a ``..`` makes that differ.
+
+    The lexical form (``normpath``) steps out of a link's spelling; bash steps out of
+    its target. A ``..`` after a wildcard has no one place: every indexed file is read.
+    """
+    anchored = _anchored(root, cwd, _EXPANSION_ROOT)
+    if anchored is None or _PARENT not in anchored.split("/"):
+        return
+    if _parent_follows_wildcard(anchored):
+        yield Read(_EVERYTHING, view=TreeView.ALL, follows=follows)
+        return
+    physical = _physical_glob(anchored)
+    if physical is not None:
+        yield Read(
+            physical.rstrip("/") + "/",
+            view=_view_for(rules),
+            glob=True,
+            rules=rules,
+            physical=True,
+        )
 
 
 # --- Which links below its roots a reader follows (Plan 00613) -----------------------------------

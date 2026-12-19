@@ -4,16 +4,17 @@ After a ``git merge`` into the default branch or an integration line, each
 merged LOCAL branch named on the command line is handed to
 ``core.branch_cleanup.cleanup_after_merge`` under
 ``branches.cleanup_after_merge.mode``: ``act`` deletes a branch whose every
-commit the target now holds and prints its ``git branch <name> <sha>`` restore
-line; ``advise`` prints the delete command; ``off`` is silent. A worktree is
+commit the target now holds and reports one line (branch, short tip, the branch
+that holds it; no restore command); ``act`` is the default; ``advise`` prints the delete command; ``off`` is silent. A worktree is
 never removed here (a holding worktree with scratch gets the human
 ``worktree-reap --reap --only <name>`` line instead of ``git worktree remove``),
-and a patch-equivalent branch is left to ``branch-sweep --clean``.
+and a patch-equivalent branch is open work, not merged: no route deletes it.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import Any, Final
 
@@ -34,7 +35,9 @@ from claude_code_hooks_daemon.core.branch_cleanup import (
 )
 from claude_code_hooks_daemon.core.branch_creation import creation_report
 from claude_code_hooks_daemon.core.handler_bases import PostToolUseHandlerBase
+from claude_code_hooks_daemon.core.owner_merge_record import OwnedMerge, record_merges
 from claude_code_hooks_daemon.core.utils import get_bash_command
+from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import git_invocations
@@ -153,6 +156,10 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
         names = _local_branches(repo.root, merge_operands(command))
         if not names or target is None:
             return allow
+        session_id = hook_input.get(HookInputField.SESSION_ID)
+        if self._branches.cleanup_after_merge.mode == "act" and isinstance(session_id, str):
+            # Under the MAIN checkout: the runner reads there, whichever worktree merged.
+            self._record_owned(repo.root, repo.main_worktree_root(), session_id, names, target)
         try:
             report = cleanup_after_merge(
                 repo.root,
@@ -177,6 +184,39 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             return allow
         return BlockingResult(decision=Decision.ALLOW, context=[_HEADER, *lines])
 
+    @staticmethod
+    def _record_owned(
+        root: Path, main_root: Path, session_id: str, names: list[str], target: str
+    ) -> None:
+        """Keep the merged names for this session's own later cleanup (no network call).
+
+        The tip is read before the cleanup can delete the branch. A failed write only
+        means the periodic sweep, with its grace, cleans these branches instead.
+        """
+        now = time.time()
+        merges = []
+        for name in names:
+            tip = run_git(root, "rev-parse", "--verify", "--quiet", branch_ref(name))
+            if tip.returncode == 0 and tip.stdout.strip():
+                merges.append(
+                    OwnedMerge(
+                        name=name,
+                        target=target,
+                        tip=tip.stdout.strip(),
+                        session_id=session_id,
+                        recorded_at=now,
+                    )
+                )
+        try:
+            record_merges(get_untracked_dir(main_root), session_id, merges)
+        except OSError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the merged branches could not be recorded; the periodic sweep "
+                "cleans them with its grace",
+            )
+
     def _pool_clear_lines(self, root: Path) -> list[str]:
         """The exact command that clears the merged pool, when the merge left it full."""
         for section in creation_report(root, self._branches, None).blockers:
@@ -193,8 +233,9 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             "## cleanup_after_merge — a merged branch is cleaned up after the merge\n\n"
             "After a `git merge` into the default branch or an integration line, each "
             "merged local branch on the command line is handled per "
-            "`branches.cleanup_after_merge.mode`: `act` deletes it when the target holds "
-            "every commit and prints `git branch <name> <sha>` to restore it; `advise` "
+            "`branches.cleanup_after_merge.mode`: `act` (the default) deletes it when the target holds "
+            "every commit and reports one line naming the branch, its short tip and the "
+            "branch that holds it; `advise` "
             f"prints the `{daemon_cli_command_for_docs('delete-branch')}` command; `off` is silent. A "
             "branch checked out in a worktree is never removed here: the worktree "
             "removal is printed for you to run, unless the worktree holds scratch "
@@ -202,9 +243,8 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
             f"`{daemon_cli_command_for_docs('worktree-reap', '--reap', '--only', '<name>')}` "
             "instead, to delete the scratch permanently and remove the "
             "worktree (this handler deletes nothing). A patch-equivalent branch "
-            "is left "
-            f"to `{daemon_cli_command_for_docs('branch-sweep', '--clean')}`, which deletes only what "
-            "its proof shows loses nothing. The remote delete is never run here: the "
+            "is open work: it is never cleaned, and goes through "
+            "`branch-reject` when nobody wants it. The remote delete is never run here: the "
             f"line points at `{daemon_cli_command_for_docs('branch-sweep', '--clean', '--remote')}`, "
             "which proves it against the remote and deletes it.\n"
         )
@@ -219,19 +259,19 @@ class CleanupAfterMergeHandler(PostToolUseHandlerBase):
 
         return [
             AcceptanceTest(
-                title="cleanup-after-merge - a merged branch is deleted with a restore line",
+                title="cleanup-after-merge - a merged branch is deleted and its holder reported",
                 command="On the default branch, run `git merge --no-ff <merged-branch>`",
                 harness_cannot_produce=(
                     "The handler reads real refs after a real merge, and the harness's "
                     "fixture allowlist has no `git merge`. Covered by "
                     "tests/unit/handlers/post_tool_use/test_cleanup_after_merge.py, which "
-                    "merges in a real repository and asserts the delete, the restore line, "
+                    "merges in a real repository and asserts the delete, the holder line, "
                     "the advise mode, the silent cases, and the worktree-reap line for a "
                     "holding worktree with scratch (with nothing in it changed)."
                 ),
                 description=(
-                    "The PostToolUse context names the deleted branch and the "
-                    "`git branch <name> <sha>` restore line (act), or the delete command "
+                    "The PostToolUse context names the deleted branch, its short tip and "
+                    "the branch that holds it (act), or the delete command "
                     "(advise). A branch held by a worktree that holds scratch gets the "
                     "`worktree-reap --reap --only <name>` line, never `git worktree remove`. "
                     "A merge into a work branch produces no context."

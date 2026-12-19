@@ -73,11 +73,16 @@ class RuleID:
     #: storage) — skips the plan gates that `plans commit` / `plans push` run.
     GIT_META_WORKTREE_RAW: str = "R-GIT-META-WORKTREE-RAW"
 
+    #: a typed `git update-ref` of a ref under `refs/hooks-daemon/`, or a force-reset of an
+    #: existing branch whose old tip the new revision does not contain.
+    GIT_REF_REWRITE: str = "R-GIT-REF-REWRITE"
+
     #: git commit --amend — rewrites the previous commit.
     GIT_COMMIT_AMEND: str = "R-GIT-COMMIT-AMEND"
 
     #: creating a branch while the open work branches are past ``branches.wip.cap`` plus
-    #: ``wip.creation_grace`` (at the cap itself it only warns).
+    #: ``wip.creation_grace`` (up to the grace past the cap it only warns; with a grace
+    #: of 0 it denies at the cap).
     BRANCH_WIP_CAP: str = "R-BRANCH-WIP-CAP"
 
     #: creating a named branch in a ``branches.mode: single-branch`` repository.
@@ -113,7 +118,7 @@ class RuleID:
     #: git filter-branch / filter-repo — rewrites every commit in the history.
     GIT_FILTER_HISTORY: str = "R-GIT-FILTER-HISTORY"
 
-    #: git push --delete / git push <remote> :<name> — deletes a ref on the remote; human only.
+    #: git push --delete / git push <remote> :<name> — deletes a ref on the remote; refused as typed, use delete-branch --remote-only.
     GIT_PUSH_DELETE_REMOTE: str = "R-GIT-PUSH-DELETE-REMOTE"
 
     #: A git command that may destroy changes and that no specific rule could name
@@ -242,6 +247,15 @@ class RuleID:
     #: with duty host (or with a probe that stops answering in a session that
     #: resolved a seat).
     HOST_SEAT_LANE: str = "R-HOST-SEAT-LANE"
+
+    #: AskUserQuestion in a session holding a teamchat seat (#843).
+    SEAT_ASK_QUESTION: str = "R-SEAT-ASK-QUESTION"
+
+    #: EnterPlanMode in a session holding a teamchat seat (#843).
+    SEAT_PLAN_MODE: str = "R-SEAT-PLAN-MODE"
+
+    #: A permission prompt in a session holding a teamchat seat (#843).
+    SEAT_PERMISSION_PROMPT: str = "R-SEAT-PERMISSION-PROMPT"
 
     # ------------------------------------------------------------------
     # docs_qa_edit / docs_qa_commit_gate handlers (gate-level granularity)
@@ -708,6 +722,9 @@ class RuleID:
 
     #: A branch-reject reviewer dispatch whose prompt, type, model or state fails the gate.
     BRANCH_REJECT_DISPATCH: str = "R-BRANCH-REJECT-DISPATCH"
+
+    #: `git commit` while the target worktree's HEAD is detached and no operation is in progress.
+    GIT_COMMIT_DETACHED_HEAD: str = "R-GIT-COMMIT-DETACHED-HEAD"
 
     # ------------------------------------------------------------------
     # subagent_worktree_write_guard handler

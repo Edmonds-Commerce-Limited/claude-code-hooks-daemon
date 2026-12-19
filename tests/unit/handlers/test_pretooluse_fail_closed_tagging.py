@@ -197,6 +197,11 @@ _AUDITED_BLOCKING_ONLY_REASONS: dict[str, str] = {
         "Plan 00558: a work-in-progress governance gate (finish a branch before "
         "starting another), not a dangerous-action guard; a git failure allows."
     ),
+    "detached_head_commit_guard": (
+        "Plan 00665: a branch-hygiene workflow gate (author on a branch the pool "
+        "counts), not a dangerous-action guard; a git failure or an unplaceable "
+        "directory allows rather than guessing."
+    ),
     "github_issue_assignment_guard": (
         "Plan 00490: an ownership workflow gate (claim the issue, do not work "
         "someone else's). A fail-open costs a possible duplicate effort, "
@@ -225,6 +230,11 @@ _AUDITED_BLOCKING_ONLY_REASONS: dict[str, str] = {
         "guard. A chain-level crash or saturation must fail OPEN, because a "
         "session with no team seat must see no change; inside the handler a "
         "failure after arming is already the mode's refusal (deny under block)."
+    ),
+    "seat_terminal_wait_guard": (
+        "GitHub #843: a workflow rule for a teamchat seat (no plan-mode dialog nobody "
+        "watches), not a data-loss guard. A chain-level crash or saturation must fail "
+        "OPEN, because a session with no team seat must see no change."
     ),
     "plan_close_approval": "Approval workflow gate on closing a plan.",
     "plan_journal_guard": "Workflow integrity gate: only mkplan.bash --journal stamps a real timestamp.",

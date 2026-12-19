@@ -61,7 +61,7 @@ def inject_config_key_footer(
     """
     if result.decision not in (Decision.DENY, Decision.ASK):
         return
-    if handler is None:
+    if handler is None or not handler.advertises_disable:
         return
 
     footer = _DISABLE_FOOTER_TEMPLATE.format(

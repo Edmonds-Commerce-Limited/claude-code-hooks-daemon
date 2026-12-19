@@ -53,24 +53,26 @@ class TestDescribeSecretWordListDegradation:
     """
 
     def test_none_is_not_degraded(self) -> None:
-        assert sr.describe_secret_word_list_degradation(None) is None
+        assert sr.describe_word_list_path_degradation(None) is None
 
     def test_empty_string_is_not_degraded(self) -> None:
-        assert sr.describe_secret_word_list_degradation("") is None
+        assert sr.describe_word_list_path_degradation("") is None
 
     def test_relative_path_is_not_degraded(self) -> None:
-        assert sr.describe_secret_word_list_degradation("custom/wordlist") is None
+        assert sr.describe_word_list_path_degradation("custom/wordlist") is None
 
-    def test_absolute_path_is_degraded(self) -> None:
-        message = sr.describe_secret_word_list_degradation("/etc/wordlist")
+    def test_absolute_path_is_degraded_without_echoing_the_value(self) -> None:
+        message = sr.describe_word_list_path_degradation("/etc/wordlist")
         assert message is not None
-        assert "/etc/wordlist" in message
+        assert "absolute" in message
+        assert "/etc/wordlist" not in message
         assert sr.DEFAULT_SECRET_WORD_LIST_PATH in message
 
-    def test_home_relative_path_is_degraded(self) -> None:
-        message = sr.describe_secret_word_list_degradation("~/wordlist")
+    def test_home_relative_path_is_degraded_without_echoing_the_value(self) -> None:
+        message = sr.describe_word_list_path_degradation("~/wordlist")
         assert message is not None
-        assert "~/wordlist" in message
+        assert "home-relative" in message
+        assert "~/wordlist" not in message
 
 
 class TestLoadSecretTerms:

@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 
 from claude_code_hooks_daemon.core import Decision
@@ -76,6 +77,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Project
     (inner / "rel").symlink_to(os.path.relpath(outside / _PROTECTED, inner))
     (root / "own").mkdir()
     (root / "own" / _PROTECTED).write_bytes(_DUMMY)
+    # Crossing a deadline is a fail-closed deny, so an ALLOW here must not depend
+    # on how fast the host is.
+    lengthen_deadlines(monkeypatch)
     monkeypatch.chdir("/")
     protected_file_index.reset_index_cache()
     with (
@@ -107,6 +111,15 @@ def _bash_decision(project: Project, command: str) -> Decision:
     return _decision(_bash(command, project.root))
 
 
+def _bash_decision_and_said(project: Project, command: str) -> tuple[Decision, str]:
+    """The secret guard's decision on ``command`` and its reason and context lines together."""
+    handler = SecretFileGuardHandler()
+    hook_input = _bash(command, project.root)
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    return result.decision, "\n".join([result.reason or "", *(result.context or [])])
+
+
 #: The calling process's own views, assembled so this file's new rows never spell one.
 _SELF_VIEW = "/proc/" + "se" + "lf"
 _FD_VIEW = "/dev/" + "fd"
@@ -127,12 +140,24 @@ def _nested(command: str, levels: int) -> str:
 class TestNestingDepth:
     """N664 and the N662 depth item: a body past the depth limit is judged, not skipped."""
 
-    @pytest.mark.parametrize("levels", [1, 2, 3, 4, 5, 6, 7, 8])
-    def test_a_nested_search_through_a_link_out_is_denied_at_any_depth(
+    @pytest.mark.parametrize("levels", [1, 2, 3, 4])
+    def test_a_nested_search_through_a_link_out_is_denied(
         self, project: Project, levels: int
     ) -> None:
         command = _nested("grep -r x olink", levels)
         assert _bash_decision(project, command) is Decision.DENY
+
+    # Plan 00664 phase 2b acceptance cases: at depth 5 to 8 the guard reaches a size
+    # limit before it judges the search, so 2a allows it with an advisory. Phase 2b
+    # makes these judged denies again; flip them back to DENY then.
+    @pytest.mark.parametrize("levels", [5, 6, 7, 8])
+    def test_a_deeply_nested_search_through_a_link_out_is_allowed_with_an_advisory(
+        self, project: Project, levels: int
+    ) -> None:
+        command = _nested("grep -r x olink", levels)
+        decision, said = _bash_decision_and_said(project, command)
+        assert decision is Decision.ALLOW
+        assert "the command reached a size limit" in said
 
     @pytest.mark.parametrize("levels", [1, 2, 3, 4, 5, 6, 7, 8])
     def test_a_nested_directory_change_and_read_is_denied_at_any_depth(
@@ -362,14 +387,25 @@ class TestNothingProtected:
         monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", boom)
         assert self._verdict(_bash("grep -r x olink", project.root)) is Decision.ALLOW
 
-    def test_the_same_search_is_denied_when_a_pattern_is_set(
+    def test_the_same_search_is_allowed_with_an_advisory_when_a_pattern_is_set(
         self, project: Project, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def boom(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("synthetic evaluation failure")
 
         monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", boom)
-        assert _bash_decision(project, "grep -r x olink") is Decision.DENY
+        decision, said = _bash_decision_and_said(project, "grep -r x olink")
+        assert decision is Decision.ALLOW
+        assert "an internal error (RuntimeError)" in said
+
+    def test_the_same_failure_still_denies_a_literal_protected_path(
+        self, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def boom(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("synthetic evaluation failure")
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", boom)
+        assert _bash_decision(project, f"cat own/{_PROTECTED}") is Decision.DENY
 
 
 class TestSilentStops:

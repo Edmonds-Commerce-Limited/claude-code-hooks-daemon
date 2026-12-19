@@ -1,11 +1,19 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/reference
-fetched_at: '2026-12-09T17:29:52.605896+00:00'
+fetched_at: '2026-12-19T06:28:51.845358+00:00'
 fidelity: converted
-source_sha256: e2f7ebe8b95226eaf555e10bce8c08b3ae8a2083f9806fb0b547c104dc883199
+source_sha256: 603dd0e8cdf61d3240dae1580b55c2638b35bc2b2808137be3d5fa0d43c538d7
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -66,7 +74,7 @@ To change the main conversation's tool list, call `$.ui.invalidate('tool.offer')
 
 ## Subagent starts
 
-`agent.spawn` fires when a subagent or an [agent team](https://code.claude.com/docs/en/agent-teams.md) teammate is about to start. To choose the model of one that is starting, call `next({ ...e, model })`.
+The `agent.spawn` event fires before an [agent team](https://code.claude.com/docs/en/agent-teams.md) teammate starts and before most subagents start. To choose a starting agent's model, call `next({ ...e, model })`. A [fork](https://code.claude.com/docs/en/sub-agents.md#fork-the-current-conversation) keeps its parent's model.
 
 ### Resumed subagent runs
 
@@ -80,9 +88,9 @@ Return `{ deny: reason }` to refuse a resumed run. The run doesn't start, and th
 
 ## Mods API calls
 
-Every [mods API method](#mods-api-methods) is also an event, named for its namespace and method, such as `fs.read`, `model.complete`, or `ui.open`. A hook on one can return `next(e)`, `{ deny: reason }`, or `{ value }`.
+Most [mods API methods](#mods-api-methods) are also events named for their namespace and method, such as `fs.read`, `model.complete`, or `ui.open`. For an event listed in the `OpEventOf` type in [the types for your build](https://code.claude.com/docs/en/plugins/mods/create.md#get-the-types-for-your-build), your hook can return `next(e)`, `{ deny: reason }`, or `{ value }`.
 
-Some of these events also fire for Claude Code's own actions, so check whether `next.origin.plugin` is `engine` before you refuse one.
+Some of these events also fire for Claude Code's own actions, where `next.origin.plugin` is `engine` and `next.origin.tier` is `core`. Built-in mods' own calls fire them too, so read `next.origin` before you refuse one.
 
 ### Fields on Claude Code's own `http.fetch` requests
 
@@ -122,7 +130,7 @@ A render site is an extension point in Claude Code's interface. Each row is a va
 | `Underlay`, a layer visible only where the interface is blank | Terminal in fullscreen rendering. Requires Claude Code v2.1.331 or later. |
 | `BesidePromptList` and `UnderlayList`, the order of the `BesidePrompt` cells and `Underlay` layers | The same apps as the site it orders. Requires Claude Code v2.1.331 or later. |
 | [`Placed`](https://code.claude.com/docs/en/plugins/mods/interface#place-a-row-in-the-transcript) | Terminal |
-| [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/interface#put-a-backdrop-behind-the-conversation) | `desktop` and `mobile` surfaces. Your hook runs when the Desktop or mobile app asks to draw a backdrop. |
+| [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/interface#put-a-backdrop-behind-the-conversation) | Desktop |
 | `UserMessage` | Terminal, Desktop, VS Code |
 | `AssistantMessage` | Terminal, Desktop, VS Code |
 | `ToolUse`, `ToolResult`, `ToolGroup` | Terminal, Desktop, VS Code |
@@ -152,7 +160,12 @@ Elements are the building blocks of a tree a `ui.render` hook returns. For the m
 
 ### Buttons with children in the Desktop app and VS Code
 
-For a `Button` that holds `children`, the Desktop app and the VS Code extension draw its `label` in place of the children. To choose that text, set `label`, which otherwise defaults to the text of the children. A `Button` with children other than a single string requires Claude Code v2.1.295 or later.
+For a `Button` with a `children` prop, the Desktop app and the VS Code extension draw different text:
+
+* **Desktop app**: the children
+* **VS Code extension**: the button's `label` prop, in place of the children
+
+In both apps, a screen reader announces the button by its `label` prop, so set `label` to text that works as the button's name. If you don't set it, `label` defaults to the text inside the children. A `Button` with children other than a single string requires Claude Code v2.1.295 or later.
 
 ### Props the VS Code extension ignores
 
@@ -192,9 +205,9 @@ Hooks and mods API calls run under time and size limits. Claude Code skips a hoo
 
 | Limit | Value |
 | :- | :- |
-| A hook's own execution time for one event, not counting time inside `next` or a mods API call other than `$.clock.sleep` | 10 seconds, or 50 milliseconds for a `prompt.edit` hook |
+| A hook's own execution time for one event, not counting time inside `next` or a mods API call other than `$.clock.sleep` | 40 seconds on v2.1.339 or later, 10 seconds on earlier versions. 50 milliseconds for a `prompt.edit` hook. |
 | Combined execution time of all `ui.key` hooks for one key press, mods API calls included | 50 milliseconds. The `ui.key` event requires Claude Code v2.1.333 or later. |
-| A `.catch` handler's execution time | 1 second |
+| A `.catch` handler's execution time | 15 seconds on v2.1.339 or later, 1 second on earlier versions |
 | Time a `ui.render` or `plugin.register` hook waits on mods API calls for one event | 30 seconds for `ui.render`. 10 seconds for `plugin.register`, not counting `$.ui.ask`. The `ui.render` limit and the `$.ui.ask` exemption require Claude Code v2.1.326 or later. |
 | All `session.end` hooks together | As long as the [SessionEnd hook budget](https://code.claude.com/docs/en/hooks.md#sessionend-input), 1.5 seconds unless you change it, counted from when your settings `SessionEnd` hooks finish |
 | `$.process.run` timeout | 30 seconds by default, 10 minutes at most |

@@ -1,10 +1,10 @@
 ---
 source_url: https://raw.githubusercontent.com/ansible/ansible/devel/lib/ansible/parsing/vault/__init__.py
-fetched_at: '2026-12-09T17:30:07.942495+00:00'
+fetched_at: '2026-12-19T06:29:01.663127+00:00'
 fidelity: converted
 source_sha256: 22f1f7597eaa617b250c8717f679734b801b29ef25033f4225620f32797bf849
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (text)
 ---
 

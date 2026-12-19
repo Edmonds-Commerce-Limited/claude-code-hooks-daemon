@@ -270,3 +270,80 @@ releases:
       names v3.77.0's report. The hook contract is still audited at 2.1.296,
       so 2.1.337 is not recorded as the tested version. 2.1.338 and later are
       reviewed by the first release whose host runs them.
+  v3.80.0:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-11"
+    reviewed_through: "2.1.341"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261211-claude-code-review-v3.80.0.md
+    note: >-
+      The release host runs Claude Code 2.1.341 (`claude --version` on
+      2026-12-11); this release reviewed 2.1.338 to 2.1.341. The hook contract
+      is still audited at 2.1.296, so 2.1.341 is not recorded as the tested
+      version.
+  v3.80.1:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-15"
+    reviewed_through: "2.1.347"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261215-claude-code-review-v3.80.1.md
+    note: >-
+      The release host runs Claude Code 2.1.347 (`claude --version` on
+      2026-12-15); this release reviewed 2.1.342 to 2.1.347 (FROM taken as
+      v3.80.0's reviewed_through, 2.1.341, as the recent releases did; the
+      changelog has no entries for 2.1.342 to 2.1.344). The hook contract is
+      still audited at 2.1.296, so 2.1.347 is not recorded as the tested
+      version.
+  v3.80.3:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-17"
+    reviewed_through: "2.1.351"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261217-claude-code-review-v3.80.3.md
+    note: >-
+      The release host runs Claude Code 2.1.351 (`claude --version` on
+      2026-12-17); this release reviewed 2.1.348 to 2.1.351 (FROM taken as
+      v3.80.1's reviewed_through, 2.1.347; v3.80.2 was a hotfix with no
+      entry; 2.1.350 and 2.1.351 carry only "Bug fixes and reliability
+      improvements"). Adopt and conflict rows are ledger N979 and N980. The
+      hook contract is still audited at 2.1.296, so 2.1.351 is not recorded
+      as the tested version.
+  v3.80.4:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-17"
+    reviewed_through: "2.1.351"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261217-claude-code-review-v3.80.4.md
+    note: >-
+      The release host still runs Claude Code 2.1.351 (`claude --version` on
+      2026-12-17), the version v3.80.3 reviewed through, so this release has
+      no new interval to review. The hook contract is still audited at
+      2.1.296, so 2.1.351 is not recorded as the tested version.
+  v3.80.5:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-18"
+    reviewed_through: "2.1.352"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261218-claude-code-review-v3.80.5.md
+    note: >-
+      The release host runs Claude Code 2.1.352 (`claude --version` on
+      2026-12-18); this release reviewed 2.1.352 (FROM taken as v3.80.4's
+      reviewed_through, 2.1.351). Five relevant changes, all no impact; no
+      adopt, redundant or conflict rows, and nothing touches instruction
+      loading. The hook contract is still audited at 2.1.296, so 2.1.352 is
+      not recorded as the tested version.
+  v3.80.6:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-19"
+    reviewed_through: "2.1.353"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261219-claude-code-review-v3.80.6.md
+    note: >-
+      The release host runs Claude Code 2.1.353 (`claude --version` on
+      2026-12-19); this release reviewed 2.1.353 (FROM taken as v3.80.5's
+      reviewed_through, 2.1.352). Seven relevant changes, all no impact; no
+      adopt, redundant or conflict rows, and nothing touches instruction
+      loading (the recaptured memory page's body and source_sha256 are
+      unchanged, so only the instructions contract's audited version moved).
+      The hook contract is still audited at 2.1.296, so 2.1.353 is not
+      recorded as the tested version.

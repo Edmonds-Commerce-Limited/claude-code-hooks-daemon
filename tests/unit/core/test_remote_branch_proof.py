@@ -21,7 +21,7 @@ from claude_code_hooks_daemon.core.remote_branch_proof import (
     named_ref_problem,
     prove_remote_merged,
 )
-from claude_code_hooks_daemon.utils import load_scaling, remote_refs
+from claude_code_hooks_daemon.utils import load_scaling
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -108,7 +108,7 @@ class TestProveRemoteMerged:
         _pushed_branch(repo, "novel", merge=False)
         proof = prove_remote_merged(repo, "origin", ["novel"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "not merged" in proof.problems["novel"]
+        assert "neither merged" in proof.problems["novel"]
 
     def test_a_commit_pushed_since_the_fetch_is_never_proven(
         self, repo: Path, tmp_path: Path
@@ -121,41 +121,23 @@ class TestProveRemoteMerged:
         _git(other, "push", "--quiet", "origin", "feat")
         proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "could not be confirmed" in proof.problems["feat"]
+        assert "differs from its tracking ref" in proof.problems["feat"]
 
-    def test_the_live_tip_comes_from_the_shared_remote_listing(self, repo: Path) -> None:
-        # Plan 00571 Task 2.7: one ls-remote implementation (utils/remote_refs.py),
-        # bounded to the judged names and run under the hook path's timeout.
+    def test_the_decision_reads_the_remote_once(self, repo: Path) -> None:
         tip = _pushed_branch(repo, "feat", merge=True)
-        idle = (0.0, 0.0, 0.0)
-        with (
-            patch.object(load_scaling, "_load_averages", return_value=idle),
-            patch.object(
-                remote_branch_proof, "list_remote_refs", wraps=remote_refs.list_remote_refs
-            ) as spy,
-        ):
+        with patch.object(
+            remote_branch_proof, "live_heads", wraps=remote_branch_proof.live_heads
+        ) as spy:
             proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
         assert proof.tips == {"feat": tip}
         assert spy.call_count == 1
-        # The same one call confirms the remote default the proof read (Plan 00626).
-        assert spy.call_args.kwargs["patterns"] == ("refs/heads/feat", "refs/heads/main")
-        # On an idle host the load-scaled budget is its GIT_CONTEXT floor.
-        assert spy.call_args.kwargs["timeout"] == Timeout.GIT_CONTEXT
 
     def test_a_failed_listing_proves_nothing(self, repo: Path) -> None:
         _pushed_branch(repo, "feat", merge=True)
-        failed = remote_refs.RemoteRefs("origin", failure="timed out")
-        with patch.object(remote_branch_proof, "list_remote_refs", return_value=failed):
+        with patch.object(remote_branch_proof, "live_heads", return_value=None):
             proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "could not be confirmed" in proof.problems["feat"]
-
-    def test_a_failed_listing_names_its_real_cause(self, repo: Path) -> None:
-        _pushed_branch(repo, "feat", merge=True)
-        failed = remote_refs.RemoteRefs("origin", failure="Permission denied (publickey)")
-        with patch.object(remote_branch_proof, "list_remote_refs", return_value=failed):
-            proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
-        assert "Permission denied (publickey)" in proof.problems["feat"]
+        assert "could not be read live" in proof.problems["feat"]
 
     def test_a_tag_of_the_same_name_is_ambiguous(self, repo: Path) -> None:
         _pushed_branch(repo, "feat", merge=True)
@@ -176,7 +158,8 @@ class TestProveRemoteMerged:
         _git(repo, "push", "--quiet", "origin", "release/2")
         _git(repo, "checkout", "-q", "main")
         proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
-        assert "integration line not yet merged" in proof.problems["release/1"]
+        assert proof.tips == {}
+        assert "not yet merged into the default" in proof.problems["release/1"]
 
 
 class TestStaleTrackingDefaultIsNamed:
@@ -201,10 +184,12 @@ class TestStaleTrackingDefaultIsNamed:
         proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
         assert proof.tips == {}
         problem = proof.problems["feat"]
-        assert "not merged" in problem
+        assert "neither merged" in problem
         assert "differs from your tracking ref" in problem
         assert "`git fetch origin`" in problem
         assert "may have been merged" not in problem
+        # One source words the stale default here: the advice is given once, not twice.
+        assert problem.count("git fetch") == 1
 
     def test_a_default_known_to_have_moved_ahead_says_it_may_be_merged(self, repo: Path) -> None:
         """The live tip is a local descendant of the tracking sha: a merge since is possible."""
@@ -265,47 +250,33 @@ class TestStaleTrackingDefaultIsNamed:
         assert "may have been merged" not in problem
         assert "moved ahead" not in problem
 
-    def test_a_remote_without_the_default_says_so(self, repo: Path, tmp_path: Path) -> None:
+    def test_a_remote_without_the_default_refuses_before_judging(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """The live default read finds no branch behind the remote's HEAD: nothing is judged."""
         _pushed_branch(repo, "feat", merge=False)
         _git(tmp_path / "remote.git", "update-ref", "-d", "refs/heads/main")
         proof = prove_remote_merged(repo, "origin", ["feat"], "main", _CONFIG)
         assert proof.tips == {}
-        problem = proof.problems["feat"]
-        assert "not merged" in problem
-        assert "origin has no `main` branch now" in problem
-        assert "`git fetch origin`" in problem
-        assert "could not be read" not in problem
+        assert "could not be read live" in proof.problems["feat"]
 
-    def test_the_shared_listing_budget_is_load_scaled_and_capped(self, repo: Path) -> None:
+    def test_the_listing_budget_is_load_scaled_and_capped(self, repo: Path) -> None:
         _pushed_branch(repo, "novel", merge=False)
         loaded = (1000.0, 1000.0, 1000.0)
         with (
             patch.object(load_scaling, "_load_averages", return_value=loaded),
             patch.object(
-                remote_branch_proof, "list_remote_refs", wraps=remote_refs.list_remote_refs
+                remote_branch_proof, "live_heads", wraps=remote_branch_proof.live_heads
             ) as spy,
         ):
             prove_remote_merged(repo, "origin", ["novel"], "main", _CONFIG)
         assert spy.call_args.kwargs["timeout"] == Timeout.GIT_REMOTE_PROOF_LISTING_MAX
 
-    def test_a_failed_live_check_adds_the_generic_caveat(self, repo: Path) -> None:
-        _pushed_branch(repo, "novel", merge=False)
-        failed = remote_refs.RemoteRefs("origin", failure="timed out")
-        with patch.object(remote_branch_proof, "list_remote_refs", return_value=failed):
-            proof = prove_remote_merged(repo, "origin", ["novel"], "main", _CONFIG)
-        assert proof.tips == {}
-        problem = proof.problems["novel"]
-        assert "not merged" in problem
-        assert "as of the last fetch" in problem
-        assert "timed out" in problem
-        assert "`git fetch origin`" in problem
-        assert "has moved" not in problem
-
     def test_an_up_to_date_unmerged_branch_carries_no_fetch_hint(self, repo: Path) -> None:
         _pushed_branch(repo, "novel", merge=False)
         proof = prove_remote_merged(repo, "origin", ["novel"], "main", _CONFIG)
         problem = proof.problems["novel"]
-        assert "not merged" in problem
+        assert "neither merged" in problem
         assert "fetch" not in problem
 
     def test_an_integration_line_merged_after_the_fetch_names_the_differing_default(
@@ -315,15 +286,13 @@ class TestStaleTrackingDefaultIsNamed:
         self._merge_on_the_remote(tmp_path, "release/1")
         proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
         assert proof.tips == {}
-        problem = proof.problems["release/1"]
-        assert "integration line not yet merged" in problem
-        assert "differs from your tracking ref" in problem
+        assert "not yet merged into the default" in proof.problems["release/1"]
 
     def test_proven_and_unproven_names_share_one_live_listing(self, repo: Path) -> None:
         tip = _pushed_branch(repo, "feat", merge=True)
         _pushed_branch(repo, "novel", merge=False)
         with patch.object(
-            remote_branch_proof, "list_remote_refs", wraps=remote_refs.list_remote_refs
+            remote_branch_proof, "live_heads", wraps=remote_branch_proof.live_heads
         ) as spy:
             proof = prove_remote_merged(repo, "origin", ["feat", "novel"], "main", _CONFIG)
         assert proof.tips == {"feat": tip}

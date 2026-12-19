@@ -62,9 +62,10 @@ class WorktreeSeedError(RuntimeError):
     creation is abandoned rather than producing a partially-seeded worktree.
     This is the FAIL FAST half of the module's contract: a *shape* error in the
     config is warned about and skipped during parsing, but a well-formed entry
-    naming a path that is absent or unsafe is a clear intention the daemon
-    cannot fulfil, and proceeding would hand back a worktree quietly missing
-    the files its agent needs.
+    naming a path that is unsafe, unreadable or cannot be placed is a clear
+    intention the daemon cannot fulfil, and proceeding would hand back a
+    worktree quietly missing the files its agent needs. An entry whose source
+    is simply absent is not an error: it is skipped and reported by name.
     """
 
 
@@ -85,6 +86,41 @@ def _entry_numbers(numbers: Iterable[int]) -> str:
     return listed or "none"
 
 
+def _locate(root: Path, relative: Path, label: str) -> tuple[bool, str | None]:
+    """Walk ``relative`` under ``root`` by lstat; return ``(absent, problem)``.
+
+    ``absent`` is True only when the first missing component is reached through
+    ancestors that all exist as directories (or links to directories inside the
+    root). Any other trouble on the way, whether an unreadable component, a file
+    used as a directory, a dangling parent link or a parent link resolving
+    outside the root, is a ``problem``: an unreadable fact keeps, so it refuses.
+    """
+    resolved_root = root.resolve()
+    current = root
+    parts = relative.parts
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            current.lstat()
+        except FileNotFoundError:
+            return True, None
+        except OSError as exc:
+            return False, f"{label!r}: cannot be inspected at the repository root ({exc.strerror})"
+        if index == len(parts) - 1:
+            break
+        if current.is_symlink():
+            if not current.exists():
+                return False, f"{label!r}: a parent directory is a link whose target does not exist"
+            if not path_is_relative_to(current.resolve(), resolved_root):
+                return (
+                    False,
+                    f"{label!r}: a parent directory link resolves outside the repository root",
+                )
+        if not current.is_dir():
+            return False, f"{label!r}: a parent path component is not a directory"
+    return False, None
+
+
 def _describe_problem(root: Path, entry: SeedEntry) -> str | None:
     """Return why ``entry`` cannot be seeded from ``root``, or ``None`` if it can."""
     candidate = Path(entry.path)
@@ -94,14 +130,17 @@ def _describe_problem(root: Path, entry: SeedEntry) -> str | None:
         return f"{entry.path!r}: must not traverse upwards with {_PARENT_TRAVERSAL!r}"
 
     source = root / candidate
+    absent, problem = _locate(root, candidate, entry.path)
+    if problem is not None:
+        return problem
+    if absent:
+        # A source that is definitely not there is skipped, never refused: one
+        # absent git-ignored file must not stop every isolated agent. The
+        # safety checks above are ahead of this return, so absence never skips
+        # validation of an unsafe path.
+        return None
     if not source.exists():
-        # An OPTIONAL entry says "seed this if it exists", which is a different
-        # intention from "seed this" and the only one that tolerates absence.
-        # The safety checks above are deliberately ahead of this return, so
-        # optional never becomes a way to skip validation — see SeedEntry.
-        if entry.optional:
-            return None
-        return f"{entry.path!r}: no such file or directory at the repository root"
+        return f"{entry.path!r}: is a link whose target does not exist"
 
     # The checks above bound where a link is WRITTEN. This bounds where it
     # POINTS: a path traversing a symlinked directory component inside the repo
@@ -114,6 +153,30 @@ def _describe_problem(root: Path, entry: SeedEntry) -> str | None:
         return f"{entry.path!r}: is neither a regular file nor a directory"
 
     return None
+
+
+def is_source_absent(root: Path, entry: SeedEntry) -> bool:
+    """Whether the source of ``entry`` is definitely not in ``root`` (path only, never read).
+
+    Only a definite not-found counts, reached through existing directory
+    ancestors that stay inside the root. A dangling link, an unreadable path, a
+    file used as a parent or a parent link that dangles or leaves the root is
+    NOT absent: it is judged (and refused) by
+    :func:`validate_seed_sources`.
+    """
+    candidate = Path(entry.path)
+    if candidate.is_absolute() or _PARENT_TRAVERSAL in candidate.parts:
+        return False
+    absent, problem = _locate(root, candidate, entry.path)
+    return absent and problem is None
+
+
+def absent_seed_entries(root: Path, entries: Iterable[SeedEntry]) -> list[SeedEntry]:
+    """The entries whose source is definitely absent from ``root``, in configured order.
+
+    These are the entries creation skips; the caller reports them by path.
+    """
+    return [entry for entry in entries if is_source_absent(root, entry)]
 
 
 #: Most paths one copy-mode directory may hold before it is refused unjudged.
@@ -258,8 +321,8 @@ def protected_copy_refusals(
     """The copy-mode refusals :func:`validate_seed_sources` would raise, one per entry.
 
     Public so ``check-worktree-seed`` reports exactly what creation refuses,
-    in the same words. An entry with a shape problem (absolute, ``..``, absent,
-    outside the root) aborts creation anyway, so it is not walked here; entries
+    in the same words. An entry with a shape problem (absolute, ``..``,
+    unreadable, outside the root) aborts creation anyway, so it is not walked here; entries
     keep their 1-based position among ``entries``.
     """
     judged = [
@@ -284,7 +347,7 @@ def validate_seed_sources(
             exists (Plan 00613 ruling Q3).
 
     Raises:
-        WorktreeSeedError: if any entry is unsafe, absent, of an unsupported
+        WorktreeSeedError: if any entry is unsafe, unreadable, of an unsupported
             type, or a copy that cannot be shown free of protected paths.
             EVERY offending entry is named in one message — reporting only
             the first would make fixing a misconfigured list an iterative
@@ -529,7 +592,12 @@ def seed_copy_is_identical(
 
 
 def _place_one(
-    root: Path, worktree: Path, entry: SeedEntry, number: int, auditor: _LinkAuditor
+    root: Path,
+    worktree: Path,
+    entry: SeedEntry,
+    number: int,
+    auditor: _LinkAuditor,
+    absent_paths: frozenset[str],
 ) -> Path | None:
     """Place one entry; its destination, or ``None`` when it was skipped."""
     source = root / entry.path
@@ -539,12 +607,22 @@ def _place_one(
         logger.debug("worktree seed: %s already exists in the worktree; left untouched", entry.path)
         return None
 
-    if entry.optional and not source.exists():
+    if entry.path in absent_paths:
+        # Judged absent at validation, so it skipped the safety checks: skip it
+        # exactly, even if the source has appeared since.
         logger.debug(
-            "worktree seed: optional entry %s is absent from the main checkout; skipped",
+            "worktree seed: entry %s was absent from the main checkout; skipped",
             entry.path,
         )
         return None
+
+    # Any other entry was validated as present; one that changed since is
+    # re-judged rather than placed on a stale verdict.
+    if is_source_absent(root, entry):
+        raise WorktreeSeedError(f"{entry.path!r}: the source disappeared after validation")
+    problem = _describe_problem(root, entry)
+    if problem is not None:
+        raise WorktreeSeedError(f"{problem} (changed after validation)")
 
     if entry.mode == SEED_MODE_SYMLINK:
         auditor.before_link(entry, number)
@@ -553,15 +631,20 @@ def _place_one(
 
 
 def seed_worktree(
-    root: Path, worktree: Path, entries: list[SeedEntry], *, audit: LinkAudit
+    root: Path,
+    worktree: Path,
+    entries: list[SeedEntry],
+    *,
+    audit: LinkAudit,
+    absent: Iterable[SeedEntry] | None = None,
 ) -> list[Path]:
     """Place each entry into ``worktree``, skipping destinations already present.
 
-    Call :func:`validate_seed_sources` first — this function assumes its
-    entries are already known to be safe. "Present" is the one thing it does
-    NOT assume: validation passes an absent ``optional`` entry, so placement
-    has to skip the same entry rather than dying on it. Splitting that
-    judgement across the two functions is how the pair would fall out of step.
+    Call :func:`validate_seed_sources` first and compute ``absent`` ONCE with
+    :func:`absent_seed_entries` before it. Validation passes an absent entry
+    without its safety checks, so placement skips exactly that set, even if a
+    source has appeared since, and refuses any other entry that has vanished or
+    changed since validation.
 
     An existing destination is never overwritten. The check tests
     ``is_symlink()`` before ``exists()`` because ``exists()`` follows links and
@@ -575,6 +658,8 @@ def seed_worktree(
         entries: The entries to place, in configured order.
         audit: How each link to a protected source is recorded. Required, so
             no caller can place a protected link unaudited (Plan 00613 Task 2.2).
+        absent: The entries found absent before validation, skipped exactly.
+            When omitted it is computed here, at the start of placement.
 
     Returns:
         The destinations actually created, in the order placed. A skipped
@@ -588,11 +673,15 @@ def seed_worktree(
             error's ``placed``.
     """
     auditor = _LinkAuditor(root, worktree, audit)
+    absent_paths = frozenset(
+        entry.path
+        for entry in (absent if absent is not None else absent_seed_entries(root, entries))
+    )
     placed: list[Path] = []
     placed_numbers: list[int] = []
     for number, entry in enumerate(entries, start=1):
         try:
-            dest = _place_one(root, worktree, entry, number, auditor)
+            dest = _place_one(root, worktree, entry, number, auditor, absent_paths)
         except (OSError, WorktreeSeedError) as exc:
             cause = (
                 f"{type(exc).__name__}: {exc.strerror or 'error'}"

@@ -9,7 +9,6 @@ import pytest
 from claude_code_hooks_daemon.utils.regenerable_paths import (
     DEFAULT_REGENERABLE_STORES,
     NEVER_REGENERABLE,
-    SELF_INSTALL_RUNTIME_STORES,
     is_regenerable,
     lock_regenerated_dirs,
     never_regenerable_violations,
@@ -63,6 +62,9 @@ class TestDefaults:
             "untracked/",
             "secret.env",
             "untracked/qa",
+            "untracked/screen-build",
+            "untracked/screen-build-old/",
+            "untracked/contract_staleness_cache.json",
             "untracked/lsp-venv",
             "src/x.egg-info",
             ".claude/settings.local.json",
@@ -76,33 +78,22 @@ class TestDefaults:
         assert never_regenerable_violations(DEFAULT_REGENERABLE_STORES) == []
 
 
-class TestSelfInstallRuntimeStores:
-    """N880: the stores a worktree's own hooks write into its ``untracked/`` are rebuilt."""
+class TestDaemonRuntimeStores:
+    """The daemon's runtime stores under ``untracked/`` are not default-regenerable."""
 
     @pytest.mark.parametrize(
         "entry",
         [
             "untracked/cache-sidecar/",
-            "untracked/cache-sidecar/session-1/agent.json",
             "untracked/stop-events.jsonl",
             "untracked/thread-registry/",
-            "untracked/thread-registry/session-1.json",
+            "untracked/screen-build/",
         ],
-    )
-    def test_daemon_runtime_stores_are_regenerable_in_self_install(self, entry: str) -> None:
-        assert is_regenerable(entry, SELF_INSTALL_RUNTIME_STORES) is True
-
-    @pytest.mark.parametrize(
-        "entry",
-        ["untracked/cache-sidecar/", "untracked/stop-events.jsonl", "untracked/thread-registry/"],
     )
     def test_they_are_not_defaults_because_a_client_keeps_them_elsewhere(self, entry: str) -> None:
         # Writers use ProjectContext.daemon_untracked_dir(): <project>/untracked/ only in
         # self-install mode, .claude/hooks-daemon/untracked/ in a client.
         assert is_regenerable(entry, DEFAULT_REGENERABLE_STORES) is False
-
-    def test_runtime_stores_never_cover_scratch(self) -> None:
-        assert never_regenerable_violations(SELF_INSTALL_RUNTIME_STORES) == []
 
 
 class TestPatterns:

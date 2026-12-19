@@ -446,7 +446,6 @@ handlers:
       enabled: true            # and pushes of direct commits to main (Plan 00207, issue #629)
       priority: 19
       options:
-        mode: block             # Block ancestry-severing merges (use --no-ff / gh pr merge --merge)
         allow_direct_commits: false  # Switch on only with the owner's approval for this repository
 
     merge_to_main_approval: # A human approves the parent-to-main merge when
@@ -468,6 +467,10 @@ handlers:
       priority: 21            # Silent with no team seat or a null duty; only duty host arms it.
       options:
         mode: advise           # off | advise | block (promote to block when ruled)
+
+    seat_terminal_wait_guard:  # A teamchat seat cannot enter plan mode: nobody watches its
+      enabled: true             # terminal (GitHub #843). On by default; listed as every handler is.
+      priority: 21
 
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
@@ -818,6 +821,10 @@ handlers:
     installed_plugin_edit_advisor:  # Advises when a write lands in an installed Claude Code plugin (Plan 00468 G16)
       enabled: true
       priority: 42
+
+    detached_head_commit_guard:  # Refuses git commit on a detached HEAD, except during a rebase, cherry-pick, revert, bisect or merge (Plan 00665)
+      enabled: true
+      priority: 20
 
     branch_reject_dispatch_gate:  # Admits a branch-reject reviewer only on the daemon's exact prompt (Plan 00620)
       enabled: true
@@ -1486,6 +1493,10 @@ handlers:
       enabled: true
       priority: 10
 
+    seat_permission_prompt_guard:  # A teamchat seat's permission prompt is denied with a bus route:
+      enabled: true                 # nobody watches its terminal (GitHub #843). On by default.
+      priority: 20
+
   # Notification handlers. `notification_logger` was removed in Plan 00237 (it wrote
   # a JSONL nothing ever read); the one handler now records what limit_rebrief acts on.
   notification:
@@ -1705,6 +1716,9 @@ plugins:
 # Branch hygiene (Plan 00558). Dogfood: a branch merged into main is deleted
 # after the merge, with its `git branch <name> <sha>` restore line printed.
 branches:
+  # Owner ruling Q33 (2026-12-16): a fix merged into a release batch branch counts as
+  # finished, so release/* is a merge target, not open work.
+  integration_lines: ["release/*"]
   cleanup_after_merge:
     mode: act
   parked:

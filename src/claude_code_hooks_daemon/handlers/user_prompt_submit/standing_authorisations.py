@@ -69,6 +69,7 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.worktree_reaping import RM_PATH_LIMIT
 from claude_code_hooks_daemon.handlers.utils.bounded_fifo_map import BoundedFifoMap
 from claude_code_hooks_daemon.utils import ccy_supervisor
 from claude_code_hooks_daemon.utils.automated_prompt import is_automated_prompt
@@ -158,7 +159,10 @@ _SCRATCH_EXPIRED_CLEANUP_TEXT: Final[str] = (
     "scratch is pre-requested here: you may run `"
     f"{_SCRATCH_STEP_COMMAND}` to remove the scratch entries the sweep finds "
     "due, without asking each time. That housekeeping step is the only route "
-    "this covers: do not use `rm` or any other command to remove scratch. The "
+    "this covers for expired entries in general. You may remove your own scratch "
+    "files yourself with `rm`, as a separate command once nothing reads them or "
+    "chained after the command that consumed them (`... && rm file`), at most "
+    f"{RM_PATH_LIMIT} paths per `rm`. The "
     "step permanently deletes every entry it removes, with no archive and "
     "nothing to restore (one event line per entry goes to "
     "untracked/scratch-disposal-events.jsonl), and removes empty old session "
@@ -167,8 +171,8 @@ _SCRATCH_EXPIRED_CLEANUP_TEXT: Final[str] = (
     "means a process has its working directory inside it or a recorded "
     "background command names it, so an old, quiet session directory can be "
     "deleted even while its owner is still running elsewhere. Never remove "
-    "scratch yourself. Report what it removed (the counts and entry names it "
-    "printed) in your next message. "
+    "another seat's scratch, or an entry you did not write. Report what the "
+    "step removed (the counts and entry names it printed) in your next message. "
     f"This request is recorded in {_CONFIG_LOCATION}, where it can be read "
     "and withdrawn."
 )

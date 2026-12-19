@@ -12,11 +12,13 @@ real repository, a real bare remote and a real linked worktree.
 from __future__ import annotations
 
 import argparse
+import time
 from pathlib import Path
 
 import pytest
 from tests.support.scratch_tree import ScratchTree, build_git_project, commit_file, git
 
+from claude_code_hooks_daemon.core import merged_worktree_disposal
 from claude_code_hooks_daemon.core.worktree_reaping import proof_base_ref
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
@@ -31,6 +33,8 @@ def _git_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("GIT_COMMITTER_NAME", "Test Author")
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
     monkeypatch.setenv("HOME", str(tmp_path))
+    # Plan 00665 O10: scratch is disposed of only past its TTL, so the clock moves forward.
+    monkeypatch.setattr(merged_worktree_disposal, "_now", lambda: time.time() + 48 * 3600)
 
 
 @pytest.fixture
@@ -55,7 +59,7 @@ def _worktree(tree: ScratchTree) -> Path:
 
 
 def _write_scratch(tree: ScratchTree) -> None:
-    note = _worktree(tree) / "untracked" / "scratch" / "notes.md"
+    note = _worktree(tree) / "untracked" / "scratch" / "notes.log"
     note.parent.mkdir(parents=True)
     note.write_text("notes\n", encoding="utf-8")
 
@@ -88,19 +92,20 @@ def _branch_exists(tree: ScratchTree) -> bool:
 
 
 class TestPatchEquivalentBranch:
-    def test_a_cherry_picked_branch_with_scratch_is_disposed_and_reaped(
+    def test_a_cherry_picked_branch_with_scratch_is_kept_not_disposed(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
+        """Disposal needs the tip itself merged into the remote default (Plan 00665 O10)."""
         _cherry_pick_onto_main(tree)
         _write_scratch(tree)
 
         rc = _reap(tree)
 
         out = capsys.readouterr().out
-        assert rc == 0, out
-        assert not _worktree(tree).exists(), out
-        assert not _branch_exists(tree), out
-        assert "permanent" in out, out
+        assert rc == 1, out
+        assert (_worktree(tree) / "untracked" / "scratch" / "notes.log").exists(), out
+        assert _branch_exists(tree), out
+        assert "not proven merged" in out, out
 
     def test_one_patch_not_upstream_keeps_the_worktree(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
@@ -114,25 +119,24 @@ class TestPatchEquivalentBranch:
         out = capsys.readouterr().out
         assert rc == 1, out
         assert _worktree(tree).exists()
-        assert (_worktree(tree) / "untracked" / "scratch" / "notes.md").exists()
+        assert (_worktree(tree) / "untracked" / "scratch" / "notes.log").exists()
         assert _branch_exists(tree)
         assert "KEEP" in out
 
 
 class TestRemoteHeldBranch:
-    def test_a_tip_another_remote_branch_holds_is_archived_and_reaped(
+    def test_a_tip_another_remote_branch_holds_is_not_merged_and_is_kept(
         self, tree: ScratchTree, capsys: pytest.CaptureFixture[str]
     ) -> None:
         git(_main(tree), "push", "-q", "origin", f"{_NAME}:refs/heads/ci/token-failover")
         git(_main(tree), "fetch", "-q", "origin")
         _write_scratch(tree)
 
-        rc = _reap(tree)
+        _reap(tree)
 
         out = capsys.readouterr().out
-        assert rc == 0, out
-        assert not _worktree(tree).exists(), out
-        assert not _branch_exists(tree), out
+        assert _worktree(tree).exists(), out
+        assert _branch_exists(tree), out
         assert "ci/token-failover" in git(_main(tree), "ls-remote", "origin")
 
 

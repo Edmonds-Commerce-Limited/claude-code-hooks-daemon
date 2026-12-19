@@ -73,12 +73,22 @@
     {
       "id": "G1-08",
       "group": "G1",
-      "statement": "User-scope instructions live at ~/.claude/CLAUDE.md and apply to all projects.",
+      "statement": "User-scope instructions live at ~/.claude/CLAUDE.md, or at CLAUDE.md in the directory CLAUDE_CONFIG_DIR names, and apply to all projects.",
       "anchor": {
         "heading": "choose-where-to-put-claude-md-files",
-        "quote": "`~/.claude/CLAUDE.md` | Personal preferences for all projects"
+        "quote": "`~/.claude/CLAUDE.md`, or `CLAUDE.md` in the directory you set as [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars#variables) | Personal preferences for all projects"
       },
       "min_claude_code_version": null
+    },
+    {
+      "id": "G1-09",
+      "group": "G1",
+      "statement": "With CLAUDE_CONFIG_DIR set, instruction files in ~/.claude can stop loading; importing ~/.claude/CLAUDE.md from $CLAUDE_CONFIG_DIR/CLAUDE.md keeps that file loading.",
+      "anchor": {
+        "heading": "claude-isn-t-following-my-claude-md",
+        "quote": "instruction files in `~/.claude` can stop loading in v2.1.347 or later. To keep your existing `CLAUDE.md` file loading, add `@~/.claude/CLAUDE.md` to `$CLAUDE_CONFIG_DIR/CLAUDE.md`."
+      },
+      "min_claude_code_version": "2.1.347"
     },
     {
       "id": "G2-01",
@@ -127,6 +137,16 @@
       "anchor": {
         "heading": "import-additional-files",
         "quote": "An import in a project-level memory file is external when its path resolves outside your working directory"
+      },
+      "min_claude_code_version": null
+    },
+    {
+      "id": "G2-07",
+      "group": "G2",
+      "statement": "On Windows an import path written with backslashes is not loaded; forward slashes are required.",
+      "anchor": {
+        "heading": "import-additional-files",
+        "quote": "If you separate folders with backslashes, the file isn't loaded."
       },
       "min_claude_code_version": null
     },
@@ -231,6 +251,16 @@
       "min_claude_code_version": null
     },
     {
+      "id": "G3-10",
+      "group": "G3",
+      "statement": "With CLAUDE_CONFIG_DIR set, user-level rules live in $CLAUDE_CONFIG_DIR/rules/ instead of ~/.claude/rules/; a symlink from that folder to ~/.claude/rules keeps existing rules in use.",
+      "anchor": {
+        "heading": "user-level-rules",
+        "quote": "keep them in the `$CLAUDE_CONFIG_DIR/rules/` folder instead."
+      },
+      "min_claude_code_version": null
+    },
+    {
       "id": "G4-01",
       "group": "G4",
       "statement": "The size target is under 200 lines per CLAUDE.md file; longer files consume more context and reduce adherence.",
@@ -243,10 +273,10 @@
     {
       "id": "G4-02",
       "group": "G4",
-      "statement": "Files within the length that together pass a combined limit at session start draw a warning; each CLAUDE.md, rules file and @path import counts as a separate file.",
+      "statement": "Files each under the per-file warning size that together pass a combined limit draw a warning; a CLAUDE.md, rules file or @path import that loads at session start is judged as its own file.",
       "anchor": {
         "heading": "my-claude-md-is-too-large",
-        "quote": "Each CLAUDE.md, rules file, and `@path` import counts as a separate file."
+        "quote": "You also see a warning when files under that size add up past a combined limit."
       },
       "min_claude_code_version": null
     },

@@ -30,7 +30,6 @@ from unittest.mock import patch
 import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
-from claude_code_hooks_daemon.core import remote_branch_proof
 from claude_code_hooks_daemon.daemon import branch_safety
 from claude_code_hooks_daemon.daemon.branch_safety import (
     REFUSAL_CURRENT_BRANCH,
@@ -38,17 +37,13 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     REFUSAL_PROTECTED,
     REFUSAL_UNMERGED_LINE,
     REFUSAL_WORKTREE,
-    TIER_CONTENT_PRESERVED,
     TIER_MERGED,
     TIER_MERGED_NOT_IN_HEAD,
     TIER_MERGED_UNPUSHED,
-    TIER_PATCH_EQUIVALENT,
     TIER_UNPROVEN,
     classify_branch,
-    delete_argv_for_tier,
     delete_branches,
 )
-from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -177,6 +172,8 @@ def _merged_but_ahead_of_its_upstream(repo: Path, remote: Path, name: str) -> No
     _commit(repo, f"{name}.txt", f"{name}\nsecond, unpushed\n", "Second commit, never pushed")
     _git(repo, "checkout", "main")
     _git(repo, "merge", "--no-ff", "-m", f"Merge {name}", name)
+    # With a remote configured the default is proven only through its tracking ref.
+    _git(repo, "push", "--quiet", "origin", "main")
 
 
 class TestBlockingPreconditions:
@@ -219,8 +216,8 @@ class TestProofTiers:
         _merged_branch(repo, "feature")
         assert classify_branch(repo, "feature").tier == TIER_MERGED
 
-    def test_patch_equivalent_branch_is_proven_without_ancestry(self, repo: Path) -> None:
-        """The post-rewrite shape: same diff, different sha, not an ancestor."""
+    def test_patch_equivalent_branch_is_unproven_without_ancestry(self, repo: Path) -> None:
+        """The post-rewrite shape (same diff, different sha) is no longer a proof tier."""
         _git(repo, "checkout", "-b", "feature")
         _commit(repo, "shared.txt", "shared\n", "Add shared on branch")
         _git(repo, "checkout", "main")
@@ -228,8 +225,8 @@ class TestProofTiers:
         _git(repo, "commit", "--amend", "-m", "Add shared, reworded on main")
 
         result = classify_branch(repo, "feature")
-        assert result.tier == TIER_PATCH_EQUIVALENT
-        assert result.is_safe is True
+        assert result.tier == TIER_UNPROVEN
+        assert result.is_safe is False
 
     def test_branch_with_novel_content_is_unproven(self, repo: Path) -> None:
         _unproven_branch(repo, "novel")
@@ -308,18 +305,20 @@ class TestContentPreservedTier:
         _git(repo, "checkout", "main")
         _commit(repo, "later.txt", "later\n", "Diverge so the branch is no ancestor")
 
-    def test_a_squash_merged_branch_is_content_preserved(self, repo: Path) -> None:
+    def test_a_squash_merged_branch_is_unproven(self, repo: Path) -> None:
+        """No content tier: a squash is not an ancestor, so nothing proves it."""
         self._squash_merged_branch(repo, "sq")
         result = classify_branch(repo, "sq")
-        assert result.tier == TIER_CONTENT_PRESERVED
-        assert result.is_safe is True
+        assert result.tier == TIER_UNPROVEN
+        assert result.is_safe is False
         assert result.unique_commits > 0
 
-    def test_content_preserved_branch_deletes_without_flags(self, repo: Path) -> None:
+    def test_a_squash_merged_branch_is_not_deleted(self, repo: Path) -> None:
         self._squash_merged_branch(repo, "sq")
         report = delete_branches(repo, ["sq"])
-        assert report.refused is False
-        assert report.deleted == ("sq",)
+        assert report.refused is True
+        assert report.deleted == ()
+        assert "sq" in _local_branches(repo)
 
     def test_known_bytes_at_a_path_main_never_held_are_unproven(self, repo: Path) -> None:
         self._branch_duplicating_main_content(repo, "dup")
@@ -355,18 +354,14 @@ class TestDeletion:
         assert report.refused is False
         assert report.deleted == ("done",)
         assert "done" not in _local_branches(repo)
-        assert report.restore_commands == (f"git branch done {tip}",)
-
-    def test_the_restore_line_really_restores_the_branch(self, repo: Path) -> None:
-        _merged_branch(repo, "done")
-        tip = _git(repo, "rev-parse", "refs/heads/done").strip()
-        delete_branches(repo, ["done"])
-        _git(repo, "branch", "done", tip)
-        assert _git(repo, "rev-parse", "refs/heads/done").strip() == tip
+        assert report.restore_commands == ()
+        assert report.report_lines == (f"done at {tip[:12]}, held by main",)
 
     def test_a_dry_run_reports_no_restore_command(self, repo: Path) -> None:
         _merged_branch(repo, "done")
-        assert delete_branches(repo, ["done"], dry_run=True).restore_commands == ()
+        report = delete_branches(repo, ["done"], dry_run=True)
+        assert report.restore_commands == ()
+        assert report.report_lines == ()
 
     def test_one_unproven_branch_blocks_the_whole_batch(self, repo: Path) -> None:
         _merged_branch(repo, "safe-one")
@@ -400,22 +395,11 @@ class TestDeletion:
         assert report.classifications[0].tier == TIER_MERGED
 
 
-class TestPrefersGitsOwnCheck:
-    """Plain ``-d`` is battle-tested; our proof is not. Use ours only when
-    git's cannot do the job at all."""
+class TestEveryDeleteIsConditionalOnTheProvenTip:
+    """No route runs ``branch -D``: the delete is a compare-and-delete on the proven commit."""
 
-    def test_merged_tier_uses_the_safe_delete_not_force(self) -> None:
-        assert delete_argv_for_tier(TIER_MERGED) == ("branch", "--delete")
-
-    @pytest.mark.parametrize("tier", [TIER_PATCH_EQUIVALENT, TIER_CONTENT_PRESERVED, TIER_UNPROVEN])
-    def test_tiers_git_cannot_verify_must_force(self, tier: str) -> None:
-        """A rewrite or squash merge severs ancestry, so git always calls these
-        unmerged and the safe delete cannot succeed."""
-        assert delete_argv_for_tier(tier) == ("branch", "--delete", "--force")
-
-    def test_a_merged_deletion_really_goes_through_gits_own_check(self, repo: Path) -> None:
-        """End-to-end: if our ancestry proof were wrong, git would refuse and
-        this would raise rather than silently destroying the branch."""
+    def test_a_merged_deletion_is_made_by_the_conditional_executor(self, repo: Path) -> None:
+        """End-to-end through :func:`delete_local_branch`."""
         _merged_branch(repo, "done")
         report = delete_branches(repo, ["done"])
         assert report.deleted == ("done",)
@@ -512,7 +496,6 @@ class TestMergedButAheadOfItsOwnUpstream:
         _merged_branch(repo, "ordinary")
 
         assert classify_branch(repo, "ordinary").tier == TIER_MERGED
-        assert delete_argv_for_tier(TIER_MERGED) == ("branch", "--delete")
 
     def test_a_branch_level_with_its_upstream_is_still_plain_merged(
         self, repo: Path, remote: Path
@@ -524,6 +507,7 @@ class TestMergedButAheadOfItsOwnUpstream:
         _git(repo, "push", "--quiet", "--set-upstream", "origin", "level")
         _git(repo, "checkout", "main")
         _git(repo, "merge", "--ff-only", "level")
+        _git(repo, "push", "--quiet", "origin", "main")
 
         assert classify_branch(repo, "level").tier == TIER_MERGED
 
@@ -547,20 +531,18 @@ class TestARefusalCarriesItsDiagnosis:
         """A peer advances a branch between classification and its delete."""
         for name in ("first", "victim"):
             _merged_branch(repo, name)
-        real_argv = branch_safety.delete_argv_for_tier
-        advanced = {"done": False}
+        real_delete = branch_safety.delete_local_branch
 
-        def advance_victim_once(tier: str | None) -> tuple[str, ...]:
-            # Called inside the loop immediately before each delete — exactly the
-            # window a parallel agent in this checkout occupies.
-            if not advanced["done"]:
-                advanced["done"] = True
+        def advance_victim(repo_arg: Path, name: str, proven_oid: str) -> str | None:
+            # Called immediately before each delete: exactly the window a parallel
+            # agent in this checkout occupies, after the early tip re-check.
+            if name == "victim":
                 _git(repo, "checkout", "victim")
                 _commit(repo, "peer.txt", "peer work\n", "A peer's unmerged commit")
                 _git(repo, "checkout", "main")
-            return real_argv(tier)
+            return real_delete(repo_arg, name, proven_oid)
 
-        with patch.object(branch_safety, "delete_argv_for_tier", advance_victim_once):
+        with patch.object(branch_safety, "delete_local_branch", advance_victim):
             report = delete_branches(repo, ["first", "victim"])
 
         assert report.deleted == ("first",), "the untouched branch must still go"
@@ -765,10 +747,10 @@ class TestMergedWhileHeadIsElsewhere:
         _git(repo, "push", "--quiet", "--set-upstream", "origin", "level")
         _git(repo, "checkout", "main")
         _git(repo, "merge", "--no-ff", "-m", "Merge level", "level")
+        _git(repo, "push", "--quiet", "origin", "main")
         _git(repo, "checkout", "-b", "elsewhere", "HEAD~1")
 
         assert classify_branch(repo, "level").tier == TIER_MERGED
-        assert delete_argv_for_tier(TIER_MERGED) == ("branch", "--delete")
 
     def test_the_common_case_is_untouched(self, repo: Path) -> None:
         """HEAD on the protected ref must still delegate to git's safe delete."""
@@ -821,19 +803,25 @@ class TestAGitRefusalMidBatchIsReportedNotRaised:
     accurately". Previously the refusal raised out of the loop, past a CLI that
     caught only ``ValueError``, and reached the user as a stack trace.
 
-    The refusal here is provoked with REAL git rather than a mock: patching
-    ``delete_argv_for_tier`` back to the safe delete for a merged-unpushed branch
-    reproduces exactly the pre-fix argv, and git refuses it for its own reasons.
+    The executor's refusal is stubbed for ``shipped`` only: the report must carry the
+    executor's own words and leave the branch alone.
     """
 
     @staticmethod
     def _force_the_safe_delete() -> Any:
-        """Make the engine use the argv git will refuse, as it did before."""
-        return patch.object(
-            branch_safety, "delete_argv_for_tier", lambda _tier: ("branch", "--delete")
-        )
+        """Make the executor refuse ``shipped`` and delete every other branch for real."""
+        real = branch_safety.delete_local_branch
 
-    def test_the_refusal_is_reported_with_gits_own_words(self, repo: Path, remote: Path) -> None:
+        def refuse_shipped(repo: Path, name: str, proven_oid: str) -> str | None:
+            if name == "shipped":
+                return "shipped was not deleted: the ref moved"
+            return real(repo, name, proven_oid)
+
+        return patch.object(branch_safety, "delete_local_branch", refuse_shipped)
+
+    def test_the_refusal_is_reported_with_the_executors_own_words(
+        self, repo: Path, remote: Path
+    ) -> None:
         _merged_but_ahead_of_its_upstream(repo, remote, "shipped")
 
         with self._force_the_safe_delete():
@@ -842,7 +830,7 @@ class TestAGitRefusalMidBatchIsReportedNotRaised:
         assert report.refused is True
         assert report.deleted == ()
         assert "shipped" in _local_branches(repo), "a refused delete must change nothing"
-        assert any("not yet merged to" in blocker for blocker in report.blockers), report.blockers
+        assert any("the ref moved" in blocker for blocker in report.blockers), report.blockers
 
     def test_the_blocker_names_the_tier_that_was_proven(self, repo: Path, remote: Path) -> None:
         """Without the tier the message says only that git said no."""
@@ -1207,15 +1195,15 @@ class TestASameNamedTagCannotHijackTheProof:
         assert "doomed" in _local_branches(repo)
         assert _git(repo, "cat-file", "-t", "refs/heads/doomed:only-here.txt").strip() == "blob"
 
-    def test_the_restore_line_names_the_branch_tip_not_the_tag(self, repo: Path) -> None:
-        """A restore line for the tag's sha would recreate the wrong commit."""
+    def test_the_report_line_names_the_branch_tip_not_the_tag(self, repo: Path) -> None:
+        """A report line for the tag's sha would name the wrong commit."""
         _merged_branch(repo, "kept")
         branch_tip = _git(repo, "rev-parse", "refs/heads/kept").strip()
         _git(repo, "tag", "kept", "main")
 
         report = delete_branches(repo, ["kept"])
 
-        assert report.restore_commands == (f"git branch kept {branch_tip}",)
+        assert report.report_lines == (f"kept at {branch_tip[:12]}, held by main",)
 
     def test_a_peer_that_deletes_the_branch_is_handled_too(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1295,17 +1283,6 @@ class TestPatchEquivalenceFailsClosed:
         assert result.tier == TIER_UNPROVEN
         assert result.is_safe is False
 
-    def test_a_failed_merge_listing_is_not_patch_equivalent(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _git(repo, "checkout", "-b", "picked")
-        _commit(repo, "picked.txt", "picked\n", "Pick me")
-        _git(repo, "checkout", "main")
-        _git(repo, "cherry-pick", "picked")
-        _commit(repo, "picked.txt", "moved on\n", "Main moves the file on")
-        _fail_git_subcommand(monkeypatch, "rev-list")
-        assert classify_branch(repo, "picked").tier != TIER_PATCH_EQUIVALENT
-
     def test_an_evil_merge_is_not_patch_equivalent(self, repo: Path) -> None:
         _evil_merge_branch(repo, "evil", evil=True)
         result = classify_branch(repo, "evil")
@@ -1318,10 +1295,10 @@ class TestPatchEquivalenceFailsClosed:
         assert report.refused is True
         assert "evil" in _local_branches(repo)
 
-    def test_a_clean_merge_falls_through_to_content_preserved(self, repo: Path) -> None:
-        """A merge is never patch-equivalent, but every byte is in main, so it is provable."""
+    def test_a_clean_merge_that_is_not_an_ancestor_is_unproven(self, repo: Path) -> None:
+        """A merge is never patch-equivalent, and no content tier proves it either."""
         _evil_merge_branch(repo, "clean", evil=False)
-        assert classify_branch(repo, "clean").tier == TIER_CONTENT_PRESERVED
+        assert classify_branch(repo, "clean").tier == TIER_UNPROVEN
 
 
 class TestIntegrationLineTargets:
@@ -1346,23 +1323,27 @@ class TestIntegrationLineTargets:
         self._line_with(repo, "feat")
         assert classify_branch(repo, "feat").tier == TIER_UNPROVEN
 
-    def test_merged_into_a_line_is_proven(self, repo: Path) -> None:
+    def test_merged_only_into_a_line_is_unproven_even_with_line_targets(self, repo: Path) -> None:
+        """Only the default (or a live remote holder) proves: a local line never does."""
         self._line_with(repo, "feat")
         result = classify_branch(repo, "feat", targets=("main", "release/x"))
-        assert result.tier in (TIER_MERGED, TIER_MERGED_NOT_IN_HEAD)
-        assert result.is_safe is True
-        assert result.proven_against == "refs/heads/release/x"
+        assert result.tier == TIER_UNPROVEN
+        assert result.is_safe is False
 
-    def test_patch_equivalent_to_a_line_is_proven(self, repo: Path) -> None:
+    def test_patch_equivalent_to_a_line_is_unproven(self, repo: Path) -> None:
         self._line_with(repo, "feat", cherry_pick=True)
         result = classify_branch(repo, "feat", targets=("main", "release/x"))
-        assert result.tier == TIER_PATCH_EQUIVALENT
-        assert result.proven_against == "refs/heads/release/x"
+        assert result.tier == TIER_UNPROVEN
+        assert result.is_safe is False
+        assert result.proven_against == ""
 
-    def test_delete_branches_accepts_targets(self, repo: Path) -> None:
+    def test_delete_branches_with_targets_keeps_a_branch_merged_only_into_a_line(
+        self, repo: Path
+    ) -> None:
         self._line_with(repo, "feat")
         report = delete_branches(repo, ["feat"], targets=("main", "release/x"))
-        assert report.deleted == ("feat",)
+        assert report.deleted == ()
+        assert "feat" in _local_branches(repo)
 
     def test_targets_default_to_the_protected_ref(self, repo: Path) -> None:
         _merged_branch(repo, "feature")
@@ -1375,12 +1356,12 @@ class TestIntegrationLineTargets:
         with pytest.raises(ValueError, match="target"):
             classify_branch(repo, "feature", targets=())
 
-    def test_an_empty_line_target_list_refuses_the_line(self, repo: Path) -> None:
-        """No default ref to prove against means no integration line is deletable."""
-        _merged_branch(repo, "line-y")
-        result = classify_branch(
-            repo, "line-y", protected_ref="main", line_names=["line-*"], line_targets=[]
-        )
+    def test_a_line_not_merged_into_the_default_is_refused(self, repo: Path) -> None:
+        """An integration line is deletable only once the default holds it."""
+        _git(repo, "checkout", "-b", "line-y")
+        _commit(repo, "line-y.txt", "y\n", "Add line-y")
+        _git(repo, "checkout", "main")
+        result = classify_branch(repo, "line-y", protected_ref="main", line_names=["line-*"])
         assert result.refusal == REFUSAL_UNMERGED_LINE
 
     def test_absent_line_targets_fall_back_to_the_protected_ref(self, repo: Path) -> None:
@@ -1403,19 +1384,38 @@ class TestCleanupKeywords:
         assert result.refusal is None
         assert result.tier == TIER_MERGED
 
+    def test_ignore_worktree_is_refused_for_a_real_delete(self, repo: Path) -> None:
+        _merged_branch(repo, "wt-branch")
+        worktree = repo.parent / "wt"
+        _git(repo, "worktree", "add", str(worktree), "wt-branch")
+        with pytest.raises(ValueError, match="dry run only"):
+            delete_branches(repo, ["wt-branch"], ignore_worktree=True, dry_run=False)
+        assert _git(repo, "for-each-ref", "refs/heads/wt-branch").strip()
+
+    def test_a_held_branch_is_not_deleted_and_the_refusal_names_the_worktree(
+        self, repo: Path
+    ) -> None:
+        _merged_branch(repo, "wt-branch")
+        worktree = repo.parent / "wt"
+        _git(repo, "worktree", "add", str(worktree), "wt-branch")
+        report = delete_branches(repo, ["wt-branch"])
+        assert report.refused
+        assert "wt-branch" not in report.deleted
+        assert str(worktree) in "".join(report.blockers)
+        assert _git(repo, "for-each-ref", "refs/heads/wt-branch").strip()
+
     def test_ignore_worktree_never_skips_the_current_branch_refusal(self, repo: Path) -> None:
         assert classify_branch(repo, "main", ignore_worktree=True).refusal == (
             REFUSAL_CURRENT_BRANCH
         )
 
-    def test_without_the_content_tier_a_content_preserved_branch_is_unproven(
-        self, repo: Path
-    ) -> None:
-        TestContentPreservedTier._squash_merged_branch(repo, "dup")
-        assert classify_branch(repo, "dup").tier == TIER_CONTENT_PRESERVED
-        result = classify_branch(repo, "dup", content_tier=False)
+    def test_without_the_content_tier_the_blob_walk_is_skipped(self, repo: Path) -> None:
+        """content_tier=False drops only the evidence; both runs stay unproven."""
+        _unproven_branch(repo, "novel")
+        assert "novel-only.txt" in classify_branch(repo, "novel").content_unique_paths
+        result = classify_branch(repo, "novel", content_tier=False)
         assert result.tier == TIER_UNPROVEN
-        assert "content tier was not run" in result.detail
+        assert result.content_unique_paths == ()
 
     def test_without_the_content_tier_merged_is_still_proven(self, repo: Path) -> None:
         _merged_branch(repo, "feature")
@@ -1483,77 +1483,9 @@ class TestTheContentTierNeedsTheNetChange:
         assert report.deleted == ()
         assert _git(repo, "rev-parse", "refs/heads/feat").strip() == tip
 
-    def test_a_squash_that_main_reverted_later_is_still_proven(self, repo: Path) -> None:
-        """Once a commit on main held the change, it is in main's history for good."""
+    def test_a_squash_that_main_reverted_later_is_unproven(self, repo: Path) -> None:
+        """A squash is no ancestor, however main's history has moved since."""
         TestContentPreservedTier._squash_merged_branch(repo, "sq")
         _git(repo, "rm", "-q", "sq-one.txt")
         _git(repo, "commit", "-m", "Main drops one file again")
-        assert classify_branch(repo, "sq").tier == TIER_CONTENT_PRESERVED
-
-    def test_a_failed_net_change_check_is_unproven(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        TestContentPreservedTier._squash_merged_branch(repo, "sq")
-        real = remote_branch_proof.run_git
-
-        def failing(directory: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            if "diff" in args:
-                return subprocess.CompletedProcess(list(args), 128, "", "fatal: simulated")
-            return real(directory, *args, **kwargs)
-
-        monkeypatch.setattr(remote_branch_proof, "run_git", failing)
-        result = classify_branch(repo, "sq")
-        assert result.tier == TIER_UNPROVEN
-        assert "net change" in result.detail
-        assert delete_branches(repo, ["sq"]).deleted == ()
-
-    def test_a_timed_out_net_change_check_is_unproven(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        TestContentPreservedTier._squash_merged_branch(repo, "sq")
-        real = remote_branch_proof.run_git
-
-        def slow(directory: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            if "merge-base" in args and "--is-ancestor" not in args:
-                return subprocess.CompletedProcess(list(args), GIT_TIMED_OUT, "", "timed out")
-            return real(directory, *args, **kwargs)
-
-        monkeypatch.setattr(remote_branch_proof, "run_git", slow)
         assert classify_branch(repo, "sq").tier == TIER_UNPROVEN
-
-    def test_the_net_change_never_overrides_unique_bytes(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Differential: the new proof only ever narrows the old one, never widens it."""
-        _unproven_branch(repo, "novel")
-        monkeypatch.setattr(remote_branch_proof, "holds_net_change", lambda *_a, **_k: True)
-        result = classify_branch(repo, "novel")
-        assert result.tier == TIER_UNPROVEN
-        assert "novel-only.txt" in result.content_unique_paths
-
-    def test_the_net_change_proof_runs_on_the_load_scaled_git_budget(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Every git call of the proof uses the budget the rest of branch_safety uses."""
-        TestContentPreservedTier._squash_merged_branch(repo, "sq")
-        budget = 123.5
-        monkeypatch.setattr(branch_safety, "scaled_timeout", lambda *_a, **_k: budget)
-        real = remote_branch_proof.run_git
-        seen: list[object] = []
-
-        def recording(
-            directory: Path, *args: str, **kwargs: Any
-        ) -> subprocess.CompletedProcess[str]:
-            seen.append(kwargs.get("timeout"))
-            return real(directory, *args, **kwargs)
-
-        monkeypatch.setattr(remote_branch_proof, "run_git", recording)
-        assert classify_branch(repo, "sq").tier == TIER_CONTENT_PRESERVED
-        assert seen
-        assert set(seen) == {budget}
-
-    def test_the_proof_runs_from_the_top_level_when_given_a_subdirectory(self, repo: Path) -> None:
-        TestContentPreservedTier._squash_merged_branch(repo, "sq")
-        sub = repo / "nested"
-        sub.mkdir()
-        assert classify_branch(sub, "sq").tier == TIER_CONTENT_PRESERVED

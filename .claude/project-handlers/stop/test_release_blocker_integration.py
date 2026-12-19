@@ -29,6 +29,45 @@ def _write_state(root: Path) -> None:
     )
 
 
+class TestAdvisoryDoesNotEndTheStopChain:
+    """An early-step ALLOW from the terminal guard lets later Stop handlers run."""
+
+    def test_auto_continue_stop_still_runs_after_an_advisory(self, tmp_path: Path) -> None:
+        from claude_code_hooks_daemon.core.chain import HandlerChain
+        from claude_code_hooks_daemon.handlers.stop.auto_continue_stop import (
+            AutoContinueStopHandler,
+        )
+
+        _write_state(tmp_path)
+        state_path = tmp_path.joinpath(*ReleaseBlockerHandler.RELEASE_STATE_PARTS)
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["last_completed_step"] = 1
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        ran: list[str] = []
+        auto = AutoContinueStopHandler()
+        original_handle = auto.handle
+
+        def spy(hook_input: dict) -> object:
+            ran.append(auto.name)
+            return original_handle(hook_input)
+
+        chain = HandlerChain()
+        chain.add(ReleaseBlockerHandler())
+        chain.add(auto)
+
+        with (
+            patch.object(ReleaseBlockerHandler, "_project_root", return_value=str(tmp_path)),
+            patch.object(ReleaseBlockerHandler, "_stopped_on_a_tool_error", return_value=False),
+            patch.object(auto, "handle", side_effect=spy),
+            patch.object(auto, "matches", return_value=True),
+        ):
+            result = chain.execute({})
+
+        assert ran == [auto.name]
+        assert any("assembling" in line for line in result.result.context)
+
+
 class TestReleaseBlockerIntegration:
     """Test ReleaseBlockerHandler integration with daemon system."""
 

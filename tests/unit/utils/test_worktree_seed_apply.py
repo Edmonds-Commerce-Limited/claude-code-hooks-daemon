@@ -321,10 +321,10 @@ class TestTheSameExecutorAsCreation:
         assert not (worktree / VAULT).exists()
         assert not (worktree / "local.env").exists()
 
-    def test_an_absent_required_source_refuses(self, repo: Path, worktree: Path) -> None:
+    def test_an_absent_required_source_is_skipped(self, repo: Path, worktree: Path) -> None:
         (repo / "local.env").unlink()
-        with pytest.raises(SeedApplyRefused, match="no such file"):
-            seed_existing_worktree(worktree, project_root=repo)
+        seed_existing_worktree(worktree, project_root=repo)
+        assert not (worktree / "local.env").is_symlink()
 
 
 class TestAProtectedLinkMustBeInTheCommittedConfig:

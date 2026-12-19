@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.core import branch_ladder, branch_stop_gate
+from claude_code_hooks_daemon.core import branch_ladder, branch_stop_gate, branch_stop_guard
 from claude_code_hooks_daemon.core.branch_inventory import DormancyStage, build_inventory
 from claude_code_hooks_daemon.core.branch_park import BranchParkError
 from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY
@@ -104,7 +104,8 @@ class TestWipModeAtStop:
         _pushed_branch(repo, "work-b", message="b")
 
     def test_block_mode_denies_over_cap(self, repo: Path, untracked: Path, over_cap: None) -> None:
-        decision = _decide(repo, untracked, _config(wip={"cap": 1, "mode": "block"}))
+        config = _config(wip={"cap": 1, "creation_grace": 0, "mode": "block"})
+        decision = _decide(repo, untracked, config)
         assert decision.reason is not None
         assert StopCheck.OVER_CAP.value in decision.reason
 
@@ -160,17 +161,127 @@ class TestDormancyModeAtStop:
         assert decision.reason is not None
         assert StopCheck.DORMANT.value in decision.reason
 
-    def test_warn_mode_advises_and_allows(self, repo: Path, untracked: Path, dormant: None) -> None:
-        decision = _decide(repo, untracked, _config(dormancy={"mode": "warn"}))
-        assert decision.reason is None
-        assert _mentions(decision, StopCheck.DORMANT)
-
     def test_off_mode_allows_without_a_dormant_line(
         self, repo: Path, untracked: Path, dormant: None
     ) -> None:
         decision = _decide(repo, untracked, _config(dormancy={"mode": "off"}))
         assert decision.reason is None
         assert not _mentions(decision, StopCheck.DORMANT)
+
+
+class TestDormancyWarnAtStop:
+    """N650: under ``warn`` the inventory never reaches the block stage; the age decides."""
+
+    @pytest.fixture
+    def aged(self, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        old = "2020-01-01T00:00:00+00:00"
+        monkeypatch.setenv("GIT_COMMITTER_DATE", old)
+        monkeypatch.setenv("GIT_AUTHOR_DATE", old)
+        _pushed_branch(repo, "old-work", message="old")
+
+    def test_a_branch_past_the_block_age_is_advised_and_allowed(
+        self, repo: Path, untracked: Path, aged: None
+    ) -> None:
+        config = _config(dormancy={"mode": "warn"})
+        record = build_inventory(repo, config).records["old-work"]
+        assert record.dormancy_stage == DormancyStage.NOISY
+        decision = _decide(repo, untracked, config)
+        assert decision.reason is None
+        assert _mentions(decision, StopCheck.DORMANT)
+
+    def test_a_branch_below_the_block_age_is_not_advised(self, repo: Path, untracked: Path) -> None:
+        _pushed_branch(repo, "fresh-work", message="fresh")
+        decision = _decide(repo, untracked, _config(dormancy={"mode": "warn"}))
+        assert decision.reason is None
+        assert not _mentions(decision, StopCheck.DORMANT)
+
+    def test_block_mode_still_denies_the_aged_branch(
+        self, repo: Path, untracked: Path, aged: None
+    ) -> None:
+        decision = _decide(repo, untracked, _config(dormancy={"mode": "block"}))
+        assert decision.reason is not None
+        assert StopCheck.DORMANT.value in decision.reason
+
+    def test_off_mode_reports_nothing(self, repo: Path, untracked: Path, aged: None) -> None:
+        decision = _decide(repo, untracked, _config(dormancy={"mode": "off"}))
+        assert not _mentions(decision, StopCheck.DORMANT)
+
+
+class TestCreationGraceAtStop:
+    """N651: the stop guard holds an open pool only past ``cap + creation_grace``."""
+
+    @pytest.fixture
+    def three(self, repo: Path) -> None:
+        for name in ("work-a", "work-b", "work-c"):
+            _pushed_branch(repo, name, message=name)
+
+    def test_within_the_grace_the_stop_is_allowed(
+        self, repo: Path, untracked: Path, three: None
+    ) -> None:
+        config = _config(wip={"cap": 1, "creation_grace": 2, "mode": "block"})
+        decision = _decide(repo, untracked, config)
+        assert decision.reason is None
+        assert _mentions(decision, StopCheck.OVER_CAP)
+
+    def test_past_the_grace_the_stop_is_denied(
+        self, repo: Path, untracked: Path, three: None
+    ) -> None:
+        config = _config(wip={"cap": 1, "creation_grace": 1, "mode": "block"})
+        decision = _decide(repo, untracked, config)
+        assert decision.reason is not None
+        assert StopCheck.OVER_CAP.value in decision.reason
+
+    def test_a_zero_grace_denies_over_the_cap(
+        self, repo: Path, untracked: Path, three: None
+    ) -> None:
+        config = _config(wip={"cap": 2, "creation_grace": 0, "mode": "block"})
+        decision = _decide(repo, untracked, config)
+        assert decision.reason is not None
+        assert StopCheck.OVER_CAP.value in decision.reason
+
+
+class TestUnjudgedStopsStateTheirReason:
+    """N652: a stop the guard could not judge is allowed, and says why."""
+
+    def test_an_unreadable_inventory_allows_with_a_reason(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken(root: Path, config: BranchesConfig) -> object:
+            raise branch_stop_gate.BranchInventoryError("git said no")
+
+        monkeypatch.setattr(branch_stop_gate, "build_inventory", broken)
+        decision = _decide(repo, untracked, _config())
+        assert decision.reason is None
+        assert any(
+            "could not be judged" in line and "git said no" in line for line in decision.context
+        )
+
+    def test_unreadable_touch_records_allow_with_a_reason(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken(root: Path, session: str) -> dict[str, set[str]]:
+            raise RuntimeError("touch records unreadable")
+
+        monkeypatch.setattr(branch_stop_guard, "touched_by_session", broken)
+        decision = _decide(repo, untracked, _config())
+        assert decision.reason is None
+        assert any("could not be judged" in line for line in decision.context)
+
+    def test_an_incomplete_judgement_says_so(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _pushed_branch(repo, "work-a", message="a")
+        monkeypatch.setattr(branch_stop_guard, "_Budget", _spent_budget())
+        decision = _decide(repo, untracked, _config())
+        assert any("could not be judged" in line for line in decision.context)
+
+
+def _spent_budget() -> type[branch_stop_guard._Budget]:
+    class Spent(branch_stop_guard._Budget):
+        def __init__(self, seconds: float, repo: Path | None = None) -> None:
+            super().__init__(0.0, repo)
+
+    return Spent
 
 
 class TestSameTipCountsOnceAtStop:
@@ -189,7 +300,7 @@ class TestSameTipCountsOnceAtStop:
         tip = _pushed_branch(repo, "a", message="a")
         _same_tip_branch(repo, "a2", tip)
         _pushed_branch(repo, "b", message="b", touched=False)
-        config = _config(wip={"cap": 1, "mode": "block"})
+        config = _config(wip={"cap": 1, "creation_grace": 0, "mode": "block"})
         assert open_work_count(build_inventory(repo, config)) == 2
         decision = _decide(repo, untracked, config)
         assert decision.reason is not None
@@ -226,7 +337,9 @@ class TestLadderAtStop:
         monkeypatch.setattr(branch_ladder, "read_pools", boom)
         _pushed_branch(repo, "work-a", message="a")
         _pushed_branch(repo, "work-b", message="b")
-        decision = _decide(repo, untracked, _config(wip={"cap": 1, "mode": "block"}))
+        decision = _decide(
+            repo, untracked, _config(wip={"cap": 1, "creation_grace": 0, "mode": "block"})
+        )
         assert decision.reason is not None
         assert StopCheck.OVER_CAP.value in decision.reason
         written = [p for p in untracked.rglob("*") if p.is_file()]

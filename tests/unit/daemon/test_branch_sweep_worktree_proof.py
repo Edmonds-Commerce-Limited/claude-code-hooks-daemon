@@ -7,6 +7,7 @@ landed in the worktree during the archive step changes the tip, which the blocke
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,7 @@ def _git_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture
-def main(tmp_path: Path) -> Path:
+def main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A main checkout and a linked worktree whose branch is merged and pushed."""
     project = build_git_project(tmp_path).project
     (project / ".claude" / "hooks-daemon").mkdir(parents=True, exist_ok=True)
@@ -50,7 +51,11 @@ def main(tmp_path: Path) -> Path:
     # One scratch entry: the sweep disposes of it between the plan and the removal.
     scratch = worktree / "untracked" / "scratch"
     scratch.mkdir(parents=True)
-    (scratch / "note.txt").write_text("note\n", encoding="utf-8")
+    (scratch / "note.log").write_text("note\n", encoding="utf-8")
+    # Plan 00665 O10: only scratch past its TTL is disposed of.
+    from claude_code_hooks_daemon.core import merged_worktree_disposal
+
+    monkeypatch.setattr(merged_worktree_disposal, "_now", lambda: time.time() + 48 * 3600)
     return project
 
 
@@ -71,6 +76,30 @@ def test_a_commit_landed_after_the_plan_keeps_the_worktree(
     worktree = main / _RELATIVE
     real = merged_worktree_disposal.dispose_leftovers
 
+    def dispose_then_land(held_by: Path, **kwargs: Any) -> Any:
+        result = real(held_by, **kwargs)
+        git(held_by, "commit", "-q", "--allow-empty", "-m", "late work")
+        return result
+
+    monkeypatch.setattr(merged_worktree_disposal, "dispose_leftovers", dispose_then_land)
+
+    report = _sweep(main)
+
+    lines = render(report)
+    assert worktree.exists(), lines
+    assert worktree not in report.removed_worktrees
+    assert any("changed while" in line for line in report.skipped), lines
+
+
+def test_a_commit_landed_before_the_disposal_is_not_proven_merged(
+    main: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The disposal proves the merge again itself, so a plan gone stale deletes nothing."""
+    from claude_code_hooks_daemon.core import merged_worktree_disposal
+
+    worktree = main / _RELATIVE
+    real = merged_worktree_disposal.dispose_leftovers
+
     def land_then_dispose(held_by: Path, **kwargs: Any) -> Any:
         git(held_by, "commit", "-q", "--allow-empty", "-m", "late work")
         return real(held_by, **kwargs)
@@ -80,9 +109,9 @@ def test_a_commit_landed_after_the_plan_keeps_the_worktree(
     report = _sweep(main)
 
     lines = render(report)
-    assert worktree.exists(), lines
+    assert (worktree / "untracked" / "scratch" / "note.log").exists(), lines
     assert worktree not in report.removed_worktrees
-    assert any("changed while" in line for line in report.skipped), lines
+    assert any("not proven merged" in line for line in report.skipped), lines
 
 
 def test_a_plan_with_no_proof_for_a_held_worktree_refuses_the_removal(main: Path) -> None:
@@ -93,9 +122,6 @@ def test_a_plan_with_no_proof_for_a_held_worktree_refuses_the_removal(main: Path
         repo=main,
         config=BranchesConfig(),
         default="main",
-        targets=("main",),
-        line_targets=(),
-        never_work=(),
         proven=frozenset({_NAME}),
         remote_tips={},
         worktrees={_NAME: worktree},

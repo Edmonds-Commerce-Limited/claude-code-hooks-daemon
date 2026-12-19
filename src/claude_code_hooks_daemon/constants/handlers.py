@@ -50,7 +50,7 @@ class HandlerID:
         display_name="test-server",
     )
 
-    # Safety handlers (Priority: 10-20)
+    # Safety handlers (Priority: 10-21)
     DESTRUCTIVE_GIT = HandlerIDMeta(
         class_name="DestructiveGitHandler",
         config_key="destructive_git",
@@ -362,6 +362,18 @@ class HandlerID:
         config_key="host_seat_lane_guard",
         display_name="host-seat-lane-guard",
     )
+    # GitHub #843: a session holding a teamchat seat opens no tool that waits
+    # on a person at the terminal (plan mode, permission prompts).
+    SEAT_TERMINAL_WAIT_GUARD = HandlerIDMeta(
+        class_name="SeatTerminalWaitGuardHandler",
+        config_key="seat_terminal_wait_guard",
+        display_name="seat-terminal-wait-guard",
+    )
+    SEAT_PERMISSION_PROMPT_GUARD = HandlerIDMeta(
+        class_name="SeatPermissionPromptGuardHandler",
+        config_key="seat_permission_prompt_guard",
+        display_name="seat-permission-prompt-guard",
+    )
     # Backtick substitution in a git message (Plan 00219): backticks inside a
     # DOUBLE-quoted -m are executed by bash, not quoted, so the span is
     # replaced by the command's stdout and the text is silently lost.
@@ -502,6 +514,13 @@ class HandlerID:
         class_name="AgentDispatchRecorderHandler",
         config_key="agent_dispatch_recorder",
         display_name="agent-dispatch-recorder",
+    )
+    # Plan 00665: refuses `git commit` while the target worktree's HEAD is detached
+    # (unless a rebase, cherry-pick, revert, bisect or merge is in progress there).
+    DETACHED_HEAD_COMMIT_GUARD = HandlerIDMeta(
+        class_name="DetachedHeadCommitGuardHandler",
+        config_key="detached_head_commit_guard",
+        display_name="detached-head-commit-guard",
     )
     # Plan 00620: admits a branch-reject reviewer dispatch only with the exact
     # daemon-composed prompt, and records the nonce's dispatch.

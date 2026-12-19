@@ -1,11 +1,19 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/interface
-fetched_at: '2026-12-09T17:29:50.509531+00:00'
+fetched_at: '2026-12-19T06:28:51.355417+00:00'
 fidelity: converted
-source_sha256: 1e18555e931385520d81fc0af3a909c482c30140122ad67824599481fae339aa
+source_sha256: c195b1ac3ea965b7cb51d8392557abd2a683b5c20ea737a04c8d4641be1d7c80
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -189,7 +197,9 @@ To clear the count, have the mod call `$.store.delete('count')`. [Keep state](#k
 
 To choose the render site a `ui.render` hook draws in, pass a filter, called a [matcher](https://code.claude.com/docs/en/plugins/mods/events.md#filter-which-events-a-hook-handles), as the second argument to `on`. `{ component: 'Pane' }` runs the hook only for panes. In the hook, `e.component` names the site, `e.surface` says which app is drawing, and `e.props` holds the site's own data. For a pane, `e.requestId` is the `id` you opened it with.
 
-The pane and the band are empty until a mod fills them. Select a tab to see what each one is and how to draw in it:
+The pane, the band above the prompt, and the space beside the prompt are empty until a mod fills them.
+
+Select a tab to see what each site is and how to draw in it:
 
 > [tab] Pane
 >
@@ -206,6 +216,33 @@ The pane and the band are empty until a mod fills them. Select a tab to see what
 > To draw your mod's row, filter on `{ component: 'AbovePrompt' }` and return a [tree](#build-a-tree-from-elements). To draw nothing, return `next(e)`.
 >
 > Before v2.1.323, all mods shared one drawing in the band, and your tree replaced what the mods after yours drew. To support those releases too, put the result of `await next(e)` among the children of a [`Box` that stays valid](https://code.claude.com/docs/en/plugins/mods/troubleshoot#another-mods-band-shows-and-yours-doesnt). On v2.1.323 or later, that child doesn't draw other mods' rows.
+
+> [tab] Beside the prompt
+>
+> Draw in [`BesidePrompt`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) to keep a short status in view beside the prompt, at the bottom right of the terminal. Keep the status within `e.props.maxColumns` columns.
+>
+> You need Claude Code v2.1.331 or later. In the terminal, you also need [fullscreen rendering](https://code.claude.com/docs/en/fullscreen.md), so run `/tui fullscreen` at the Claude Code prompt.
+>
+> This example shows `busy` or `idle` with a count of tool calls:
+>
+> ```javascript theme={null}
+> let calls = 0
+>
+> on('tool.call', async ($, e, next) => {
+>   calls += 1
+>   // Redraw with the new count
+>   $.ui.invalidate('ui.render')
+>   return next(e)
+> })
+>
+> on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+>   const { Text } = $.ui.resolve(e)
+>   const status = (e.props.isWorking ? 'busy ' : 'idle ') + calls
+>   // Pass the event on when the status is too wide
+>   if (status.length > e.props.maxColumns) return next(e)
+>   return Text({ children: [status] })
+> })
+> ```
 
 A mod can also [place a row of its own in the transcript](#place-a-row-in-the-transcript).
 
@@ -412,7 +449,7 @@ The call doesn't always show a row, and a row can go away later, so handle these
 >
 > `$.theme.set` and `$.theme.clear` replace `$.ui.backdrop`, which Claude Code v2.1.319 removed. Change `$.ui.backdrop({ id: 'your-backdrop' })` to a `$.theme.set` call like the one in this section's example, and `$.ui.backdrop(undefined)` to `$.theme.clear()`, which removes any mod's backdrop.
 
-To put a backdrop behind the conversation in the Desktop app or the mobile app, call [`$.theme.set`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-methods) with a `backdrop`, then draw the backdrop at the [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) render site. To take the backdrop off, call `$.theme.clear()`. The terminal draws no backdrop. `$.theme.set` and `$.theme.clear` require Claude Code v2.1.319 or later.
+To put a backdrop behind the conversation in the Desktop app's Code tab, call [`$.theme.set`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-methods) with a `backdrop`, then draw the backdrop at the [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) render site. To take the backdrop off, call `$.theme.clear()`. The terminal doesn't draw backdrops. `$.theme.set` and `$.theme.clear` require Claude Code v2.1.319 or later.
 
 This example requires Claude Code v2.1.323 or later, so [check your version](https://code.claude.com/docs/en/plugins/mods/overview.md#turn-mods-on-or-off) first. The mod sets a backdrop when the session starts, draws the backdrop, and adds a `/plain` command that takes the backdrop off:
 
@@ -443,12 +480,12 @@ export function register(on) {
 >
 > Before v2.1.323, write `id` in place of `scene` in the `$.theme.set` call and in `e.props`, and move `overrideColorScheme` into `backdrop` as `colorScheme`.
 
-To try the example, put this code in a [mod](https://code.claude.com/docs/en/plugins/mods/create.md) and start a session in the Desktop app or the mobile app. To take the backdrop off, run `/plain` at the Claude Code prompt. The transcript shows `the theme is cleared` after the mod's name, as in `night-sky: the theme is cleared` for a mod named `night-sky`.
+To try the example, put this code in a [mod](https://code.claude.com/docs/en/plugins/mods/create.md#write-a-mod-yourself) saved [under `~/.claude/skills/`](https://code.claude.com/docs/en/plugins/create#scaffold-a-plugin-that-loads-every-session) and start a new local session in the Desktop app's Code tab. To take the backdrop off, run `/plain` at the Claude Code prompt. The transcript shows `the theme is cleared` after the mod's name, as in `night-sky: the theme is cleared` for a mod named `night-sky`.
 
 Check what `backdrop` takes, what the call's result tells you, and what other mods can change:
 
 * **The `backdrop` fields**: `scene` is a [name](https://code.claude.com/docs/en/plugins/mods/reference.md#limits) you choose for a backdrop your hook draws. For the other fields and `overrideColorScheme`, see [the types for your build](https://code.claude.com/docs/en/plugins/mods/create.md#get-the-types-for-your-build).
-* **Whether the backdrop is drawn**: `$.theme.set` resolves with `isDrawn: true` when a Desktop or mobile app connected to the session says it draws backdrops. Otherwise `isDrawn` is `false` and `reason` says why.
+* **Whether the backdrop is drawn**: `$.theme.set` resolves with `isDrawn: true` when an app connected to the session says it draws backdrops. Otherwise `isDrawn` is `false` and `reason` says why.
 * **One theme for each session**: a mod that calls `$.theme.set` replaces the session's backdrop, [colors](#change-the-colors-of-the-desktop-app), [message style](#style-messages-in-the-desktop-app), and [sound](#add-sound-to-a-theme), and a mod that calls `$.theme.clear()` removes them, whichever mod set them. Call `$.theme.clear()` only when the user asks for it.
 
 If a backdrop you draw with an [`Svg`](https://code.claude.com/docs/en/plugins/mods/reference#elements) element is blank in the Desktop app, check its markup against the [backdrop `Svg` limits](https://code.claude.com/docs/en/plugins/mods/reference#limits).
@@ -555,6 +592,10 @@ Start a new local session in the Code tab by sending a message. The background t
 Move the pointer. A blue light follows it, and fades when you stop. If no light appears, see [Fix a backdrop that shows only the `Svg`](#fix-a-backdrop-that-shows-only-the-svg).
 
 Click the empty space beside the conversation, then move the pointer again. The light is now orange. If it's still blue, answer any permission prompt or question from Claude, then click once away from messages and buttons, without holding or dragging, and move the pointer.
+
+While you move the pointer, compare the orange light with this one:
+
+![A conversation in the Code tab on a blue backdrop that is darker behind the messages, with an orange light around the pointer in the empty space on the left.](https://mintcdn.com/claude-code/dPifexZooABIGKLL/images/mods-glow-orange.png?fit=max\&auto=format\&n=dPifexZooABIGKLL\&q=85\&s=94a1bfd2d6c7c11826996b6762c26557)
 
 To try a change, save `glow.ts` or `register.js`, and the mod reloads in the running session. If the change doesn't show within a few seconds, send a message to load it. To turn the mod off, move `glow` out of `~/.claude/skills/` and start a new session.
 
@@ -727,6 +768,10 @@ Each key in the `style` object you pass to `$.theme.set` names a part of the con
 
 Other parts keep the app's look, such as permission prompts, the questions Claude asks in a dialog, code blocks, and the prompt box.
 
+These labels show where each key applies in a conversation styled by the [`bubbles` example](#style-messages-in-the-desktop-app), which sets `Text`, `UserMessage`, and `AssistantMessage`:
+
+![A conversation in the Code tab with labels that point at its parts: UserMessage at a blue bubble, AssistantMessage at two light gray bubbles, ToolUse at a Read row, Heading at a heading, and Text at the words in both kinds of bubble.](https://mintcdn.com/claude-code/dPifexZooABIGKLL/images/mods-message-style-parts-light.png?fit=max\&auto=format\&n=dPifexZooABIGKLL\&q=85\&s=60af8bc72b3b56592bb57cf99e141f13)
+
 Write sizes as numbers of points, such as `lineHeight: 22`. For the format and range of every value, see `ThemeStyle` in [the types for your build](https://code.claude.com/docs/en/plugins/mods/create.md#get-the-types-for-your-build).
 
 * **Text properties**: `color`, `fontFamily`, `fontSize`, `fontWeight`, `italic`, `letterSpacing`, and `lineHeight`. Write `fontFamily` as a one-item list, such as `['serif']`. The item must be `sans`, `serif`, `mono`, `cursive`, or `code`, and `$.theme.set` rejects any other value. Use `code` for the app's code font.
@@ -814,7 +859,13 @@ Put the code in a [mod](https://code.claude.com/docs/en/plugins/mods/create.md#w
 
 **2. Turn on theme sound**
 
-If the speaker button is crossed out, select it. The three notes play once to confirm that sound is on, and the noise fades in. To change the volume or turn off the noise, open the menu beside the button.
+If the speaker button is crossed out, select it. The three notes play once to confirm that sound is on, and the noise fades in.
+
+With sound on, the speaker icon turns blue:
+
+![The speaker button with a blue icon, and a menu arrow to its right.](https://mintcdn.com/claude-code/dPifexZooABIGKLL/images/mods-theme-sound-button.png?fit=max\&auto=format\&n=dPifexZooABIGKLL\&q=85\&s=f2f508f9795418eb8b3831331ed9e83c)
+
+To change the volume or turn off the noise, open the menu beside the button.
 
 **3. Hear the cue**
 
@@ -940,7 +991,8 @@ The [interface gallery](https://code.claude.com/docs/en/plugins/mods/gallery.md)
 | `Shader` | A [backdrop drawn on the GPU](#animate-a-backdrop-with-a-shader) over an `Svg` | Desktop |
 | `Svg` | An SVG document | Desktop, VS Code |
 | `Client` | A region drawn by a second file of yours, for animation and pointer input. That file gets no mods API. It reaches your hooks by posting data, which arrives as a `ui.message` event. If it fails to load, draw, or run, your hooks receive a [`ui.fault`](https://code.claude.com/docs/en/plugins/mods/reference#interface) event. | Terminal, Desktop |
-| `Raster`, `Image` | A [grid of colored cells](#draw-a-grid-of-colored-cells), and a picture | Terminal |
+| `Raster` | A [grid of colored cells](#draw-a-grid-of-colored-cells) | Terminal |
+| `Image` | A [picture](https://code.claude.com/docs/en/plugins/mods/gallery.md#image-and-client). In the Desktop app, requires Claude Code v2.1.337 or later [in the Code tab](https://code.claude.com/docs/en/desktop.md#claude-code-version-in-the-code-tab). | Terminal, Desktop |
 
 > [!NOTE]
 >
@@ -1074,8 +1126,8 @@ How a hotkey shows depends on the button and the app:
 
 | Button | In the terminal | In the Desktop app | In the VS Code extension |
 | :- | :- | :- | :- |
-| With brackets, the default | `[ Add one ]`, with no hotkey shown | The label with a small key beside it | The label, and the hotkey does nothing |
-| With `plain: true` | `1: One` | The label with a small key beside it | The label, and the hotkey does nothing |
+| With brackets, the default | `[ Add one ]`, with no hotkey shown | A small key beside the label, or beside the [children](https://code.claude.com/docs/en/plugins/mods/reference.md#button-children) if the button has any | The label, and the hotkey does nothing |
+| With `plain: true` | `1: One` | A small key beside the label, or beside the children if the button has any | The label, and the hotkey does nothing |
 
 In the terminal, name the key in a bracketed button's label, or use `plain: true`, so the user can see what to press. The [type declarations](https://code.claude.com/docs/en/plugins/mods/reference.md#look-up) have the other `Button` rules: `action`, digit hotkeys on the band, and two buttons on one hotkey.
 

@@ -1,9 +1,8 @@
-"""A remote branch contained in another SURVIVING remote branch may be deleted (Q14).
+"""A remote branch contained in another remote branch is NOT thereby merged.
 
-The owner's ruling: a branch whose commits another branch that still exists
-already holds loses nothing when it goes. The proof stays the guard's own: the
-tip is an ancestor of a remote-tracking ref the same command does not delete,
-confirmed against the remote's live tips. A sole holder stays refused.
+Held by another branch is not merged: the remote-delete proof accepts only the
+remote default (or an integration line judged against it). A branch another
+branch builds on, a twin, or a sole holder is refused.
 """
 
 from __future__ import annotations
@@ -67,15 +66,14 @@ def _stack(repo: Path) -> None:
     _git(repo, "checkout", "-q", "main")
 
 
-class TestAContainedBranchIsAdmitted:
-    def test_a_branch_contained_in_a_surviving_branch_is_proven(self, repo: Path) -> None:
+class TestAContainedBranchIsRefused:
+    def test_a_branch_contained_only_in_another_branch_is_refused(self, repo: Path) -> None:
         _stack(repo)
-        tip = _git(repo, "rev-parse", "refs/heads/inner").strip()
         proof = prove_remote_merged(repo, "origin", ["inner"], "main", _CONFIG)
-        assert proof.tips == {"inner": tip}
-        assert proof.problems == {}
+        assert proof.tips == {}
+        assert "neither merged" in proof.problems["inner"]
 
-    def test_two_branches_at_one_commit_each_survive_the_other(self, repo: Path) -> None:
+    def test_two_branches_at_one_commit_do_not_vouch_for_each_other(self, repo: Path) -> None:
         _git(repo, "checkout", "-q", "-b", "twin-a")
         _commit(repo, "twin")
         _git(repo, "push", "--quiet", "origin", "twin-a")
@@ -83,7 +81,7 @@ class TestAContainedBranchIsAdmitted:
         _git(repo, "checkout", "-q", "main")
         _git(repo, "fetch", "--quiet", "origin")
         proof = prove_remote_merged(repo, "origin", ["twin-a"], "main", _CONFIG)
-        assert "twin-a" in proof.tips
+        assert proof.tips == {}
 
 
 class TestASoleHolderIsRefused:
@@ -91,7 +89,7 @@ class TestASoleHolderIsRefused:
         _stack(repo)
         proof = prove_remote_merged(repo, "origin", ["outer"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "not merged" in proof.problems["outer"]
+        assert "neither merged" in proof.problems["outer"]
 
     def test_an_unrelated_branch_does_not_vouch(self, repo: Path) -> None:
         _stack(repo)
@@ -152,7 +150,7 @@ class TestIntegrationLinesAreUnchanged:
         _git(repo, "checkout", "-q", "main")
         proof = prove_remote_merged(repo, "origin", ["release/1"], "main", _CONFIG)
         assert proof.tips == {}
-        assert "integration line" in proof.problems["release/1"]
+        assert "not yet merged into the default" in proof.problems["release/1"]
 
 
 _LINE_CONFIG = BranchesConfig(default="main", integration_lines=["develop"])
@@ -180,7 +178,8 @@ class TestANonMainIntegrationLineProvesTheRemoteCopy:
         assert proof.problems == {}
         assert "feat" in proof.tips
 
-    def test_a_feature_patch_equivalent_on_the_line_is_proven(self, repo: Path) -> None:
+    def test_a_feature_cherry_picked_on_the_line_is_superseded(self, repo: Path) -> None:
+        """An equal patch on a surviving pushed branch holds the work (owner rule, #628)."""
         tip = _feature_off_main(repo, "feat")
         _git(repo, "checkout", "-q", "-b", "develop", "main")
         _commit(repo, "develop-own")
@@ -189,23 +188,8 @@ class TestANonMainIntegrationLineProvesTheRemoteCopy:
         _git(repo, "checkout", "-q", "main")
         proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
         assert proof.problems == {}
-        assert proof.tips == {"feat": tip}
-
-    def test_a_patch_equivalent_feature_whose_file_the_line_later_changed_is_proven(
-        self, repo: Path
-    ) -> None:
-        """The patch-id tier, not only the content tier: the line moved the file on."""
-        tip = _feature_off_main(repo, "feat")
-        _git(repo, "checkout", "-q", "-b", "develop", "main")
-        _commit(repo, "develop-own")
-        _git(repo, "cherry-pick", tip)
-        (repo / "feat.txt").write_text("feat\nlater work on the line\n", encoding="utf-8")
-        _git(repo, "commit", "-q", "-am", "line moves the file on")
-        _git(repo, "push", "--quiet", "origin", "develop")
-        _git(repo, "checkout", "-q", "main")
-        proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
-        assert proof.problems == {}
-        assert proof.tips == {"feat": tip}
+        assert "feat" in proof.tips
+        assert proof.holders["feat"] == "origin/develop"
 
     def test_a_line_rewritten_on_the_live_remote_refuses(self, repo: Path, tmp_path: Path) -> None:
         tip = _feature_off_main(repo, "feat")

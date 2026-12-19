@@ -9,17 +9,22 @@ from __future__ import annotations
 
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import branch_handover
 from claude_code_hooks_daemon.core.branch_creation import open_work_charge
+from claude_code_hooks_daemon.core.branch_delete_decision import DeleteDecision, decide_deletions
 from claude_code_hooks_daemon.core.branch_handover import (
     WORKTREE_GRACE_SECONDS,
     HandoverRemoval,
     handed_over,
     open_pr_branches,
+    read_open_pr_state,
     remove_handed_over,
 )
 from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_handed_over
@@ -80,12 +85,26 @@ class TestHandedOver:
         _merge_into_main(repo, "feat")
         assert _names(repo) == {"feat": "refs/remotes/origin/main"}
 
-    def test_the_bottom_of_a_two_branch_stack_is_kept(self, repo: Path) -> None:
-        """Review I-A: a tip held only by another work branch is a stack bottom, not merged."""
+    def test_a_bottom_held_by_its_childs_remote_branch_is_held_not_merged(self, repo: Path) -> None:
+        """A live remote holder proves the bottom of a stack; the holder itself stays."""
         _commit_on(repo, "inner", "main", "inner")
         _commit_on(repo, "outer", "inner", "outer")
         _push(repo, "inner")
         _push(repo, "outer")
+        assert _names(repo) == {"inner": "refs/remotes/origin/outer"}
+
+    def test_a_held_bottom_named_by_an_open_pull_request_is_kept(self, repo: Path) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _commit_on(repo, "outer", "inner", "outer")
+        _push(repo, "inner")
+        _push(repo, "outer")
+        found = handed_over(repo, BranchesConfig(), "main", keep=frozenset({"inner"}))
+        assert found == ()
+
+    def test_a_bottom_whose_remote_holder_is_not_pushed_is_kept(self, repo: Path) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _commit_on(repo, "outer", "inner", "outer")
+        _push(repo, "inner")
         assert _names(repo) == {}
 
     def test_an_integration_line_is_a_final_holder(self, repo: Path) -> None:
@@ -130,8 +149,8 @@ class TestHandedOver:
         assert set(_names(repo).values()) == {"refs/remotes/origin/main"}
         assert set(_names(repo)) == {"a", "b", "c"}
 
-    def test_merged_twin_tips_keep_both_remote_copies(self, repo: Path) -> None:
-        """Review I-C: a remote tip equal to another remote branch's tip is never removed."""
+    def test_merged_twin_tips_both_go_as_the_default_holds_them(self, repo: Path) -> None:
+        """Twin tips merged into the default are each proven by the default alone."""
         tip = _commit_on(repo, "twin-a", "main", "twin")
         _git(repo, "update-ref", "refs/heads/twin-b", tip)
         _merge_into_main(repo, "twin-a")
@@ -141,9 +160,9 @@ class TestHandedOver:
         removal = remove_handed_over(
             repo, config, "main", handed_over(repo, config, "main"), now=LATER
         )
-        assert removal.remote == ()
-        assert _git(repo, "ls-remote", "--heads", "origin", "twin-a") != ""
-        assert _git(repo, "ls-remote", "--heads", "origin", "twin-b") != ""
+        assert sorted(removal.remote) == ["origin/twin-a", "origin/twin-b"]
+        assert _git(repo, "ls-remote", "--heads", "origin", "twin-a") == ""
+        assert _git(repo, "ls-remote", "--heads", "origin", "twin-b") == ""
 
     def test_a_remote_copy_equal_to_a_feature_tip_is_not_handed_over(self, repo: Path) -> None:
         """Review I-B: a remote-only name has no reflog; an equal tip is a copy, not work."""
@@ -178,8 +197,15 @@ class TestHandedOver:
         config = BranchesConfig.model_validate(
             {"integration_lines": ["release/*"], "protected_names": ["keep-*"]}
         )
-        assert _names(repo, config) == {}
+        # A protected name is never handed over; a line is, once the default holds it.
+        assert _names(repo, config) == {"release/1.0": "refs/remotes/origin/main"}
         assert "main" not in _names(repo)
+
+    def test_an_unmerged_line_is_never_handed_over(self, repo: Path) -> None:
+        _commit_on(repo, "release/2.0", "main", "line")
+        _push(repo, "release/2.0")
+        config = BranchesConfig.model_validate({"integration_lines": ["release/*"]})
+        assert _names(repo, config) == {}
 
 
 class TestRemoveHandedOver:
@@ -203,8 +229,9 @@ class TestRemoveHandedOver:
         config = BranchesConfig()
         removal = remove_handed_over(repo, config, "main", handed_over(repo, config, "main"))
         assert removal.local == ()
+        assert _git(repo, "branch", "--list", "feat") != ""
         assert any("feat" in line for line in removal.kept)
-        assert where.exists()
+        assert (where / "dirty.txt").read_text(encoding="utf-8") == "work\n"
 
     def test_a_clean_worktree_goes_with_its_branch(self, repo: Path, tmp_path: Path) -> None:
         _commit_on(repo, "feat", "main", "feat")
@@ -217,6 +244,163 @@ class TestRemoveHandedOver:
         assert removal.local == ("feat",)
         assert removal.worktrees == (where,)
         assert not where.exists()
+
+    def _holder_of_a_merged_feat(self, repo: Path, tmp_path: Path) -> Path:
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        return where
+
+    def _on_feat(self, repo: Path, where: Path) -> None:
+        assert _git(where, "symbolic-ref", "-q", "HEAD") == "refs/heads/feat"
+        assert _git(repo, "branch", "--list", "feat") != ""
+
+    def test_a_failed_recheck_puts_the_worktree_back_and_reports_why(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        where = self._holder_of_a_merged_feat(repo, tmp_path)
+        config = BranchesConfig()
+        found = handed_over(repo, config, "main")
+        real = decide_deletions
+        calls: list[int] = []
+
+        def refuses_the_second_time(*args: Any, **kwargs: Any) -> dict[str, DeleteDecision]:
+            calls.append(1)
+            decisions = real(*args, **kwargs)
+            if len(calls) == 1:
+                return decisions
+            return {
+                k: replace(v, allowed=False, refusal="re-check refused")
+                for k, v in decisions.items()
+            }
+
+        monkeypatch.setattr(branch_handover, "decide_deletions", refuses_the_second_time)
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
+        assert removal.worktrees == ()
+        line = next(line for line in removal.kept if "re-check refused" in line)
+        assert "was put back on feat" in line
+        self._on_feat(repo, where)
+
+    def test_a_failed_worktree_removal_puts_it_back_and_reports_why(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        where = self._holder_of_a_merged_feat(repo, tmp_path)
+        config = BranchesConfig()
+        found = handed_over(repo, config, "main")
+        monkeypatch.setattr(branch_handover, "_remove_worktree", lambda *_a, **_k: "git said no")
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
+        assert removal.worktrees == ()
+        line = next(line for line in removal.kept if "git said no" in line)
+        assert "git refused to remove its worktree" in line
+        assert "was put back on feat" in line
+        self._on_feat(repo, where)
+
+    def test_a_worktree_that_moved_on_is_left_as_it_is_and_says_so(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        where = self._holder_of_a_merged_feat(repo, tmp_path)
+        config = BranchesConfig()
+        found = handed_over(repo, config, "main")
+
+        def commits_then_refuses(*_a: Any, **_k: Any) -> str:
+            _git(where, "commit", "-q", "--allow-empty", "-m", "made while detached")
+            return "git said no"
+
+        monkeypatch.setattr(branch_handover, "_remove_worktree", commits_then_refuses)
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
+        line = next(line for line in removal.kept if "git said no" in line)
+        assert "moved on after the detach, so it was left as it is" in line
+        assert (
+            subprocess.run(
+                ["git", "-C", str(where), "symbolic-ref", "-q", "HEAD"], capture_output=True
+            ).returncode
+            == 1
+        )
+
+    def test_a_note_landing_after_the_check_keeps_the_worktree(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.core import branch_cleanup, branch_handover
+
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        # The caller's own check finds nothing; the removal's last read finds a note.
+        monkeypatch.setattr(branch_handover, "worktree_blockers", lambda *_a: ())
+        monkeypatch.setattr(
+            branch_cleanup, "worktree_blockers", lambda *_a: ("untracked/scratch/",)
+        )
+        config = BranchesConfig()
+        found = handed_over(repo, config, "main")
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
+        assert removal.worktrees == ()
+        assert where.exists()
+        assert any("untracked/scratch/" in line for line in removal.kept)
+
+    def test_a_branch_merged_only_into_an_undeclared_line_keeps_its_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """A checked-out branch held only by an ordinary branch is never handed over.
+
+        Held by a pushed, DECLARED integration line it is finished work (owner ruling
+        Q33); test_automatic_routes_owner_model covers that route.
+        """
+        _commit_on(repo, "feat", "main", "feat")
+        _commit_on(repo, "develop", "feat", "line")
+        _push(repo, "feat")
+        _push(repo, "develop")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        config = BranchesConfig()
+        found = handed_over(repo, config, "main")
+        assert found == ()
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
+        assert removal.worktrees == ()
+        assert where.exists()
+        assert _git(repo, "branch", "--list", "feat") != ""
+
+    def test_a_stale_report_file_keeps_the_proven_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        # Plan 00665 O10: an ignored file that is neither regenerable nor scratch is kept.
+        exclude = repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("untracked/\n", encoding="utf-8")
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        (where / "untracked").mkdir()
+        (where / "untracked" / "report.txt").write_text("old\n", encoding="utf-8")
+        config = BranchesConfig()
+        removal = remove_handed_over(
+            repo, config, "main", handed_over(repo, config, "main"), now=LATER
+        )
+        assert removal.worktrees == ()
+        assert (where / "untracked" / "report.txt").read_text(encoding="utf-8") == "old\n"
+        assert any("report.txt" in line for line in removal.kept)
+
+    def test_scratch_inside_its_ttl_keeps_the_proven_worktree(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        exclude = repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("untracked/\n", encoding="utf-8")
+        _commit_on(repo, "feat", "main", "feat")
+        _merge_into_main(repo, "feat")
+        where = tmp_path / "wt-feat"
+        _git(repo, "worktree", "add", "-q", str(where), "feat")
+        note = where / "untracked" / "scratch" / "s" / "note.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("fresh\n", encoding="utf-8")
+        config = BranchesConfig()
+        removal = remove_handed_over(
+            repo, config, "main", handed_over(repo, config, "main"), now=LATER
+        )
+        assert removal.worktrees == ()
+        assert note.read_text(encoding="utf-8") == "fresh\n"
 
     def test_a_young_clean_worktree_is_kept_within_its_grace(
         self, repo: Path, tmp_path: Path
@@ -274,12 +458,12 @@ class TestReviewFindings:
         _commit_on(repo, "develop", "feat-a", "b")
         _push(repo, "develop")
         _git(repo, "update-ref", "-d", "refs/heads/develop")
-        other = tmp_path / "other"
-        _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
-        _git(other, "push", "-q", "origin", "--delete", "develop")
         config = BranchesConfig(integration_lines=["develop"])
         found = handed_over(repo, config, "main")
         assert [h.name for h in found] == ["feat-a"]
+        other = tmp_path / "other"
+        _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
+        _git(other, "push", "-q", "origin", "--delete", "develop")
         removal = remove_handed_over(repo, config, "main", found, now=LATER)
         assert removal.local == ()
         assert _git(repo, "branch", "--list", "feat-a") != ""
@@ -334,13 +518,12 @@ class TestReviewFindings:
         _commit_on(repo, "develop", "feat-a", "b")
         _push(repo, "develop")
         _git(repo, "update-ref", "-d", "refs/heads/develop")
+        config = BranchesConfig(integration_lines=["develop"])
+        found = handed_over(repo, config, "main")
         other = tmp_path / "other"
         _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
         _git(other, "push", "-q", "origin", "--delete", "develop")
-        config = BranchesConfig(integration_lines=["develop"])
-        removal = remove_handed_over(
-            repo, config, "main", handed_over(repo, config, "main"), now=LATER
-        )
+        removal = remove_handed_over(repo, config, "main", found, now=LATER)
         line = removal.summary()
         assert removal.local == ("done",)
         assert line is not None and "\n" not in line
@@ -363,6 +546,12 @@ class TestReviewFindings:
         assert "a" in line and "b" in line
 
 
+#: A config that still names the deprecated archive namespace (it loads, with a warning).
+_ARCHIVE_CONFIG = BranchesConfig.model_validate(
+    {"holder_namespaces": ["refs/heads/*", "refs/archive/*"]}
+)
+
+
 class TestArchiveHolders:
     """fedora-desktop: a tip held only under a live remote `refs/archive/*` ref is held."""
 
@@ -373,26 +562,12 @@ class TestArchiveHolders:
         _git(repo, "push", "-q", "origin", "feat:refs/archive/feat")
         return _git(repo, "rev-parse", "feat")
 
-    def test_an_archive_ref_holder_deletes_the_branch(self, repo: Path) -> None:
+    def test_an_archive_ref_holder_does_not_delete_the_branch(self, repo: Path) -> None:
+        """Held by an archive ref is not merged: only the default or a line proves it."""
         self._archived(repo)
-        config = BranchesConfig()
+        config = _ARCHIVE_CONFIG
         assert fetch_holder_refs(repo, config) is True
-        found = handed_over(repo, config, "main")
-        assert [h.name for h in found] == ["feat"]
-        removal = remove_handed_over(repo, config, "main", found, now=LATER)
-        assert removal.local == ("feat",)
-        assert _git(repo, "branch", "--list", "feat") == ""
-
-    def test_a_stale_archive_ref_refuses(self, repo: Path, tmp_path: Path) -> None:
-        self._archived(repo)
-        config = BranchesConfig()
-        fetch_holder_refs(repo, config)
-        found = handed_over(repo, config, "main")
-        other = tmp_path / "other"
-        _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
-        _git(other, "push", "-q", "origin", "--delete", "refs/archive/feat")
-        removal = remove_handed_over(repo, config, "main", found, now=LATER)
-        assert removal.local == ()
+        assert handed_over(repo, config, "main") == ()
         assert _git(repo, "branch", "--list", "feat") != ""
 
     def test_a_namespace_not_listed_holds_nothing(self, repo: Path) -> None:
@@ -401,16 +576,28 @@ class TestArchiveHolders:
         fetch_holder_refs(repo, config)
         assert handed_over(repo, config, "main") == ()
 
+    def test_by_default_an_archive_ref_holds_nothing(self, repo: Path) -> None:
+        """Only a remote branch holds work (O2): the default names no archive namespace."""
+        self._archived(repo)
+        config = BranchesConfig()
+        fetch_holder_refs(repo, config)
+        assert handed_over(repo, config, "main") == ()
+
     def test_the_cap_stops_counting_an_archive_held_branch(self, repo: Path) -> None:
         self._archived(repo)
-        config = BranchesConfig.model_validate({"wip": {"cap": 50, "count_remote": True}})
+        config = BranchesConfig.model_validate(
+            {
+                "wip": {"cap": 50, "count_remote": True},
+                "holder_namespaces": ["refs/heads/*", "refs/archive/*"],
+            }
+        )
         before = open_work_charge(repo, config)
         fetch_holder_refs(repo, config)
         assert open_work_charge(repo, config) == before - 1
 
     def test_an_archive_pruned_upstream_is_pruned_here(self, repo: Path, tmp_path: Path) -> None:
         self._archived(repo)
-        config = BranchesConfig()
+        config = _ARCHIVE_CONFIG
         fetch_holder_refs(repo, config)
         other = tmp_path / "other"
         _git(tmp_path, "clone", "-q", str(tmp_path / "remote.git"), str(other))
@@ -443,6 +630,33 @@ class TestOpenPullRequests:
         removal = sweep_handed_over(repo, BranchesConfig(), pr_lookup=unreadable)
         assert removal.local == ()
         assert _git(repo, "branch", "--list", "feat") != ""
+
+    def test_handed_over_judges_every_branch_with_the_shared_predicate(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _commit_on(repo, "inner", "main", "inner")
+        _push(repo, "inner")
+        _merge_into_main(repo, "inner")
+        asked: list[str] = []
+
+        def refuse(name: str, *, held_by: str | None, prs: object) -> bool:
+            asked.append(name)
+            return False
+
+        monkeypatch.setattr(branch_handover, "stack_bottom_removable", refuse)
+        assert handed_over(repo, BranchesConfig(), "main") == ()
+        assert "inner" in asked
+
+    def test_an_unreadable_listing_is_an_unreadable_state_with_its_reason(
+        self, tmp_path: Path
+    ) -> None:
+        def offline(_repo: Path) -> frozenset[str]:
+            raise GhError("gh: offline")
+
+        state = read_open_pr_state(tmp_path, offline)
+        assert state.names is None
+        assert "offline" in state.reason
+        assert read_open_pr_state(tmp_path, lambda _repo: frozenset({"a"})).names == {"a"}
 
     def test_the_listing_names_every_head_and_base(self, tmp_path: Path) -> None:
         rows = '[{"headRefName": "feat", "baseRefName": "main"}, {"headRefName": "fix"}]'

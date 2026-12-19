@@ -49,7 +49,8 @@ class TestCollectSecretRedactionStatusLines:
         )
         lines = _collect_secret_redaction_status_lines(tmp_path)
         assert len(lines) == 1
-        assert "/etc/wordlist" in lines[0]
+        assert lines[0].startswith(f"{tmp_path}: ")
+        assert "/etc/wordlist" not in lines[0]
 
     def test_declared_subproject_absolute_path_is_reported(self, tmp_path: Path) -> None:
         """Plan 00306 Task 2.1: a `projects:`-declared sub-root's OWN
@@ -77,7 +78,8 @@ class TestCollectSecretRedactionStatusLines:
         )
         lines = _collect_secret_redaction_status_lines(tmp_path)
         assert len(lines) == 1
-        assert "/etc/sub-wordlist" in lines[0]
+        assert lines[0].startswith(f"{sub_root}: ")
+        assert "/etc/sub-wordlist" not in lines[0]
 
     def test_malformed_config_reports_nothing_rather_than_raising(self, tmp_path: Path) -> None:
         claude_dir = tmp_path / ".claude"

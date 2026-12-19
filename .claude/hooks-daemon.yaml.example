@@ -184,7 +184,7 @@ handlers:
       priority: 18
 
     git_stash:             # BLOCKS git stash creation by default (stashes get lost).
-      enabled: true        # Escape hatch: MUST_STASH_BECAUSE="reason"; git stash
+      enabled: true        # No override in the command: commit instead
       priority: 17
       # options:
       #   mode: deny       # deny (default) | warn (advisory only)
@@ -204,7 +204,6 @@ handlers:
       enabled: true             # default branch, and pushes of direct commits to it. No escape hatch.
       priority: 19
       # options:
-      #   mode: block            # block (default) | warn (advisory only)
       #   allow_direct_commits: false  # switch on only with the owner's approval for this repository
 
     merge_to_main_approval: # A human approves the parent-to-main merge when
@@ -223,6 +222,10 @@ handlers:
       priority: 21            # Silent with no team seat, a never-answering probe or a null duty; only duty host arms it.
       options:
         mode: advise           # off | advise | block
+
+    seat_terminal_wait_guard: # A teamchat seat opens no plan-mode dialog: nobody watches its terminal
+      enabled: true
+      priority: 21            # Silent with no team seat; EnterPlanMode only (ExitPlanMode stays allowed).
 
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
@@ -456,6 +459,10 @@ handlers:
     installed_plugin_edit_advisor:  # Advises when a write lands in an installed Claude Code plugin's files
       enabled: true
       priority: 42
+
+    detached_head_commit_guard:  # Refuses git commit on a detached HEAD (a branch is what the pool counts)
+      enabled: true          # A rebase, cherry-pick, revert, bisect or merge in progress is not refused
+      priority: 20
 
     branch_reject_dispatch_gate:  # Admits a branch-reject reviewer only on the daemon's exact prompt
       enabled: true          # Off fails closed: no reviewer verdict can unlock a removal
@@ -1047,6 +1054,10 @@ handlers:
     auto_approve_reads:  # Auto-approves read-only file operations
       enabled: true
       priority: 10
+
+    seat_permission_prompt_guard:  # A teamchat seat's permission prompt is denied with a bus route
+      enabled: true
+      priority: 20          # After auto_approve_reads; silent with no team seat.
 
   # cron_stop_enforcer sits BELOW auto_continue_stop's priority 10 deliberately
   # (see priority: 7), so it is not shadowed -- a handler placed above it would

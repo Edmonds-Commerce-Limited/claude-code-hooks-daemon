@@ -46,7 +46,7 @@ def test_a_tracked_change_made_after_the_first_check_stops_the_removal(
 ) -> None:
     wt = tmp_path / "wt"
     _git(repo, "worktree", "add", str(wt), "done")
-    real = branch_cleanup._ref_exists
+    real = branch_cleanup._ref_status
     real_blockers = branch_cleanup.worktree_blockers
     late = wt / ".gitignore"
     first_check_done: list[bool] = []
@@ -56,14 +56,14 @@ def test_a_tracked_change_made_after_the_first_check_stops_the_removal(
         first_check_done.append(True)
         return found
 
-    def ref_exists_then_work_lands(repo_arg: Path, ref: str) -> bool:
+    def ref_exists_then_work_lands(repo_arg: Path, ref: str) -> bool | None:
         # The first check has passed by now; work lands before the removal.
         if first_check_done:
             late.write_text("unsaved\n")
         return real(repo_arg, ref)
 
     monkeypatch.setattr(branch_cleanup, "worktree_blockers", blockers_seen)
-    monkeypatch.setattr(branch_cleanup, "_ref_exists", ref_exists_then_work_lands)
+    monkeypatch.setattr(branch_cleanup, "_ref_status", ref_exists_then_work_lands)
     report = clean_sweep(repo, _CONFIG, dry_run=False)
     assert first_check_done, "the worktree was never checked"
     assert late.read_text() == "unsaved\n"

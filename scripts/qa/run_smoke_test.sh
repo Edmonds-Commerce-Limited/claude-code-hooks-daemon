@@ -35,16 +35,10 @@ mkdir -p "$(dirname "${OUTPUT_FILE}")"
 
 # ── Socket check ───────────────────────────────────────────────────────────────
 
-# Find daemon socket (env override or discover by glob)
-SOCKET_PATH="${CLAUDE_HOOKS_SOCKET_PATH:-}"
-if [[ -z "${SOCKET_PATH}" ]]; then
-    for _candidate in "${PROJECT_ROOT}/untracked/"daemon-*.sock; do
-        if [[ -S "${_candidate}" ]]; then
-            SOCKET_PATH="${_candidate}"
-            break
-        fi
-    done
-fi
+# The daemon's own resolver says where its socket is: it honours
+# CLAUDE_HOOKS_SOCKET_PATH and follows the runtime-directory fallback a long
+# project path forces, which a glob of the untracked directory cannot see.
+SOCKET_PATH="$("${VENV_PYTHON}" "${SCRIPT_DIR}/resolve_daemon_socket.py" "${PROJECT_ROOT}")" || SOCKET_PATH=""
 
 if [[ -z "${SOCKET_PATH}" ]] || [[ ! -S "${SOCKET_PATH}" ]]; then
     "${VENV_PYTHON}" - << 'PYEOF' > "${OUTPUT_FILE}"

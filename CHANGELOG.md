@@ -5,6 +5,218 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [3.80.6] - 2026-12-19
+
+_Patch release: the secret-file guard warns instead of denying when it runs out of time, a session holding a teamchat seat can no longer open a dialog nobody watches, the voted branch delete works for a non-root user, and the release start-up gate compares against the previous release. No breaking changes, no config changes required, no handlers removed or renamed._
+
+### Added
+
+- `seat_terminal_wait_guard` (PreToolUse) denies `EnterPlanMode` while a teamchat seat is connected (rule `R-SEAT-PLAN-MODE`; `ExitPlanMode` stays allowed), and `seat_permission_prompt_guard` (PermissionRequest, after `auto_approve_reads`) denies every permission prompt for a seat (rule `R-SEAT-PERMISSION-PROMPT`). Each deny names the route that reaches a human without blocking (Addresses #843).
+- `ask_user_question_blocker` gains the option `deny_while_seat_connected` (default on): while a seat is connected `AskUserQuestion` is denied in every mode, a justified `ASKING BECAUSE:` question included (rule `R-SEAT-ASK-QUESTION`). Set it to `false` to keep the mode's normal rules (Addresses #843).
+- The release start-up gate (`scripts/release/check_startup_budget.py`) measures the candidate against the previous release in the same window, interleaved, and refuses to measure (exit 3) when the host load per core is above `max_load_per_core`. New options `--baseline-ref`, `--baseline-source` and `--max-load-per-core` (Addresses #867).
+
+### Changed
+
+- The release start-up gate fails only when the candidate's median is slower than the baseline's by more than `baseline_margin_seconds` (0.05 s). The 2 s absolute budget is reported as a WARNING naming #867 and is advisory until #867 lands, when it becomes blocking again (`absolute_blocking` in `CLAUDE/Performance/startup-budget.json`). The baseline is the newest release tag merged into HEAD, the probed source is verified, and a failed baseline cleanup is raised (Addresses #867).
+- The refusal of `worktree-reap` gives one agent route (inspect, land what is worth keeping, `rm` agent-only leftovers in a separate command, then `git worktree remove`), and no removal advice says a human must decide any more; a guard test fails the build if such wording returns. The standing authorisation for expired scratch no longer forbids `rm` of a seat's own scratch (at most 150 paths per `rm`) (Addresses #862).
+- The voted delete's refusal names each process (pid and shortened command line) or recorded background command that holds the worktree, and `delete-branch --dry-run` reports the same blocker in text and in `--format json`, which also carries a `warnings` list (Addresses #869).
+- `RELEASING.md` takes scratch paths from `scratch new`, never a fixed path, and records lessons from the v3.80.5 release. The remote docs vendored under the project are refreshed, and the Claude Code version record carries the v3.80.6 entry.
+
+### Fixed
+
+- The secret-file guard allows a Bash command it cannot finish judging, with a warning that it took too long, reached a size limit or hit an internal error and that only literal protected names were checked. A literal protected path or name is still refused on this path. `git merge` and `git pull` after a move are no longer read as a walk of the whole tree through its links; a merge strategy (`-s`, `-X`), `--rebase`, pull's `--upload-pack` or a global `-c` still are. A recursive read whose starting directory the guard cannot place is still denied until 3.80.7 (Plan 00664 phase 2a; Addresses #849).
+- A remote `cd` in an `ssh` launched behind a wrapper (`timeout`, `env`, `nice`, `nohup`, `stdbuf`, `command`) is no longer read by the secret-file guard as a local directory move, which denied a later relative word as unplaceable (Addresses #848).
+- A Stop or SubagentStop chain that overruns its dispatch budget is allowed, keeping the output of the handlers that finished and naming those that did not, instead of denied: every such chain holds a safety blocking handler, so on a slow host most stops were held. Tool-call chains are unchanged and still fail closed; their overrun is tracked with #852 (Addresses #800).
+- The voted delete of a branch held by a linked worktree works for a non-root user: it judges the processes whose working directory can be read and, for one it cannot read (under `sudo`, setuid or setcap), prints a warning naming the pid instead of refusing. An unreadable background record, or a process table nothing could be read from, still refuses. This lifts the 3.80.5 known limitation (Addresses #868).
+- Disposing of a merged worktree deletes its `untracked/scratch` only when the scratch sweep judges every entry DISPOSABLE. An UNCERTAIN or REFERENCED entry keeps the scratch and the worktree, and the report names the entry, its verdict and the first reason. The verdict is read from the readable process map, and one merged worktree whose classification raises no longer stops the sweep (Addresses #861).
+
+## [3.80.5] - 2026-12-18
+
+_Patch release: the scratch sweep no longer deletes entries it cannot prove disposable, and a voted branch delete no longer deadlocks on a branch held by a linked worktree. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Fixed
+
+- The scratch sweep (`housekeeping --run scratch-sweep-apply` and the automatic branch-hygiene run) deletes only a DISPOSABLE entry. An UNCERTAIN or REFERENCED entry is kept and reported with its verdict and reason. The scratch cap guard treats the kept entries as space the sweep cannot free, so a cap they hold is an advisory, not a block (Addresses #857).
+- A voted delete of a branch held by a linked worktree no longer deadlocks. When the vote approves removal and the holding worktree has no tracked change and nothing staged, no process has its cwd there, and no recorded background command names it, the worktree is detached at the proven tip and the branch is deleted. A dirty, in-use, moved or untracked-file holder is refused and named, and the main checkout is still refused (Addresses #816). Known limitation: as a non-root user the delete refuses every holder while an unreadable privileged process of your own uid (under `sudo`, setuid or setcap) is running; tracked in #868.
+- A failed voted delete puts the worktree back on its branch, including after an exception following the detach (a git timeout, an OSError), which used to leave the worktree detached. The same undo covers the hygiene detach paths. A held branch whose vote does not carry reports the vote's refusal beside the worktree refusal (Addresses #833).
+- The scratch sweep re-reads a worktree's git status right before deleting it, so a tracked edit written between classification and deletion keeps the worktree instead of being deleted with it (Addresses #822).
+- `branch-reject request` admits a branch held by a linked worktree. It classifies as the stop-gate filing does, so the vote, the one route for such a branch, can start (Addresses #747).
+
+### Changed
+
+- `release_kept_branch` returns its report straight away when the branch delete is refused, with the worktree put back on its branch, instead of reporting a detach that no longer stands.
+- `delete_branches` gains an `ignore_worktree` option that changes only the classification (a real delete still refuses a held branch at the delete step) and is rejected without `dry_run`.
+
+## [3.80.4] - 2026-12-18
+
+_Patch release: one fix (the instruction footprint's user scope), the release practice written down, and a stricter release-note callout schema. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Changed
+
+- The release pre-push practice and the pinned upgrade route are written down in `CLAUDE/development/RELEASING.md`: the Step 12.0 gate runs in the release worktree on its own daemon, and the pending release-notes test runs before every release push.
+- A pending release-note callout's plan line now names the issues an issue fix closes, and the holding-area test checks the shape of that line. `RELEASING.md` Step 5 runs that test before the callouts are folded in.
+- The remote docs vendored under the project are refreshed, and the Claude Code version record carries the v3.80.4 entry.
+
+### Fixed
+
+- `docs-qa --footprint`, and the `docs-optimise` proposal built on it, read user-scope instructions (`CLAUDE.md` and `rules/`) from `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Without the variable the footprint is unchanged (Addresses #799).
+
+## [3.80.3] - 2026-12-17
+
+_Patch release: four guard fixes (the re-land check, the secret guard, the chmod guard and the branch-creation guard) and one docstring correction. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Fixed
+
+- Re-land guard (`R-GIT-PUSH-RELANDED-TOPIC`): landing a branch's original commits is no longer refused because another branch holds a later copy made with `git cherry-pick -x` that names the original. A copy with no such trailer is still refused, and the refusal now says which way round it may be (Addresses #793).
+- Secret guard: a script that starts by changing to its own directory (`cd "$(dirname "${BASH_SOURCE[0]}")"`, the `$0` spelling in a script with a shebang line, or a `$(cd DIR && pwd)` lookup) is judged with that directory as its base, instead of being refused or only partly judged. A relative path that reaches a protected file is still denied (Addresses #739).
+- `dangerous_permissions` (`R-CHMOD-WORLD-WRITABLE`) judges `chmod` on its mode operand only, so a safe mode on a path that looks like a mode is no longer refused. A world-writable mode is still refused wherever the options place it; a command that cannot be split into words, or whose chmod arguments hold a command substitution, is judged on its whole text as before (Addresses #791).
+- Branch creation guard: a landing branch pushed before it exists locally, with no commits of its own, counts as unstarted work for `branches.unstarted_grace_hours`. Creating its local copy is no longer refused because of that same branch by the merged pool, the open pool or the active-wip ledger. An unreadable remote-tracking reflog is logged instead of swallowed (Addresses #797).
+
+### Changed
+
+- The disposal module docstring now states that a pushed declared integration line also proves a merge (Addresses #794).
+
+## [3.80.2] - 2026-12-16
+
+_Hotfix release: branch and worktree hygiene fixes found by dogfooding (the removal vote and backlog removals at the cap, refusals that list every valid route, `release/*` declared an integration line, merged worktrees reaped, branch delete, park, sweep and reap wording and proofs, the pre-push landing check, side checkouts mid-merge), shipping with one secret-guard fix (#728). No breaking changes, no config changes, no handlers removed or renamed._
+
+### Changed
+
+- Each branch-limit refusal ends with the same list of valid routes (land, merge into a declared integration line, `branch-reject request`, `branch-park`, ask the owner to raise the cap).
+- This repository declares `release/*` an integration line, and a branch merged into a pushed integration line counts as merged, not open, in the branch pools; a branch behind the default is merged, not unstarted (#752, #730).
+- Backlog removals that shrink an over-cap pool no longer count toward the removal-rate brake, which now counts per remote scope (#790).
+- `delete-branch`, `branch-sweep --clean` and the remote-delete proof accept a branch whose commits all have patch-equivalent copies on another surviving remote ref (#628).
+- Refusal and skip wording: a stale default names `git fetch`, a missing credential says `authentication failed`, a dirty-worktree reap names commit-and-land first, a sweep skip names the real keeper, a batch refusal names the holder in the same run, `worktree-reap --only` names a registered worktree outside its roots.
+
+### Fixed
+
+- Secret guard: a leading environment assignment no longer hides a trusted secret consumer such as `ansible-playbook --vault-password-file`; assignments that can steer execution or carry a protected path still deny (#728).
+- The branch removal vote (`hooks-daemon branch-reject request <branch>`) runs over the cap (#747, #712), and read-only reviewer dispatches are no longer refused by the cap (#780).
+- A merged worktree holding only regenerable leftovers is reaped with its branch (#760, #596).
+- `worktree-reap` proves work merged into a pushed, declared integration line: a detached worktree by its commit, and a reaped worktree's branch by the same declared-line holder the reap judged.
+- The remote-delete rule no longer refuses read-only `gh` statements or `gh` text in a search pattern; `gh release delete --cleanup-tag` is now refused (#757).
+- `git checkout --ours/--theirs` on an untouched conflicted file mid-merge is no longer refused.
+- The pre-push landing check runs from a linked worktree with no venv of its own (#784).
+- `branch-park` refuses a branch that is already merged.
+- `branch-sweep --clean --remote --apply` deletes a branch's local copy after its remote copy in one run.
+- The merged-branch pool names a stale member of a same-tip group, with that member's own `branch-keep` remedy (#730).
+
+## [3.80.1] - 2026-12-15
+
+_Patch release: the scratch sweep frees space on desktop hosts again (#617, #732), the secret guard warns instead of denying a `Write` or `Edit` it could not finish judging (#516), and a worker seat may send a branch with no creator record to the removal vote (#764). No breaking changes, no config changes, no handlers removed or renamed._
+
+### Changed
+
+- `secret_file_guard`: a `Write` or `Edit` the guard could not finish judging is allowed with a "could NOT fully judge" warning that names what went unjudged, instead of being denied as `R-SECRET-SCRIPT-AUTHOR` (scripts) or `R-SECRET-READ` (other files). The cases are: the scan deadline passed, a size limit was reached, text could not be read or parsed, the scan failed internally, or a word could not be placed (after a computed change of directory, behind a link that could not be followed, at an uncertain recursive-read root, or inside spans nested too deep). For a script the warning adds that its content is not judged again when it runs. A write in which the guard finds a protected path is still denied; fully judged writes and Bash commands are unchanged (#516).
+- The scratch sweep counts real disk use against the bytes cap, so sparse files no longer hold it at block over an almost empty disk; the filing hint still judges apparent size (#617, #732).
+
+### Fixed
+
+- The scratch sweep removed nothing on a desktop host: an unreadable process of your own (a non-dumpable desktop agent) marked every entry STUCK and `scratch-sweep-apply` refused the whole run. Such a process, when every uid it runs with is yours and it holds no capability (permitted or ambient), is now named in the sweep's notes (up to five pids, then a count), and an entry only it could be working in is removed once its inactivity TTL expires; an entry due only because its maximum lifetime ran out is held as STUCK while such a process exists, at the sweep and again at `--apply`, so an entry still being written to is never removed. An unreadable process that may hold more privilege (sudo, setuid, file capabilities) still leaves liveness unknown (#617, #732).
+- Test: the owner merge record concurrency test asserted that every simultaneous writer lands, which the record's bounded lock wait does not promise on a loaded host. It now asserts that each writer either lands or logs its skip and the record holds nothing else, plus that with an unexhaustable wait every writer lands (#748).
+- `branch-reject request` refused a worker seat for a branch with no creator record (a remote-only branch, whose record went with the local branch, or one made before records were written), so such a branch could reach the vote only through a coordinator in the same repository. A worker seat may now request it; a branch recorded to another seat is still refused, and the vote is unchanged (#764).
+
+### Internal
+
+- Release housekeeping: the vendored remote docs were refreshed for this release.
+- `secret_file_guard`: removed the deny path for a script whose words the guard could not place, which no `Write` or `Edit` can reach since the give-up warning (#516), with its helpers; corrected two docstrings that still described a deny. No behaviour change.
+
+## [3.80.0] - 2026-12-13
+
+_Branch hygiene made whole (Plans 00656, 00665): a merged branch, its remote copy and its idle worktree are removed by the daemon only once a loss check, read last, proves nothing would be lost; a typed branch delete (git or `gh`) is refused and every delete goes through `delete-branch`, which applies one merged proof; and the branch pools count exactly what the guards enforce. Also: merge-commit-only landings enforced from the shell, `gh` and a pre-push hook (Plan 00655, #629), due scratch deleted outright with the archive store retired (Plan 00657, #632), a multi-user-safe scratch sweep (#617), recursive reads judged with certainty (Plan 00664), `human_approval_check` disabled by default (Plan 00634), a daemon that never commits CLAUDE.md (Plan 00660, #648), single-branch repository mode (Plan 00654, #616), agent worktrees seeded from the fetched remote default (Plan 00661, #655), and release authorisation consumed only at Stage 0, with standing grants (#646). The default `branches.wip.stack_max_depth` drops from 5 to 2; a config that sets it keeps its value. No config change breaks an existing config; no handlers removed or renamed._
+
+### Added
+
+- `forge_settings_advisor` (SessionStart, on by default): names GitHub settings that undo merge-commit landings (#629).
+- A git `pre-push` hook the daemon installs into the clone's own hooks directory: refuses non-merge commits and re-landed topics on the default branch, fails open (#629).
+- Rule R-GIT-PUSH-RELANDED-TOPIC: a push to the default branch that re-lands another branch's commits under new ids is refused (Plan 00655).
+- `ancestry_preserving_merge.options.allow_direct_commits` (default false): the owner's opt-in for direct commits on the default branch (#629).
+- `branches.holder_namespaces`: remote ref namespaces that hold a branch's work, default `refs/heads/*` only; any other namespace loads with a deprecation warning (Plan 00656, Plan 00665).
+- `branch-sweep` lists branches held on remotes other than `branches.remote` in an "On other remotes" section and in `--json`, report only, never in the pools (Plan 00665 G2).
+- Automatic hand-over: merged branches, their remote copies and idle merged worktrees are removed at most every ten minutes, with one line naming what went (Plan 00656).
+- `scratch-sweep purge-archives` and `scratch-sweep references`; the `scratch-reference` docs QA check blocks new concrete scratch paths in tracked markdown (Plan 00657).
+- Scratch deletion events in `untracked/scratch-disposal-events.jsonl` (Plan 00657).
+- `branches.mode: single-branch` and `branches.ephemeral_ttl_hours`: an owner who works on the default branch alone commits and pushes there, named branch creation is denied (R-BRANCH-SINGLE-BRANCH-MODE) and worktree sub-agent branches must land within the TTL (Plan 00654, #616).
+- Standing release grants: `/release grant <minor|patch>[,...] [accept-wip] until <time> [uses N]`, redeemed per release by `release-authorise --args` (#646).
+- `scratch.sweep.auto_apply` (default true): the automatic branch-hygiene run also deletes expired scratch; opt-in `scratch.finished_quiet_seconds` (Plan 00656).
+- `worktree_create` option `seed_from` (default `remote`; `head` keeps the old start point) (Plan 00661, #655).
+
+### Changed
+
+- **BREAKING (workflow)**: `ancestry_preserving_merge` blocks every squash route, fast-forward landings, cherry-pick and rebase on the default branch, `gh pr merge -s/-r` and squash/rebase/linear-history forge settings; the `MUST_SQUASH_BECAUSE` escape hatch is removed; a no-op rebase stays allowed (Plan 00655, #629).
+- Process docs land work with `git merge --no-ff`; `llm_qa.py main-moved` prints that command (Plan 00655).
+- `housekeeping --run scratch-sweep-apply` deletes every due entry outright, with one progress and one event line each (Plan 00657, #632).
+- `worktree-reap --reap` and `branch-sweep --clean --apply` delete a proven-merged worktree's untracked leftovers with it (Plan 00657).
+- Over `branches.wip.cap`, Agent/Task dispatches, new plans and the stop are refused as well as branch creation, except that a coordinator seat's stop is let through when every over-cap branch is named in a waiting teamchat question (#663); under it, dormant and merged pools only warn; each pool warning is said once per change (Plan 00656).
+- Remote and local deletes prove a branch merged by ancestry of the live default branch only (Plan 00656).
+- `human_approval_check` ships disabled; coordinator SessionStart notes are one-line pointers to the `teamchat:coordinator` skill (Plan 00634).
+- `scratch-sweep` skips other users' unreadable processes (never the checkout owner's), indexes held paths once per process-table read, prints progress on stderr and resumes a cut-short walk (#617).
+- The daemon never commits CLAUDE.md: on a home branch in feature-branch mode a stale block is reported, elsewhere it is written uncommitted; `branches.home_commit` is deprecated and has no effect (Plan 00660, #648).
+- A new agent worktree branch starts at the freshly fetched remote default branch with `--no-track`, falling back to the last-fetched ref, and to local HEAD only when there is none (Plan 00661, #655).
+- A seed entry whose source is absent from the main checkout no longer refuses worktree creation: it is skipped and named in the WorktreeCreate output, and `check-worktree-seed` lists it as missing; an entry that exists but cannot be placed is still refused (Plan 00665 G5).
+- A teamchat `/release` line counts on any line of its own; the authorisation is consumed only when Stage 0 passes (#646).
+- A merged worktree holding only untracked scratch past its TTL (no `.scratch-keep` marker, nothing untracked outside the scratch root, no tracked change) is removed with it, nothing evacuated or archived (Plan 00665 B12).
+- The destructive-git deny path caches the meta-worktree spec: a deny costs about 1 ms instead of about 140 ms (Plan 00652).
+- A merged delete prints no restore line on any path; it reports one line naming the branch, its short tip and the ref that holds it, and a remote delete reads the remote's default branch live every time, refusing when it moved or cannot be reached (Plan 00665 A1, A13).
+- A typed remote delete is refused in every spelling, merged or not: `git push --delete`, `-d` or `:<name>`, `gh api -X DELETE …/git/refs/heads/<name>` and `gh pr close|merge --delete-branch` (R-GIT-PUSH-DELETE-REMOTE). Each refusal points at `hooks-daemon delete-branch --remote-only <name>`, which proves the branch merged by ancestry of the live default and deletes only that tip; a branch it cannot prove goes to the no-value vote or a human approval (Plan 00665 A2).
+- `delete-branch --remote-only <name> --approval <event-id> --approval-team <team>` deletes one unmerged published branch on a verified human approval, for the exact branch and full tip, used once and leased on that tip (Plan 00665 A6).
+- No cleanup path removes a branch or worktree while its agent is live (a running work-queue record, a worktree lock, a process inside it, or a fresh branch with no commits of its own); an unreadable queue or process table keeps it (Plan 00665 B10).
+- `branch-park`: the park push has its own load-scaled limit (300 s, up to 900 s) for a slow pre-push hook, and a timeout keeps the park locally with the retry command; a "superseded" reason needs `--superseded-by <ref>` that holds every commit of the branch (Plan 00665 D2, D3).
+- A branch keep or completion record stamped more than a day in the future lapses at once instead of holding until that date (Plan 00665 D7).
+- `delete-branch --remote-only --dry-run` judges each branch by the remote proof and the no-value route and deletes nothing; a branch-reject reviewer's or decider's verdict is no longer withdrawn by the report-size cap; pull request state is read through any ssh Host alias of GitHub; branch-sweep reports stale remote-tracking refs as already gone instead of pooling them (Plan 00665 A8, A9, A10, A14).
+- The scratch sweep asks git each question once per run; a dry sweep here fell from 64 s to 24 s (Plan 00656).
+- Release process: `invoke.sh` records the release route and Step 13 checks it (#657); Step 13 refuses a stale config surface snapshot (#672).
+- The full CI tier runs every code-tier QA tool, not only the targeted set (N957, #675).
+
+### Fixed
+
+- In a self-install checkout, `untracked/screen-build/` and `untracked/contract_staleness_cache.json` no longer block removing a merged, clean worktree (Plan 00665 G8).
+- A `git branch -m/-M/-c/-C` (or `--move`/`--copy`, or the one-argument rename) onto a name a remote holds clears the branch's creator record instead of carrying it onto a teammate's branch name, whoever pushed that remote name (Plan 00665 A7).
+- Branch hygiene's automatic run prunes stale worktree registrations whose directory is gone on this side and whose origin marker names this side, naming each in its report line, and spares every foreign-side or unverifiable registration (#651, Plan 00665 B4).
+- The idle-agent-worktree reaper, the branch handover and the WorktreeRemove handler read a worktree's loss check again as the last step before removing it, and the first two delete a proven-held worktree's disposable leftovers (stale reports; never in-TTL scratch) instead of keeping it forever (Plan 00665 B11).
+- Pool counting: a kept merged branch leaves the merged cap's count (its line names the keeper and date) and lapses under one shared rule; a merged branch is never held open as "unstarted" (young-branch deletion protection is unchanged); the default `stack_max_depth` drops from 5 to 2 so a chain cannot stretch the open cap (a written config keeps its value); the stop guard holds the open pool only past `wip.cap` plus `creation_grace`, like the creation guard, and states it when it cannot judge; the dormancy `warn` advisory fires (Plan 00665 C2, C4, C6, C7, C9).
+- A stack bottom held only by its child's remote branch is handed over and removable unless an open pull request names it as head or base; hand-over removal, `worktree-reap` and `branch-sweep` share the rule, and unreadable pull request state keeps the bottom, with `worktree-reap` printing why (Plan 00665 C8).
+- `delete-branch` with several local names deletes the proven ones, reports each refused name with its reason and exits 1 if any was refused; every check runs before any delete and `--dry-run` decides per name the same way. The pool-pressure advisor's pools can be injected, so the hostile-input linearity test no longer reads live pools (Plan 00665 N979).
+- More `gh api` forms that delete a branch are recognised and refused like every typed remote delete, naming `delete-branch --remote-only`; a form that cannot be identified is refused the same way, and query files are read bounded and only when regular (Plan 00665 A2).
+- The open-pool cap does not refuse a non-isolated sub-agent whose explicit tools list is entirely read-only (Read, Glob, Grep, WebFetch, WebSearch); an isolated agent's stub branch leaves the open pool only when it never moved from its creation point, is past the grace period, is contained in a counted branch or integration line and has a clean worktree, and any stub not judged in time stays counted (Plan 00665 G9).
+- A branch this session merged is recorded, and the next branch-hygiene run removes it, its remote copy and its worktree without the one-hour grace when each is proven merged, clean, not live and named by no open pull request; an unreadable check keeps it and every other branch keeps the grace (Plan 00665 A1).
+- At stop, a branch whose local tip equals its open pull request's recorded head is reported as handed to that pull request and does not block; a moved tip or a missing, stale or unreadable record gets the normal checks, and removal always reads pull requests fresh (Plan 00665 A3).
+- Branch-guard refusals and the session-start branch report offer local routes (merge into the target, or the no-value vote) with shell-quoted names; a push line appears only for a branch that already tracks a remote and never when its configuration cannot be read, and the force-delete refusal no longer suggests a push (Plan 00665 A7).
+- `branches.cleanup_after_merge.mode` defaults to `act`: a proven merge's branch, remote copy and idle worktree are cleaned up with no human step; `mode: advise` keeps the advice-only behaviour (Plan 00665).
+- The automatic prune of a gone worktree's registration checks its HEAD and HEAD reflog against every ref first; one holding a commit no ref reaches, or that cannot be judged in time, is spared and named with a `git branch <name> <sha>` recovery line (Plan 00665 D2). The check asks git for the worktree's HEAD, HEAD reflog and per-worktree refs, so it works on any ref backend; any git error spares the record. Every commit any of the worktree's reflogs names is protected, old and new ids; where the backend cannot show older ids, a registration with a multi-entry reflog is spared. The prune takes git's own dry run as the list of gone registrations, checks each, and locks unchecked ones for the run so none slip between the two dry runs. Every automatic worktree removal (idle reaper, WorktreeRemove hook) runs the unique-commit check first, and daemon git calls disable automatic gc and maintenance.
+- `gh pr merge|close --delete-branch` is refused as typed, whatever the pull request's state, like every other remote delete, and points at `hooks-daemon delete-branch --remote-only <name>`; the pull request's head is read only to name the branch in the refusal (Plan 00665 D1, D3).
+- A `gh` delete route whose pull request URL, `--hostname` or API URL names another host or repository than the judged remote is refused, as is any `GH_REPO`/`GH_HOST` assignment in the command; refusals suggest `-R owner/name` (Plan 00665 D1, D3).
+- `gh` commands that could delete or move a branch (`pr close`/`pr merge` with a delete flag in any spelling, `gh api` ref deletes, updates and forced writes, GraphQL ref mutations, `repo sync --force`, aliases judged on their expansion) pass only in their canonical shape; the refusal prints that command filled in (Plan 00665 D3).
+- An unreadable or malformed `untracked/release-state.json` no longer lets a used release authorisation window exempt a `release/*` branch from a full pool; it counts as present and grants no exemption. Thirteen error-handling sites in the branch and worktree code now log or fail closed explicitly.
+- Every printed `branch-reject request <name>` fix line now carries the required `--reasons` argument, so it runs as copied; a fixture runs each branch guard's printed fix lines against a repository with a bare remote (Plan 00665 A7).
+- A local delete of an unmerged `agent-*` branch that has a remote copy is refused and names the no-value vote; `branch-sweep` and the session-start report name an unmerged remote `agent-*` branch with no local copy and no creator record as an orphan, with a runnable vote line (Plan 00665 A3).
+- Branch hygiene removes the worktree of a stopped sub-agent (under `.claude/worktrees/` or named `agent-*`) when it is clean, unlocked, not live, its HEAD reflog holds no commit found nowhere else, and its HEAD is held by the default branch or an integration line on the live remote; unmerged, unpushed, dirty or live worktrees are never removed (Plan 00665 B5).
+- A full branch pool no longer refuses an authorised release: `release/<version>` is exempt only while `untracked/release-state.json` records that version, or a `release-authorise` window for that version (or for a bump) is open (Plan 00665 C3).
+- A sub-agent's stop no longer demands a push of an abandoned unmerged branch it made itself: the branch is filed for the no-value removal vote (nothing is deleted before the vote), a branch with no creator record is named, and Claude Code's `agent-<id>` isolation branch gets its agent as creator. `branch-reject request` lets a worker seat ask only for branches its session made (the coordinator for any; a local copy of a remote branch is never "made"), and a seat that cannot be determined is told to retry (Plan 00665 F1, F2, A7, #628).
+- `worktree-reap` checks a large worktree's ignored files under a load-scaled time limit instead of 5 s (a timeout still keeps it), `--only` accepts a worktree's branch name as well as its directory name, and a worktree registered from the other side of a container is named with the fix "run the reap inside the container" or on the host, never removed (Plan 00665 B689).
+- A handler disabled in this project is exempt from the CLAUDE.md coverage check.
+- The scratch-cleanup standing-authorisation text matches the no-archive sweep.
+- A leftover that a `.scratch-keep` marker holds is never disposed of.
+- A branch-reject verdict ignores Claude Code's synthetic transcript records when judging the reviewer's model (#661).
+- The scratch keep-marker walk stops at the swept root, a keep wins over every other verdict, and the empty-session pass never removes the calling session's directory (#654).
+- Deleting a scratch worktree also prunes its git worktree record (#673, #651).
+- `worktree-reap` keeps a detached worktree whose commits only its HEAD reflog holds (#678, #677).
+- The stop guard names, as advisory, a detached worktree whose commits only its HEAD reflog holds, a prunable one included, and says which it could not check (#677).
+- Merged-worktree disposal keeps a leftover that holds a git repository, whose commits may exist nowhere else (#680, #679).
+- Tighten recursive-read root resolution in the secret-file guard (#676).
+- `branch_creation_guard` no longer judges a branch created inside a nested clone, a separate repository, against the project's branch pool; an unreadable directory still counts as the project's (#614).
+- The secret-file guard refuses a recursive read whose roots it cannot place with certainty, and a command too large to judge in time, instead of allowing it (Plan 00664).
+- `branch-park` and `branch-park --clear` never publish a branch that was never pushed: they follow git's push target (`pushRemote`, `remote.pushDefault`, then `branches.remote`) and push nothing when the branch has no remote-tracking counterpart there (Plan 00665).
+- A pushed branch level with its remote and carrying a live keep is never reported abandoned by the stop guard (regression-tested, #340), and a working tree whose only change lies inside CLAUDE.md's generated `<hooksdaemon>` block is not dirty for the stop guard, while any change outside the markers, an added or removed block, or an unreadable diff still is (Plan 00665 E23).
+
+### Removed
+
+- **BREAKING (CLI)**: scratch archiving: `scratch-sweep --apply`, `scratch-sweep request`, `scratch-sweep apply --reviewed` and the `hooks-daemon-scratch-sweep-reviewer` agent (Plan 00657).
+- The merged-worktree evacuation route and config key `branches.evacuation_quiet_minutes` (accepted and ignored, with one warning per config parse) (Plan 00657).
+- The stop gate's hand-over of a branch to a running agent (Plan 00656).
+
 ## [3.79.0] - 2026-12-09
 
 _Three-vote removal of unmerged branches with no recovery bundle (Plan 00637), a per-release config surface (Plan 00645), agent-reviewed scratch clearing (#608), opt-in plans on a meta branch (Plan 00649), hot-path performance work (Plan 00652), and many guard, install and upgrade fixes. Breaking: config keys `branches.reject.bundle_dir` and `branches.reject.two_reviewer_after` are removed. No handlers removed or renamed._

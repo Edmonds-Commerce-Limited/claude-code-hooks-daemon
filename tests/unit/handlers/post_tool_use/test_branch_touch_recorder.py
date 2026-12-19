@@ -62,6 +62,25 @@ def _bash(repo: Path, command: str, agent: str | None = "a1") -> dict[str, Any]:
     return payload
 
 
+class TestAgentWorktreeBranch:
+    """F2: Claude Code's own isolation branch gets a creator record on the agent's first write."""
+
+    def test_an_agent_write_records_it_as_creator(
+        self, handler: BranchTouchRecorderHandler, repo: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "agent-ab12cd34ef56")
+        payload = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(repo / "x.py")},
+            "cwd": str(repo),
+            "session_id": "s1",
+            "agent_id": "ab12cd34ef56",
+        }
+        handler.handle(payload)
+        assert _config(repo, "branch.agent-ab12cd34ef56.hooksDaemonCreator") == ["s1:ab12cd34ef56"]
+        assert _config(repo, "branch.agent-ab12cd34ef56.hooksDaemonRoute") == ["agent_worktree"]
+
+
 class TestRegistration:
     def test_identity(self, handler: BranchTouchRecorderHandler) -> None:
         assert handler.handler_id == HandlerID.BRANCH_TOUCH_RECORDER
@@ -177,6 +196,99 @@ class TestRecords:
         del payload["session_id"]
         assert handler.handle(payload).decision == Decision.ALLOW
         assert _config(repo, "branch.main.hooksDaemonTouchedBy") == []
+
+
+@pytest.fixture
+def remote(repo: Path, tmp_path: Path) -> Path:
+    """A bare remote with a teammate's branch foo, fetched into the repo."""
+    bare = tmp_path / "remote.git"
+    _git(repo, "init", "-q", "--bare", str(bare))
+    _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "push", "-q", "origin", "main")
+    mate = tmp_path / "mate"
+    _git(repo, "clone", "-q", str(bare), str(mate))
+    _git(mate, "config", "user.email", "m@example.com")
+    _git(mate, "config", "user.name", "m")
+    _git(mate, "switch", "-q", "-c", "foo")
+    _git(mate, "commit", "-q", "--allow-empty", "-m", "mate work")
+    _git(mate, "push", "-q", "origin", "foo")
+    _git(repo, "fetch", "-q", "origin")
+    return bare
+
+
+def _created(repo: Path, name: str) -> list[str]:
+    return _config(repo, f"branch.{name}.hooksDaemonCreator")
+
+
+class TestRenameOntoRemoteName:
+    """A rename or copy carries the creator record onto the target (Plan 00665 A7)."""
+
+    @pytest.mark.parametrize("flags", ["-m", "-M", "-c", "-C", "--move", "--copy", "-mf"])
+    def test_target_a_teammate_holds_loses_the_record(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path, flags: str
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        assert _created(repo, "mine") == ["s1:a1"]
+        _git(repo, "branch", flags.replace("-mf", "-M"), "mine", "foo")
+        handler.handle(_bash(repo, f"git branch {flags} mine foo"))
+        assert _created(repo, "foo") == []
+        assert _config(repo, "branch.foo.hooksDaemonRoute") == []
+        assert _config(repo, "branch.foo.hooksDaemonCreated") == []
+
+    def test_one_argument_form_renames_the_current_branch(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        _git(repo, "branch", "-m", "foo")
+        handler.handle(_bash(repo, "git branch -m foo"))
+        assert _created(repo, "foo") == []
+
+    def test_fresh_name_keeps_the_record(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        _git(repo, "branch", "-m", "mine", "fresh")
+        handler.handle(_bash(repo, "git branch -m mine fresh"))
+        assert _created(repo, "fresh") == ["s1:a1"]
+
+    def test_teammate_push_from_a_worktree_of_the_same_clone_clears_the_record(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path, tmp_path: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        mate = tmp_path / "mate-worktree"
+        _git(repo, "worktree", "add", "-q", "-b", "bar", str(mate), "main")
+        _git(mate, "commit", "-q", "--allow-empty", "-m", "mate work")
+        _git(mate, "push", "-q", "origin", "bar")
+        _git(repo, "worktree", "remove", "--force", str(mate))
+        _git(repo, "branch", "-D", "bar")
+        _git(repo, "branch", "-m", "mine", "bar")
+        handler.handle(_bash(repo, "git branch -m mine bar"))
+        assert _created(repo, "bar") == []
+
+    def test_own_push_before_the_rename_also_clears_the_record(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        _git(repo, "push", "-q", "origin", "mine:own")
+        _git(repo, "branch", "-m", "mine", "own")
+        handler.handle(_bash(repo, "git branch -m mine own"))
+        assert _created(repo, "own") == []
+
+    def test_failed_rename_clears_nothing(
+        self, handler: BranchTouchRecorderHandler, repo: Path, remote: Path
+    ) -> None:
+        _git(repo, "switch", "-q", "-c", "mine")
+        handler.handle(_bash(repo, "git switch -c mine"))
+        handler.handle(_bash(repo, "git branch -m mine foo"))
+        assert _created(repo, "mine") == ["s1:a1"]
+
+    def test_rename_command_matches(self, handler: BranchTouchRecorderHandler, repo: Path) -> None:
+        assert handler.matches(_bash(repo, "git branch -m mine foo"))
 
 
 class TestDocs:

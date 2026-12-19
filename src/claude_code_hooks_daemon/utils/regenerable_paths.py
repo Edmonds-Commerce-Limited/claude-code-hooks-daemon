@@ -59,33 +59,6 @@ DEFAULT_REGENERABLE_STORES: tuple[str, ...] = (
     ".ruff_cache/",
 )
 
-#: The daemon's runtime state, rebuilt on its next start (N776). It lives in
-#: ``<project>/untracked/`` only in self-install mode; a client's daemon keeps it
-#: under ``.claude/hooks-daemon/untracked/``, so in a client these names are the
-#: project's own files and are never treated as regenerable.
-SELF_INSTALL_RUNTIME_STORES: tuple[str, ...] = (
-    # init.sh's per-session daemon-down stop counters and their log.
-    "untracked/.daemon-down-stops.*",
-    # init.sh's hourly throttle for its exec-bit repair, under the daemon root.
-    "untracked/.exec-bit-checked",
-    "untracked/.protected-paths.snapshot",
-    "untracked/bin/",
-    "untracked/cleanup_status.json",
-    "untracked/daemon.launch.lock",
-    "untracked/relay-build/",
-    "untracked/relay-repair/",
-    # The Stop handler's event log (auto_continue_stop) and the per-session heartbeats
-    # (thread_registry) are rebuilt on the daemon's next start. Like the per-agent cache
-    # rows below they are written under ProjectContext.daemon_untracked_dir(), so a
-    # worktree whose own hooks ran holds them (N880).
-    # cache-sidecar/ is NOT rebuilt: its rows are spend-lever evidence (kept 90 days,
-    # see daemon/paths.py). It is listed, as spend-ledger/ is in the default list, because
-    # a merged worktree's copy is discardable, not because it can be regenerated.
-    "untracked/cache-sidecar/",
-    "untracked/stop-events.jsonl",
-    "untracked/thread-registry/",
-)
-
 #: The scratch notes directory: always a blocker, whatever a project lists.
 NEVER_REGENERABLE = "untracked/scratch/"
 
@@ -186,9 +159,15 @@ def _composer_outputs(manifest_text: str | None) -> tuple[str, ...]:
     return (f"{vendor}/", f"{setting('bin-dir', f'{vendor}/bin')}/")
 
 
+def composer_directories(manifest_text: str | None) -> tuple[str, str]:
+    """The manifest-relative Composer ``(vendor-dir, bin-dir)``, no trailing slash."""
+    vendor, bin_dir = _composer_outputs(manifest_text)
+    return vendor.rstrip("/"), bin_dir.rstrip("/")
+
+
 def composer_bin_dir(manifest_text: str | None) -> str:
     """The manifest-relative Composer ``bin-dir`` (no trailing slash), default ``vendor/bin``."""
-    return _composer_outputs(manifest_text)[1].rstrip("/")
+    return composer_directories(manifest_text)[1]
 
 
 #: Where Bundler checks a ``git:`` gem out as a real clone, below ``vendor/bundle/``.
@@ -312,9 +291,10 @@ __all__ = [
     "DEFAULT_REGENERABLE_STORES",
     "LOCK_REGENERATED_RULES",
     "NEVER_REGENERABLE",
-    "SELF_INSTALL_RUNTIME_STORES",
     "LockRegeneratedRule",
     "clone_probe_globs",
+    "composer_bin_dir",
+    "composer_directories",
     "is_loose_untracked_dir",
     "is_loose_untracked_entry",
     "is_loose_untracked_file",

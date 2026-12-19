@@ -1,0 +1,176 @@
+"""The one delete executor: a conditional ref update, so a moved tip is never lost.
+
+Real git with a bare origin. The decision proves a branch at ONE commit; the executor
+deletes it only while it is still that commit, so a commit landing between the proof and
+the delete keeps the branch (local and remote alike).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.core import branch_delete_exec as exec_module
+from claude_code_hooks_daemon.core.branch_delete_exec import (
+    PushFailureKind,
+    PushRefusal,
+    delete_local_branch,
+    push_leased_deletes,
+)
+
+_ENV = {
+    **os.environ,
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+}
+
+
+def git(cwd: Path, *args: str) -> str:
+    """Run git in ``cwd`` and return stdout; a failure raises."""
+    done = subprocess.run(
+        ["git", *args], cwd=cwd, env=_ENV, capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
+
+
+def _branches(repo: Path) -> set[str]:
+    return set(git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").split())
+
+
+def _commit(repo: Path, filename: str) -> str:
+    (repo / filename).write_text(filename)
+    git(repo, "add", filename)
+    git(repo, "commit", "-m", f"add {filename}")
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A clone of a bare origin with ``main`` and a pushed branch ``topic``."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(origin)],
+        env=_ENV,
+        check=True,
+        capture_output=True,
+    )
+    work = tmp_path / "work"
+    git(tmp_path, "clone", str(origin), str(work))
+    git(work, "checkout", "-B", "main")
+    _commit(work, "base.txt")
+    git(work, "push", "-u", "origin", "main")
+    git(work, "checkout", "-b", "topic")
+    _commit(work, "t.txt")
+    git(work, "push", "-u", "origin", "topic")
+    git(work, "checkout", "main")
+    return work
+
+
+def test_deletes_the_branch_at_the_proven_tip_and_its_config(repo: Path) -> None:
+    proven = git(repo, "rev-parse", "topic")
+    assert delete_local_branch(repo, "topic", proven) is None
+    assert "topic" not in _branches(repo)
+    listing = subprocess.run(
+        ["git", "config", "--local", "--get-regexp", r"^branch\.topic\."],
+        cwd=repo,
+        env=_ENV,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert listing.stdout == ""
+
+
+def test_a_tip_that_moved_after_the_proof_keeps_the_branch(repo: Path) -> None:
+    proven = git(repo, "rev-parse", "topic")
+    git(repo, "checkout", "topic")
+    moved = _commit(repo, "late.txt")
+    git(repo, "checkout", "main")
+    reason = delete_local_branch(repo, "topic", proven)
+    assert reason is not None
+    assert git(repo, "rev-parse", "topic") == moved
+
+
+def test_a_branch_checked_out_in_a_worktree_is_kept(repo: Path, tmp_path: Path) -> None:
+    proven = git(repo, "rev-parse", "topic")
+    git(repo, "worktree", "add", str(tmp_path / "wt"), "topic")
+    assert delete_local_branch(repo, "topic", proven) is not None
+    assert "topic" in _branches(repo)
+
+
+def test_a_missing_branch_is_reported(repo: Path) -> None:
+    assert delete_local_branch(repo, "nope", "1" * 40) is not None
+
+
+def test_a_remote_delete_goes_at_the_proven_tip(repo: Path) -> None:
+    proven = git(repo, "rev-parse", "topic")
+    gone, refused = push_leased_deletes(repo, "origin", {"topic": proven})
+    assert gone == ["topic"]
+    assert refused == []
+    assert "topic" not in git(repo, "ls-remote", "--heads", "origin")
+
+
+def test_a_remote_tip_that_moved_after_the_proof_is_kept(repo: Path, tmp_path: Path) -> None:
+    proven = git(repo, "rev-parse", "topic")
+    other = tmp_path / "other"
+    git(tmp_path, "clone", str(tmp_path / "origin.git"), str(other))
+    git(other, "checkout", "topic")
+    _commit(other, "late.txt")
+    git(other, "push", "origin", "topic")
+    gone, refused = push_leased_deletes(repo, "origin", {"topic": proven})
+    assert gone == []
+    assert len(refused) == 1
+    assert "refs/heads/topic" in git(repo, "ls-remote", "--heads", "origin")
+    assert isinstance(refused[0], PushRefusal)
+    assert refused[0].kind is PushFailureKind.REFUSED
+
+
+_AUTH_STDERRS = [
+    "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+    "remote: Invalid username or password.\nfatal: Authentication failed for 'https://x/y.git/'",
+    "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+    "git@github.com: Permission denied (publickey,password).\nfatal: Could not read from remote.",
+    "git@host: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).\nfatal: no remote.",
+]
+
+
+@pytest.mark.parametrize("stderr", _AUTH_STDERRS)
+def test_a_missing_credential_is_reported_as_authentication_failed(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    monkeypatch.setattr(
+        exec_module,
+        "run_git",
+        lambda *a, **k: subprocess.CompletedProcess(a, 128, stdout="", stderr=stderr),
+    )
+    gone, refused = push_leased_deletes(repo, "origin", {"topic": "1" * 40})
+    assert gone == []
+    assert len(refused) == 1
+    assert "origin/topic: authentication failed" in refused[0]
+    assert "credential helper" in refused[0]
+    assert "ssh remote" in refused[0]
+    assert "git refused the remote delete" not in refused[0]
+    assert isinstance(refused[0], PushRefusal)
+    assert refused[0].kind is PushFailureKind.AUTHENTICATION
+
+
+def test_a_non_authentication_failure_keeps_the_git_detail(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        exec_module,
+        "run_git",
+        lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="fatal: boom"),
+    )
+    _, refused = push_leased_deletes(repo, "origin", {"topic": "1" * 40})
+    assert "git refused the remote delete: fatal: boom" in refused[0]
+    assert "authentication failed" not in refused[0]
+    assert isinstance(refused[0], PushRefusal)
+    assert refused[0].kind is PushFailureKind.REFUSED

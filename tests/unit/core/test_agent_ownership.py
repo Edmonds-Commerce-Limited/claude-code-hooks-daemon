@@ -8,7 +8,7 @@ from pathlib import Path
 from claude_code_hooks_daemon.core.agent_ownership import (
     RunningHolds,
     ownership_refusal,
-    running_holds,
+    read_running_holds,
 )
 from claude_code_hooks_daemon.utils.work_queue import WORK_QUEUE_FILENAME, add_record
 
@@ -28,17 +28,18 @@ def _record(untracked: Path, name: str, branch: str, worktree: str) -> None:
 
 class TestRunningHolds:
     def test_missing_queue_holds_nothing(self, tmp_path: Path) -> None:
-        assert running_holds(tmp_path) == RunningHolds(frozenset(), frozenset())
+        assert read_running_holds(tmp_path) == RunningHolds(frozenset(), frozenset())
 
     def test_collects_branches_and_worktrees_of_running_records(self, tmp_path: Path) -> None:
         _record(tmp_path, "a", "br-a", "/w/a")
-        holds = running_holds(tmp_path)
+        holds = read_running_holds(tmp_path)
+        assert holds is not None
         assert holds.branches == {"br-a"}
         assert holds.worktrees == {"/w/a"}
 
-    def test_unreadable_queue_holds_nothing(self, tmp_path: Path) -> None:
+    def test_unreadable_queue_is_unknown_not_empty(self, tmp_path: Path) -> None:
         (tmp_path / WORK_QUEUE_FILENAME).write_text("not json", encoding="utf-8")
-        assert running_holds(tmp_path) == RunningHolds(frozenset(), frozenset())
+        assert read_running_holds(tmp_path) is None
 
 
 class TestOwnershipRefusal:
@@ -99,9 +100,9 @@ class TestWorktreePathNormalisation:
     @staticmethod
     def _refusal(untracked: Path, worktree: Path) -> str | None:
         # A branch the record does not name, so only the worktree path can match.
-        return ownership_refusal(
-            "other-branch", worktree, locked=False, holds=running_holds(untracked)
-        )
+        holds = read_running_holds(untracked)
+        assert holds is not None
+        return ownership_refusal("other-branch", worktree, locked=False, holds=holds)
 
     def test_absolute_record_matches(self, tmp_path: Path) -> None:
         untracked = tmp_path / "untracked"

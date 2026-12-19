@@ -2375,8 +2375,10 @@ BRANCH_DEFAULT_AUTO = "auto"
 BRANCH_MODE_FEATURE: Literal["feature-branch"] = "feature-branch"
 BRANCH_MODE_SINGLE: Literal["single-branch"] = "single-branch"
 
-#: ``branches.wip.stack_max_depth`` default (Plan 00594 Task 4.6, DESIGN.md 7.1).
-DEFAULT_STACK_MAX_DEPTH = 5
+#: ``branches.wip.stack_max_depth`` default (Plan 00594 Task 4.6, DESIGN.md 7.1). Small on
+#: purpose (N687): a branch cut from a work branch is a stack link in git's eyes, real or not,
+#: so the discount a stack can earn must stay too small to stretch the cap far.
+DEFAULT_STACK_MAX_DEPTH = 2
 
 
 class BranchLadderConfig(BaseModel):
@@ -2473,7 +2475,7 @@ class BranchParkConfig(BaseModel):
 
 
 class BranchMergedConfig(BranchPoolConfig):
-    """``branches.merged``: merged or patch-equivalent branches not yet deleted.
+    """``branches.merged``: merged branches not yet deleted.
 
     ``max_age_days`` applies to a branch kept with ``branch-keep``; an unkept
     merged branch is cleanup debt with no age allowance.
@@ -2564,7 +2566,7 @@ class BranchCleanupAfterMergeConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: Literal["act", "advise", "off"] = Field(default="advise")
+    mode: Literal["act", "advise", "off"] = Field(default="act")
     regenerable: list[str] = Field(
         default_factory=lambda: list(DEFAULT_REGENERABLE_STORES),
         description="Worktree-relative globs of ignored stores rebuilt on demand",
@@ -2603,7 +2605,9 @@ class BranchRejectConfig(BaseModel):
 
     With ``n`` removals already in the window, an agreed removal is deferred (never
     refused) when ``n >= refuse_after``; vote 2 is always one defender (Plan 00637 D5).
-    ``ledger_path`` (the human-readable record) is relative to the checkout the
+    ``n`` counts the removals of one remote scope (local, or one remote) and leaves out
+    the backlog removals: those voted while the open branch pool was over
+    ``branches.wip.cap``, which clear a backlog and are never braked. ``ledger_path`` (the human-readable record) is relative to the checkout the
     delete runs in; ``state_dir`` is relative to the MAIN checkout, so a removed
     linked worktree never takes a verdict with it, and single use and the rate
     (kept in ``state_dir``) hold across worktrees. No recovery copy is written.
@@ -2655,9 +2659,10 @@ class BranchesConfig(BaseModel):
             is no proof, and an unmerged line is refused
         holder_namespaces: Remote ref namespaces (``refs/<path>/*``) whose refs hold a
             branch's work: a branch whose tip one of them contains is handed over.
-            ``refs/heads/*`` is read through the remote-tracking refs; any other
-            (default ``refs/archive/*``) is mirrored by the hygiene run, and every
-            delete re-reads the holder live from the remote
+            Default ``refs/heads/*`` only, read through the remote-tracking refs:
+            only a remote branch holds commits, never a tag or an archive ref.
+            Any other namespace still loads, with a deprecation warning, and is
+            mirrored by the hygiene run; every delete re-reads the holder live
         exempt: Globs naming branches never counted, judged or deleted
         bot_owned: Globs naming branches a bot owns (``dependabot/*``): in no
             pool, never cleaned, listed in their own sweep group. Separate from
@@ -2707,7 +2712,7 @@ class BranchesConfig(BaseModel):
     remote: str = Field(default="origin", min_length=1)
     integration_lines: list[str] = Field(default_factory=list)
     #: Remote ref namespaces whose refs HOLD a branch's work (Plan 00656 R1).
-    holder_namespaces: list[str] = Field(default_factory=lambda: ["refs/heads/*", "refs/archive/*"])
+    holder_namespaces: list[str] = Field(default_factory=lambda: ["refs/heads/*"])
     exempt: list[str] = Field(default_factory=list)
     bot_owned: list[str] = Field(default_factory=lambda: ["dependabot/*"])
     protected_names: list[str] = Field(
@@ -2756,6 +2761,14 @@ class BranchesConfig(BaseModel):
                 raise ValueError(
                     f"holder_namespaces entry {entry!r} must be refs/<path>/* "
                     "(letters, digits, '.', '_', '-' and '/' in the path, no '..')"
+                )
+        for entry in value:
+            if entry != "refs/heads/*":
+                logger.warning(
+                    "branches.holder_namespaces entry %r is deprecated: only a remote "
+                    "branch (refs/heads/*) holds a branch's work; an archive or other "
+                    "ref is a backup route. Remove it from your hooks-daemon.yaml",
+                    entry,
                 )
         return value
 

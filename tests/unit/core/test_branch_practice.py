@@ -45,11 +45,12 @@ def test_patterns_are_the_documented_set() -> None:
     "name",
     ["rescue/plan-12", "recovery/x", "backup/old", "plan-12-rescue", "feature-backup"],
 )
-def test_recovery_shaped_names_draw_the_archive_advice(name: str) -> None:
+def test_recovery_shaped_names_are_pointed_at_merge_or_the_vote(name: str) -> None:
     advice = recovery_copy_advisory(name)
     assert advice is not None
     assert name in advice
-    assert "refs/archive/" in advice and "bundle" not in advice
+    assert "refs/archive" not in advice and "bundle" not in advice
+    assert "branch-reject request" in advice
 
 
 @pytest.mark.parametrize("name", ["feature/rescue-flow", "backups", "plan-12", "rescued"])

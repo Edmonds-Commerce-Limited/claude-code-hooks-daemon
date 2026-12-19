@@ -13,9 +13,11 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core.scratch_archive_facts import (
+    EntryHolders,
     LazyReferences,
     SharedReading,
     container_in_use,
+    entry_holders,
     entry_in_use,
 )
 from claude_code_hooks_daemon.core.scratch_liveness import BackgroundRecords, ProcessCwdReading
@@ -31,6 +33,7 @@ def live(
     *,
     reading: ProcessCwdReading = QUIET,
     background: BackgroundRecords = NO_BACKGROUND,
+    lifetime_only: bool = False,
 ) -> bool:
     return entry_in_use(
         name,
@@ -38,7 +41,66 @@ def live(
         relative_root="untracked/scratch",
         reading=reading,
         background=background,
+        lifetime_only=lifetime_only,
     )
+
+
+def holders_of(
+    reading: ProcessCwdReading = QUIET, background: BackgroundRecords = NO_BACKGROUND
+) -> EntryHolders:
+    return entry_holders(
+        "e", root=ROOT, relative_root="untracked/scratch", reading=reading, background=background
+    )
+
+
+class TestEntryHolders:
+    def test_nothing_holds_a_quiet_entry(self) -> None:
+        found = holders_of()
+        assert found == EntryHolders()
+        assert found.held is False
+        assert found.describe() == ""
+
+    def test_a_cwd_is_named_with_its_pid_and_program_name_only(self) -> None:
+        reading = ProcessCwdReading(
+            {1: Path("/elsewhere"), 7: ROOT / "e" / "deep"},
+            (),
+            texts={7: "/usr/bin/gh run watch --token SECRETVALUE 42\n\0\nPWD=/q"},
+        )
+        found = holders_of(reading)
+        assert found.held is True
+        assert found.holders == ("process 7 (gh) has its working directory inside",)
+
+    def test_an_open_path_and_a_command_line_are_named(self) -> None:
+        reading = ProcessCwdReading(
+            {1: Path("/elsewhere"), 8: Path("/elsewhere")},
+            (),
+            open_paths={1: (ROOT / "e" / "log",)},
+            texts={8: f"tail -f {ROOT / 'e' / 'log'}"},
+        )
+        found = holders_of(reading)
+        assert any("process 1" in line and "open" in line for line in found.holders)
+        assert any("process 8" in line and "command line" in line for line in found.holders)
+
+    def test_a_background_command_is_named(self) -> None:
+        command = f"make -C {ROOT / 'e'} TOKEN=SECRETVALUE"
+        found = holders_of(background=BackgroundRecords((command,)))
+        assert found.holders == ("a background command (make) names it",)
+
+    @pytest.mark.parametrize(
+        ("reading", "background", "reason"),
+        [
+            (ProcessCwdReading({1: Path("/x")}, (5,)), NO_BACKGROUND, "1 process(es) unreadable"),
+            (ProcessCwdReading({}, ()), NO_BACKGROUND, "no process working directory"),
+            (QUIET, BackgroundRecords((), error="records unreadable"), "records unreadable"),
+        ],
+    )
+    def test_unknown_liveness_is_reported_as_the_reason(
+        self, reading: ProcessCwdReading, background: BackgroundRecords, reason: str
+    ) -> None:
+        found = holders_of(reading, background)
+        assert found.held is True
+        assert reason in found.unknown
+        assert found.describe().startswith("liveness unknown: ")
 
 
 class TestEntryInUse:
@@ -64,8 +126,30 @@ class TestEntryInUse:
         reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {7: (ROOT / "ee" / "log",)})
         assert live(reading=reading) is False
 
-    def test_an_unreadable_pid_is_live(self) -> None:
+    def test_an_unreadable_pid_that_may_be_privileged_is_live(self) -> None:
+        """#741 review: a sudo or setuid process may hold the entry where nothing shows it."""
         assert live(reading=ProcessCwdReading({1: Path("/elsewhere")}, (9,))) is True
+
+    def test_a_plain_own_unreadable_pid_alone_does_not_hold_the_entry(self) -> None:
+        """GitHub #617/#732: the entry's age protects it, not a refusal."""
+        reading = ProcessCwdReading({1: Path("/elsewhere")}, (), unreadable_own=(9,))
+        assert live(reading=reading) is False
+
+    def test_a_readable_cwd_holds_the_entry_beside_a_plain_own_unreadable_pid(self) -> None:
+        reading = ProcessCwdReading({1: Path("/elsewhere"), 7: ROOT / "e"}, (), unreadable_own=(9,))
+        assert live(reading=reading) is True
+
+    def test_a_lifetime_only_entry_is_held_by_a_plain_own_unreadable_pid(self) -> None:
+        """An unreadable agent of ours may be writing in an entry only its lifetime made due."""
+        reading = ProcessCwdReading({1: Path("/elsewhere")}, (), unreadable_own=(9,))
+        assert live(reading=reading, lifetime_only=True) is True
+
+    def test_a_lifetime_only_entry_is_free_when_no_own_pid_is_unreadable(self) -> None:
+        assert live(lifetime_only=True) is False
+
+    def test_a_ttl_due_entry_is_free_beside_a_plain_own_unreadable_pid(self) -> None:
+        reading = ProcessCwdReading({1: Path("/elsewhere")}, (), unreadable_own=(9,))
+        assert live(reading=reading, lifetime_only=False) is False
 
     def test_no_cwds_at_all_is_live(self) -> None:
         assert live(reading=ProcessCwdReading({}, ())) is True
@@ -107,12 +191,13 @@ class TestEntryInUse:
         reading = ProcessCwdReading({7: Path("/elsewhere")}, (), {}, {7: text})
         assert live(reading=reading) is True
 
-    def test_takes_no_age_signal(self) -> None:
-        # The signature itself is the pin: no ctime, birth or min-age input exists.
+    def test_takes_no_age_signal_beyond_the_lifetime_flag(self) -> None:
+        # The signature itself is the pin: no ctime, birth or min-age input exists; the
+        # one flag says the classification found the entry due by its lifetime alone.
         import inspect
 
         params = set(inspect.signature(entry_in_use).parameters)
-        assert params == {"name", "root", "relative_root", "reading", "background"}
+        assert params == {"name", "root", "relative_root", "reading", "background", "lifetime_only"}
 
 
 class TestLazyReferences:
@@ -190,8 +275,14 @@ class TestContainerInUse:
 
     def test_unknown_liveness_holds(self) -> None:
         assert self.held(ProcessCwdReading({}, ())) is True
-        assert self.held(ProcessCwdReading({1: Path("/e")}, (4,))) is True
         assert self.held(QUIET, BackgroundRecords((), error="torn")) is True
+
+    def test_a_plain_own_unreadable_pid_alone_does_not_hold_the_session(self) -> None:
+        """GitHub #617/#732: the session's children are protected by their age instead."""
+        assert self.held(ProcessCwdReading({1: Path("/e")}, (), unreadable_own=(4,))) is False
+
+    def test_an_unreadable_pid_that_may_be_privileged_holds_the_session(self) -> None:
+        assert self.held(ProcessCwdReading({1: Path("/e")}, (4,))) is True
 
 
 class TestSharedReading:

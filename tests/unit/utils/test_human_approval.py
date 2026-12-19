@@ -38,6 +38,7 @@ from claude_code_hooks_daemon.utils.human_approval import (
     is_armed,
     parse_cite,
     parse_verify_answer,
+    reply_digest_of,
 )
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     RUNTIME_ENV_VAR,
@@ -99,6 +100,10 @@ def human_line(**overrides: Any) -> VerifiedLine:
         "declared_human": True,
         "question": "Q7",
         "sent_ms": fx.SENT_MS,
+        "body_sha256": "0" * 64,
+        "headline": "",
+        "text": "yes, go ahead",
+        "reply_digest": reply_digest_of("yes, go ahead"),
     }
     fields.update(overrides)
     return VerifiedLine(**fields)
@@ -352,11 +357,45 @@ class TestTeamchatVerifyCli:
         TeamchatVerifyCli(runner=runner, timeout=Timeout.TEAMCHAT_WHOAMI)(SIGNALS, CITE)
         assert runner.calls == [
             (
-                (f"{KIT}/bin/teamchat", "verify", fx.HUMAN_ID, "--room", "questions"),
+                (
+                    f"{KIT}/bin/teamchat",
+                    "verify",
+                    fx.HUMAN_ID,
+                    "--room",
+                    "questions",
+                    "--team",
+                    "alpha",
+                ),
                 {RUNTIME_ENV_VAR: RUNTIME},
                 Timeout.TEAMCHAT_WHOAMI,
             )
         ]
+
+    def test_a_multi_team_seat_verifies_only_when_the_team_is_named(self) -> None:
+        """A fake teamchat exits 64 (ambiguous-team) unless ``--team`` is in argv."""
+
+        def multi_team_runner(
+            args: Sequence[str], env_overlay: Mapping[str, str], timeout: float
+        ) -> CommandOutcome:
+            if "--team" not in args:
+                return CommandOutcome(CommandStatus.EXITED, exit_code=64)
+            return CommandOutcome(CommandStatus.OK, fx.verify_answer(), 0)
+
+        answer = TeamchatVerifyCli(runner=multi_team_runner)(SIGNALS, CITE)
+        assert answer == human_line()
+
+    def test_the_cited_spelling_is_what_verify_is_asked_about(self) -> None:
+        """Normalising folds case, so it is for comparing only: argv carries the cite's own."""
+        runner = answering(fx.verify_answer())
+        cite = parse_cite("  Alpha ", fx.HUMAN_ID)
+        assert cite is not None
+        assert cite.team == "alpha"
+        TeamchatVerifyCli(runner=runner)(SIGNALS, cite)
+        assert runner.calls[0][0][-2:] == ("--team", "Alpha")
+
+    def test_an_exit_outside_the_contract_still_refuses(self) -> None:
+        answer = TeamchatVerifyCli(runner=exiting(64))(SIGNALS, CITE)
+        assert answer == VerifyFailure(Refusal.VERIFY_REFUSED)
 
     def test_default_timeout_is_the_verify_timeout(self) -> None:
         runner = answering(fx.verify_answer())
@@ -857,7 +896,8 @@ class TestSingleUse:
 
         monkeypatch.setattr(Path, "replace", refuse)
         assert CiteLedger(lambda: path).consume(CITE, PUSH) is LedgerOutcome.UNAVAILABLE
-        assert list(state.iterdir()) == []
+        # Only the lock's sidecar file stays; no temporary copy of the ledger does.
+        assert [entry.name for entry in state.iterdir()] == ["ledger.json.lock"]
 
     def test_a_ledger_under_a_file_is_unreadable_and_refuses(self, tmp_path: Path) -> None:
         blocker = tmp_path / "file"

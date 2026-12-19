@@ -96,6 +96,23 @@ def _script_denied(project: Project, content: str) -> bool:
     return _decide(project, {"file_path": path, "content": content}, "Write")
 
 
+def _script_warning(project: Project, content: str) -> str | None:
+    """The warning when a Write is ALLOWED but could not be fully judged, else None."""
+    path = str(project.root / "scripts" / "newtool.bash")
+    hook_input: dict[str, Any] = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": path, "content": content},
+        "cwd": str(project.root),
+    }
+    handler = SecretFileGuardHandler()
+    if not handler.matches(hook_input):
+        return None
+    result = handler.handle(hook_input)
+    assert result.decision is Decision.ALLOW
+    assert result.rule is None
+    return " ".join(result.context or []) or None
+
+
 def _bash_denied(project: Project, command: str) -> bool:
     return _decide(project, {"command": command}, "Bash")
 
@@ -113,7 +130,10 @@ def test_issue_607_symptom_1_the_script_dir_header_is_writable(project: Project)
         + "printf 'running from %s\\n' \"$SCRIPT_DIR\" >&2\n"
         + "exit 0\n"
     )
-    assert _script_denied(project, content) is not project.built
+    assert not _script_denied(project, content)
+    # GitHub #739: the header names the written file's own directory and moves
+    # nothing, so even a cold project has no unplaced move to warn about.
+    assert _script_warning(project, content) is None
 
 
 def test_issue_607_symptom_2_a_quoted_cd_in_a_grep_pattern_is_no_move(project: Project) -> None:
@@ -191,8 +211,22 @@ def test_a_protected_name_after_the_script_dir_header_is_still_denied(project: P
     assert _script_denied(project, SHEBANG + SCRIPT_DIR_LINE + f"cat {_PROTECTED}\n")
 
 
-def test_a_path_after_the_script_dir_header_is_still_denied(project: Project) -> None:
-    assert _script_denied(project, SHEBANG + SCRIPT_DIR_LINE + "cat sub/notes\n")
+def test_a_path_after_the_script_dir_header_is_judged_without_a_warning(
+    project: Project,
+) -> None:
+    """GitHub #739: the header moves nothing, so a later path is placed and judged plainly."""
+    content = SHEBANG + SCRIPT_DIR_LINE + "cat sub/notes\n"
+    assert not _script_denied(project, content)
+    assert _script_warning(project, content) is None
+
+
+def test_a_path_after_a_computed_cd_is_still_warned_about(project: Project) -> None:
+    """A move to a directory only known at run time still leaves later paths unplaced."""
+    content = SHEBANG + 'cd "$dir"\n' + "cat sub/notes\n"
+    assert not _script_denied(project, content)
+    text = _script_warning(project, content)
+    assert text is not None
+    assert "a word after a change of directory could not be placed" in text
 
 
 # ── Unit: which words an unscanned move leaves suspect ───────────────────────

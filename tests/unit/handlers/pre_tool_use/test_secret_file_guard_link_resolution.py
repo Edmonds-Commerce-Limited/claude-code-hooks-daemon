@@ -23,6 +23,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import generous_deadlines
 from tests.indexed_project import index_project
 from tests.vault_payloads import vault_file_bytes
 
@@ -31,7 +32,10 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as 
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
     SecretFileGuardHandler,
 )
-from claude_code_hooks_daemon.utils import path_exclusion, protected_file_index
+from claude_code_hooks_daemon.utils import (
+    path_exclusion,
+    protected_file_index,
+)
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 
 # Assembled so this file never spells a protected name itself.
@@ -467,18 +471,47 @@ class TestBoundedCostOfManyDirectoryChanges:
         self, checkouts: Checkouts, project: Path
     ) -> None:
         """The calls a word costs do not grow with the number of ``cd`` targets that do not exist."""
-        with patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy:
+        with (
+            generous_deadlines(),
+            patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy,
+        ):
             assert _bash(checkouts, self._command(["/nonexistent-614/d0"])) is Decision.ALLOW
         baseline = spy.call_count
         targets = [f"/nonexistent-614/d{n}" for n in range(self._CDS)]
         relative = [f"r{n}" for n in range(self._CDS)]
         for chosen in (targets, relative):
             command = self._command(chosen)
-            with patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy:
+            with (
+                generous_deadlines(),
+                patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy,
+            ):
+                # Under a budget it cannot outlive, the command is judged in full: allowed.
                 assert _bash(checkouts, command) is Decision.ALLOW
-            # A scan that outlives its deadline is followed by one strict re-scan, so
-            # the bound is a few scans' worth -- not one call per word per cd (main: 201).
+            # The bound is a few scans' worth -- not one call per word per cd (main: 201).
             assert spy.call_count <= 3 * baseline
+
+    def test_many_absent_directories_past_the_deadline_are_allowed_with_an_advisory(
+        self, checkouts: Checkouts, project: Path
+    ) -> None:
+        """Plan 00664 2a: the same command, its scan deadline already passed, warns."""
+        targets = [f"/nonexistent-614/d{n}" for n in range(self._CDS)]
+        command = self._command(targets)
+        assert _bash(checkouts, command) is Decision.ALLOW
+        hook_input: dict[str, Any] = {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": str(checkouts.worktree),
+        }
+        handler = SecretFileGuardHandler()
+        with patch.object(sfm, "SCAN_DEADLINE_SECONDS", -1.0):
+            assert handler.matches(hook_input)
+            result = handler.handle(hook_input)
+        assert result.decision is Decision.ALLOW
+        assert "the command took too long to judge" in " ".join(result.context or [])
+        # A literal protected path in the same command still denies.
+        with patch.object(sfm, "SCAN_DEADLINE_SECONDS", -1.0):
+            denied = _bash(checkouts, f"{command} && cat {_PROTECTED}")
+        assert denied is Decision.DENY
 
     def test_many_real_directories_fail_closed_on_a_link_word(
         self, checkouts: Checkouts, project: Path, tmp_path: Path
@@ -492,7 +525,11 @@ class TestBoundedCostOfManyDirectoryChanges:
             targets.append(str(directory))
         targets.append(str(checkouts.worktree / "inner"))
         cds = " && ".join(f"cd {target}" for target in targets[1:]) + f" && cd {targets[0]}"
-        with patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy:
+        with (
+            generous_deadlines(),
+            patch.object(sfm.os.path, "lexists", wraps=os.path.lexists) as spy,
+        ):
+            # Under deadlines no host outlives, the deny is the link word's, never a timeout's.
             assert _bash(checkouts, f"{cds} && cat ilink") is Decision.DENY
             assert _bash(checkouts, f"{cds} && echo {'w ' * self._WORDS}") is Decision.ALLOW
         assert spy.call_count <= 40 * self._WORDS

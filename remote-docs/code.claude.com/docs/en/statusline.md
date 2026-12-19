@@ -1,16 +1,24 @@
 ---
 source_url: https://code.claude.com/docs/en/statusline
-fetched_at: '2026-12-09T17:29:58.833677+00:00'
+fetched_at: '2026-12-19T06:28:55.094505+00:00'
 fidelity: converted
-source_sha256: 644a3d97e576706a8c78b999fb258b5fcb68fd971fae790fe13351a3c061f464
+source_sha256: 4a7bfc654fd044780aeafca029090d70338ca6ef59ac9aa61e0174769dd95edc
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid
   replacement: 00000000-0000-0000-0000-000000000000
   occurrences: 1
   original_sha256: a3a9e1ed9732cab28868127be00f1ce921acaefdd5c3b23a6e9e0072bd9c1a34
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -153,7 +161,7 @@ Claude Code runs your script with [JSON session data](#available-data) on stdin 
 
 ### When the status line updates
 
-Your script runs once when a session starts, including when you resume one. After that, it runs again when:
+Your script runs once when a session starts, including when you resume one. After that, Claude Code runs it again on update triggers such as these:
 
 * A new assistant message arrives
 * `/compact` finishes
@@ -203,7 +211,7 @@ Claude Code sends the following JSON fields to your script via stdin:
 | `workspace.project_dir` | Directory where Claude Code was launched, which may differ from `cwd` if the working directory changes during a session |
 | `workspace.added_dirs` | Additional directories added via `/add-dir` or `--add-dir`. Empty array if none have been added |
 | `workspace.git_worktree` | Git worktree name when the current directory is inside a linked worktree created with `git worktree add`. Absent in the main working tree. Populated for any git worktree, unlike `worktree.*`, which is present only while the session is in a [worktree session](https://code.claude.com/docs/en/worktrees.md) |
-| `workspace.repo.host`, `workspace.repo.owner`, `workspace.repo.name` | Repository identity parsed from the `origin` remote, for example, `"github.com"`, `"anthropics"`, `"claude-code"`. Absent outside a git repository or when no `origin` remote is configured. For a gitlab.com project nested in subgroups, `owner` is the full namespace path with slashes, such as `"group/subgroup"`. Before v2.1.260, `workspace.repo` was absent for these projects |
+| `workspace.repo.host`, `workspace.repo.owner`, `workspace.repo.name` | Repository identity parsed from the `origin` remote, for example, `"github.com"`, `"anthropics"`, `"claude-code"`. Absent outside a git repository or when no `origin` remote is configured. For a gitlab.com project nested in subgroups, `owner` is the full namespace path with slashes, such as `"group/subgroup"` |
 | `cost.total_cost_usd` | Estimated session cost in USD, computed client-side at list price unless a [`modelPricing`](https://code.claude.com/docs/en/settings-reference#modelpricing) table is in effect. May differ from your actual bill. Resets to \$0 when `/clear` starts a new session |
 | `cost.total_duration_ms` | Total wall-clock time the session has been running, in milliseconds. Accumulates across resumes and doesn't include time while the session isn't running |
 | `cost.total_api_duration_ms` | Total time spent waiting for API responses in milliseconds |
@@ -608,7 +616,7 @@ process.stdin.on('end', () => {
 
 ### Cost and duration tracking
 
-Track your session's API costs and elapsed time. The `cost.total_cost_usd` field accumulates the estimated cost of all API calls in the current session. The `cost.total_duration_ms` field measures the total time the session has been running, while `cost.total_api_duration_ms` tracks only the time spent waiting for API responses.
+Track your session's estimated cost and elapsed time with the `cost.total_cost_usd` and `cost.total_duration_ms` [fields](#available-data).
 
 Each script formats cost as currency and converts milliseconds to minutes and seconds:
 
@@ -1192,6 +1200,7 @@ Claude Code displays your script's output only after the script exits with code 
 
 Outside [fullscreen rendering](https://code.claude.com/docs/en/fullscreen.md), Claude Code shows notifications on the same row as your status line. In fullscreen rendering, Claude Code gives notifications a row of their own.
 
-* System notifications like MCP server errors and auto-updates display on the right side of the row. Transient notifications such as the context-low warning also cycle through this area.
+* If you can run the [`/notifications`](https://code.claude.com/docs/en/commands#all-commands) command, new notifications appear below your status line
+* System notifications like auto-updates display on the right side of the row. Transient notifications such as the context-low warning also cycle through this area.
 * Enabling verbose mode adds a token counter to this area, showing the size of your context as the last API response reported it, not the [per-turn count beside the spinner](https://code.claude.com/docs/en/costs.md#read-the-token-count-beside-the-spinner)
 * When a notification doesn't fit beside your status line, the notification moves to a row below

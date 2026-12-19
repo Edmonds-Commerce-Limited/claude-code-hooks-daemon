@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.core.worktree_reaping import (
 )
 from claude_code_hooks_daemon.core.worktree_reaping import reap_worktree as _reap_worktree
 from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
+from tests.support.git_fixtures import git_setup_timeout
 
 _Completed = subprocess.CompletedProcess[str]
 
@@ -42,6 +43,22 @@ def _no_other_holder(monkeypatch: pytest.MonkeyPatch) -> None:
     ``test_branch_sweep_checked_out_survives.py``.
     """
     monkeypatch.setattr(worktree_reaping, "checked_out_refusal", lambda _repo, _name, **_: None)
+    # Likewise the per-worktree record check, which needs a real registration; its real
+    # behaviour is tested in ``test_idle_agent_worktrees.py`` and below.
+    monkeypatch.setattr(worktree_reaping, "unique_commit_reason", lambda *_a, **_k: None)
+
+
+def test_a_commit_held_only_by_the_worktrees_own_record_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        worktree_reaping, "unique_commit_reason", lambda *_a, **_k: "a commit is unique"
+    )
+    git = _FakeGit()
+    outcome = reap_worktree(Path("/repo"), _clean_state(), run_fn=git)
+    assert not outcome.removed
+    assert outcome.blocked
+    assert not any(call[:2] == ("worktree", "remove") for call in git.calls)
 
 
 def _no_blockers(_path: Path) -> Sequence[str]:
@@ -56,8 +73,30 @@ def reap_worktree(
     dry_run: bool = False,
     blockers_fn: Callable[[Path], Sequence[str]] = _no_blockers,
 ) -> ReapOutcome:
-    """The real function, with a tree that has no blockers unless a test says so."""
-    return _reap_worktree(repo_root, state, run_fn=run_fn, dry_run=dry_run, blockers_fn=blockers_fn)
+    """The real function, with a tree that has no blockers unless a test says so.
+
+    The branch delete seam is answered by the fake git's ``branch -d`` here; the real
+    decision is tested against real repositories in ``test_worktree_reap_branch_decision.py``.
+    """
+
+    def delete_via_fake(repo: Path, branch: str) -> str | None:
+        done = run_fn(
+            repo,
+            "branch",
+            "-d",
+            branch,
+            timeout=git_setup_timeout(),
+        )
+        return None if done.returncode == 0 else done.stderr.strip()
+
+    return _reap_worktree(
+        repo_root,
+        state,
+        run_fn=run_fn,
+        dry_run=dry_run,
+        blockers_fn=blockers_fn,
+        delete_branch_fn=delete_via_fake,
+    )
 
 
 #: Comfortably clear of Plan 00372's recency window, so `_clean_state()` stays
@@ -117,6 +156,8 @@ class _FakeGit:
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, cwd: Path, *args: str, **_: object) -> _Completed:
+        # An automatic removal leads with a `-c <setting>` pair; the fake reads the subcommand.
+        args = args[2:] if args[:1] == ("-c",) else args
         self.calls.append(args)
         if args[:2] == ("worktree", "list"):
             return _ok(self.listing)  # read only to decide whether a prune is safe
@@ -205,6 +246,7 @@ class TestTheBranchDeleteAgainstRealGitSemantics:
             self.calls: list[tuple[str, ...]] = []
 
         def __call__(self, cwd: Path, *args: str, **_: object) -> _Completed:
+            args = args[2:] if args[:1] == ("-c",) else args
             self.calls.append(args)
             if args[0] == "worktree":
                 return _ok()
@@ -272,6 +314,7 @@ class _TimeoutRecordingGit:
         self.timeouts: dict[str, object] = {}
 
     def __call__(self, cwd: Path, *args: str, **kwargs: object) -> _Completed:
+        args = args[2:] if args[:1] == ("-c",) else args
         self.timeouts[args[0]] = kwargs.get("timeout", "default")
         return self.remove if args[0] == "worktree" else _ok()
 
@@ -305,13 +348,13 @@ class TestRemovingATreeIsNotAMetadataQuery:
         git = _FakeGit(remove=subprocess.CompletedProcess([], GIT_TIMED_OUT, "", "timed out"))
         outcome = reap_worktree(Path("/repo"), _clean_state(branch="wip/x"), run_fn=git)
         assert "git worktree prune" in outcome.detail
-        assert "git branch -d wip/x" in outcome.detail
+        assert "delete-branch wip/x" in outcome.detail
 
     def test_a_timed_out_removal_of_a_detached_worktree_names_no_branch_delete(self) -> None:
         git = _FakeGit(remove=subprocess.CompletedProcess([], GIT_TIMED_OUT, "", "timed out"))
         outcome = reap_worktree(Path("/repo"), _clean_state(branch=None), run_fn=git)
         assert "git worktree prune" in outcome.detail
-        assert "git branch -d" not in outcome.detail
+        assert "delete-branch" not in outcome.detail
 
     def test_the_recovery_is_no_bare_prune_while_another_sides_record_exists(self) -> None:
         listing = (
@@ -325,7 +368,7 @@ class TestRemovingATreeIsNotAMetadataQuery:
         outcome = reap_worktree(Path("/repo"), _clean_state(branch="wip/x"), run_fn=git)
         assert "no bare git worktree prune" in outcome.detail
         assert "judge it from the other side" in outcome.detail
-        assert "git branch -d wip/x" in outcome.detail
+        assert "delete-branch wip/x" in outcome.detail
 
     def test_an_ordinary_refusal_is_not_described_as_an_interruption(self) -> None:
         git = _FakeGit(remove=_fail("contains modified or untracked files"))

@@ -416,7 +416,7 @@ _MUST_NOT_MATCH: dict[str, tuple[str, ...]] = {
     "DestructiveGitHandler": (
         "git status",
         f"git -C {_SAFE_PATH} log --oneline -n 5",
-        "git branch -d merged-feature",
+        "git branch --list merged-feature",
         "git restore --staged src/app.py",
         "git stash list",
         "git push origin main",
@@ -476,7 +476,6 @@ _MUST_NOT_MATCH: dict[str, tuple[str, ...]] = {
         f"git -C {_SAFE_PATH} stash pop",
         f"git -C {_SAFE_PATH} stash apply",
         "git stash list",
-        'MUST_STASH_BECAUSE="mid-rebase, commit impossible"; git stash',
     ),
     "SensitiveContentHandler": (
         'git commit -m "an ordinary clean message"',
@@ -550,6 +549,7 @@ _MUST_NOT_MATCH: dict[str, tuple[str, ...]] = {
 # assumption that let the git bypasses survive.
 _NOT_COMMAND_ANCHORED: dict[str, str] = {
     "AbsolutePathHandler": "matches on the file_path parameter, not a command",
+    "SeatTerminalWaitGuardHandler": ("matches on tool_name EnterPlanMode, not a shell command"),
     "BranchRejectDispatchGateHandler": (
         "matches on tool_name in the subagent dispatch tools (Agent, Task) and on the "
         "call's subagent_type or prompt prefix, not a shell command - there is no command "
@@ -745,6 +745,12 @@ _COMMAND_ANCHORED_NOT_UNIT_TESTABLE: dict[str, str] = {
     "DocsQaCommitGateHandler": "inspects the staged git tree; needs a real repository",
     "RemoteDocsCommitGateHandler": "inspects the staged git tree; needs a real repository",
     "NpmCommandHandler": "needs ProjectContext wiring",
+    "DetachedHeadCommitGuardHandler": (
+        "locates `git commit` through simple_commands and GitInvocation (global options, "
+        "`-C <dir>` and quoting are parsed there), but denies only when the worktree the "
+        "commit runs in has a detached HEAD, so it needs a real repository; covered in "
+        "tests/unit/handlers/pre_tool_use/test_detached_head_commit_guard.py"
+    ),
     "ScratchCapGuardHandler": (
         "matches directory-creating commands (mkdir, git clone/init/worktree add, cp -r, "
         "tar -x, mktemp -d) under a scratch root, but denies only when the CACHED scratch "

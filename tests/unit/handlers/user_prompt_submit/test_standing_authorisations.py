@@ -21,6 +21,7 @@ import pytest
 
 from claude_code_hooks_daemon.constants import HandlerID, Priority
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core.worktree_reaping import RM_PATH_LIMIT
 from claude_code_hooks_daemon.handlers.user_prompt_submit import standing_authorisations
 from claude_code_hooks_daemon.handlers.user_prompt_submit.standing_authorisations import (
     _SIGNAL_SUBDIR,
@@ -142,7 +143,13 @@ class TestEnablingAnAuthorisation:
         _enable(handler, AUTHORISATION_SCRATCH_EXPIRED_CLEANUP)
         text = " ".join(handler.handle(_hook_input()).context)
         assert "hooks-daemon housekeeping --run scratch-sweep-apply" in text
-        assert "`rm`" in text
+        # #862: the sweep is the route for EXPIRED entries; a seat removes its own scratch
+        # itself, in the command that consumed it, at most 150 paths per rm.
+        assert "Never remove scratch yourself" not in text
+        assert "do not use `rm`" not in text
+        assert "your own scratch" in text
+        assert "chained after the command that consumed them" in text
+        assert f"{RM_PATH_LIMIT} paths" in text
         assert ".scratch-keep" in text
         assert "next message" in text
         # Issue #632: the step keeps no archive, so the text must not promise a restore.

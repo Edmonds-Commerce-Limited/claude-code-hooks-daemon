@@ -40,6 +40,9 @@ from claude_code_hooks_daemon.handlers.subagent_stop import (
 from claude_code_hooks_daemon.handlers.subagent_stop.branch_reject_verdict_recorder import (
     BranchRejectVerdictRecorderHandler,
 )
+from claude_code_hooks_daemon.handlers.subagent_stop.subagent_report_size_blocker import (
+    SubagentReportSizeBlockerHandler,
+)
 from claude_code_hooks_daemon.install.config_migrations import unreleased_manifests_dir
 
 OPUS = "claude-opus-5-5"
@@ -401,6 +404,52 @@ class TestHandle:
         event = _event(transcript, reply, agent_transcript_path=str(tmp_path / "nope.jsonl"))
         result = handler.handle(event)
         assert result.decision == Decision.ALLOW
+        assert _state_files(root, "verdicts") == []
+
+
+class TestOverCapReply:
+    """A reply over the report-size cap still stands as the verdict, through the whole chain."""
+
+    def _run_chain(
+        self,
+        handler: BranchRejectVerdictRecorderHandler,
+        event: dict[str, Any],
+    ) -> list[str]:
+        """Dispatch ``event`` through the recorder then the size blocker, as the daemon does.
+
+        A deny makes the agent stop again with ``stop_hook_active`` set; that second stop
+        runs the chain once more. Returns the names of the handlers that denied.
+        """
+        blocker = SubagentReportSizeBlockerHandler()
+        chain = sorted([handler, blocker], key=lambda h: h.priority)
+        denied: list[str] = []
+        pending: dict[str, Any] | None = event
+        while pending is not None:
+            current, pending = pending, None
+            for member in chain:
+                if member.matches(current) and member.handle(current).decision == Decision.DENY:
+                    denied.append(type(member).__name__)
+                    pending = {**current, "stop_hook_active": True}
+                    break
+        return denied
+
+    def test_an_over_cap_vote_is_not_withdrawn_by_the_size_blocker(
+        self, handler: BranchRejectVerdictRecorderHandler, root: Path, tmp_path: Path
+    ) -> None:
+        request, prompt = _requested(root)
+        reply = "I read every commit. " + "analysis " * 800 + "\n" + _reply(request)
+        assert len(reply) > SubagentReportSizeBlockerHandler()._threshold()
+        transcript = _transcript(tmp_path / "transcripts" / SESSION / "subagents", prompt, reply)
+        denied = self._run_chain(handler, _event(transcript, reply))
+        assert denied == []
+        assert _state_files(root, "verdicts") == [f"{request.nonce}.json"]
+        assert not _state_files(root, "failures")
+
+    def test_the_same_reply_from_another_agent_type_is_still_held_to_the_cap(
+        self, handler: BranchRejectVerdictRecorderHandler, root: Path, tmp_path: Path
+    ) -> None:
+        event = _event(tmp_path / "agent.jsonl", "x" * 5000, agent_type="general-purpose")
+        assert self._run_chain(handler, event) == ["SubagentReportSizeBlockerHandler"]
         assert _state_files(root, "verdicts") == []
 
 

@@ -25,6 +25,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 from tests.load_scaling import scaled_seconds
 
@@ -503,6 +504,13 @@ class TestAWideGlobbedDirectoryChange:
     deadline, and a recursive search beside it was then allowed.
     """
 
+    @pytest.fixture(autouse=True)
+    def _host_independent_deadlines(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The walk's bounds and the verdict are under test, not the host's speed: a scan
+        # this wide may outrun the half-second evaluation deadline on a loaded host, which
+        # would deny the command (or refuse to list its reads) for the wrong reason.
+        lengthen_deadlines(monkeypatch)
+
     @pytest.fixture()
     def wide(self, tree: Tree) -> Tree:
         _grow(tree.worktree / "t", 22, 3)
@@ -722,42 +730,53 @@ class TestComputedDirectoryChangeIntoALink:
 _OVER_THE_CAP = ["echo {a..z}{a..z}{a..z}", "echo {1..300000}"]
 
 
-class TestAScanThatGivesUpBesideASearchOrGlob:
-    """Review 614c P2: a cap or deadline hit never lets a search or a glob read through.
+_SIZE_LIMIT_ADVISORY = "the command reached a size limit"
+_TOO_LONG_ADVISORY = "the command took too long to judge"
 
-    The literal fallback judges names only. A recursive search or a glob in the
-    same command reads what only the full scan could judge, so it is denied.
+
+class TestAScanThatGivesUpBesideASearchOrGlob:
+    """Plan 00664 2a: a cap or deadline hit beside a search or a glob is allowed with an advisory.
+
+    The guard never fails closed. The literal re-check still denies a command that
+    names a protected path outright, so padding a command does not let one through.
     """
 
-    _GAVE_UP = "stopped before"
-
+    # The cap-hit cases are Plan 00664 phase 2b acceptance cases: 2b judges the search
+    # or glob itself, and these then become judged denies again.
     @pytest.mark.parametrize("prefix", _OVER_THE_CAP)
     @pytest.mark.parametrize("read", ["grep -r DUMMY own", "rg DUMMY own", "grep -R DUMMY ."])
-    def test_a_cap_hit_denies_a_search(self, tree: Tree, prefix: str, read: str) -> None:
+    def test_a_cap_hit_beside_a_search_warns(self, tree: Tree, prefix: str, read: str) -> None:
         decision, text = _result(tree, f"{prefix}; {read}")
-        assert decision is Decision.DENY, text
-        assert self._GAVE_UP in text
+        assert decision is Decision.ALLOW, text
+        assert _SIZE_LIMIT_ADVISORY in text
 
+    # Plan 00664 phase 2b acceptance cases, as above.
     @pytest.mark.parametrize("prefix", _OVER_THE_CAP)
     @pytest.mark.parametrize("read", ["cat o*/*", "head -n1 own/*"])
-    def test_a_cap_hit_denies_a_glob(self, tree: Tree, prefix: str, read: str) -> None:
-        # The literal fallback matches these globs against the index itself, so
-        # the deny names the protected pattern rather than the gave-up cause.
+    def test_a_cap_hit_beside_a_glob_warns(self, tree: Tree, prefix: str, read: str) -> None:
         decision, text = _result(tree, f"{prefix}; {read}")
+        assert decision is Decision.ALLOW, text
+        assert _SIZE_LIMIT_ADVISORY in text
+
+    @pytest.mark.parametrize("prefix", _OVER_THE_CAP)
+    def test_a_cap_hit_beside_a_literal_protected_path_still_denies(
+        self, tree: Tree, prefix: str
+    ) -> None:
+        decision, text = _result(tree, f"{prefix}; cat own/{_PROTECTED}")
         assert decision is Decision.DENY, text
 
     @pytest.mark.parametrize(
         "command", ["grep -r DUMMY own", "cat o*/*", "cd clean && grep -r hello ."]
     )
-    def test_a_deadline_hit_denies_a_search_or_glob(
+    def test_a_deadline_hit_beside_a_search_or_glob_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch, command: str
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text = _result(tree, command)
-        assert decision is Decision.DENY, text
-        assert self._GAVE_UP in text
+        assert decision is Decision.ALLOW, text
+        assert _TOO_LONG_ADVISORY in text
 
-    def test_a_deadline_hit_with_no_cwd_still_denies_a_search(
+    def test_a_deadline_hit_with_no_cwd_warns_on_a_search(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
@@ -767,9 +786,11 @@ class TestAScanThatGivesUpBesideASearchOrGlob:
         }
         handler = SecretFileGuardHandler()
         assert handler.matches(hook_input)
-        assert handler.handle(hook_input).decision is Decision.DENY
+        result = handler.handle(hook_input)
+        assert result.decision is Decision.ALLOW
+        assert _TOO_LONG_ADVISORY in " ".join(result.context or [])
 
-    def test_a_raise_judging_the_search_denies(
+    def test_a_raise_judging_the_search_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from claude_code_hooks_daemon.utils import recursive_search
@@ -779,7 +800,8 @@ class TestAScanThatGivesUpBesideASearchOrGlob:
 
         monkeypatch.setattr(recursive_search, "search_reads", boom)
         decision, text = _result(tree, f"{_OVER_THE_CAP[0]}; ls")
-        assert decision is Decision.DENY, text
+        assert decision is Decision.ALLOW, text
+        assert "could NOT fully judge" in text
 
     @pytest.mark.parametrize("prefix", _OVER_THE_CAP)
     def test_a_cap_hit_with_no_search_or_glob_stays_an_advisory(
@@ -789,13 +811,13 @@ class TestAScanThatGivesUpBesideASearchOrGlob:
         assert decision is Decision.ALLOW
         assert "could NOT fully judge" in text
 
-    def test_a_deadline_hit_with_no_search_or_glob_stays_an_advisory(
+    def test_a_deadline_hit_with_no_search_or_glob_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text = _result(tree, "cat clean/plain.txt")
-        assert decision is Decision.ALLOW
-        assert "could NOT fully judge" in text
+        assert decision is Decision.ALLOW, text
+        assert _TOO_LONG_ADVISORY in text
 
     def test_a_literal_protected_path_still_names_its_pattern(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
@@ -803,7 +825,7 @@ class TestAScanThatGivesUpBesideASearchOrGlob:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text = _result(tree, f"grep -r x own; cat own/{_PROTECTED}")
         assert decision is Decision.DENY
-        assert self._GAVE_UP not in text
+        assert "stopped before" not in text
 
 
 #: Python that is also a shell glob word reaching the in-project dummy.
@@ -813,16 +835,16 @@ _ORDINARY_CODE = "x = [1]\nprint(x[0] * 2)"
 
 
 class TestAGivenUpScanOfAPythonProgram:
-    """Ledger N678, ruled: glob characters in Python CODE still deny after a give-up.
+    """Ledger N678, revised by Plan 00664 2a: a give-up over Python code warns.
 
     A program can read its own text back and hand it to a shell, so a word of
     code is a glob whenever the shell would read it as one, and only the full
-    scan judges which files it reaches. No test on the word itself tells a
-    subscript from a glob: ``x[0]`` is both. Braces are not glob characters.
+    scan judges which files it reaches. The guard never fails closed, so a scan
+    that ran out of time is allowed with an advisory; a literal protected name in
+    the program still denies. Braces are not glob characters.
     """
 
     _GAVE_UP = "stopped before"
-    _REMEDY = "write the program to a file"
 
     @pytest.mark.parametrize(
         "command",
@@ -843,14 +865,21 @@ class TestAGivenUpScanOfAPythonProgram:
             "python3 - <<'EOF'\nimport os\nos.system('cat o*/*')\nEOF",
         ],
     )
-    def test_a_deadline_hit_denies_a_glob_character_in_a_program(
+    def test_a_deadline_hit_warns_on_a_glob_character_in_a_program(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch, command: str
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text = _result(tree, command)
+        assert decision is Decision.ALLOW, text
+        assert _TOO_LONG_ADVISORY in text
+
+    def test_a_deadline_hit_still_denies_a_literal_protected_path_in_a_program(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
+        command = f"python3 - <<'EOF'\nprint(open('own/{_PROTECTED}'))\nEOF"
+        decision, text = _result(tree, command)
         assert decision is Decision.DENY, text
-        assert self._GAVE_UP in text
-        assert self._REMEDY in text
 
     @pytest.mark.parametrize(
         "command",
@@ -859,13 +888,13 @@ class TestAGivenUpScanOfAPythonProgram:
             "python3 -c 'x = 1; print({x: 0}, {0,1})'",
         ],
     )
-    def test_a_deadline_hit_on_braces_alone_stays_an_advisory(
+    def test_a_deadline_hit_on_braces_alone_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch, command: str
     ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         decision, text = _result(tree, command)
-        assert decision is Decision.ALLOW
-        assert "could NOT fully judge" in text
+        assert decision is Decision.ALLOW, text
+        assert _TOO_LONG_ADVISORY in text
 
 
 #: A word the brace reader cannot resolve: the full scan gives up on it as unparseable.
@@ -873,7 +902,12 @@ _UNPARSEABLE = 'echo .p-{"$(case a in a) echo;; esac)",q}'
 
 
 class TestEveryGaveUpRouteBesideASearch:
-    """Review 614c P2, the other routes: a parse failure or an internal error is a gave-up scan too."""
+    """Review 614c P2, the other routes, as Plan 00664 2a left them.
+
+    A parse failure still denies beside a search (2a does not change it). An
+    internal error is a gave-up scan that warns, and a literal protected path
+    beside it still denies.
+    """
 
     @pytest.mark.parametrize("read", ["grep -r DUMMY own", "rg DUMMY own"])
     def test_an_unparseable_word_beside_a_search_denies(self, tree: Tree, read: str) -> None:
@@ -884,7 +918,7 @@ class TestEveryGaveUpRouteBesideASearch:
         decision, text = _result(tree, f"{_UNPARSEABLE}; ls clean")
         assert decision is Decision.ALLOW, text
 
-    def test_an_internal_error_beside_a_search_denies(
+    def test_an_internal_error_beside_a_search_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def boom(*_args: object, **_kwargs: object) -> None:
@@ -892,6 +926,17 @@ class TestEveryGaveUpRouteBesideASearch:
 
         monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", boom)
         decision, text = _result(tree, "grep -r DUMMY own")
+        assert decision is Decision.ALLOW, text
+        assert "an internal error (RuntimeError)" in text
+
+    def test_an_internal_error_beside_a_literal_protected_path_still_denies(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def boom(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("synthetic evaluation failure")
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", boom)
+        decision, text = _result(tree, f"grep -r DUMMY own; cat own/{_PROTECTED}")
         assert decision is Decision.DENY, text
 
     def test_an_internal_error_with_no_search_stays_an_advisory(
@@ -904,7 +949,7 @@ class TestEveryGaveUpRouteBesideASearch:
         decision, _text = _result(tree, "cat clean/plain.txt")
         assert decision is Decision.ALLOW
 
-    def test_a_deadline_hit_on_the_grep_tool_denies(
+    def test_a_deadline_hit_on_the_grep_tool_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def late(*_args: object, **_kwargs: object) -> None:
@@ -918,7 +963,9 @@ class TestEveryGaveUpRouteBesideASearch:
         }
         handler = SecretFileGuardHandler()
         assert handler.matches(hook_input)
-        assert handler.handle(hook_input).decision is Decision.DENY
+        result = handler.handle(hook_input)
+        assert result.decision is Decision.ALLOW
+        assert "could NOT fully judge" in " ".join(result.context or [])
 
 
 class TestManyFailedDirectoryChangesBesideASearch:

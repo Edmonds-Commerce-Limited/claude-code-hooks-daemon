@@ -1,7 +1,8 @@
 """Permanent deletion of due scratch entries (Plan 00657, issue 632).
 
-Scratch can be lost: an entry the normal rules find due (its TTL, or a verdict of
-DISPOSABLE or UNCERTAIN) is deleted outright. There is no tar, no claim and no
+Scratch can be lost: an entry the normal rules find due (its TTL passed, or a verdict
+of DISPOSABLE) is deleted outright. Only DISPOSABLE entries are passed in (GitHub
+#857); an UNCERTAIN entry is never deleted. There is no tar, no claim and no
 archive-store lock, whatever its size, so a huge entry costs one walk to count it
 and one pass to remove it. A ``.scratch-keep`` marker, an entry in use and a
 REFERENCED entry are never passed here (the caller's judgement and

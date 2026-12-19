@@ -20,15 +20,26 @@ every worktree and needs no file of ours to be in sync with ``refs/heads``.
 from __future__ import annotations
 
 import logging
+import re
+import shlex
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from claude_code_hooks_daemon.constants import Timeout
+from claude_code_hooks_daemon.constants.branch_guard import REASONS_ARGUMENT
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_branch_creation import (
+    ROUTE_BRANCH,
+    ROUTE_CHECKOUT,
+    ROUTE_SETUP_WORKTREE,
+    ROUTE_SWITCH,
+    ROUTE_WORKTREE,
+)
 from claude_code_hooks_daemon.utils.git_config_write import GitConfigLockError, run_git_config_write
-from claude_code_hooks_daemon.utils.git_repo import branch_ref, run_git
+from claude_code_hooks_daemon.utils.git_repo import AGENT_BRANCH_PREFIX, branch_ref, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
 
@@ -41,6 +52,28 @@ TOUCHED_KEY = "hooksDaemonTouchedBy"
 
 #: The route WorktreeCreate records; WorktreeRemove deletes only these branches.
 WORKTREE_CREATE_ROUTE = "worktree_create"
+
+#: The route of a branch an agent made through Claude Code's own isolation worktree: no
+#: WorktreeCreate or git command of ours saw it made, so its first agent touch records it.
+AGENT_WORKTREE_ROUTE = "agent_worktree"
+
+#: Routes on which a creator record means the recording identity ran the creating command
+#: (or owns Claude Code's isolation worktree); ``worktree_create`` is deliberately absent.
+AGENT_MADE_ROUTES = frozenset(
+    {
+        AGENT_WORKTREE_ROUTE,
+        ROUTE_SWITCH,
+        ROUTE_CHECKOUT,
+        ROUTE_BRANCH,
+        ROUTE_WORKTREE,
+        ROUTE_SETUP_WORKTREE,
+    }
+)
+
+_REMOTE_REFS = "refs/remotes/"
+
+#: The names Claude Code gives its isolation worktree branches (``agent-<id>[-<suffix>]``).
+_AGENT_BRANCH_NAME = re.compile(r"agent-(?P<agent>[0-9a-f]+)(?:-[0-9a-z]+)?")
 
 #: Spend-ledger state kind holding the branches already recorded this session.
 _STATE_KIND = "branch-touch"
@@ -162,6 +195,107 @@ def write_creator(
     return all(results)
 
 
+def _copies_remote_branch(repo: Path, name: str, start_point: str | None) -> bool:
+    """Whether ``name`` was made from a remote-tracking ref, or shares a name the remote holds.
+
+    The second case is the DWIM forms (``git switch foo``, ``git worktree add ../foo``),
+    which pick up ``<remote>/foo`` with no start point named. A remote ref this clone's
+    own push created (its oldest reflog entry is a push) is not a teammate's: a branch
+    made and pushed in one command is still recorded. A remote ref with any other or no
+    reflog origin, or an unreadable one, counts as a copy: it fails safe. Only a start
+    point that names a remote-tracking ref directly is recognised (``origin/foo~0`` or
+    ``@{u}`` is not); ``--remote-only`` judges only ``<remote>/<name>``, so a record on
+    such a copy never reaches the teammate's remote branch.
+    """
+    if start_point is not None:
+        full = run_git(repo, "rev-parse", "--symbolic-full-name", start_point)
+        if full.returncode == 0 and full.stdout.strip().startswith(_REMOTE_REFS):
+            return True
+    remotes = run_git(repo, "for-each-ref", "--format=%(refname)", _REMOTE_REFS)
+    if remotes.returncode != 0:
+        return True
+    matching = [ref for ref in remotes.stdout.splitlines() if ref.split("/", 3)[3:] == [name]]
+    if not matching:
+        return False
+    created = _oldest_entry(repo, branch_ref(name))
+    return created is None or any(not _pushed_since(repo, ref, created[0]) for ref in matching)
+
+
+def clear_creator_on_remote_name(repo: Path, name: str) -> bool:
+    """Drop the creator keys of ``name`` when a rename or copy put it on a remote's name.
+
+    ``git branch -m/-c`` moves ``branch.<old>.*`` onto the new name, so a record
+    would otherwise reach a teammate's remote branch of that name. Unlike
+    ``record_creation``, no push-time exemption applies: worktrees share one clone's
+    remote-tracking reflog, so a teammate's push cannot be told from this branch's own,
+    and a worker cannot have made a branch under another name and pushed it as ``name``
+    by the normal route. Any remote ref of that name, or an unreadable fact, clears.
+    Returns True when keys were removed.
+    """
+    if run_git(repo, "show-ref", "--verify", "--quiet", branch_ref(name)).returncode != 0:
+        return False
+    if not _remote_holds(repo, name):
+        return False
+    cleared = [_unset(repo, name, key) for key in (CREATOR_KEY, CREATED_KEY, ROUTE_KEY)]
+    return all(cleared)
+
+
+def _remote_holds(repo: Path, name: str) -> bool:
+    """Whether any remote-tracking ref is named ``name``; an unreadable listing says yes."""
+    remotes = run_git(repo, "for-each-ref", "--format=%(refname)", _REMOTE_REFS)
+    if remotes.returncode != 0:
+        return True
+    return any(ref.split("/", 3)[3:] == [name] for ref in remotes.stdout.splitlines())
+
+
+def _unset(repo: Path, name: str, key: str) -> bool:
+    """Remove one key; an absent key counts as removed, a failure is logged as False."""
+    try:
+        result = run_git_config_write(
+            repo,
+            "--unset-all",
+            _key(name, key),
+            base_wait=_CREATOR_LOCK.base,
+            ceiling=_CREATOR_LOCK.ceiling,
+            timeout=branch_metadata_timeout(),
+        )
+    except GitConfigLockError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_records: {_key(name, key)} is left in place; a recorder "
+            "never blocks the call it observes",
+        )
+        return False
+    if result.returncode not in (0, _CONFIG_KEY_ABSENT):
+        logger.warning("branch_records: could not unset %s: %s", _key(name, key), result.stderr)
+        return False
+    return True
+
+
+def _oldest_entry(repo: Path, ref: str) -> tuple[int, str] | None:
+    """The oldest reflog entry of ``ref`` as (unix time, subject); None when unreadable."""
+    log = run_git(repo, "reflog", "show", "--date=unix", "--format=%gd%x09%gs", ref, "--")
+    lines = log.stdout.strip().splitlines() if log.returncode == 0 else []
+    if not lines:
+        return None
+    selector, _, subject = lines[-1].partition("\t")
+    stamp = selector.rpartition("@{")[2].rstrip("}")
+    return (int(stamp), subject) if stamp.isdigit() else None
+
+
+def _pushed_since(repo: Path, ref: str, created: int) -> bool:
+    """Whether remote-tracking ``ref`` began with a push made no earlier than ``created``.
+
+    Worktrees share one clone's remote-tracking reflog, so a push alone may be a
+    teammate's from another worktree. Only a push at or after this branch's own creation
+    (create, then push) makes the remote copy this branch's; a ref that existed first is
+    a copy.
+    """
+    oldest = _oldest_entry(repo, ref)
+    return oldest is not None and oldest[1].startswith("update by push") and oldest[0] >= created
+
+
 def record_creation(
     repo: Path,
     name: str,
@@ -169,15 +303,19 @@ def record_creation(
     session_id: str,
     agent_id: str | None,
     route: str,
+    start_point: str | None = None,
     now: float | None = None,
 ) -> bool:
     """Record the creator of ``name`` once the ref is confirmed and nobody claims it.
 
-    Returns True when the record was written. A missing ref, an existing creator
-    or a git failure writes nothing (failures are logged).
+    Returns True when the record was written. A missing ref, an existing creator, a
+    git failure, or a local copy of a remote branch writes nothing (failures are logged):
+    a copy of a teammate's work is not work this identity made (Plan 00665 A7).
     """
     exists = run_git(repo, "show-ref", "--verify", "--quiet", branch_ref(name))
     if exists.returncode != 0:
+        return False
+    if _copies_remote_branch(repo, name, start_point):
         return False
     try:
         if _get_all(repo, name, CREATOR_KEY, Timeout.GIT_CONTEXT):
@@ -216,6 +354,109 @@ def branch_identities(
     return frozenset((*creators, *touched))
 
 
+def _isolation_branch_of(branch: str, agent_id: str) -> bool:
+    """Whether ``branch`` is the isolation branch Claude Code made for this agent.
+
+    Touching is not making: an agent that touches another agent's branch must not become
+    its creator, or the record would name a session that never made the work and give that
+    seat a removal request the real maker's record should decide (Plan 00665 A7).
+    """
+    match = _AGENT_BRANCH_NAME.fullmatch(branch)
+    return match is not None and match.group("agent") == agent_id
+
+
+def has_creator_record(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT) -> bool:
+    """Whether ``name`` has a creator record.
+
+    Raises:
+        RuntimeError: git could not read the config; never read as "no record".
+    """
+    return bool(_get_all(repo, name, CREATOR_KEY, timeout))
+
+
+def is_agent_branch(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT) -> bool:
+    """Whether ``name`` is an agent branch: a creator record, or the harness's ``agent-*`` name.
+
+    Raises:
+        RuntimeError: git could not read the config.
+    """
+    return name.startswith(AGENT_BRANCH_PREFIX) or has_creator_record(repo, name, timeout=timeout)
+
+
+def agent_remote_copy_refusal(repo: Path, name: str) -> str | None:
+    """Why a LOCAL delete of the UNMERGED branch ``name`` is refused, or None when it may go.
+
+    The caller has already found ``name`` not merged into a protected line. An agent
+    branch with a remote copy ends in no state once its local copy goes: the creator and
+    touch records are deleted with it and the remote copy is an unrecorded orphan (Plan
+    00665 A3). The no-value vote is the route. Fails closed: an unreadable record or
+    remote listing refuses.
+    """
+    try:
+        agent = is_agent_branch(repo, name)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_records: the creator record of {name} is unreadable, so it is "
+            "treated as an agent branch (an unproven branch is never deleted)",
+        )
+        agent = True
+    if not agent or not _remote_holds(repo, name):
+        return None
+    request = daemon_cli_command_for_docs(
+        "branch-reject", "request", shlex.quote(name), REASONS_ARGUMENT
+    )
+    return (
+        f"{name} is an agent branch that is not merged into a protected line and has a "
+        "remote copy (or the remote copy could not be ruled out); deleting only the local "
+        "branch would leave that copy with no record. Send it for the no-value vote: "
+        f"`{request}`"
+    )
+
+
+def creator_names_session(
+    repo: Path, name: str, session_id: str, *, timeout: float = Timeout.GIT_CONTEXT
+) -> bool:
+    """Whether a creator record of ``name`` names this seat or one of its sub-agents.
+
+    The seat is the session; its sub-agents carry the same session in their identity
+    (``<session>:<agent>``). An empty ``session_id`` names nobody.
+
+    Raises:
+        RuntimeError: git could not read the config.
+    """
+    if not session_id:
+        return False
+    prefix = f"{session_id}:"
+    return any(value.startswith(prefix) for value in _get_all(repo, name, CREATOR_KEY, timeout))
+
+
+def creator_is_agent(
+    repo: Path,
+    name: str,
+    session_id: str,
+    agent_id: str,
+    *,
+    timeout: float = Timeout.GIT_CONTEXT,
+) -> bool:
+    """Whether this exact agent made ``name`` itself, by the creator and route records.
+
+    The creator must equal ``<session>:<agent>`` and the route must be one this agent
+    runs itself. A main-thread creator (``<session>:``), a sibling's, and a WorktreeCreate
+    branch (route ``worktree_create``, whose creator touch-rebinding may have moved to
+    the agent) do not qualify.
+
+    Raises:
+        RuntimeError: git could not read the config.
+    """
+    if not session_id or not agent_id:
+        return False
+    if identity(session_id, agent_id) not in _get_all(repo, name, CREATOR_KEY, timeout):
+        return False
+    return creator_route(repo, name, timeout=timeout) in AGENT_MADE_ROUTES
+
+
 def worktree_branch_deletable(
     repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT
 ) -> bool:
@@ -252,7 +493,9 @@ def record_touch(
 
     A call with an agent touching a branch whose creator is this session's main
     thread (``<session>:``, as WorktreeCreate writes it) rebinds the creator to
-    the agent. Returns whether the identity is on the record; every git failure
+    the agent. An agent touching an ``agent-<id>`` branch that has no creator record
+    at all (Claude Code made its isolation worktree itself) becomes its creator, route
+    ``agent_worktree``. Returns whether the identity is on the record; every git failure
     is logged and reported as False.
     """
     who = identity(session_id, agent_id)
@@ -280,6 +523,8 @@ def record_touch(
         return False
     if creators == [identity(session_id, None)]:
         _set(repo, branch, CREATOR_KEY, who, Timeout.GIT_CONTEXT, lock=_TOUCH_LOCK)
+    elif agent_id and not creators and _isolation_branch_of(branch, agent_id):
+        write_creator(repo, branch, who, AGENT_WORKTREE_ROUTE)
     write_state(path, {**state, _SEEN: [*seen_list, marker]})
     return True
 

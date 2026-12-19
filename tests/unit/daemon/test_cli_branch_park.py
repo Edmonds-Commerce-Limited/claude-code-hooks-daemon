@@ -50,6 +50,11 @@ def project(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def _publish(project: Path) -> None:
+    """Publish ``work``: a park only updates a branch that is already on the remote."""
+    _git(project, "push", "-q", "origin", "work")
+
+
 def _run(project: Path, *argv: str) -> int:
     args = build_parser().parse_args(["--project-root", str(project), "branch-park", *argv])
     args.project_root = project
@@ -59,6 +64,7 @@ def _run(project: Path, *argv: str) -> int:
 def test_park_reports_a_failed_push_with_retry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _publish(project)
     _git(project, "remote", "set-url", "origin", str(project / "missing.git"))
     assert _run(project, "work", "--reason", "waiting") == EXIT_PARKED_NOT_PUSHED
     out = capsys.readouterr().out
@@ -92,9 +98,22 @@ def test_clear_unparks(project: Path, capsys: pytest.CaptureFixture[str]) -> Non
     assert "Unparked work" in capsys.readouterr().out
 
 
+def test_clear_on_a_merged_branch_names_both_valid_routes(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(project, "push", "-q", "origin", "main", "work")
+    _git(project, "remote", "set-head", "origin", "main")
+    before = _git(project, "rev-parse", "work")
+    assert _run(project, "work", "--clear") == 0
+    out = capsys.readouterr().out
+    assert "delete-branch work" in out and "worktree-reap" in out
+    assert _git(project, "rev-parse", "work") == before
+
+
 def test_a_refused_push_exits_distinctly_and_names_git_reason_and_retry(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _publish(project)
     hook = project / ".git" / "hooks" / "pre-push"
     hook.write_text("#!/bin/sh\necho 'gate: full-QA verdict required' >&2\nexit 1\n")
     hook.chmod(0o755)
@@ -115,6 +134,18 @@ def test_clear_says_the_park_record_is_cleared(
     assert "Park record cleared: work (waiting)" in capsys.readouterr().out
 
 
+def test_an_unpublished_branch_is_parked_and_cleared_locally_with_a_note(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _git(project, "branch", "draft")
+    assert _run(project, "draft", "--reason", "waiting") == 0
+    out = capsys.readouterr().out
+    assert "no origin/draft remote-tracking ref" in out and "stands in this clone only" in out
+    assert _run(project, "draft", "--clear") == 0
+    assert "no origin/draft remote-tracking ref" in capsys.readouterr().out
+    assert "draft" not in _git(project, "ls-remote", "--heads", "origin")
+
+
 def test_no_commit_records_the_park_and_pushes_nothing(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -125,6 +156,33 @@ def test_no_commit_records_the_park_and_pushes_nothing(
     assert _git(project, "rev-parse", "work") == tip
     assert _git(project, "config", "--get", "branch.work.hooksDaemonParkedReason") == "waiting"
     assert _git(project, "ls-remote", "--heads", "origin", "work") == ""
+
+
+def test_a_no_push_park_offers_no_push_command_for_an_unpublished_branch(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The hint never names a remote the branch's own config keeps it off."""
+    _git(project, "config", "branch.work.pushRemote", "no-public-push")
+    assert _run(project, "work", "--reason", "waiting", "--no-push") == 0
+    out = capsys.readouterr().out
+    assert "git push" not in out
+    assert "No push command is offered" in out and "no-public-push" in out
+
+
+def test_a_no_push_park_names_the_branchs_own_push_remote(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = project / "other.git"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(other)], check=True, timeout=git_setup_timeout()
+    )
+    _git(project, "remote", "add", "mirror", str(other))
+    _git(project, "push", "-q", "mirror", "work")
+    _git(project, "config", "branch.work.pushRemote", "mirror")
+    assert _run(project, "work", "--reason", "waiting", "--no-push") == 0
+    out = capsys.readouterr().out
+    assert "Push later: git push mirror work" in out
+    assert "git push origin" not in out
 
 
 def test_no_push_commits_but_does_not_push(project: Path) -> None:

@@ -40,8 +40,10 @@ import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.scaling import SIZE_FACTOR, SUPERLINEAR_RATIO, counted_ratio, scaling_ratio
 
 from claude_code_hooks_daemon.config.loader import ConfigLoader
@@ -62,6 +64,7 @@ from claude_code_hooks_daemon.handlers.registry import (
     apply_handler_options,
     iter_builtin_handler_classes,
 )
+from claude_code_hooks_daemon.utils import recursive_search
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.path_predicates import (
     _reset_unreadable_warning_burst,
@@ -83,6 +86,9 @@ _NESTING_DEPTH = 5_000
 # handler's cost grows, and a deadline that fires at one size and not the other
 # would turn the same-path check into a measurement of host speed (N281).
 _HOST_INDEPENDENT_DEADLINE_SECONDS = 120.0
+
+# What the secret guard says when its judgement ran out of time (Plan 00664 RR-10a).
+_TOO_LONG_ADVISORY = "the command took too long to judge"
 
 
 def _many_quotes(size: int) -> str:
@@ -168,12 +174,13 @@ def _project_context() -> None:
 
 @pytest.fixture(autouse=True)
 def _host_independent_scan_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the secret guard's scan deadline out of the sweep (N281): crossing
-    it is a fail-closed deny, which is the guard working, but whether a given
-    size crosses depends on host speed. Cost growth is still measured by the
-    ratio checks; the deadline's own verdict is pinned in
-    ``TestSweepVerdictIsHostIndependent``."""
-    monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", _HOST_INDEPENDENT_DEADLINE_SECONDS)
+    """Keep the secret guard's deadlines out of the sweep (N281): crossing one
+    is a fail-closed deny, which is the guard working, but whether a given
+    size crosses depends on host speed. That covers every deadline a Bash
+    evaluation keeps, the recursive-read evaluation's half second included, not
+    only the scan deadline. Cost growth is still measured by the ratio checks;
+    the deadline's own verdict is pinned in ``TestSweepVerdictIsHostIndependent``."""
+    lengthen_deadlines(monkeypatch, _HOST_INDEPENDENT_DEADLINE_SECONDS)
 
 
 def _safety_pre_tool_use_handlers() -> list[type[Handler]]:
@@ -268,6 +275,30 @@ def _growth_finding(
     return None
 
 
+class TestPoolAdvisorVerdictIsLiveStateIndependent:
+    """N979: the pool advisor's regime must not follow the live repository."""
+
+    def test_a_flipping_live_reader_is_replaced_by_the_pinned_one(self) -> None:
+        from claude_code_hooks_daemon.handlers.pre_tool_use.branch_pool_pressure_advisor import (
+            BranchPoolPressureAdvisorHandler,
+        )
+
+        answers = iter([[], ["pool near its cap"]])
+
+        def flipping(*_args: object, **_kwargs: object) -> list[str]:
+            return next(answers)
+
+        handler = BranchPoolPressureAdvisorHandler()
+        handler._notice_reader = flipping
+        assert _regime(handler, _bash_input("x" * 10)) != _regime(handler, _bash_input("x" * 40))
+
+        pinned = BranchPoolPressureAdvisorHandler()
+        _pin_pool_reader(pinned)
+        small = _regime(pinned, _bash_input("x" * 10))
+        assert small == _regime(pinned, _bash_input("x" * 40))
+        assert _growth_finding(pinned, lambda size: _bash_input("x" * size), 10, "x" * 40) is None
+
+
 class TestNoVacuousDiscovery:
     """A discovery that finds nothing would make every sweep below pass by omission."""
 
@@ -288,41 +319,43 @@ class TestSweepVerdictIsHostIndependent:
 
     def test_sweep_runs_under_a_deadline_no_host_crosses(self) -> None:
         assert sfm.SCAN_DEADLINE_SECONDS >= _HOST_INDEPENDENT_DEADLINE_SECONDS
+        assert recursive_search.EVALUATION_DEADLINE_SECONDS >= _HOST_INDEPENDENT_DEADLINE_SECONDS
 
     @pytest.mark.parametrize("size", [12_500, 100_000])
-    def test_an_expired_scan_deadline_denies_a_wildcard_command(
+    def test_an_expired_scan_deadline_allows_a_wildcard_command(
         self, size: int, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A scan that gave up beside a glob is denied (review 614c P2, Plan 00623):
-        the literal fallback cannot see what a glob expands to, so what the scan
-        never reached is unknown, not harmless. The deadline is far above any
-        host's scan time, so this verdict is still the same on every host."""
+        """Plan 00664 RR-10a: a scan that gave up, beside a glob or not, is doubt,
+        not a finding, so the command is allowed with a warning. The deadline is
+        far above any host's scan time, so this verdict is the same on every host."""
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         matched, decision, _warned = _regime(
             SecretFileGuardHandler(), _bash_input(_hostile_bash_command_at("wildcards", size))
         )
         assert matched is True
-        assert decision == "deny"
+        assert decision == "allow"
 
-    def test_the_deny_names_the_deadline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_the_warning_says_the_command_took_too_long(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         handler = SecretFileGuardHandler()
         result = handler.handle(_bash_input(_hostile_bash_command_at("wildcards", 12_500)))
-        assert "deadline" in str(result.reason)
+        said = "\n".join([result.reason or "", *(result.context or [])])
+        assert _TOO_LONG_ADVISORY in said
 
-    def test_an_expired_deadline_without_a_glob_allows_with_an_advisory(
+    def test_an_expired_deadline_without_a_glob_allows_with_a_warning(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """No glob and no recursive search: the literal fallback judged every word
-        (Plan 00483 A1), so the call is allowed and the advisory names the deadline."""
+        """No glob and no recursive search: the same RR-10a doubt, the same verdict."""
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         handler = SecretFileGuardHandler()
         hook_input = _bash_input("git commit -m 'x' && echo " + "word " * 2_500)
         assert handler.matches(hook_input)
         result = handler.handle(hook_input)
-        assert result.decision == "allow"
-        assert result.context
-        assert "deadline" in result.context[0]
+        assert result.decision == Decision.ALLOW
+        said = "\n".join([result.reason or "", *(result.context or [])])
+        assert _TOO_LONG_ADVISORY in said
 
 
 class TestBashCommandShapesStayLinear:
@@ -621,7 +654,24 @@ def _all_pre_tool_use_handlers() -> list[Handler]:
         for ref in iter_builtin_handler_classes()
         if ref.event_dir == "pre_tool_use" and ref.handler_cls not in configured
     )
+    for handler in handlers:
+        _pin_pool_reader(handler)
     return handlers
+
+
+def _fixed_pool_reader(*_args: object, **_kwargs: object) -> list[str]:
+    """A pool answer that never depends on the live repository's branches."""
+    return []
+
+
+def _pin_pool_reader(handler: Any) -> None:  # any handler: only pool handlers carry the seam
+    """Give a branch-pool handler a fixed reader (N979).
+
+    The advisor reads the live repository's pools, so its answer changed
+    between the small and large call when the real pools neared their cap.
+    """
+    if hasattr(handler, "_notice_reader"):
+        handler._notice_reader = _fixed_pool_reader
 
 
 def _bash_input(command: str) -> dict:

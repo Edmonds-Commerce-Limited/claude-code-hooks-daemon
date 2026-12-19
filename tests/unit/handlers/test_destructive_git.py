@@ -29,6 +29,7 @@ _DECLARED_RULE_IDS = {
     RuleID.GIT_BRANCH_FORCE_DELETE,
     RuleID.GIT_COMMIT_AMEND,
     RuleID.GIT_META_WORKTREE_RAW,
+    RuleID.GIT_REF_REWRITE,
     RuleID.GIT_CHECKOUT_FORCE,
     RuleID.GIT_SWITCH_FORCE,
     RuleID.GIT_REFLOG_EXPIRE,
@@ -321,10 +322,10 @@ class TestDestructiveGitHandler:
         hook_input = {"tool_name": "Bash", "tool_input": {"command": "GIT BRANCH -D mybranch"}}
         assert handler.matches(hook_input) is True
 
-    def test_matches_git_branch_lowercase_d_returns_false(self, handler):
-        """Should NOT match 'git branch -d' (safe delete with merge check)."""
+    def test_matches_git_branch_lowercase_d(self, handler):
+        """A typed local 'git branch -d' is judged too: it points at delete-branch."""
         hook_input = {"tool_name": "Bash", "tool_input": {"command": "git branch -d feature"}}
-        assert handler.matches(hook_input) is False
+        assert handler.matches(hook_input) is True
 
     # matches() - Pattern 9: git commit --amend
     def test_matches_git_commit_amend(self, handler):
@@ -537,7 +538,7 @@ class TestDestructiveGitHandler:
         """First fire (verbose) should provide safe alternatives."""
         result = handler.handle(self._hook_input("git clean -fd"))
         assert "SAFE alternatives" in result.reason
-        assert "git stash" in result.reason
+        assert "git stash" not in result.reason
         assert "git diff" in result.reason
         assert "git status" in result.reason
         assert "git commit" in result.reason
@@ -617,7 +618,7 @@ class TestDestructiveGitHandler:
             "git commit -m 'message'",
             "git add .",
             "git push",
-            "git branch -d feature",
+            "git branch --list feature",
         ]
         repo = _repository_with_main(tmp_path)
         for cmd in safe_commands:
@@ -1123,6 +1124,15 @@ class TestDestructiveGitUpdateRefBranchDelete:
             "tool_input": {"command": "git update-ref -d refs/heads/feature"},
         }
         assert handler.matches(hook_input) is True
+
+    @pytest.mark.parametrize("command", ["git tag -d v1", "git tag -fd v1", "git tag -df v1"])
+    def test_a_tag_delete_is_read_from_the_flag_letters(self, command):
+        """A combined short-flag cluster carrying `d` is a tag delete."""
+        from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import (
+            names_a_deletion,
+        )
+
+        assert names_a_deletion(command) is True
 
     def test_update_ref_delete_branch_with_old_value_blocked(self, handler):
         """The compare-and-swap form (`-d <ref> <old-value>`) must also be denied."""

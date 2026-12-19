@@ -54,6 +54,28 @@ class LinkUnresolvedError(ResolutionFailedError):
         self.token = token
 
 
+class UncertainReadRootError(ResolutionFailedError):
+    """A recursive read whose root, or starting directory, cannot be placed with certainty.
+
+    Raised for a root whose quoting or expansion hides a glob or a ``..``, an
+    extended glob root, and a nested shell that may read startup files before
+    its body runs. ``token`` is the word, so the deny can say what to rephrase.
+    """
+
+    def __init__(self, token: str, detail: str) -> None:
+        super().__init__(detail)
+        self.token = token
+
+
+class ReadRootDeadlineError(UncertainReadRootError):
+    """The recursive-read search ran out of its own time before every root was placed.
+
+    A subclass, so a caller that treats every uncertain root alike still does;
+    the secret guard takes it as its deadline route (Plan 00664 2a, RR-10a),
+    where a literal protected path is still denied and anything else warns.
+    """
+
+
 class UnscannedWordError(LinkUnresolvedError):
     """A relative word read after a move the guard could not place; the caller must deny.
 

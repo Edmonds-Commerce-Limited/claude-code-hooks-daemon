@@ -2,7 +2,7 @@
 
 # Claude Code Hooks Daemon
 
-![Version](https://img.shields.io/badge/version-3.79.0-blue)
+![Version](https://img.shields.io/badge/version-3.80.6-blue)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -209,7 +209,7 @@ Handlers are Python classes. Strategy patterns, type safety, dependency injectio
 
 The daemon ships with a large library of production handlers spanning every hook event Claude Code emits, covering the most common AI-assisted development guardrails. For the exact set active in a given project, see that project's generated `.claude/HOOKS-DAEMON.md`:
 
-### Safety (Priority 10–20)
+### Safety (Priority 10–21)
 
 - **Destructive git blocker** (`destructive_git`) — Prevents `git push --force`, `git reset --hard`, `git clean -f`, `git branch -D`
 - **Sed blocker** (`sed_blocker`) — Blocks `sed` used to modify files in place; the Edit tool is the safe alternative
@@ -455,7 +455,7 @@ Place handlers in `.claude/project-handlers/{event_type}/` — they're auto-disc
 
 **Priority ranges:**
 
-- `10–20` — Safety (destructive operations)
+- `10–21` — Safety (destructive operations)
 - `25–35` — Code quality (linting, TDD)
 - `36–55` — Workflow (planning, conventions)
 - `56–79` — Advisory (non-blocking suggestions)

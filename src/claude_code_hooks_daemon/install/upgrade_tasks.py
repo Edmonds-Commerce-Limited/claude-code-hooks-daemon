@@ -48,6 +48,16 @@ from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 logger = logging.getLogger(__name__)
 
+#: Declared here rather than imported from ``utils.git_repo``: this module is loaded
+#: by the stdlib-only upgrade gate, which must import nothing outside its own load
+#: order. A test pins the value to ``utils.git_repo.GIT_NO_AUTO_MAINTENANCE_ARGS``.
+GIT_NO_AUTO_MAINTENANCE_ARGS: Final[tuple[str, ...]] = (
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+)
+
 
 class TaskKind(Enum):
     """Which task directory: the value is the directory name."""
@@ -355,7 +365,7 @@ def _git_listed_files(project_root: Path) -> list[str] | None:
     env = {name: os.environ[name] for name in _GIT_ENV_PASSED if name in os.environ}
     env["PATH"] = trusted_path
     result = subprocess.run(  # nosec B603 - fixed argv, git resolved on a trusted PATH, restricted env, no shell
-        [git, "-C", str(project_root), *_GIT_LIST_ARGS],
+        [git, *GIT_NO_AUTO_MAINTENANCE_ARGS, "-C", str(project_root), *_GIT_LIST_ARGS],
         capture_output=True,
         check=False,
         timeout=_GIT_LIST_TIMEOUT_SECONDS,

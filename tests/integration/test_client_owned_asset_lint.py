@@ -310,11 +310,15 @@ class TestShellAssetsAreCleanUnderShellcheckDefaults:
             pytest.fail(f"{_SHELLCHECK_BINARY} missing; see test_shellcheck_is_available")
 
         paths = [path for _asset, path in _assets_for(AssetLanguage.SHELL)]
-        argv = [_SHELLCHECK_BINARY, *_SHELLCHECK_DEFAULT_ARGS, *map(str, paths)]
-        result = _run(argv)
-        assert result.returncode == _CLEAN_EXIT_CODE, _remediation(
-            paths, result.stdout + result.stderr
-        )
+        # One shellcheck per asset, so the hang guard bounds one file's lint and
+        # not the serial sum of all of them: about 5 s each on a slow arm host,
+        # where the 42 assets together ran past the whole budget on a clean result.
+        failures: list[str] = []
+        for path in paths:
+            result = _run([_SHELLCHECK_BINARY, *_SHELLCHECK_DEFAULT_ARGS, str(path)])
+            if result.returncode != _CLEAN_EXIT_CODE:
+                failures.append(result.stdout + result.stderr)
+        assert not failures, _remediation(paths, "".join(failures))
 
 
 class TestMarkdownAssetsAreCleanUnderMdformatDefaults:

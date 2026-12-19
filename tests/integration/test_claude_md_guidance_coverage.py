@@ -77,6 +77,9 @@ _EARNS_GUIDANCE: dict[str, str] = {
     "DaemonLocationGuardHandler": "T1 denies cd into the daemon directory",
     "DangerousPermissionsHandler": "T1 denies chmod 777 and friends",
     "DestructiveGitHandler": "T1 denies irreversible git commands",
+    "DetachedHeadCommitGuardHandler": (
+        "T1 denies a commit-producing git command while the worktree's HEAD is detached"
+    ),
     "ProjectContainmentHandler": "T1 denies a write named outside the repo root",
     "PlanJournalGuardHandler": "T1 denies a journal entry written by hand",
     "SubagentCronDeleteBlockerHandler": "T1 denies CronDelete inside a subagent",
@@ -160,6 +163,14 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "T1 denies a host-duty seat's test, build, lint or QA command under mode: "
         "block, and the guidance tells the agent before it reaches for pytest that "
         "the work belongs in a worker seat, which a deny can only teach after it"
+    ),
+    "SeatTerminalWaitGuardHandler": (
+        "T1 denies EnterPlanMode in a team seat, and the guidance carries what the "
+        "deny cannot: that ExitPlanMode stays open and the bus route to a human"
+    ),
+    "SeatPermissionPromptGuardHandler": (
+        "T1 denies a permission request in a team seat, and the guidance carries the "
+        "bus route to a human that a seat must use instead of an approval dialog"
     ),
     "PipBreakSystemHandler": "T1 denies --break-system-packages",
     "PipeBlockerHandler": "T1 denies expensive pipes to head/tail",

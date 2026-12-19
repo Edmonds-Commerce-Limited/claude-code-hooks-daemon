@@ -17,6 +17,15 @@ from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.git_long_options import (
+    AmbiguousOptionError,
+    resolve_long_option,
+)
+from claude_code_hooks_daemon.core.ref_names import (
+    literal_branch_of_ref,
+    read_ref_arguments,
+    short_flag_letters,
+)
 from claude_code_hooks_daemon.utils.git_commit_parsing import (
     GitInvocation,
     SimpleCommand,
@@ -27,7 +36,7 @@ from claude_code_hooks_daemon.utils.git_invocation_directory import (
     placed_moves,
     placement_problem,
 )
-from claude_code_hooks_daemon.utils.git_repo import HEADS_PREFIX, run_git
+from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
 #: Options that make ``diff``/``show`` print a summary, not the work itself.
@@ -247,24 +256,24 @@ def _evacuation(steps: list[SimpleCommand], index: int, cwd: Path) -> Evacuation
 
 
 def _deleted_branch_names(run: GitInvocation) -> frozenset[str]:
-    if run.subcommand == "branch":
-        deleting = any(
-            argument == "--delete"
-            or (
-                argument.startswith("-")
-                and not argument.startswith("--")
-                and bool(set(argument[1:]) & {"d", "D"})
-            )
-            for argument in run.arguments
-        )
-        return frozenset(_operands(run.arguments)) if deleting else frozenset()
-    if run.subcommand == "update-ref" and "-d" in run.arguments:
-        return frozenset(
-            operand.removeprefix(HEADS_PREFIX)
-            for operand in _operands(run.arguments)[:1]
-            if operand.startswith(HEADS_PREFIX)
-        )
+    try:
+        if run.subcommand == "branch":
+            deleting = any(_branch_delete_flag(argument) for argument in run.arguments)
+            return frozenset(_operands(run.arguments)) if deleting else frozenset()
+        if run.subcommand == "update-ref":
+            scanned = read_ref_arguments(run.subcommand, run.arguments)
+            branch = literal_branch_of_ref(scanned.operands[0]) if scanned.operands else None
+            return frozenset({branch}) if scanned.delete and branch else frozenset()
+    except AmbiguousOptionError:
+        return frozenset()  # git rejects an ambiguous prefix, so nothing is deleted
     return frozenset()
+
+
+def _branch_delete_flag(argument: str) -> bool:
+    """Whether one ``git branch`` word is a delete flag (``-d``, ``-D``, ``--del``, ...)."""
+    if argument.startswith("--"):
+        return resolve_long_option("branch", argument) == "--delete"
+    return bool(short_flag_letters(argument) & {"d", "D"})
 
 
 def _recursive_rm(step: SimpleCommand) -> bool:

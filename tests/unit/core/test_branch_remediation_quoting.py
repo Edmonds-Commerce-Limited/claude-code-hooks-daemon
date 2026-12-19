@@ -61,6 +61,13 @@ def spaced(tmp_path: Path) -> tuple[Path, Path]:
     _git(repo, "branch", _NAME)
     tree = root / "work trees" / "dont retry"
     _git(repo, "worktree", "add", "-q", str(tree), _NAME)
+    # A branch with no commit of its own reads as just created and is kept, so the
+    # branch gets its own commit and is then merged.
+    (tree / "work.txt").write_text("work\n", encoding="utf-8")
+    _git(tree, "add", "work.txt")
+    _git(tree, "commit", "-q", "-m", "work")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", _NAME)
+    _git(repo, "push", "-q", "origin", "main")
     return repo, tree
 
 
@@ -107,13 +114,44 @@ class TestCleanupAfterMergeCommands:
             shlex_split(report.commands[0]), "delete-branch", _NAME, "--protected-ref", "main"
         )
 
-    def test_the_restore_line_round_trips(self, spaced: tuple[Path, Path]) -> None:
+    def test_a_merged_delete_reports_one_line_and_no_restore_command(
+        self, spaced: tuple[Path, Path]
+    ) -> None:
         repo, tree = spaced
         _git(repo, "worktree", "remove", str(tree))
         tip = _git(repo, "rev-parse", f"refs/heads/{_NAME}")
         report = cleanup_after_merge(repo, [_NAME], config=_CONFIG, target="main", mode="act")
         assert report.deleted == (_NAME,), report.skipped
-        assert ["git", "branch", _NAME, tip] in [shlex_split(c) for c in report.commands]
+        assert report.commands == (f"{_NAME} at {tip[:12]}, held by origin/main",)
+
+    def test_the_restore_line_of_a_non_merged_delete_round_trips(
+        self, spaced: tuple[Path, Path]
+    ) -> None:
+        repo, tree = spaced
+        _git(repo, "worktree", "remove", str(tree))
+        name = "fix/don't-pe"
+        _git(repo, "switch", "-q", "-c", name, "main")
+        (repo / "pe.txt").write_text("pe\n", encoding="utf-8")
+        _git(repo, "add", "pe.txt")
+        _git(repo, "commit", "-q", "-m", "pe")
+        tip = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "switch", "-q", "main")
+        # Main moves on first, so the cherry-pick is a new commit with the same patch.
+        (repo / "b.txt").write_text("b\n", encoding="utf-8")
+        _git(repo, "add", "b.txt")
+        _git(repo, "commit", "-q", "-m", "main moves on")
+        _git(repo, "cherry-pick", tip)
+        # Only ancestry proves a delete: a patch-equivalent copy on main is not merged.
+        refused = delete_branches(repo, [name], protected_ref="main")
+        assert refused.deleted == ()
+        assert refused.blockers and name in refused.blockers[0]
+        assert _git(repo, "rev-parse", f"refs/heads/{name}") == tip
+        # A live remote holder (a release line) containing the tip does prove it, and that
+        # delete is not a merged tier, so it prints a restore command that must round-trip.
+        _git(repo, "push", "-q", "origin", f"{tip}:refs/heads/release/1.0")
+        report = delete_branches(repo, [name], protected_ref="main", remote="origin")
+        assert report.deleted == (name,), report.blockers
+        assert ["git", "branch", name, tip] in [shlex_split(c) for c in report.restore_commands]
 
 
 class TestStopGuardMergedCommands:
@@ -122,10 +160,9 @@ class TestStopGuardMergedCommands:
         _git(repo, "push", "-q", "origin", _NAME)
         record = branch_inventory.build_inventory(repo, _CONFIG).records[_NAME]
         assert record.worktree is not None
-        commands = [shlex_split(c) for c in _merged_commands(record, "origin")]
-        assert commands == [
-            ["git", "worktree", "remove", str(record.worktree)],
-            ["git", "branch", "-d", _NAME],
-            ["git", "push", "origin", "--delete", _NAME],
-        ]
+        commands = [shlex_split(c) for c in _merged_commands(record)]
+        assert commands[0] == ["git", "worktree", "remove", str(record.worktree)]
+        assert _is_wrapper_call(commands[1], "delete-branch", _NAME)
+        assert _is_wrapper_call(commands[2], "delete-branch", "--remote-only", _NAME)
+        assert len(commands) == 3
         assert Path(record.worktree).resolve() == tree.resolve()

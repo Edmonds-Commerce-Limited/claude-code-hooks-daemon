@@ -1,11 +1,19 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/api
-fetched_at: '2026-12-09T17:29:46.575661+00:00'
+fetched_at: '2026-12-19T06:28:50.404759+00:00'
 fidelity: converted
-source_sha256: 676a63f58cf778afb9d9220859faf8f55bf8ecd76ef82eefc927e2c9c2f7065a
+source_sha256: fa1dc95b61a0995c1a0753fe1725fe94ef8ce40f1630060592e19c82b3848a70
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -91,7 +99,7 @@ When you ask about a ticket, Claude can call `mcp__my-mod__ticket` with its id. 
 
 A mod can send its own requests to a model for a small job such as classifying or summarizing text. `$.model.complete` sends your prompt on its own, and `$.model.fork({ prompt })` sends the current conversation with your prompt at the end.
 
-This table compares what each request contains:
+This table compares what each request contains when you pass `$.model.complete` a text `prompt` without the [`tools` or `from` option](https://code.claude.com/docs/en/plugins/mods/create#get-the-types-for-your-build):
 
 | In the request | `$.model.complete` | `$.model.fork` |
 | :- | :- | :- |
@@ -191,13 +199,13 @@ If both fields stay at zero on calls the model answered, nothing was cached. Che
 
 ### What a `model.complete` hook receives
 
-If you hook the [`model.complete`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-calls) event to inspect or change other mods' requests, read the text from these fields:
+To inspect or change other mods' requests, hook the [`model.complete`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-calls) event. For a request with a text `prompt` and no [`tools` or `from` option](https://code.claude.com/docs/en/plugins/mods/create#get-the-types-for-your-build), read the text from these fields:
 
 * **`e.prompt`**: always a string. When the caller passed an array, it's the blocks' text concatenated in order.
 * **`e.system`**: a string built the same way, or absent when the caller passed no `system`
 * **`e.promptBlocks` and `e.systemBlocks`**: the caller's arrays, each present when the caller passed an array for that field
 
-Claude Code sends the strings your hook passes to `next` and uses the arrays you pass with them to place [cache breakpoints](#use-prompt-caching). It keeps the leading blocks that still match the start of the string, with their breakpoints, and sends the rest of the string with no breakpoint. For example, `next({ ...e, prompt: e.prompt + NOTE })` keeps the caller's breakpoints, and a hook that changes the start of `prompt` removes them.
+To change the text, call `next` with a copy of the event that has a new `prompt` or `system`. To keep the caller's [cache breakpoints](#use-prompt-caching), add your text at the end, as in `next({ ...e, prompt: e.prompt + NOTE })`.
 
 ## Run work in the background
 
@@ -446,7 +454,7 @@ Files, processes, and requests have a few rules of their own:
 * **`$.process.run`**: takes an argument list and uses no shell. It resolves to `{ exitCode, stdout, stderr }` whatever the exit code. It rejects if the program can't start or is still running at the timeout, which is 30 seconds by default, so wrap it in `try` and `catch`.
 * **`$.http.fetch`**: follows up to five redirects. On a redirect to a different origin, it keeps only the `accept`, `accept-language`, `content-type`, and `user-agent` request headers you set and drops the rest, so a request that depends on another header, such as `Authorization`, can fail after that redirect. The [limits](https://code.claude.com/docs/en/plugins/mods/reference.md#limits) give its timeout and body sizes.
 
-Every one of these calls is itself an event, named for its namespace and method without the `$.`, such as `fs.read` for `$.fs.read`. A mod [earlier in the chain](https://code.claude.com/docs/en/plugins/mods/events.md#the-order-mods-run-in) can observe, rewrite, or refuse your call, which is how an organization restricts what mods reach.
+File, process, network, and most other mods API calls are also [events](https://code.claude.com/docs/en/plugins/mods/reference.md#mods-api-calls), such as `fs.read` for `$.fs.read`. A mod [earlier in the chain](https://code.claude.com/docs/en/plugins/mods/events.md#the-order-mods-run-in) can observe, rewrite, or refuse those calls.
 
 A mod can refuse your `$.process.spawn` call after the command has produced output or exited, and nothing the command did is undone. The call then rejects with a message that ends with one of these strings and the refusing mod's reason:
 

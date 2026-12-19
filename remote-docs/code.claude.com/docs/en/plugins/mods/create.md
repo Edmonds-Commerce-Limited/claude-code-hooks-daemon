@@ -1,16 +1,24 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/create
-fetched_at: '2026-12-09T17:29:47.171256+00:00'
+fetched_at: '2026-12-19T06:28:50.641775+00:00'
 fidelity: converted
-source_sha256: 95878cb153b8a47b521515d841a6f7b4bb50f88441ce737154f332638db2f31e
+source_sha256: 7cf264bd58070cd54c2bac13a44f5c6b58641df33c560ebfe3317ee25a21726c
 licence: unreviewed
-stale_after: '2027-03-09'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid
   replacement: 00000000-0000-0000-0000-000000000000
   occurrences: 1
   original_sha256: c3c54697091f747ed074d60d879877eb13734d09eb329eaa4aeacd348628b829
+---
+
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
 ---
 
 > ## Documentation Index
@@ -61,7 +69,7 @@ Run `/plugin` at the Claude Code prompt and press Tab until the **Installed** ta
 
 **4. Try the mod**
 
-Use what you asked for. For the example prompt, the current branch name appears above the prompt box. To adjust the mod, tell Claude what to change. The mod reloads at the end of each turn that changes its code, so you can try the change as soon as Claude finishes.
+Use what you asked for. If you asked for the git branch mod in the first step, the current branch name appears above the prompt box. To adjust the mod, tell Claude what to change.
 
 If a transcript line that starts with the mod's name says the [change didn't load](https://code.claude.com/docs/en/plugins/mods/troubleshoot.md#this-mods-change-didnt-load), paste that line into your next message when you ask Claude for a fix. Claude doesn't see the line unless you paste it.
 
@@ -327,6 +335,19 @@ Follow these rules so that static analysis can find every hook and call:
 You can pass `$` to a function declared at the top level of your hook's file, and to the `read` and `update` functions that [`$.state`](https://code.claude.com/docs/en/plugins/mods/interface#keep-state) uses. For a function named `loadNotes` that calls `$.store.get`, the `calls:` line reads `$.store.get (via loadNotes)`. Passing `$` to a method or to a function defined inside the hook fails validation.
 
 On Claude Code v2.1.299 or later, you can also pass `$` to a function you import from another of your files. Declare it there with the `function` keyword, as in `export function loadNotes($) { ... }`. An imported arrow function fails with `a name bound to a function expression, outside the hook's own file`.
+
+### Add a namespace to the mods API
+
+To add a namespace to the mods API, return it from an [`engine.create`](https://code.claude.com/docs/en/plugins/mods/reference#other-mods) hook in your `register` function.
+
+This hook adds `$.greeter.hello`:
+
+```javascript theme={null}
+on('engine.create', async ($, e, next) => {
+  const api = await next(e)
+  return { ...api, greeter: { hello: async ({ name }) => 'Hello, ' + name } }
+})
+```
 
 ### Test the mod
 

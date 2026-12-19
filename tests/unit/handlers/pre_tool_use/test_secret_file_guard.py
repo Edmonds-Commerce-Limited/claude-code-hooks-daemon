@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from tests.evaluation_deadlines import lengthen_deadlines
 from tests.indexed_project import index_project
 from tests.vault_payloads import vault_file_bytes
 
@@ -1887,10 +1888,12 @@ def host_independent_scan_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     programs above hold such characters and scan in about a second, so on a
     loaded QA host the wall-clock deadline alone turned an allow-test into a
     deny (Plan 00623 full gate, py3.13). The deadline is read on this
-    process's CPU clock and set generously; production is untouched.
+    process's CPU clock and set generously; production is untouched. Every
+    deadline a Bash evaluation keeps is lengthened, not only the scan's:
+    crossing any of them is a deny.
     """
     monkeypatch.setattr(time, "monotonic", time.process_time)
-    monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", _HOST_INDEPENDENT_DEADLINE_SECONDS)
+    lengthen_deadlines(monkeypatch, _HOST_INDEPENDENT_DEADLINE_SECONDS)
 
 
 def _through_chain(tool_name: str, tool_input: dict[str, Any]) -> tuple[Decision, str]:
@@ -2620,6 +2623,7 @@ _QUOTE_HEAVY_PROSE = "\n".join(
 )
 
 
+@pytest.mark.usefixtures("host_independent_scan_deadline")
 class TestAQuotedBraceWordIsNotCounted:
     """Ledger 00466 N238 (ix): a quote-heavy heredoc raised
     TooManyToEnumerateError, reported as a bug in the guard. A word in
@@ -3203,6 +3207,7 @@ def _benign_write(path: str, line: str) -> dict[str, Any]:
     return _hook_input("Write", {"file_path": path, "content": content})
 
 
+@pytest.mark.usefixtures("host_independent_scan_deadline")
 class TestLargeBenignWriteCost:
     """Ledger 00474 N465: a large Write is shell-tokenised only where a line could change directory."""
 
