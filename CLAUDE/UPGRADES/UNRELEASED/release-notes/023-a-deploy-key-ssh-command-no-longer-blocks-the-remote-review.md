@@ -10,5 +10,6 @@
   - a wrapper program;
   - shell syntax or a variable (git runs the override through `sh -c`);
   - a destination or remote command in the override;
-  - a jump host or a `ProxyCommand`.
+  - an `ssh` other than the one on PATH;
+  - a jump host or a `ProxyCommand`, however it is spelled: the override's `ssh -G` answer is compared with the answer without it, so a proxy reached through a quoted `-o` or a `-F` config is refused too.
 - **The local request names a route that can run.** When the remote's repository cannot be named, it says why and points at `delete-branch --remote-only <branch>` for a merged copy, or at that command with `--approval` and `--approval-team` for an unmerged one, instead of `--remote-only` review.
