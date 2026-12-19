@@ -71,6 +71,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
 from claude_code_hooks_daemon.core.branch_records import WORKTREE_CREATE_ROUTE, creator_route
+from claude_code_hooks_daemon.core.conceded_removals import CONCEDED_TIER, ConcededFn
 from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
 from claude_code_hooks_daemon.core.worktree_naming import is_worktree_create_name
 from claude_code_hooks_daemon.core.worktree_paths import WORKTREE_DIR_PATTERNS
@@ -967,6 +968,7 @@ def collect_worktree_states(
     landed_fn: LandedFn | None = None,
     landed_tip_fn: LandedTipFn | None = None,
     live_heads_fn: LiveHeadsFn | None = None,
+    conceded_fn: ConcededFn | None = None,
 ) -> tuple[WorktreeState, ...]:
     """Read each agent worktree's state from git, `/proc` and the filesystem.
 
@@ -974,6 +976,12 @@ def collect_worktree_states(
     commits ahead of the base or patches git cherry cannot find; None asks nothing.
     ``landed_tip_fn`` (see :func:`landed_tip_proof_fn`) is asked the same of a detached
     worktree, by its commit, since it has no branch to ask about.
+
+    ``conceded_fn`` (see :func:`conceded_removals.conceded_removal_fn`, #696) is asked
+    last, of a tip nothing else proved: a recorded no-value removal whose judged tip
+    covers it is a :data:`CONCEDED_TIER` proof. A keep rule the delete decision applied
+    to proven commits is never overridden. The newest commit only a detached worktree's
+    reflog holds is asked the same; the check before the removal asks every one.
 
     A ``base_branch`` that is a remote-tracking ref is replaced, for the counts and
     ``git cherry``, by the commit the remote reports for that branch NOW
@@ -1052,6 +1060,26 @@ def collect_worktree_states(
                     landed = answer
             elif entry.branch is None and landed_tip_fn is not None and tip is not None:
                 landed = landed_tip_fn(tip)
+        if (
+            diverged
+            and conceded_fn is not None
+            and tip is not None
+            and landed is None
+            and (verdict is None or verdict.reason)
+        ):
+            conceded = conceded_fn(tip, entry.branch)
+            if conceded is not None:
+                landed = LandedProof(
+                    tier=CONCEDED_TIER, detail=conceded.describe(), tip=tip, targets=()
+                )
+                verdict = None
+        reflog_unheld = (
+            unheld_reflog_commit(lambda *argv, at=path: run_fn(at, *argv))
+            if entry.branch is None
+            else ""
+        )
+        if reflog_unheld and conceded_fn is not None and conceded_fn(reflog_unheld, None):
+            reflog_unheld = ""
         states.append(
             WorktreeState(
                 name=path.name,
@@ -1066,11 +1094,7 @@ def collect_worktree_states(
                 # Two checks cover each other: --all counts this worktree's own HEAD as a
                 # holder, so a reflog-only commit below it reads as held, but <base>..HEAD
                 # (ahead) still sees it; the reflog check catches what HEAD has left.
-                reflog_unheld=(
-                    unheld_reflog_commit(lambda *argv, at=path: run_fn(at, *argv))
-                    if entry.branch is None
-                    else ""
-                ),
+                reflog_unheld=reflog_unheld,
                 landed=landed,
                 commit_verdict=verdict,
                 base_unread=judged_base is None,
@@ -1106,11 +1130,17 @@ def reap_worktree(
     delete_branch_fn: DeleteBranchFn | None = None,
     live_heads_fn: LiveHeadsFn | None = None,
     branches: BranchesConfig | None = None,
+    conceded_fn: ConcededFn | None = None,
 ) -> ReapOutcome:
     """Remove one worktree and its branch, if the predicate cleared it.
 
     ``branches`` is the configuration a run already read; without it the project's is
     loaded when a landed branch is deleted.
+
+    ``conceded_fn`` (#696) lets the last check before the removal count a commit a
+    recorded no-value removal covers (same branch, or any for a detached worktree) as
+    held. A worktree cleared only by such a removal keeps its branch: the removal
+    recorded is of the branch as it was judged, and the branch is left to its own route.
 
     A remote-tracking ref holds a commit only while it equals its remote's live tip
     (``live_heads_fn``, a fresh :class:`LiveReads` by default; a run passes its own so
@@ -1197,7 +1227,13 @@ def reap_worktree(
     # commit only they hold is read last, the way a prune reads it, and keeps it.
     read_live = live_heads_fn if live_heads_fn is not None else LiveReads(repo_root)
     unique = unique_commit_reason(
-        repo_root, state.path, timeout=removal_budget, live_heads_fn=read_live
+        repo_root,
+        state.path,
+        timeout=removal_budget,
+        live_heads_fn=read_live,
+        covered_fn=(
+            None if conceded_fn is None else lambda sha: conceded_fn(sha, state.branch) is not None
+        ),
     )
     if unique is not None:
         return ReapOutcome(
@@ -1275,6 +1311,18 @@ def reap_worktree(
             removed=True,
             branch_removed=False,
             detail=f"removed {state.path}{audit}, but kept the branch {state.branch}: {held}",
+        )
+    if state.landed is not None and state.landed.tier == CONCEDED_TIER:
+        return ReapOutcome(
+            state.name,
+            removed=True,
+            branch_removed=False,
+            detail=(
+                f"removed {state.path}{audit}: {state.landed.detail}; kept the branch "
+                f"{state.branch}, which "
+                + daemon_cli_command_for_docs("delete-branch", shlex.quote(state.branch))
+                + " judges on its own"
+            ),
         )
     if state.landed is not None:
         return _delete_landed_branch(

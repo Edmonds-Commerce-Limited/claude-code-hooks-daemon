@@ -3362,6 +3362,14 @@ def read_ledger_entries(path: Path) -> list[LedgerEntry]:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise RejectError(f"could not read the ledger {path}: {exc}") from exc
+    return ledger_entries_from_text(text, str(path))
+
+
+def ledger_entries_from_text(text: str, source: str) -> list[LedgerEntry]:
+    """Every ledger entry in ``text`` (a ledger's content, named ``source`` in errors).
+
+    Strict in the same way as :func:`read_ledger_entries`: any damaged line raises.
+    """
     entries: list[LedgerEntry] = []
     for number, raw in enumerate(text.splitlines(), start=1):
         if not raw.strip():
@@ -3369,15 +3377,15 @@ def read_ledger_entries(path: Path) -> list[LedgerEntry]:
         try:
             data = json.loads(raw)
         except ValueError as exc:
-            raise RejectError(f"{path} line {number} is not JSON: {exc}") from exc
+            raise RejectError(f"{source} line {number} is not JSON: {exc}") from exc
         if not isinstance(data, dict):
-            raise RejectError(f"{path} line {number} is not a JSON object")
+            raise RejectError(f"{source} line {number} is not a JSON object")
         try:
             entry: LedgerEntry = (
                 LedgerRefusal.from_dict(data) if "outcome" in data else LedgerLine.from_dict(data)
             )
         except RejectError as exc:
-            raise RejectError(f"{path} line {number}: {exc}") from exc
+            raise RejectError(f"{source} line {number}: {exc}") from exc
         entries.append(entry)
     return entries
 

@@ -982,8 +982,12 @@ def unique_commit_reason(
     *,
     timeout: float,
     live_heads_fn: LiveHeadsFn,
+    covered_fn: Callable[[str], bool] | None = None,
 ) -> str | None:
     """Why removing a linked worktree could lose a commit, or None when it cannot.
+
+    ``covered_fn`` (#696) answers True for a commit a recorded no-value removal already
+    judged (see :mod:`conceded_removals`): such a commit is not counted as lost.
 
     A removal deletes the registration's HEAD, HEAD reflog and per-worktree refs
     (:data:`_PER_WORKTREE_REFS`), the same record a prune deletes, so this asks the
@@ -1018,7 +1022,8 @@ def unique_commit_reason(
     listed = _rev_list_unheld(repo, commits, timeout, stale)
     if listed.returncode != 0:
         return f"its commits could not be checked ({listed.stderr.strip()[:200]})"
-    unheld = [sha for sha in commits if sha in set(listed.stdout.split())]
+    lost = set(listed.stdout.split())
+    unheld = [sha for sha in commits if sha in lost and (covered_fn is None or not covered_fn(sha))]
     if unheld:
         return (
             f"commit {unheld[0]} is held only by its own record (HEAD, reflog or per-worktree refs)"

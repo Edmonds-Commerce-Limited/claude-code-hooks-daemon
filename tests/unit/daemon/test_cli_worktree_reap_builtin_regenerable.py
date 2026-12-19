@@ -281,10 +281,21 @@ def test_composer_proxies_installed_as_symlinks_are_judged_by_name(
     _assert_reaped(repo, capsys)
 
 
-def test_a_symlink_in_the_bin_dir_the_lock_does_not_name_keeps_the_worktree(
+def test_a_symlink_in_the_bin_dir_the_lock_does_not_name_goes_as_the_link_alone(
+    repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """#696: every symlink gets one verdict, whatever the lock names: only the link goes."""
+    target = tmp_path / "tool"
+    target.write_text("#!/bin/sh\n", encoding="utf-8")
+    (_worktree(repo) / "bin/mine").symlink_to(target)
+    _assert_reaped(repo, capsys)
+    assert target.read_text(encoding="utf-8") == "#!/bin/sh\n"
+
+
+def test_a_regular_file_in_the_bin_dir_the_lock_does_not_name_keeps_the_worktree(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     worktree = _worktree(repo)
-    (worktree / "bin/mine").symlink_to("/usr/bin/env")
+    (worktree / "bin/mine").write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
     _assert_kept(repo, capsys, "bin/mine")
-    assert (worktree / "bin/mine").is_symlink()
+    assert (worktree / "bin/mine").exists()
