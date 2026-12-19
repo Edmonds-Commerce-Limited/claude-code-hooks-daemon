@@ -1125,6 +1125,9 @@ class RejectRoute:
     #: Whether the fetch before reading ``also_refs`` succeeded; the prompt says the
     #: refs are as last fetched when it did not.
     bases_fetched: bool = True
+    #: Empty, or why ``also_refs`` could not be read (#963): the inventory is then
+    #: measured against the local default alone, and the prompt names the failure.
+    bases_unread: str = ""
     #: Days a vote-3 ``complete`` stays final before its completion work is overdue: the
     #: keep date rule (``branches.merged.max_age_days``, Plan 00641; D7).
     completion_days: int = field(default_factory=lambda: completion_days(BranchesConfig()))
@@ -2765,9 +2768,20 @@ def _subject(
 
 
 def _measured_against(
-    default_sha: str, bases: Sequence[tuple[str, str]], *, fetched: bool = True
+    default_sha: str, bases: Sequence[tuple[str, str]], *, fetched: bool = True, unread: str = ""
 ) -> str:
-    """What the inventory was measured against, each ref named with its SHA (#908)."""
+    """What the inventory was measured against, each ref named with its SHA (#908).
+
+    ``unread`` is why the further bases could not be read (#963); the line then says
+    the local default alone was used, so work held elsewhere may be listed as own work.
+    """
+    if unread:
+        _check_quotable("bases failure", unread)
+        return (
+            f"the local default branch alone at {default_sha}: the further bases could not "
+            f"be read ({unread}), so the remote default and the integration lines were not "
+            "used and work already held on one of them may be listed as the branch's own"
+        )
     if not bases:
         return f"the default branch at {default_sha}"
     for ref, sha in bases:
@@ -2801,6 +2815,7 @@ def compose_prompt(
     evidence: str = "",
     bases: Sequence[tuple[str, str]] = (),
     bases_fetched: bool = True,
+    bases_unread: str = "",
 ) -> str:
     """The exact vote-2 (defender) prompt; raises RejectRefusedError on unquotable text.
 
@@ -2835,7 +2850,8 @@ def compose_prompt(
         f"{PROMPT_MARKER}{nonce}",
         "",
         f"You are the DEFENDER of the unmerged work on {subject.described} at tip {tip}, "
-        f"measured against {_measured_against(default_sha, bases, fetched=bases_fetched)}. "
+        "measured against "
+        f"{_measured_against(default_sha, bases, fetched=bases_fetched, unread=bases_unread)}. "
         "The session that asked for "
         f"its removal gave these reasons: {stated}",
         "",
@@ -3000,6 +3016,7 @@ def compose_decider_prompt(
     retire: bool = False,
     bases: Sequence[tuple[str, str]] = (),
     bases_fetched: bool = True,
+    bases_unread: str = "",
 ) -> str:
     """The exact vote-3 (decider) prompt: inventory, vote 1 and vote 2 (Plan 00637 D4).
 
@@ -3038,7 +3055,7 @@ def compose_decider_prompt(
         "",
         f"You are vote 3, the final DECIDER on the unmerged work on {subject.described} at "
         f"tip {tip}, measured against "
-        f"{_measured_against(default_sha, bases, fetched=bases_fetched)}.",
+        f"{_measured_against(default_sha, bases, fetched=bases_fetched, unread=bases_unread)}.",
         "",
         f"Vote 1, the session that asked for its removal, gave these reasons: {stated}",
         "",
@@ -3170,6 +3187,7 @@ def issue_requests(
                 retire=retire,
                 bases=bases,
                 bases_fetched=route.bases_fetched,
+                bases_unread=route.bases_unread,
             )
         else:
             prompt = compose_prompt(
@@ -3187,6 +3205,7 @@ def issue_requests(
                 evidence=plan.evidence,
                 bases=bases,
                 bases_fetched=route.bases_fetched,
+                bases_unread=route.bases_unread,
             )
         request = RejectRequest(
             nonce=nonce,

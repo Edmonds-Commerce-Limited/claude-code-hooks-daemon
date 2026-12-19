@@ -328,6 +328,35 @@ class TestMeasuredAgainstTheLiveBases:
 
         assert "as last fetched (the fetch failed)" in issued.prompt
 
+    def test_unreadable_bases_are_returned_with_the_reason(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#963: the fallback to the local default alone is reported, not only logged."""
+
+        def unreadable(*_args: object, **_kwargs: object) -> tuple[str, ...]:
+            raise RuntimeError("git for-each-ref failed")
+
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.core.branch_cleanup.cleanup_targets", unreadable
+        )
+
+        _fetched, refs, unread = measurement_refs(
+            repo, BranchesConfig(integration_lines=["release/*"]), "main", fetch=False
+        )
+
+        assert refs == ()
+        assert "git for-each-ref failed" in unread
+
+    def test_unreadable_bases_are_named_in_the_prompt(self, repo: Path, route: RejectRoute) -> None:
+        """#963: the prompt names the failure and that the local default alone was used."""
+        unread = replace(route, bases_unread="git for-each-ref failed")
+
+        (issued,) = issue_requests(repo, "feat", unread, reasons=REASONS)
+
+        assert "measured against the local default branch alone at " in issued.prompt
+        assert "could not be read (git for-each-ref failed)" in issued.prompt
+        assert "remote default and the integration lines were not used" in issued.prompt
+
     def test_without_extra_bases_the_prompt_is_unchanged(
         self, repo: Path, route: RejectRoute
     ) -> None:
@@ -342,9 +371,10 @@ class TestMeasuredAgainstTheLiveBases:
         _git(repo, "update-ref", "refs/remotes/origin/release/next", "main")
         branches = BranchesConfig(integration_lines=["release/*"])
 
-        fetched, refs = measurement_refs(repo, branches, "main")
+        fetched, refs, unread = measurement_refs(repo, branches, "main")
 
         assert fetched
+        assert unread == ""
         assert refs == (
             "refs/remotes/origin/main",
             "refs/heads/release/next",
@@ -361,7 +391,7 @@ class TestMeasuredAgainstTheLiveBases:
         unique = _commit(repo, "release.py", "r\n", "release work")
         _git(repo, "switch", "-q", "main")
         _git(repo, "update-ref", "refs/remotes/origin/release/1", unique)
-        _fetched, refs = measurement_refs(
+        _fetched, refs, _unread = measurement_refs(
             repo, BranchesConfig(integration_lines=lines), "main", fetch=False
         )
         lined = replace(route, also_refs=refs)
