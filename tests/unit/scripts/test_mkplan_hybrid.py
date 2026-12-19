@@ -280,7 +280,7 @@ class TestHybridLockAndFailures:
             check=False,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=_SHELL_TIMEOUT,
         )
         assert retried.returncode == 0, retried.stderr
         assert _git(meta, "status", "--porcelain") == ""
@@ -296,7 +296,7 @@ class TestHybridLockAndFailures:
             check=True,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=_SHELL_TIMEOUT,
         )
         assert mounted.returncode == 0
         meta = hybrid / "untracked" / "plan-meta"

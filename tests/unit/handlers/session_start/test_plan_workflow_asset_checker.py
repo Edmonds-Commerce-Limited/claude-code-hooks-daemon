@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.handlers.session_start.plan_workflow_asset_checker import (
     PlanWorkflowAssetCheckerHandler,
 )
@@ -69,7 +70,9 @@ class TestHandle:
 
     @staticmethod
     def _hybrid_project(root: Path) -> None:
-        subprocess.run(["git", "init", "--quiet", str(root)], check=True, timeout=60)
+        subprocess.run(
+            ["git", "init", "--quiet", str(root)], check=True, timeout=Timeout.GIT_WORKTREE
+        )
         (root / ".claude").mkdir()
         (root / ".claude" / "hooks-daemon.yaml").write_text(
             'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: hybrid\n'
@@ -103,9 +106,11 @@ class TestHandle:
         self._hybrid_project(tmp_path)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@test.invalid", "-C", str(tmp_path)]
         subprocess.run(
-            [*git, "commit", "--quiet", "--allow-empty", "-m", "x"], check=True, timeout=60
+            [*git, "commit", "--quiet", "--allow-empty", "-m", "x"],
+            check=True,
+            timeout=Timeout.GIT_WORKTREE,
         )
-        subprocess.run([*git, "branch", "plans"], check=True, timeout=60)
+        subprocess.run([*git, "branch", "plans"], check=True, timeout=Timeout.GIT_WORKTREE)
         subprocess.run(
             [
                 *git,
@@ -116,7 +121,7 @@ class TestHandle:
                 "plans",
             ],
             check=True,
-            timeout=60,
+            timeout=Timeout.GIT_WORKTREE,
         )
         assert self._context(tmp_path) == []
 
@@ -236,7 +241,9 @@ class TestStorageMismatch:
     def _setup(self, tmp_path: Path, main_storage: str, linked_storage: str) -> tuple[Path, Path]:
         main = tmp_path / "main"
         main.mkdir()
-        subprocess.run(["git", "init", "--quiet", str(main)], check=True, timeout=60)
+        subprocess.run(
+            ["git", "init", "--quiet", str(main)], check=True, timeout=Timeout.GIT_WORKTREE
+        )
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@test.invalid", "-C", str(main)]
         (main / ".claude").mkdir()
         (main / "CLAUDE" / "Plan").mkdir(parents=True)
@@ -244,11 +251,15 @@ class TestStorageMismatch:
         config = main / ".claude" / "hooks-daemon.yaml"
         template = 'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: {}\n'
         config.write_text(template.format(main_storage))
-        subprocess.run([*git, "add", "-A"], check=True, timeout=60)
-        subprocess.run([*git, "commit", "--quiet", "-m", "x"], check=True, timeout=60)
+        subprocess.run([*git, "add", "-A"], check=True, timeout=Timeout.GIT_WORKTREE)
+        subprocess.run(
+            [*git, "commit", "--quiet", "-m", "x"], check=True, timeout=Timeout.GIT_WORKTREE
+        )
         linked = tmp_path / "linked"
         subprocess.run(
-            [*git, "worktree", "add", "--quiet", "-b", "b", str(linked)], check=True, timeout=60
+            [*git, "worktree", "add", "--quiet", "-b", "b", str(linked)],
+            check=True,
+            timeout=Timeout.GIT_WORKTREE,
         )
         (linked / ".claude" / "hooks-daemon.yaml").write_text(template.format(linked_storage))
         return main, linked

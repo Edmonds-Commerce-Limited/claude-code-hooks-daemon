@@ -13,6 +13,7 @@ stops a push; a crash exits 1 and an argparse error 2, so neither is mistaken fo
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import re
 import sys
@@ -28,6 +29,7 @@ from claude_code_hooks_daemon.version import __version__
 if TYPE_CHECKING:
     from argparse import _SubParsersAction
 
+logger = logging.getLogger(__name__)
 
 #: The guard refused the push. Distinct from 0 (allow), 1 (a Python crash) and
 #: 2 (an argparse error or a config the guard cannot read), which all fail open.
@@ -157,6 +159,9 @@ def _publish_stamped_plans(project_root: Path, lines: Sequence[str]) -> None:
         meta = load_plans_meta(project_root)
         note = publish_stamped_plans(meta, lines)
     except PlansError as exc:
+        # Never refuses the push (the landing verdict is already given): the failure is
+        # logged and told on stderr below, never swallowed.
+        logger.warning("pre-push: publishing the stamped plans commits failed: %s", exc)
         note = f"could not check this push's {PLAN_COMMIT_KEY} trailers: {exc}"
     if note is not None:
         print(f"hooks-daemon pre-push: {note}", file=sys.stderr)
