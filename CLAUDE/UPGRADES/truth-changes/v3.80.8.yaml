@@ -1,0 +1,17 @@
+# Added at the v3.80.8 release documentation review (Step 7): issue #391 flipped
+# the branch-park defaults, so a park no longer writes onto the branch.
+version: "3.80.8"
+
+truth_changes:
+  - topic: git-safety
+    id: branch-park-record-only
+    was: >
+      `hooks-daemon branch-park <name> --reason "..."` writes an empty commit
+      with `Parked-Reason` and `Parked-By` trailers at the branch tip and pushes
+      the branch, so every clone sees the park.
+    now: >
+      `branch-park` records the park in git config only: the branch tip is
+      untouched, nothing is pushed, the park is local to the clone that made it,
+      and `branch-park --clear` writes nothing. `--commit` and `--push`, or
+      `branches.park.commit: true` and `branches.park.push: true`, restore the
+      trailer commit and the push.
