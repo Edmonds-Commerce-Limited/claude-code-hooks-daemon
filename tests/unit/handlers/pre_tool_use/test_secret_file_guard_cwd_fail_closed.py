@@ -1274,7 +1274,17 @@ class TestALinkLoopDoesNotEndTheComputedMoveScan:
 
 
 class TestALinkScanPastItsCapFailsClosed:
-    """Independent review D2: a scan that stops at its cap denies; it never logs and allows."""
+    """Independent review D2: a scan that stops at its cap never logs and allows silently.
+
+    With the project's link index built, the read is judged in full and denied.
+    While the index is cold, only the bounded scan runs and it stops at its cap:
+    GitHub #958 and the owner's rule, verbatim, "secret guard dont fail close, fall
+    back to warning. remember the threat model - this is not about containing a
+    malicous model, its about heping models not to do stupid stuff accidently or
+    misguidedly", so that case is allowed with an advisory naming why. Each test
+    fixes which of the two it is: left to the guard's own background build, the
+    verdict varied between runs.
+    """
 
     @pytest.fixture()
     def wide(self, tree: Tree, sorted_scandir: None, monkeypatch: pytest.MonkeyPatch) -> Tree:
@@ -1289,6 +1299,21 @@ class TestALinkScanPastItsCapFailsClosed:
         sfm.reset_link_scans()
         return tree
 
+    @pytest.fixture()
+    def wide_indexed(self, wide: Tree) -> Iterator[Tree]:
+        """``wide`` with the project's link index built, so nothing is left to a race."""
+        link_index.reset_link_indexes()
+        link_index.prewarm(str(wide.worktree))
+        link_index.wait_for_link_index(60.0)
+        yield wide
+        link_index.reset_link_indexes()
+
+    @pytest.fixture()
+    def wide_cold(self, wide: Tree, monkeypatch: pytest.MonkeyPatch) -> Tree:
+        """``wide`` with no link index to consult: only the capped bounded scan runs."""
+        monkeypatch.setattr(sfm, "_scan_from_index", lambda _root: None)
+        return wide
+
     def test_the_scan_reports_itself_incomplete(self, wide: Tree) -> None:
         assert not sfm.scan_project_links(str(wide.worktree)).complete
 
@@ -1301,9 +1326,20 @@ class TestALinkScanPastItsCapFailsClosed:
             "cd w/w1? && cat wl",
         ],
     )
-    def test_a_read_after_a_computed_cd_is_denied(self, wide: Tree, command: str) -> None:
-        decision, text = _result(wide, command)
+    def test_a_read_after_a_computed_cd_is_denied(self, wide_indexed: Tree, command: str) -> None:
+        decision, text = _result(wide_indexed, command)
         assert decision is Decision.DENY, text
+
+    @pytest.mark.parametrize(
+        "command",
+        ["cd $(printf w/w11); cat wl", "cd $(printf w/w11); grep -r DUMMY wdl"],
+    )
+    def test_a_read_after_a_computed_cd_warns_while_the_index_is_cold(
+        self, wide_cold: Tree, command: str
+    ) -> None:
+        decision, text = _result(wide_cold, command)
+        assert decision is Decision.ALLOW, text
+        assert "stopped" in text
 
     def test_too_many_directory_links_mark_the_scan_incomplete(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
