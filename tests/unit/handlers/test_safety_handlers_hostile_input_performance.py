@@ -353,7 +353,7 @@ class TestSweepVerdictIsHostIndependent:
         hook_input = _bash_input("git commit -m 'x' && echo " + "word " * 2_500)
         assert handler.matches(hook_input)
         result = handler.handle(hook_input)
-        assert result.decision == "allow"
+        assert result.decision == Decision.ALLOW
         said = "\n".join([result.reason or "", *(result.context or [])])
         assert _TOO_LONG_ADVISORY in said
 
