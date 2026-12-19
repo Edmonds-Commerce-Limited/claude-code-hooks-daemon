@@ -53,6 +53,7 @@ from claude_code_hooks_daemon.core.branch_reject import (
     prompt_digest,
     read_review_transcript,
     record_review_stop,
+    release_dispatch,
     verdict_problems,
 )
 
@@ -232,6 +233,43 @@ def _keep_files(store: RejectStore) -> list[Path]:
 
 
 # --- parsing the reply -----------------------------------------------------------------
+
+
+class TestReleasedDispatchLateStop:
+    """GitHub #753: a released, re-admitted dispatch ignores the first call's late stop.
+
+    The releaser frees a record whose Agent call failed. If that call had in fact started
+    an agent that was killed before its stop, the agent's late SubagentStop names the old
+    tool_use_id, so it must not identify the re-admitted dispatch.
+    """
+
+    def test_the_first_calls_late_stop_is_ignored(self, tmp_path: Path, store: RejectStore) -> None:
+        request, prompt = _request(store)
+        _admit(store, prompt, bind=False)
+        assert release_dispatch(store, request.nonce, session_id=SESSION, tool_use_id=TOOL_USE)
+        admit_dispatch(
+            DispatchCall(
+                session_id=SESSION,
+                tool_use_id="toolu_2",
+                subagent_type=REVIEWER_AGENT_TYPE,
+                prompt=prompt,
+                predicted_family="opus",
+                resume=False,
+                definition_current=True,
+            ),
+            store,
+        )
+        reply = _reply(request)
+        outcome = record_review_stop(
+            store,
+            _stop(reply, meta_tool_use_id=TOOL_USE),
+            _facts(tmp_path, prompt, reply),
+            now=NOW,
+            lookups=NO_LOOKUPS,
+        )
+        assert outcome == STOP_IGNORED
+        assert _verdict_files(store) == []
+        assert not (store.root / "stops").exists()
 
 
 class TestParseVerdictReply:

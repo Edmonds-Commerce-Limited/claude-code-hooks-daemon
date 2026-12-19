@@ -853,6 +853,20 @@ class RejectStore:
         data = self._read(_DISPATCHES, nonce)
         return None if data is None else DispatchRecord.from_dict(data)
 
+    def remove_dispatch(self, nonce: str) -> bool:
+        """Remove the nonce's dispatch record, if any; True when one was removed.
+
+        Raises RejectError when it cannot be removed.
+        """
+        path = self._path(_DISPATCHES, nonce)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise RejectError(f"could not remove {path}: {exc}") from exc
+        return True
+
     def dispatches(self) -> list[DispatchRecord]:
         """Every dispatch record; raises RejectError on damage or a misnamed file."""
         records: list[DispatchRecord] = []
@@ -2170,6 +2184,25 @@ def bind_agent(
         return False
     store.write_dispatch(DispatchRecord(nonce, session_id, tool_use_id, agent_id))
     return True
+
+
+def release_dispatch(store: RejectStore, nonce: str, *, session_id: str, tool_use_id: str) -> bool:
+    """Release a dispatch whose Agent call started no agent; True when it was released.
+
+    The gate records a dispatch when it admits the call, before the harness runs it. A
+    call the harness then rejects (an agent type that is not found) starts no agent, so
+    its nonce would stay dispatched forever and the prompt could never run. Releases
+    only an unbound record whose session and ``tool_use_id`` match the failed call, and
+    only while the nonce's reviewer has not stopped: a bound or stopped dispatch ran an
+    agent, and keeps the one-agent-per-nonce guarantee. Anything else is a no-op.
+    Raises RejectError for a malformed nonce or an unreadable record.
+    """
+    record = store.read_dispatch(nonce)
+    if record is None or record.agent_id or store.stopped(nonce):
+        return False
+    if (record.session_id, record.tool_use_id) != (session_id, tool_use_id):
+        return False
+    return store.remove_dispatch(nonce)
 
 
 # --- the SubagentStop recorder ------------------------------------------------------

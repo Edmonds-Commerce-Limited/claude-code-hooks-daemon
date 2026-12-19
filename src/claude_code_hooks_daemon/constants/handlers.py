@@ -783,6 +783,12 @@ class HandlerID:
         config_key="agent_terminated_early_failure_detector",
         display_name="agent-terminated-early-failure-detector",
     )
+    # GitHub #753: releases a branch-reject dispatch whose Agent call failed.
+    BRANCH_REJECT_DISPATCH_RELEASER = HandlerIDMeta(
+        class_name="BranchRejectDispatchReleaserHandler",
+        config_key="branch_reject_dispatch_releaser",
+        display_name="branch-reject-dispatch-releaser",
+    )
     FAILSAFE_CRON_BLOCKAGE_SUPPRESSOR = HandlerIDMeta(
         class_name="FailsafeCronBlockageSuppressorHandler",
         config_key="failsafe_cron_blockage_suppressor",
