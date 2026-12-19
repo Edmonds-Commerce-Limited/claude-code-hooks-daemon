@@ -1061,8 +1061,10 @@ def default_merged_proof(
     if ledger_fn is None:
         from claude_code_hooks_daemon.core.active_wip import ledger_refusal
 
-        def ledger_fn(worktree: Path, branch: str) -> str | None:
+        def active_wip_ledger(worktree: Path, branch: str) -> str | None:
             return ledger_refusal(worktree, branch, remote=config.remote)
+
+        ledger_fn = active_wip_ledger
 
     prove_commit = default_merged_commit_proof(config, default, run_fn=run_fn, live_fn=live_fn)
     prove_on_default = default_merged_commit_proof(

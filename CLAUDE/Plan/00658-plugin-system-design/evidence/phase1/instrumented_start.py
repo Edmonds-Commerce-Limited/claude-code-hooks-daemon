@@ -96,7 +96,7 @@ def _fdatasync(fd: Any) -> None:
 
 def _frame_key(frame: Any) -> str:
     code = frame.f_code
-    return f"{os.path.basename(code.co_filename)}:{code.co_name}"
+    return f"{Path(code.co_filename).name}:{code.co_name}"
 
 
 def _sample(own: int) -> None:
@@ -104,7 +104,7 @@ def _sample(own: int) -> None:
         if tid == own:
             continue
         leaf = frame.f_code
-        if (os.path.basename(leaf.co_filename), leaf.co_name) in IDLE_LEAVES:
+        if (Path(leaf.co_filename).name, leaf.co_name) in IDLE_LEAVES:
             STATE["idle_samples"] += 1
             continue
         STATE["busy_samples"] += 1

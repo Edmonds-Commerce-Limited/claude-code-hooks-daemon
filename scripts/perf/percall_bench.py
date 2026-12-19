@@ -42,6 +42,7 @@ per-worktree venv is assumed.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -56,39 +57,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-try:
-    from perf_common import (
-        PROC_ROOT,
-        TICK_HZ,
-        classify_response,
-        default_hostname,
-        host_suffix,
-        main_checkout,
-        read_cpu,
-        read_io,
-        read_smaps_rollup,
-        read_status,
-        resolve_relay,
-        summarise,
-    )
-except ModuleNotFoundError:
+if importlib.util.find_spec("perf_common") is None:
     # Loaded by file path (importlib in tests): prime this script's own directory so the
-    # shared sibling module resolves, then import for real.
+    # shared sibling module resolves.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from perf_common import (
-        PROC_ROOT,
-        TICK_HZ,
-        classify_response,
-        default_hostname,
-        host_suffix,
-        main_checkout,
-        read_cpu,
-        read_io,
-        read_smaps_rollup,
-        read_status,
-        resolve_relay,
-        summarise,
-    )
+
+from perf_common import (
+    PROC_ROOT,
+    TICK_HZ,
+    classify_response,
+    default_hostname,
+    host_suffix,
+    main_checkout,
+    read_cpu,
+    read_io,
+    read_smaps_rollup,
+    read_status,
+    resolve_relay,
+    summarise,
+)
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 DEFAULT_BUDGET_FILE: Final[Path] = REPO_ROOT / "CLAUDE" / "Performance" / "daemon-budget.json"

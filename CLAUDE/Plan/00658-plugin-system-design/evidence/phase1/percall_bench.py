@@ -58,7 +58,13 @@ def _load_sibling(name: str) -> Any:
 pb = _load_sibling("phase1_bench")
 
 ALLOW = {"allow-empty", "allow-context", "allow"}
-EXPECTED = {"read": ALLOW, "edit": ALLOW, "bash": ALLOW, "write16k": ALLOW, "deny_control": {"deny"}}
+EXPECTED = {
+    "read": ALLOW,
+    "edit": ALLOW,
+    "bash": ALLOW,
+    "write16k": ALLOW,
+    "deny_control": {"deny"},
+}
 
 
 def sched_ns(pid: int) -> int:
@@ -73,16 +79,40 @@ def sched_ns(pid: int) -> int:
 
 def payloads(project: Path, transcript: Path, write16k_src: Path) -> dict[str, bytes]:
     chain = str(project / "src/claude_code_hooks_daemon/core/chain.py")
-    content = json.loads(write16k_src.read_text(encoding="utf-8"))["hook_input"]["tool_input"]["content"]
+    content = json.loads(write16k_src.read_text(encoding="utf-8"))["hook_input"]["tool_input"][
+        "content"
+    ]
     tools = {
         "read": ("Read", {"file_path": str(project / "README.md")}),
-        "edit": ("Edit", {"file_path": chain, "old_string": "from __future__ import annotations\n",
-                          "new_string": "from __future__ import annotations  \n", "replace_all": False}),
-        "bash": ("Bash", {"command": "git status --short", "description": "Show working tree status"}),
-        "write16k": ("Write", {"file_path": str(project / "untracked/scratch/perf-hotpath/bench_target.py"), "content": content}),
-        "deny_control": ("Bash", {"command": "git reset --hard HEAD~1", "description": "Discard last commit"}),
+        "edit": (
+            "Edit",
+            {
+                "file_path": chain,
+                "old_string": "from __future__ import annotations\n",
+                "new_string": "from __future__ import annotations  \n",
+                "replace_all": False,
+            },
+        ),
+        "bash": (
+            "Bash",
+            {"command": "git status --short", "description": "Show working tree status"},
+        ),
+        "write16k": (
+            "Write",
+            {
+                "file_path": str(project / "untracked/scratch/perf-hotpath/bench_target.py"),
+                "content": content,
+            },
+        ),
+        "deny_control": (
+            "Bash",
+            {"command": "git reset --hard HEAD~1", "description": "Discard last commit"},
+        ),
     }
-    return {k: pb._encode(project, transcript, tool, ti, i) for i, (k, (tool, ti)) in enumerate(tools.items())}
+    return {
+        k: pb._encode(project, transcript, tool, ti, i)
+        for i, (k, (tool, ti)) in enumerate(tools.items())
+    }
 
 
 def check(kind: str, raw: bytes) -> tuple[bool, str, str]:
@@ -93,7 +123,11 @@ def check(kind: str, raw: bytes) -> tuple[bool, str, str]:
     if ok and kind == "deny_control":
         ok = b"R-GIT-RESET-HARD" in raw
     doc = json.loads(raw or b"{}")
-    if doc and "hookSpecificOutput" in doc and doc["hookSpecificOutput"].get("hookEventName") != "PreToolUse":
+    if (
+        doc
+        and "hookSpecificOutput" in doc
+        and doc["hookSpecificOutput"].get("hookEventName") != "PreToolUse"
+    ):
         return False, verdict, "hookEventName is not PreToolUse"
     return ok, verdict, "" if ok else f"unexpected {verdict}"
 
@@ -104,9 +138,13 @@ def one_call(pid: int, send: Any, body: bytes) -> tuple[dict[str, float], bytes]
     io0, cpu0, live0 = pb.io(pid), pb.cpu_s(pid)["self"], sched_ns(pid)
     wall, raw, ru = send(body)
     live1, cpu1, io1, st = sched_ns(pid), pb.cpu_s(pid)["self"], pb.io(pid), pb.status(pid)
-    row = {"wall_ms": wall, "server_cpu_ms": (cpu1 - cpu0) * 1000, "surviving_threads_cpu_ms": (live1 - live0) / 1e6,
-           "peak_rss_delta_kib": st["VmHWM"] - rss0,
-           "rss_after_delta_kib": st["VmRSS"] - rss0}
+    row = {
+        "wall_ms": wall,
+        "server_cpu_ms": (cpu1 - cpu0) * 1000,
+        "surviving_threads_cpu_ms": (live1 - live0) / 1e6,
+        "peak_rss_delta_kib": st["VmHWM"] - rss0,
+        "rss_after_delta_kib": st["VmRSS"] - rss0,
+    }
     for k in ("read_bytes", "write_bytes", "rchar", "wchar"):
         row[k] = io1[k] - io0[k]
     for k, v in ru.items():
@@ -118,16 +156,30 @@ def summarise(rows: list[dict[str, float]]) -> dict[str, Any]:
     out: dict[str, Any] = {"n": len(rows)}
     for key in rows[0]:
         vals = [r[key] for r in rows]
-        out[key] = {"p50": statistics.median(vals), "p90": pb.pct(vals, 90), "max": max(vals), "mean": statistics.fmean(vals)}
+        out[key] = {
+            "p50": statistics.median(vals),
+            "p90": pb.pct(vals, 90),
+            "max": max(vals),
+            "mean": statistics.fmean(vals),
+        }
     return out
 
 
 def start_daemon(project: Path) -> tuple[int, float]:
     """Start the daemon under test; the PID comes from its own `start` output (its PID file may
     live under /tmp when the project path is too long for a socket path)."""
-    argv = [pb.PY, "-m", "claude_code_hooks_daemon.daemon.cli", "--project-root", str(project), "start"]
+    argv = [
+        pb.PY,
+        "-m",
+        "claude_code_hooks_daemon.daemon.cli",
+        "--project-root",
+        str(project),
+        "start",
+    ]
     t0 = time.perf_counter()
-    done = subprocess.run(argv, capture_output=True, text=True, check=False, start_new_session=True, timeout=120)
+    done = subprocess.run(
+        argv, capture_output=True, text=True, check=False, start_new_session=True, timeout=120
+    )
     wall = time.perf_counter() - t0
     print("START:", done.stdout.strip(), flush=True)
     found = re.search(r"PID: (\d+)", done.stdout)
@@ -155,14 +207,18 @@ def find_socket(project: Path) -> str:
     return str(events_dir / "pre-tool-use.sock")
 
 
-def measure(pid: int, project: Path, bodies: dict[str, bytes], paths: list[str], rounds: int, warmup: int) -> dict[str, Any]:
+def measure(
+    pid: int, project: Path, bodies: dict[str, bytes], paths: list[str], rounds: int, warmup: int
+) -> dict[str, Any]:
     sock = find_socket(project)
     forwarder = str(project / ".claude" / "hooks" / "pre-tool-use")
     env = dict(os.environ, HOOKS_DAEMON_RELAY_BINARY=pb.RELAY)
     relay_env = dict(env, HOOKS_DAEMON_RELAY_DAEMON_ROOT=str(project))
     senders = {
         "socket": lambda b: pb.via_socket(sock, b),
-        "relay": lambda b: pb.via_process([pb.RELAY, sock, "--fallback", forwarder, "--timeout-ms", "30000"], relay_env, b),
+        "relay": lambda b: pb.via_process(
+            [pb.RELAY, sock, "--fallback", forwarder, "--timeout-ms", "30000"], relay_env, b
+        ),
         "forwarder": lambda b: pb.via_process(["bash", forwarder], env, b),
     }
     kinds = list(bodies)
@@ -174,13 +230,24 @@ def measure(pid: int, project: Path, bodies: dict[str, bytes], paths: list[str],
             for p in paths:
                 senders[p](bodies[k])
     after = pb.status(pid)
-    res["after_warmup"] = {"status": after, "loadavg": os.getloadavg(), "rss_idle_kib": rss_idle,
-                           "warmup_peak_over_idle_kib": after["VmHWM"] - rss_idle, "warmup_rss_growth_kib": after["VmRSS"] - rss_idle}
+    res["after_warmup"] = {
+        "status": after,
+        "loadavg": os.getloadavg(),
+        "rss_idle_kib": rss_idle,
+        "warmup_peak_over_idle_kib": after["VmHWM"] - rss_idle,
+        "warmup_rss_growth_kib": after["VmRSS"] - rss_idle,
+    }
     rows: dict[str, dict[str, list[dict[str, float]]]] = {p: {k: [] for k in kinds} for p in paths}
-    checks: dict[str, Any] = {"total": 0, "failed": 0, "verdicts": {}, "failures": [], "samples": {}}
+    checks: dict[str, Any] = {
+        "total": 0,
+        "failed": 0,
+        "verdicts": {},
+        "failures": [],
+        "samples": {},
+    }
     loads = []
     for rnd in range(rounds):
-        order = kinds[rnd % len(kinds):] + kinds[: rnd % len(kinds)]
+        order = kinds[rnd % len(kinds) :] + kinds[: rnd % len(kinds)]
         for k in order:
             for j in range(len(paths)):
                 p = paths[(rnd + j) % len(paths)]
@@ -193,7 +260,14 @@ def measure(pid: int, project: Path, bodies: dict[str, bytes], paths: list[str],
                 checks["samples"].setdefault(k, raw.decode("utf-8", "replace")[:600])
                 if not ok:
                     checks["failed"] += 1
-                    checks["failures"].append({"path": p, "kind": k, "why": why, "raw": raw.decode("utf-8", "replace")[:300]})
+                    checks["failures"].append(
+                        {
+                            "path": p,
+                            "kind": k,
+                            "why": why,
+                            "raw": raw.decode("utf-8", "replace")[:300],
+                        }
+                    )
         loads.append(os.getloadavg()[0])
     res["checks"] = checks
     res["valid"] = checks["failed"] == 0
@@ -210,8 +284,12 @@ def main() -> int:
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--warmup", type=int, default=5)
     ap.add_argument("--paths", default="socket")
-    ap.add_argument("--runtime-dir", type=Path, default=None,
-                    help="private short dir for the daemon's socket and per-event sockets (needed when the project path is too long)")
+    ap.add_argument(
+        "--runtime-dir",
+        type=Path,
+        default=None,
+        help="private short dir for the daemon's socket and per-event sockets (needed when the project path is too long)",
+    )
     args = ap.parse_args()
     project, out_dir, src = args.project.resolve(), args.out_dir.resolve(), args.src.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -237,18 +315,37 @@ def main() -> int:
             raise RuntimeError(f"daemon did not inherit PYTHONPATH: {res['daemon_pythonpath']}")
         res["settle"] = pb.settle(pid)
         res["startup_cpu_s"] = pb.cpu_s(pid)["self"]
-        res["idle"] = {"status": pb.status(pid), "smaps_rollup": pb.smaps_rollup(pid), "io": pb.io(pid), "loadavg": os.getloadavg()}
+        res["idle"] = {
+            "status": pb.status(pid),
+            "smaps_rollup": pb.smaps_rollup(pid),
+            "io": pb.io(pid),
+            "loadavg": os.getloadavg(),
+        }
         res.update(measure(pid, project, bodies, paths, args.rounds, args.warmup))
-        res["final"] = {"status": pb.status(pid), "smaps_rollup": pb.smaps_rollup(pid), "io": pb.io(pid)}
+        res["final"] = {
+            "status": pb.status(pid),
+            "smaps_rollup": pb.smaps_rollup(pid),
+            "io": pb.io(pid),
+        }
         for p in paths:
             for k in bodies:
                 s = res["per_call"][p][k]
-                print(f"{p:9s} {k:12s} wall p50 {s['wall_ms']['p50']:7.2f} p90 {s['wall_ms']['p90']:7.2f}  "
-                      f"cpu mean {s['server_cpu_ms']['mean']:7.2f}  "
-                      f"peak+ p50 {s['peak_rss_delta_kib']['p50']:5.0f} max {s['peak_rss_delta_kib']['max']:5.0f} KiB  "
-                      f"rb {s['read_bytes']['mean']:.0f} wb {s['write_bytes']['mean']:.0f}")
-        print("valid:", res["valid"], "checks", res["checks"]["total"], "failed", res["checks"]["failed"],
-              "verdicts", json.dumps(res["checks"]["verdicts"]))
+                print(
+                    f"{p:9s} {k:12s} wall p50 {s['wall_ms']['p50']:7.2f} p90 {s['wall_ms']['p90']:7.2f}  "
+                    f"cpu mean {s['server_cpu_ms']['mean']:7.2f}  "
+                    f"peak+ p50 {s['peak_rss_delta_kib']['p50']:5.0f} max {s['peak_rss_delta_kib']['max']:5.0f} KiB  "
+                    f"rb {s['read_bytes']['mean']:.0f} wb {s['write_bytes']['mean']:.0f}"
+                )
+        print(
+            "valid:",
+            res["valid"],
+            "checks",
+            res["checks"]["total"],
+            "failed",
+            res["checks"]["failed"],
+            "verdicts",
+            json.dumps(res["checks"]["verdicts"]),
+        )
     finally:
         res["stop"] = pb.stop_daemon(project, pid)
         res["loadavg_end"] = os.getloadavg()

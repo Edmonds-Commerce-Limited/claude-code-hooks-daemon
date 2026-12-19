@@ -23,6 +23,7 @@ Any interpreter of 3.11 or later runs it; it imports nothing from the daemon pac
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
@@ -33,35 +34,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-try:
-    from perf_common import (
-        PROC_ROOT,
-        TICK_HZ,
-        default_hostname,
-        fd_count,
-        host_suffix,
-        main_checkout,
-        read_cpu,
-        read_io,
-        read_smaps_rollup,
-        read_status,
-    )
-except ModuleNotFoundError:
+if importlib.util.find_spec("perf_common") is None:
     # Loaded by file path (importlib in tests): prime this script's own directory so the
-    # shared sibling module resolves, then import for real.
+    # shared sibling module resolves.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from perf_common import (
-        PROC_ROOT,
-        TICK_HZ,
-        default_hostname,
-        fd_count,
-        host_suffix,
-        main_checkout,
-        read_cpu,
-        read_io,
-        read_smaps_rollup,
-        read_status,
-    )
+
+from perf_common import (
+    PROC_ROOT,
+    TICK_HZ,
+    default_hostname,
+    fd_count,
+    host_suffix,
+    main_checkout,
+    read_cpu,
+    read_io,
+    read_smaps_rollup,
+    read_status,
+)
 
 __all__ = ["TICK_HZ", "main_checkout"]
 

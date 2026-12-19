@@ -12,7 +12,6 @@ Usage: relay_rss.py <out.json> [N]
 from __future__ import annotations
 
 import json
-import os
 import socket
 import statistics
 import subprocess
@@ -63,7 +62,7 @@ def main() -> int:
     out = Path(sys.argv[1])
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 20
     with tempfile.TemporaryDirectory(prefix="relay-rss-") as tmp:
-        sock_path = os.path.join(tmp, "stub.sock")
+        sock_path = str(Path(tmp) / "stub.sock")
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.bind(sock_path)
         server.listen(1)
@@ -74,7 +73,7 @@ def main() -> int:
     result = {
         "relay": {k: statistics.median(r[k] for r in readings) for k in FIELDS},
         "relay_samples": n,
-        "relay_binary_bytes": os.path.getsize(RELAY),
+        "relay_binary_bytes": Path(RELAY).stat().st_size,
         "bash_self_status": bash.stdout.split("\n"),
     }
     out.write_text(json.dumps(result, indent=1), encoding="utf-8")

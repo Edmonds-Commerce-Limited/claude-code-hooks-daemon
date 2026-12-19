@@ -66,14 +66,20 @@ def default_pid_file() -> Path:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Sample a daemon's RSS, PSS and I/O counters read-only.")
+    ap = argparse.ArgumentParser(
+        description="Sample a daemon's RSS, PSS and I/O counters read-only."
+    )
     ap.add_argument("out", type=Path)
     ap.add_argument("--pid", type=int, default=None)
     ap.add_argument("--pid-file", type=Path, default=None)
     ap.add_argument("--interval", type=float, default=3600.0)
     ap.add_argument("--duration", type=float, default=3600.0)
     args = ap.parse_args()
-    pid = args.pid if args.pid is not None else int((args.pid_file or default_pid_file()).read_text(encoding="ascii").strip())
+    pid = (
+        args.pid
+        if args.pid is not None
+        else int((args.pid_file or default_pid_file()).read_text(encoding="ascii").strip())
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + args.duration
     count = 0
@@ -81,7 +87,11 @@ def main() -> int:
         try:
             line = sample(pid)
         except (FileNotFoundError, ProcessLookupError):
-            line = {"utc": datetime.now(UTC).isoformat(timespec="seconds"), "pid": pid, "exited": True}
+            line = {
+                "utc": datetime.now(UTC).isoformat(timespec="seconds"),
+                "pid": pid,
+                "exited": True,
+            }
         with args.out.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")
         count += 1

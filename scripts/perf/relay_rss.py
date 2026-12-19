@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import socket
@@ -29,13 +30,12 @@ import time
 from pathlib import Path
 from typing import Final
 
-try:
-    from perf_common import PROC_ROOT, main_checkout, parse_keyed, resolve_relay
-except ModuleNotFoundError:
+if importlib.util.find_spec("perf_common") is None:
     # Loaded by file path (importlib in tests): prime this script's own directory so the
-    # shared sibling module resolves, then import for real.
+    # shared sibling module resolves.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from perf_common import PROC_ROOT, main_checkout, parse_keyed, resolve_relay
+
+from perf_common import PROC_ROOT, main_checkout, parse_keyed, resolve_relay
 
 __all__ = ["resolve_relay"]
 

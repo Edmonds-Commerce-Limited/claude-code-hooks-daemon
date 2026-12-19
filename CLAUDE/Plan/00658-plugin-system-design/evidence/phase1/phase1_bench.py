@@ -72,13 +72,21 @@ def smaps_rollup(pid: int) -> dict[str, int]:
     out: dict[str, int] = {}
     for line in Path(f"/proc/{pid}/smaps_rollup").read_text(encoding="ascii").splitlines()[1:]:
         key, _, value = line.partition(":")
-        if key in ("Rss", "Pss", "Private_Dirty", "Private_Clean", "Shared_Clean", "Anonymous", "Swap"):
+        if key in (
+            "Rss",
+            "Pss",
+            "Private_Dirty",
+            "Private_Clean",
+            "Shared_Clean",
+            "Anonymous",
+            "Swap",
+        ):
             out[key] = int(value.split()[0])
     return out
 
 
 def fd_count(pid: int) -> int:
-    return len(os.listdir(f"/proc/{pid}/fd"))
+    return len(list(Path(f"/proc/{pid}/fd").iterdir()))
 
 
 class RssSampler:
@@ -107,7 +115,14 @@ def make_transcript(path: Path, project: Path) -> None:
     lines = []
     for i in range(300):
         target = project / ("README.md" if i % 3 else "src/claude_code_hooks_daemon/core/chain.py")
-        content = [{"type": "tool_use", "id": f"toolu_{i:06d}", "name": "Read", "input": {"file_path": str(target)}}]
+        content = [
+            {
+                "type": "tool_use",
+                "id": f"toolu_{i:06d}",
+                "name": "Read",
+                "input": {"file_path": str(target)},
+            }
+        ]
         lines.append(
             json.dumps(
                 {
@@ -123,20 +138,50 @@ def make_transcript(path: Path, project: Path) -> None:
 
 def payload_mix(project: Path, transcript: Path) -> list[tuple[str, bytes]]:
     chain = str(project / "src/claude_code_hooks_daemon/core/chain.py")
-    edit = {"file_path": chain, "old_string": "from __future__ import annotations\n", "new_string": "from __future__ import annotations  \n"}
+    edit = {
+        "file_path": chain,
+        "old_string": "from __future__ import annotations\n",
+        "new_string": "from __future__ import annotations  \n",
+    }
     tools: list[tuple[str, str, dict[str, Any]]] = [
         ("read_readme", "Read", {"file_path": str(project / "README.md")}),
-        ("bash_git_status", "Bash", {"command": "git status --short", "description": "Show working tree status"}),
+        (
+            "bash_git_status",
+            "Bash",
+            {"command": "git status --short", "description": "Show working tree status"},
+        ),
         ("read_chain", "Read", {"file_path": chain}),
-        ("bash_ls", "Bash", {"command": "ls -la src/claude_code_hooks_daemon/core", "description": "List core modules"}),
+        (
+            "bash_ls",
+            "Bash",
+            {
+                "command": "ls -la src/claude_code_hooks_daemon/core",
+                "description": "List core modules",
+            },
+        ),
         ("edit_chain", "Edit", edit),
-        ("bash_git_log", "Bash", {"command": "git log --oneline -5", "description": "Show recent commits"}),
+        (
+            "bash_git_log",
+            "Bash",
+            {"command": "git log --oneline -5", "description": "Show recent commits"},
+        ),
         ("grep_src", "Grep", {"pattern": "def dispatch", "path": str(project / "src")}),
-        ("bash_git_diff", "Bash", {"command": "git diff --stat", "description": "Show diff summary"}),
+        (
+            "bash_git_diff",
+            "Bash",
+            {"command": "git diff --stat", "description": "Show diff summary"},
+        ),
         ("read_pyproject", "Read", {"file_path": str(project / "pyproject.toml")}),
-        ("bash_cat", "Bash", {"command": "cat pyproject.toml", "description": "Show project config"}),
+        (
+            "bash_cat",
+            "Bash",
+            {"command": "cat pyproject.toml", "description": "Show project config"},
+        ),
     ]
-    return [(name, _encode(project, transcript, tool, tool_input, i)) for i, (name, tool, tool_input) in enumerate(tools)]
+    return [
+        (name, _encode(project, transcript, tool, tool_input, i))
+        for i, (name, tool, tool_input) in enumerate(tools)
+    ]
 
 
 def deny_payload(project: Path, transcript: Path) -> tuple[str, bytes]:
@@ -144,7 +189,9 @@ def deny_payload(project: Path, transcript: Path) -> tuple[str, bytes]:
     return ("bash_DENY_reset_hard", _encode(project, transcript, "Bash", cmd, 99))
 
 
-def _encode(project: Path, transcript: Path, tool: str, tool_input: dict[str, Any], i: int) -> bytes:
+def _encode(
+    project: Path, transcript: Path, tool: str, tool_input: dict[str, Any], i: int
+) -> bytes:
     return json.dumps(
         {
             "session_id": SESSION,
@@ -159,7 +206,9 @@ def _encode(project: Path, transcript: Path, tool: str, tool_input: dict[str, An
     ).encode()
 
 
-def schedule(mix: list[tuple[str, bytes]], deny: tuple[str, bytes], n: int) -> list[tuple[str, bytes]]:
+def schedule(
+    mix: list[tuple[str, bytes]], deny: tuple[str, bytes], n: int
+) -> list[tuple[str, bytes]]:
     """N events: the mix cycled, one deny every 25th event (4%)."""
     return [deny if (k % 25) == 24 else mix[k % len(mix)] for k in range(n)]
 
@@ -177,9 +226,13 @@ def via_socket(sock_path: str, body: bytes) -> tuple[float, bytes, dict[str, flo
     return (time.perf_counter() - start) * 1000, b"".join(chunks), {}
 
 
-def via_process(argv: list[str], env: dict[str, str], body: bytes) -> tuple[float, bytes, dict[str, float]]:
+def via_process(
+    argv: list[str], env: dict[str, str], body: bytes
+) -> tuple[float, bytes, dict[str, float]]:
     start = time.perf_counter()
-    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    proc = subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+    )
     if proc.stdin is None or proc.stdout is None or proc.stderr is None:
         raise RuntimeError("pipes missing")
     proc.stdin.write(body)
@@ -191,12 +244,16 @@ def via_process(argv: list[str], env: dict[str, str], body: bytes) -> tuple[floa
     proc.returncode = os.waitstatus_to_exitcode(status_code)
     if err.strip():
         sys.stderr.write(f"child stderr: {err[:300]!r}\n")
-    return wall, out, {
-        "maxrss_kib": ru.ru_maxrss,
-        "cpu_ms": (ru.ru_utime + ru.ru_stime) * 1000,
-        "inblock": ru.ru_inblock,
-        "oublock": ru.ru_oublock,
-    }
+    return (
+        wall,
+        out,
+        {
+            "maxrss_kib": ru.ru_maxrss,
+            "cpu_ms": (ru.ru_utime + ru.ru_stime) * 1000,
+            "inblock": ru.ru_inblock,
+            "oublock": ru.ru_oublock,
+        },
+    )
 
 
 def pct(values: list[float], p: float) -> float:
@@ -251,12 +308,18 @@ def burst(name: str, events: list[tuple[str, bytes]], send: Any, pid: int) -> di
             "mean": statistics.fmean(walls),
         },
         "latency_p50_by_kind_ms": {k: statistics.median(v) for k, v in per_kind.items()},
-        "client_child": {k: {"p50": statistics.median(v), "max": max(v), "sum": sum(v)} for k, v in child.items()},
+        "client_child": {
+            k: {"p50": statistics.median(v), "max": max(v), "sum": sum(v)} for k, v in child.items()
+        },
         "daemon_cpu_ms_per_event": (cpu_after["self"] - cpu_before["self"]) * 1000 / n,
         "daemon_children_cpu_ms_total": (cpu_after["children"] - cpu_before["children"]) * 1000,
         "daemon_io_per_event": {k: (io_after[k] - io_before[k]) / n for k in IO_KEYS},
         "daemon_io_total": {k: io_after[k] - io_before[k] for k in IO_KEYS},
-        "rss_kib": {"before": rss_before["VmRSS"], "peak": max(sampler.peak, rss_after["VmRSS"]), "after": rss_after["VmRSS"]},
+        "rss_kib": {
+            "before": rss_before["VmRSS"],
+            "peak": max(sampler.peak, rss_after["VmRSS"]),
+            "after": rss_after["VmRSS"],
+        },
         "threads_after": rss_after["Threads"],
         "fds": {"before": fds_before, "after": fd_count(pid)},
         "outcomes": outcomes,
@@ -264,7 +327,9 @@ def burst(name: str, events: list[tuple[str, bytes]], send: Any, pid: int) -> di
     }
 
 
-def interleaved(events: list[tuple[str, bytes]], senders: dict[str, Any], paths: list[str], pid: int) -> dict[str, Any]:
+def interleaved(
+    events: list[tuple[str, bytes]], senders: dict[str, Any], paths: list[str], pid: int
+) -> dict[str, Any]:
     """Every event sent once through each path, rotating, so host-load drift hits all paths alike."""
     walls: dict[str, list[float]] = {p: [] for p in paths}
     cpu_before = cpu_s(pid)["self"]
@@ -278,7 +343,13 @@ def interleaved(events: list[tuple[str, bytes]], senders: dict[str, Any], paths:
         "loadavg_end": os.getloadavg(),
         "daemon_cpu_ms_per_event": (cpu_s(pid)["self"] - cpu_before) * 1000 / n,
         "latency_ms": {
-            p: {"p50": statistics.median(w), "p95": pct(w, 95), "p99": pct(w, 99), "max": max(w), "mean": statistics.fmean(w)}
+            p: {
+                "p50": statistics.median(w),
+                "p95": pct(w, 95),
+                "p99": pct(w, 99),
+                "max": max(w),
+                "mean": statistics.fmean(w),
+            }
             for p, w in walls.items()
         },
     }
@@ -291,12 +362,28 @@ def host_suffix() -> str:
 
 def start_daemon(project: Path, instrument: Path | None) -> tuple[int, float]:
     if instrument is None:
-        argv = [PY, "-m", "claude_code_hooks_daemon.daemon.cli", "--project-root", str(project), "start"]
+        argv = [
+            PY,
+            "-m",
+            "claude_code_hooks_daemon.daemon.cli",
+            "--project-root",
+            str(project),
+            "start",
+        ]
     else:
-        argv = [PY, str(HERE / "instrumented_start.py"), str(instrument), "--project-root", str(project), "start"]
+        argv = [
+            PY,
+            str(HERE / "instrumented_start.py"),
+            str(instrument),
+            "--project-root",
+            str(project),
+            "start",
+        ]
     print("START:", " ".join(argv), flush=True)
     t0 = time.perf_counter()
-    done = subprocess.run(argv, capture_output=True, text=True, check=False, start_new_session=True, timeout=120)
+    done = subprocess.run(
+        argv, capture_output=True, text=True, check=False, start_new_session=True, timeout=120
+    )
     print(done.stdout, done.stderr, flush=True)
     pid_file = project / "untracked" / f"daemon{host_suffix()}.pid"
     pid = int(pid_file.read_text(encoding="ascii").strip())
@@ -318,7 +405,11 @@ def settle(pid: int, max_s: float = 240.0) -> dict[str, Any]:
         prev_rss, prev_cpu = rss, cpu
         if stable >= 10:
             break
-    return {"settled_after_s": time.perf_counter() - t0, "stable": stable >= 10, "samples": samples[-15:]}
+    return {
+        "settled_after_s": time.perf_counter() - t0,
+        "stable": stable >= 10,
+        "samples": samples[-15:],
+    }
 
 
 def stop_daemon(project: Path, pid: int) -> dict[str, Any]:
@@ -338,7 +429,12 @@ def stop_daemon(project: Path, pid: int) -> dict[str, Any]:
     if alive:
         os.killpg(pgid, signal.SIGTERM)
         time.sleep(2)
-    return {"stop_stdout": done.stdout.strip(), "pgid": pgid, "needed_killpg": alive, "gone": not Path(f"/proc/{pid}").exists()}
+    return {
+        "stop_stdout": done.stdout.strip(),
+        "pgid": pgid,
+        "needed_killpg": alive,
+        "gone": not Path(f"/proc/{pid}").exists(),
+    }
 
 
 # ---------------------------------------------------------------- main
@@ -357,15 +453,26 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     transcript = out_dir / "transcript.jsonl"
     make_transcript(transcript, project)
-    events = schedule(payload_mix(project, transcript), deny_payload(project, transcript), args.events)
+    events = schedule(
+        payload_mix(project, transcript), deny_payload(project, transcript), args.events
+    )
 
-    results: dict[str, Any] = {"argv": sys.argv, "loadavg_start": os.getloadavg(), "events_per_burst": args.events}
+    results: dict[str, Any] = {
+        "argv": sys.argv,
+        "loadavg_start": os.getloadavg(),
+        "events_per_burst": args.events,
+    }
     pid, start_wall = start_daemon(project, args.instrument)
     results["daemon_pid"], results["start_cmd_wall_s"] = pid, start_wall
     try:
         results["settle"] = settle(pid)
         results["startup_cpu_s"] = cpu_s(pid)["self"]
-        results["idle"] = {"status": status(pid), "smaps_rollup": smaps_rollup(pid), "fds": fd_count(pid), "loadavg": os.getloadavg()}
+        results["idle"] = {
+            "status": status(pid),
+            "smaps_rollup": smaps_rollup(pid),
+            "fds": fd_count(pid),
+            "loadavg": os.getloadavg(),
+        }
         events_dir = project / "untracked" / f"events{host_suffix()}"
         location = project / "untracked" / f"events{host_suffix()}.location"
         if not events_dir.is_dir() and location.is_file():
@@ -377,11 +484,16 @@ def main() -> int:
         relay_env = dict(env, HOOKS_DAEMON_RELAY_DAEMON_ROOT=str(project))
         senders = {
             "forwarder": lambda b: via_process(["bash", forwarder], env, b),
-            "relay": lambda b: via_process([RELAY, sock, "--fallback", forwarder, "--timeout-ms", "30000"], relay_env, b),
+            "relay": lambda b: via_process(
+                [RELAY, sock, "--fallback", forwarder, "--timeout-ms", "30000"], relay_env, b
+            ),
             "socket": lambda b: via_socket(sock, b),
         }
         floor = [via_process(["bash", "-c", "true"], env, b"") for _ in range(100)]
-        results["bash_true_floor_ms"] = {"p50": statistics.median([f[0] for f in floor]), "maxrss_kib": floor[0][2]["maxrss_kib"]}
+        results["bash_true_floor_ms"] = {
+            "p50": statistics.median([f[0] for f in floor]),
+            "maxrss_kib": floor[0][2]["maxrss_kib"],
+        }
         if args.instrument:
             (args.instrument / "dump").touch()
             time.sleep(0.5)
@@ -392,7 +504,10 @@ def main() -> int:
                 row = burst(name, events, senders[name], pid)
                 row["round"] = rnd + 1
                 results["bursts"].append(row)
-                summary = {k: row[k] for k in ("path", "round", "latency_ms", "rss_kib", "daemon_cpu_ms_per_event")}
+                summary = {
+                    k: row[k]
+                    for k in ("path", "round", "latency_ms", "rss_kib", "daemon_cpu_ms_per_event")
+                }
                 print(json.dumps(summary), flush=True)
                 if args.instrument:
                     (args.instrument / "dump").touch()

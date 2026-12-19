@@ -29,7 +29,6 @@ import signal
 import sys
 import threading
 import time
-import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -44,12 +43,20 @@ KIB = 1024
 def _smaps_regions(pid: int) -> list[dict[str, Any]]:
     regions: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
-    for line in Path(f"/proc/{pid}/smaps").read_text(encoding="ascii", errors="replace").splitlines():
+    for line in (
+        Path(f"/proc/{pid}/smaps").read_text(encoding="ascii", errors="replace").splitlines()
+    ):
         head = line.split()
         if "-" in head[0] and len(head) >= 5 and ":" in head[3]:
             lo, hi = (int(x, 16) for x in head[0].split("-"))
-            current = {"lo": lo, "hi": hi, "perms": head[1], "inode": head[4],
-                       "path": " ".join(head[5:]), "rss_kib": 0}
+            current = {
+                "lo": lo,
+                "hi": hi,
+                "perms": head[1],
+                "inode": head[4],
+                "path": " ".join(head[5:]),
+                "rss_kib": 0,
+            }
             regions.append(current)
         elif current is not None and head[0] == "Rss:":
             current["rss_kib"] = int(head[1])
@@ -93,8 +100,11 @@ def thread_names(pid: int) -> list[str]:
 
 
 def sample(pid: int) -> dict[str, Any]:
-    return td._proc(pid) | {"t": time.time(), "maps": maps_summary(pid),
-                            "threads": thread_names(pid)}
+    return td._proc(pid) | {
+        "t": time.time(),
+        "maps": maps_summary(pid),
+        "threads": thread_names(pid),
+    }
 
 
 class LaneLoad(td.Load):
@@ -146,8 +156,13 @@ class SnapCopier:
             self.seen.add(snap.name)
 
 
-def _idle(args: argparse.Namespace, daemon: pb.StartedDaemon, seconds: float,
-          copier: SnapCopier | None, label: str) -> list[dict[str, Any]]:
+def _idle(
+    args: argparse.Namespace,
+    daemon: pb.StartedDaemon,
+    seconds: float,
+    copier: SnapCopier | None,
+    label: str,
+) -> list[dict[str, Any]]:
     out = []
     end = min(time.time() + seconds, args.hard_stop)
     while True:
@@ -158,10 +173,19 @@ def _idle(args: argparse.Namespace, daemon: pb.StartedDaemon, seconds: float,
         s = sample(daemon.pid)
         s["label"] = label
         out.append(s)
-        print(json.dumps({"label": label, "rss": s["status"]["VmRSS"],
-                          "anon": s["status"]["RssAnon"], "threads": len(s["threads"]),
-                          "arenas": s["maps"]["arena_heaps"],
-                          "arena_rss": s["maps"]["arena_rss_kib"]}), flush=True)
+        print(
+            json.dumps(
+                {
+                    "label": label,
+                    "rss": s["status"]["VmRSS"],
+                    "anon": s["status"]["RssAnon"],
+                    "threads": len(s["threads"]),
+                    "arenas": s["maps"]["arena_heaps"],
+                    "arena_rss": s["maps"]["arena_rss_kib"],
+                }
+            ),
+            flush=True,
+        )
         if time.time() + args.sample_every > end:
             break
         time.sleep(args.sample_every)
@@ -183,13 +207,18 @@ def drive(args: argparse.Namespace) -> int:
         shutil.rmtree(snap_dir)
     copier = None if args.no_trace else SnapCopier(snap_dir, out / "series")
     if args.concurrency > 1:
-        lanes: list[td.Load] = [LaneLoad(project, out, events_dir, k)
-                                for k in range(args.concurrency)]
+        lanes: list[td.Load] = [
+            LaneLoad(project, out, events_dir, k) for k in range(args.concurrency)
+        ]
     else:
         lanes = [td.Load(project, out, events_dir)]
-    res: dict[str, Any] = {"argv": sys.argv, "trace": not args.no_trace,
-                           "malloc_arena_max": args.malloc_arena_max,
-                           "concurrency": len(lanes), "phases": []}
+    res: dict[str, Any] = {
+        "argv": sys.argv,
+        "trace": not args.no_trace,
+        "malloc_arena_max": args.malloc_arena_max,
+        "concurrency": len(lanes),
+        "phases": [],
+    }
     signal.signal(signal.SIGTERM, td._terminate)
     daemon, res["start_wall_s"] = pb.start_daemon(args.python, project)
     res["pid"], res["start_ticks"] = daemon.pid, daemon.start_ticks
@@ -202,14 +231,22 @@ def drive(args: argparse.Namespace) -> int:
         for label, calls in plan:
             t0 = time.time()
             done = _run_lanes(lanes, calls, args.hard_stop)
-            res["phases"].append({"label": label, "calls": done,
-                                  "total_calls": sum(x.n for x in lanes),
-                                  "drive_s": time.time() - t0, "after_drive": sample(daemon.pid)})
+            res["phases"].append(
+                {
+                    "label": label,
+                    "calls": done,
+                    "total_calls": sum(x.n for x in lanes),
+                    "drive_s": time.time() - t0,
+                    "after_drive": sample(daemon.pid),
+                }
+            )
             res["samples"] += _idle(args, daemon, args.phase_idle, copier, label)
             res["verdicts"] = [x.verdicts for x in lanes]
             res["wall_s_by_kind"] = [x.wall_s for x in lanes]
-            res["deny_control"] = {"ok": sum(x.deny_ok for x in lanes),
-                                   "total": sum(x.deny_total for x in lanes)}
+            res["deny_control"] = {
+                "ok": sum(x.deny_ok for x in lanes),
+                "total": sum(x.deny_total for x in lanes),
+            }
             (out / "drive.json").write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     finally:
         if copier is not None:
@@ -226,14 +263,28 @@ def analyse(args: argparse.Namespace) -> int:
     for snap in sorted((out / "series").glob("*.snap")):
         loaded = td._load(snap)
         stats = loaded.statistics("filename")
-        series.append({"snap": snap.name, "mtime": snap.stat().st_mtime,
-                       "traced_bytes": sum(s.size for s in stats)})
-    report = {"series": series,
-              "max_traced_bytes": max((s["traced_bytes"] for s in series), default=None)}
+        series.append(
+            {
+                "snap": snap.name,
+                "mtime": snap.stat().st_mtime,
+                "traced_bytes": sum(s.size for s in stats),
+            }
+        )
+    report = {
+        "series": series,
+        "max_traced_bytes": max((s["traced_bytes"] for s in series), default=None),
+    }
     (out / "series.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-    print(json.dumps({"n": len(series), "max": report["max_traced_bytes"],
-                      "first": series[0] if series else None,
-                      "last": series[-1] if series else None}))
+    print(
+        json.dumps(
+            {
+                "n": len(series),
+                "max": report["max_traced_bytes"],
+                "first": series[0] if series else None,
+                "last": series[-1] if series else None,
+            }
+        )
+    )
     return 0
 
 
@@ -246,18 +297,53 @@ def summary(args: argparse.Namespace) -> int:
     for label, samples in by_label.items():
         for tag, s in (("first", samples[0]), ("last", samples[-1])):
             st, m = s["status"], s["maps"]
-            print(json.dumps({"label": label, "at": tag, "rss": st["VmRSS"], "anon": st["RssAnon"],
-                              "hwm": st["VmHWM"], "threads": st["Threads"],
-                              "anon_maps": m["anon_maps"], "arenas": m["arena_heaps"],
-                              "arena_rss": m["arena_rss_kib"], "brk": m["brk_heap_rss_kib"]}))
-        print(json.dumps({"label": label, "max_threads": max(s["status"]["Threads"] for s in samples),
-                          "max_rss": max(s["status"]["VmRSS"] for s in samples)}))
+            print(
+                json.dumps(
+                    {
+                        "label": label,
+                        "at": tag,
+                        "rss": st["VmRSS"],
+                        "anon": st["RssAnon"],
+                        "hwm": st["VmHWM"],
+                        "threads": st["Threads"],
+                        "anon_maps": m["anon_maps"],
+                        "arenas": m["arena_heaps"],
+                        "arena_rss": m["arena_rss_kib"],
+                        "brk": m["brk_heap_rss_kib"],
+                    }
+                )
+            )
+        print(
+            json.dumps(
+                {
+                    "label": label,
+                    "max_threads": max(s["status"]["Threads"] for s in samples),
+                    "max_rss": max(s["status"]["VmRSS"] for s in samples),
+                }
+            )
+        )
     for p in res.get("phases", []):
         st = p["after_drive"]["status"] if "after_drive" in p else {}
-        print(json.dumps({"phase": p["label"], "calls": p["calls"], "drive_s": round(p["drive_s"], 1),
-                          "after_drive_rss": st.get("VmRSS"), "threads": st.get("Threads")}))
-    print(json.dumps({"deny_control": res.get("deny_control"), "stop": res.get("stop"),
-                      "malloc_env": res.get("daemon_malloc_env")}))
+        print(
+            json.dumps(
+                {
+                    "phase": p["label"],
+                    "calls": p["calls"],
+                    "drive_s": round(p["drive_s"], 1),
+                    "after_drive_rss": st.get("VmRSS"),
+                    "threads": st.get("Threads"),
+                }
+            )
+        )
+    print(
+        json.dumps(
+            {
+                "deny_control": res.get("deny_control"),
+                "stop": res.get("stop"),
+                "malloc_env": res.get("daemon_malloc_env"),
+            }
+        )
+    )
     return 0
 
 

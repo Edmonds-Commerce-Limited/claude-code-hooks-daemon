@@ -60,11 +60,38 @@ EVENT_NAMES = {
 }
 # 32 calls a turn: one prompt, one Stop, a status-line refresh every fourth call.
 CYCLE = (
-    "user-prompt-submit", "read", "status-line", "edit", "post-tool-use", "bash",
-    "post-tool-use", "status-line", "read", "write16k", "post-tool-use", "status-line",
-    "bash", "post-tool-use", "deny_control", "status-line", "read", "edit", "post-tool-use",
-    "status-line", "bash", "post-tool-use", "subagent-stop", "status-line", "read", "edit",
-    "post-tool-use", "status-line", "bash", "post-tool-use", "stop", "status-line",
+    "user-prompt-submit",
+    "read",
+    "status-line",
+    "edit",
+    "post-tool-use",
+    "bash",
+    "post-tool-use",
+    "status-line",
+    "read",
+    "write16k",
+    "post-tool-use",
+    "status-line",
+    "bash",
+    "post-tool-use",
+    "deny_control",
+    "status-line",
+    "read",
+    "edit",
+    "post-tool-use",
+    "status-line",
+    "bash",
+    "post-tool-use",
+    "subagent-stop",
+    "status-line",
+    "read",
+    "edit",
+    "post-tool-use",
+    "status-line",
+    "bash",
+    "post-tool-use",
+    "stop",
+    "status-line",
 )
 
 
@@ -76,13 +103,29 @@ def _append_transcript(path: Path, session: str, n: int, start: int) -> None:
     lines = []
     for k in range(start, start + n):
         content = [
-            {"type": "tool_use", "id": f"toolu_g{k:08d}", "name": "Bash",
-             "input": {"command": f"ls dir{k}"}}
+            {
+                "type": "tool_use",
+                "id": f"toolu_g{k:08d}",
+                "name": "Bash",
+                "input": {"command": f"ls dir{k}"},
+            }
         ]
-        message = {"role": "assistant", "content": content,
-                   "usage": {"input_tokens": 10, "output_tokens": 20}}
-        lines.append(json.dumps({"type": "assistant", "sessionId": session, "uuid": f"g-{k}",
-                                 "requestId": f"req_{k:08d}", "message": message}))
+        message = {
+            "role": "assistant",
+            "content": content,
+            "usage": {"input_tokens": 10, "output_tokens": 20},
+        }
+        lines.append(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "sessionId": session,
+                    "uuid": f"g-{k}",
+                    "requestId": f"req_{k:08d}",
+                    "message": message,
+                }
+            )
+        )
     with path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 
@@ -118,28 +161,50 @@ class Load:
         self.deny_total = 0
 
     def _base(self, s: int, event: str) -> dict[str, Any]:
-        return {"session_id": _session(s), "transcript_path": str(self.transcripts[s]),
-                "cwd": str(self.project), "permission_mode": "bypassPermissions",
-                "hook_event_name": event}
+        return {
+            "session_id": _session(s),
+            "transcript_path": str(self.transcripts[s]),
+            "cwd": str(self.project),
+            "permission_mode": "bypassPermissions",
+            "hook_event_name": event,
+        }
 
     def _pre(self, s: int, kind: str) -> dict[str, Any]:
         i, p = self.n, self.project
         core = p / "src/claude_code_hooks_daemon/core"
         tools: dict[str, tuple[str, dict[str, Any]]] = {
             "read": ("Read", {"file_path": str(core / ("chain.py" if i % 2 else "router.py"))}),
-            "edit": ("Edit", {"file_path": str(p / f"untracked/scratch/e{i % 400}.py"),
-                              "old_string": "a = 1\n", "new_string": f"a = {i}\n",
-                              "replace_all": False}),
-            "bash": ("Bash", {"command": f"git log --oneline -n {i % 50 + 1} -- src/x{i}.py",
-                              "description": "Show log"}),
-            "write16k": ("Write", {"file_path": str(p / f"untracked/scratch/w{i}.py"),
-                                   "content": self.write_content}),
-            "deny_control": ("Bash", {"command": "git reset --hard HEAD~1",
-                                      "description": "Discard"}),
+            "edit": (
+                "Edit",
+                {
+                    "file_path": str(p / f"untracked/scratch/e{i % 400}.py"),
+                    "old_string": "a = 1\n",
+                    "new_string": f"a = {i}\n",
+                    "replace_all": False,
+                },
+            ),
+            "bash": (
+                "Bash",
+                {
+                    "command": f"git log --oneline -n {i % 50 + 1} -- src/x{i}.py",
+                    "description": "Show log",
+                },
+            ),
+            "write16k": (
+                "Write",
+                {"file_path": str(p / f"untracked/scratch/w{i}.py"), "content": self.write_content},
+            ),
+            "deny_control": (
+                "Bash",
+                {"command": "git reset --hard HEAD~1", "description": "Discard"},
+            ),
         }
         tool, tool_input = tools[kind]
-        return self._base(s, "PreToolUse") | {"tool_name": tool, "tool_input": tool_input,
-                                              "tool_use_id": f"toolu_d{i:08d}"}
+        return self._base(s, "PreToolUse") | {
+            "tool_name": tool,
+            "tool_input": tool_input,
+            "tool_use_id": f"toolu_d{i:08d}",
+        }
 
     def _other(self, s: int, kind: str) -> dict[str, Any]:
         i = self.n
@@ -147,25 +212,37 @@ class Load:
         if kind == "user-prompt-submit":
             body["prompt"] = f"Please look at item {i} and fix the failing test in module {i % 37}."
         elif kind == "post-tool-use":
-            body |= {"tool_name": "Bash", "tool_input": {"command": f"ls dir{i}"},
-                     "tool_response": {"stdout": "x\n" * 40, "stderr": "", "interrupted": False},
-                     "tool_use_id": f"toolu_p{i:08d}"}
+            body |= {
+                "tool_name": "Bash",
+                "tool_input": {"command": f"ls dir{i}"},
+                "tool_response": {"stdout": "x\n" * 40, "stderr": "", "interrupted": False},
+                "tool_use_id": f"toolu_p{i:08d}",
+            }
         elif kind == "stop":
-            body |= {"stop_hook_active": False,
-                     "last_assistant_message": f"STOPPING BECAUSE: bench step {i} complete."}
+            body |= {
+                "stop_hook_active": False,
+                "last_assistant_message": f"STOPPING BECAUSE: bench step {i} complete.",
+            }
         elif kind == "session-start":
             body["source"] = "resume"
         elif kind == "status-line":
             pct = (i % 90) + 5.0
-            body |= {"model": {"display_name": "Claude Opus", "id": "claude-opus-5-5"},
-                     "context_window": {"used_percentage": pct, "context_window_size": 200_000,
-                                        "total_input_tokens": int(pct * 2000)},
-                     "workspace": {"current_dir": str(self.project),
-                                   "project_dir": str(self.project)},
-                     "cost": {"total_cost_usd": i / 100, "total_duration_ms": i * 1000}}
+            body |= {
+                "model": {"display_name": "Claude Opus", "id": "claude-opus-5-5"},
+                "context_window": {
+                    "used_percentage": pct,
+                    "context_window_size": 200_000,
+                    "total_input_tokens": int(pct * 2000),
+                },
+                "workspace": {"current_dir": str(self.project), "project_dir": str(self.project)},
+                "cost": {"total_cost_usd": i / 100, "total_duration_ms": i * 1000},
+            }
         else:
-            body |= {"stop_hook_active": False, "agent_id": f"agent{i}",
-                     "agent_transcript_path": str(self.transcripts[s])}
+            body |= {
+                "stop_hook_active": False,
+                "agent_id": f"agent{i}",
+                "agent_transcript_path": str(self.transcripts[s]),
+            }
         return body
 
     def call(self) -> None:
@@ -188,8 +265,9 @@ class Load:
             if kind == "deny_control":
                 self.deny_total += 1
                 self.deny_ok += int(verdict == "deny" and pb.CONTROL_RULE in raw)
-        _append_transcript(self.transcripts[s], _session(s), TRANSCRIPT_GROWTH_PER_CALL,
-                           self.lens[s])
+        _append_transcript(
+            self.transcripts[s], _session(s), TRANSCRIPT_GROWTH_PER_CALL, self.lens[s]
+        )
         self.lens[s] += TRANSCRIPT_GROWTH_PER_CALL
         self.n += 1
 
@@ -221,8 +299,11 @@ def _configure_env(args: argparse.Namespace, project: Path, events_dir: Path) ->
     os.environ["PYTHONPATH"] = str(project / "src")
     os.environ["CLAUDE_HOOKS_SOCKET_PATH"] = str(args.runtime_dir / "daemon.sock")
     os.environ["HOOKS_DAEMON_EVENTS_DIR"] = str(events_dir)
-    for key in ("PYTHONTRACEMALLOC", "HOOKS_DAEMON_TRACEMALLOC",
-                "HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS"):
+    for key in (
+        "PYTHONTRACEMALLOC",
+        "HOOKS_DAEMON_TRACEMALLOC",
+        "HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS",
+    ):
         os.environ.pop(key, None)
     if not args.no_trace:
         # PYTHONTRACEMALLOC is inherited by every Python helper the daemon spawns, which
@@ -234,16 +315,28 @@ def _configure_env(args: argparse.Namespace, project: Path, events_dir: Path) ->
         os.environ["HOOKS_DAEMON_TRACEMALLOC_INTERVAL_SECONDS"] = str(args.interval)
 
 
-def _phase(args: argparse.Namespace, load: Load, daemon: pb.StartedDaemon, label: str,
-           calls: int, snap_dir: Path, out: Path) -> dict[str, Any]:
+def _phase(
+    args: argparse.Namespace,
+    load: Load,
+    daemon: pb.StartedDaemon,
+    label: str,
+    calls: int,
+    snap_dir: Path,
+    out: Path,
+) -> dict[str, Any]:
     t0 = time.time()
     done = 0
     while done < calls and time.time() < args.hard_stop:
         load.call()
         done += 1
     mark = time.time()
-    entry: dict[str, Any] = {"label": label, "calls": done, "total_calls": load.n,
-                             "drive_s": mark - t0, "proc_at_boundary": _proc(daemon.pid)}
+    entry: dict[str, Any] = {
+        "label": label,
+        "calls": done,
+        "total_calls": load.n,
+        "drive_s": mark - t0,
+        "proc_at_boundary": _proc(daemon.pid),
+    }
     if args.no_trace:
         time.sleep(args.interval / 2)
         entry["proc_after_pause"] = _proc(daemon.pid)
@@ -289,8 +382,17 @@ def drive(args: argparse.Namespace) -> int:
         for label, calls in plan:
             entry = _phase(args, load, daemon, label, calls, snap_dir, out)
             rss = entry["proc_at_boundary"]["status"]["VmRSS"]
-            print(json.dumps({"label": label, "total_calls": load.n, "rss": rss,
-                              "drive_s": round(entry["drive_s"], 1)}), flush=True)
+            print(
+                json.dumps(
+                    {
+                        "label": label,
+                        "total_calls": load.n,
+                        "rss": rss,
+                        "drive_s": round(entry["drive_s"], 1),
+                    }
+                ),
+                flush=True,
+            )
             res["phases"].append(entry)
             res["verdicts"], res["wall_s_by_kind"] = load.verdicts, load.wall_s
             (out / "drive.json").write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
@@ -315,23 +417,47 @@ def _short(name: str) -> str:
 
 
 def _site(frame: tracemalloc.Frame) -> dict[str, Any]:
-    return {"file": _short(frame.filename), "line": frame.lineno,
-            "code": linecache.getline(frame.filename, frame.lineno).strip()[:120]}
+    return {
+        "file": _short(frame.filename),
+        "line": frame.lineno,
+        "code": linecache.getline(frame.filename, frame.lineno).strip()[:120],
+    }
 
 
-def _compare(later: tracemalloc.Snapshot, first: tracemalloc.Snapshot,
-             args: argparse.Namespace) -> dict[str, Any]:
+def _compare(
+    later: tracemalloc.Snapshot, first: tracemalloc.Snapshot, args: argparse.Namespace
+) -> dict[str, Any]:
     lineno = later.compare_to(first, "lineno")
     files = later.compare_to(first, "filename")
     tb = later.compare_to(first, "traceback")
     return {
-        "lineno": [_site(d.traceback[0]) | {"size_diff": d.size_diff, "count_diff": d.count_diff,
-                                             "size": d.size, "count": d.count}
-                   for d in lineno[: args.top]],
-        "filename": [{"file": _short(d.traceback[0].filename), "size_diff": d.size_diff,
-                      "count_diff": d.count_diff, "size": d.size} for d in files[: args.top]],
-        "traceback": [{"size_diff": d.size_diff, "count_diff": d.count_diff,
-                       "frames": [_site(f) for f in d.traceback]} for d in tb[: args.tb_top]],
+        "lineno": [
+            _site(d.traceback[0])
+            | {
+                "size_diff": d.size_diff,
+                "count_diff": d.count_diff,
+                "size": d.size,
+                "count": d.count,
+            }
+            for d in lineno[: args.top]
+        ],
+        "filename": [
+            {
+                "file": _short(d.traceback[0].filename),
+                "size_diff": d.size_diff,
+                "count_diff": d.count_diff,
+                "size": d.size,
+            }
+            for d in files[: args.top]
+        ],
+        "traceback": [
+            {
+                "size_diff": d.size_diff,
+                "count_diff": d.count_diff,
+                "frames": [_site(f) for f in d.traceback],
+            }
+            for d in tb[: args.tb_top]
+        ],
     }
 
 
@@ -345,10 +471,16 @@ def analyse(args: argparse.Namespace) -> int:
         if e["label"] in snaps:
             stats = snaps[e["label"]].statistics("filename")
             status = e["proc_after_snapshot"]["status"]
-            totals.append({"label": e["label"], "calls": e["total_calls"],
-                           "traced_bytes": sum(s.size for s in stats),
-                           "traced_blocks": sum(s.count for s in stats),
-                           "rss_kib": status["VmRSS"], "anon_kib": status["RssAnon"]})
+            totals.append(
+                {
+                    "label": e["label"],
+                    "calls": e["total_calls"],
+                    "traced_bytes": sum(s.size for s in stats),
+                    "traced_blocks": sum(s.count for s in stats),
+                    "rss_kib": status["VmRSS"],
+                    "anon_kib": status["RssAnon"],
+                }
+            )
     first, last = snaps[labels[0]], snaps[labels[-1]]
     comparisons = {f"{lab}-vs-{labels[0]}": _compare(snaps[lab], first, args) for lab in labels[1:]}
     if len(labels) >= 3:
@@ -356,10 +488,14 @@ def analyse(args: argparse.Namespace) -> int:
     report = {
         "totals": totals,
         "comparisons": comparisons,
-        "top_at_start": [_site(s.traceback[0]) | {"size": s.size, "count": s.count}
-                         for s in first.statistics("lineno")[: args.top]],
-        "top_files_at_end": [{"file": _short(s.traceback[0].filename), "size": s.size,
-                              "count": s.count} for s in last.statistics("filename")[: args.top]],
+        "top_at_start": [
+            _site(s.traceback[0]) | {"size": s.size, "count": s.count}
+            for s in first.statistics("lineno")[: args.top]
+        ],
+        "top_files_at_end": [
+            {"file": _short(s.traceback[0].filename), "size": s.size, "count": s.count}
+            for s in last.statistics("filename")[: args.top]
+        ],
     }
     (out / "analysis.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(totals, indent=1))

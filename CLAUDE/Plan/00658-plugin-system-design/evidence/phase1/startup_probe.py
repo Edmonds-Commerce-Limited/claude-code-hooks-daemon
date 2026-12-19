@@ -61,14 +61,25 @@ def make_example_project(root: Path, example: Path) -> Path:
     project = root / "project"
     (project / ".claude").mkdir(parents=True)
     shutil.copy(example, project / ".claude" / "hooks-daemon.yaml")
-    for command in (["init", "-q"], ["remote", "add", "origin", "https://example.invalid/throwaway.git"]):
+    for command in (
+        ["init", "-q"],
+        ["remote", "add", "origin", "https://example.invalid/throwaway.git"],
+    ):
         subprocess.run(["git", "-C", str(project), *command], check=True, capture_output=True)
     return project
 
 
 def run_probe(python: str, src: Path, project: Path, importtime: bool) -> tuple[list[float], str]:
     env = dict(os.environ, PYTHONPATH=str(src))
-    argv = [python, *(["-X", "importtime"] if importtime else []), "-c", PROBE, str(project), str(src), repr(time.time())]
+    argv = [
+        python,
+        *(["-X", "importtime"] if importtime else []),
+        "-c",
+        PROBE,
+        str(project),
+        str(src),
+        repr(time.time()),
+    ]
     done = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120, check=False)
     if done.returncode != 0:
         raise RuntimeError(f"probe failed ({done.returncode}): {done.stderr[-2000:]}")
@@ -90,11 +101,19 @@ def parse_importtime(stderr: str) -> dict[str, Any]:
     ours = sum(r[0] for r in rows if r[2].strip().startswith("claude_code_hooks_daemon"))
     return {
         "modules_imported": len(rows),
-        "daemon_modules": sum(1 for r in rows if r[2].strip().startswith("claude_code_hooks_daemon")),
+        "daemon_modules": sum(
+            1 for r in rows if r[2].strip().startswith("claude_code_hooks_daemon")
+        ),
         "total_self_ms": total / 1000,
         "daemon_package_self_ms": ours / 1000,
-        "top_packages_self_ms": [{"package": k, "ms": v / 1000} for k, v in sorted(by_pkg.items(), key=lambda kv: -kv[1])[:15]],
-        "top_modules_self_ms": [{"module": n.strip(), "self_ms": s / 1000, "cum_ms": c / 1000} for s, c, n in sorted(rows, key=lambda r: -r[0])[:20]],
+        "top_packages_self_ms": [
+            {"package": k, "ms": v / 1000}
+            for k, v in sorted(by_pkg.items(), key=lambda kv: -kv[1])[:15]
+        ],
+        "top_modules_self_ms": [
+            {"module": n.strip(), "self_ms": s / 1000, "cum_ms": c / 1000}
+            for s, c, n in sorted(rows, key=lambda r: -r[0])[:20]
+        ],
     }
 
 
@@ -104,7 +123,18 @@ def measure(python: str, src: Path, project: Path, samples: int) -> dict[str, An
     for _ in range(samples):
         before = loadavg1()
         (imp, cfg, build, wall, mods), _ = run_probe(python, src, project, importtime=False)
-        out.append({"cpu_s": build, "import_cpu_s": imp, "config_cpu_s": cfg - imp, "build_cpu_s": build - cfg, "wall_s": wall, "modules": mods, "load1_before": before, "load1_after": loadavg1()})
+        out.append(
+            {
+                "cpu_s": build,
+                "import_cpu_s": imp,
+                "config_cpu_s": cfg - imp,
+                "build_cpu_s": build - cfg,
+                "wall_s": wall,
+                "modules": mods,
+                "load1_before": before,
+                "load1_after": loadavg1(),
+            }
+        )
     _, stderr = run_probe(python, src, project, importtime=True)
 
     def med(key: str) -> float:
@@ -113,7 +143,10 @@ def measure(python: str, src: Path, project: Path, samples: int) -> dict[str, An
     return {
         "project": str(project),
         "samples": out,
-        "median": {k: med(k) for k in ("cpu_s", "import_cpu_s", "config_cpu_s", "build_cpu_s", "wall_s", "modules")},
+        "median": {
+            k: med(k)
+            for k in ("cpu_s", "import_cpu_s", "config_cpu_s", "build_cpu_s", "wall_s", "modules")
+        },
         "min_cpu_s": min(s["cpu_s"] for s in out),
         "max_cpu_s": max(s["cpu_s"] for s in out),
         "importtime": parse_importtime(stderr),
@@ -130,7 +163,12 @@ def main() -> int:
     args = ap.parse_args()
     src = args.src_dir.resolve()
     repo = (args.repo_project or src.parent).resolve()
-    result: dict[str, Any] = {"src": str(src), "python": args.python, "nproc": os.cpu_count(), "loadavg_start": os.getloadavg()}
+    result: dict[str, Any] = {
+        "src": str(src),
+        "python": args.python,
+        "nproc": os.cpu_count(),
+        "loadavg_start": os.getloadavg(),
+    }
     with tempfile.TemporaryDirectory(prefix="startup-probe-") as tmp:
         example = make_example_project(Path(tmp), repo / ".claude" / "hooks-daemon.yaml.example")
         result["example_config"] = measure(args.python, src, example, args.samples)
@@ -140,7 +178,9 @@ def main() -> int:
     args.out_json.write_text(json.dumps(result, indent=2), encoding="utf-8")
     for name in ("example_config", "repo_config"):
         m = result[name]["median"]
-        print(f"{name}: cpu {m['cpu_s']:.3f}s (import {m['import_cpu_s']:.3f}, config {m['config_cpu_s']:.3f}, build {m['build_cpu_s']:.3f}) wall {m['wall_s']:.3f}s modules {m['modules']:.0f}")
+        print(
+            f"{name}: cpu {m['cpu_s']:.3f}s (import {m['import_cpu_s']:.3f}, config {m['config_cpu_s']:.3f}, build {m['build_cpu_s']:.3f}) wall {m['wall_s']:.3f}s modules {m['modules']:.0f}"
+        )
     print("load", result["loadavg_start"], "->", result["loadavg_end"])
     return 0
 
