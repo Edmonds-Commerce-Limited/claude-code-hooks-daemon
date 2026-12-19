@@ -415,9 +415,30 @@ def ladder_notice(
     the pools or the labels yields no lines (silence), never an exception that a
     caller, or the handler chain in strict mode, could turn into a deny.
     """
+    return ladder_notice_keyed(
+        repo, config, session_id=session_id, throttle=throttle, cache=cache, now=now
+    )[0]
+
+
+def ladder_notice_keyed(
+    repo: Path,
+    config: BranchesConfig,
+    *,
+    session_id: str | None,
+    throttle: LadderThrottle | None,
+    cache: PressureCache | None = None,
+    now: float | None = None,
+) -> tuple[list[str], list[str]]:
+    """:func:`ladder_notice`'s lines, and one ``pool:LEVEL`` key per pool they speak for.
+
+    The lines carry the pool count, the percentage and branch ages, which move with
+    every branch any seat opens and every day that passes; the keys move only when a
+    pool crosses a level. A caller that says the ladder once per change (the Stop gate,
+    #391) compares the keys, so a count change within one level says nothing.
+    """
     if config.single_branch:
         # Plan 00654: a single-branch repository has no branch pools to fill.
-        return []
+        return [], []
     try:
         labels = read_labels(repo / LABELS_RELATIVE_PATH)
         reading = (
@@ -427,6 +448,7 @@ def ladder_notice(
         )
         moment = time.time() if now is None else now
         lines: list[str] = []
+        keys: list[str] = []
         if throttle is not None and not reading.unreadable:
             # #391: only a pass that READ the pools may say a pool fell below warn; a
             # failed read says nothing, so it cannot re-arm the whole ladder.
@@ -437,6 +459,7 @@ def ladder_notice(
         for pressure in reading.pressures:
             if throttle is None or throttle.should_show(session_id, pressure.pool, pressure.level):
                 lines.extend(pressure_lines(pressure, now=moment))
+                keys.append(f"{pressure.pool.value}:{pressure.level.name}")
     except Exception as exc:  # advisory only: the ladder must never deny or hide a decision
         log_and_continue(
             logger,
@@ -444,5 +467,5 @@ def ladder_notice(
             reason="the ladder is context only: a failure to build it is silence, not a deny",
             level=logging.WARNING,
         )
-        return []
-    return lines
+        return [], []
+    return lines, keys

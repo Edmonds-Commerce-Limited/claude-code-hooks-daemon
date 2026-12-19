@@ -51,14 +51,14 @@ def untracked(tmp_path: Path) -> Path:
     return path
 
 
-def _pushed_branch(repo: Path, name: str) -> None:
+def _pushed_branch(repo: Path, name: str, *, touched_by: str = SESSION) -> None:
     _git(repo, "branch", name, "main")
     tree = content_tree(repo, _git(repo, "rev-parse", f"{name}^{{tree}}").strip())
     parent = _git(repo, "rev-parse", name).strip()
     tip = _git(repo, "commit-tree", tree, "-p", parent, "-m", name).strip()
     _git(repo, "update-ref", f"refs/heads/{name}", tip)
     _git(repo, "push", "-q", "origin", name)
-    _git(repo, "config", "--add", f"branch.{name}.{TOUCHED_KEY}", f"{SESSION}:")
+    _git(repo, "config", "--add", f"branch.{name}.{TOUCHED_KEY}", f"{touched_by}:")
 
 
 def _config(**sections: Any) -> BranchesConfig:
@@ -111,6 +111,21 @@ class TestQuietRepeat:
         again = _decide(repo, untracked, config)
         assert _branch_chars(again) == 0
 
+    def test_another_seats_branch_at_the_same_level_adds_nothing(
+        self, repo: Path, untracked: Path
+    ) -> None:
+        """#922 review: the ladder's text carries the pool count, so keying the record on
+        it re-said the whole Stop set whenever any seat opened a branch. The record keys
+        on the ladder LEVEL: a count change within one level says nothing."""
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        config = _config(**WARN_OVER_CAP)
+        first = _decide(repo, untracked, config)
+        assert any("BRANCH POOL" in line for line in first.context)
+        _pushed_branch(repo, "theirs", touched_by="sess-other")
+        second = _decide(repo, untracked, config)
+        assert _branch_chars(second) == 0
+
     def test_another_session_is_told_on_its_own_first_stop(
         self, repo: Path, untracked: Path
     ) -> None:
@@ -135,6 +150,21 @@ class TestQuietRepeat:
         )
         _pushed_branch(repo, "work-a")
         _pushed_branch(repo, "work-b")
+        decision = _decide(repo, untracked, _config(**WARN_OVER_CAP))
+        advice = [line for line in decision.context if line.startswith("Branch")]
+        assert any("work-b" in line for line in advice)
+        assert not any("work-a" in line for line in advice)
+
+    def test_a_blocked_branch_is_never_named_in_the_advice(
+        self, repo: Path, untracked: Path
+    ) -> None:
+        """#922 review: a `branch-block` record takes the branch out of the open pool, so
+        the over-cap advice names only the open branches, never the blocked one."""
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        _pushed_branch(repo, "work-c")
+        _git(repo, "config", "branch.work-a.hooksDaemonBlockedOn", "branch:work-c")
+        _git(repo, "config", "branch.work-a.hooksDaemonBlockedAt", "999000")
         decision = _decide(repo, untracked, _config(**WARN_OVER_CAP))
         advice = [line for line in decision.context if line.startswith("Branch")]
         assert any("work-b" in line for line in advice)

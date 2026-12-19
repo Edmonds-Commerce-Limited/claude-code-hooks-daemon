@@ -33,7 +33,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     build_inventory,
 )
 from claude_code_hooks_daemon.core.branch_keep import kept_branch_names
-from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
+from claude_code_hooks_daemon.core.branch_ladder import ladder_notice_keyed
 from claude_code_hooks_daemon.core.branch_open_pr_record import (
     OPEN_PR_RECORD_FILENAME,
     read_open_pr_record,
@@ -620,14 +620,19 @@ def decide_stop(
     if state or state_changed:
         write_state(state_file, state)
     ladder: list[str] = []
+    ladder_keys: list[str] = []
     if agent_id is None:
         # Plan 00619: the warning ladder, from the first warning up to the block. Context
         # only and read AFTER the decision and its counter are settled and persisted: it
         # holds nothing, and it cannot raise (a failed read is no lines), so the stop
         # decision above is exactly the one it was before the ladder existed.
-        ladder = ladder_notice(repo, branches, session_id=None, throttle=None, now=now)
+        ladder, ladder_keys = ladder_notice_keyed(
+            repo, branches, session_id=None, throttle=None, now=now
+        )
     told_before = state.get(_ADVICE_KEY)
-    if _told_already(state, advice + ladder):
+    # #922 review: the record keys on each pool's ladder LEVEL, not its text, which
+    # carries the count and branch ages that change with any seat's branch or the day.
+    if _told_already(state, advice + ladder_keys):
         advice, ladder = [], []
     if state.get(_ADVICE_KEY) != told_before:
         write_state(state_file, state)
