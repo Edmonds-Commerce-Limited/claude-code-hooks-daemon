@@ -114,13 +114,13 @@ Scope, as the hooks-daemon coordinator set it:
 
 - It never covers a branch with unmerged work that no independent vote has judged. The coordinator's approval replaces the human's word, never the merged proof or the three-vote route (Plan 00637).
 
-- [ ] ⬜ **Task 6.1** (being built under #937 by the dc seat as a standalone fix; rebuild here only if that fix does not land): Tests first for #937. A verified human reply that clearly agrees ("yes", "approved", "go ahead") to a questions-room thread whose headline names the exact branch and the exact tip SHA is accepted. These are refused: a headline naming another branch or another tip; a reply that does not clearly agree; a reply by anyone but a declared human; an answer teamchat cannot verify. The exact `delete <branch>` reply keeps working.
+- [ ] ⬜ **Task 6.1** (being built under #937 by the dc seat as a standalone fix; rebuild here only if that fix does not land): Tests first for #937. A verified human reply that agrees, to a questions-room thread whose headline names the exact remote, branch and full 40-hex tip, is accepted. Agreement is a closed list: the reply, trimmed and lowercased, must equal one accepted word ("yes", "approved", "go ahead"), and anything else is refused, including "yes but not yet", "yes?" and "go ahead with the other one". No natural-language judgement. These are refused too: a headline naming another remote, branch or tip; a short SHA in the headline; a verified human reply in another thread, even one naming the branch in its own text; a reply by anyone but a declared human; an answer teamchat cannot verify. Each refusal names what did not bind: the thread, the remote, the branch, the tip, the sender or the agreement. The exact `delete <branch>` reply keeps working as today.
 
-- [ ] ⬜ **Task 6.2** (being built under #937 by the dc seat; this phase checks it landed): Change `_thread_tip` and its caller to take the branch and tip from the headline (the coordinator's words) and the agreement from the human's verified reply, using the superset-tolerant verify parse from #906.
+- [ ] ⬜ **Task 6.2** (being built under #937 by the dc seat; this phase checks it landed): Change `_thread_tip` and its caller to take the remote, branch and full tip from the headline (the coordinator's words) as `teamchat verify` returns it, never from the delivery envelope, and the agreement from the human's verified reply, using the superset-tolerant verify parse from #906. The headline judged is the one in force when the human answered, never one edited afterwards. When that headline cannot be shown, refuse with a message asking for a fresh question.
 
 - [ ] ⬜ **Task 6.3**: Tests first for the coordinator route. With the config key off, nothing changes. With it on, a removal is allowed on a verified coordinator-role answer naming the branch, the tip and a reason only when the branch is:
 
-  - **leaked**: held only on the remote, with no local copy, no creator record and no open pull request; or
+  - **leaked**: held only on the remote, with no local copy, no creator record (the branch-touch recorder's record that a session made the branch, the record the branch inventory's orphan check reads) and no open pull request. Task 6.3 also tests a remote-only branch that has a creator record, and refuses it; or
   - **merged but blocking**: proven merged by the shared delete decision (Plan 00666) and still counted in a pool.
 
   Refused even with the key on: unmerged work with no vote verdict, a default, protected or exempt branch, any tag, and any command that also rewrites history, changes visibility or touches permissions or secrets.
@@ -167,6 +167,7 @@ Folded in from .4's plan review:
 - [ ] .4 has reviewed this plan before Phase 1 starts, and the implementation before it merges.
 - [ ] The change ships through the pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/release-notes/`, with a callout naming the new routes.
 - [ ] Phase 6 is off unless the project config turns it on, and with it on, unmerged work with no vote verdict is still refused (Task 6.3 tests).
+- [ ] The Task 6.3 refusal tests are not changed to allow a case without a verified owner ruling.
 - [ ] #937 gets an implementation summary once it is on main, and go-qa-ci's refused approval run is re-run with the same Q126 id.
 - [ ] #605 gets an implementation summary and is closed once it is on main.
 
