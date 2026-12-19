@@ -284,6 +284,17 @@ def make_project(root: Path, example_config: Path) -> Path:
     return project
 
 
+def _lies_under(path: Path, root: Path) -> bool:
+    """Whether ``path`` is ``root`` or beneath it, comparing ``parts`` once.
+
+    Not ``Path.is_relative_to``, which walks ``parents`` at O(depth^2) from Python 3.12
+    (semgrep rule pathlib-quadratic-containment). The daemon's own helper is not
+    imported: this script never loads the package it measures.
+    """
+    root_parts = root.parts
+    return path.parts[: len(root_parts)] == root_parts
+
+
 def measure_start_cpu(python: str, project: Path, source: Path) -> float:
     """CPU seconds one fresh process spends on the daemon's pre-bind start-up work.
 
@@ -314,7 +325,7 @@ def measure_start_cpu(python: str, project: Path, source: Path) -> float:
             f"probe printed no source and CPU reading: {result.stdout!r}"
         ) from exc
     expected = (source / "src").resolve()
-    if not Path(imported_from).resolve().is_relative_to(expected):
+    if not _lies_under(Path(imported_from).resolve(), expected):
         raise MeasurementError(
             f"the probe imported claude_code_hooks_daemon from {imported_from}, not from "
             f"{expected}; the source is missing the package, so this would measure another install"
