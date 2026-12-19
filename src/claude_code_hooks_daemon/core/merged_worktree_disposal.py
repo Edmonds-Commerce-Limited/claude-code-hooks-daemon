@@ -81,6 +81,8 @@ _ANCHORED_DIRS: Final[frozenset[str]] = frozenset(
     {".venv", "venv", "build", "dist", ".claude/hooks-daemon"}
 )
 _UNTRACKED_DIR: Final[str] = "untracked"
+#: A run log directly under ``untracked/`` is disposable output (#696).
+_RUN_LOG_SUFFIX: Final[str] = ".log"
 #: Directories ``untracked/<name>`` the daemon's own environment bootstrap names this way.
 _VENV_STORE_PREFIX: Final[str] = "venv-"
 #: A directory holding this file is a virtual environment, by its own marker.
@@ -146,18 +148,26 @@ def _is_composer_output(worktree: Path, relative: str, is_dir: bool) -> bool:
 
 
 def builtin_regenerable(worktree: Path, entry: str) -> bool:
-    """True when ``entry`` (git's ``ls-files --directory`` form) is output a build rebuilds.
+    """True when ``entry`` (git's ``ls-files --directory`` form) loses nothing when removed.
 
     Cache directories and ``*.egg-info`` at any depth; a virtual environment, build output
-    and the deployed daemon copy at their own paths; and Composer's output (see
-    :func:`_is_composer_output`). A match is only a candidate: every one still goes through
-    :func:`_scan_regenerable`, which refuses a nested git repository.
+    and the deployed daemon copy at their own paths; Composer's output (see
+    :func:`_is_composer_output`); a run log directly under ``untracked/``; and any symlink
+    (#696). A symlink goes as the link alone: :func:`_scan_regenerable` records it to be
+    unlinked and never follows it, so what it points at is never read or touched, and the
+    verdict on it does not depend on what else the worktree holds. A match is only a
+    candidate: every one still goes through :func:`_scan_regenerable`, which refuses a
+    nested git repository.
     """
     relative = entry.rstrip("/")
     if not relative:
         return False
     target = worktree / relative
-    is_dir = entry.endswith("/") or target.is_symlink()
+    if target.is_symlink():
+        return True
+    if _is_untracked_log(target, relative):
+        return True
+    is_dir = entry.endswith("/")
     if _is_composer_output(worktree, relative, is_dir):
         return True
     if not is_dir:
@@ -170,6 +180,21 @@ def builtin_regenerable(worktree: Path, entry: str) -> bool:
         len(parts) == 2
         and parts[0] == _UNTRACKED_DIR
         and (name.startswith(_VENV_STORE_PREFIX) or _is_pure_venv(target))
+    )
+
+
+def _is_untracked_log(target: Path, relative: str) -> bool:
+    """True for a regular file ``untracked/<name>.log``: a tool's run log, rebuilt by a rerun.
+
+    Only directly under ``untracked/``: a log deeper down sits in a directory that may hold
+    reports or other work, and is judged with it.
+    """
+    parent, _, name = relative.rpartition("/")
+    return (
+        parent == _UNTRACKED_DIR
+        and name.endswith(_RUN_LOG_SUFFIX)
+        and target.is_file()
+        and not target.is_symlink()
     )
 
 

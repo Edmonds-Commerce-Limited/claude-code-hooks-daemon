@@ -1,0 +1,202 @@
+"""#696: a recorded no-value removal is a proof that a worktree's commits hold no value.
+
+The branch-removal ledger records each removal the no-value vote made, with the tip the
+vote judged. A worktree's HEAD is covered by such a removal only when every commit in it
+was judged: HEAD equals the judged tip or is an ancestor of it. A HEAD with a commit
+beyond the judged tip is never covered. A worktree on a branch counts only a removal of
+that same branch; a detached worktree counts any removal, by its tip alone.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.conceded_removals import (
+    ConcededRemoval,
+    conceded_removal,
+    conceded_removal_fn,
+)
+
+_IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+
+
+def _git(cwd: Path, *argv: str) -> str:
+    done = subprocess.run(
+        ["git", *_IDENTITY, *argv], cwd=cwd, check=True, capture_output=True, text=True
+    )
+    return done.stdout.strip()
+
+
+def _commit(repo: Path, text: str) -> str:
+    (repo / "f").write_text(text, encoding="utf-8")
+    _git(repo, "commit", "-qam", text)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _line(branch: str, tip: str, **extra: object) -> dict[str, object]:
+    line: dict[str, object] = {
+        "schema": 1,
+        "branch": branch,
+        "tip": tip,
+        "default_sha": "0" * 40,
+        "verdict_ids": [f"v-{tip[:8]}"],
+        "reviewer_agent_ids": ["a1"],
+        "reviewer_models": ["opus"],
+        "reply_sha256s": ["0" * 64],
+        "reasons": "superseded on main",
+        "removed_at": 1.0,
+    }
+    line.update(extra)
+    return line
+
+
+def _write_ledger(path: Path, *lines: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+@pytest.fixture
+def chain(tmp_path: Path) -> tuple[Path, str, str, str]:
+    """A repository with commits A <- B <- C on a side line; returns (repo, A, B, C)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "f").write_text("base", encoding="utf-8")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "checkout", "-q", "-b", "side")
+    first = _commit(repo, "a")
+    second = _commit(repo, "b")
+    third = _commit(repo, "c")
+    _git(repo, "checkout", "-q", "main")
+    return repo, first, second, third
+
+
+class TestTheJudgedTipCoversHead:
+    def test_head_equal_to_the_judged_tip_is_covered(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, _a, b, _c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        _write_ledger(ledger, _line("feat", b))
+
+        found = conceded_removal(repo, b, None, ledger_paths=(ledger,))
+
+        assert found == ConcededRemoval(branch="feat", tip=b)
+
+    def test_head_an_ancestor_of_the_judged_tip_is_covered(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, a, b, _c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        _write_ledger(ledger, _line("feat", b))
+
+        assert conceded_removal(repo, a, None, ledger_paths=(ledger,)) == ConcededRemoval(
+            branch="feat", tip=b
+        )
+
+    def test_head_with_a_commit_beyond_the_judged_tip_is_never_covered(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, _a, b, c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        _write_ledger(ledger, _line("feat", b))
+
+        assert conceded_removal(repo, c, None, ledger_paths=(ledger,)) is None
+        assert conceded_removal(repo, c, "feat", ledger_paths=(ledger,)) is None
+
+    def test_a_remote_removal_counts_by_its_tip(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, a, b, _c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        _write_ledger(ledger, _line("feat", b, remote="origin"))
+
+        assert conceded_removal(repo, a, None, ledger_paths=(ledger,)) is not None
+
+
+class TestOnlyTheSameBranchCountsForABranchWorktree:
+    def test_a_removal_of_the_same_branch_counts(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, _a, b, _c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        _write_ledger(ledger, _line("feat", b))
+
+        assert conceded_removal(repo, b, "feat", ledger_paths=(ledger,)) is not None
+
+    def test_a_verdict_on_another_branch_never_counts(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, a, b, _c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        _write_ledger(ledger, _line("other", b))
+
+        assert conceded_removal(repo, b, "feat", ledger_paths=(ledger,)) is None
+        assert conceded_removal(repo, a, "feat", ledger_paths=(ledger,)) is None
+
+
+class TestNothingElseCounts:
+    def test_a_removal_git_refused_does_not_count(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, _a, b, _c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        removal = _line("feat", b)
+        refusal = {
+            "schema": 1,
+            "outcome": "git-refused",
+            "branch": "feat",
+            "tip": b,
+            "verdict_ids": removal["verdict_ids"],
+            "detail": "refused",
+            "refused_at": 2.0,
+        }
+        _write_ledger(ledger, removal, refusal)
+
+        assert conceded_removal(repo, b, None, ledger_paths=(ledger,)) is None
+
+    def test_a_missing_ledger_proves_nothing(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, _a, b, _c = chain
+
+        assert conceded_removal(repo, b, None, ledger_paths=(tmp_path / "none.jsonl",)) is None
+
+    def test_a_damaged_ledger_proves_nothing(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, _a, b, _c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        ledger.write_text("not json\n", encoding="utf-8")
+
+        assert conceded_removal(repo, b, None, ledger_paths=(ledger,)) is None
+
+    def test_a_judged_tip_this_clone_lacks_proves_nothing(
+        self, chain: tuple[Path, str, str, str], tmp_path: Path
+    ) -> None:
+        repo, _a, b, _c = chain
+        ledger = tmp_path / "ledger.jsonl"
+        _write_ledger(ledger, _line("feat", "f" * 40))
+
+        assert conceded_removal(repo, b, None, ledger_paths=(ledger,)) is None
+
+
+class TestTheProjectLedger:
+    def test_reads_the_main_checkouts_ledger_from_a_linked_worktree(
+        self, chain: tuple[Path, str, str, str]
+    ) -> None:
+        repo, _a, b, _c = chain
+        config = BranchesConfig()
+        _write_ledger(repo / config.reject.ledger_path, _line("feat", b))
+        linked = repo / "untracked" / "worktrees" / "wt"
+        _git(repo, "worktree", "add", "-q", "--detach", str(linked), b)
+
+        prove = conceded_removal_fn(linked, config)
+
+        assert prove(b, None) == ConcededRemoval(branch="feat", tip=b)
