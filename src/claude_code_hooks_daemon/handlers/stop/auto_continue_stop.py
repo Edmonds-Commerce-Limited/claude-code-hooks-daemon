@@ -546,6 +546,8 @@ _PAYLOAD_MESSAGE_FIELD = "last_assistant_message"
 _MIN_CLAUDE_CODE_FOR_PAYLOAD_MESSAGE = "2.1.339"
 #: How much of the transcript's end is read for the writing client's version stamp.
 _VERSION_TAIL_BYTES = 65536
+#: A transcript entry's ``"version": "x.y.z"`` key; a string value's own quotes are escaped.
+_VERSION_STAMP = re.compile(r'"version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
 
 
 def _text_has_stop_prefix(text: str) -> bool:
@@ -561,22 +563,24 @@ def _session_claude_code_version(transcript_path: object) -> str | None:
     """
     if not isinstance(transcript_path, str) or not transcript_path:
         return None
+    tail = ""
     try:
         with open(transcript_path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
             handle.seek(max(0, handle.tell() - _VERSION_TAIL_BYTES))
             tail = handle.read().decode("utf-8", errors="replace")
     except OSError as error:
-        logger.info("transcript version stamp unreadable (%s); payload not trusted", error)
-        return None
+        log_and_continue(
+            logger,
+            error,
+            reason="an unreadable transcript leaves the client version unknown, which keeps "
+            "the payload untrusted and the transcript route in charge: the stricter outcome",
+            level=logging.INFO,
+        )
     for line in reversed(tail.splitlines()):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        version = entry.get("version") if isinstance(entry, dict) else None
-        if isinstance(version, str) and version:
-            return version
+        stamp = _VERSION_STAMP.search(line)
+        if stamp is not None:
+            return stamp.group(1)
     return None
 
 
