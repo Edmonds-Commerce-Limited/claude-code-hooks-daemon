@@ -200,6 +200,49 @@ class TestDottedIdentifierInSource:
         text = f'const x = "app.{_PLURAL}.{extension}"\n'
         assert _edit(project, "rules.go", text) == Decision.DENY
 
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "json.bak",
+            "yaml.enc",
+            "yaml.gpg",
+            "yaml.j2",
+            "yaml.example",
+            "key",
+            "pem",
+            "jsonc",
+            "json5",
+            "xml",
+            "tfvars",
+            "hcl",
+            "sops",
+            "YAML",
+            "JSON",
+            "ENV",
+        ],
+    )
+    def test_any_later_extension_part_keeps_the_mention(
+        self, project: Project, suffix: str
+    ) -> None:
+        text = f'const x = "app.{_PLURAL}.{suffix}"\n'
+        assert _edit(project, "rules.go", text) == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            f"cfg.{_PLURAL}.Env",
+            f"cfg.{_PLURAL}.Ini",
+            f"app.{_PLURAL}.yamlx",
+            f"pkg.{_PLURAL}.Manager",
+            f"cfg.{_WORD}Key",
+            f"gqaci.{_PLURAL}.local",
+        ],
+    )
+    def test_a_member_access_or_longer_word_is_still_an_identifier(
+        self, project: Project, token: str
+    ) -> None:
+        assert _edit(project, "rules.go", f"var y = {token}\n") == Decision.ALLOW
+
     def test_a_non_dot_led_stem_keeps_its_mention(self, project: Project) -> None:
         text = 'const x = "ops.vault_' + "pass" + 'word"\n'
         assert _edit(project, "rules.go", text) == Decision.DENY

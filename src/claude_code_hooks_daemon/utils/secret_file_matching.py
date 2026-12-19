@@ -3421,10 +3421,38 @@ _SOURCE_DOTTED_IDENTIFIER: Final = re.compile(
 _IDENTIFIER_CONTINUATION: Final = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 )
-# A dotted token ending in one of these is a file name (`app.secrets.json`), not an id.
+# A dotted token with one of these as a part after the protected word is a file name
+# (`app.secrets.json`, `app.secrets.yaml.bak`), not an id. Matched as written in lower
+# case or in ALL CAPS (`YAML`); a mixed-case part (`cfg.secrets.Env`) is member access.
 _CONFIG_DATA_EXTENSIONS: Final = frozenset(
-    {"json", "yaml", "yml", "toml", "ini", "env", "conf", "cfg", "txt", "properties"}
+    {
+        "json",
+        "yaml",
+        "yml",
+        "toml",
+        "ini",
+        "env",
+        "conf",
+        "cfg",
+        "txt",
+        "properties",
+        "key",
+        "pem",
+        "jsonc",
+        "json5",
+        "xml",
+        "tfvars",
+        "hcl",
+        "sops",
+    }
 )
+
+
+def _is_config_extension(part: str) -> bool:
+    """Whether a dot part names a config, data or key file type, in lower case or ALL CAPS."""
+    return part in _CONFIG_DATA_EXTENSIONS or (
+        part.isupper() and part.lower() in _CONFIG_DATA_EXTENSIONS
+    )
 
 
 def _is_source_identifier(token: str, pattern: str) -> bool:
@@ -3439,8 +3467,6 @@ def _is_source_identifier(token: str, pattern: str) -> bool:
     """
     if _SOURCE_DOTTED_IDENTIFIER.fullmatch(token) is None:
         return False
-    if token.rsplit(".", 1)[-1].lower() in _CONFIG_DATA_EXTENSIONS:
-        return False
     stems = _pattern_literal_stems((pattern,))
     if not stems:
         return False
@@ -3449,6 +3475,9 @@ def _is_source_identifier(token: str, pattern: str) -> bool:
         return False
     starts = [m.start() for m in re.finditer(re.escape(stem), token)]
     if not starts:
+        return False
+    # Any config, data or key extension after the protected word makes it a file name.
+    if any(_is_config_extension(part) for part in token[starts[0] + len(stem) :].split(".")[1:]):
         return False
     return all(
         start + len(stem) < len(token) and token[start + len(stem)] in _IDENTIFIER_CONTINUATION
