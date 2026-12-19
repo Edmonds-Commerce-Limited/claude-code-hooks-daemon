@@ -526,44 +526,12 @@ _PARKED_BY = "Parked-By: "
 _UNPARKED_BY = "Unparked: "
 
 
-def is_park_message(message: str) -> bool:
-    """Whether ``message`` is exactly what :func:`_message` writes for a park or an unpark.
-
-    The reason and user are read back out of the message and the writer's own text is
-    rebuilt from them, so any other wording, line or trailer is not a park message.
-    """
-    text = message.strip()
-    lines = text.split("\n")
-    if lines[0].startswith(_PARK_SUBJECT) and lines[-1].startswith(_PARKED_BY):
-        reason = lines[0].removeprefix(_PARK_SUBJECT)
-        user = lines[-1].removeprefix(_PARKED_BY)
-        return text == _message(reason, user, clear=False).strip()
-    if lines[0] == _UNPARK_SUBJECT and lines[-1].startswith(_UNPARKED_BY):
-        user = lines[-1].removeprefix(_UNPARKED_BY)
-        return text == _message(None, user, clear=True).strip()
-    return False
-
-
 # --- the park-commit classifier (Plan 00617) ------------------------------------------
 
 _WALK_UNIT = "\x1f"
 _WALK_FIELDS = 4
 _BOUNDARY_MARK = "-"
 _WALK_FORMAT = "--format=%m%x1f%H%x1f%T%x1f%P"
-
-
-@dataclass(frozen=True)
-class ParkWalk:
-    """The commits of ``target..tip``, which of them are park commits, and the merge count.
-
-    ``empties`` are the commits that change nothing: ONE parent and that parent's
-    tree, whatever their message (Plan 00622). Every park commit is one of them.
-    """
-
-    commits: tuple[str, ...]
-    parks: frozenset[str]
-    merges: int
-    empties: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -787,55 +755,6 @@ def walk_range(repo: Path, target: str, tip: str, *, timeout: float) -> RangeWal
         commits=len(shape.in_range),
         merges=sum(1 for _sha, parents in shape.in_range if len(parents) > 1),
         top=_top_run(shape, tip),
-    )
-
-
-def _park_bodies_match(repo: Path, shas: list[str], timeout: float) -> set[str] | None:
-    """Which of ``shas`` carry exactly the park writer's message; None when git cannot say.
-
-    One ``git log --no-walk=unsorted -z`` call. Each NUL-separated record must start
-    with the sha asked for, in order, and the count must match, so a message holding a
-    NUL (or anything else) can never pass itself off as another commit's record.
-    """
-    if not shas:
-        return set()
-    log = run_git(
-        repo, "log", "--no-walk=unsorted", "-z", "--format=%H%n%B", *shas, timeout=timeout
-    )
-    if log.returncode != 0:
-        return None
-    records = log.stdout.removesuffix("\0").split("\0")
-    if len(records) != len(shas):
-        return None
-    matched: set[str] = set()
-    for sha, record in zip(shas, records, strict=True):
-        head, _, body = record.partition("\n")
-        if head != sha:
-            return None
-        if is_park_message(body):
-            matched.add(sha)
-    return matched
-
-
-def walk_park_range(repo: Path, target: str, tip: str, *, timeout: float) -> ParkWalk | None:
-    """Walk ``target..tip`` and name its park commits; None on any git failure.
-
-    A park commit is one the park writer wrote: its message is exactly the writer's
-    (:func:`is_park_message`), it has ONE parent, and its tree is that parent's tree,
-    so it changes nothing. The structural walk carries no free text (shas only); the
-    messages of the few tree-identical candidates are then read in one framed call.
-    """
-    shape = _walk_shape(repo, target, tip, timeout)
-    if shape is None:
-        return None
-    parks = _park_bodies_match(repo, list(shape.empties), timeout)
-    if parks is None:
-        return None
-    return ParkWalk(
-        commits=tuple(sha for sha, _parents in shape.in_range),
-        parks=frozenset(parks),
-        merges=sum(1 for _sha, parents in shape.in_range if len(parents) > 1),
-        empties=frozenset(shape.empties),
     )
 
 
@@ -1222,8 +1141,8 @@ def _require_superseding_proof(
 
     The branch is superseded only when ``superseded_by`` names an existing ref, other
     than the branch itself or a ref in its own history, holding all of its work: every
-    commit of ``superseded_by..tip`` is a park commit, which changes nothing
-    (:func:`walk_park_range`).
+    commit of ``superseded_by..tip`` is an empty-tree commit, which changes nothing
+    (:func:`walk_range`, :func:`empty_top_run`).
     """
     if _SUPERSEDED_CLAIM.search(reason) is None:
         return
@@ -1251,13 +1170,13 @@ def _require_superseding_proof(
             f"--superseded-by {superseded_by} is at or behind the branch tip, so it is the "
             "branch's own history and cannot supersede it"
         )
-    walked = walk_park_range(repo, superseding, tip, timeout=Timeout.GIT_CONTEXT)
+    walked = walk_range(repo, superseding, tip, timeout=Timeout.GIT_CONTEXT)
     if walked is None:
         raise BranchParkError(
             f"--superseded-by {superseded_by}: git could not prove containment; nothing changed"
         )
-    if len(walked.commits) != len(walked.parks):
-        unique = len(walked.commits) - len(walked.parks)
+    if len(walked.top.dropped) != walked.commits:
+        unique = walked.commits - len(walked.top.dropped)
         raise BranchParkError(
             f"the branch is not contained in {superseded_by}: it has {unique} commit(s) "
             f"{superseded_by} lacks, so it is not superseded"
