@@ -138,8 +138,17 @@ def test_an_unreadable_process_does_not_make_a_disposable_entry_stuck(
 
     real = scratch_liveness.read_process_cwds
 
-    def with_unreadable(**kwargs: object) -> scratch_liveness.ProcessCwdReading:
-        return dataclasses.replace(real(**kwargs), unreadable=(999_999,))
+    def with_unreadable(
+        *,
+        proc_root: Path = scratch_liveness.PROC_ROOT,
+        own_pid: int | None = None,
+        euid: int | None = None,
+        checkout_owners: frozenset[int] = frozenset(),
+    ) -> scratch_liveness.ProcessCwdReading:
+        reading = real(
+            proc_root=proc_root, own_pid=own_pid, euid=euid, checkout_owners=checkout_owners
+        )
+        return dataclasses.replace(reading, unreadable=(999_999,))
 
     monkeypatch.setattr(scratch_liveness, "read_process_cwds", with_unreadable)
     wt = _worktree(tmp_path)
