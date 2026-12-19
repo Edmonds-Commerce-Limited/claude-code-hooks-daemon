@@ -487,22 +487,31 @@ class StartedDaemon:
     start_ticks: int
 
 
-def _stat_fields(pid: int, proc_root: Path) -> list[str] | None:
+@dataclass(frozen=True)
+class ProcessGone:
+    """``pid`` named no process when its ``stat`` was read: it exited, or never ran."""
+
+    pid: int
+
+
+def read_stat(pid: int, proc_root: Path) -> list[str] | ProcessGone:
+    """The ``stat`` fields after the command name, or :class:`ProcessGone` for no process.
+
+    Any other failure to read ``stat`` raises: only a missing process is an answer.
+    """
     try:
         text = (proc_root / str(pid) / "stat").read_text(encoding="ascii")
     except (FileNotFoundError, ProcessLookupError):
-        return None
+        return ProcessGone(pid=pid)
     return text.rsplit(")", 1)[-1].split()
-
-
-def _start_ticks(pid: int, proc_root: Path) -> int | None:
-    fields = _stat_fields(pid, proc_root)
-    return None if fields is None else int(fields[_STAT_STARTTIME])
 
 
 def is_same_process(daemon: StartedDaemon, proc_root: Path = PROC_ROOT) -> bool:
     """Whether ``daemon.pid`` still names the process this run started."""
-    return _start_ticks(daemon.pid, proc_root) == daemon.start_ticks
+    fields = read_stat(daemon.pid, proc_root)
+    if isinstance(fields, ProcessGone):
+        return False
+    return int(fields[_STAT_STARTTIME]) == daemon.start_ticks
 
 
 def start_daemon(
@@ -518,8 +527,8 @@ def start_daemon(
     done = cli(python, project, "start", START_TIMEOUT_S)
     print("START:", done.stdout.strip(), flush=True)
     pid = parse_start_pid(done.stdout + done.stderr)
-    fields = _stat_fields(pid, proc_root)
-    if fields is None:
+    fields = read_stat(pid, proc_root)
+    if isinstance(fields, ProcessGone):
         raise RuntimeError(f"the daemon reported as started (PID {pid}) is not running")
     daemon = StartedDaemon(
         pid=pid, pgid=int(fields[_STAT_PGRP]), start_ticks=int(fields[_STAT_STARTTIME])
