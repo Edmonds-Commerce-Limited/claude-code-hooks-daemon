@@ -1118,6 +1118,13 @@ class RejectRoute:
     #: ``protected_ref``. A caller whose ``protected_ref`` may be an integration line
     #: must set it, since rejected work is never judged against a line.
     default_ref: str | None = None
+    #: Further bases the inventory is measured against (GitHub #908, #809, #872): the
+    #: fetched remote-tracking default and every declared integration line, as refs.
+    #: Work on any of them is not the branch's own. See :func:`measurement_refs`.
+    also_refs: tuple[str, ...] = ()
+    #: Whether the fetch before reading ``also_refs`` succeeded; the prompt says the
+    #: refs are as last fetched when it did not.
+    bases_fetched: bool = True
     #: Days a vote-3 ``complete`` stays final before its completion work is overdue: the
     #: keep date rule (``branches.merged.max_age_days``, Plan 00641; D7).
     completion_days: int = field(default_factory=lambda: completion_days(BranchesConfig()))
@@ -1138,14 +1145,22 @@ def _also_resolved(repo: Path, also: Sequence[str], base: str) -> list[str]:
     default) is skipped: it holds nothing the branch could be measured against.
     """
     shas: list[str] = []
-    for ref in also:
+    for _, sha in resolved_bases(repo, also):
+        if sha != base and sha not in shas:
+            shas.append(sha)
+    return shas
+
+
+def resolved_bases(repo: Path, refs: Sequence[str]) -> tuple[tuple[str, str], ...]:
+    """``(ref, sha)`` of each ref in ``refs`` that resolves to a commit, in order."""
+    found: list[tuple[str, str]] = []
+    for ref in refs:
         answer = run_git(
             repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", timeout=_git_budget()
         )
-        sha = answer.stdout.strip() if answer.returncode == 0 else ""
-        if sha and sha != base and sha not in shas:
-            shas.append(sha)
-    return shas
+        if answer.returncode == 0 and answer.stdout.strip():
+            found.append((ref, answer.stdout.strip()))
+    return tuple(found)
 
 
 def compute_inventory(
@@ -1308,7 +1323,9 @@ def _coverage_problems(verdict: Verdict) -> list[str]:
     return problems
 
 
-def _git_problems(verdict: Verdict, repo: Path, default_ref: str) -> list[str]:
+def _git_problems(
+    verdict: Verdict, repo: Path, default_ref: str, also: Sequence[str] = ()
+) -> list[str]:
     try:
         tip = branch_tip(repo, verdict.branch, remote=verdict.remote)
     except RejectError as exc:
@@ -1318,7 +1335,9 @@ def _git_problems(verdict: Verdict, repo: Path, default_ref: str) -> list[str]:
             f"the tip moved: the verdict is for {verdict.tip[:12]}, the branch is at {tip[:12]}"
         ]
     try:
-        current = compute_inventory(repo, verdict.branch, default_ref, remote=verdict.remote)
+        current = compute_inventory(
+            repo, verdict.branch, default_ref, remote=verdict.remote, also=also
+        )
     except RejectError as exc:
         return [f"the inventory could not be recomputed: {exc}"]
     if current != verdict.inventory:
@@ -1326,23 +1345,31 @@ def _git_problems(verdict: Verdict, repo: Path, default_ref: str) -> list[str]:
     return []
 
 
-def citation_resolves(repo: Path, citation: str, default_ref: str) -> bool:
-    """Whether a ``commit:<sha>`` or ``path:<path>`` citation resolves on the default."""
-    default = _full_ref(default_ref)
+def citation_resolves(
+    repo: Path, citation: str, default_ref: str, also: Sequence[str] = ()
+) -> bool:
+    """Whether a ``commit:<sha>`` or ``path:<path>`` citation resolves on a base.
+
+    The bases are the default and each extra base in ``also`` (the fetched remote
+    default, the integration lines): work superseded on any of them is held there.
+    """
+    refs = [_full_ref(default_ref), *also]
     if citation.startswith(CITE_COMMIT):
         sha = citation[len(CITE_COMMIT) :]
-        return bool(_OBJECT.fullmatch(sha)) and _git_ok(
-            repo, "merge-base", "--is-ancestor", sha, default
+        return bool(_OBJECT.fullmatch(sha)) and any(
+            _git_ok(repo, "merge-base", "--is-ancestor", sha, ref) for ref in refs
         )
     if citation.startswith(CITE_PATH):
         path = citation[len(CITE_PATH) :]
         if not path or path.startswith("-"):
             return False
-        return _git_ok(repo, "cat-file", "-e", f"{default}:{path}")
+        return any(_git_ok(repo, "cat-file", "-e", f"{ref}:{path}") for ref in refs)
     return False
 
 
-def _citation_problems(verdict: Verdict, repo: Path, default_ref: str) -> list[str]:
+def _citation_problems(
+    verdict: Verdict, repo: Path, default_ref: str, also: Sequence[str] = ()
+) -> list[str]:
     problems: list[str] = []
     for item in verdict.items:
         if (
@@ -1358,7 +1385,7 @@ def _citation_problems(verdict: Verdict, repo: Path, default_ref: str) -> list[s
         problems.extend(
             f"citation {citation!r} on {item.ref} does not resolve on the default branch"
             for citation in item.superseded_by
-            if not citation_resolves(repo, citation, default_ref)
+            if not citation_resolves(repo, citation, default_ref, also)
         )
     return problems
 
@@ -1440,6 +1467,7 @@ def verdict_problems(
     consumed: frozenset[str],
     consumed_agents: frozenset[str],
     config: BranchRejectConfig,
+    also: Sequence[str] = (),
 ) -> list[str]:
     """Every reason ``verdict`` cannot unlock a delete; an empty list is the only pass.
 
@@ -1454,8 +1482,8 @@ def verdict_problems(
         problems += _decider_independence_problems(verdict, store)
     else:
         problems += _coverage_problems(verdict)
-        problems += _citation_problems(verdict, repo, default_ref)
-    problems += _git_problems(verdict, repo, default_ref)
+        problems += _citation_problems(verdict, repo, default_ref, also)
+    problems += _git_problems(verdict, repo, default_ref, also)
     held = store.held_until(verdict, window_days=config.window_days)
     problems += _time_problems(verdict, now, config, held_until=held)
     if verdict.verdict_id in consumed or verdict.nonce in consumed:
@@ -2670,6 +2698,7 @@ def _subject(
     remote: str,
     pr_number: int | None,
     retire: bool,
+    bases: Sequence[tuple[str, str]] = (),
 ) -> _Subject:
     """What every vote's prompt states about the work; raises on any unquotable text."""
     _check_quotable("branch", branch)
@@ -2703,14 +2732,29 @@ def _subject(
                 f"path {path} is git-quoted (it holds a control character or a quote); "
                 "the review prompt cannot quote it, so this branch cannot be reviewed"
             )
+    where = "any of those refs" if bases else "the default branch"
     inventory_lines = [
         "",
-        "Commits not on the default branch:",
+        f"Commits not on {where}:",
         *([f"- {sha} {subject}" for sha, subject in commits] or ["- (none)"]),
-        "Files whose content exists nowhere on the default branch:",
+        f"Files whose content exists nowhere on {where}:",
         *([f"- {path}" for path in paths] or ["- (none)"]),
     ]
     return _Subject(described, tuple(route_lines), tuple(inventory_lines))
+
+
+def _measured_against(
+    default_sha: str, bases: Sequence[tuple[str, str]], *, fetched: bool = True
+) -> str:
+    """What the inventory was measured against, each ref named with its SHA (#908)."""
+    if not bases:
+        return f"the default branch at {default_sha}"
+    for ref, sha in bases:
+        _check_quotable("base ref", ref)
+        _check_quotable("base sha", sha)
+    named = "; ".join(f"`{ref}` at {sha}" for ref, sha in bases)
+    state = "just fetched" if fetched else "as last fetched (the fetch failed)"
+    return f"the default branch at {default_sha} and these refs, {state}: {named}"
 
 
 def _read_only_line(default_sha: str, tip: str) -> str:
@@ -2734,6 +2778,8 @@ def compose_prompt(
     pr_number: int | None = None,
     retire: bool = False,
     evidence: str = "",
+    bases: Sequence[tuple[str, str]] = (),
+    bases_fetched: bool = True,
 ) -> str:
     """The exact vote-2 (defender) prompt; raises RejectRefusedError on unquotable text.
 
@@ -2745,6 +2791,8 @@ def compose_prompt(
     unchanged by these parameters. ``evidence`` is a daemon-composed line (unresolved
     review threads) quoted to the defender (D5). ``earlier`` are the keep records on the
     same work (:func:`related_keeps`), rendered by :func:`_earlier_review_lines`.
+    ``bases`` are the further refs the inventory was measured against, each named with
+    its SHA (:func:`_measured_against`).
     """
     stated = clean_reasons(reasons)
     subject = _subject(
@@ -2756,6 +2804,7 @@ def compose_prompt(
         remote=remote,
         pr_number=pr_number,
         retire=retire,
+        bases=bases,
     )
     for keep in earlier:
         _check_quotable("earlier keep branch", keep.branch)
@@ -2765,7 +2814,8 @@ def compose_prompt(
         f"{PROMPT_MARKER}{nonce}",
         "",
         f"You are the DEFENDER of the unmerged work on {subject.described} at tip {tip}, "
-        f"measured against the default branch at {default_sha}. The session that asked for "
+        f"measured against {_measured_against(default_sha, bases, fetched=bases_fetched)}. "
+        "The session that asked for "
         f"its removal gave these reasons: {stated}",
         "",
         "Make the strongest honest case for keeping this work against those reasons. "
@@ -2927,12 +2977,15 @@ def compose_decider_prompt(
     remote: str = "",
     pr_number: int | None = None,
     retire: bool = False,
+    bases: Sequence[tuple[str, str]] = (),
+    bases_fetched: bool = True,
 ) -> str:
     """The exact vote-3 (decider) prompt: inventory, vote 1 and vote 2 (Plan 00637 D4).
 
     ``defence`` is the vote-2 verdict being decided; None when vote 2 gave no answer,
-    which counts as keep (D6). ``evidence`` says why vote 3 runs. Deterministic and
-    without a trailing newline, like :func:`compose_prompt`.
+    which counts as keep (D6). ``evidence`` says why vote 3 runs. ``bases`` as in
+    :func:`compose_prompt`. Deterministic and without a trailing newline, like
+    :func:`compose_prompt`.
     """
     stated = clean_reasons(reasons)
     subject = _subject(
@@ -2944,6 +2997,7 @@ def compose_decider_prompt(
         remote=remote,
         pr_number=pr_number,
         retire=retire,
+        bases=bases,
     )
     if defence is None:
         vote_two = [f"Vote 2 gave no answer ({_quotable(evidence)}); that counts as keep."]
@@ -2962,7 +3016,8 @@ def compose_decider_prompt(
         f"{PROMPT_MARKER}{nonce}",
         "",
         f"You are vote 3, the final DECIDER on the unmerged work on {subject.described} at "
-        f"tip {tip}, measured against the default branch at {default_sha}.",
+        f"tip {tip}, measured against "
+        f"{_measured_against(default_sha, bases, fetched=bases_fetched)}.",
         "",
         f"Vote 1, the session that asked for its removal, gave these reasons: {stated}",
         "",
@@ -3052,10 +3107,14 @@ def issue_requests(
     read_ledger_entries(route.ledger_path)
     tip = branch_tip(repo, branch, remote=remote)
     default_sha = _resolve(repo, _full_ref(default_ref))
-    inventory = compute_inventory(repo, branch, default_ref, remote=remote)
+    bases = resolved_bases(repo, route.also_refs)
+    inventory = compute_inventory(
+        repo, branch, default_ref, remote=remote, also=tuple(ref for ref, _ in bases)
+    )
     current = branch_tip(repo, branch, remote=remote)
-    if (current, _resolve(repo, _full_ref(default_ref))) != (tip, default_sha):
-        raise RejectError("the branch or the default moved while the inventory was computed")
+    moved = (current, _resolve(repo, _full_ref(default_ref))) != (tip, default_sha)
+    if moved or resolved_bases(repo, route.also_refs) != bases:
+        raise RejectError("the branch or a base moved while the inventory was computed")
     plan = plan_vote(
         route.store,
         branch,
@@ -3087,6 +3146,8 @@ def issue_requests(
                 remote=remote,
                 pr_number=pr_number,
                 retire=retire,
+                bases=bases,
+                bases_fetched=route.bases_fetched,
             )
         else:
             prompt = compose_prompt(
@@ -3102,6 +3163,8 @@ def issue_requests(
                 pr_number=pr_number,
                 retire=retire,
                 evidence=plan.evidence,
+                bases=bases,
+                bases_fetched=route.bases_fetched,
             )
         request = RejectRequest(
             nonce=nonce,
@@ -3493,6 +3556,7 @@ def _validated(
             consumed=used.verdict_ids,
             consumed_agents=used.agent_ids,
             config=route.config,
+            also=route.also_refs,
         )
         if found:
             problems[verdict.verdict_id] = found
