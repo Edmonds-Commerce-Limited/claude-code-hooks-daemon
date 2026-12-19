@@ -1923,8 +1923,11 @@ def find_protected_mention_detail(
     cwds: tuple[str, ...] | None = None,
     index: "ProtectedFileIndex | None" = None,
     whole_command: bool = False,
+    present_index: "ProtectedFileIndex | None" = None,
 ) -> tuple[str, str] | None:
     """``(pattern, token)`` for the first protected mention, else ``None``.
+
+    ``present_index`` -- see :func:`iter_protected_mentions`.
 
     ``whole_command`` -- see :func:`iter_protected_mentions`.
 
@@ -1960,6 +1963,7 @@ def find_protected_mention_detail(
                 cwds=cwds,
                 index=index,
                 whole_command=whole_command,
+                present_index=present_index,
             ),
             None,
         )
@@ -3423,7 +3427,8 @@ def _is_source_identifier(token: str, pattern: str) -> bool:
     A dotted id (``a.<word>s.local``) or member access (``cfg.<word>sPath``)
     is no file name when it has no slash, every dot part is identifier-like, and
     each occurrence of the pattern's literal stem runs on into a longer
-    identifier. A token that ends in the stem, or has a dot right after it, is
+    identifier. Only a pattern whose literal stem begins with a dot (the
+    ``*.<word>*`` shape) is judged so; any other stem keeps its mention. A token that ends in the stem, or has a dot right after it, is
     the file name the pattern describes and stays a mention (GitHub #969).
     """
     if _SOURCE_DOTTED_IDENTIFIER.fullmatch(token) is None:
@@ -3432,6 +3437,8 @@ def _is_source_identifier(token: str, pattern: str) -> bool:
     if not stems:
         return False
     stem = stems[0][0]
+    if not stem.startswith("."):
+        return False
     starts = [m.start() for m in re.finditer(re.escape(stem), token)]
     if not starts:
         return False
@@ -3500,8 +3507,14 @@ def iter_protected_mentions(
     cwds: tuple[str, ...] | None = None,
     index: "ProtectedFileIndex | None" = None,
     whole_command: bool = False,
+    present_index: "ProtectedFileIndex | None" = None,
 ) -> Iterator[tuple[str, str]]:
     """``(pattern, token)`` for EVERY protected mention in ``command``, in order.
+
+    ``present_index`` is the project's protected-file index, read only by a
+    ``"content"`` scan to tell a dotted identifier from the name of a protected
+    file that exists anywhere in the project (GitHub #969). With none, an
+    identifier is never exempted.
 
     ``whole_command`` (PR 291 review) is True only when ``command`` is the WHOLE
     Bash tool command the guard judges. Never for authored Write/Edit content: an
@@ -3713,9 +3726,10 @@ def iter_protected_mentions(
         if (
             found is not None
             and context == "content"
+            and present_index is not None
             and _is_source_identifier(core, found)
             and not _names_a_present_file(
-                core, index=index, cwds=effective, cwd=cwd, project_root=project_root
+                core, index=present_index, cwds=effective, cwd=cwd, project_root=project_root
             )
         ):
             return None

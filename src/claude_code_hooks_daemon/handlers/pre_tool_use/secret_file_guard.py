@@ -2599,6 +2599,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         ``"content"`` scan also reads (``_shell_exec_call_literals``).
         """
         deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
+        present_index = self._index(patterns) if context == "content" else None
         try:
             whole_file_mention = sfm.find_protected_mention_detail(
                 content,
@@ -2606,6 +2607,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 deadline=deadline,
                 cwd=cwd,
                 context=context,
+                present_index=present_index,
             )
             if whole_file_mention is None and context == "bash":
                 whole_file_mention = self._indexed_glob_mention(content, patterns, deadline, cwd)
@@ -2621,6 +2623,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 deadline=deadline,
                 cwd=cwd,
                 context="content",
+                present_index=present_index,
             )
         if whole_file_mention is not None:
             return whole_file_mention

@@ -11,8 +11,10 @@ Synthetic fixtures only: protected words are assembled at run time.
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from tests.indexed_project import index_project
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_quoted_text import (
     Project,
     _run,
@@ -20,6 +22,7 @@ from tests.unit.handlers.pre_tool_use.test_secret_file_guard_quoted_text import 
 )
 
 from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import SecretFileGuardHandler
 
 _ = project
 
@@ -76,6 +79,9 @@ DENIED = [
 _GLOB = "*." + _PLURAL + "*"
 
 BASH_ALLOWED = [
+    "git commit -q -m x && teamchat say --to someone <<'EOF'\n" f"the pattern is {_GLOB} here\nEOF",
+    "git commit -q -m x && teamchat say --to someone <<'EOF'\n"
+    f"set gqaci.{_PLURAL}.local in config\nEOF",
     f"teamchat say --to someone <<'EOF'\nset gqaci.{_PLURAL}.local in config\nEOF",
     f"echo gqaci.{_PLURAL}.local",
     f"teamchat say --to someone <<'EOF'\nthe pattern is {_GLOB} here\nEOF",
@@ -141,6 +147,30 @@ class TestDottedIdentifierInSource:
         name = f"gqaci.{_PLURAL}.local"
         (project.root / name).write_bytes(b"DUMMY\n")
         assert _edit(project, "rules.go", f'const x = "{name}"\n') == Decision.DENY
+
+    def test_a_protected_file_deeper_in_the_project_still_denies(self, project: Project) -> None:
+        name = f"gqaci.{_PLURAL}.local"
+        deep = project.root / "deep" / "conf"
+        deep.mkdir(parents=True)
+        (deep / name).write_bytes(b"DUMMY\n")
+        index_project(project.root, SecretFileGuardHandler()._patterns())
+        assert _edit(project, "rules.go", f'const x = "{name}"\n') == Decision.DENY
+
+    def test_same_id_with_no_such_file_anywhere_is_allowed(self, project: Project) -> None:
+        deep = project.root / "deep" / "conf"
+        deep.mkdir(parents=True)
+        (deep / "other.txt").write_bytes(b"x\n")
+        index_project(project.root, SecretFileGuardHandler()._patterns())
+        assert _edit(project, "rules.go", f'const x = "gqaci.{_PLURAL}.local"\n') == Decision.ALLOW
+
+    def test_without_an_index_the_identifier_is_not_exempted(self, project: Project) -> None:
+        with patch.object(SecretFileGuardHandler, "_index", return_value=None):
+            decision = _edit(project, "rules.go", f'const x = "gqaci.{_PLURAL}.local"\n')
+        assert decision == Decision.DENY
+
+    def test_a_non_dot_led_stem_keeps_its_mention(self, project: Project) -> None:
+        text = 'const x = "ops.vault_' + "pass" + 'word"\n'
+        assert _edit(project, "rules.go", text) == Decision.DENY
 
     def test_issue_repro_without_protected_file(self, project: Project) -> None:
         for entry in Path(project.vault).iterdir():
