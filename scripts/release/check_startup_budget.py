@@ -33,9 +33,11 @@ Usage:
 
 ``--python`` must be an interpreter that can import ``claude_code_hooks_daemon``
 (default: the one running this script); each side's own ``src`` is put first on
-``PYTHONPATH``. The baseline is the latest ``vX.Y.Z`` tag unless ``--baseline-ref``
-names another ref; its source is a detached ``git worktree`` under ``untracked/``,
-removed afterwards. ``--baseline-source`` names a directory holding ``src/`` and
+``PYTHONPATH`` and the probe must import the package from there (else exit 2). The
+baseline is the latest ``vX.Y.Z`` tag merged into HEAD, excluding a tag on HEAD's commit
+and the tag of the ``pyproject.toml`` version, unless ``--baseline-ref`` names another
+ref (exit 2 if the baseline is HEAD's own commit). Its source is a detached
+``git worktree`` under ``untracked/``, removed afterwards (a failed removal is logged). ``--baseline-source`` names a directory holding ``src/`` and
 ``.claude/hooks-daemon.yaml.example`` instead (no git involved).
 
 Exit codes:
@@ -57,6 +59,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,6 +87,7 @@ from pathlib import Path
 project = Path(sys.argv[1])
 os.chdir(project)
 cli = importlib.import_module("claude_code_hooks_daemon.daemon.cli")
+print(importlib.import_module("claude_code_hooks_daemon").__file__)
 config = cli.Config.find_and_load(project)
 cli._build_initialised_controller(config, project, defer_nonessential_startup=True)
 print(time.process_time())
@@ -238,12 +242,8 @@ def gate(
     measure_baseline: Callable[[], float],
     measure_candidate: Callable[[], float],
     baseline_label: str,
-    load_per_core: float,
-    max_load_per_core: float,
 ) -> tuple[int, str]:
-    """The whole decision: refuse on load, else measure, compare and report."""
-    if load_per_core > max_load_per_core:
-        return EXIT_TOO_LOADED, too_loaded_message(load_per_core, max_load_per_core)
+    """Measure, compare and report. The load check is ``main``'s, made before this runs."""
     try:
         verdict = check(budget, measure_baseline, measure_candidate)
     except (MeasurementError, subprocess.TimeoutExpired) as exc:
@@ -287,7 +287,12 @@ def make_project(root: Path, example_config: Path) -> Path:
 def measure_start_cpu(python: str, project: Path, source: Path) -> float:
     """CPU seconds one fresh process spends on the daemon's pre-bind start-up work.
 
-    ``source`` is the checkout whose ``src`` is put first on ``PYTHONPATH``.
+    ``source`` is the checkout whose ``src`` is put first on ``PYTHONPATH``; the probe
+    reports where it imported the package from, and that must be under it, so a source
+    that lacks the package cannot silently measure some other install.
+
+    Raises:
+        MeasurementError: the probe failed or imported the package from elsewhere.
     """
     env = {**os.environ}
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(source / "src"), env.get("PYTHONPATH")]))
@@ -301,33 +306,101 @@ def measure_start_cpu(python: str, project: Path, source: Path) -> float:
     )
     if result.returncode != 0:
         raise MeasurementError(f"probe exited {result.returncode}: {result.stderr.strip()}")
+    lines = result.stdout.strip().splitlines()
     try:
-        return float(result.stdout.strip().splitlines()[-1])
+        imported_from, cpu = lines[-2], float(lines[-1])
     except (ValueError, IndexError) as exc:
-        raise MeasurementError(f"probe printed no CPU reading: {result.stdout!r}") from exc
+        raise MeasurementError(
+            f"probe printed no source and CPU reading: {result.stdout!r}"
+        ) from exc
+    expected = (source / "src").resolve()
+    if not Path(imported_from).resolve().is_relative_to(expected):
+        raise MeasurementError(
+            f"the probe imported claude_code_hooks_daemon from {imported_from}, not from "
+            f"{expected}; the source is missing the package, so this would measure another install"
+        )
+    return cpu
 
 
-def _git(*args: str) -> str:
+def _git(*args: str, repo: Path = REPO_ROOT) -> str:
     result = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
     )
     if result.returncode != 0:
         raise MeasurementError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout
 
 
+def _commit_of(repo: Path, ref: str) -> str:
+    return _git("rev-parse", "--verify", f"{ref}^{{commit}}", repo=repo).strip()
+
+
+def select_baseline_tag(repo: Path = REPO_ROOT) -> str:
+    """The latest release tag merged into HEAD that is not the candidate itself.
+
+    Tags on other lines are not merged into HEAD, so a hotfix line never picks a newer
+    line. A tag on HEAD's own commit, or named for the version in ``pyproject.toml``, is
+    the candidate's, so it is never the baseline (a resumed or retried release has it).
+
+    Raises:
+        MeasurementError: no tag qualifies.
+    """
+    head = _commit_of(repo, "HEAD")
+    version = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "version"
+    ]
+    tags = [
+        tag
+        for tag in _git("tag", "--merged", "HEAD", repo=repo).split()
+        if tag != f"v{version}" and _commit_of(repo, tag) != head
+    ]
+    return latest_release_tag(tags)
+
+
+def resolve_baseline_ref(repo: Path, explicit: str | None) -> str:
+    """The baseline ref: ``explicit`` or the selected tag; never HEAD's own commit.
+
+    Raises:
+        MeasurementError: the ref is the candidate's commit, or none can be chosen.
+    """
+    ref = explicit or select_baseline_tag(repo)
+    if _commit_of(repo, ref) == _commit_of(repo, "HEAD"):
+        raise MeasurementError(f"baseline {ref} is the candidate's own commit; nothing to compare")
+    return ref
+
+
+def _log_cleanup_failure(what: str, exc: Exception) -> None:
+    print(f"startup-budget: WARNING: could not {what}: {exc}", file=sys.stderr)
+
+
 @contextlib.contextmanager
-def baseline_checkout(ref: str) -> Iterator[Path]:
-    """A detached worktree of ``ref`` under ``untracked/``, removed (not forced) afterwards."""
-    SCRATCH_ROOT.mkdir(exist_ok=True)
-    parent = Path(tempfile.mkdtemp(prefix="startup-baseline-", dir=SCRATCH_ROOT))
-    checkout = parent / "checkout"
-    _git("worktree", "add", "--detach", str(checkout), ref)
+def baseline_checkout(
+    ref: str, *, repo: Path = REPO_ROOT, scratch_root: Path = SCRATCH_ROOT
+) -> Iterator[Path]:
+    """A detached worktree of ``ref`` under ``scratch_root``, removed (not forced) afterwards.
+
+    A failure while removing it is logged with the leftover path and never replaces the
+    caller's own exception or turns a computed verdict into an error.
+    """
+    parent: Path | None = None
+    checkout: Path | None = None
     try:
+        scratch_root.mkdir(exist_ok=True)
+        parent = Path(tempfile.mkdtemp(prefix="startup-baseline-", dir=scratch_root))
+        checkout = parent / "checkout"
+        _git("worktree", "add", "--detach", str(checkout), ref, repo=repo)
         yield checkout
     finally:
-        _git("worktree", "remove", str(checkout))
-        parent.rmdir()
+        if checkout is not None and checkout.exists():
+            try:
+                _git("worktree", "remove", str(checkout), repo=repo)
+            except MeasurementError as exc:
+                _log_cleanup_failure(f"remove the baseline worktree {checkout}", exc)
+        if parent is not None:
+            try:
+                parent.rmdir()
+            except OSError as exc:
+                _log_cleanup_failure(f"remove the baseline directory {parent}", exc)
 
 
 def _measure(python: str, project: Path, source: Path) -> Callable[[], float]:
@@ -344,7 +417,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-load-per-core", type=float, help="override the budget's load limit")
     args = parser.parse_args(argv)
 
-    budget = load_budget(args.budget_file)
+    try:
+        budget = load_budget(args.budget_file)
+    except (OSError, ValueError, TypeError) as exc:
+        print(
+            f"startup-budget: MEASUREMENT FAILED: bad budget file {args.budget_file}: {exc}",
+            file=sys.stderr,
+        )
+        return EXIT_MEASUREMENT_FAILED
     max_load = (
         args.max_load_per_core if args.max_load_per_core is not None else budget.max_load_per_core
     )
@@ -364,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.baseline_source is not None:
                 baseline_source, label = args.baseline_source, str(args.baseline_source)
             else:
-                label = args.baseline_ref or latest_release_tag(_git("tag", "--list").split())
+                label = resolve_baseline_ref(REPO_ROOT, args.baseline_ref)
                 baseline_source = stack.enter_context(baseline_checkout(label))
             tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="startup-budget-")))
             baseline_project = make_project(
@@ -380,10 +460,13 @@ def main(argv: list[str] | None = None) -> int:
                 measure_baseline=measure_baseline,
                 measure_candidate=measure_candidate,
                 baseline_label=label,
-                load_per_core=load,
-                max_load_per_core=max_load,
             )
-        except (MeasurementError, subprocess.TimeoutExpired) as exc:
+        except (
+            MeasurementError,
+            subprocess.TimeoutExpired,
+            subprocess.CalledProcessError,
+            OSError,
+        ) as exc:
             print(f"startup-budget: MEASUREMENT FAILED: {exc}", file=sys.stderr)
             return EXIT_MEASUREMENT_FAILED
     print(text, file=sys.stderr if code == EXIT_MEASUREMENT_FAILED else sys.stdout)

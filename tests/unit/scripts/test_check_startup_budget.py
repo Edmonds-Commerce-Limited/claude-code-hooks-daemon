@@ -366,7 +366,7 @@ def _commit(repo: Path, version: str, *, tag: str | None = None) -> str:
     package.mkdir(parents=True, exist_ok=True)
     (package / "__init__.py").write_text(f'MARKER = "{version}"\n', encoding="utf-8")
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", f"v{version}")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", f"v{version}")
     if tag:
         _git(repo, "tag", tag)
     return _git(repo, "rev-parse", "HEAD")
@@ -442,7 +442,9 @@ class TestBaselineCheckout:
 
     def _worktrees(self, repo: Path) -> list[str]:
         return [
-            line for line in _git(repo, "worktree", "list").splitlines() if "startup-baseline" in line
+            line
+            for line in _git(repo, "worktree", "list").splitlines()
+            if "startup-baseline" in line
         ]
 
     def test_the_checkout_holds_the_tags_source(

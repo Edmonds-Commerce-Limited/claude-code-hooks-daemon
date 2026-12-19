@@ -78,9 +78,11 @@ more than `baseline_margin_seconds`. The 2 s CPU line is reported but advisory (
 absolute becomes blocking again when #867 lands (v3.80.7). The gate refuses to measure above `max_load_per_core` (0.5:
 half a runnable task per core leaves the cores the probe uses unshared, where CPU time starts to inflate). It runs at
 release rather than per commit because a sample costs about a CPU-second, and it counts CPU seconds so that other
-agents' test runs do not flake it. A failing round is
-measured again and the check fails only if both rounds are over, so load noise passes and a real slowdown does not. The
-budget is raised only by a decision recorded here with the new measurement, never to make a failing release pass.
+agents' test runs do not flake it. A round in which the candidate is slower than the baseline by more than the margin is
+measured again (`attempts` rounds in all) and the check fails only if every round is, so load noise passes and a real
+slowdown does not. The baseline is the latest release tag merged into the candidate's HEAD, never the candidate's own
+tag; the margin and the absolute budget are raised only by a decision recorded here with the new measurement, never to
+make a failing release pass.
 
 ## Hot-path budget
 
