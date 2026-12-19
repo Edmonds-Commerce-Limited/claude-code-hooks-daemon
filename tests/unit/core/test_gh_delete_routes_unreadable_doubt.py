@@ -64,6 +64,22 @@ _ALIAS_DELETES = [
     "gh mm 5",
     "gh rr",
     'echo "it\'s"; gh mm 5',
+    "gh mm 5 > out.txt",
+    "gh rr 2>&1",
+    "gh sy > o",
+    "TOK=x gh rr",
+    "env gh rr",
+    "timeout 5 gh mm 5",
+    "timeout 5 gh rr",
+    "bash -c 'gh rr'",
+]
+
+_ALIAS_ALLOWS = [
+    "gh ok > o",
+    "timeout 5 gh ok",
+    "gh pr list | cat > o",
+    "gh issue list > o",
+    "gh api repos/o/r/pulls/1 --jq '.title' > o",
 ]
 
 
@@ -76,6 +92,8 @@ def alias_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "aliases:\n"
         "  mm: pr merge --delete-branch\n"
         "  rr: api -X DELETE repos/o/r/git/refs/heads/x\n"
+        "  sy: repo sync -f\n"
+        "  ok: pr list\n"
     )
     monkeypatch.setenv("GH_CONFIG_DIR", str(directory))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -84,6 +102,13 @@ def alias_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("command", _ALIAS_DELETES)
 def test_a_configured_alias_that_deletes_stays_a_delete(command: str, alias_config: None) -> None:
     assert names_a_gh_delete(command) is True
+
+
+@pytest.mark.parametrize("command", _ALIAS_ALLOWS)
+def test_a_harmless_alias_or_builtin_beside_a_redirect_is_no_delete(
+    command: str, alias_config: None
+) -> None:
+    assert names_a_gh_delete(command) is False
 
 
 @pytest.mark.parametrize("command", _NOT_DELETES)
