@@ -165,6 +165,25 @@ def _raw_commit(meta: PlansMeta, message: str) -> None:
     _git(meta.worktree, "commit", "--quiet", "--no-verify", "-m", message)
 
 
+class TestUpgradedIndexReadsOnlyItsOwnTable:
+    """PR #671 review: a later table in another section is not rows of the v3.79.0 table."""
+
+    def test_an_empty_table_before_a_later_section_table_is_removed(self) -> None:
+        later = "\n## Other\n\n| A | B |\n| - | - |\n| 1 | 2 |\n"
+        text = plans_meta._V1_INDEX_TEXT + later
+
+        upgraded, has_rows = plans_meta._upgraded_index(text)
+
+        assert not has_rows
+        assert plans_meta._V1_TABLE not in upgraded
+        assert upgraded.endswith(later)
+
+    def test_a_table_with_its_own_rows_is_kept(self) -> None:
+        text = plans_meta._V1_INDEX_TEXT + "| 00001 | Active | x |\n"
+
+        assert plans_meta._upgraded_index(text) == (text, True)
+
+
 class TestSeedUpgrade:
     """Review r1 risk 3: a branch seeded by v3.79.0 is upgraded, and every clone agrees."""
 

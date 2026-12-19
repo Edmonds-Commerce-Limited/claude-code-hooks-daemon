@@ -662,12 +662,19 @@ def mount(meta: PlansMeta) -> MountReport:
 
 
 def _upgraded_index(text: str) -> tuple[str, bool]:
-    """The index with an empty v3.79.0 table removed; True when a table with rows remains."""
+    """The index with an empty v3.79.0 table removed; True when a table with rows remains.
+
+    Only the table's own rows count: the scan stops at the next heading, so a later
+    table in another section is never read as rows of this one (PR #671 review).
+    """
     if _V1_TABLE not in text:
         return text, False
     before, after = text.split(_V1_TABLE, 1)
-    if any(line.startswith("|") for line in after.splitlines()):
-        return text, True
+    for line in after.splitlines():
+        if line.startswith("#"):
+            break
+        if line.startswith("|"):
+            return text, True
     return before + after, False
 
 
