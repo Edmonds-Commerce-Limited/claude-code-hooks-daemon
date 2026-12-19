@@ -1,7 +1,9 @@
 # Callout: the four branch tools give one verdict, and empty-tree commits at a branch top hold nothing
 
-**Plan**: 00666 (GitHub #802, #812, #224)
+**Plan**: 00666
 **Audience**: operators
+
+GitHub issues: #802, #812, #224.
 
 `branch-preflight`, `worktree-reap`, `delete-branch` (and every route through the one delete decision) and the commit list `branch-reject request` shows the reviewer now read a branch the same way, with three outcomes: merged, held elsewhere, remaining.
 
