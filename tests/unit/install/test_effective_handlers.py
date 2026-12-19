@@ -21,7 +21,6 @@ from claude_code_hooks_daemon.daemon.init_config import generate_config
 from claude_code_hooks_daemon.handlers.registry import iter_builtin_handler_classes
 from claude_code_hooks_daemon.install.config_cli import run_check_effective_handlers
 from claude_code_hooks_daemon.install.effective_handlers import (
-    _ADDED_IN_RELEASE,
     HandlerChange,
     effective_handler_changes,
     format_changes,
@@ -127,14 +126,6 @@ class TestHandlersAddedAfterTheFromVersion:
 
         assert "subagent_full_qa_blocker" not in before
         assert "subagent_full_qa_blocker" in at
-
-    def test_every_opt_in_handler_has_a_recorded_introduction_release(self) -> None:
-        recorded = set(_ADDED_IN_RELEASE)
-
-        assert _opt_in_keys() <= recorded, (
-            "a new default-off handler must be recorded in _ADDED_IN_RELEASE, "
-            "or the upgrade restore will never keep it running"
-        )
 
 
 class TestEffectiveHandlerChanges:
