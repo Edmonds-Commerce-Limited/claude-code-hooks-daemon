@@ -1,5 +1,7 @@
 """An unreadable command is a delete only when its text could carry a ref delete (#757, #851)."""
 
+from pathlib import Path
+
 import pytest
 
 from claude_code_hooks_daemon.core.gh_delete_routes import names_a_gh_delete
@@ -38,7 +40,50 @@ _DELETES = [
     'gh api --method DELETE "repos/o/r/git/refs/heads/$BRANCH"',
     "for b in $BRANCHES; do gh api -X DELETE repos/o/r/git/refs/heads/$b; done",
     "gh pr merge $N --delete-branch",
+    # A quoted `-d` flag.
+    'gh pr merge 5 "-d"',
+    "gh pr merge 5 '-d'",
+    'gh pr merge "$N" "-d"',
+    # Arguments the guard cannot see.
+    "xargs gh api < args.txt",
+    "cat args.txt | xargs gh api",
+    "xargs -a args.txt gh api",
+    "cat cmds.txt | xargs -L1 gh",
+    "gh $(cat args.txt)",
+    "gh `cat args.txt`",
+    # A variable endpoint or method anywhere, and -X inside an option cluster.
+    'gh api --hostname github.com "$EP" -iX "$M"',
+    'gh api --hostname github.com "$EP"',
+    'gh api --hostname github.com repos/o/r/git/refs/heads/x -iX "$M"',
+    # Triggers the earlier doubt path had.
+    "gh api -X POST repos/o/r/branches/main/rename -f new_name=x; echo \"it's\"",
+    "gh api -X PATCH repos/o/r/git/refs/heads/x -F force=true; echo \"it's\"",
 ]
+
+_ALIAS_DELETES = [
+    "gh mm 5",
+    "gh rr",
+    "echo \"it's\"; gh mm 5",
+]
+
+
+@pytest.fixture
+def alias_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A gh config directory whose aliases delete a branch."""
+    directory = tmp_path / "ghconfig"
+    directory.mkdir()
+    (directory / "config.yml").write_text(
+        "aliases:\n"
+        "  mm: pr merge --delete-branch\n"
+        "  rr: api -X DELETE repos/o/r/git/refs/heads/x\n"
+    )
+    monkeypatch.setenv("GH_CONFIG_DIR", str(directory))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
+@pytest.mark.parametrize("command", _ALIAS_DELETES)
+def test_a_configured_alias_that_deletes_stays_a_delete(command: str, alias_config: None) -> None:
+    assert names_a_gh_delete(command) is True
 
 
 @pytest.mark.parametrize("command", _NOT_DELETES)
