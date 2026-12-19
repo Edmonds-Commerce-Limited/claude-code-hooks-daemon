@@ -8,6 +8,7 @@ has nothing to move byte-identical.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -65,7 +66,26 @@ def test_a_changed_config_keeps_its_original_beside_it(tmp_path: Path) -> None:
 
     backups = [p for p in tmp_path.iterdir() if p != config]
     assert len(backups) == 1
+    assert re.fullmatch(r"hooks-daemon\.yaml\.backup-\d{8}-\d{6}(-\d+)?", backups[0].name)
     assert backups[0].read_text(encoding="utf-8") == _WITH_RELOCATABLE
+
+
+def test_a_second_relocation_does_not_overwrite_the_first_copy(tmp_path: Path) -> None:
+    config = tmp_path / "hooks-daemon.yaml"
+    config.write_text(_WITH_RELOCATABLE, encoding="utf-8")
+    relocate_handler_keys_in_file(config)
+    again = yaml.safe_load(config.read_text(encoding="utf-8"))
+    again["handlers"]["stop"] = {"dismissive_language_detector": {"enabled": True}}
+    second_original = "# a second commented original\n" + yaml.safe_dump(again, sort_keys=False)
+    config.write_text(second_original, encoding="utf-8")
+
+    relocate_handler_keys_in_file(config)
+
+    contents = sorted(p.read_text(encoding="utf-8") for p in tmp_path.iterdir() if p != config)
+    assert len(contents) == 2
+    assert _WITH_RELOCATABLE in contents
+    assert second_original in contents
+    assert "# my own comment" in _WITH_RELOCATABLE
 
 
 def test_a_config_with_nothing_to_move_leaves_no_new_file(tmp_path: Path) -> None:

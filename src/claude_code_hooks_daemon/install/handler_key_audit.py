@@ -28,6 +28,7 @@ from __future__ import annotations
 import copy
 import shutil
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -447,8 +448,21 @@ def applied_relocations(before: dict[str, Any], after: dict[str, Any]) -> list[H
     return applied
 
 
-#: Appended to the config's file name for the copy kept when a relocation rewrites it.
-RELOCATION_BACKUP_SUFFIX: Final[str] = ".pre-relocation"
+def _unused_backup_path(config_path: Path) -> Path:
+    """``<config>.backup-<YYYYmmdd-HHMMSS>``, the upgrade's backup naming.
+
+    ``scripts/install/config_preserve.sh`` ``backup_config`` writes the same
+    name. A name that already exists (two runs in one second) is never reused:
+    a ``-<n>`` counter is added, so an earlier copy of the commented original
+    is never overwritten.
+    """
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = config_path.with_name(f"{config_path.name}.backup-{stamp}")
+    counter = 1
+    while candidate.exists():
+        candidate = config_path.with_name(f"{config_path.name}.backup-{stamp}-{counter}")
+        counter += 1
+    return candidate
 
 
 def relocate_handler_keys_in_file(config_path: Path) -> list[HandlerKeyMigration]:
@@ -459,7 +473,8 @@ def relocate_handler_keys_in_file(config_path: Path) -> list[HandlerKeyMigration
     keeps its comments and layout byte for byte; a config with something to
     move is re-serialised with every other key and value unchanged (comments
     are not kept in that case). Before that rewrite the original is copied to
-    ``<config>.pre-relocation``; a file left untouched gets no copy.
+    ``<config>.backup-<timestamp>`` (never overwriting an earlier copy); a
+    file left untouched gets no copy.
 
     Args:
         config_path: The project's ``hooks-daemon.yaml``.
@@ -478,9 +493,7 @@ def relocate_handler_keys_in_file(config_path: Path) -> list[HandlerKeyMigration
     if not records:
         return records
     text = yaml.safe_dump(migrated, sort_keys=False, default_flow_style=False)
-    shutil.copy2(
-        config_path, config_path.with_name(f"{config_path.name}{RELOCATION_BACKUP_SUFFIX}")
-    )
+    shutil.copy2(config_path, _unused_backup_path(config_path))
     temp = config_path.with_name(f".{config_path.name}.relocate")
     temp.write_text(text, encoding="utf-8")
     temp.chmod(config_path.stat().st_mode & 0o7777)
