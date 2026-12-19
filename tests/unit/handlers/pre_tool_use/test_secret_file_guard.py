@@ -3295,6 +3295,40 @@ class TestCodeModeReplScript:
         assert not handler.matches(_repl(code))
         assert handler.handle(_repl(code)).decision == Decision.ALLOW
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "const m = await $`bin/hooks-daemon secret-meta .vault-pass`.text();",
+            "await tools.Bash({command: 'bin/hooks-daemon secret-meta /proj/.vault-pass'});",
+            "await tools.Read({file_path: '/proj/.vault-pass'})",
+        ],
+    )
+    def test_an_inner_call_is_left_to_its_own_route(self, code: str) -> None:
+        """PR #924 review: `$` and `tools.*` calls fire their own PreToolUse, with its exemptions."""
+        assert not _handler().matches(_repl(code))
+
+    def test_the_bash_route_itself_allows_the_secret_meta_call(self) -> None:
+        """The parity the REPL route keeps: the same command is allowed on Bash."""
+        hook_input = _hook_input("Bash", {"command": "bin/hooks-daemon secret-meta .vault-pass"})
+
+        assert not _handler().matches(hook_input)
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "await $`echo ${await file('/proj/.vault-pass').text()}`",
+            "await tools.Bash({command: 'echo ' + await file('.vault-pass').text()})",
+            "await file('/proj/.vault\\x2dpass').text()",
+            "await file('/proj/.vault\\u002dpass').text()",
+            "const p = '.vault\\u{2d}pass';",
+        ],
+    )
+    def test_a_read_inside_an_inner_call_or_behind_an_escape_is_denied(self, code: str) -> None:
+        result = _handler().handle(_repl(code))
+
+        assert result.decision == Decision.DENY
+        assert result.rule == RuleID.SECRET_READ
+
     @pytest.mark.parametrize("code", [None, 42, ["file('.vault-pass')"], {"x": 1}])
     def test_a_script_field_that_is_not_text_is_not_judged(self, code: object) -> None:
         assert not _handler().matches(_repl(code))

@@ -2356,9 +2356,11 @@ still denied. `Glob` is never blocked — presence is the feature.
 
 **Code Mode:** a REPL script's own file API reads with no `Read` event, so the
 guard judges the script text (`PreToolUse:REPL`) before it runs. A protected
-path written literally in the script is denied under R-SECRET-READ. A path the
-script builds at run time is not judged. With Code Mode requested,
-`secret_file_hygiene_checker` says so at every new session.
+path written literally in the script (string escapes decoded) is denied under
+R-SECRET-READ. A path computed at run time (variables, function results) is
+not judged. The script's `$` and `tools.*` calls are left to their own
+PreToolUse, so `secret-meta` works from a script as it does in Bash. With Code
+Mode requested, `secret_file_hygiene_checker` says so at every new session.
 
 Two sanctioned routes remain: the `hooks-daemon secret-meta <path>` CLI
 (existence, bucketed size, mtime, permissions with a `chmod 600` hygiene
@@ -2507,11 +2509,12 @@ content (`cat`, `head`, `tail`, `less`, `more`,
 interpreter one-liner) mentioning such a path. A `Grep` rooted at a
 DIRECTORY gets the same bounded protected-name walk as `secret_file_guard`.
 
-**Code Mode:** a main-thread REPL script (`PreToolUse:REPL`) that names such a
-path literally is denied, because the REPL's file API reads with no `Read`
-event. A path built at run time is not judged, and a subagent's script is not
-judged by its text (it cannot tell the quarantine subagent writing its own
-artefact from a read).
+**Code Mode:** the REPL's file API reads with no `Read` event, so a REPL
+script (`PreToolUse:REPL`) whose read call (`file(...)`, `readFileSync(...)`)
+names such a path literally is denied in any context, while `write()`/`edit()`
+stay allowed for the quarantine subagent. A main-thread script naming one
+literally anywhere is denied too. A path computed at run time (variables,
+function results) is not judged.
 
 Writing/creating the artefact is deliberately ALLOWED — the subagent authors
 it — so `Write` is never checked, and a Bash command that AUTHORS the path

@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.utils import (
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
+from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.command_evasion import compile_command_name_pattern
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
@@ -134,8 +135,8 @@ _FIELD_COMMAND: Final[str] = "command"
 _FIELD_CODE: Final[str] = "code"
 _REPL_CAUSE: Final[str] = (
     "Code Mode: this script names a quarantined artefact in its text. A Code Mode "
-    "script's own file API reads with no Read event of its own, so a main-thread script "
-    "is judged by its text, as a Read of that path is."
+    "script's own file API reads with no Read event of its own, so the script is judged "
+    "by its text, as a Read of that path is."
 )
 
 _PATH_FIELD_BY_TOOL: Final[dict[str, str]] = {
@@ -358,26 +359,36 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
     def _repl_mention(
         hook_input: dict[str, Any], tool_input: dict[str, Any], patterns: tuple[str, ...]
     ) -> str | None:
-        """The quarantine glob a main-thread Code Mode script names literally, or None (GitHub #913).
+        """The quarantine glob a Code Mode script reads by a literal path, or None (GitHub #913).
 
         Code Mode's own file API reads with no PreToolUse:Read event; the daemon
         sees only PreToolUse:REPL, with the JavaScript in ``tool_input.code``.
-        The text cannot tell a read from the quarantine subagent writing its own
-        artefact, so only the main thread's script is judged: that is the context
-        the boundary keeps the DETAIL out of. A path built at run time is not in
-        the text and is not judged.
+        Every script's read calls (``file(...)``, ``readFileSync(...)``) are
+        judged like a Read of their literal argument; ``write()``/``edit()`` are
+        not reads, so the quarantine subagent still writes its own artefact. A
+        main-thread script, the context the boundary keeps the DETAIL out of, is
+        also judged on any literal mention, its inner ``$``/``tools.*`` calls left
+        to their own PreToolUse. A path computed at run time (variables, function
+        results) is not in the text and is not judged.
         """
-        if acts_as_subagent(hook_input):
-            return None
         code = tool_input.get(_FIELD_CODE)
         if not isinstance(code, str) or not code:
             return None
+        for literal in read_call_literals(code):
+            for pattern in patterns:
+                if sfm.path_is_protected(literal, (pattern,)):
+                    return pattern
+        if acts_as_subagent(hook_input):
+            return None
         raw_cwd = hook_input.get(HookInputField.CWD)
         cwd = raw_cwd if isinstance(raw_cwd, str) else None
-        mention = sfm.find_protected_mention_detail(
-            code.replace("${", "$ {"), patterns, cwd=cwd, context="content"
-        )
-        return None if mention is None else mention[0]
+        for view in script_scan_views(code):
+            mention = sfm.find_protected_mention_detail(
+                view.replace("${", "$ {"), patterns, cwd=cwd, context="content"
+            )
+            if mention is not None:
+                return mention[0]
+        return None
 
     def _grep_target_pattern(self, path: str, patterns: tuple[str, ...]) -> str | None:
         """The quarantine glob one Grep target reaches (by name, or as a directory), else None."""
@@ -517,11 +528,14 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             "`add -p`) are `flaggable_content_channel_guard`'s job.\n\n"
             "**Code Mode: a REPL script's own file reads are judged by the "
             "script's text only.** The REPL's file API reads with no `Read` "
-            "event, so a main-thread script (`PreToolUse:REPL`) that names a "
-            "quarantined artefact literally is denied, as a `Read` of it is. "
-            "A path the script builds at run time is NOT judged. A subagent's "
-            "script is not judged by its text, because the text cannot tell "
-            "the quarantine subagent writing its own artefact from a read.\n\n"
+            "event, so the script (`PreToolUse:REPL`) is judged before it runs: "
+            "a read call (`file(...)`, `readFileSync(...)`) whose literal "
+            "argument is a quarantined artefact is denied, as a `Read` of it "
+            "is, in any context; `write()`/`edit()` stay allowed, so the "
+            "quarantine subagent still writes its own artefact. A main-thread "
+            "script naming one literally anywhere is denied too. A path "
+            "computed at run time (variables, function results) is NOT "
+            "judged.\n\n"
             "**Configure** via `handlers.pre_tool_use."
             "quarantine_artefact_read_guard.options`: "
             "`quarantine_artefact_globs` (additive onto the seed by "

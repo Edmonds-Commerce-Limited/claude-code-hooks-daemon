@@ -1154,6 +1154,48 @@ class TestCodeModeReplScript:
 
         assert handler.matches(payload) is False
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "await file('/p/topic-opus-security-DETAIL.md').text()",
+            "await file('/p/topic-opus-security-DETAIL.md').json()",
+            "require('fs').readFileSync('/p/topic-opus-security-DETAIL.md', 'utf8')",
+            "await file(`${dir}/topic-opus-security-DETAIL.md`).lines()",
+        ],
+    )
+    def test_a_subagent_script_reading_a_detail_artefact_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, code: str
+    ) -> None:
+        """PR #924 review: parity with Read and `cat`, which a subagent is denied too."""
+        payload = _hook_input(ToolName.REPL, {"code": code}, Path("/p"))
+        payload["agent_id"] = "a0123456789abcdef"
+
+        assert handler.matches(payload) is True
+        assert handler.handle(payload).decision == Decision.DENY
+
+    def test_a_main_thread_inner_bash_call_is_left_to_the_bash_route(
+        self, handler: QuarantineArtefactReadGuardHandler
+    ) -> None:
+        """The inner call fires its own PreToolUse:Bash, judged there."""
+        payload = _hook_input(
+            ToolName.REPL,
+            {"code": "await $`git add /p/topic-opus-security-DETAIL.md`"},
+            Path("/p"),
+        )
+
+        assert handler.matches(payload) is False
+
+    def test_an_escaped_name_is_decoded_before_the_scan(
+        self, handler: QuarantineArtefactReadGuardHandler
+    ) -> None:
+        payload = _hook_input(
+            ToolName.REPL,
+            {"code": "const d = 'topic-opus-security\\x2dDETAIL.md';"},
+            Path("/p"),
+        )
+
+        assert handler.matches(payload) is True
+
     @pytest.mark.parametrize("code", [None, 7, ["topic-opus-security-DETAIL.md"]])
     def test_a_script_field_that_is_not_text_is_not_judged(
         self, handler: QuarantineArtefactReadGuardHandler, code: object

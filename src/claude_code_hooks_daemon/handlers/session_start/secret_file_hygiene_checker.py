@@ -151,8 +151,8 @@ _CODE_MODE_WARNING: Final[str] = (
     "⚠️  SECRET FILES UNDER Code Mode: a REPL script's own file reads are NOT seen by the Read-side guards. "
     "The REPL's file API reads with no Read event, so secret_file_guard (and "
     "quarantine_artefact_read_guard, where enabled) judge such a read only by the script's "
-    "text: a protected path written literally in the script is denied, but a path the script "
-    "builds at run time is not judged. The script's Bash, Read, Write and Edit calls are "
+    "text: a protected path written literally in the script is denied, but a path computed "
+    "at run time (variables, function results) is not judged. The script's Bash, Read, Write and Edit calls are "
     "judged as usual."
 )
 
@@ -587,7 +587,8 @@ class SecretFileHygieneCheckerHandler(SessionStartHandlerBase):
             "**With Code Mode requested** (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`) "
             "every new session is also told that a REPL script's own file reads "
             "fire no Read event: the guards judge such a read only by the "
-            "script's text, so a path the script builds at run time is not judged."
+            "script's text, so a path computed at run time (variables, function "
+            "results) is not judged."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

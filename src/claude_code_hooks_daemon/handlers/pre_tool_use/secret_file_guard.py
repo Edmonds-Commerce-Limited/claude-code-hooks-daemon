@@ -88,6 +88,7 @@ from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
@@ -546,7 +547,8 @@ _REPL_LANGUAGE_PATH: Final[str] = "code-mode-script.js"
 _REPL_CAUSE: Final[str] = (
     "Code Mode: this script names a protected path in its text. A Code Mode script's own "
     "file API reads with no Read event of its own, so the script is judged by its text, "
-    "as a Read of that path is. A path the script builds at run time is not judged."
+    "as a Read of that path is. A path computed at run time (variables, function results) "
+    "is not judged."
 )
 
 _FIELD_FILE_PATH: Final[str] = "file_path"
@@ -2556,14 +2558,32 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         before it runs, is the only hook that sees the read. The script is
         authored source, so it is scanned like a written ``.js`` file: the
         literal scan, then the arguments of a known shell-executing call as
-        shell text. A path the script computes at run time is not in its text
-        and is not judged; the guidance says so. No encrypted-at-rest exemption:
-        the file is read when the script runs, and nothing checks it then.
+        shell text. A path the script computes at run time (variables, function
+        results) is not in its text and is not judged; the guidance says so. No
+        encrypted-at-rest exemption: the file is read when the script runs, and
+        nothing checks it then.
+
+        The text of a ``$`...``` or ``tools.*(...)`` call is left out: it fires
+        its own PreToolUse and is judged there, with that route's exemptions
+        (``secret-meta`` among them). String escapes are decoded first, and the
+        literal argument of every read call is judged as a Read of that path,
+        wherever it sits (see :mod:`~claude_code_hooks_daemon.utils.code_mode_script`).
         """
         code = tool_input.get(_FIELD_CODE) if isinstance(tool_input, dict) else None
         if not isinstance(code, str) or not code:
             return None
-        return self._authored_text_mention(_REPL_LANGUAGE_PATH, code, "content", patterns, cwd)
+        for view in script_scan_views(code):
+            found = self._authored_text_mention(_REPL_LANGUAGE_PATH, view, "content", patterns, cwd)
+            if found is not None:
+                return found
+        for literal in read_call_literals(code):
+            protecting = sfm.protecting_pattern(literal, patterns)
+            placed = sfm.resolve_against_cwd(literal, cwd) if literal else None
+            if protecting is None and placed is not None and placed != literal:
+                protecting = sfm.protecting_pattern(placed, patterns)
+            if protecting is not None:
+                return (protecting, literal)
+        return None
 
     def _authored_text_mention(
         self,
@@ -2835,11 +2855,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "**Code Mode: a REPL script's own file reads are judged by the "
             "script's text only.** The REPL's file API reads with no `Read` "
             "event, so the guard judges the script (`PreToolUse:REPL`) before "
-            "it runs: a protected path written literally in it is denied under "
-            "R-SECRET-READ, as a `Read` of that path is. A path the script "
-            "builds at run time (joined, decoded or read from elsewhere) is NOT "
-            "judged. The script's `Bash`, `Read`, `Write` and `Edit` calls are "
-            "judged as usual.\n\n"
+            "it runs: a protected path written literally in it (string escapes "
+            "decoded) is denied under R-SECRET-READ, as a `Read` of that path "
+            "is. A path computed at run time (variables, function results) is "
+            "NOT judged. The script's own Bash calls (the `$` tag) and "
+            "`tools.*(...)` calls are left out of that scan: each fires its own "
+            "PreToolUse and is judged there as usual, so running "
+            "`hooks-daemon secret-meta <path>` from a script works as it does "
+            "in Bash.\n\n"
             "**What the guard could not judge is ALLOWED, with a loud "
             "advisory — never denied** (the owner's ruling). A cap or the scan "
             "deadline reached, an unresolved variable, a command it cannot "
