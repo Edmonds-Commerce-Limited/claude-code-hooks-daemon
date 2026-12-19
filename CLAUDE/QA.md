@@ -203,6 +203,46 @@ pull request instead ([development/RELEASING.md](development/RELEASING.md),
 Step 8). The everyday merge needs none of it: a green targeted run on
 the branch or the combined head is enough.
 
+#### CI is batched, not run per ticket
+
+Owner rule, 2026-12-09: running CI once per ticket clogs it quickly. A ticket is
+checked by local QA on its own branch. Ready tickets are merged into one
+release or batch branch, and that branch goes through CI once, as a whole.
+
+The project handler `ci_batching_guard` (Plan 00653) enforces this on
+`gh pr create`. It has two levels of strictness, chosen by `mode:` in
+`.claude/project-handlers/pre_tool_use/ci_batching_guard.settings.yaml`:
+
+- **conditional** (the default): a pull request to `main` from a branch outside
+  `batch/*` and `release/*` is denied while another non-release pull request
+  already has CI queued or running.
+- **unconditional**: every pull request to `main` from outside `batch/*` and
+  `release/*` is denied, whatever CI is doing.
+
+Owner ruling, 2026-12-16: the project runs at **conditional**, the default;
+**unconditional** stays available for a project that wants it. Either way, a
+genuine hotfix can append `# ci-urgent: <specific reason>` to the
+command; the command is then allowed and logged.
+
+Only queued, in-progress and pending checks count as CI being busy; a check
+left `EXPECTED`, `WAITING` or `REQUESTED` on an abandoned pull request does not.
+A check `QUEUED` for more than **one hour** (`QUEUED_STALE_SECONDS`, 3600)
+stops counting too: no runner is taking it, so it is a stuck queue, not CI
+about to run. gh often gives a queued check a zero start time and no creation
+time, so the wait is read from the check's `startedAt`, else its `createdAt`,
+else the pull request's last update (`updatedAt`; a later comment or push only
+makes the check count longer). With none of the three readable, it still counts.
+
+A pull request that changes only markdown (a plan-only or docs-only change) is
+never denied, in either mode: CI runs only its narrow docs tier for it. The
+guard decides this with the workflow's own classifier,
+`scripts/ci/classify_changes.py`, over `git diff origin/main...<head>`, so the
+guard and CI cannot disagree. When that diff cannot be read, the pull request
+is judged as any other.
+An invalid settings file fails **open**: the guard runs `conditional`, logs a
+warning, and every command it judges carries a notice naming the file, so a
+typo cannot deny every ticket pull request.
+
 The coordinator, never a sub-agent:
 
 1. Creates ONE integration branch and worktree from current `main`. In an
