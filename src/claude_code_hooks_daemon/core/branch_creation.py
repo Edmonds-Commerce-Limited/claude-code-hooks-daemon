@@ -749,7 +749,7 @@ def _empty_topped_refnames(
     Offline: the targets are the remote-tracking and local refs already listed. The range
     is walked only for a tip that is itself empty (:func:`empty_started_bases`). A local branch
     still inside the unstarted grace is open work about to start, not held here
-    (:func:`empty_started_bases`).
+    (:func:`_young_empty_started`).
     """
     targets = [*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)]
     if not targets:

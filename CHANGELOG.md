@@ -33,6 +33,7 @@ _Patch release: an upgrade from an old version no longer switches on handlers th
 - The upgrade relocates moved handler keys when there is no previous default config to diff against and on a rerun, backing up the config first when it rewrites it (Addresses #896).
 - R-GIT-PUSH-DELETE-REMOTE refuses a `gh` command it cannot parse only when the text could carry a delete or a ref move (Addresses #757, #851).
 - Human approvals accept a `teamchat verify` record with keys beyond the 13 the daemon reads; every key it reads is still required and type-checked (Addresses #906).
+- The Code Mode script reader treats a `/` after a keyword (`return`, `typeof`, `case` and the like) as the start of a regular expression. It read it as division, so a quote inside such a regex made the whole script unreadable, and an inner `$` call in it (`hooks-daemon secret-meta` included) was denied (release review finding).
 
 ## [3.80.6] - 2026-12-19
 
