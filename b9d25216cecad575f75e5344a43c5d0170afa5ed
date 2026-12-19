@@ -1,0 +1,4 @@
+Kept-Reason: merged in PR 878 (9f3e704bf); worktree-reap keeps fix-848 because it holds 74 untracked paths (caches, venv bootstrap logs); it goes when the scratch sweep or the merged-worktree disposal clears them
+Kept-Branch: fix/848-ssh-behind-wrapper
+Kept-By: dev
+Kept-At: 2026-12-19T00:52:30Z
