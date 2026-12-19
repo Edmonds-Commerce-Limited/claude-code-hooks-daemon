@@ -40,9 +40,11 @@ will be away. It is one line of its own:
 /release grant minor accept-wip until 2026-12-13T23:59Z
 ```
 
-The full form is `/release grant <minor|patch>[,...] [accept-wip] until YYYY-MM-DDTHH:MMZ [uses N]`: `uses` defaults to 1 (at most 10), the expiry is
-UTC and at most 7 days after the message, and `major`, explicit versions and
-`hotfix` are never grantable. A misspelt bump, mode or keyword refuses the
+The full form is `/release grant <minor|patch>[,...] [accept-wip] until <YYYY-MM-DDTHH:MMZ|withdrawn> [uses <N|unlimited>]`: `uses` defaults to 1 (at most 10), a dated
+expiry is UTC with no cap on how far ahead it may be, `until withdrawn` lasts
+until the owner withdraws it, `uses unlimited` is accepted only with
+`until withdrawn`, and `major`, explicit versions and `hotfix` are never
+grantable. A misspelt bump, mode or keyword refuses the
 whole grant, naming the accepted spellings; prose ("go ahead this weekend")
 grants nothing. Each release under it names itself:
 `release-authorise --teamchat <grant-event-id> --team <team> --args minor accept-wip`, which re-verifies the grant message, checks the args against its
@@ -51,6 +53,17 @@ file (`authorised_by: teamchat:<grant-event-id>`, window ending at the sooner
 of 24 hours and the grant's expiry). **A use is spent only when Stage 0 passes**
 (the consume below records it in `untracked/release-grant-uses.jsonl`), so an
 attempt that stops before then can be retried under the same grant.
+
+**The owner withdraws** every earlier approval, grants included, with a
+`/release withdraw` line of its own (#768). An agent that receives one runs the
+same `release-authorise --teamchat <event-id> --team <team>` it runs for any
+`/release` message: the command verifies the sender is a human, records the
+withdraw in `untracked/release-withdrawals.jsonl` and exits 0 with "Recorded the
+/release withdraw" (`--json` prints the record with `withdrawn: true`); it
+prints no invocation line, because a withdraw starts nothing. From then on any
+approval whose message was sent at or before the withdraw is refused, at
+`release-authorise` and again at the Stage 0 consume. An unreadable or corrupt
+withdrawals file refuses every approval rather than assuming none were withdrawn.
 
 The state file records which route started the release as `authorised_by`:
 `terminal` or `teamchat:<event-id>`. `invoke.sh` decides it and prints
