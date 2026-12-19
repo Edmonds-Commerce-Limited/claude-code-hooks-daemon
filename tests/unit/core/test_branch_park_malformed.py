@@ -7,6 +7,7 @@ least as strict as a branch with no record at all.
 from __future__ import annotations
 
 import subprocess
+import uuid
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,14 @@ from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, judge_stop
 
 SESSION = "sess-1"
+
+
+def _work_commit(repo: Path, message: str) -> None:
+    """A commit that changes a file: real work, not an empty-tree commit."""
+    name = f"work-{uuid.uuid4().hex}.txt"
+    (repo / name).write_text(message, encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", message)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -50,7 +59,7 @@ def repo(tmp_path: Path) -> Path:
 def _malformed_park(repo: Path, name: str) -> str:
     """An unpushed branch whose park record has an unparsable ``ParkedAt``."""
     _git(repo, "checkout", "-q", "-b", name)
-    _git(repo, "commit", "-q", "--allow-empty", "-m", f"work on {name}")
+    _work_commit(repo, f"work on {name}")
     tip = _git(repo, "rev-parse", name)
     _git(repo, "checkout", "-q", "main")
     _git(repo, "config", f"branch.{name}.hooksDaemonParked", tip)

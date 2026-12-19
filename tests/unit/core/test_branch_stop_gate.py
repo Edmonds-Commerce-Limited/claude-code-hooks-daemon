@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.utils.work_queue import (
     add_record,
     update_record,
 )
+from tests.support.git_fixtures import content_tree
 
 SESSION = "sess-1"
 AGENT = "agent-1"
@@ -67,7 +68,7 @@ def untracked(tmp_path: Path) -> Path:
 
 def _unpushed_branch(repo: Path, name: str, agent: str = "") -> None:
     _git(repo, "branch", name, "main")
-    tree = _git(repo, "rev-parse", f"{name}^{{tree}}").strip()
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{name}^{{tree}}").strip())
     parent = _git(repo, "rev-parse", name).strip()
     tip = _git(repo, "commit-tree", tree, "-p", parent, "-m", "work").strip()
     _git(repo, "update-ref", f"refs/heads/{name}", tip)

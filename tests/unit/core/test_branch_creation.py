@@ -35,6 +35,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
 )
 from claude_code_hooks_daemon.core.branch_sweep import effective_wip_cap
 from tests.conftest import HERMETIC_GIT_EMAIL
+from tests.support.git_fixtures import content_tree
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -57,7 +58,7 @@ def repo(tmp_path: Path) -> Path:
 def _branch(repo: Path, name: str, *, own_commit: bool = True) -> None:
     _git(repo, "branch", name, "main")
     if own_commit:
-        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        tree = content_tree(repo, _git(repo, "rev-parse", "main^{tree}").strip())
         sha = _git(repo, "commit-tree", tree, "-p", "main", "-m", name).strip()
         _git(repo, "update-ref", f"refs/heads/{name}", sha)
 
@@ -129,7 +130,7 @@ class TestCap:
 
     def test_remote_only_branch_counts(self, repo: Path) -> None:
         _branch(repo, "one")
-        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        tree = content_tree(repo, _git(repo, "rev-parse", "main^{tree}").strip())
         sha = _git(repo, "commit-tree", tree, "-p", "main", "-m", "r").strip()
         _git(repo, "update-ref", "refs/remotes/origin/remote-only", sha)
         assert creation_verdict(repo, _config(cap=2), "fresh").decision == "deny"
@@ -327,7 +328,7 @@ class TestDormancy:
         assert verdict.lines == ()
 
     def test_wip_creation_grace_never_lifts_a_full_parked_pool(self, repo: Path) -> None:
-        tree = _git(repo, "rev-parse", "main^{tree}").strip()
+        tree = content_tree(repo, _git(repo, "rev-parse", "main^{tree}").strip())
         for name in ("park-a", "park-b", "park-c"):
             message = f"{name}\n\nParked-Reason: waiting\nParked-By: t"
             work = _git(repo, "commit-tree", tree, "-p", "main", "-m", f"{name} work").strip()

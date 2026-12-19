@@ -72,7 +72,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_covers_tip,
     park_expired,
     read_park_records,
-    walk_park_range,
+    walk_range,
 )
 from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
 from claude_code_hooks_daemon.core.branch_reflog import (
@@ -109,7 +109,7 @@ CACHE_RELATIVE_PATH = Path("untracked/branch-inventory/cache.json")
 #: Containment never counts tags; a version-2 entry may hold a tag's vouch. Version 5:
 #: a park commit must carry the park writer's exact message (Plan 00617). Version 6:
 #: the net change sees a submodule pointer git was told to ignore (Plan 00594).
-_CACHE_VERSION = 6
+_CACHE_VERSION = 7
 
 _SECONDS_PER_DAY = 86_400
 _REFS = "refs/"
@@ -183,10 +183,6 @@ class BranchState(StrEnum):
     MERGED_DEFAULT = "merged"
     MERGED_LINE = "merged-into-line"
     PATCH_EQUIVALENT = "patch-equivalent"
-    #: A park marker (an empty ``Parked-*`` commit) over work the default already holds:
-    #: nothing is unique but the marker. It is not an ancestor of the default, so it is
-    #: open work: it counts toward the open cap and no route deletes it.
-    PARK_CARRIED = "park-carried"
     #: The remote-tracking default holds the branch's whole net change (a squash, or
     #: the same bytes reaching it another way). Proved only by an inventory built with
     #: ``prove_content`` (``branch-sweep --clean``); every other pass calls it LIVE.
@@ -205,8 +201,7 @@ _DONE_RANK = {
     BranchState.MERGED_DEFAULT: 0,
     BranchState.MERGED_LINE: 1,
     BranchState.PATCH_EQUIVALENT: 2,
-    BranchState.PARK_CARRIED: 3,
-    BranchState.CONTENT_PRESERVED: 4,
+    BranchState.CONTENT_PRESERVED: 3,
 }
 
 
@@ -226,7 +221,6 @@ _POOL_OF_STATE = {
     # the open cap and no route deletes it.
     BranchState.PATCH_EQUIVALENT: Pool.OPEN,
     BranchState.CONTENT_PRESERVED: Pool.OPEN,
-    BranchState.PARK_CARRIED: Pool.OPEN,
     BranchState.PARKED: Pool.PARKED,
     BranchState.LIVE: Pool.OPEN,
     BranchState.DORMANT: Pool.OPEN,
@@ -240,16 +234,13 @@ def pool_of(state: BranchState) -> Pool | None:
     return _POOL_OF_STATE.get(state)
 
 
-def pool_for_ref(*, merged: bool, park_carried: bool, parked: bool) -> Pool | None:
+def pool_for_ref(*, merged: bool, parked: bool) -> Pool | None:
     """The pool of one ref from its facts: the rule the creation guard and the sweep share.
 
-    A park marker over work the default holds is open work (it is not an ancestor); a
-    ref the default holds is MERGED; a park trailer on a tip nothing else holds is
-    PARKED; anything else is open work. :func:`pool_of` is this rule applied to a
-    state, and a test pins the two together.
+    A ref the default holds (empty-tree commits at its top set aside) is MERGED; a park
+    trailer on a tip nothing else holds is PARKED; anything else is open work.
+    :func:`pool_of` is this rule applied to a state, and a test pins the two together.
     """
-    if park_carried:
-        return Pool.OPEN
     if merged:
         return Pool.MERGED
     return Pool.PARKED if parked else Pool.OPEN
@@ -328,7 +319,7 @@ class BranchRecord:
     author: str | None = None
     author_email: str | None = None
     #: The done state a FOREIGN branch was proven in (any ``_DONE_RANK`` state:
-    #: merged, merged-into-line, patch-equivalent, park-carried, or content-preserved
+    #: merged, merged-into-line, patch-equivalent, or content-preserved
     #: when built with ``prove_content``), so ``--clean --remote`` can still delete
     #: it, gated by the live remote-delete proof: proof matters more than ownership.
     proof_state: BranchState | None = None
@@ -398,14 +389,12 @@ _Row = _RefRow | _BadRow
 
 @dataclass(frozen=True)
 class _PairFacts:
-    """Step-5 facts for one ``(tip, target)`` pair, park commits excluded."""
+    """Step-5 facts for one ``(tip, target)`` pair, the empty-tree run at the tip excluded."""
 
     ahead: int
     unique: int
     merges: int
     lines: int | None
-    #: Park commits in the range (they are not in ``ahead``).
-    parks: int = 0
 
 
 @dataclass
@@ -679,14 +668,12 @@ def _pair_facts(
 
     None on any git failure; :class:`HistoryNotFetched` when a shallow clone lacks the fork point.
     """
-    walked = walk_park_range(repo, target, tip, timeout=_GIT_TIMEOUT)
+    walked = walk_range(repo, target, tip, timeout=_GIT_TIMEOUT)
     if walked is None:
         return None
-    ahead = len(walked.commits) - len(walked.parks)
+    ahead = walked.commits - len(walked.top.dropped)
     if ahead == 0:
-        return _PairFacts(
-            ahead=0, unique=0, merges=0, lines=0 if want_lines else None, parks=len(walked.parks)
-        )
+        return _PairFacts(ahead=0, unique=0, merges=0, lines=0 if want_lines else None)
     if _has_no_merge_base(repo, target, tip):
         # Nothing is shared with the target, so nothing in the tip can be a patch the
         # target already holds: git cherry would compare against the target's whole
@@ -696,9 +683,7 @@ def _pair_facts(
         lines = _empty_tree_lines(repo, tip) if want_lines else None
         if want_lines and lines is None:
             return None
-        return _PairFacts(
-            ahead=ahead, unique=ahead, merges=walked.merges, lines=lines, parks=len(walked.parks)
-        )
+        return _PairFacts(ahead=ahead, unique=ahead, merges=walked.merges, lines=lines)
     unique = branch_safety.cherry_unique_shas(repo, target, tip, timeout=_GIT_TIMEOUT)
     if unique is None:
         return None
@@ -707,10 +692,9 @@ def _pair_facts(
         return None
     return _PairFacts(
         ahead=ahead,
-        unique=len(set(unique) - walked.parks),
+        unique=len(set(unique) - set(walked.top.dropped)),
         merges=walked.merges,
         lines=lines,
-        parks=len(walked.parks),
     )
 
 
@@ -931,10 +915,7 @@ def _facts_from_cache(entry: dict[str, Any] | None) -> _PairFacts | None:
         return None
     if lines is not None and not isinstance(lines, int):
         return None
-    parks = entry.get("parks")
-    if not isinstance(parks, int):
-        return None
-    return _PairFacts(ahead=ahead, unique=unique, merges=merges, lines=lines, parks=parks)
+    return _PairFacts(ahead=ahead, unique=unique, merges=merges, lines=lines)
 
 
 # --- links ----------------------------------------------------------------------------
@@ -1126,7 +1107,6 @@ class _Pass:
                 "unique": computed.unique,
                 "merges": computed.merges,
                 "lines": computed.lines,
-                "parks": computed.parks,
             }
         return computed
 
@@ -1658,10 +1638,6 @@ def _merge_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:
     contained_by = next((t for t, f in facts if f.ahead == 0), None)
     if contained_by is not None:
         state = BranchState.MERGED_DEFAULT if contained_by.is_default else BranchState.MERGED_LINE
-        carried = next((f for t, f in facts if t is contained_by), None)
-        if contained_by.is_default and carried is not None and carried.parks:
-            # Not an ancestor, yet nothing but park markers is ahead: the work is in the default.
-            state = BranchState.PARK_CARRIED
         return _Verdict(state, contained_by.name, contained_by.ref, ahead, lines)
     # A merge commit can carry content no patch-id shows, so it is never equivalent.
     equivalent = next((t for t, f in facts if f.unique == 0 and f.merges == 0), None)

@@ -550,11 +550,6 @@ _WALK_UNIT = "\x1f"
 _WALK_FIELDS = 4
 _BOUNDARY_MARK = "-"
 _WALK_FORMAT = "--format=%m%x1f%H%x1f%T%x1f%P"
-#: Tip trailers that can mark a park commit; only a ref carrying one can be residue.
-_TIP_MARK_FORMAT = (
-    "--format=%(refname)%00%(trailers:key=Parked-Reason,valueonly,unfold)"
-    "%(trailers:key=Unparked,valueonly,unfold)"
-)
 
 
 @dataclass(frozen=True)
@@ -764,6 +759,11 @@ def empty_top_run(
     shape = _walk_shape(repo, target, tip, timeout)
     if shape is None:
         return None
+    return _top_run(shape, tip)
+
+
+def _top_run(shape: _RangeShape, tip: str) -> EmptyTop:
+    """The first-parent run of empty commits that starts at ``tip`` in ``shape``."""
     parents = dict(shape.in_range)
     empties = set(shape.empties)
     current = tip
@@ -772,6 +772,27 @@ def empty_top_run(
         dropped.append(current)
         current = parents[current][0]
     return EmptyTop(effective_tip=current, dropped=tuple(dropped))
+
+
+@dataclass(frozen=True)
+class RangeWalk:
+    """``target..tip`` as the branch tools count it: commits, merges and the empty top run."""
+
+    commits: int
+    merges: int
+    top: EmptyTop
+
+
+def walk_range(repo: Path, target: str, tip: str, *, timeout: float) -> RangeWalk | None:
+    """Count ``target..tip`` and find its empty top run in one walk; None on any git failure."""
+    shape = _walk_shape(repo, target, tip, timeout)
+    if shape is None:
+        return None
+    return RangeWalk(
+        commits=len(shape.in_range),
+        merges=sum(1 for _sha, parents in shape.in_range if len(parents) > 1),
+        top=_top_run(shape, tip),
+    )
 
 
 def _park_bodies_match(repo: Path, shas: list[str], timeout: float) -> set[str] | None:
@@ -835,25 +856,6 @@ def is_park_residue(
     """
     walked = walk_park_range(repo, target, tip, timeout=timeout)
     return walked is not None and walked.is_residue
-
-
-def park_marked_refs(repo: Path, refnames: list[str], *, timeout: float) -> set[str]:
-    """Which of ``refnames`` have a tip carrying a park or unpark trailer: one call.
-
-    Only those can be park residue, so the walk is paid for no other ref. A failed
-    listing marks nothing, which leaves the ref to the other proofs: the safe direction.
-    """
-    if not refnames:
-        return set()
-    listing = run_git(repo, "for-each-ref", _TIP_MARK_FORMAT, *refnames, timeout=timeout)
-    if listing.returncode != 0:
-        return set()
-    marked: set[str] = set()
-    for line in listing.stdout.split("\n"):
-        refname, _, trailers = line.partition("\0")
-        if refname and trailers.strip():
-            marked.add(refname)
-    return marked
 
 
 def _refuse_same_reason(repo: Path, tip: str, name: str, reason: str) -> None:

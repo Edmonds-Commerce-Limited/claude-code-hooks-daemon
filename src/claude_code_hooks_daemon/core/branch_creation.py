@@ -67,10 +67,9 @@ from claude_code_hooks_daemon.core.branch_keep import (
 from claude_code_hooks_daemon.core.branch_park import (
     EXPIRED_PARK_ROUTES,
     ParkRecord,
-    is_park_residue,
+    empty_top_run,
     park_covers_tip,
     park_expired,
-    park_marked_refs,
     read_park_records,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
@@ -731,7 +730,7 @@ def _unstarted_refnames(
     return {ref.refname for ref in candidates if ref.name in young}
 
 
-def _carried_refnames(
+def _empty_topped_refnames(
     repo: Path,
     config: BranchesConfig,
     work_refs: list[_Ref],
@@ -739,25 +738,27 @@ def _carried_refnames(
     default: str | None,
     merged: set[str],
 ) -> set[str]:
-    """Park-marked refs whose only unique commits are park markers over the default's work.
+    """Unmerged refs whose only commits beyond a merge target are empty-tree commits.
 
-    The one park-commit rule (:func:`is_park_residue`), walked only for a ref whose tip
-    carries a park or unpark trailer and is not already an ancestor of the default. The
-    unpark trailer is read by one batched listing, paid only when some unmerged ref is
-    not already known to be parked.
+    The delete decision's rule (:func:`empty_top_run`): empty-tree commits at the top of a
+    branch (a park marker is one) hold nothing, so a ref whose remaining tip is an ancestor
+    of the default, or of a pushed integration line, is merged and the decision deletes it.
+    Offline: the targets are the remote-tracking and local refs already listed. The range
+    is walked only for a tip that is itself empty (:func:`empty_top_run`).
     """
-    targets = _default_targets(config, refs, default)
+    targets = [*_default_targets(config, refs, default), *_pushed_line_targets(config, refs)]
     if not targets:
         return set()
-    unmerged = [ref for ref in work_refs if ref.refname not in merged]
-    unknown = [ref.refname for ref in unmerged if not ref.parked]
-    marked = park_marked_refs(repo, unknown, timeout=Timeout.GIT_CONTEXT)
-    return {
-        ref.refname
-        for ref in unmerged
-        if (ref.parked or ref.refname in marked)
-        and any(is_park_residue(repo, ref.tip, target) for target in targets)
-    }
+    held: set[str] = set()
+    for ref in work_refs:
+        if ref.refname in merged:
+            continue
+        for target in targets:
+            top = empty_top_run(repo, ref.tip, target, timeout=Timeout.GIT_CONTEXT)
+            if top is not None and top.dropped and _is_ancestor(repo, top.effective_tip, target):
+                held.add(ref.refname)
+                break
+    return held
 
 
 def _proven_refnames(
@@ -818,21 +819,16 @@ def _display_label(ref: _Ref, labels: Labels) -> Mapping[str, str | None]:
     return {} if recorded and recorded != ref.tip else label
 
 
-def _ref_pool(ref: _Ref, merged: set[str], carried: set[str], labels: Labels) -> Pool | None:
-    """One ref's pool, by the rule the sweep shares (:func:`pool_for_ref`); a carried ref is open work."""
+def _ref_pool(ref: _Ref, merged: set[str], labels: Labels) -> Pool | None:
+    """One ref's pool, by the rule the sweep shares (:func:`pool_for_ref`)."""
     return pool_for_ref(
         merged=ref.refname in merged or _tip_label(ref, labels).get("group") in CLEANABLE_GROUPS,
-        park_carried=ref.refname in carried,
         parked=ref.parked,
     )
 
 
 def _group_pool(pools: list[Pool | None]) -> Pool | None:
-    """A work group's pool; None (no pool) when it is done and carried only by a park marker.
-
-    The inventory's weakest-proof rule: open beats parked, and a done group with any
-    park-carried copy is park-carried as a whole.
-    """
+    """A work group's pool: open beats parked, and parked beats merged."""
     if Pool.OPEN in pools:
         return Pool.OPEN
     if Pool.PARKED in pools:
@@ -844,7 +840,6 @@ def _work_groups(
     refs: list[_Ref],
     merged: set[str] | None = None,
     labels: Labels | None = None,
-    carried: set[str] | None = None,
 ) -> list[_Work]:
     """Union-find over names and tips: one entry per connected piece of work."""
     parent: dict[str, str] = {}
@@ -876,12 +871,7 @@ def _work_groups(
                 committed=max(ref.committed for ref in group),
                 on_remote=any(not ref.local for ref in group),
                 on_local=any(ref.local for ref in group),
-                pool=_group_pool(
-                    [
-                        _ref_pool(ref, merged or set(), carried or set(), labels or {})
-                        for ref in group
-                    ]
-                ),
+                pool=_group_pool([_ref_pool(ref, merged or set(), labels or {}) for ref in group]),
                 stale=any(_tip_label(ref, labels or {}).get("stale") for ref in group),
                 label=next(
                     (_display_label(ref, labels or {}) for ref in group if ref.name == name),
@@ -1465,8 +1455,8 @@ def _pool_groups(
     started = _verdict_start() if verdict_started is None else verdict_started
     stubs = _stub_refnames(repo, config, refs, work_refs, merged, kept, reflog_cache, started)
     work_refs = [ref for ref in work_refs if ref.refname not in stubs]
-    carried = _carried_refnames(repo, config, work_refs, refs, default, merged)
-    return _work_groups(work_refs, merged, labels, carried)
+    merged = merged | _empty_topped_refnames(repo, config, work_refs, refs, default, merged)
+    return _work_groups(work_refs, merged, labels)
 
 
 def _ledger_of(

@@ -11,6 +11,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from tests.support.git_fixtures import content_tree
+
 
 def git(repo: Path, *args: str, author_email: str = "t@example.com") -> str:
     """Run ``git`` in ``repo`` with a fixed identity and no user or system config."""
@@ -58,7 +60,8 @@ def init_repo_with_remote(tmp_path: Path) -> Path:
 
 def add_open_branches(repo: Path, count: int) -> None:
     """``count`` local branches ``work-NN``, each one commit past ``main``."""
-    tree = git(repo, "rev-parse", "main^{tree}")
+    base = git(repo, "rev-parse", "main^{tree}")
     for index in range(count):
+        tree = content_tree(repo, base)
         sha = git(repo, "commit-tree", tree, "-p", "main", "-m", f"work {index}")
         git(repo, "update-ref", f"refs/heads/work-{index:02d}", sha)
