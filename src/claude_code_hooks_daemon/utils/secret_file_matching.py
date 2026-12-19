@@ -2494,11 +2494,41 @@ class _GlobExpansionGate:
         return self._expandable is None or token in self._expandable
 
     def is_quoted_literal(self, token: str) -> bool:
-        """True when ``token`` occurs only as a whole quoted word, which bash
-        passes on as written (``cat 'dir/*'``), never glob-expanded."""
-        if f"'{token}'" not in self._command and f'"{token}"' not in self._command:
-            return False
-        return token not in set(self._tokenise(mask_quoted(self._command, keep_double=False)))
+        """True when bash expands no glob character of any occurrence of ``token``.
+
+        A whole quoted word (``cat 'dir/*'``) is passed on as written. So is a glob
+        character inside quotes in part of a word (``--format='%G?'``), an escaped
+        one, and the ``?`` of a special parameter (``$?``): GitHub #938.
+        """
+        if f"'{token}'" in self._command or f'"{token}"' in self._command:
+            if token not in set(self._tokenise(mask_quoted(self._command, keep_double=False))):
+                return True
+        return token not in set(self._tokenise(unexpanded_globs_masked(self._command)))
+
+
+#: A special parameter whose name is a glob character (``$?``, ``$*``): never a pathname glob.
+_GLOB_SPECIAL_PARAMETER: Final = re.compile(r"\$[?*]")
+#: What a glob character bash never expands is replaced with in :func:`unexpanded_globs_masked`.
+_UNEXPANDED_GLOB_STAND_IN: Final = "_"
+
+
+def unexpanded_globs_masked(command: str) -> str:
+    """``command`` with each glob character bash never expands as a pathname replaced.
+
+    Offsets are kept, and every other character is left as written, so the words
+    tokenised from it differ from the command's own only where a glob character
+    was literal: inside quotes, escaped, or the name of a special parameter
+    (``$?``, ``$*``). A word whose every glob character is literal is then absent
+    from this view's words (GitHub #938).
+    """
+    literal = mask_quoted(command, keep_double=False)
+    out = list(command)
+    for position, (written, seen) in enumerate(zip(command, literal, strict=True)):
+        if written in _GLOB_CHARACTERS and seen != written:
+            out[position] = _UNEXPANDED_GLOB_STAND_IN
+    for parameter in _GLOB_SPECIAL_PARAMETER.finditer(literal):
+        out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
+    return "".join(out)
 
 
 # ── Bare dotted tokens (#145, #143) ──────────────────────────────────────────
@@ -4780,12 +4810,15 @@ def _strict_link_mention(
 ) -> str | None:
     """:func:`find_protected_mention_strict` past the spellings: what each word reaches."""
     unquoted = mask_quoted(command, keep_double=False)
+    expandable = unexpanded_globs_masked(command)
     bases = effective_cwds(command, cwd)
     default_globs = _default_globs_for(command)
     for token, start in tokens:
         check_evaluation_deadline()
         word = unquoted[start : start + len(token)]
-        has_glob_character = any(char in _GLOB_CHARACTERS for char in word)
+        has_glob_character = any(
+            char in _GLOB_CHARACTERS for char in expandable[start : start + len(token)]
+        )
         # Ledger 00474 N720 item 4: an extglob word holds none of `*?[` and still expands.
         globbed = has_glob_character or holds_extglob_opener(word)
         for form in _normalised_token_forms(token):

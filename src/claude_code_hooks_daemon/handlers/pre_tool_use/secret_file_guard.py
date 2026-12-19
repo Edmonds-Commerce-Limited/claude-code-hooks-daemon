@@ -452,9 +452,13 @@ def _token_position(haystack: str, token: str) -> str:
     """``line L, column C`` of ``token``'s first occurrence in ``haystack`` (1-based).
 
     A token the scan decoded (quotes removed, an escape resolved) may not occur
-    as written; that is said instead of a position that would be wrong.
+    as written; that is said instead of a position that would be wrong. A glob
+    token is placed at its first occurrence whose glob characters bash expands,
+    not at a literal one (``$?``, a quoted ``?``) before it (GitHub #938).
     """
-    at = haystack.find(token)
+    at = sfm.unexpanded_globs_masked(haystack).find(token)
+    if at < 0:
+        at = haystack.find(token)
     if at < 0:
         return _UNPLACED_TOKEN
     return _position_at(haystack, at)
