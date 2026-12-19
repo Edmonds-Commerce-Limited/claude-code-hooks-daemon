@@ -535,6 +535,15 @@ _STALE_TAIL_THRESHOLD_SECONDS = 4.0
 # order of magnitude inside the ceiling that Plan 00177 was about.
 #
 # Pinned against the measurements by tests/unit/handlers/stop/test_stop_poll_budget.py.
+#: The Stop payload field holding the turn's final assistant message (#948).
+_PAYLOAD_MESSAGE_FIELD = "last_assistant_message"
+
+
+def _text_has_stop_prefix(text: str) -> bool:
+    """Whether any line of ``text`` starts with the STOPPING BECAUSE: prefix."""
+    return any(line.lstrip().startswith(_STOP_EXPLANATION_PREFIX) for line in text.splitlines())
+
+
 _HAS_EXPLANATION_RETRY_ATTEMPTS = 30
 _HAS_EXPLANATION_RETRY_DELAY_SECONDS = 0.1
 
@@ -908,44 +917,39 @@ class AutoContinueStopHandler(StopHandlerBase):
         # build slice 2 next?" must be denied even when prefixed STOPPING
         # BECAUSE:. Previously this branch ALLOWed on the prefix alone, so the
         # prefix acted as a bypass of the auto-continue guardrail.
-        if reader:
-            current_msg = self._resolve_current_turn_message(reader)
-            if current_msg is not None and self._message_has_stop_explanation(current_msg):
-                text = self._message_text(current_msg)
-                asked = self._strip_mentioned_spans(text)
-                if self._contains_confirmation_pattern(asked) and "?" in asked:
-                    logger.info(
-                        "Rhetorical continue question inside STOPPING BECAUSE: stop - hard-blocking"
-                    )
-                    reason = self._render_branch_message(
-                        RuleID.STOP_TAUTOLOGICAL_QUESTION, hook_input
-                    )
-                    result = BlockingResult(
-                        decision=Decision.DENY,
-                        reason=reason,
-                        rule=RuleID.STOP_TAUTOLOGICAL_QUESTION,
-                    )
-                    self._log_stop_event(hook_input, Decision.DENY, reason)
-                    return result
-                logger.info("STOPPING BECAUSE: prefix detected - allowing stop")
-                # Read BEFORE the marker is written: the write replaces the entry. Only a
-                # stop that declares awaiting-human writes one, so only it needs the read.
-                previous_entered_at = (
-                    previous_awaiting_human_entered_at(hook_input)
-                    if _declares_human_blocked(text)
-                    else None
+        # #948: the payload's last_assistant_message is read before the transcript.
+        text = self._current_turn_explanation(hook_input, reader)
+        if text is not None:
+            asked = self._strip_mentioned_spans(text)
+            if self._contains_confirmation_pattern(asked) and "?" in asked:
+                logger.info(
+                    "Rhetorical continue question inside STOPPING BECAUSE: stop - hard-blocking"
                 )
-                marker_written = self._maybe_record_human_blocked_marker(hook_input, text)
-                if marker_written:
-                    stand_in = self._stand_in_block(
-                        hook_input, previous_entered_at=previous_entered_at
-                    )
-                    if stand_in is not None:
-                        self._log_stop_event(hook_input, Decision.DENY, stand_in.reason or "")
-                        return stand_in
-                result = BlockingResult(decision=Decision.ALLOW)
-                self._log_stop_event(hook_input, Decision.ALLOW, "", marker_written=marker_written)
+                reason = self._render_branch_message(RuleID.STOP_TAUTOLOGICAL_QUESTION, hook_input)
+                result = BlockingResult(
+                    decision=Decision.DENY,
+                    reason=reason,
+                    rule=RuleID.STOP_TAUTOLOGICAL_QUESTION,
+                )
+                self._log_stop_event(hook_input, Decision.DENY, reason)
                 return result
+            logger.info("STOPPING BECAUSE: prefix detected - allowing stop")
+            # Read BEFORE the marker is written: the write replaces the entry. Only a
+            # stop that declares awaiting-human writes one, so only it needs the read.
+            previous_entered_at = (
+                previous_awaiting_human_entered_at(hook_input)
+                if _declares_human_blocked(text)
+                else None
+            )
+            marker_written = self._maybe_record_human_blocked_marker(hook_input, text)
+            if marker_written:
+                stand_in = self._stand_in_block(hook_input, previous_entered_at=previous_entered_at)
+                if stand_in is not None:
+                    self._log_stop_event(hook_input, Decision.DENY, stand_in.reason or "")
+                    return stand_in
+            result = BlockingResult(decision=Decision.ALLOW)
+            self._log_stop_event(hook_input, Decision.ALLOW, "", marker_written=marker_written)
+            return result
 
         # Branch 2.5: tool_use_error recovery (Plan 00101 Phase 6)
         # Last tool_result has is_error=true and the agent did NOT explain.
@@ -967,8 +971,13 @@ class AutoContinueStopHandler(StopHandlerBase):
         # Branch 2's retry logic reloads internally but doesn't propagate back.
         # By this point the transcript is more likely to have been flushed.
         reader = get_transcript_reader(hook_input)
-        if reader:
-            last_message = reader.get_last_assistant_text()
+        payload = hook_input.get(_PAYLOAD_MESSAGE_FIELD)
+        if (isinstance(payload, str) and payload.strip()) or reader:
+            last_message = (
+                payload
+                if isinstance(payload, str) and payload.strip()
+                else reader.get_last_assistant_text() if reader else ""
+            )
             if last_message:
                 continue_on_errors = self._continue_on_errors
                 has_error = self._contains_error_pattern(last_message)
@@ -1209,6 +1218,28 @@ class AutoContinueStopHandler(StopHandlerBase):
             re.search(pattern, result_text, re.MULTILINE) for pattern in self._QA_FAILURE_PATTERNS
         )
 
+    def _current_turn_explanation(
+        self, hook_input: dict[str, Any], reader: TranscriptReader | None
+    ) -> str | None:
+        """The current turn's text when it explains the stop, else None.
+
+        Claude Code puts the final assistant message on the Stop payload as
+        ``last_assistant_message``, and writes it to the transcript seconds later, after
+        a bounded poll can give up (#948). So a non-empty payload message is the
+        authority for this turn, both ways: an earlier explained line in the transcript
+        never excuses a payload without the prefix. The transcript is read only when the
+        payload carries no message.
+        """
+        payload = hook_input.get(_PAYLOAD_MESSAGE_FIELD)
+        if isinstance(payload, str) and payload.strip():
+            return payload if _text_has_stop_prefix(payload) else None
+        if reader is None:
+            return None
+        msg = self._resolve_current_turn_message(reader)
+        if msg is None or not self._message_has_stop_explanation(msg):
+            return None
+        return self._message_text(msg)
+
     def _has_stop_explanation(self, reader: TranscriptReader) -> bool:
         """Return True if the CURRENT turn's assistant message explains the stop.
 
@@ -1320,17 +1351,11 @@ class AutoContinueStopHandler(StopHandlerBase):
         Returns:
             True if any line in any text block starts with STOPPING BECAUSE:
         """
-
-        def _line_starts_with_prefix(text: str) -> bool:
-            return any(
-                line.lstrip().startswith(_STOP_EXPLANATION_PREFIX) for line in text.splitlines()
-            )
-
         for block in msg.content_blocks:
             if block.block_type == "text" and block.text:
-                if _line_starts_with_prefix(block.text):
+                if _text_has_stop_prefix(block.text):
                     return True
-        return _line_starts_with_prefix(msg.content)
+        return _text_has_stop_prefix(msg.content)
 
     @staticmethod
     def _message_text(msg: TranscriptMessage) -> str:
