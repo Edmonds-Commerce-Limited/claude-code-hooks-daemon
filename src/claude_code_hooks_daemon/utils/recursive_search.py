@@ -2034,6 +2034,10 @@ def _command_reads(
     if _program_operands_read.get() and _runs_a_program(words, head):
         # GitHub #911: the run's operands may be searched by a script no one reads.
         yield from _reads_from_each(tuple(_path_operands(words[1:])), here)
+    if head in _TAR_COMMANDS:
+        # #933 review: a program tar runs is judged as the command it is.
+        for program in _tar_program_values(words[1:]):
+            yield from _reads(program, here, depth + 1, tracker)
     made = _made_link(words, here, segment)
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
@@ -3514,6 +3518,19 @@ _TAR_VALUE_LETTERS: Final[frozenset[str]] = frozenset("fCTXbHKNgLFVI")
 #: The files an archive-only tar reads besides the archive: its member and exclude lists.
 _TAR_LIST_FILE_SHORT: Final[frozenset[str]] = frozenset({"-T", "-X"})
 _TAR_LIST_FILE_LONG: Final[frozenset[str]] = frozenset({"--files-from", "--exclude-from"})
+#: Long options whose value is a program tar runs (#933 review). Its value is judged as a
+#: command, and an extraction carrying one is never archive-only.
+_TAR_PROGRAM_LONG: Final[frozenset[str]] = frozenset(
+    {"--to-command", "--use-compress-program", "--info-script", "--new-volume-script"}
+    | {"--rsh-command", "--checkpoint-action"}
+)
+#: The ``--checkpoint-action`` value that runs a command: ``exec=<command>``.
+_TAR_CHECKPOINT_EXEC: Final[str] = "exec="
+_TAR_CHECKPOINT_ACTION: Final[str] = "--checkpoint-action"
+#: Short options whose value is a program: ``-I`` (compressor), ``-F`` (info script).
+_TAR_PROGRAM_LETTERS: Final[frozenset[str]] = frozenset("IF")
+#: The shortest abbreviation of a long option GNU tar is credited with resolving here.
+_TAR_ABBREVIATION_MIN: Final[int] = 4
 #: Long options whose value may be the next word.
 _TAR_LONG_VALUE_OPTIONS: Final[frozenset[str]] = (
     frozenset({"--file", "--directory"}) | _TAR_LIST_FILE_LONG
@@ -3806,6 +3823,62 @@ def _tar_modes(arguments: list[str]) -> set[str] | None:
     return modes
 
 
+def _tar_program_option(word: str) -> str | None:
+    """The program-running long option ``word`` names, abbreviations included, or None."""
+    name = word.partition("=")[0]
+    if name in _TAR_PROGRAM_LONG:
+        return name
+    if len(name) < _TAR_ABBREVIATION_MIN:
+        return None
+    matches = [full for full in _TAR_PROGRAM_LONG if full.startswith(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _tar_program_values(arguments: list[str]) -> list[str]:
+    """The command of each program-running option ``tar`` is given (#933 review).
+
+    ``--to-command``, ``-I``/``--use-compress-program``, ``-F``/``--info-script``,
+    ``--new-volume-script``, ``--rsh-command`` and ``--checkpoint-action=exec=...`` each
+    run their value. A program letter in an old-style leading bundle takes a value from a
+    later word the bundle order decides, which is not paired here, so it raises.
+    """
+    if arguments and not arguments[0].startswith("-") and _TAR_PROGRAM_LETTERS & set(arguments[0]):
+        raise UncertainReadRootError(
+            arguments[0], "a tar bundle naming a program option, whose command is not paired"
+        )
+    values: list[str] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        following = arguments[index + 1] if index + 1 < len(arguments) else None
+        index += 1
+        if word.startswith(_LONG_OPTION_PREFIX):
+            option = _tar_program_option(word)
+            if option is None:
+                continue
+            _name, equals, value = word.partition("=")
+            if not equals:
+                if following is None:
+                    continue
+                value, index = following, index + 1
+            if option == _TAR_CHECKPOINT_ACTION:
+                if not value.startswith(_TAR_CHECKPOINT_EXEC):
+                    continue
+                value = value[len(_TAR_CHECKPOINT_EXEC) :]
+            values.append(value)
+        elif word.startswith("-") and word != _LONE_DASH:
+            for position, letter in enumerate(word[1:], start=1):
+                if letter not in _TAR_VALUE_LETTERS:
+                    continue
+                rest = word[position + 1 :]
+                if not rest and following is not None:
+                    rest, index = following, index + 1
+                if letter in _TAR_PROGRAM_LETTERS and rest:
+                    values.append(rest)
+                break
+    return values
+
+
 def _tar_reads_only_its_archive(arguments: list[str]) -> bool:
     """Is this ``tar`` an extraction or listing and nothing else (#927)?
 
@@ -3814,7 +3887,10 @@ def _tar_reads_only_its_archive(arguments: list[str]) -> bool:
     abbreviated long option the hook does not resolve all leave it judged as reading.
     """
     modes = _tar_modes(arguments)
-    if modes is None:
+    if modes is None or _tar_program_values(arguments):
+        return False
+    if any(_tar_program_option(word) for word in arguments if word.startswith("--")):
+        # `--checkpoint-action` with no exec value, or a program option with no value.
         return False
     archive_only = modes & (_TAR_ARCHIVE_ONLY_MODES | _TAR_ARCHIVE_ONLY_LONG)
     reading = modes & (_TAR_PATH_READING_MODES | _TAR_OTHER_MODE_LONG)

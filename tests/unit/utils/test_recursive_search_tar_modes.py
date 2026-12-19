@@ -106,6 +106,47 @@ def test_a_mode_that_reads_paths_or_is_unproven_still_reads_them(tree: Path, com
     assert _reach(command, tree) == PROTECTED_GLOB
 
 
+#: Options that make tar run a program: an extraction carrying one is not archive-only.
+PROGRAM_OPTIONS = [
+    "--to-command=cat",
+    "--to-command cat",
+    "-I zstd",
+    "-Izstd",
+    "--use-compress-program=zstd",
+    "--use-compress-program zstd",
+    "--checkpoint-action=exec=true",
+    "--info-script=next.sh",
+    "-F next.sh",
+    "--new-volume-script=next.sh",
+    "--rsh-command=/usr/bin/ssh",
+    "--to-com=cat",
+    "--checkpoint-action=echo",
+]
+
+
+@pytest.mark.parametrize("option", PROGRAM_OPTIONS)
+def test_an_extraction_that_runs_a_program_is_not_archive_only(tree: Path, option: str) -> None:
+    assert _reach(f"tar -xf rel.tgz -C dest {option}", tree) == PROTECTED_GLOB
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--to-command='grep -r x dest'",
+        "--to-command 'grep -r x dest'",
+        "-I 'grep -r x dest'",
+        "--use-compress-program='grep -r x dest'",
+        "--checkpoint-action=exec='grep -r x dest'",
+        "--info-script='grep -r x dest'",
+        "-F 'grep -r x dest'",
+        "--new-volume-script='grep -r x dest'",
+        "--rsh-command='grep -r x dest'",
+    ],
+)
+def test_a_program_options_value_is_judged_as_a_command(tree: Path, option: str) -> None:
+    assert _reach(f"tar -xf rel.tgz {option}", tree) == PROTECTED_GLOB
+
+
 @pytest.mark.parametrize(
     "command", ["tar $MODE -f rel.tgz -C dest", "tar -x $FLAGS -f rel.tgz -C dest"]
 )
