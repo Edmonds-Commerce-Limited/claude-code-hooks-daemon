@@ -10,8 +10,6 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 - [00662: v3.80.0 release, Sunday checklist](00662-v3800-release-sunday-checklist/PLAN.md) - In Progress (rebase, regenerate notes, guide, config surface and dates before the held release runs)
 
-- [00667: branch reject prompt earlier reviews once](00667-branch-reject-prompt-earlier-reviews-once/PLAN.md) - In Progress (#880: the defender prompt names each earlier keep review once by reference and quotes each distinct reason once, within a stated bound, so a stack's prompts stop growing with every vote)
-
 - [00665: branch hygiene full solution](00665-branch-hygiene-full-solution/PLAN.md) - In Progress, High (owner direction: every branch and worktree hygiene gap inventoried with its status, testable acceptance for a complete solution, and three must-haves for v3.80.0: merged remote branches deleted with no backup, parking never publishes, a human-approval path for an accidentally published branch)
 
 - [00666: branch finished proof shared](00666-branch-finished-proof-shared/PLAN.md) - In Progress, High (#802/#812/#224 for v3.80.7: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, from the one delete decision, with empty-tree commits such as park markers dropped first)
@@ -218,6 +216,8 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 ## Completed Plans
 
+- [00667: branch reject prompt earlier reviews once](Completed/00667-branch-reject-prompt-earlier-reviews-once/PLAN.md) - Complete at the merge of PR 915 (`4dd6dce26`) + the archiving commit (GitHub #880, open until the v3.80.7 re-run: the defender prompt names each earlier keep review once and quotes each distinct reason once, bounded at 4000 characters, with unquoted reasons standing; release note 008)
+
 - [00666: branch finished proof shared](Completed/00666-branch-finished-proof-shared/PLAN.md) - Complete at the merge of PR 894 (`f745bd399`) + the archiving commit (GitHub #802, #812, #224, open until the v3.80.7 re-run: preflight, worktree-reap, delete-branch and the branch-reject list give one verdict, merged / held elsewhere / remaining, with empty-tree commits dropped first; young empty branches and reflog-only work stay held; release note 007)
 
 - [00661: worktree seed from origin](Completed/00661-worktree-seed-from-origin/PLAN.md) - Complete at the merge of PR 664 + the archiving commit (GitHub #655: a new worktree branch starts at freshly fetched `<remote>/<default>`, falling back to the last-fetched tracking ref, or local HEAD with none, with a warning; `seed_from: head` keeps the old behaviour; release note 010, shipping in v3.80.0)
@@ -276,8 +276,6 @@ Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in t
 
 - [00614: secret guard resolves links against hook cwd](Completed/00614-secret-guard-resolves-links-against-hook-cwd/PLAN.md) - Complete at the archiving commit (a relative Bash token, a directory-link grep and a glob under a directory link are judged against the hook cwd and denied; merged through Plan 00623's branch and shipped in v3.76.0; release note 007; residuals N661 and N662 open in the Plan 00474 ledger)
 
-- [00613: worktree link secret verb](Completed/00613-worktree-link-secret-verb/PLAN.md) - Complete at merge `69e375788` + `2f1c14e80` (live-daemon check) + the archiving commit (a protected file is seeded into a worktree as a link from the committed seed list, by the creation hook or `seed-worktree`; copy refused; reads through the link denied on a live daemon, N683 to N685 open; release notes 009, 019; peer reply drafted, owner to send)
-
 Older completed plans (below the retention window of the 30 highest-numbered) are archived verbatim in [Completed/README.md](Completed/README.md).
 
 ## Blocked / On Hold Plans
@@ -334,9 +332,9 @@ Older completed plans (below the retention window of the 30 highest-numbered) ar
 
 - **Total Plans Created**: 666 (count = `hooksdaemon.latestPlanNumber` git counter)
 
-- **Completed**: 553 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
+- **Completed**: 554 (includes 1 reduced-scope plan and 7 found already-shipped when audited; count = `Completed/` folders)
 
-- **Active**: 86 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
+- **Active**: 87 (count = root `NNNNN-*` plan folders; includes several dormant plans awaiting scheduling)
 
 - **On Hold**: 0
 
