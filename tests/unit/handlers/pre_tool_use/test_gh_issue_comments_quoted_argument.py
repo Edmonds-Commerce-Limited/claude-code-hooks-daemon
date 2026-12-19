@@ -37,6 +37,8 @@ QUOTED_MENTIONS = [
     "bash -c 'echo hi' 'gh {n} view 5'",
     "git commit -m 'gh {n} view 5 needs --json' -- notes.md",
     "grep -rn 'gh {n} view' docs",
+    "echo 'try gh {n} view 5 --json body,comments' | cat",
+    "grep -rn 'gh {n} view' docs | sort",
 ]
 
 REAL_VIEWS = [
@@ -71,6 +73,19 @@ REAL_VIEWS = [
     "runuser -u someone -- sh -c 'gh {n} view 7'",
     "flock /tmp/lock -c 'gh {n} view 7'",
     "xargs -I{{}} sh -c 'gh {n} view {{}}'",
+    # A quoted word fed to a shell on stdin, or by a here-string.
+    "echo 'gh {n} view 7' | bash",
+    "printf 'gh {n} view 7' | sh",
+    "echo 'gh {n} view 7' | sudo bash",
+    "bash <<< 'gh {n} view 7'",
+    # sudo -s, fish, and interpreters whose code string can run a command.
+    "sudo -s 'gh {n} view 7'",
+    "sudo -u bob -s 'gh {n} view 7'",
+    "fish -c 'gh {n} view 7'",
+    "python3 -c \"run('gh {n} view 7')\"",
+    "perl -e 'qx(gh {n} view 7)'",
+    "node -e 'spawnSync(\"gh {n} view 7\")'",
+    "awk 'BEGIN{{cmd=\"gh {n} view 7\"; cmd | getline}}'",
 ]
 
 HANDLERS = [("issue", GhIssueCommentsHandler), ("pr", GhPrCommentsHandler)]

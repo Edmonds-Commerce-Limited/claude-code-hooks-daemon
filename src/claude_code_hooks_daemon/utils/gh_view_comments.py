@@ -26,15 +26,43 @@ _NO_FETCH_FLAGS = frozenset({"--help", "-h", "--web", "-w"})
 #: `eval` runs its operand as shell code, so a quoted `gh ...` after it is a command.
 _EVAL_WORD = "eval"
 #: Shells whose `-c` option makes the first operand shell code.
-_SHELL_NAMES = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+_SHELL_NAMES = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 #: A short shell option word whose last letter takes the next word as its value:
 #: `-o pipefail`, and bundled as in the safety prelude `-euo pipefail`.
 _SHELL_OPTION_WITH_VALUE = re.compile(r"[-+][A-Za-z]*[oO]")
 #: Programs that run a string argument as a command (a remote shell, another user's
-#: shell, a repeated or locked command, a terminal multiplexer). A quoted `gh ...`
-#: after one of them is code, as it was before quoted mentions were read as text.
+#: shell, a repeated or locked command, a terminal multiplexer) or whose code string can
+#: (an interpreter). A quoted `gh ...` after one of them is code, as it was before
+#: quoted mentions were read as text.
 _STRING_RUNNERS = frozenset(
-    {"ssh", "su", "runuser", "watch", "flock", "script", "tmux", "screen", "parallel", "at"}
+    {
+        "ssh",
+        "su",
+        "sudo",
+        "doas",
+        "runuser",
+        "watch",
+        "flock",
+        "script",
+        "tmux",
+        "screen",
+        "parallel",
+        "at",
+        "python",
+        "python3",
+        "perl",
+        "ruby",
+        "node",
+        "php",
+        "awk",
+        "gawk",
+        "mawk",
+    }
+)
+#: A command that feeds text to a shell on stdin (`... | bash`) or by a here-string
+#: runs a quoted `gh ...` it carries, so no quoted mention in it is read as text.
+_FEEDS_A_SHELL = re.compile(
+    r"\|\s*(?:(?:sudo|doas)\s+(?:-\S+\s+)*)?(?:\S*/)?(?:ba|z|da|k|fi)?sh\b|<<<"
 )
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
@@ -80,9 +108,10 @@ def uncommented_view_segment(command: str, noun: str) -> str | None:
     Returned from the `gh` word on, as it appears in the command-position view.
     """
     pattern = _view_pattern(noun)
+    quoted_is_text = _FEEDS_A_SHELL.search(command) is None
     for segment in command_position_code_segments(command):
         for match in pattern.finditer(segment):
-            if _inside_quoted_word(segment, match.start()):
+            if quoted_is_text and _inside_quoted_word(segment, match.start()):
                 continue
             view = segment[match.start() :]
             if not _asks_for_comments(view):
