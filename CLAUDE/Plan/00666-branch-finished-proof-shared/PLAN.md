@@ -94,3 +94,6 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
 - Plan filed.
 - Task 3.2 in progress: draft PR #894 opened; independent review done and its findings fixed (slice 5). PR CI and
   the merge (after the v3.80.6 freeze lifts) remain.
+- Slice 6: delta review fixed. One empty-start rule for the creation guard, the inventory and the sweep (ancestor of
+  a target, three-way, read once per tip, unknown holds); refusal tests assert a refusal; `--superseded-by` judges by
+  empty tree; dead park walk removed. Report: `subagent-reports/slice6-report.md`.
