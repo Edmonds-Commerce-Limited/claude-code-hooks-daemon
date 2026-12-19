@@ -27,8 +27,15 @@ _NO_FETCH_FLAGS = frozenset({"--help", "-h", "--web", "-w"})
 _EVAL_WORD = "eval"
 #: Shells whose `-c` option makes the first operand shell code.
 _SHELL_NAMES = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
-#: Shell options that consume the following word as their value.
-_SHELL_OPTION_WITH_VALUE = frozenset({"-o", "+o", "-O", "+O"})
+#: A short shell option word whose last letter takes the next word as its value:
+#: `-o pipefail`, and bundled as in the safety prelude `-euo pipefail`.
+_SHELL_OPTION_WITH_VALUE = re.compile(r"[-+][A-Za-z]*[oO]")
+#: Programs that run a string argument as a command (a remote shell, another user's
+#: shell, a repeated or locked command, a terminal multiplexer). A quoted `gh ...`
+#: after one of them is code, as it was before quoted mentions were read as text.
+_STRING_RUNNERS = frozenset(
+    {"ssh", "su", "runuser", "watch", "flock", "script", "tmux", "screen", "parallel", "at"}
+)
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
 #: Fields a suggested `--json` request carries, per noun. `--comments` alone prints ONLY
@@ -104,11 +111,15 @@ def _inside_quoted_word(segment: str, position: int) -> bool:
 def _is_code_operand(words: list[str | None]) -> bool:
     """Whether a quoted word following ``words`` is run as shell code.
 
-    That is the operand of `eval`, or the first operand of a shell invoked with a `-c`
-    option anywhere among its options (`-c`, `-ec`, `-c -e`, `-o pipefail -c`). Options end
-    at `--` or at the first non-option word (a script path, or the code itself).
+    That is the operand of `eval`, any argument of a program that runs a string as a
+    command (`ssh host '...'`, `su -c '...'`, `watch '...'`), or the first operand of a
+    shell invoked with a `-c` option anywhere among its options (`-c`, `-ec`, `-c -e`,
+    `-euo pipefail -c`). Options end at `--` or at the first non-option word (a script
+    path, or the code itself).
     """
     if words and words[-1] == _EVAL_WORD:
+        return True
+    if any(word is not None and word.rsplit("/", 1)[-1] in _STRING_RUNNERS for word in words):
         return True
     for shell_at in range(len(words) - 1, -1, -1):
         word = words[shell_at]
@@ -123,10 +134,10 @@ def _is_code_operand(words: list[str | None]) -> bool:
             skip_next = False
         elif word is None or word == "--" or not word.startswith(("-", "+")):
             return has_c and word == "--"
-        elif word in _SHELL_OPTION_WITH_VALUE:
-            skip_next = True
-        elif word.startswith("-") and not word.startswith("--") and "c" in word:
-            has_c = True
+        else:
+            if word.startswith("-") and not word.startswith("--") and "c" in word:
+                has_c = True
+            skip_next = _SHELL_OPTION_WITH_VALUE.fullmatch(word) is not None
     return has_c and not skip_next
 
 

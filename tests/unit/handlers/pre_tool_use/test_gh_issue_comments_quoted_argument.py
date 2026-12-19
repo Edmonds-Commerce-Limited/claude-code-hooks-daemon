@@ -35,6 +35,8 @@ QUOTED_MENTIONS = [
     "gh {n} list --search='gh {n} view 5' --json number",
     "bash script.sh 'gh {n} view 5'",
     "bash -c 'echo hi' 'gh {n} view 5'",
+    "git commit -m 'gh {n} view 5 needs --json' -- notes.md",
+    "grep -rn 'gh {n} view' docs",
 ]
 
 REAL_VIEWS = [
@@ -57,6 +59,18 @@ REAL_VIEWS = [
     "bash -ec 'gh {n} view 7'",
     "zsh -c -- 'gh {n} view 7'",
     "/bin/dash -c 'gh {n} view 7'",
+    # A bundled option ending in `o` takes the next word as its value (the safety prelude).
+    "bash -euo pipefail -c 'gh {n} view 7'",
+    "bash -eo pipefail -c 'gh {n} view 7'",
+    "bash -euxo pipefail -c 'gh {n} view 7'",
+    "sudo bash -euo pipefail -c 'gh {n} view 7'",
+    # A program that runs a string as a command.
+    "ssh host 'gh {n} view 7'",
+    "su -c 'gh {n} view 7' someone",
+    "watch 'gh {n} view 7'",
+    "runuser -u someone -- sh -c 'gh {n} view 7'",
+    "flock /tmp/lock -c 'gh {n} view 7'",
+    "xargs -I{{}} sh -c 'gh {n} view {{}}'",
 ]
 
 HANDLERS = [("issue", GhIssueCommentsHandler), ("pr", GhPrCommentsHandler)]
