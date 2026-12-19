@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Branch removal vote: a reviewer or decider dispatch whose Agent call the harness rejects (for example "agent type not found") no longer leaves its nonce recorded as dispatched forever. A new silent `post_tool_use_failure` handler, `branch_reject_dispatch_releaser` (on by default), releases the unbound dispatch record, so the same printed prompt is admitted again. A dispatch whose agent started (bound to an agent id, or whose reviewer has stopped) keeps its one-agent-per-nonce guarantee, and a result that merely lacks an agent id leaves its record alone (#753).
+- Branch removal vote: a reviewer or decider dispatch whose Agent call the harness rejects (for example "agent type not found") no longer leaves its nonce recorded as dispatched forever. A new silent `post_tool_use_failure` handler, `branch_reject_dispatch_releaser` (on by default), releases the unbound dispatch record, so the same printed prompt is admitted again. A dispatch whose agent started (bound to an agent id, or whose reviewer has stopped) keeps its one-agent-per-nonce guarantee (#753).
 
 ## [3.80.6] - 2026-12-19
 
