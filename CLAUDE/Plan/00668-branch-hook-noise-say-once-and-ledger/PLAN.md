@@ -92,7 +92,9 @@ Owner ruling (lts-ops Q145, via the coordinator, 2026-12-19): a park commit on t
 
 ### Phase 3: The branch ledger (#391)
 
-- [ ] ⬜ **Task 3.1**: Design note: how the ledger relates to the park, keep and block records (one store or a view over them), where it lives so every clone sees it, and its fields:
+Coordinator decision (2026-12-19), answering the owner's question about a single source of truth: the ledger lives on the `plans` meta branch of Plan 00649, so every clone reads one copy. Phase 3 therefore depends on Plan 00649 Task 2.3 (this repository switched on, `origin/plans` pushed), which needs PR #671 merged; #671 is assigned to the dc seat. Until then, the v3.80.7 park record (Phase 2b) stays in git config behind the single read and write interface in `core/branch_park.py`, so moving it onto `plans` is a store swap with no change to its readers.
+
+- [ ] ⬜ **Task 3.1**: Design note. Decided: the ledger lives on the `plans` branch. Still to settle: how it relates to the park, keep and block records (one store or a view over them), how a git-config park from v3.80.7 migrates onto `plans`, and its fields:
 
   - kind;
   - owner;
@@ -129,4 +131,5 @@ Owner ruling (lts-ops Q145, via the coordinator, 2026-12-19): a park commit on t
 ## Delivery & Milestones
 
 - Phases 1, 2 and 2b: v3.80.7 (target 2026-12-19), with .4's pull request for #391.
+- Phase 3: after Plan 00649 Task 2.3 (PR #671, dc seat).
 - Phases 2 to 4: scheduled by the coordinator after v3.80.7.
