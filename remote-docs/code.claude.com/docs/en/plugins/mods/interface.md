@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/interface
-fetched_at: '2026-12-19T06:28:51.355417+00:00'
+fetched_at: '2026-12-19T13:35:57.905105+00:00'
 fidelity: converted
 source_sha256: c195b1ac3ea965b7cb51d8392557abd2a683b5c20ea737a04c8d4641be1d7c80
 licence: unreviewed
