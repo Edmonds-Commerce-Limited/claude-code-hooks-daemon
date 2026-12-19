@@ -1,0 +1,72 @@
+{
+  "report": "261213-phase1-measurements-r2.md",
+  "plan": "00658",
+  "date_utc": "2026-12-13",
+  "host": {"cpu": "ARM Neoverse-N1", "cores": 16, "python": "3.13.5"},
+  "trees": {
+    "main": "0cae2db25 (git archive, PYTHONPATH)",
+    "installed": {"pid": 3037166, "started_utc": "2026-12-12T18:48:08", "code": "0cae2db25 via editable install of /workspace/src (clean)"}
+  },
+  "task_1_5_startup_main": {
+    "script": "evidence/phase1/startup_probe.py",
+    "load1_range": [1.07, 1.58],
+    "samples": 7,
+    "example_config": {"cpu_s_median": 1.718, "cpu_s_min": 1.688, "cpu_s_max": 1.925, "import_cpu_s": 0.677, "config_cpu_s": 0.854, "build_cpu_s": 0.197, "wall_s_median": 1.772, "modules": 1092},
+    "repo_config": {"cpu_s_median": 1.761, "cpu_s_min": 1.747, "cpu_s_max": 2.456, "import_cpu_s": 0.674, "config_cpu_s": 0.861, "build_cpu_s": 0.223, "wall_s_median": 1.823, "modules": 1146},
+    "importtime_example": {"modules_imported": 1000, "daemon_modules": 690, "total_self_ms": 1386.9, "daemon_self_ms": 1076.1,
+      "top_packages_self_ms": {"claude_code_hooks_daemon": 1076.1, "pydantic": 49.4, "asyncio": 25.4, "pydantic_core": 24.7, "yaml": 20.8, "email": 14.9, "psutil": 12.6, "annotated_types": 10.2},
+      "top_modules_self_ms": {"config.models": 98.7, "pydantic_core.core_schema": 21.7, "core.hook_result": 21.7, "utils.secret_file_matching": 18.9, "utils.process_probe": 18.7, "core.result_types": 15.9, "core.branch_inventory": 15.0, "utils.recursive_search": 12.0}},
+    "full_daemon_start_isolated": {"start_cmd_wall_s": 2.8, "settled_after_s": 11.0, "cpu_at_settle_s": 2.06, "load1": 0.72},
+    "issue_457_reference_cpu_s": [1.9, 2.0],
+    "budget_cpu_s": 2.0
+  },
+  "task_1_2_percall_main": {
+    "script": "evidence/phase1/percall_bench.py",
+    "calls": 900, "checked": 900, "failed_checks": 0, "valid": true,
+    "load1_range": [0.92, 1.45],
+    "server_cpu_note": "mean of /proc/<pid>/stat ticks over 180 calls per payload; worker threads exit before the reply, so per-thread schedstat misses them",
+    "socket_path": {
+      "read":         {"wall_p50_ms": 4.85,  "wall_p90_ms": 5.32,   "server_cpu_mean_ms": 5.0,   "peak_rss_delta_kib_max": 0, "read_bytes": 0, "write_bytes_mean": 341, "rchar_mean": 2442},
+      "edit":         {"wall_p50_ms": 9.26,  "wall_p90_ms": 9.84,   "server_cpu_mean_ms": 9.17,  "peak_rss_delta_kib_max": 0, "read_bytes": 0, "write_bytes_mean": 614, "rchar_mean": 2442},
+      "bash":         {"wall_p50_ms": 11.99, "wall_p90_ms": 13.01,  "server_cpu_mean_ms": 12.06, "peak_rss_delta_kib_max": 0, "read_bytes": 0, "write_bytes_mean": 546, "rchar_mean": 2442},
+      "write16k":     {"wall_p50_ms": 119.03,"wall_p90_ms": 121.17, "server_cpu_mean_ms": 118.9, "peak_rss_delta_kib_max": 0, "read_bytes": 0, "write_bytes_mean": 478, "rchar_mean": 2480},
+      "deny_control": {"wall_p50_ms": 4.77,  "wall_p90_ms": 5.17,   "server_cpu_mean_ms": 4.5,   "peak_rss_delta_kib_max": 0, "read_bytes": 0, "write_bytes_mean": 205, "rchar_mean": 2442}
+    },
+    "memory": {"idle_rss_kib": 110792, "idle_pss_kib": 101078, "idle_anon_kib": 99448, "after_75_warmup_calls_kib": 111808, "after_900_calls_kib": 111808},
+    "io_total_900_calls": {"read_bytes": 0, "write_bytes": 446464, "rchar": 4281108, "wchar": 440159}
+  },
+  "installed_live_readonly": {
+    "script": "evidence/phase1/rss_sampler.py",
+    "percall_run": "not made: would need writes to the live socket",
+    "lifetime_to_utc": "2026-12-13T03:34:56",
+    "lifetime_s": 31608,
+    "vmrss_kib": 281392, "vmhwm_kib": 319680, "pss_kib": 272734, "anon_kib": 268892, "swap_kib": 3552, "threads": 5, "fds": 39,
+    "cpu_s": 683.99,
+    "io": {"rchar": 16223580638, "wchar": 1497360235, "read_bytes": 637947904, "write_bytes": 241438720},
+    "window_10min": {"from_utc": "2026-12-13T03:25:05", "to_utc": "2026-12-13T03:34:56", "samples": 60, "load1_range": [0.54, 1.53],
+      "vmrss_kib_range": [281392, 281680], "cpu_s": 7.07, "rchar_per_s": 143690, "wchar_per_s": 47228, "read_bytes": 106496, "write_bytes": 2052096}
+  },
+  "task_1_6_relay": {
+    "scripts": ["evidence/phase1/percall_bench.py", "evidence/phase1/relay_rss.py"],
+    "wall_p50_ms": {
+      "socket":    {"read": 4.85,  "edit": 9.26,  "bash": 11.99, "write16k": 119.03, "deny": 4.77},
+      "relay":     {"read": 5.90,  "edit": 10.23, "bash": 13.24, "write16k": 120.70, "deny": 5.88},
+      "forwarder": {"read": 11.81, "edit": 16.25, "bash": 19.07, "write16k": 126.66, "deny": 12.03}
+    },
+    "client_cpu_p50_ms": {"relay": [1.06, 1.24], "forwarder": [6.88, 7.32]},
+    "forwarder_hop_wall_ms": [5.8, 6.2],
+    "relay_over_socket_wall_ms": [1.0, 1.7],
+    "relay_rss_kib": {"VmRSS": 576, "VmHWM": 576, "VmPeak": 2872, "RssAnon": 48, "RssFile": 528, "samples": 30},
+    "relay_idle_rss_kib": 0,
+    "bash_self_rss_kib": 2876
+  },
+  "task_1_3_sampler_proof": {"script": "evidence/phase1/rss_sampler.py", "samples": 3, "interval_s": 10, "from_utc": "2026-12-13T03:23:38", "to_utc": "2026-12-13T03:23:58", "vmrss_kib": 281416, "pss_kib": 271378},
+  "findings": [
+    "per-thread schedstat misses request CPU: worker threads exit before the reply",
+    "a daemon whose legacy socket falls back to /tmp binds per-event sockets in the shared /tmp/hooks-daemon-0/events-<host> (server.py:1989, :2475), not where the forwarder looks",
+    "git reset --hard deny path: 150 ms in round 1, 4.8 ms on main",
+    "idle RSS rose about 14.8 MiB since round 1 (95,980 to 110,792 KiB)",
+    "live daemon 281 MiB after 8.8 h vs 108 MiB fresh; 16.2 GB rchar lifetime"
+  ],
+  "comparison_round1_261211": {"load1": [18, 38], "socket_read_p50_ms": 6, "socket_edit_p50_ms": 11, "socket_bash_p50_ms": [14, 15], "deny_p50_ms": 150, "forwarder_hop_wall_ms": 7.4, "forwarder_hop_cpu_ms": 7.3, "relay_over_socket_ms": 1.5, "idle_rss_kib": 95980}
+}

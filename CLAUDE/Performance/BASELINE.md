@@ -118,3 +118,33 @@ The bash forwarder spawns (`python3` transport 18.2 ms, `init.sh` 11.3 ms) and t
 for the Python transport, Plan 00290) are as recorded above: the forwarder harness drives the live daemon on the
 project's own socket, which a measurement run must not touch, and Phase 2 did not change the event path. Dispatch was
 measured in-process rather than over a socket for the same reason.
+
+## Plan 00658 Phase 1 baseline
+
+The baseline under [README.md](README.md#daemon-budget-plan-00658-phase-1)'s daemon budget. Measured 2026-12-13 on
+main `0cae2db25` (a `git archive` committed into a throwaway repository), ARM Neoverse-N1, 16 cores, Python 3.13.5,
+host load 0.9 to 1.6 throughout: a quiet host, so the absolute values are usable. Every daemon was a separate instance
+with its own socket; the live one was only read through `/proc`. Full method and raw numbers:
+[round-2 report](../Plan/00658-plugin-system-design/subagent-reports/261213-phase1-measurements-r2.md). The scripts
+that produced them are now the `scripts/perf/` tools named in README.md's "Reproduce".
+
+### Per call, socket path (60 rounds, 900 checked calls, all passing)
+
+| Payload      | Wall p50 | Wall p90 | Server CPU (mean) | Peak RSS over pre-call (max) | read_bytes | write_bytes (mean) |
+| ------------ | -------- | -------- | ----------------- | ---------------------------- | ---------- | ------------------ |
+| Read         | 4.9 ms   | 5.3 ms   | 5.0 ms            | 0 KiB                        | 0          | 341 B              |
+| Edit         | 9.3 ms   | 9.8 ms   | 9.2 ms            | 0 KiB                        | 0          | 614 B              |
+| Bash         | 12.0 ms  | 13.0 ms  | 12.1 ms           | 0 KiB                        | 0          | 546 B              |
+| Write, 16 KB | 119.0 ms | 121.2 ms | 118.9 ms          | 0 KiB                        | 0          | 478 B              |
+| deny control | 4.8 ms   | 5.2 ms   | 4.5 ms            | 0 KiB                        | 0          | 205 B              |
+
+### Memory, start-up and the relay
+
+| Number                                      | Value                                                   |
+| ------------------------------------------- | ------------------------------------------------------- |
+| Idle RSS, settled (fresh daemon)            | 110,792 KiB (PSS 101,078, anonymous 99,448)             |
+| RSS after 75 warm-up calls / after 900 more | 111,808 / 111,808 KiB                                   |
+| Live daemon after 8 h 47 m (read-only)      | 281,392 KiB VmRSS, 319,680 KiB VmHWM (Task 1.3 is open) |
+| Start-up CPU before the bind, example/repo  | 1.72 s / 1.76 s median of 7 (budget 2 s, above)         |
+| Relay per call: wall over a raw socket      | +1.0 to 1.7 ms; 576 KiB RSS while it runs, none idle    |
+| Forwarder (bash) hop over the relay         | +5.8 to 6.2 ms wall, +5.8 ms client CPU                 |

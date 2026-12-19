@@ -1,6 +1,6 @@
 # Plan 00659: evidence-based Rust roadmap
 
-**Status**: Blocked
+**Status**: Superseded
 **Created**: 2026-12-11
 **Owner**: dev
 **Priority**: Medium
@@ -8,8 +8,13 @@
 **Recommended Executor**: Opus
 **Execution Strategy**: Single-Threaded
 
-**Blocked**: parked by the coordinator on 2026-12-11 at 15:43Z, after the owner's Q18 put Plan 00649 first. Phase 1
-is part done; "Where it stopped" in [MEASUREMENTS.md](MEASUREMENTS.md) lists what is left.
+**Superseded**: folded into Plan 00658, the architecture roadmap
+([PLAN.md](../../00658-plugin-system-design/PLAN.md)), on the coordinator's instruction. Its unfinished tasks continue there
+as Phase 1 (measure) and Phases 3 to 5 (Rust). [MEASUREMENTS.md](MEASUREMENTS.md) and [evidence/](evidence/) stay in
+this folder, and the roadmap links to them here.
+
+It was parked by the coordinator on 2026-12-11 at 15:43Z, after the owner's Q18 put Plan 00649 first. Phase 1 was part
+done; "Where it stopped" in [MEASUREMENTS.md](MEASUREMENTS.md) lists what was left.
 
 ## Overview
 
