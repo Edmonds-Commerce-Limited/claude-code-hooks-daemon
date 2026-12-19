@@ -1,0 +1,4 @@
+Kept-Reason: merged in PR 875 (7454c90ba); worktree-reap keeps fix-861 because it holds 67 untracked paths (untracked/red, scratch, caches); it goes when the scratch sweep or the merged-worktree disposal clears them
+Kept-Branch: fix/861-merged-worktree-scratch-verdict
+Kept-By: dev
+Kept-At: 2026-12-19T01:36:54Z
