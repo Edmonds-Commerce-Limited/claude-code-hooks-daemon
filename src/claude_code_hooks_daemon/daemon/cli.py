@@ -8392,22 +8392,29 @@ def _print_remote_review_hint(repo: Path, branches: BranchesConfig, name: str) -
     tracking = f"refs/remotes/{branches.remote}/{name}^{{commit}}"
     if run_git(repo, "rev-parse", "--verify", "--quiet", tracking).returncode != 0:
         return
+    notice = (
+        f"{branches.remote}/{name} exists. If it is unmerged, its remote copy is reviewed "
+        f"with: hooks-daemon branch-reject request {name} --remote-only"
+    )
     try:
         configured_repository(repo, branches.remote)
     except RejectRefusedError as exc:
-        print(
+        log_and_continue(
+            logger,
+            exc,
+            reason=(
+                "the remote host could not be proven, so the notice names the routes "
+                "that need no review instead of the branch-reject one"
+            ),
+            level=logging.INFO,
+        )
+        notice = (
             f"{branches.remote}/{name} exists, but its remote copy cannot be reviewed here: "
             f"{exc}. A merged copy is removed with: hooks-daemon delete-branch --remote-only "
             f"{name}. An unmerged one needs a human's approval: hooks-daemon delete-branch "
-            f"--remote-only {name} --approval <event id> --approval-team <team>",
-            file=sys.stderr,
+            f"--remote-only {name} --approval <event id> --approval-team <team>"
         )
-        return
-    print(
-        f"{branches.remote}/{name} exists. If it is unmerged, its remote copy is reviewed "
-        f"with: hooks-daemon branch-reject request {name} --remote-only",
-        file=sys.stderr,
-    )
+    print(notice, file=sys.stderr)
 
 
 def _branch_reject_request_remote(
