@@ -260,8 +260,17 @@ class RequestEnvelopeField:
 TEAMCHAT_RUNTIME_ENV_VAR: Final[str] = "TEAMCHAT_RUNTIME"
 TEAMCHAT_KIT_ENV_VAR: Final[str] = "TEAMCHAT_KIT"
 
+#: Carries the daemon root to hooks-relay. Twin of ``DAEMON_ROOT_ENV`` in
+#: relay/hooks_relay.rs. Only the forwarder's relay guard sets it, so the daemon
+#: reads it from a relay peer's environment to tell a call that came through the
+#: bash forwarder from one a settings command sent straight to the relay (Plan
+#: 00652 Task 2.3). Defined here, a leaf module, because ``daemon.server`` needs
+#: it and importing the install package from there is circular.
+RELAY_DAEMON_ROOT_ENV: Final[str] = "HOOKS_DAEMON_RELAY_DAEMON_ROOT"
+
 
 __all__ = [
+    "RELAY_DAEMON_ROOT_ENV",
     "TEAMCHAT_KIT_ENV_VAR",
     "TEAMCHAT_RUNTIME_ENV_VAR",
     "HookInputField",

@@ -72,6 +72,36 @@ _sd_omit_permission_surface() {
 }
 
 #
+# _sd_matches_template() - Whether the client's settings.json already is the template
+#
+# `cmp -s` is the fast path and settles the commonest case. When it says the
+# files differ, a project written in the relay-direct hook command form (Plan
+# 00652) can still be the template in every way that matters: only the daemon's
+# own command strings differ in form. The Python recognisers that accept both
+# forms decide that, so bash never parses a relay command. Without an
+# interpreter that can import the daemon the semantic check is unavailable and
+# the answer stays "differs", the old verdict, which loses nothing.
+#
+# Args:
+#   $1 - source: the template
+#   $2 - target: the client's settings.json
+#   $3 - venv_python: interpreter that can import the daemon, or ""
+# Returns: 0 when the two match, 1 otherwise.
+#
+_sd_matches_template() {
+    local source="$1"
+    local target="$2"
+    local venv_python="$3"
+    if cmp -s "$source" "$target"; then
+        return 0
+    fi
+    if [ -z "$venv_python" ] || [ ! -x "$venv_python" ]; then
+        return 1
+    fi
+    "$venv_python" -m claude_code_hooks_daemon.install.settings_equivalence "$target" "$source"
+}
+
+#
 # _sd_gated_merge() - Pass a file that equals the template through the version gate
 #
 # The shipped template never carries `onFailure` (Plan 00650): only the merge
@@ -176,7 +206,7 @@ deploy_settings_json() {
     # returns before the interpreter check below — otherwise the commonest case
     # of all, a project already current, would escalate for want of a tool it
     # never needed.
-    if [ "$omit_surface" -eq 0 ] && cmp -s "$source" "$target"; then
+    if [ "$omit_surface" -eq 0 ] && _sd_matches_template "$source" "$target" "$venv_python"; then
         print_verbose "settings.json already matches the daemon's"
         _sd_gated_merge "$source" "$target" "$venv_python"
         return $?
