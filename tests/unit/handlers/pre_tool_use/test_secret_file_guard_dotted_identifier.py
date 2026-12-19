@@ -21,7 +21,7 @@ from tests.unit.handlers.pre_tool_use.test_secret_file_guard_quoted_text import 
     project,
 )
 
-from claude_code_hooks_daemon.core import Decision
+from claude_code_hooks_daemon.core import Decision, GatingResult
 from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import SecretFileGuardHandler
 
 _ = project
@@ -30,7 +30,7 @@ _WORD = "sec" + "ret"
 _PLURAL = _WORD + "s"
 
 
-def _edit(project: Project, name: str, new_string: str) -> Decision:
+def _edit_result(project: Project, name: str, new_string: str) -> GatingResult:
     path = project.root / "untracked" / "scratch" / "x" / name
     return _run(
         {
@@ -42,7 +42,11 @@ def _edit(project: Project, name: str, new_string: str) -> Decision:
             },
             "cwd": str(path.parent),
         }
-    ).decision
+    )
+
+
+def _edit(project: Project, name: str, new_string: str) -> Decision:
+    return _edit_result(project, name, new_string).decision
 
 
 def _write(project: Project, name: str, content: str) -> Decision:
@@ -163,10 +167,26 @@ class TestDottedIdentifierInSource:
         index_project(project.root, SecretFileGuardHandler()._patterns())
         assert _edit(project, "rules.go", f'const x = "gqaci.{_PLURAL}.local"\n') == Decision.ALLOW
 
-    def test_without_an_index_the_identifier_is_not_exempted(self, project: Project) -> None:
+    def test_without_an_index_the_identifier_is_allowed_with_an_advisory(
+        self, project: Project
+    ) -> None:
         with patch.object(SecretFileGuardHandler, "_index", return_value=None):
-            decision = _edit(project, "rules.go", f'const x = "gqaci.{_PLURAL}.local"\n')
-        assert decision == Decision.DENY
+            result = _edit_result(project, "rules.go", f'const x = "gqaci.{_PLURAL}.local"\n')
+        assert result.decision == Decision.ALLOW
+        assert "index of protected files was not available" in " ".join(result.context)
+
+    def test_without_an_index_a_file_in_the_project_root_still_denies(
+        self, project: Project
+    ) -> None:
+        name = f"gqaci.{_PLURAL}.local"
+        (project.root / name).write_bytes(b"DUMMY\n")
+        with patch.object(SecretFileGuardHandler, "_index", return_value=None):
+            assert _edit(project, "rules.go", f'const x = "{name}"\n') == Decision.DENY
+
+    def test_with_an_index_there_is_no_advisory(self, project: Project) -> None:
+        result = _edit_result(project, "rules.go", f'const x = "gqaci.{_PLURAL}.local"\n')
+        assert result.decision == Decision.ALLOW
+        assert not result.context
 
     def test_a_non_dot_led_stem_keeps_its_mention(self, project: Project) -> None:
         text = 'const x = "ops.vault_' + "pass" + 'word"\n'

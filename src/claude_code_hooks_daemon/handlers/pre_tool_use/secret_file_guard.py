@@ -496,6 +496,23 @@ def _script_not_judged(reason: str) -> str:
     )
 
 
+def _identifier_not_fully_judged(identifiers: list[str]) -> tuple[str, str, str] | None:
+    """The advisory for dotted identifiers let through while the protected-file index was unavailable.
+
+    None when there is none. Only the edited file's directory, the cwd and the
+    project root were checked for a file of that name (GitHub #969).
+    """
+    if not identifiers:
+        return None
+    return (
+        _NOT_JUDGED_PATTERN,
+        "a dotted identifier in source, because the index of protected files was not "
+        "available, so only the edited file's directory, the cwd and the project root "
+        "were checked for a file of that name",
+        _ADVISORY_ROUTE,
+    )
+
+
 def _rules_by_route() -> dict[str, Rule]:
     """The three rules, built per call so the wrapper name follows the install mode.
 
@@ -2119,8 +2136,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return found
 
         if tool_name == ToolName.REPL:
-            repl_mention = self._repl_script_mention(tool_input, patterns, cwd)
-            return None if repl_mention is None else (*repl_mention, _REPL_ROUTE)
+            index_unavailable: list[str] = []
+            repl_mention = self._repl_script_mention(tool_input, patterns, cwd, index_unavailable)
+            if repl_mention is not None:
+                return (*repl_mention, _REPL_ROUTE)
+            return _identifier_not_fully_judged(index_unavailable)
 
         path_field = _PATH_FIELD_BY_TOOL.get(str(tool_name or ""))
         if path_field is None:
@@ -2155,9 +2175,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._directory_reach(root, patterns)
 
         if tool_name in (ToolName.WRITE, ToolName.EDIT):
-            script_mention = self._script_content_mention(path, tool_input, patterns, cwd)
+            unavailable: list[str] = []
+            script_mention = self._script_content_mention(
+                path, tool_input, patterns, cwd, unavailable
+            )
             if script_mention is None:
-                return None
+                return _identifier_not_fully_judged(unavailable)
             return (script_mention[0], script_mention[1], "script")
         return None
 
@@ -2468,8 +2491,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         tool_input: dict[str, Any],
         patterns: tuple[str, ...],
         cwd: str | None,
+        index_unavailable: list[str],
     ) -> tuple[str, str] | None:
         """Protected mention inside authored SCRIPT content (Task 4.3), or None.
+
+        ``index_unavailable`` collects the dotted identifiers let through on the
+        thinner check made while the protected-file index was unavailable.
 
         Closes the write-then-execute route: a script that references a
         protected path cannot be authored via Write/Edit. Only the ADDED text
@@ -2546,10 +2573,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             content = place_own_directory(content, path)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
-        return self._authored_text_mention(path, content, context, patterns, cwd)
+        return self._authored_text_mention(path, content, context, patterns, cwd, index_unavailable)
 
     def _repl_script_mention(
-        self, tool_input: object, patterns: tuple[str, ...], cwd: str | None
+        self,
+        tool_input: object,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+        index_unavailable: list[str],
     ) -> tuple[str, str] | None:
         """A protected path written in a Code Mode script's text (GitHub #913), or None.
 
@@ -2573,7 +2604,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if not isinstance(code, str) or not code:
             return None
         for view in script_scan_views(code):
-            found = self._authored_text_mention(_REPL_LANGUAGE_PATH, view, "content", patterns, cwd)
+            found = self._authored_text_mention(
+                _REPL_LANGUAGE_PATH, view, "content", patterns, cwd, index_unavailable
+            )
             if found is not None:
                 return found
         for literal in read_call_literals(code):
@@ -2592,6 +2625,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         context: sfm.MentionContext,
         patterns: tuple[str, ...],
         cwd: str | None,
+        index_unavailable: list[str],
     ) -> tuple[str, str] | None:
         """The protected mention in authored ``content`` scanned in ``context``, or None.
 
@@ -2608,6 +2642,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 cwd=cwd,
                 context=context,
                 present_index=present_index,
+                index_unavailable=index_unavailable,
             )
             if whole_file_mention is None and context == "bash":
                 whole_file_mention = self._indexed_glob_mention(content, patterns, deadline, cwd)
@@ -2624,6 +2659,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 cwd=cwd,
                 context="content",
                 present_index=present_index,
+                index_unavailable=index_unavailable,
             )
         if whole_file_mention is not None:
             return whole_file_mention

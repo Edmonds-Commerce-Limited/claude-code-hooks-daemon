@@ -1924,10 +1924,11 @@ def find_protected_mention_detail(
     index: "ProtectedFileIndex | None" = None,
     whole_command: bool = False,
     present_index: "ProtectedFileIndex | None" = None,
+    index_unavailable: list[str] | None = None,
 ) -> tuple[str, str] | None:
     """``(pattern, token)`` for the first protected mention, else ``None``.
 
-    ``present_index`` -- see :func:`iter_protected_mentions`.
+    ``present_index`` and ``index_unavailable`` -- see :func:`iter_protected_mentions`.
 
     ``whole_command`` -- see :func:`iter_protected_mentions`.
 
@@ -1964,6 +1965,7 @@ def find_protected_mention_detail(
                 index=index,
                 whole_command=whole_command,
                 present_index=present_index,
+                index_unavailable=index_unavailable,
             ),
             None,
         )
@@ -3508,13 +3510,16 @@ def iter_protected_mentions(
     index: "ProtectedFileIndex | None" = None,
     whole_command: bool = False,
     present_index: "ProtectedFileIndex | None" = None,
+    index_unavailable: list[str] | None = None,
 ) -> Iterator[tuple[str, str]]:
     """``(pattern, token)`` for EVERY protected mention in ``command``, in order.
 
     ``present_index`` is the project's protected-file index, read only by a
     ``"content"`` scan to tell a dotted identifier from the name of a protected
-    file that exists anywhere in the project (GitHub #969). With none, an
-    identifier is never exempted.
+    file that exists anywhere in the project (GitHub #969). With none, only the
+    scanned file's directory, the cwd and the project root are checked for a file
+    of that name, and each identifier exempted on that thinner check is appended
+    to ``index_unavailable`` (when given) so the caller can say it was not fully judged.
 
     ``whole_command`` (PR 291 review) is True only when ``command`` is the WHOLE
     Bash tool command the guard judges. Never for authored Write/Edit content: an
@@ -3726,12 +3731,13 @@ def iter_protected_mentions(
         if (
             found is not None
             and context == "content"
-            and present_index is not None
             and _is_source_identifier(core, found)
             and not _names_a_present_file(
                 core, index=present_index, cwds=effective, cwd=cwd, project_root=project_root
             )
         ):
+            if present_index is None and index_unavailable is not None:
+                index_unavailable.append(core)
             return None
         if (
             found is not None
