@@ -1365,6 +1365,33 @@ handlers:
 
 ---
 
+#### seat_terminal_wait_guard
+
+| Property       | Value                      |
+| -------------- | -------------------------- |
+| **Config key** | `seat_terminal_wait_guard` |
+| **Priority**   | 21                         |
+| **Type**       | Blocking (terminal)        |
+| **Event**      | PreToolUse                 |
+
+**Description:** In a session holding a teamchat seat, `EnterPlanMode` is denied (GitHub #843, `R-SEAT-PLAN-MODE`). Plan mode waits for a person at the terminal, and nobody watches a seat's terminal, so it would lock the seat. The deny names the route that reaches a human without blocking: `teamchat ask-human` for a coordinator seat, `teamchat say --to-coordinator` for a worker seat, both when the role cannot be read, and the dispatcher for a sub-agent. `ExitPlanMode` is always allowed, so a seat already in plan mode can leave it. The sibling `seat_permission_prompt_guard` (PermissionRequest) and `ask_user_question_blocker`'s `deny_while_seat_connected` option cover permission prompts and `AskUserQuestion`.
+
+**Fires when:** the tool is `EnterPlanMode`, the payload carries a teamchat runtime, and the session holds a connected seat. If the seat probe gives no answer, the denial is kept only for a session that resolved a seat earlier. A session with no team seat is never touched.
+
+**Options:** none. Opt out with `enabled: false`.
+
+**Config example:**
+
+```yaml
+handlers:
+  pre_tool_use:
+    seat_terminal_wait_guard:
+      enabled: true
+      priority: 21
+```
+
+---
+
 #### project_containment
 
 | Property       | Value                 |
