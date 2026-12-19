@@ -159,7 +159,8 @@ def _stemmed_doubts(word: str, base: Path) -> list[Path] | None:
     try:
         matches = sorted(Path(os.path.realpath(directory)).glob(pattern))
     except ValueError:
-        return None
+        # A pattern pathlib refuses is still one bash expands: keep the wider doubt.
+        return [_literal_prefix(word, base)]
     return [_placed(match) for match in matches]
 
 
