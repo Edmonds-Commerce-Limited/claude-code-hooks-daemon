@@ -37,7 +37,7 @@ Usage:
 baseline is the latest ``vX.Y.Z`` tag merged into HEAD, excluding a tag on HEAD's commit
 and the tag of the ``pyproject.toml`` version, unless ``--baseline-ref`` names another
 ref (exit 2 if the baseline is HEAD's own commit). Its source is a detached
-``git worktree`` under ``untracked/``, removed afterwards (a failed removal is logged). ``--baseline-source`` names a directory holding ``src/`` and
+``git worktree`` under ``untracked/``, removed afterwards (a failed removal is exit 2). ``--baseline-source`` names a directory holding ``src/`` and
 ``.claude/hooks-daemon.yaml.example`` instead (no git involved).
 
 Exit codes:
@@ -461,8 +461,10 @@ def main(argv: list[str] | None = None) -> int:
         print(too_loaded_message(load, max_load), file=sys.stderr)
         return EXIT_TOO_LOADED
 
-    with contextlib.ExitStack() as stack:
-        try:
+    # The try encloses the ExitStack: the baseline checkout is removed when the
+    # stack exits, and a removal failure raised there is a measurement failure too.
+    try:
+        with contextlib.ExitStack() as stack:
             if args.baseline_source is not None:
                 baseline_source, label = args.baseline_source, str(args.baseline_source)
             else:
@@ -483,14 +485,14 @@ def main(argv: list[str] | None = None) -> int:
                 measure_candidate=measure_candidate,
                 baseline_label=label,
             )
-        except (
-            MeasurementError,
-            subprocess.TimeoutExpired,
-            subprocess.CalledProcessError,
-            OSError,
-        ) as exc:
-            print(f"startup-budget: MEASUREMENT FAILED: {exc}", file=sys.stderr)
-            return EXIT_MEASUREMENT_FAILED
+    except (
+        MeasurementError,
+        subprocess.TimeoutExpired,
+        subprocess.CalledProcessError,
+        OSError,
+    ) as exc:
+        print(f"startup-budget: MEASUREMENT FAILED: {exc}", file=sys.stderr)
+        return EXIT_MEASUREMENT_FAILED
     print(text, file=sys.stderr if code == EXIT_MEASUREMENT_FAILED else sys.stdout)
     return code
 
