@@ -795,14 +795,74 @@ def _has_non_builtin_subcommand(words: Sequence[str]) -> bool:
     Such a subcommand is an alias or an extension. It carries no trigger token of its
     own, and an alias can expand to a command that deletes a branch.
     """
-    for index, word in enumerate(words):
-        if posixpath.basename(word) != _GH or not _starts_a_command(words, index):
+    return bool(_non_builtin_gh_calls(words))
+
+
+#: Programs that run the text of a ``-c`` word as a command line.
+_SHELLS: Final[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+
+
+def _gh_is_run_at(flat: Sequence[str], index: int) -> bool:
+    """Whether the ``gh`` word at ``index`` of ``flat`` is run: as a command, or behind a wrapper.
+
+    The words of its statement before it are skipped past assignments and command-start
+    words; what they lead with must be nothing, a wrapper (``timeout``, ``env``, ``xargs``)
+    or a shell (``bash -c '...'``).
+    """
+    start = index
+    while start and flat[start - 1] not in _LIST_OPERATORS:
+        start -= 1
+    lead = [
+        word
+        for word in flat[start:index]
+        if word not in _COMMAND_STARTS and not is_assignment_word(word)
+    ]
+    if not lead:
+        return True
+    head = posixpath.basename(lead[0])
+    return head in _WRAPPERS or head in _SHELLS
+
+
+def _non_builtin_gh_calls(words: Sequence[str]) -> list[list[str]]:
+    """The words after ``gh`` of each run ``gh`` whose subcommand is no built-in."""
+    flat = _nested_words(words)
+    calls: list[list[str]] = []
+    for index, word in enumerate(flat):
+        if posixpath.basename(word) != _GH or not _gh_is_run_at(flat, index):
             continue
-        end = next((i for i in range(index + 1, len(words)) if words[i] in _LIST_OPERATORS), None)
-        found = _first_subcommand(words[index + 1 : end])
+        end = next((i for i in range(index + 1, len(flat)) if flat[i] in _LIST_OPERATORS), None)
+        arguments = flat[index + 1 : end]
+        found = _first_subcommand(arguments)
         if found is not None and found[1] not in _BUILTINS:
+            calls.append(list(arguments))
+    return calls
+
+
+def _has_unharmless_alias_call(text: str, words: Sequence[str]) -> bool:
+    """Whether a run ``gh`` names a non-built-in subcommand that is not a harmless alias.
+
+    The alias is expanded as for a bare ``gh`` command; an extension and an alias that
+    deletes or moves a ref both count. A config that cannot be read raises its own refusal.
+
+    Raises:
+        GhDeleteRecognised: When the alias config cannot be read.
+    """
+    for arguments in _non_builtin_gh_calls(words):
+        expanded = _expand_alias(text, arguments)
+        if expanded is None:
+            return True
+        if _could_delete_a_ref(expanded) is not None or not _is_ref_free_gh([_GH, *expanded]):
             return True
     return False
+
+
+def _statement_refusal(reason: str, words: Sequence[str], text: str) -> GhDeleteNotCanonical:
+    """The refusal for ``words``, a recognised one when they hold a delete, sync or alias."""
+    kind, verb = _words_kind(words)
+    refusal = _non_canonical(reason, kind, verb, recognised=kind == _SYNC_KIND)
+    if _has_unharmless_alias_call(text, words):
+        return GhDeleteAliasUnjudgeable(refusal.reason, refusal.template)
+    return refusal
 
 
 def _trigger_tokens(text: str, words: Sequence[str]) -> set[str]:
@@ -937,14 +997,42 @@ def single_command_problem(command: str, program: str) -> str | None:
     return _not_simple_reason(text, _command_words(text), simple_commands(text), program)
 
 
-def _non_canonical(reason: str, kind: str, verb: str) -> GhDeleteNotCanonical:
-    """The refusal for a ref-deleting ``gh`` command that is not in its canonical form."""
+class GhDeleteRecognised(GhDeleteNotCanonical):
+    """A ``gh`` command whose words the reader recognised as a ref delete or move.
+
+    It is refused for its form, so it is a delete whatever its raw text looks like.
+    """
+
+
+class GhDeleteAliasUnjudgeable(GhDeleteRecognised):
+    """A ``gh`` alias whose expansion cannot be read, so its words say nothing about a delete."""
+
+
+def _alias_refusal(reason: str) -> GhDeleteAliasUnjudgeable:
+    """The refusal for a ``gh`` alias that cannot be expanded."""
+    return GhDeleteAliasUnjudgeable(reason, "")
+
+
+_RECOGNISED_KINDS: Final[frozenset[str]] = frozenset({_PR_KIND, _API_KIND, _TAG_KIND, _MOVE_KIND})
+
+
+def _non_canonical(
+    reason: str, kind: str, verb: str, *, recognised: bool = False
+) -> GhDeleteNotCanonical:
+    """The refusal for a ref-deleting ``gh`` command that is not in its canonical form.
+
+    The refusal is a :class:`GhDeleteRecognised` when the reader found a delete or ref
+    move in the words (a ``pr``, ``api``, tag or move kind, or ``recognised``), and a plain
+    :class:`GhDeleteNotCanonical` when the text could not be read.
+    """
     if kind == _PR_KIND:
         template = _PR_CANONICAL.replace("{verb}", verb)
     elif kind == _API_KIND:
         template = _API_CANONICAL
     else:
         template = _ANY_CANONICAL if kind == _ANY_KIND else ""
+    if recognised or kind in _RECOGNISED_KINDS:
+        return GhDeleteRecognised(reason, template)
     return GhDeleteNotCanonical(reason, template)
 
 
@@ -954,7 +1042,7 @@ def _words_kind(words: Sequence[str]) -> tuple[str, str]:
     arguments = list(words[index + 1 :]) if index is not None else []
     kind = _could_delete_a_ref(arguments) if arguments else None
     verb = next((word for word in arguments if word in _PR_VERBS), "merge")
-    if kind is not None and kind in (_PR_KIND, _API_KIND, _TAG_KIND):
+    if kind is not None and kind in (_PR_KIND, _API_KIND, _TAG_KIND, _SYNC_KIND):
         return kind, verb
     return _ANY_KIND, verb
 
@@ -1107,7 +1195,7 @@ def _find_routes(command: str, cwd: Path | None) -> list[GhDeleteRoute]:
     if _SUBSTITUTION_TEXT.search(text) or any(
         word and set(word) <= _PUNCTUATION and word not in _LIST_OPERATORS for word in words
     ):
-        raise _non_canonical(reason, *_words_kind(words))
+        raise _statement_refusal(reason, words, text)
     return _judge_statements(text, words, steps, reason)
 
 
@@ -1395,7 +1483,7 @@ def _judge_statements(
     Raises:
         GhDeleteNotCanonical: When a statement could delete or move a ref, or is not judged.
     """
-    refusal = _non_canonical(reason, *_words_kind(words))
+    refusal = _statement_refusal(reason, words, text)
     if _pipes_into_a_program(words):
         raise refusal
     unquoted = _unquoted_expansions(text)
@@ -1424,6 +1512,9 @@ def _require_harmless(statement: Sequence[str], refusal: GhDeleteNotCanonical) -
         return
     if _deletes_a_release_tag(statement[1:]):
         raise _non_canonical(_TAG_REASON, _TAG_KIND, "")
+    if _has_non_builtin_subcommand(statement):
+        # An alias is not expanded inside a list, and it can expand to a delete.
+        raise _alias_refusal(_ALIAS_UNREAD_REASON)
     raise refusal
 
 
@@ -1448,7 +1539,7 @@ def _judge_gh_step(
     kind = _could_delete_a_ref(arguments)
     verb = next((word for word in arguments if word in _PR_VERBS), "merge")
     if kind == _SYNC_KIND:
-        raise _non_canonical(_SYNC_REASON, kind, "")
+        raise _non_canonical(_SYNC_REASON, kind, "", recognised=True)
     if kind == _TAG_KIND:
         raise _non_canonical(_TAG_REASON, kind, "")
     if kind == _PR_KIND:
@@ -1592,7 +1683,7 @@ def _expand_without_config(arguments: Sequence[str]) -> list[str] | None:
         GhDeleteNotCanonical: When the ``gh`` step's own words could delete a ref.
     """
     if any(_is_trigger_token(word) for word in arguments):
-        raise _non_canonical(_ALIAS_UNREAD_REASON, _SYNC_KIND, "")
+        raise _alias_refusal(_ALIAS_UNREAD_REASON)
     return None
 
 
@@ -1621,11 +1712,11 @@ def _expand_alias(command: str, arguments: Sequence[str]) -> list[str] | None:
     if value is None:
         return None
     if value.startswith("!"):
-        raise _non_canonical(_SHELL_ALIAS_REASON.format(name=name), _SYNC_KIND, "")
+        raise _alias_refusal(_SHELL_ALIAS_REASON.format(name=name))
     try:
         tokens = linear_shlex.split(value)
     except ValueError as exc:
-        raise _non_canonical(f"the alias `{name}` cannot be read ({exc})", _SYNC_KIND, "") from exc
+        raise _alias_refusal(f"the alias `{name}` cannot be read ({exc})") from exc
     rest = list(arguments[index + 1 :])
     used: set[int] = set()
 
@@ -1645,12 +1736,37 @@ def _is_trigger_token(word: str) -> bool:
     return lowered in _TRIGGER_WORDS or any(part in lowered for part in _TRIGGER_PARTS)
 
 
+_COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
+    r"delete|refs/heads|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
+    r"|\balias\b|\brepo\W+sync\b"
+    r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,][\"']?-\w*d"
+    r"|\bapi\b[^|;&\n]*\s[\"']?\$[\w{(]"
+    r"|(?:-\w*X|--method)[\s=]*[\"']?\$"
+    r"|\bxargs\b"
+    r"|\bgh\b[^|;&\n]*(?:\$\(|`)"
+    r"|\bgh\s+[\"']?\$"
+    r"|/branches/.*\b(?:post|patch)\b|\b(?:post|patch)\b.*/branches/",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
-    """Whether ``command`` deletes a remote branch through ``gh``; a doubt counts as yes."""
+    """Whether ``command`` deletes a remote branch through ``gh``.
+
+    A command that cannot be read counts as a delete only when its text could carry a
+    ref delete: an HTTP ``DELETE`` method, a git refs path, ``--delete-branch`` or a
+    ``gh pr merge|close`` delete flag, or arguments the guard cannot see (``xargs``, a
+    substitution after ``gh``, a variable endpoint or method). Unreadable text with none
+    of those is not one. A command whose words the reader recognised as a delete (a
+    non-canonical ``pr``/``api`` form, a tag delete, a sync, a configured alias) is one
+    whatever its raw text looks like.
+    """
     try:
         return bool(gh_delete_routes(command, cwd))
-    except GhDeleteUnreadable:
+    except GhDeleteRecognised:
         return True
+    except GhDeleteUnreadable:
+        return _COULD_CARRY_REF_DELETE.search(command) is not None
 
 
 def pull_request_head(

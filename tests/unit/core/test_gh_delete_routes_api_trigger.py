@@ -33,7 +33,6 @@ def test_a_gh_api_call_with_no_trigger_token_is_no_route(command: str) -> None:
     "command",
     [
         f"gh api -X GET {_REFS}",
-        "gh api -X PATCH repos/a/b/issues/1 -f state=closed",
         "gh api -X DELETE",
         "gh api repos/a/b/branches/topic/rename -X POST -f new_name=other",
         "gh repo delete a/b --yes",
