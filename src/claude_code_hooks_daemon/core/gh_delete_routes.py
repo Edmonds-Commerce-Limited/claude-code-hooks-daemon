@@ -937,7 +937,14 @@ def single_command_problem(command: str, program: str) -> str | None:
     return _not_simple_reason(text, _command_words(text), simple_commands(text), program)
 
 
-class GhDeleteAliasUnjudgeable(GhDeleteNotCanonical):
+class GhDeleteRecognised(GhDeleteNotCanonical):
+    """A ``gh`` command whose words the reader recognised as a ref delete or move.
+
+    It is refused for its form, so it is a delete whatever its raw text looks like.
+    """
+
+
+class GhDeleteAliasUnjudgeable(GhDeleteRecognised):
     """A ``gh`` alias whose expansion cannot be read, so its words say nothing about a delete."""
 
 
@@ -946,14 +953,26 @@ def _alias_refusal(reason: str) -> GhDeleteAliasUnjudgeable:
     return GhDeleteAliasUnjudgeable(reason, "")
 
 
-def _non_canonical(reason: str, kind: str, verb: str) -> GhDeleteNotCanonical:
-    """The refusal for a ref-deleting ``gh`` command that is not in its canonical form."""
+_RECOGNISED_KINDS: Final[frozenset[str]] = frozenset({_PR_KIND, _API_KIND, _TAG_KIND, _MOVE_KIND})
+
+
+def _non_canonical(
+    reason: str, kind: str, verb: str, *, recognised: bool = False
+) -> GhDeleteNotCanonical:
+    """The refusal for a ref-deleting ``gh`` command that is not in its canonical form.
+
+    The refusal is a :class:`GhDeleteRecognised` when the reader found a delete or ref
+    move in the words (a ``pr``, ``api``, tag or move kind, or ``recognised``), and a plain
+    :class:`GhDeleteNotCanonical` when the text could not be read.
+    """
     if kind == _PR_KIND:
         template = _PR_CANONICAL.replace("{verb}", verb)
     elif kind == _API_KIND:
         template = _API_CANONICAL
     else:
         template = _ANY_CANONICAL if kind == _ANY_KIND else ""
+    if recognised or kind in _RECOGNISED_KINDS:
+        return GhDeleteRecognised(reason, template)
     return GhDeleteNotCanonical(reason, template)
 
 
@@ -1433,6 +1452,9 @@ def _require_harmless(statement: Sequence[str], refusal: GhDeleteNotCanonical) -
         return
     if _deletes_a_release_tag(statement[1:]):
         raise _non_canonical(_TAG_REASON, _TAG_KIND, "")
+    if _has_non_builtin_subcommand(statement):
+        # An alias is not expanded inside a list, and it can expand to a delete.
+        raise _alias_refusal(_ALIAS_UNREAD_REASON)
     raise refusal
 
 
@@ -1457,7 +1479,7 @@ def _judge_gh_step(
     kind = _could_delete_a_ref(arguments)
     verb = next((word for word in arguments if word in _PR_VERBS), "merge")
     if kind == _SYNC_KIND:
-        raise _non_canonical(_SYNC_REASON, kind, "")
+        raise _non_canonical(_SYNC_REASON, kind, "", recognised=True)
     if kind == _TAG_KIND:
         raise _non_canonical(_TAG_REASON, kind, "")
     if kind == _PR_KIND:
@@ -1657,9 +1679,13 @@ def _is_trigger_token(word: str) -> bool:
 _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
     r"delete|refs/heads|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
     r"|\balias\b|\brepo\W+sync\b"
-    r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,]-\w*d"
-    r"|\bapi\s+(?:-\S+\s+)*[\"']?\$"
-    r"|(?:-X|--method)[\s=]*[\"']?\$",
+    r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,][\"']?-\w*d"
+    r"|\bapi\b[^|;&\n]*\s[\"']?\$[\w{(]"
+    r"|(?:-\w*X|--method)[\s=]*[\"']?\$"
+    r"|\bxargs\b"
+    r"|\bgh\b[^|;&\n]*(?:\$\(|`)"
+    r"|\bgh\s+[\"']?\$"
+    r"|/branches/.*\b(?:post|patch)\b|\b(?:post|patch)\b.*/branches/",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -1669,11 +1695,15 @@ def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
 
     A command that cannot be read counts as a delete only when its text could carry a
     ref delete: an HTTP ``DELETE`` method, a git refs path, ``--delete-branch`` or a
-    ``gh pr merge|close`` delete flag. Unreadable text with none of those is not one.
+    ``gh pr merge|close`` delete flag, or arguments the guard cannot see (``xargs``, a
+    substitution after ``gh``, a variable endpoint or method). Unreadable text with none
+    of those is not one. A command whose words the reader recognised as a delete (a
+    non-canonical ``pr``/``api`` form, a tag delete, a sync, a configured alias) is one
+    whatever its raw text looks like.
     """
     try:
         return bool(gh_delete_routes(command, cwd))
-    except GhDeleteAliasUnjudgeable:
+    except GhDeleteRecognised:
         return True
     except GhDeleteUnreadable:
         return _COULD_CARRY_REF_DELETE.search(command) is not None
