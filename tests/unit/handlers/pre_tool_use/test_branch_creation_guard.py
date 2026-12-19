@@ -680,7 +680,6 @@ class TestRemovalVoteDispatchOverTheCap:
             default_sha="2" * 40,
             commits=(("3" * 40, "add feature"),),
             paths=("src/feature.py",),
-            keep_reasons=(),
             reasons="superseded by the merged rewrite",
         )
         RejectStore(repo / BranchesConfig().reject.state_dir).write_request(

@@ -196,7 +196,6 @@ def _prompt(*, remote: str = "", pr_number: int | None = None) -> str:
         default_sha="2" * 40,
         commits=[("1" * 40, "add feature")],
         paths=["src/feature.py"],
-        keep_reasons=(),
         reasons="superseded by the merged rewrite",
         remote=remote,
         pr_number=pr_number,
