@@ -385,16 +385,12 @@ def _daemon_untracked() -> Path | None:
     """The daemon's untracked directory, or None without a project context (memory only)."""
     from claude_code_hooks_daemon.core.project_context import ProjectContext
 
-    try:
-        return ProjectContext.daemon_untracked_dir()
-    except RuntimeError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason="without a project context the ladder throttle keeps its record in memory",
-            level=logging.DEBUG,
-        )
+    # daemon_untracked_dir fails only when no context is initialised, so asking first
+    # leaves no error to catch.
+    if not ProjectContext.is_initialized():
+        logger.debug("No project context: the ladder throttle keeps its record in memory")
         return None
+    return ProjectContext.daemon_untracked_dir()
 
 
 #: What each session has been told, kept on disk so a daemon restart does not repeat it.

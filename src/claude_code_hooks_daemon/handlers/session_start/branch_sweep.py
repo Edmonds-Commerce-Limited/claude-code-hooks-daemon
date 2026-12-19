@@ -347,16 +347,12 @@ class BranchSweepHandler(SessionStartHandlerBase):
     def _untracked(self) -> Path | None:
         if self._untracked_override is not None:
             return self._untracked_override
-        try:
-            return ProjectContext.daemon_untracked_dir()
-        except RuntimeError as exc:
-            log_and_continue(
-                logger,
-                exc,
-                reason="without a project context the full branch report is printed every time",
-                level=logging.DEBUG,
-            )
+        # daemon_untracked_dir fails only when no context is initialised, so asking
+        # first leaves no error to catch.
+        if not ProjectContext.is_initialized():
+            logger.debug("No project context: the full branch report is printed every time")
             return None
+        return ProjectContext.daemon_untracked_dir()
 
     def _pool_lines(
         self, report: CreationReport, owned_hint: Callable[[], str | None]
