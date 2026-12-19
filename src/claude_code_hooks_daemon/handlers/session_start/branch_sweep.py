@@ -131,6 +131,7 @@ class BranchSweepHandler(SessionStartHandlerBase):
 
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
         """Run the inventory within its budget and print the summary, or nothing."""
+        self._forget_on_context_loss(hook_input)
         context = [
             *self._ended_park_lines(),
             *self._branch_lines(hook_input),
@@ -313,15 +314,9 @@ class BranchSweepHandler(SessionStartHandlerBase):
         """
         session_id = hook_input.get(HookInputField.SESSION_ID)
         untracked = self._untracked()
-        if not isinstance(session_id, str) or not session_id or untracked is None:
+        if not full or not isinstance(session_id, str) or not session_id or untracked is None:
             return full
         context_lost = hook_input.get(_SOURCE_FIELD) in _CONTEXT_LOST_SOURCES
-        if context_lost:
-            forget_told(untracked, session_id)
-            for pool in Pool:
-                branch_ladder.SESSION_THROTTLE.clear(session_id, pool)
-        if not full:
-            return full
         path = state_path(untracked, session_id, _TOLD_STATE_KIND, "main")
         digest = hashlib.sha256("\n".join(full).encode("utf-8")).hexdigest()
         if not context_lost and read_state(path).get("digest") == digest:
@@ -332,6 +327,22 @@ class BranchSweepHandler(SessionStartHandlerBase):
             ]
         write_state(path, {"digest": digest})
         return full
+
+    def _forget_on_context_loss(self, hook_input: dict[str, Any]) -> None:
+        """On compact or clear, make the next stop and ladder warning say theirs in full.
+
+        Run first in :meth:`handle`, before anything that can return early (single-branch
+        mode, a failed inventory), because the Stop gate still runs in those cases.
+        """
+        if hook_input.get(_SOURCE_FIELD) not in _CONTEXT_LOST_SOURCES:
+            return
+        session_id = hook_input.get(HookInputField.SESSION_ID)
+        untracked = self._untracked()
+        if not isinstance(session_id, str) or not session_id or untracked is None:
+            return
+        forget_told(untracked, session_id)
+        for pool in Pool:
+            branch_ladder.SESSION_THROTTLE.clear(session_id, pool)
 
     def _untracked(self) -> Path | None:
         if self._untracked_override is not None:

@@ -836,6 +836,20 @@ def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     return run_git(repo, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
 
 
+def remote_holds_tip(repo: Path, name: str, remote: str) -> bool:
+    """Whether ``<remote>/<name>`` already holds the local tip of ``name``.
+
+    A clear pushes its unpark by default only then (#922 review): the park it undoes
+    is already on the remote, so leaving the unpark local would leave the remote parked,
+    while pushing any other clear would publish work the agent chose not to push.
+    False when the remote-tracking ref is missing or git cannot say.
+    """
+    tracking = f"refs/remotes/{remote}/{name}"
+    if run_git(repo, "rev-parse", "--verify", "--quiet", tracking).returncode != 0:
+        return False
+    return _is_ancestor(repo, f"refs/heads/{name}", tracking)
+
+
 def _history_relates(
     repo: Path, history: ParkHistory, tip: str, commits: Iterable[str], default: str | None
 ) -> bool:

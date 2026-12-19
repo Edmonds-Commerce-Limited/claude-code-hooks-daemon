@@ -7907,6 +7907,7 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         BranchParkSameReason,
         park_branch,
         read_park_record,
+        remote_holds_tip,
         resolve_push_target,
     )
 
@@ -7918,10 +7919,13 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
     cleared_record = read_park_record(repo, args.name) if args.clear else None
     try:
         commit = branches.park.commit if args.commit is None else args.commit
-        # A clear keeps the push default it always had: a park made before the no-commit
-        # default is a pushed trailer commit, and an unpushed unpark would leave the
-        # remote parked. A config-only park writes no commit, so nothing is pushed for it.
-        default_push = True if args.clear else branches.park.push
+        # A clear pushes by default only when the remote already holds the park it undoes
+        # (a pushed trailer commit): an unpushed unpark would leave the remote parked.
+        # Any other clear follows branches.park.push, so it never publishes work the
+        # agent chose not to push.
+        default_push = branches.park.push or (
+            args.clear and remote_holds_tip(repo, args.name, branches.remote)
+        )
         push = default_push if args.push is None else args.push
         result = park_branch(
             repo,

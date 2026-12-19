@@ -123,6 +123,35 @@ def test_a_plain_clear_of_a_pushed_trailer_park_unparks_the_remote_too(
     assert _git(project, "ls-remote", "--heads", "origin", "work").split()[0] == local
 
 
+def test_a_plain_clear_never_pushes_a_park_that_was_not_pushed(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Re-review of finding 3: a clear pushes by default only when the remote already
+    holds the park; otherwise it would publish work the agent chose not to push."""
+    _publish(project)
+    remote = _git(project, "ls-remote", "--heads", "origin", "work")
+    _git(project, "checkout", "-q", "work")
+    (project / "g").write_text("g")
+    _git(project, "add", "g")
+    _git(project, "commit", "-q", "-m", "unpushed work")
+    _git(project, "checkout", "-q", "main")
+    assert _run(project, "work", "--reason", "w", "--commit") == 0
+    assert _run(project, "work", "--clear") == 0
+    assert _git(project, "ls-remote", "--heads", "origin", "work") == remote
+
+
+def test_a_plain_clear_follows_a_no_push_config(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _publish(project)
+    remote = _git(project, "ls-remote", "--heads", "origin", "work")
+    config = project / ".claude" / "hooks-daemon.yaml"
+    config.write_text("version: '2.0'\nbranches:\n  park:\n    commit: true\n    push: false\n")
+    assert _run(project, "work", "--reason", "w") == 0
+    assert _run(project, "work", "--clear") == 0
+    assert _git(project, "ls-remote", "--heads", "origin", "work") == remote
+
+
 def test_clear_unparks(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(project, "work", "--reason", "w", "--commit") == 0
     assert _run(project, "work", "--clear", "--commit") == 0
