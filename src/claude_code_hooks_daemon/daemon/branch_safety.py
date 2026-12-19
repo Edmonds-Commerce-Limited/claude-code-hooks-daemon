@@ -764,12 +764,12 @@ def patch_equivalent(repo: Path, target: str, tip_ref: str) -> tuple[bool, int |
     tree identical to its single parent) carries no patch, so it is not counted as
     unique; every other commit still needs its patch in ``target``.
 
-    Other empty commits are NOT excused here (Plan 00622 D1). A patch-id ignores
-    whitespace, and with no merge base ``git cherry`` matches against the whole
-    history, so this tier can pass content the target lacks; excusing every empty
-    commit would extend that to any branch carrying one. An empty commit is proven
-    lossless only by ``empty-commits-only`` (the tip's tree is in the target's
-    history) or by the net-change proof.
+    Other empty commits are NOT excused here. A patch-id ignores whitespace, and with
+    no merge base ``git cherry`` matches against the whole history, so this count can
+    pass content the target lacks. The delete proof drops the empty-tree commits at a
+    branch's top itself (``branch_park.empty_top_run``, used by
+    ``branch_delete_decision.decide_deletions``) and judges what lies beneath; this
+    count is evidence for a refusal only.
 
     A patch-id cannot see a submodule pointer git is told to ignore, so this is
     never a proof alone, and no delete route accepts it as one.
