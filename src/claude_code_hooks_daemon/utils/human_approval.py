@@ -340,7 +340,7 @@ def parse_verify_answer(text: str, cite: ApprovalCite) -> VerifiedLine | VerifyF
     if not line or "\n" in line or "\r" in line:
         return VerifyFailure(Refusal.ANSWER_UNREADABLE)
     document: object = decode_json_document(line)
-    if not isinstance(document, dict) or not VERIFY_ANSWER_KEYS <= document.keys():
+    if not isinstance(document, dict) or not document.keys() >= VERIFY_ANSWER_KEYS:
         return VerifyFailure(Refusal.ANSWER_UNREADABLE)
     if not _well_typed(document) or document["kind"] != VERIFY_ANSWER_KIND:
         return VerifyFailure(Refusal.ANSWER_UNREADABLE)
