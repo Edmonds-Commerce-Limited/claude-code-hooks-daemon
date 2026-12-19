@@ -32,7 +32,7 @@ from claude_code_hooks_daemon.core.worktree_side import (
     mark_origin,
     prune_sparing_other_side,
 )
-from claude_code_hooks_daemon.utils.git_repo import GitResult, run_git
+from claude_code_hooks_daemon.utils.git_repo import GitResult, run_git, run_git_records
 
 #: Runs git in the worktree: ``run("status", ...)``.
 WorktreeGit = Callable[..., GitResult]
@@ -180,7 +180,8 @@ class _MergeJudge:
         self._targets = targets
         self._unlanded_patches = unlanded_patches
         self._memo: dict[str, bool | None] = {}
-        self._texts: dict[str, str | None] = {}
+        self._texts: dict[str, bytes | None] = {}
+        self._git_dir: Path | None = None
 
     def patch_saved(self, sha: str) -> bool:
         """Whether a non-merge commit is saved, whitespace included, on some target.
@@ -200,12 +201,13 @@ class _MergeJudge:
         if mine is None:
             return False
         if sha not in mine:
-            return True  # outside the symmetric difference: the target reaches it
+            # Not marked equivalent to anything, so it is saved only if the target reaches it.
+            return self._run("merge-base", "--is-ancestor", sha, target).returncode == 0
         twins = self._equivalent(range_, "--left-only")
-        wanted = self._patch_text(sha)
-        if twins is None or len(twins) > PATCH_COMPARISONS or wanted is None:
+        if twins is None or len(twins) > PATCH_COMPARISONS:
             return False
-        return any(self._patch_text(twin) == wanted for twin in twins)
+        wanted = self._patch_text(sha)
+        return wanted is not None and any(self._patch_text(twin) == wanted for twin in twins)
 
     def _equivalent(self, range_: str, side: str) -> list[str] | None:
         """The commits ``--cherry-mark`` marks patch-equivalent on one side; None if unread."""
@@ -214,27 +216,40 @@ class _MergeJudge:
             return None
         return [line[2:].strip() for line in listed.stdout.splitlines() if line.startswith("= ")]
 
-    def _patch_text(self, sha: str) -> str | None:
+    def _patch_text(self, sha: str) -> bytes | None:
         """The commit's diff minus the blob-id and line-number headers; None if unread.
 
         What git's ``patch-id --verbatim`` hashes (file headers and every hunk line,
         whitespace untouched), so equal text is the same patch byte for byte. It is read
-        with ``show`` because the runner passes arguments only, never standard input.
+        as BYTES: the runner decodes text, which folds ``\\r\\n`` into ``\\n``, and a line
+        ending is content. Git reads it from the git directory the runner works in.
         """
         if sha not in self._texts:
-            shown = self._run(
-                "show", "--format=", "--no-renames", "--no-color", "--no-ext-diff", sha
-            )
-            self._texts[sha] = (
-                "\n".join(
-                    line
-                    for line in shown.stdout.splitlines()
-                    if not line.startswith(("index ", "@@"))
-                )
-                if shown.returncode == 0
-                else None
-            )
+            self._texts[sha] = self._read_patch(sha)
         return self._texts[sha]
+
+    def _read_patch(self, sha: str) -> bytes | None:
+        if self._git_dir is None:
+            found = self._run("rev-parse", "--absolute-git-dir")
+            if found.returncode != 0 or not found.stdout.strip():
+                return None
+            self._git_dir = Path(found.stdout.strip())
+        chunks: list[bytes] = []
+        status = run_git_records(
+            self._git_dir,
+            "show",
+            "--format=",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            sha,
+            on_record=chunks.append,
+            timeout=Timeout.GIT_WORKTREE,
+        )
+        if status != 0:
+            return None
+        lines = b"\0".join(chunks).split(b"\n")
+        return b"\n".join(line for line in lines if not line.startswith((b"index ", b"@@")))
 
     def merge_saved(self, sha: str, depth: int = 0) -> bool | None:
         """Whether merge ``sha`` is a clean two-parent merge of saved parents; None if unread."""

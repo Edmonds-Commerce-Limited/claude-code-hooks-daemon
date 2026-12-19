@@ -35,7 +35,8 @@ class _Runner:
     def __call__(self, *argv: str) -> _Done:
         self.calls.append(argv)
         if argv[:2] == ("merge-base", "--is-ancestor"):
-            return _Done(1)
+            # The parent is held by no target; the chain's commits are reached by it.
+            return _Done(1 if argv[2] == _PARENT else 0)
         if "--merges" in argv:
             return _Done(0)
         return self._walked

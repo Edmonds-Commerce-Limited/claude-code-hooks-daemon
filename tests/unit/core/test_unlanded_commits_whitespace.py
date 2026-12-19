@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import scratch_worktree_release
 from claude_code_hooks_daemon.core.scratch_worktree_release import (
     PATCH_COMPARISONS,
     unlanded_commits,
@@ -104,38 +105,101 @@ def test_two_side_commits_with_one_patch_do_not_vouch_for_each_other(repo: Path)
     assert unlanded_commits(_run(repo), second, [first, second], [_MAIN]) == [first, second]
 
 
-@pytest.mark.parametrize("failing", ["log", "show"])
-def test_a_failed_exactness_read_is_not_landed(repo: Path, failing: str) -> None:
+def _cherry_picked(repo: Path) -> str:
+    """``side`` lands on main as a whitespace-exact cherry-pick; returns the side commit."""
     git(repo, "checkout", "-q", "-b", "side")
     side = _commit_file(repo, "if x:\n    pass\nret2\n", "side")
     git(repo, "checkout", "-q", "main")
     git(repo, "commit", "-q", "--allow-empty", "-m", "main moves")
     git(repo, "cherry-pick", side)
-    real = _run(repo)
+    return side
+
+
+def _failing(real: Callable[..., GitResult], *prefix: str) -> Callable[..., GitResult]:
+    """A runner that fails the git call whose arguments hold every word of ``prefix``."""
 
     def run(*argv: str) -> GitResult:
-        if argv[0] == failing and ("--cherry-mark" in argv or failing == "show"):
-            return GitResult(128, "", "boom")
+        if all(word in argv for word in prefix):
+            return GitResult(list(argv), 128, "", "boom")
         return real(*argv)
 
+    return run
+
+
+def _answering(real: Callable[..., GitResult], word: str, stdout: str) -> Callable[..., GitResult]:
+    """A runner answering the ``log`` call that holds ``word`` with ``stdout``."""
+
+    def run(*argv: str) -> GitResult:
+        if argv[0] == "log" and word in argv:
+            return GitResult(list(argv), 0, stdout, "")
+        return real(*argv)
+
+    return run
+
+
+def _many() -> str:
+    return "".join(f"= {index:040x}\n" for index in range(1, PATCH_COMPARISONS + 2))
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        ("log", "--cherry-mark", "--right-only"),
+        ("log", "--cherry-mark", "--left-only"),
+        ("rev-parse", "--absolute-git-dir"),
+    ],
+    ids=["right list", "left list", "git dir"],
+)
+def test_a_failed_exactness_read_is_not_landed(repo: Path, failing: tuple[str, ...]) -> None:
+    side = _cherry_picked(repo)
+    run = _failing(_run(repo), *failing)
     assert unlanded_commits(run, side, [side], [_MAIN]) == [side]
+
+
+def test_a_failed_patch_read_is_not_landed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    side = _cherry_picked(repo)
+    monkeypatch.setattr(scratch_worktree_release, "run_git_records", lambda *_a, **_k: 128)
+    assert unlanded_commits(_run(repo), side, [side], [_MAIN]) == [side]
 
 
 def test_more_equivalents_than_the_comparison_cap_is_not_landed(repo: Path) -> None:
-    git(repo, "checkout", "-q", "-b", "side")
-    side = _commit_file(repo, "if x:\n    pass\nret2\n", "side")
-    git(repo, "checkout", "-q", "main")
-    git(repo, "commit", "-q", "--allow-empty", "-m", "main moves")
-    git(repo, "cherry-pick", side)
-    real = _run(repo)
-    many = "".join(f"= {index:040x}\n" for index in range(1, PATCH_COMPARISONS + 2))
-
-    def run(*argv: str) -> GitResult:
-        if argv[0] == "log" and "--cherry-mark" in argv:
-            return GitResult(0, many, "")
-        return real(*argv)
-
+    side = _cherry_picked(repo)
+    run = _answering(_run(repo), "--left-only", _many())
     assert unlanded_commits(run, side, [side], [_MAIN]) == [side]
+
+
+def test_a_long_equivalent_list_that_omits_the_commit_does_not_reach_it(repo: Path) -> None:
+    """Over the cap and not marked: neither 'reached' nor compared, so not landed."""
+    side = _cherry_picked(repo)
+    run = _answering(_run(repo), "--right-only", _many())
+    assert unlanded_commits(run, side, [side], [_MAIN]) == [side]
+
+
+def test_a_commit_not_marked_equivalent_and_not_an_ancestor_is_not_landed(repo: Path) -> None:
+    """The first filter says landed, the marked list says nothing: only reachability saves it."""
+    side = _cherry_picked(repo)
+    run = _answering(_run(repo), "--right-only", "")
+    assert unlanded_commits(run, side, [side], [_MAIN]) == [side]
+
+
+def test_an_unreadable_ancestry_check_is_not_landed(repo: Path) -> None:
+    head = git(repo, "rev-parse", "HEAD")
+    run = _failing(_run(repo), "merge-base", "--is-ancestor")
+    assert unlanded_commits(run, head, [head], [_MAIN]) == [head]
+
+
+def test_a_line_ending_only_difference_is_not_landed(repo: Path) -> None:
+    git(repo, "config", "core.autocrlf", "false")
+    (repo / "f.py").write_bytes(b"A\nB\n")
+    git(repo, "commit", "-q", "-am", "crlf base")
+    git(repo, "checkout", "-q", "-b", "side")
+    (repo / "f.py").write_bytes(b"A\nC\n")
+    git(repo, "commit", "-q", "-am", "side")
+    side = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    (repo / "f.py").write_bytes(b"A\nC\r\n")
+    git(repo, "commit", "-q", "-am", "main with crlf")
+    assert unlanded_commits(_run(repo), side, [side], [_MAIN]) == [side]
 
 
 def test_a_detached_worktree_holding_an_indentation_variant_is_kept(repo: Path) -> None:
