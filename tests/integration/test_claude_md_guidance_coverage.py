@@ -595,6 +595,7 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
     ),
     "DispatchModelRecorderHandler": "observe-only sensor, no agent-facing action",
     "BranchRejectAgentBinderHandler": "observe-only sensor, no agent-facing action",
+    "BranchRejectDispatchReleaserHandler": "observe-only sensor, no agent-facing action",
     "BranchRejectVerdictRecorderHandler": "observe-only sensor, no agent-facing action",
     "SubagentTierAdvisorHandler": (
         "T2: the advice arrives with the dispatch it is about and governs the NEXT one; "

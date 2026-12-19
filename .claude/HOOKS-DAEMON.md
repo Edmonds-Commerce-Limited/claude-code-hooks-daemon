@@ -274,11 +274,12 @@
 |----------|---------|----------|-------------|
 | 50 | worktree_remove | TERMINAL | Remove a worktree without loss, then delete its branch when proven merged |
 
-### PostToolUseFailure (1 handler)
+### PostToolUseFailure (2 handlers)
 
 | Priority | Handler | Behaviour | Description |
 |----------|---------|----------|-------------|
 | 10 | agent_terminated_early_failure_detector | ADVISORY | PostToolUseFailure advisory: surfaces a foreground Agent/Task dispatch killed by a harness usage limit |
+| 20 | branch_reject_dispatch_releaser | NON-TERMINAL | Release a review dispatch record when its Agent call failed before any agent ran |
 
 ### StopFailure (1 handler)
 

@@ -1,0 +1,6 @@
+# Callout: `/release auto` names no bump, and a symbol after a release line refuses it
+
+**Plan**: none (GitHub #658)
+**Audience**: operators
+
+A teamchat `/release` line now accepts `auto` in the bump position, meaning "no explicit bump" (the same as a bare `/release`). Only separator punctuation (`.`, `!`, a dash, a colon) may follow the arguments. An emoji or other symbol after them can ask, as `?` does, so the line is refused, and the refusal names the line to send. A refused line that still asks for a release, beside one that parses (`/release major` then `/release patch` with an emoji), refuses the whole message instead of being passed over as commentary. A near-miss word such as `majro` gets a "did you mean" suggestion only when it is the last word on the line.

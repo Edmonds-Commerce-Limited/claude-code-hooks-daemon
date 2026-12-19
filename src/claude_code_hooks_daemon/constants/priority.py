@@ -336,6 +336,11 @@ class Priority:
     # sharing PostToolUse's band)
     AGENT_TERMINATED_EARLY_FAILURE_DETECTOR = 10
 
+    # Branch-reject dispatch releaser (Priority: 20 - PostToolUseFailure
+    # sensor; GitHub #753): releases a review dispatch whose Agent call the
+    # harness rejected, so no agent ever ran for it.
+    BRANCH_REJECT_DISPATCH_RELEASER = 20
+
     # Model-downgrade recorder (Priority: 33 - PostToolUse sensor; Plan 00328,
     # next to goal_injection because it is the same kind of thing: a silent
     # writer of a per-session signal file the ccy supervisor consumes)
