@@ -1038,6 +1038,7 @@ def unique_commit_reason(
         if covered_fn is None or not covered_fn(sha)
     ]
     # A chain longer than the comparison cap is kept, never partly compared (fails closed).
+    # Imported here: scratch_worktree_release imports this module at load (import cycle).
     from claude_code_hooks_daemon.core.scratch_worktree_release import PATCH_COMPARISONS
 
     targets = (
@@ -1092,6 +1093,7 @@ def _unlanded_by_equivalence(
     Each commit is compared as its own tip, so commits on separate histories (a HEAD and
     an older reflog line) cannot hide one another.
     """
+    # Imported here: scratch_worktree_release imports this module at load (import cycle).
     from claude_code_hooks_daemon.core.scratch_worktree_release import unlanded_commits
 
     def run(*argv: str) -> GitResult:

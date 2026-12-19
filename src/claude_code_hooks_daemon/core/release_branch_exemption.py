@@ -4,7 +4,8 @@ The release branch ``release/<version>`` is cut by a human-authorised release, s
 pool must not stop it. The exemption is narrow and read from on-disk state, never from
 the command's text alone: the name must be exactly ``release/N.N.N`` AND either
 ``untracked/release-state.json`` records that version, or a release authorisation that
-``release-authorise`` accepted has an open window (pending, or already used).
+``release-authorise`` accepted has an open window (pending, or already used) that no
+``/release withdraw`` has cancelled.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from typing import Any, Final
 from claude_code_hooks_daemon.core.release_authorise import (
     AUTHORISATION_FILE,
     USED_AUTHORISATION_FILE,
+    ReleaseAuthoriseError,
+    _refuse_withdrawn,
     _window_open,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -71,6 +74,25 @@ def _requested_version(window: dict[str, Any]) -> str | None:
     if isinstance(first, str) and _EXPLICIT_VERSION.fullmatch(first):
         return first
     return None
+
+
+def _withdrawn(root: Path, window: dict[str, Any]) -> bool:
+    """Whether the owner's ``/release withdraw`` cancels this authorisation (#768).
+
+    Judged exactly as Stage 0 judges it: a grant by its message's send time, anything
+    else by ``sent_ms``. A withdrawals file that cannot be read cancels it too.
+    """
+    sent = window.get("message_sent_ms" if window.get("grant") is True else "sent_ms")
+    try:
+        _refuse_withdrawn(root, sent)
+    except ReleaseAuthoriseError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="release_branch_exemption: a withdrawn or unjudgeable authorisation grants nothing",
+        )
+        return True
+    return False
 
 
 def release_in_flight_reason(root: Path) -> str | None:
@@ -142,6 +164,8 @@ def authorised_release_reason(root: Path, name: str | None, now_ms: int) -> str 
         if window is None or not _window_open(window, now_ms):
             continue
         if _requested_version(window) not in (None, version):
+            continue
+        if _withdrawn(root, window):
             continue
         return f"{relative} holds an open release authorisation"
     return None

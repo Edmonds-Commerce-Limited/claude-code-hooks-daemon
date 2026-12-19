@@ -129,8 +129,11 @@ def unlanded_commits(
 ) -> list[str] | None:
     """The ``candidates`` of ``tip`` whose patch no ref in ``targets`` carries; None if unread.
 
-    Patch-equivalence is git's own (``log --cherry-pick``: patch-ids from the merge-base),
-    so a cherry-pick or a rebase of the same change counts as landed. A merge commit is
+    Patch-equivalence starts as git's own (``log --cherry-pick``: patch-ids from the
+    merge-base) but git's patch-ids ignore whitespace, which Python makes meaningful, so
+    a commit counts as landed only when a target commit also carries its whitespace-exact
+    diff (an unreadable or over-long comparison is not landed). A cherry-pick or a rebase
+    of the same change counts as landed. A merge commit is
     saved when it has exactly two parents, each saved (reachable from a target, patch
     landed, or itself a saved merge), and its tree is the one ``git merge-tree
     --write-tree`` makes of those parents: a clean automatic merge adds nothing of its
@@ -177,10 +180,61 @@ class _MergeJudge:
         self._targets = targets
         self._unlanded_patches = unlanded_patches
         self._memo: dict[str, bool | None] = {}
+        self._texts: dict[str, str | None] = {}
 
     def patch_saved(self, sha: str) -> bool:
-        """Whether a non-merge commit is absent from the unlanded patches of some target."""
-        return any(sha not in unlanded for unlanded in self._unlanded_patches)
+        """Whether a non-merge commit is saved, whitespace included, on some target.
+
+        ``--cherry-pick`` ignores whitespace, so its verdict is only a first filter: a
+        commit it calls landed must also have a whitespace-exact twin on that target.
+        """
+        return any(
+            sha not in unlanded and self._exact_on(target, sha)
+            for target, unlanded in zip(self._targets, self._unlanded_patches, strict=True)
+        )
+
+    def _exact_on(self, target: str, sha: str) -> bool:
+        """Whether ``target`` reaches ``sha`` or carries a commit with its exact patch text."""
+        range_ = f"{target}...{sha}"
+        mine = self._equivalent(range_, "--right-only")
+        if mine is None:
+            return False
+        if sha not in mine:
+            return True  # outside the symmetric difference: the target reaches it
+        twins = self._equivalent(range_, "--left-only")
+        wanted = self._patch_text(sha)
+        if twins is None or len(twins) > PATCH_COMPARISONS or wanted is None:
+            return False
+        return any(self._patch_text(twin) == wanted for twin in twins)
+
+    def _equivalent(self, range_: str, side: str) -> list[str] | None:
+        """The commits ``--cherry-mark`` marks patch-equivalent on one side; None if unread."""
+        listed = self._run("log", "--cherry-mark", side, "--no-merges", "--format=%m %H", range_)
+        if listed.returncode != 0:
+            return None
+        return [line[2:].strip() for line in listed.stdout.splitlines() if line.startswith("= ")]
+
+    def _patch_text(self, sha: str) -> str | None:
+        """The commit's diff minus the blob-id and line-number headers; None if unread.
+
+        What git's ``patch-id --verbatim`` hashes (file headers and every hunk line,
+        whitespace untouched), so equal text is the same patch byte for byte. It is read
+        with ``show`` because the runner passes arguments only, never standard input.
+        """
+        if sha not in self._texts:
+            shown = self._run(
+                "show", "--format=", "--no-renames", "--no-color", "--no-ext-diff", sha
+            )
+            self._texts[sha] = (
+                "\n".join(
+                    line
+                    for line in shown.stdout.splitlines()
+                    if not line.startswith(("index ", "@@"))
+                )
+                if shown.returncode == 0
+                else None
+            )
+        return self._texts[sha]
 
     def merge_saved(self, sha: str, depth: int = 0) -> bool | None:
         """Whether merge ``sha`` is a clean two-parent merge of saved parents; None if unread."""

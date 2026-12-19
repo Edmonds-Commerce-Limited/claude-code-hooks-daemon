@@ -11,6 +11,7 @@ import pytest
 from claude_code_hooks_daemon.core.release_authorise import (
     AUTHORISATION_FILE,
     USED_AUTHORISATION_FILE,
+    WITHDRAWALS_FILE,
 )
 from claude_code_hooks_daemon.core.release_branch_exemption import (
     authorised_release_reason,
@@ -133,6 +134,44 @@ class TestUsedWindowAgainstState:
     def test_pending_window_counts_beside_state_for_another_version(self, tmp_path: Path) -> None:
         _write(tmp_path, AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
         _write(tmp_path, "untracked/release-state.json", {"version": "3.79.0"})
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+
+def _withdraw(root: Path, sent_ms: int) -> None:
+    path = root / WITHDRAWALS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"sent_ms": sent_ms}) + "\n", encoding="utf-8")
+
+
+class TestWithdrawal:
+    """A ``/release withdraw`` ends the exemption an unconsumed authorisation gives."""
+
+    @pytest.mark.parametrize("filename", [AUTHORISATION_FILE, USED_AUTHORISATION_FILE])
+    def test_a_withdraw_after_the_message_removes_the_exemption(
+        self, tmp_path: Path, filename: str
+    ) -> None:
+        _write(tmp_path, filename, _window())
+        _withdraw(tmp_path, NOW_MS - 500)
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_a_withdraw_before_the_message_leaves_the_exemption(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, _window())
+        _withdraw(tmp_path, NOW_MS - 5000)
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+    def test_a_grant_is_judged_by_the_send_time_of_its_message(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, {**_window(), "grant": True, "message_sent_ms": 1})
+        _withdraw(tmp_path, NOW_MS - 500)
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_an_unreadable_withdrawals_file_grants_nothing(self, tmp_path: Path) -> None:
+        _write(tmp_path, AUTHORISATION_FILE, _window())
+        (tmp_path / WITHDRAWALS_FILE).write_text("{nope\n", encoding="utf-8")
+        assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is None
+
+    def test_a_withdraw_does_not_touch_the_release_state_exemption(self, tmp_path: Path) -> None:
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.0"})
+        _withdraw(tmp_path, NOW_MS)
         assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
 
 

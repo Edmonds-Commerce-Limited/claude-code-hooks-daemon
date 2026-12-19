@@ -47,6 +47,8 @@ from claude_code_hooks_daemon.core.scratch_worktree_release import (
     unheld_reflog_commit,
     unlanded_commits,
 )
+from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
+from claude_code_hooks_daemon.core.worktree_side import LiveHeadsFn, stale_tracking_refs
 from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.git_branch_creation import (
@@ -155,12 +157,19 @@ class _Git:
 
 
 def landing_targets(
-    directory: Path, config: BranchesConfig, *, run: Callable[..., ReflogGitResult] = run_git
+    directory: Path,
+    config: BranchesConfig,
+    *,
+    run: Callable[..., ReflogGitResult] = run_git,
+    live_heads: LiveHeadsFn | None = None,
 ) -> list[str] | None:
     """The refs whose patches count as saved: the default branch and the declared lines.
 
-    Local and remote-tracking copies both count. None when the default branch cannot be
-    resolved or the refs cannot be listed, so no comparison is made against nothing.
+    Local copies count, and so do remote-tracking copies the live remote still confirms
+    at the same tip (``live_heads``, default one read per remote): a stale one is a
+    memory a pruning fetch deletes, so it saves nothing, as on the removal path. None
+    when the default branch cannot be resolved or the refs cannot be listed or checked,
+    so no comparison is made against nothing.
     """
     default = git_sync.resolve_default_branch(config, directory)
     if default is None:
@@ -184,7 +193,13 @@ def landing_targets(
         )
         if name == default or matches_any_glob(name, config.integration_lines):
             targets.append(refname)
-    return targets
+    if not any(target.startswith(_REMOTES) for target in targets):
+        return targets
+    stale = stale_tracking_refs(directory, timeout, live_heads or LiveReads(directory))
+    if isinstance(stale, str):
+        logger.warning("landing_targets: %s, so no target is trusted", stale)
+        return None
+    return [target for target in targets if target not in stale]
 
 
 def _refs_holding(git: _Git, sha: str) -> list[str] | None:

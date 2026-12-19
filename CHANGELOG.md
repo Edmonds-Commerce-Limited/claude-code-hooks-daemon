@@ -37,12 +37,16 @@ _Patch release: a branch that only rescues existing work passes every creation p
 ### Fixed
 
 - `destructive_git` allows `gh alias list` and a message piped to `teamchat say`, and its refusal names the trigger it read (Addresses #757, #944).
+- `find-plan` with tree storage takes the plan directory from the worktree's own config again; the main checkout's config only decides the storage mode.
 - `branch-park --clear` of a record-only park drops the `parked` label at once (Addresses #947).
 - `write_protected_paths` reads `go -C dir` and `make -C dir` as the directory the command runs in, not as a path it removes (Addresses #950).
 - `secret_file_guard` allows a dotted identifier or id in source code that holds the protected word inside a longer identifier; it consults the project's protected-file index first, and warns instead of denying when the index is unavailable (Addresses #969).
 - `branch-sweep`'s flag tuple carries an explicit type, so mypy 2.5 accepts it (Addresses #971).
 - `plans mount` counts a v3.79.0 seed table only on its own rows, and the plan QA commit gate loads each ledger's index and write-ups.
 - `auto_continue_stop` reads the version stamp without swallowing errors.
+- A commit that differs from a landed one only in whitespace is no longer called landed: the worktree-removal reason, the reaper and rescue check C require a whitespace-exact copy of the patch on a landing target, so an indentation change in Python is kept, not lost.
+- The stop guard's lost-commit warning and rescue check C drop remote-tracking landing targets the live remote does not confirm, as the removal path does.
+- A `/release withdraw` now ends the release-branch exemption an unconsumed or used authorisation gave, judged as Stage 0 judges it.
 
 ## [3.80.8] - 2026-12-19
 
