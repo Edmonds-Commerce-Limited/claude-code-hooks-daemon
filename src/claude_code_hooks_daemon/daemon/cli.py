@@ -11133,6 +11133,13 @@ def cmd_find_plan(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     plan_dir_rel = meta.plan_dir_rel
+    if not meta.enabled:
+        # Tree storage keeps the plan folders on the branch, so the directory is the
+        # worktree's own config; the main checkout's decides only the storage mode.
+        from claude_code_hooks_daemon.config.models import Config
+
+        own_config = Config.load_or_default(Config.project_config_path(project_root))
+        plan_dir_rel = own_config.plan_workflow.directory
 
     query = " ".join(args.query) if args.query else ""
     matches = find_plans(project_root, plan_dir_rel, query, search_body=bool(args.body))

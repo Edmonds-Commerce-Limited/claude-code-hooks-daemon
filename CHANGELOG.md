@@ -44,6 +44,10 @@ _Patch release: a branch that only rescues existing work passes every creation p
 - `branch-sweep`'s flag tuple carries an explicit type, so mypy 2.5 accepts it (Addresses #971).
 - `plans mount` counts a v3.79.0 seed table only on its own rows, and the plan QA commit gate loads each ledger's index and write-ups.
 - `auto_continue_stop` reads the version stamp without swallowing errors.
+- `quarantine_artefact_read_guard` no longer reads the operand of `python -m MODULE ...` (for example `python3 -m pytest tests/`) as a script run over a whole tree.
+- The script-run check treats `ash`, `mksh`, `csh`, `tcsh` and `fish` as shells: `ash ./x.sh dir` is judged as a program run, and `-c` inside an option cluster (`tcsh -fc`) is an inline body.
+- `secret_file_guard` keeps denying a protected-name mention ending in a config or data extension (`config.secrets.yaml`, `app.secrets.json`) even when it sits inside source code (Addresses #969).
+- The plan-workflow asset checker and the daemon upgrade detector log (at debug level) the unreadable config or missing lock they skip, instead of swallowing it silently.
 - A commit that differs from a landed one only in whitespace is no longer called landed: the worktree-removal reason, the reaper and rescue check C require a whitespace-exact copy of the patch on a landing target, so an indentation change in Python is kept, not lost.
 - The stop guard's lost-commit warning and rescue check C drop remote-tracking landing targets the live remote does not confirm, as the removal path does.
 - A `/release withdraw` now ends the release-branch exemption an unconsumed or used authorisation gave, judged as Stage 0 judges it.

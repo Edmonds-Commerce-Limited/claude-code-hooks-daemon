@@ -516,6 +516,39 @@ class TestMainCheckoutRuleForReaders:
         assert cmd_find_plan(_find(linked, "1")) == 0
         assert "CLAUDE/Plan/00001-old" in capsys.readouterr().out
 
+    @staticmethod
+    def _linked_with_own_plan_dir(main: Path) -> Path:
+        """A linked worktree whose branch keeps its plans under ``elsewhere/Plan``."""
+        linked = main.parent / "linked"
+        _git(main, "worktree", "add", "--quiet", "-b", "own-dir", str(linked))
+        (linked / ".claude").mkdir(exist_ok=True)
+        (linked / ".claude" / "hooks-daemon.yaml").write_text(
+            'version: "2.0"\nplan_workflow:\n  enabled: true\n  storage: tree\n'
+            "  directory: elsewhere/Plan\n"
+        )
+        plan = linked / "elsewhere" / "Plan" / "00412-branch-plan"
+        plan.mkdir(parents=True)
+        (plan / "PLAN.md").write_text("# Plan 00412: branch plan\n\n**Status**: Not Started\n")
+        return linked
+
+    def test_tree_storage_find_plan_uses_the_worktrees_own_plan_directory(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        main = tmp_path / "tree-with-config"
+        _make_project(main, "tree")
+        linked = self._linked_with_own_plan_dir(main)
+        capsys.readouterr()
+        assert cmd_find_plan(_find(linked, "412")) == 0
+        assert "elsewhere/Plan/00412-branch-plan" in capsys.readouterr().out
+
+    def test_tree_storage_find_plan_without_a_main_config_uses_the_worktrees_directory(
+        self, tree: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        linked = self._linked_with_own_plan_dir(tree)
+        capsys.readouterr()
+        assert cmd_find_plan(_find(linked, "412")) == 0
+        assert "elsewhere/Plan/00412-branch-plan" in capsys.readouterr().out
+
     def test_find_plan_reports_an_invalid_main_config_without_a_traceback(
         self, hybrid: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
