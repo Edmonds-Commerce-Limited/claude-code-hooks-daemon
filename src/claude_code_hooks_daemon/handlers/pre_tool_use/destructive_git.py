@@ -610,7 +610,8 @@ _WORKTREE_REMOVE_VERBOSE: Final[str] = (
     "source is gone, blocks and is named as differing from its source), and the HEAD is held by a branch, tag "
     "or remote-tracking ref the same command does not delete.\n\n"
     "To proceed: commit or push the work on the lane's branch, move each listed path to a "
-    "tracked home, or delete it deliberately, then retry. Ask a human if none of those fits."
+    "tracked home, or delete it deliberately, then retry with a plain "
+    "`git worktree remove <path>`."
 )
 # A remote ref deletion removes the ref from the SHARED repository, where this
 # checkout's reflog cannot bring it back and other people may be working from it.
