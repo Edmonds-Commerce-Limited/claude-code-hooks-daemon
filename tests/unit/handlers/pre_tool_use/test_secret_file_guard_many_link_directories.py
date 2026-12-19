@@ -61,7 +61,6 @@ REACHING = [
     'cd "$D" && cat dl/' + _PROTECTED,
     'cd "$D" && cat ../zz/late',
     'cd "$D" && cat src/../zz/late',
-    'cd "$D" && cd zz && cat late',
     'cd "$D" && grep -r x dl',
     'cd "$D" && grep -r x .',
     "cd ~ && cat late",
@@ -136,6 +135,25 @@ def _decision(project: Project, command: str) -> Decision:
     return handler.handle(hook_input).decision
 
 
+def _judge(project: Project, command: str) -> tuple[Decision, str]:
+    """The decision on ``command``, and its deny reason or advisory text."""
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(project.root),
+    }
+    result = handler.handle(hook_input)
+    return result.decision, str(result.reason or "") + " ".join(result.context or [])
+
+
+def _assert_budget_advisory(decision: Decision, text: str) -> None:
+    """GitHub #958: a scan that stopped on its budget is allowed, with an advisory."""
+    assert decision is Decision.ALLOW, text
+    assert "could NOT fully judge" in text, text
+    assert "link" in text, text
+
+
 def test_the_fixture_holds_more_link_directories_than_the_cap(many: Project) -> None:
     _built(many)
     indexed = link_index.link_scan_for(str(many.root))
@@ -165,48 +183,94 @@ def test_a_word_reaching_a_link_to_the_protected_dummy_is_denied(
     assert _decision(reaching, command) is Decision.DENY
 
 
+def _make_late_links(project: Project) -> None:
+    deep = project.root / _LAST / "zz"
+    deep.mkdir()
+    (deep / "late").symlink_to(project.outside / _PROTECTED)
+    (deep / "dl").symlink_to(project.outside)
+
+
 @pytest.mark.parametrize("command", REACHING)
 def test_a_link_made_after_the_build_is_seen(many: Project, command: str) -> None:
     _built(many)
-    deep = many.root / _LAST / "zz"
-    deep.mkdir()
-    (deep / "late").symlink_to(many.outside / _PROTECTED)
-    (deep / "dl").symlink_to(many.outside)
+    _make_late_links(many)
     assert _decision(many, command) is Decision.DENY
 
 
-@pytest.mark.parametrize("command", ['cd "$D" && cat r.md', "cd - && cat r.md"])
-def test_a_cold_index_still_denies(many: Project, command: str) -> None:
-    with patch.object(link_index, "link_scan_for", return_value=None):
-        assert _decision(many, command) is Decision.DENY
+class TestAMoveFromAnUnplacedBase:
+    """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+    warning. remember the threat model - this is not about containing a malicous
+    model, its about heping models not to do stupid stuff accidently or
+    misguidedly".
+
+    ``cd "$D" && cat zz/late`` denies because the NAME rule needs no base: the word
+    spells the tail of a link path (``w19/zz/late``) wherever ``$D`` is. ``cd "$D" &&
+    cd zz && cat late`` differs in what the guard can know: ``$D`` is computed, so
+    ``zz`` is relative to an unknown base, and placing it means listing every
+    directory that holds a ``zz`` child. Past the directory cap that listing stops,
+    which is a budget stop, so the read warns. (``zz`` is a plain directory, not a
+    link the guard could place exactly; the bare word ``zz`` spells no link path.)
+    """
+
+    CHAINED = ['cd "$D" && cd zz && cat late', f'cd "$D" && cd {_LAST}/zz && cat late']
+
+    @pytest.mark.parametrize("command", CHAINED)
+    def test_the_second_move_past_the_cap_warns(self, reaching: Project, command: str) -> None:
+        _built(reaching)
+        _assert_budget_advisory(*_judge(reaching, command))
+
+    @pytest.mark.parametrize("command", CHAINED)
+    def test_the_same_with_a_link_made_after_the_build_warns(
+        self, many: Project, command: str
+    ) -> None:
+        _built(many)
+        _make_late_links(many)
+        _assert_budget_advisory(*_judge(many, command))
+
+    def test_the_name_rule_still_denies_without_the_second_move(self, reaching: Project) -> None:
+        _built(reaching)
+        assert _decision(reaching, 'cd "$D" && cat zz/late') is Decision.DENY
 
 
-@pytest.mark.parametrize("command", ['cd "$D" && cat r.md', "cd - && cat r.md"])
-def test_an_overflowed_index_still_denies(
-    many: Project, command: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(link_index, "BUILD_DIRECTORY_CAP", 4)
-    _built(many)
-    assert _decision(many, command) is Decision.DENY
+class TestAScanStoppedOnItsBudgetWarns:
+    """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+    warning. remember the threat model - this is not about containing a malicous
+    model, its about heping models not to do stupid stuff accidently or
+    misguidedly". Each stop below is a budget stop (a cold link index, an overflowed
+    one, or an indexed link count past its cap); no command names a protected path.
+    """
 
+    @pytest.mark.parametrize("command", ['cd "$D" && cat r.md', "cd - && cat r.md"])
+    def test_a_cold_index_warns(self, many: Project, command: str) -> None:
+        with patch.object(link_index, "link_scan_for", return_value=None):
+            _assert_budget_advisory(*_judge(many, command))
 
-def test_more_directory_links_than_their_bound_deny(
-    many: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Each directory link is a place a ``cd`` can land outside the index: hard-bounded."""
-    monkeypatch.setattr(sfm, "INDEXED_DIRECTORY_LINK_CAP", 1)
-    (many.root / "w00" / "d1").symlink_to(many.outside)
-    (many.root / "w01" / "d2").symlink_to(many.outside)
-    _built(many)
-    assert not sfm.scan_project_links(str(many.root)).complete
-    assert _decision(many, 'cd "$D" && cat r.md') is Decision.DENY
+    @pytest.mark.parametrize("command", ['cd "$D" && cat r.md', "cd - && cat r.md"])
+    def test_an_overflowed_index_warns(
+        self, many: Project, command: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(link_index, "BUILD_DIRECTORY_CAP", 4)
+        _built(many)
+        _assert_budget_advisory(*_judge(many, command))
 
+    def test_more_directory_links_than_their_bound_warn(
+        self, many: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each directory link is a place a ``cd`` can land outside the index: bounded."""
+        monkeypatch.setattr(sfm, "INDEXED_DIRECTORY_LINK_CAP", 1)
+        (many.root / "w00" / "d1").symlink_to(many.outside)
+        (many.root / "w01" / "d2").symlink_to(many.outside)
+        _built(many)
+        assert not sfm.scan_project_links(str(many.root)).complete
+        _assert_budget_advisory(*_judge(many, 'cd "$D" && cat r.md'))
 
-def test_more_links_than_their_bound_deny(many: Project, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sfm, "INDEXED_LINK_CAP", _HOLDING - 1)
-    _built(many)
-    assert not sfm.scan_project_links(str(many.root)).complete
-    assert _decision(many, 'cd "$D" && cat r.md') is Decision.DENY
+    def test_more_links_than_their_bound_warn(
+        self, many: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sfm, "INDEXED_LINK_CAP", _HOLDING - 1)
+        _built(many)
+        assert not sfm.scan_project_links(str(many.root)).complete
+        _assert_budget_advisory(*_judge(many, 'cd "$D" && cat r.md'))
 
 
 def test_under_the_cap_the_scan_is_unchanged(
