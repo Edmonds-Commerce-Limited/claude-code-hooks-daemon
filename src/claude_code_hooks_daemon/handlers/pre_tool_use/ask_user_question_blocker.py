@@ -204,6 +204,9 @@ class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
         # Injected by the registry from the `team_seat:` block (GitHub #843).
         self._team_seat: TeamSeatConfig | None = None
         self._resolver: SeatResolver | None = None
+        # Option `deny_while_seat_connected` (default on): False turns off ONLY
+        # the seat deny, leaving the mode's own behaviour and every other check.
+        self._deny_while_seat_connected: bool = True
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
         """Return True only for AskUserQuestion tool calls."""
@@ -268,12 +271,15 @@ class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
         # A session holding a teamchat seat is denied in EVERY mode (#843):
         # nobody watches a seat's terminal, so even a justified question locks
         # the seat. Checked first because no mode or prefix changes the verdict.
-        resolver = (
-            self._resolver if self._resolver is not None else shared_resolver(self._team_seat)
-        )
-        seat_text = seat_wait_refusal(hook_input, resolver, waits_on="AskUserQuestion")
-        if seat_text is not None:
-            return GatingResult(decision=Decision.DENY, reason=seat_text).under_rule(_SEAT_RULE)
+        # The `deny_while_seat_connected` option (default true) opts out of this
+        # check alone.
+        if self._deny_while_seat_connected:
+            resolver = (
+                self._resolver if self._resolver is not None else shared_resolver(self._team_seat)
+            )
+            seat_text = seat_wait_refusal(hook_input, resolver, waits_on="AskUserQuestion")
+            if seat_text is not None:
+                return GatingResult(decision=Decision.DENY, reason=seat_text).under_rule(_SEAT_RULE)
 
         # Checked BEFORE the justification test, because unattended the
         # justification does not change the verdict — there is no reader.

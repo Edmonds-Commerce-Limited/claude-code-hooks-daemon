@@ -86,3 +86,31 @@ def test_session_without_runtime_leaves_the_existing_behaviour() -> None:
     handler = ModedHandler("strict", WORKER)
     result = handler.handle(ask("ASKING BECAUSE: x. A or B?", runtime=""))
     assert result.decision == Decision.ALLOW
+
+
+class TestDenyWhileSeatConnectedOption:
+    """`deny_while_seat_connected: false` turns off ONLY the seat deny (GitHub #843)."""
+
+    def test_option_false_leaves_the_mode_behaviour_for_a_seat(self) -> None:
+        handler = ModedHandler("strict", WORKER)
+        handler._deny_while_seat_connected = False
+        assert handler.handle(ask("ASKING BECAUSE: x. A or B?")).decision == Decision.ALLOW
+        unjustified = handler.handle(ask("Should I continue?"))
+        assert unjustified.decision == Decision.DENY
+        assert RuleID.SEAT_ASK_QUESTION not in (unjustified.reason or "")
+
+    def test_option_false_keeps_unattended_mode_denying(self) -> None:
+        handler = ModedHandler("unattended", WORKER)
+        handler._deny_while_seat_connected = False
+        result = handler.handle(ask("ASKING BECAUSE: x. A or B?"))
+        assert result.decision == Decision.DENY
+        assert RuleID.SEAT_ASK_QUESTION not in (result.reason or "")
+
+    @pytest.mark.parametrize("declared", [None, True])
+    def test_option_absent_or_true_denies_for_a_seat(self, declared: bool | None) -> None:
+        handler = ModedHandler("strict", WORKER)
+        if declared is not None:
+            handler._deny_while_seat_connected = declared
+        result = handler.handle(ask("ASKING BECAUSE: x. A or B?"))
+        assert result.decision == Decision.DENY
+        assert RuleID.SEAT_ASK_QUESTION in (result.reason or "")
