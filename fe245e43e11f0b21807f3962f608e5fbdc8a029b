@@ -1,0 +1,4 @@
+Kept-Reason: merged in #681 (1cfae28c8); worktree-reap refuses its worktree over 93 untracked cache and venv-log paths, to be cleared with the fix-848/861 worktrees
+Kept-Branch: plan/recursive-read-certain-roots
+Kept-By: dev
+Kept-At: 2026-12-19T02:57:09Z
