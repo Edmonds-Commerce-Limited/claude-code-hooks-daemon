@@ -4,7 +4,7 @@
 **Created**: 2026-12-12
 **Owner**: dev
 **Priority**: Medium
-**GitHub Issue**: #605, #937
+**GitHub Issue**: #605, #937, #814
 **Recommended Executor**: Opus
 **Execution Strategy**: Single-Threaded
 
@@ -84,6 +84,11 @@ This phase loosens a delete guard, so it waits on the owner's coordinator-behavi
   - A `<path>` outside the project, or one that is not a git work tree, is refused.
   - A record made for one repository never authorises a delete in another.
 - [ ] ⬜ **Task 4.2**: Thread the repository through the reject store and the delete. Records are keyed by the repository's git common dir and remote URL as well as the branch name. Reuse the common-dir reading from #614 (Plan 00662 Task 3.6).
+- [ ] ⬜ **Task 4.3** (#814): Tests first, then widen `--repo <path>` beyond remote-only deletes, for a clone **with no daemon install of its own**:
+  - `delete-branch <b> --repo <path>` (local) and `branch-sweep --clean --apply --repo <path>` judge that clone with the caller's own guard rules and proofs, and need no `.claude` directory or venv in it.
+  - `worktree-reap` and `delete-branch` run from a linked worktree of another repository judge that repository, not the main project.
+  - Nothing the daemon writes (inventory caches, records) lands inside the foreign clone. Records live in the caller's own state, keyed as in Task 4.2.
+- [ ] ⬜ **Task 4.4** (#814): A stand-alone clone under the project (not a worktree) whose branches are all proven merged or held on its remote, with a clean tree apart from regenerable ignored content, has a sanctioned removal route through the same proofs. Anything unproven is refused with the reject-vote route named.
 
 ### Phase 5: Advice pinned
 
