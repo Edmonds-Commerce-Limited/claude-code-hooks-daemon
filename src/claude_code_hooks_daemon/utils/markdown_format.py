@@ -16,9 +16,11 @@ which refuses a document holding merge-conflict markers.
 """
 
 import functools
+import hashlib
 import importlib.metadata
 import logging
 import re
+from collections.abc import Callable
 from typing import Any, Final
 
 import yaml
@@ -255,6 +257,9 @@ def format_markdown_document(content: str) -> str:
     markers from every later check. That is how two closers reached a
     committed ledger.
 
+    Another tool's generated block is kept byte for byte (GitHub #920): see
+    :func:`_generated_block_spans` for what counts as one.
+
     Raises:
         UnresolvedConflictError: ``content`` holds a conflict marker, raw or
             already disguised by an earlier format.
@@ -262,4 +267,133 @@ def format_markdown_document(content: str) -> str:
     markers = find_conflict_markers_in_text(content)
     if markers:
         raise UnresolvedConflictError(markers)
-    return format_markdown_text(content)
+    lines = content.split("\n")
+    spans = _generated_block_spans(lines)
+    if not spans:
+        return format_markdown_text(content)
+    nonce = hashlib.sha256(content.encode("utf-8")).hexdigest()[:_KEPT_NONCE_CHARS]
+    kept: dict[str, str] = {}
+    masked: list[str] = []
+    cursor = 0
+    for start, end in spans:
+        placeholder = _KEPT_PLACEHOLDER.format(number=len(kept), nonce=nonce)
+        masked.extend(lines[cursor:start])
+        masked.append(placeholder)
+        kept[placeholder] = "\n".join(lines[start : end + 1])
+        cursor = end + 1
+    masked.extend(lines[cursor:])
+    formatted_lines = format_markdown_text("\n".join(masked)).split("\n")
+    restored: list[str] = []
+    for line in formatted_lines:
+        original = kept.pop(line.strip(), None)
+        restored.append(line if original is None else original)
+    if kept:
+        # mdformat leaves an HTML comment line as it is, so this is not
+        # expected; were one lost, nothing is written over the block.
+        logger.warning(
+            "markdown formatter: %d kept generated block(s) did not survive formatting; "
+            "the document is left unformatted",
+            len(kept),
+        )
+        return content
+    return "\n".join(restored)
+
+
+# ── Other tools' generated blocks (GitHub #920) ──────────────────────────────
+#: A line holding one HTML comment and nothing else, indented at most 3 spaces.
+_COMMENT_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^ {0,3}<!--(?P<body>.*?)-->\s*$")
+#: ``begin``/``start`` as a word of its own (``BEGIN_TF_DOCS``, ``x:start``).
+_OPENER_WORD_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Za-z0-9])(?:begin|start)(?![A-Za-z0-9])", re.IGNORECASE
+)
+_CLOSER_WORD_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Za-z0-9])end(?![A-Za-z0-9])", re.IGNORECASE
+)
+_FENCE_RE: Final[re.Pattern[str]] = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_NAMED_CLOSER_PREFIX: Final[str] = "/"
+_KEPT_PLACEHOLDER: Final[str] = "<!-- hooks-daemon-kept-generated-block {number} {nonce} -->"
+_KEPT_NONCE_CHARS: Final[int] = 16
+
+
+def _comment_lines_outside_fences(lines: list[str]) -> list[tuple[int, str]]:
+    """``(index, comment body)`` of each lone HTML comment line outside a code fence."""
+    found: list[tuple[int, str]] = []
+    fence: str | None = None
+    for index, line in enumerate(lines):
+        fence_match = _FENCE_RE.match(line)
+        if fence is not None:
+            stripped = line.strip()
+            if fence_match and set(stripped) == {fence[0]} and len(stripped) >= len(fence):
+                fence = None
+            continue
+        if fence_match:
+            fence = fence_match.group(1)
+            continue
+        comment = _COMMENT_LINE_RE.match(line)
+        if comment is not None:
+            found.append((index, comment.group("body").strip()))
+    return found
+
+
+def _generated_block_spans(lines: list[str]) -> list[tuple[int, int]]:
+    """The ``(first, last)`` line of each other tool's generated block in ``lines``.
+
+    A block runs from a lone HTML comment line to the next one that closes it:
+    an opener naming ``begin``/``start`` as a word (``<!-- BEGIN_TF_DOCS -->``,
+    ``<!-- kotlin-qa:begin -->``) closes at the next comment naming ``end``;
+    any other comment ``<!-- name -->`` closes at a later ``<!-- /name -->``.
+    A block nested inside another never closes the outer one: the closer is
+    the one whose name matches the opener (``BEGIN_A`` closes at ``END_A``),
+    or, with no such name, the one at the same depth. Comment lines inside a
+    code fence are examples, not markers. An opener with no closer protects
+    nothing.
+    """
+    comments = _comment_lines_outside_fences(lines)
+    spans: list[tuple[int, int]] = []
+    position = 0
+    while position < len(comments):
+        start = comments[position][0]
+        closer_at = _closer_of(comments, position)
+        if closer_at is None:
+            position += 1
+            continue
+        spans.append((start, comments[closer_at][0]))
+        position = closer_at + 1
+    return spans
+
+
+def _closer_of(comments: list[tuple[int, str]], position: int) -> int | None:
+    """The index in ``comments`` of the comment that closes the opener at ``position``."""
+    body = comments[position][1]
+    bodies = [text for _, text in comments[position + 1 :]]
+    if _OPENER_WORD_RE.search(body) is None:
+        found = _same_depth_closer(
+            bodies, lambda text: text == body, lambda text: text == _NAMED_CLOSER_PREFIX + body
+        )
+    else:
+        opener, named = body.casefold(), _OPENER_WORD_RE.sub("end", body).casefold()
+        found = _same_depth_closer(
+            bodies, lambda text: text.casefold() == opener, lambda text: text.casefold() == named
+        )
+        if found is None:
+            found = _same_depth_closer(
+                bodies,
+                lambda text: _OPENER_WORD_RE.search(text) is not None,
+                lambda text: _CLOSER_WORD_RE.search(text) is not None,
+            )
+    return None if found is None else position + 1 + found
+
+
+def _same_depth_closer(
+    bodies: list[str], opens: Callable[[str], bool], closes: Callable[[str], bool]
+) -> int | None:
+    """The index in ``bodies`` of the first closer not taken by a nested opener."""
+    depth = 0
+    for index, text in enumerate(bodies):
+        if closes(text):
+            if depth == 0:
+                return index
+            depth -= 1
+        elif opens(text):
+            depth += 1
+    return None

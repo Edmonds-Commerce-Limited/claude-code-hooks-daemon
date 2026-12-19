@@ -264,3 +264,94 @@ class TestFormatMarkdownDocument:
         assert "fenced code block" in message
         assert "shorten the marker run" in message
         assert "conflict_marker_commit_gate.options.exclude_paths" in message
+
+
+#: Content mdformat rewrites: a list straight after a paragraph line, and an
+#: unaligned table. Inside another tool's generated block it must stay as is.
+_REFLOWABLE = "Summary:\n- one\n- two\n\n| a | bee |\n|---|---|\n| 1 | 2 |\n"
+
+
+class TestForeignGeneratedBlocksAreKeptByteForByte:
+    """GitHub #920: another generator's comment-delimited block is never reformatted.
+
+    Its owner checks the block for staleness byte for byte, so a reflow by
+    this formatter makes that check fail until the block is regenerated, and
+    the next format breaks it again. The rest of the document is formatted.
+    """
+
+    @pytest.mark.parametrize(
+        ("outer_open", "inner_open", "inner_close", "outer_close"),
+        [
+            ("<!-- BEGIN_A -->", "<!-- BEGIN_B -->", "<!-- END_B -->", "<!-- END_A -->"),
+            ("<!-- x:start -->", "<!-- y:start -->", "<!-- y:end -->", "<!-- x:end -->"),
+            ("<!-- BEGIN -->", "<!-- BEGIN -->", "<!-- END -->", "<!-- END -->"),
+            ("<!-- outer -->", "<!-- outer -->", "<!-- /outer -->", "<!-- /outer -->"),
+        ],
+    )
+    def test_a_nested_block_keeps_the_outer_block_whole(
+        self, outer_open: str, inner_open: str, inner_close: str, outer_close: str
+    ) -> None:
+        block = (
+            f"{outer_open}\n{_REFLOWABLE}{inner_open}\n{_REFLOWABLE}{inner_close}\n"
+            f"{_REFLOWABLE}{outer_close}\n"
+        )
+        document = f"# Doc\n\n{block}\nTail *text*\n"
+
+        assert block in format_markdown_document(document)
+
+    @pytest.mark.parametrize(
+        ("opener", "closer"),
+        [
+            ("<!-- kotlin-qa:begin -->", "<!-- kotlin-qa:end -->"),
+            ("<!-- BEGIN_TF_DOCS -->", "<!-- END_TF_DOCS -->"),
+            ("<!-- START doctoc generated TOC -->", "<!-- END doctoc generated TOC -->"),
+            ("<!-- ALL-CONTRIBUTORS-LIST:START -->", "<!-- ALL-CONTRIBUTORS-LIST:END -->"),
+            ("<!-- kotlin-qa -->", "<!-- /kotlin-qa -->"),
+        ],
+    )
+    def test_the_block_is_unchanged_and_the_rest_is_formatted(
+        self, opener: str, closer: str
+    ) -> None:
+        block = f"{opener}\n{_REFLOWABLE}{closer}\n"
+        document = f"# Doc\n\n| x | why |\n|---|---|\n| 1 | 2 |\n\n{block}\nTail *text*\n"
+
+        result = format_markdown_document(document)
+
+        assert block in result
+        assert "| x   | why |" in result
+
+    def test_two_blocks_are_each_kept(self) -> None:
+        first = f"<!-- a:begin -->\n{_REFLOWABLE}<!-- a:end -->\n"
+        second = f"<!-- BEGIN b -->\n{_REFLOWABLE}<!-- END b -->\n"
+
+        result = format_markdown_document(f"# Doc\n\n{first}\nMiddle\n\n{second}")
+
+        assert first in result
+        assert second in result
+
+    def test_a_block_marker_inside_a_code_fence_protects_nothing(self) -> None:
+        document = (
+            "# Doc\n\n```text\n<!-- a:begin -->\n```\n\n| x | why |\n|---|---|\n| 1 | 2 |\n\n"
+            "```text\n<!-- a:end -->\n```\n"
+        )
+
+        assert "| x   | why |" in format_markdown_document(document)
+
+    def test_an_opener_with_no_closer_protects_nothing(self) -> None:
+        document = "# Doc\n\n<!-- a:begin -->\n\n| x | why |\n|---|---|\n| 1 | 2 |\n"
+
+        assert "| x   | why |" in format_markdown_document(document)
+
+    def test_a_document_with_no_block_formats_as_before(self) -> None:
+        document = f"# Doc\n\n{_REFLOWABLE}"
+
+        assert format_markdown_document(document) == format_markdown_text(document)
+
+    def test_frontmatter_and_a_block_together(self) -> None:
+        block = f"<!-- a:begin -->\n{_REFLOWABLE}<!-- a:end -->\n"
+        document = f"---\ntitle: x\n---\n\n# Doc\n\n{block}"
+
+        result = format_markdown_document(document)
+
+        assert result.startswith("---\ntitle: x\n---\n")
+        assert block in result

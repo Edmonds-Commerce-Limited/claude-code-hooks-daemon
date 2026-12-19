@@ -365,6 +365,20 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_CRLF = "\r\n"
+
+
+def _read_untranslated(path: Path) -> str:
+    """``path`` as written, line endings included (no universal-newline translation)."""
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def _line_ending_of(text: str) -> str:
+    """The file's line ending: CRLF when any line ends CRLF, else LF."""
+    return _CRLF if _CRLF in text else "\n"
+
+
 def _summary_line(content: str) -> str:
     """One-line summary of a handler's guidance: its first heading line.
 
@@ -755,8 +769,8 @@ class ClaudeMdInjector:
                 return
         else:
             # No existing file — create from scratch (no backup needed)
-            updated = generated + "\n"
-            claude_md_path.write_text(self._format_fail_safe(updated), encoding="utf-8")
+            block = self._formatted_block(generated, "")
+            claude_md_path.write_text(block + "\n", encoding="utf-8")
 
         logger.info(
             "ClaudeMdInjector: updated %s with guidance from %d handler(s) "
@@ -1083,8 +1097,8 @@ class ClaudeMdInjector:
     def _stale_message(self, claude_md_path: Path, generated: str) -> str | None:
         """The stale-block notice, or ``None`` when the file already carries ``generated``."""
         original = claude_md_path.read_text(encoding="utf-8") if claude_md_path.exists() else ""
-        updated = self._replace_or_append_section(original, generated)
-        if self._format_or_reuse(updated, original) == original:
+        block = self._formatted_block(generated, original)
+        if self._replace_or_append_section(original, block) == original:
             return None
         branch = current_branch(self._workspace_root) or _GIT_HEAD_REF
         return (
@@ -1132,10 +1146,19 @@ class ClaudeMdInjector:
             True if the file was written, False if the write was declined. A
             declined write leaves the file exactly as the other writer left it.
         """
-        original = claude_md_path.read_text(encoding="utf-8")
+        # Read untranslated, so a CRLF file is written back CRLF (every line,
+        # other tools' blocks included); the block logic below sees LF.
+        raw = _read_untranslated(claude_md_path)
+        eol = _line_ending_of(raw)
+        original = raw.replace(_CRLF, "\n")
 
         for _ in range(self._MAX_RECONCILE_ATTEMPTS):
-            updated = self._replace_or_append_section(original, generated)
+            # Only the block is in the formatter's canonical form (GitHub #920),
+            # so a later Write/Edit that triggers the PostToolUse
+            # markdown_table_formatter produces no churn diff on it, and every
+            # byte outside it is left as it is.
+            block = self._formatted_block(generated, original)
+            updated = self._replace_or_append_section(original, block)
 
             # SAFETY: verify user content is preserved before writing
             if not self._is_user_content_preserved(original, updated):
@@ -1153,25 +1176,21 @@ class ClaudeMdInjector:
 
             # Write backup before modifying existing file
             backup_path = self._workspace_root / self._BACKUP_FILENAME
-            backup_path.write_text(original, encoding="utf-8")
-
-            # Canonicalise via the markdown formatter AFTER the content-loss
-            # guard above (which validates the block replacement on the
-            # pre-format text). Writing the formatter-canonical form here means
-            # a later Write/Edit that triggers the PostToolUse
-            # markdown_table_formatter produces no churn diff on our block.
-            formatted = self._format_or_reuse(updated, original)
+            backup_path.write_text(raw, encoding="utf-8", newline="")
 
             # Re-read immediately before the write. This is the whole point: if
-            # the file moved on, `formatted` is derived from a stale snapshot
+            # the file moved on, `updated` is derived from a stale snapshot
             # and writing it would discard whatever arrived.
-            current = claude_md_path.read_text(encoding="utf-8")
-            if current == original:
-                claude_md_path.write_text(formatted, encoding="utf-8")
+            current = _read_untranslated(claude_md_path)
+            if current == raw:
+                if updated != original:
+                    claude_md_path.write_text(
+                        updated.replace("\n", eol), encoding="utf-8", newline=""
+                    )
                 # A failed format is remembered too: the formatter is
                 # deterministic, so the same input fails the same way and its
                 # fallback (the input itself) is what was just written.
-                self._remember_format(updated, formatted)
+                self._remember_format(generated, block)
                 return True
 
             logger.warning(
@@ -1180,7 +1199,9 @@ class ClaudeMdInjector:
                 "not discarded",
                 claude_md_path,
             )
-            original = current
+            raw = current
+            eol = _line_ending_of(raw)
+            original = raw.replace(_CRLF, "\n")
 
         logger.error(
             "ClaudeMdInjector: %s kept changing while the update was being prepared "
@@ -1191,22 +1212,31 @@ class ClaudeMdInjector:
         )
         return False
 
-    def _format_or_reuse(self, updated: str, original: str) -> str:
-        """Format ``updated``, unless its formatted form is already ``original``.
+    def _formatted_block(self, generated: str, original: str) -> str:
+        """``generated`` in the markdown formatter's canonical form.
+
+        Only the block is formatted (GitHub #920): the daemon owns the
+        ``<hooksdaemon>`` block and nothing else, and a whole-file format
+        reflowed other generators' blocks and the user's prose, so their own
+        staleness checks failed after every restart.
 
         The formatter is a pure function, so the last run's (input, output)
-        pair is enough to know it would reproduce the file: the same input and
-        a file still equal to that output. Any other file content — a user
-        edit anywhere, not only inside the block — runs the formatter exactly
-        as before. Plan 00495 Task 2.4: the formatter is about 0.4 s of CPU on
-        a large CLAUDE.md, spent on every start.
+        pair is enough to know it would reproduce the block already in the
+        file. Plan 00495 Task 2.4: no formatter run on a restart that changes
+        nothing.
         """
-        if self._read_format_memory() == (_sha256(updated), _sha256(original)):
-            return original
-        key = _sha256(updated)
+        current = _block_of(original)
+        if current is not None and self._read_format_memory() == (
+            _sha256(generated),
+            _sha256(current),
+        ):
+            return current
+        key = _sha256(generated)
         if self._formatted_cache is not None and self._formatted_cache[0] == key:
             return self._formatted_cache[1]
-        formatted = self._format_fail_safe(updated)
+        # Formatted as a document of its own; the one trailing newline a
+        # document ends with is not part of the block.
+        formatted = self._format_fail_safe(generated + "\n").removesuffix("\n")
         self._formatted_cache = (key, formatted)
         return formatted
 

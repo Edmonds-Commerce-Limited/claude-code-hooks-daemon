@@ -4221,6 +4221,8 @@ handlers:
 
 **Never reformatted:** anything under a plan's `JOURNAL/`; a file holding merge-conflict markers (the markers are named instead); a path matched by `exclude_paths`; and a file in a nested separate git checkout (a directory below the project root with its own `.git`, such as a vendored clone or a submodule). A linked worktree of this repository is still formatted.
 
+**Kept byte for byte:** another tool's generated block, from a lone HTML-comment line naming `begin`/`start` (`<!-- BEGIN_TF_DOCS -->`, `<!-- x:begin -->`) to the next naming `end`, or from `<!-- name -->` to `<!-- /name -->`; markers inside a code fence protect nothing. The CLAUDE.md injector formats only its own `<hooksdaemon>` block.
+
 | Option          | Values    | Default | Effect                                                                                      |
 | --------------- | --------- | ------- | ------------------------------------------------------------------------------------------- |
 | `exclude_paths` | glob list | none    | Exempt paths from formatting entirely; unions with the project-wide `daemon.exclude_paths`. |
