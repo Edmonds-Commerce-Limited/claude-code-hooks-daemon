@@ -41,7 +41,8 @@ from claude_code_hooks_daemon.core.branch_handover import (
 from claude_code_hooks_daemon.core.branch_inventory import Pool, build_inventory
 from claude_code_hooks_daemon.core.branch_sweep import ledger_extra, pool_count
 from claude_code_hooks_daemon.core.idle_agent_worktrees import reap_idle_agent_worktrees
-from claude_code_hooks_daemon.core.worktree_reaping import landed_proof_fn
+from claude_code_hooks_daemon.core.worktree_reaping import LandedProof, landed_proof_fn
+from tests.support.git_fixtures import content_tree
 
 _CONFIG = BranchesConfig()
 _LATER = time.time() + 2 * WORKTREE_GRACE_SECONDS
@@ -85,7 +86,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _commit(repo: Path, name: str, base: str, message: str) -> str:
-    tree = _git(repo, "rev-parse", f"{base}^{{tree}}")
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{base}^{{tree}}"))
     tip = _git(repo, "commit-tree", tree, "-p", _git(repo, "rev-parse", base), "-m", message)
     _git(repo, "update-ref", f"refs/heads/{name}", tip)
     return tip
@@ -138,8 +139,9 @@ class TestUnmergedReleaseLine:
         assert _on_remote(shaped, "fix")
 
     def test_the_reaper_proves_neither_branch(self, shaped: Path) -> None:
-        assert _reap_proof(shaped, "release/x") is None
-        assert _reap_proof(shaped, "fix") is None
+        # A refusal may carry the decision's words (a CommitVerdict); it never carries a proof.
+        assert not isinstance(_reap_proof(shaped, "release/x"), LandedProof)
+        assert not isinstance(_reap_proof(shaped, "fix"), LandedProof)
 
 
 class TestHolderProof:

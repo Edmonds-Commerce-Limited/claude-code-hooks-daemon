@@ -29,6 +29,7 @@ from claude_code_hooks_daemon.utils.human_approval import (
     VerifiedLine,
     VerifyFailure,
 )
+from tests.support.git_fixtures import content_tree
 
 _CONFIG = BranchesConfig()
 
@@ -71,7 +72,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _commit(repo: Path, name: str, base: str, message: str) -> str:
-    tree = _git(repo, "rev-parse", f"{base}^{{tree}}")
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{base}^{{tree}}"))
     tip = _git(repo, "commit-tree", tree, "-p", _git(repo, "rev-parse", base), "-m", message)
     _git(repo, "update-ref", f"refs/heads/{name}", tip)
     return tip
