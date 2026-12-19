@@ -3408,6 +3408,39 @@ def _content_occurrence_counts(command: str, start: int, end: int) -> bool:
     return _MODULE_API_BEFORE_STRING.search(command[: start - 1]) is None
 
 
+_SOURCE_DOTTED_IDENTIFIER: Final = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+"
+)
+# A word ending in letters or digits is a longer word; `_` or `-` keeps a file-name shape.
+_IDENTIFIER_CONTINUATION: Final = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+)
+
+
+def _is_source_identifier(token: str, pattern: str) -> bool:
+    """Whether ``token``, matched by ``pattern`` in authored source, is a dotted identifier.
+
+    A dotted id (``a.<word>s.local``) or member access (``cfg.<word>sPath``)
+    is no file name when it has no slash, every dot part is identifier-like, and
+    each occurrence of the pattern's literal stem runs on into a longer
+    identifier. A token that ends in the stem, or has a dot right after it, is
+    the file name the pattern describes and stays a mention (GitHub #969).
+    """
+    if _SOURCE_DOTTED_IDENTIFIER.fullmatch(token) is None:
+        return False
+    stems = _pattern_literal_stems((pattern,))
+    if not stems:
+        return False
+    stem = stems[0][0]
+    starts = [m.start() for m in re.finditer(re.escape(stem), token)]
+    if not starts:
+        return False
+    return all(
+        start + len(stem) < len(token) and token[start + len(stem)] in _IDENTIFIER_CONTINUATION
+        for start in starts
+    )
+
+
 def _default_globs_for(command: str) -> Callable[[], bool]:
     """A memoised, lazy answer to whether ``command`` runs under bash's default globbing (#142)."""
     return functools.cache(lambda: default_glob_semantics(command))
@@ -3675,6 +3708,15 @@ def iter_protected_mentions(
             _is_git_search_word(word, command)
             or _is_jq_program_word(word, command)
             or _is_scoped_filter_value(word, command, index, effective)
+        ):
+            return None
+        if (
+            found is not None
+            and context == "content"
+            and _is_source_identifier(core, found)
+            and not _names_a_present_file(
+                core, index=index, cwds=effective, cwd=cwd, project_root=project_root
+            )
         ):
             return None
         if (
