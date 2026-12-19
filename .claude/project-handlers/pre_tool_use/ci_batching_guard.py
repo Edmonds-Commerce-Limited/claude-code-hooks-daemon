@@ -190,7 +190,7 @@ _PUSH_SKIP_FLAGS: Final[frozenset[str]] = frozenset(
     {"--tags", "--all", "--mirror", "--delete", "-d"}
 )
 
-_PR_LIST_FIELDS: Final[str] = "number,headRefName,baseRefName,statusCheckRollup"
+_PR_LIST_FIELDS: Final[str] = "number,headRefName,baseRefName,statusCheckRollup,updatedAt"
 _PR_LIST_LIMIT: Final[str] = "100"
 
 
@@ -466,21 +466,32 @@ def _push_intents(run: GitInvocation, directory: Path) -> list[_Intent]:
     return intents
 
 
-def _queued_too_long(check: dict[str, Any], now: datetime) -> bool:
-    """True when a QUEUED check's readable start is over QUEUED_STALE_SECONDS ago."""
-    started = check.get("startedAt")
-    if not isinstance(started, str) or not started:
-        return False
+def _moment(value: object) -> datetime | None:
+    """A real, timezone-aware time from gh, or None (missing, unreadable, gh's zero)."""
+    if not isinstance(value, str) or not value:
+        return None
     try:
-        when = datetime.fromisoformat(started.replace("Z", "+00:00"))
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
-        return False
+        return None
     if when.year <= _NO_TIME_YEAR or when.tzinfo is None:
-        return False
-    return (now - when).total_seconds() > QUEUED_STALE_SECONDS
+        return None
+    return when
 
 
-def _busy(rollup: object) -> bool:
+def _queued_too_long(check: dict[str, Any], now: datetime, updated: datetime | None) -> bool:
+    """True when a QUEUED check has waited over QUEUED_STALE_SECONDS.
+
+    gh often gives a queued check run a zero ``startedAt``, and a check run carries
+    no ``createdAt``, so the wait is read from the first of: ``startedAt``, the
+    check's ``createdAt``, the pull request's ``updatedAt``. The last only errs
+    towards busy: a comment or push makes the pull request look younger.
+    """
+    when = _moment(check.get("startedAt")) or _moment(check.get("createdAt")) or updated
+    return when is not None and (now - when).total_seconds() > QUEUED_STALE_SECONDS
+
+
+def _busy(rollup: object, updated: datetime | None = None) -> bool:
     if not isinstance(rollup, list):
         return False
     now = datetime.now(UTC)
@@ -490,7 +501,7 @@ def _busy(rollup: object) -> bool:
         state = check.get("status") or check.get("state")
         if not isinstance(state, str) or state.upper() not in _BUSY_STATES:
             continue
-        if state.upper() == _QUEUED and _queued_too_long(check, now):
+        if state.upper() == _QUEUED and _queued_too_long(check, now, updated):
             continue
         return True
     return False
@@ -504,8 +515,8 @@ def _classify_paths() -> Callable[[Sequence[str]], str] | None:
     module = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
-    except (OSError, ImportError, SyntaxError) as exc:
-        logger.warning("%s: cannot load %s (%s)", _GUARD, _CLASSIFIER_PATH, exc)
+    except Exception as exc:  # any load failure: judge as before, and say why in the log
+        logger.warning("%s: cannot load %s (%r)", _GUARD, _CLASSIFIER_PATH, exc)
         return None
     classify = getattr(module, "classify_paths", None)
     if not callable(classify):
@@ -528,7 +539,14 @@ def _docs_tier_only(directory: Path, branch: str | None) -> bool:
     if classify is None:
         return False
     paths = [line for line in diff.stdout.splitlines() if line]
-    return bool(paths) and classify(paths) == _TIER_DOCS
+    if not paths:
+        return False
+    try:
+        tier = classify(paths)
+    except Exception as exc:  # a classifier bug: judge as before, and say why in the log
+        logger.warning("%s: classifier raised (%r); judging as before", _GUARD, exc)
+        return False
+    return tier == _TIER_DOCS
 
 
 def _parse_prs(text: str) -> list[_OpenPr]:
@@ -551,7 +569,8 @@ def _parse_prs(text: str) -> list[_OpenPr]:
         if not isinstance(number, int) or not isinstance(head, str):
             raise GhError("gh pr list entry lacks a number or headRefName")
         base_name = base if isinstance(base, str) else _MAIN
-        prs.append(_OpenPr(number, head, base_name, _busy(item.get("statusCheckRollup"))))
+        busy = _busy(item.get("statusCheckRollup"), _moment(item.get("updatedAt")))
+        prs.append(_OpenPr(number, head, base_name, busy))
     return prs
 
 

@@ -228,8 +228,10 @@ Only queued, in-progress and pending checks count as CI being busy; a check
 left `EXPECTED`, `WAITING` or `REQUESTED` on an abandoned pull request does not.
 A check `QUEUED` for more than **one hour** (`QUEUED_STALE_SECONDS`, 3600)
 stops counting too: no runner is taking it, so it is a stuck queue, not CI
-about to run. A queued check whose start time is missing or unreadable still
-counts.
+about to run. gh often gives a queued check a zero start time and no creation
+time, so the wait is read from the check's `startedAt`, else its `createdAt`,
+else the pull request's last update (`updatedAt`; a later comment or push only
+makes the check count longer). With none of the three readable, it still counts.
 
 A pull request that changes only markdown (a plan-only or docs-only change) is
 never denied, in either mode: CI runs only its narrow docs tier for it. The

@@ -387,6 +387,33 @@ class TestDocsTier:
         result = _handler(FakeGh([BUSY_TICKET])).handle(_input("gh pr create --fill", tmp_path))
         assert result.decision == Decision.DENY
 
+    @pytest.mark.parametrize("error", [RuntimeError("boom"), ValueError("bad"), KeyError("k")])
+    def test_a_classifier_that_raises_on_load_is_judged_as_before(
+        self,
+        error: Exception,
+        fake_git: FakeGit,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def broken_exec(_loader: object, _module: object) -> None:
+            raise error
+
+        monkeypatch.setattr("importlib.machinery.SourceFileLoader.exec_module", broken_exec)
+        fake_git.diff = ["CLAUDE/QA.md"]
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_a_classifier_that_raises_when_called_is_judged_as_before(
+        self, fake_git: FakeGit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def raising(_paths: Sequence[str]) -> str:
+            raise RuntimeError("classifier bug")
+
+        monkeypatch.setattr("ci_batching_guard._classify_paths", lambda: raising)
+        fake_git.diff = ["CLAUDE/QA.md"]
+        result = _handler(FakeGh([BUSY_TICKET])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+
     def test_an_unreadable_diff_is_judged_as_before(
         self, fake_git: FakeGit, tmp_path: Path
     ) -> None:
@@ -406,13 +433,16 @@ class TestDocsTier:
         assert any("agent-docs" in " ".join(args) and "main" in " ".join(args) for args in diffs)
 
 
+def _ago(seconds: float) -> str:
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _queued_since(seconds_ago: float) -> dict[str, str]:
-    started = datetime.now(UTC) - timedelta(seconds=seconds_ago)
     return {
         "__typename": "CheckRun",
         "name": "QA",
         "status": "QUEUED",
-        "startedAt": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "startedAt": _ago(seconds_ago),
     }
 
 
@@ -430,7 +460,7 @@ class TestStaleQueue:
         assert result.decision == Decision.DENY
 
     @pytest.mark.parametrize("started", ["", "0001-01-01T00:00:00Z", "not a time"])
-    def test_a_queued_check_with_no_readable_start_still_counts(
+    def test_a_queued_check_with_no_readable_start_or_fallback_still_counts(
         self, started: str, tmp_path: Path
     ) -> None:
         check = {"__typename": "CheckRun", "name": "QA", "status": "QUEUED", "startedAt": started}
@@ -438,6 +468,32 @@ class TestStaleQueue:
             _input("gh pr create --fill", tmp_path)
         )
         assert result.decision == Decision.DENY
+
+    def test_a_zero_start_ages_from_the_checks_created_at(self, tmp_path: Path) -> None:
+        check = dict(_queued_since(0), startedAt="0001-01-01T00:00:00Z")
+        check["createdAt"] = _ago(QUEUED_STALE_SECONDS + 60)
+        result = _handler(FakeGh([_pr(601, "agent-q", check)])).handle(
+            _input("gh pr create --fill", tmp_path)
+        )
+        assert result.decision == Decision.ALLOW
+
+    def test_a_zero_start_ages_from_the_prs_last_update(self, tmp_path: Path) -> None:
+        """A CheckRun carries no createdAt in gh's rollup; the PR's updatedAt bounds it."""
+        check = dict(_queued_since(0), startedAt="0001-01-01T00:00:00Z")
+        stuck = dict(_pr(601, "agent-q", check), updatedAt=_ago(QUEUED_STALE_SECONDS + 60))
+        result = _handler(FakeGh([stuck])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.ALLOW
+
+    def test_a_zero_start_on_a_recently_updated_pr_still_counts(self, tmp_path: Path) -> None:
+        check = dict(_queued_since(0), startedAt="0001-01-01T00:00:00Z")
+        fresh = dict(_pr(601, "agent-q", check), updatedAt=_ago(60))
+        result = _handler(FakeGh([fresh])).handle(_input("gh pr create --fill", tmp_path))
+        assert result.decision == Decision.DENY
+
+    def test_the_pr_list_asks_for_updated_at(self, tmp_path: Path) -> None:
+        gh = FakeGh([])
+        _handler(gh).handle(_input("gh pr create --fill", tmp_path))
+        assert any("updatedAt" in ",".join(call) for call in gh.calls)
 
     def test_a_long_running_check_still_counts(self, tmp_path: Path) -> None:
         running = dict(_queued_since(QUEUED_STALE_SECONDS + 60), status="IN_PROGRESS")
