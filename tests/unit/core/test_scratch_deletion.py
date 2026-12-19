@@ -310,3 +310,31 @@ class TestTheRealRecordIsPruned:
         assert summary.deleted == 1
         listing = run_git(gp.project, "worktree", "list", "--porcelain").stdout
         assert str(target) not in listing
+
+
+class TestADirtyWorktreeIsReReadBeforeDeletion:
+    """GitHub #822: the dirty check ran at classification only; a later edit was deleted."""
+
+    def test_a_tracked_edit_made_after_classification_keeps_the_entry(self, tmp_path: Path) -> None:
+        gp = build_git_project(tmp_path)
+        target = gp.tree.root / "e" / "wt"
+        git(gp.project, "worktree", "add", "-q", "--detach", str(target))
+        (target / "src" / "app.py").write_text("print('edited after classification')\n")
+        summary, lines = _release_run(
+            gp.tree.root, ["e"], {"e": ("e/wt",)}, WorktreeRelease(gp.project)
+        )
+        assert summary.deleted == 0
+        assert (target / "src" / "app.py").read_text() == "print('edited after classification')\n"
+        assert any("src/app.py" in error for error in summary.errors)
+        assert any("NOT deleted" in line for line in lines)
+
+    def test_an_unreadable_status_keeps_the_entry(self, tmp_path: Path) -> None:
+        gp = build_git_project(tmp_path)
+        target = gp.tree.root / "e" / "wt"
+        git(gp.project, "worktree", "add", "-q", "--detach", str(target))
+        (target / ".git").write_text("gitdir: /nonexistent/admin\n")
+        summary, _lines = _release_run(
+            gp.tree.root, ["e"], {"e": ("e/wt",)}, WorktreeRelease(gp.project)
+        )
+        assert summary.deleted == 0
+        assert target.exists()

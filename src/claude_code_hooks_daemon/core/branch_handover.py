@@ -41,6 +41,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     detach_for_delete,
     live_heads,
     standard_refusals,
+    undo_detach_note,
 )
 from claude_code_hooks_daemon.core.branch_open_pr_record import open_pr_rows
 from claude_code_hooks_daemon.core.holder_refs import HOLDERS_PREFIX, local_patterns, to_remote
@@ -318,7 +319,13 @@ def handed_over(
                 )
             continue
         chosen = local_d if name in local else remote_d
-        if chosen is None or not chosen.allowed or chosen.holder is None:
+        if (
+            chosen is None
+            or not chosen.allowed
+            or chosen.holder is None
+            or chosen.proof == "superseded"
+        ):
+            # A superseded holder does not contain the branch, so nothing is handed to it.
             continue
         if not stack_bottom_removable(name, held_by=chosen.holder, prs=prs):
             continue
@@ -582,11 +589,17 @@ def remove_handed_over(
                 refusals=refusals,
             )[name]
             if not again.allowed or again.checkout is not None:
-                kept.append(f"{name}: {again.refusal or 'still checked out after the detach'}")
+                kept.append(
+                    f"{name}: {again.refusal or 'still checked out after the detach'}"
+                    f"{undo_detach_note(tree, name, decision.tip)}"
+                )
                 continue
             refusal = _remove_worktree(repo, tree, regenerable=regenerable)
             if refusal is not None:
-                kept.append(f"{name}: git refused to remove its worktree: {refusal}")
+                kept.append(
+                    f"{name}: git refused to remove its worktree: {refusal}"
+                    f"{undo_detach_note(tree, name, decision.tip)}"
+                )
                 continue
             removed_trees.append(tree)
         deleted = delete_branches(

@@ -27,6 +27,7 @@ from claude_code_hooks_daemon.handlers.session_start import (
     secret_file_hygiene_checker as hygiene_module,
 )
 from claude_code_hooks_daemon.utils import protected_file_index
+from claude_code_hooks_daemon.utils.code_mode import CODE_MODE_ENV_VAR
 
 _PATTERNS = ("*.dummy-fixture-glob",)
 
@@ -60,6 +61,12 @@ def _no_project_config() -> Any:
         hygiene_module.SecretFileHygieneCheckerHandler, "_load_config", return_value=Config()
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _code_mode_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Code Mode is off unless a test turns it on: the session running the suite may have it."""
+    monkeypatch.delenv(CODE_MODE_ENV_VAR, raising=False)
 
 
 @pytest.fixture()
@@ -208,6 +215,65 @@ class TestHandle:
         with _patched_root(repo), _patched_patterns():
             result = handler.handle({"source": "startup"})
         assert result.decision == Decision.ALLOW
+
+
+class TestCodeModeWarning:
+    """GitHub #913: with Code Mode on, the session is told what the Read guards cannot see."""
+
+    def test_code_mode_on_warns_that_script_file_reads_are_judged_by_text_only(
+        self, handler: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(CODE_MODE_ENV_VAR, "1")
+        with _patched_root(repo), _patched_patterns():
+            result = handler.handle({"source": "startup"})
+
+        rendered = "\n".join(result.context)
+        assert result.decision == Decision.ALLOW
+        assert "Code Mode" in rendered
+        assert "REPL" in rendered
+        assert "run time" in rendered
+
+    def test_the_warning_sits_beside_a_hygiene_finding(
+        self, handler: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(CODE_MODE_ENV_VAR, "1")
+        (repo / "fixture.dummy-fixture-glob").write_text("x")
+        with _patched_root(repo), _patched_patterns():
+            result = handler.handle({"source": "startup"})
+
+        rendered = "\n".join(result.context)
+        assert "Code Mode" in rendered
+        assert "fixture.dummy-fixture-glob" in rendered
+
+    def test_the_warning_is_given_outside_a_git_repository_too(
+        self, handler: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(CODE_MODE_ENV_VAR, "1")
+        plain = tmp_path / "plain-dir"
+        plain.mkdir()
+        with _patched_root(plain), _patched_patterns():
+            result = handler.handle({"source": "startup"})
+
+        assert "Code Mode" in "\n".join(result.context)
+
+    @pytest.mark.parametrize("value", ["", "0", "true"])
+    def test_code_mode_not_requested_gives_no_warning(
+        self, handler: Any, repo: Path, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        monkeypatch.setenv(CODE_MODE_ENV_VAR, value)
+        with _patched_root(repo), _patched_patterns():
+            result = handler.handle({"source": "startup"})
+
+        assert not result.context
+
+    def test_no_protected_paths_gives_no_warning(
+        self, handler: Any, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(CODE_MODE_ENV_VAR, "1")
+        with _patched_root(repo), _patched_patterns(()):
+            result = handler.handle({"source": "startup"})
+
+        assert not result.context
 
 
 class TestResidentGuidance:

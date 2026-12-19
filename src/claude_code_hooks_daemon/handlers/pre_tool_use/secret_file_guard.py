@@ -88,6 +88,7 @@ from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_views
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
@@ -103,12 +104,17 @@ from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
     LinkUnresolvedError,
+    ReadRootDeadlineError,
     ResolutionFailedError,
     UncertainReadRootError,
     UnscannedWordError,
     fail_closed_finding,
     fails_closed,
     refuse_process_view,
+)
+from claude_code_hooks_daemon.utils.script_own_directory import (
+    is_makefile_path,
+    place_own_directory,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     strip_never_run_heredoc_bodies,
@@ -293,8 +299,14 @@ _UNSCANNED_WORD_CAUSE: Final[str] = (
 _UNCERTAIN_READ_ROOT_PATTERN: Final[str] = "<uncertain-read-root>"
 #: The word named when an evaluation returned only after the scan deadline had passed.
 _TOO_SLOW_TOKEN: Final[str] = "the command takes too long to judge"
+# The advisory on the deadline, cap and internal-error routes (Plan 00664 2a).
+_TOO_LONG_TO_JUDGE: Final[str] = "the command took too long to judge"
+_ONLY_LITERALS_CHECKED: Final[str] = "so only literal protected names were checked"
 #: Returned (by identity) when a Bash scan ran out of time, to be judged past its deadline.
 _SCAN_TIMED_OUT: Final[tuple[str, str, str]] = ("", "", "timed-out")
+#: The route of a Bash scan stopped by a cap or an internal error; the reason rides in
+#: the middle field, and the literal re-check runs with a grace of its own (review F3).
+_DOUBT_ROUTE: Final[str] = "gave-up-in-doubt"
 #: How long the literal re-check after a timed-out scan may take before it is denied too.
 _RECHECK_GRACE_SECONDS: Final[float] = 2.0
 #: The route of a literal re-check that ran out of time: never returned to the caller.
@@ -523,7 +535,21 @@ def _rules_by_route() -> dict[str, Rule]:
 # excluded: its token is the caller's single path argument (nothing to
 # locate), and a directory-rooted Grep reaches it carrying a protected
 # filename the index DISCOVERED rather than one the caller typed.
-_TOKEN_ECHO_ROUTES: Final[frozenset[str]] = frozenset({"bash", "script"})
+#: A Code Mode script naming a protected path (GitHub #913): the `read` rule,
+#: since the script's file API reads with no Read event of its own, but a
+#: haystack like `script`, so the matched word is named.
+_REPL_ROUTE: Final[str] = "repl"
+_TOKEN_ECHO_ROUTES: Final[frozenset[str]] = frozenset({"bash", "script", _REPL_ROUTE})
+#: The routes denied under the `read` rule beside `read` itself.
+_READ_RULE_ROUTES: Final[frozenset[str]] = frozenset({_SEARCH_ROUTE, _REPL_ROUTE})
+#: A Code Mode script is JavaScript: the name its shell-executing calls are read by.
+_REPL_LANGUAGE_PATH: Final[str] = "code-mode-script.js"
+_REPL_CAUSE: Final[str] = (
+    "Code Mode: this script names a protected path in its text. A Code Mode script's own "
+    "file API reads with no Read event of its own, so the script is judged by its text, "
+    "as a Read of that path is. A path computed at run time (variables, function results) "
+    "is not judged."
+)
 
 _FIELD_FILE_PATH: Final[str] = "file_path"
 _FIELD_NOTEBOOK_PATH: Final[str] = "notebook_path"
@@ -531,6 +557,8 @@ _FIELD_PATH: Final[str] = "path"
 _FIELD_COMMAND: Final[str] = "command"
 _FIELD_CONTENT: Final[str] = "content"
 _FIELD_NEW_STRING: Final[str] = "new_string"
+#: The script of a Code Mode ``REPL`` call.
+_FIELD_CODE: Final[str] = "code"
 
 # Tools whose single path argument is checked directly. `Glob` is deliberately
 # absent (Plan 00650 Task 2.3): it returns file NAMES, never content, and this
@@ -588,8 +616,6 @@ _SHELL_SCRIPT_EXTENSIONS: Final[tuple[str, ...]] = (".sh", ".bash")
 # WHOLE file rather than isolating just the recipe/`run:` lines is a
 # deliberate simplification: this guard's failure mode is "scans a bit too
 # much of a YAML/Makefile", never "misses a shell word in it".
-_MAKEFILE_BASENAMES: Final[frozenset[str]] = frozenset({"Makefile", "makefile", "GNUmakefile"})
-_MAKEFILE_EXTENSION: Final[str] = ".mk"
 _CI_YAML_EXTENSIONS: Final[tuple[str, ...]] = (".yml", ".yaml")
 _CI_YAML_BASENAMES: Final[frozenset[str]] = frozenset({".gitlab-ci.yml", ".gitlab-ci.yaml"})
 _CI_YAML_DIR_MARKER: Final[str] = "/.github/workflows/"
@@ -612,11 +638,6 @@ _SHEBANG_PROSE_EXTENSIONS: Final[frozenset[str]] = frozenset(
 def _path_basename(path: str) -> str:
     """The final path component, independent of the caller's path separator style."""
     return path.rsplit("/", 1)[-1]
-
-
-def _is_makefile_path(path: str) -> bool:
-    basename = _path_basename(path)
-    return basename in _MAKEFILE_BASENAMES or basename.endswith(_MAKEFILE_EXTENSION)
 
 
 def _is_ci_yaml_path(path: str) -> bool:
@@ -1661,7 +1682,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if tool_name == ToolName.GREP:
             path = "\0".join(grep_targets(tool_input))
         command = str(tool_input.get(_FIELD_COMMAND, ""))
-        content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
+        content = str(
+            tool_input.get(_FIELD_CONTENT, "")
+            or tool_input.get(_FIELD_NEW_STRING, "")
+            or tool_input.get(_FIELD_CODE, "")
+        )
         cwd = str(hook_input.get(HookInputField.CWD, ""))
         return _DispatchKey(
             tool_name=tool_name, path=path, command=command, content=content, cwd=cwd
@@ -1729,27 +1754,39 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         with evaluation_deadline(started + sfm.SCAN_DEADLINE_SECONDS):
             found = self._timed_pattern_and_route(hook_input, started)
         if found is _SCAN_TIMED_OUT:
-            return self._timed_out_finding(hook_input, started)
+            return self._timed_out_finding(hook_input, started, _TOO_LONG_TO_JUDGE)
+        if found is not None and found[2] == _DOUBT_ROUTE:
+            return self._timed_out_finding(hook_input, started, found[1])
         return found
 
-    def _timed_out_finding(
-        self, hook_input: dict[str, Any], started: float
-    ) -> tuple[str, str, str] | None:
-        """The verdict on a Bash command whose scan ran out of time: always a deny.
+    def _doubt_route(self, hook_input: dict[str, Any], reason: str) -> tuple[str, str, str] | None:
+        """A scan stopped by a cap or an internal error: judged on its literal paths.
 
-        Within a short grace of its own, the command is judged on its literal
-        paths and searches, so a deny can still name what it found; where
-        nothing is found the scan did not reach all of the command, so the
-        advisory a give-up would get is a deny instead. The grace ends no later
-        than the whole evaluation's budget (``started`` plus the scan deadline
-        and the grace), so a scan that overran its deadline shortens it.
+        For Bash the re-check is deferred to :meth:`_timed_out_finding`, outside
+        the scan's deadline, so a give-up that lands late still has time to deny
+        a literal protected path. Other tools re-check here.
+        """
+        if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
+            return ("", reason, _DOUBT_ROUTE)
+        return self._gave_up_finding_or_advisory(hook_input, reason, warn_on_doubt=True)
+
+    def _timed_out_finding(
+        self, hook_input: dict[str, Any], started: float, reason: str
+    ) -> tuple[str, str, str] | None:
+        """The verdict on a Bash command the scan could not finish (Plan 00664 2a, RR-10a to RR-10c).
+
+        The deadline, a cap or an internal error. Within a short grace of its
+        own, outside the scan's deadline, the command is judged on its literal
+        paths, so a literal protected path is still denied and a command made
+        slow to judge cannot carry one through. Anything else is allowed with
+        an advisory naming ``reason``: the guard denies only on a positive
+        finding. The grace ends no later than the whole evaluation's budget
+        (``started`` plus the scan deadline and the grace), so a scan that
+        overran its deadline shortens it.
         """
         budget_end = started + sfm.SCAN_DEADLINE_SECONDS + _RECHECK_GRACE_SECONDS
         with evaluation_deadline(min(time.monotonic() + _RECHECK_GRACE_SECONDS, budget_end)):
-            found = self._gave_up_finding_or_advisory(hook_input, "the scan deadline passed")
-        if found is not None and found[2] == _ADVISORY_ROUTE:
-            return self._too_slow_finding(hook_input)
-        return found
+            return self._gave_up_finding_or_advisory(hook_input, reason, warn_on_doubt=True)
 
     def _timed_pattern_and_route(
         self, hook_input: dict[str, Any], started: float
@@ -1775,6 +1812,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     hook_input, "a path could not be followed through a link"
                 )
             return self._unresolved_link_finding(hook_input, exc.token)
+        except ReadRootDeadlineError:
+            # The search ran out of its own time: the deadline route, not an unplaced root.
+            logger.info("secret_file_guard: the recursive-read search ran out of time")
+            if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
+                return _SCAN_TIMED_OUT
+            return self._gave_up_finding_or_advisory(
+                hook_input, _TOO_LONG_TO_JUDGE, warn_on_doubt=True
+            )
         except UncertainReadRootError as exc:
             logger.info("secret_file_guard: a recursive read could not be placed (%s)", exc)
             if _is_authored_write(hook_input):
@@ -1807,26 +1852,28 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         except TimeoutError:
             logger.info("secret_file_guard: scan deadline passed")
             if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH:
-                # What the scan did not reach in time is not known to be harmless: judged
-                # once this deadline is unbound (:meth:`_timed_out_finding`), and denied.
+                # Judged on its literal paths once this deadline is unbound
+                # (:meth:`_timed_out_finding`), with a grace of its own.
                 return _SCAN_TIMED_OUT
-            return self._gave_up_finding_or_advisory(hook_input, "the scan deadline passed")
+            return self._gave_up_finding_or_advisory(
+                hook_input, "the scan deadline passed", warn_on_doubt=True
+            )
         except shell_expansion.TooManyToEnumerateError:
             logger.info("secret_file_guard: scan hit a size limit")
-            return self._gave_up_finding_or_advisory(hook_input, "the scan reached a size limit")
+            return self._doubt_route(hook_input, "the command reached a size limit")
         except Exception as exc:
             logger.exception("secret_file_guard: evaluation raised; allowing with an advisory")
-            return self._gave_up_finding_or_advisory(
-                hook_input, f"an internal error ({type(exc).__name__})"
-            )
+            return self._doubt_route(hook_input, f"an internal error ({type(exc).__name__})")
         if found is not None and found[2] != _ADVISORY_ROUTE:
             return found
         if (
             hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH
             and time.monotonic() - started > sfm.SCAN_DEADLINE_SECONDS
         ):
-            logger.info("secret_file_guard: the evaluation ran past the scan deadline; denying")
-            return self._too_slow_finding(hook_input)
+            # A clean verdict reached only after the deadline is not trusted: the
+            # command is judged on its literal paths, as a timeout is (RR-10a).
+            logger.info("secret_file_guard: the evaluation ran past the scan deadline")
+            return _SCAN_TIMED_OUT
         return found
 
     def _too_slow_finding(self, hook_input: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -1931,12 +1978,17 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return True
 
     def _gave_up_finding_or_advisory(
-        self, hook_input: dict[str, Any], reason: str
+        self, hook_input: dict[str, Any], reason: str, *, warn_on_doubt: bool = False
     ) -> tuple[str, str, str] | None:
         """The literal fallback, then a finding when a search or glob was left unjudged (review 614c P2).
 
         With no protected pattern nothing is protected, so a scan that gave up
         has nothing it could have found (``fail_closed_finding``'s contract).
+
+        ``warn_on_doubt`` is the deadline, cap and internal-error routes (Plan
+        00664 2a, RR-10a to RR-10c): a literal protected path is still denied,
+        and anything else is allowed with an advisory saying only literal
+        names were checked, a search or glob beside the give-up included.
         """
         patterns = self._patterns()
         if not patterns:
@@ -1958,6 +2010,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         found = self._literal_finding_or_advisory(hook_input, reason)
         if found is None or found[2] not in (_ADVISORY_ROUTE, _RECHECK_TIMED_OUT_ROUTE):
             return found
+        if warn_on_doubt:
+            checked = (
+                "and the literal protected-name check did not finish either"
+                if found[2] == _RECHECK_TIMED_OUT_ROUTE
+                else _ONLY_LITERALS_CHECKED
+            )
+            return (_NOT_JUDGED_PATTERN, f"{reason}, {checked}", _ADVISORY_ROUTE)
         if _holds_search_or_glob(hook_input):
             route = "bash" if hook_input.get(HookInputField.TOOL_NAME) == ToolName.BASH else "read"
             return (patterns[0], _GAVE_UP_TOKEN, route)
@@ -2058,6 +2117,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 if in_view is not None and in_view[2] != _ADVISORY_ROUTE:
                     return in_view
             return found
+
+        if tool_name == ToolName.REPL:
+            repl_mention = self._repl_script_mention(tool_input, patterns, cwd)
+            return None if repl_mention is None else (*repl_mention, _REPL_ROUTE)
 
         path_field = _PATH_FIELD_BY_TOOL.get(str(tool_name or ""))
         if path_field is None:
@@ -2347,10 +2410,12 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         started = time.monotonic()
         reads = recursive_search.search_reads(command, cwd)
         searched = time.monotonic() - started
-        if searched > recursive_search.EVALUATION_DEADLINE_SECONDS:
-            # "No reads" found only after the deadline is not trusted either.
-            raise UncertainReadRootError(command, "the command takes too long to judge")
         if not reads:
+            if searched > recursive_search.EVALUATION_DEADLINE_SECONDS:
+                # "No reads" found only after the deadline is not trusted: the
+                # deadline route (RR-10a), never an unplaceable root. Reads that
+                # WERE found are still judged below, so a late one can deny (F2).
+                raise TimeoutError(_TOO_SLOW_TOKEN)
             return (
                 (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE) if glob_unjudged else None
             )
@@ -2364,7 +2429,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             # a clean verdict reached only after it passed is not trusted.
             elapsed = searched + time.monotonic() - judging
             if elapsed > recursive_search.EVALUATION_DEADLINE_SECONDS:
-                raise UncertainReadRootError(command, "the command takes too long to judge")
+                raise TimeoutError(_TOO_SLOW_TOKEN)
             return None
         return (reached[0], reached[1], _SEARCH_ROUTE)
 
@@ -2392,7 +2457,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
         return (
             any(path.endswith(extension) for extension in _SCRIPT_EXTENSIONS)
-            or _is_makefile_path(path)
+            or is_makefile_path(path)
             or _is_ci_yaml_path(path)
             or (_may_be_shebang_script(path) and _has_shell_shebang(content))
         )
@@ -2436,8 +2501,8 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         close. Scanned with ``context="bash"`` instead, matching the
         aggressive heuristics a real shell invocation gets. The Makefile/CI
         YAML routes scan the WHOLE file rather than isolating just the
-        recipe/``run:`` lines -- see ``_MAKEFILE_BASENAMES`` above for why
-        that simplification is the safe direction to err in.
+        recipe/``run:`` lines -- see the comment above ``_CI_YAML_EXTENSIONS``
+        for why that simplification is the safe direction to err in.
 
         N275: a CI workflow's GitHub ``${{ ... }}`` expressions are
         neutralised first (the runner substitutes them before any shell).
@@ -2457,7 +2522,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         everything else in the file unchanged.
         """
         content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
-        is_makefile = _is_makefile_path(path)
+        is_makefile = is_makefile_path(path)
         is_ci_yaml = _is_ci_yaml_path(path)
         is_shebang_shell = _may_be_shebang_script(path) and _has_shell_shebang(content)
         if not self._is_script_like(path, tool_input):
@@ -2475,9 +2540,65 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if (is_shell_extension or is_makefile or is_ci_yaml or is_shebang_shell)
             else "content"
         )
-        deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
+        if context == "bash" and not is_ci_yaml and tool_input.get(_FIELD_CONTENT):
+            # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
+            # directory. A whole file only: an Edit's fragment may land in a nested body.
+            content = place_own_directory(content, path)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
+        return self._authored_text_mention(path, content, context, patterns, cwd)
+
+    def _repl_script_mention(
+        self, tool_input: object, patterns: tuple[str, ...], cwd: str | None
+    ) -> tuple[str, str] | None:
+        """A protected path written in a Code Mode script's text (GitHub #913), or None.
+
+        Code Mode's own file API reads a file with no PreToolUse:Read event, so
+        PreToolUse:REPL, carrying the whole JavaScript in ``tool_input.code``
+        before it runs, is the only hook that sees the read. The script is
+        authored source, so it is scanned like a written ``.js`` file: the
+        literal scan, then the arguments of a known shell-executing call as
+        shell text. A path the script computes at run time (variables, function
+        results) is not in its text and is not judged; the guidance says so. No
+        encrypted-at-rest exemption: the file is read when the script runs, and
+        nothing checks it then.
+
+        The text of a ``$`...``` or ``tools.*(...)`` call is left out: it fires
+        its own PreToolUse and is judged there, with that route's exemptions
+        (``secret-meta`` among them). String escapes are decoded first, and the
+        literal argument of every read call is judged as a Read of that path,
+        wherever it sits (see :mod:`~claude_code_hooks_daemon.utils.code_mode_script`).
+        """
+        code = tool_input.get(_FIELD_CODE) if isinstance(tool_input, dict) else None
+        if not isinstance(code, str) or not code:
+            return None
+        for view in script_scan_views(code):
+            found = self._authored_text_mention(_REPL_LANGUAGE_PATH, view, "content", patterns, cwd)
+            if found is not None:
+                return found
+        for literal in read_call_literals(code):
+            protecting = sfm.protecting_pattern(literal, patterns)
+            placed = sfm.resolve_against_cwd(literal, cwd) if literal else None
+            if protecting is None and placed is not None and placed != literal:
+                protecting = sfm.protecting_pattern(placed, patterns)
+            if protecting is not None:
+                return (protecting, literal)
+        return None
+
+    def _authored_text_mention(
+        self,
+        path: str,
+        content: str,
+        context: sfm.MentionContext,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+    ) -> tuple[str, str] | None:
+        """The protected mention in authored ``content`` scanned in ``context``, or None.
+
+        ``path`` names the language, for the shell-executing calls a
+        ``"content"`` scan also reads (``_shell_exec_call_literals``).
+        """
+        deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
         try:
             whole_file_mention = sfm.find_protected_mention_detail(
                 content,
@@ -2563,7 +2684,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return self._build_deny_result(hook_input, matched)
         except Exception:
             logger.exception("secret_file_guard: could not build the explanation of a real match")
-            rule = _rules_by_route()["read" if route == _SEARCH_ROUTE else route]
+            rule = _rules_by_route()["read" if route in _READ_RULE_ROUTES else route]
             explained = _UNPLACED_CAUSES.get(pattern) or _class_line(pattern, self._patterns())
             return GatingResult(
                 decision=Decision.DENY,
@@ -2576,9 +2697,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
     ) -> GatingResult:
         """The deny message of a positive finding."""
         pattern, token, route = matched
-        rule_route = "read" if route == _SEARCH_ROUTE else route
+        rule_route = "read" if route in _READ_RULE_ROUTES else route
         rule = _rules_by_route()[rule_route]
         message = self._disclosed(hook_input, rule)
+        if route == _REPL_ROUTE:
+            message += f"\n\n{_REPL_CAUSE}"
         if token in _CAUSE_BY_TOKEN:
             return GatingResult(
                 decision=Decision.DENY,
@@ -2609,6 +2732,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 tool_input.get(_FIELD_COMMAND)
                 or tool_input.get(_FIELD_CONTENT)
                 or tool_input.get(_FIELD_NEW_STRING)
+                or tool_input.get(_FIELD_CODE)
                 or ""
             )
             line = _TOKEN_LINE if cause is None else _CAUSED_TOKEN_LINE
@@ -2728,6 +2852,17 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "YAML with only inline `!vault` values stays protected. Authoring "
             "a script that names an encrypted file stays denied: the script "
             "runs later, when the file may be plaintext.\n\n"
+            "**Code Mode: a REPL script's own file reads are judged by the "
+            "script's text only.** The REPL's file API reads with no `Read` "
+            "event, so the guard judges the script (`PreToolUse:REPL`) before "
+            "it runs: a protected path written literally in it (string escapes "
+            "decoded) is denied under R-SECRET-READ, as a `Read` of that path "
+            "is. A path computed at run time (variables, function results) is "
+            "NOT judged. The script's own Bash calls (the `$` tag) and "
+            "`tools.*(...)` calls are left out of that scan: each fires its own "
+            "PreToolUse and is judged there as usual, so running "
+            "`hooks-daemon secret-meta <path>` from a script works as it does "
+            "in Bash.\n\n"
             "**What the guard could not judge is ALLOWED, with a loud "
             "advisory — never denied** (the owner's ruling). A cap or the scan "
             "deadline reached, an unresolved variable, a command it cannot "

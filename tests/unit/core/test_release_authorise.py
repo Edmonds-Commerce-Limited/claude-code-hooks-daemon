@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.core.release_authorise import (
     MAX_AGE_MS,
     USED_AUTHORISATION_FILE,
     WITHDRAWALS_FILE,
+    InvalidReleaseLine,
     ReleaseAuthoriseError,
     authorise,
     consume_authorisation,
@@ -1020,3 +1021,185 @@ class TestPendingApprovalIsKept:
         (tmp_path / AUTHORISATION_FILE).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / AUTHORISATION_FILE).write_text(json.dumps(stale), encoding="utf-8")
         assert _authorise_grant(tmp_path, ["minor"], text=_grant_text("minor")).args == ["minor"]
+
+
+class TestRefusalNamesTheClosestLine:
+    """N964 (#658), the safe half: a refused argument's message names the line meant.
+
+    Only the message changes. Every case here refused before and still refuses with
+    the same error type. "auto" is accepted (N975) and has its own class below.
+    """
+
+    @pytest.mark.parametrize(
+        ("message", "meant"),
+        [
+            ("/release majro", "/release major"),
+            ("/release pacth", "/release patch"),
+            ("/release MINOR", "/release minor"),
+            ("/release 3.78", "/release 3.78.0"),
+            ("/release accept-wip minor", "/release minor accept-wip"),
+            ("/release minor accpet-wip", "/release minor accept-wip"),
+        ],
+    )
+    def test_a_near_miss_names_the_line_meant(self, message: str, meant: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError) as caught:
+            parse_release_args(message)
+        assert not isinstance(caught.value, InvalidReleaseLine)
+        assert "unrecognised word" in str(caught.value)
+        assert f"did you mean '{meant}'" in str(caught.value)
+
+    @pytest.mark.parametrize("message", ["/release please", "/release minor now please"])
+    def test_a_word_far_from_any_argument_gets_no_guess(self, message: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError) as caught:
+            parse_release_args(message)
+        assert "did you mean" not in str(caught.value)
+
+    def test_a_near_miss_of_auto_names_auto(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="did you mean '/release auto'"):
+            parse_release_args("/release atuo")
+
+
+class TestAutoMeansNoBump:
+    """N975 (#658): "auto", the release skill's own default, is the same as no bump."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("/release auto", []),
+            ("/release auto accept-wip", ["accept-wip"]),
+            ("/release auto hotfix", ["hotfix"]),
+            ("/release auto -", []),
+        ],
+    )
+    def test_auto_parses_as_no_bump(self, text: str, expected: list[str]) -> None:
+        assert parse_release_args(text) == expected
+
+    def test_auto_and_no_bump_ask_for_the_same_release(self) -> None:
+        assert parse_release_args("/release auto\n/release") == []
+
+    @pytest.mark.parametrize(
+        "text",
+        ["/release AUTO", "/release auto minor", "/release auto auto", "/release minor auto"],
+    )
+    def test_auto_is_spelt_exactly_and_stands_alone_as_the_bump(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised word"):
+            parse_release_args(text)
+
+
+class TestASymbolAfterTheArgumentsRefuses:
+    """N976 (#658): a symbol or emoji after the arguments can ask, as "?" does.
+
+    Only separator punctuation may follow the arguments; anything else refuses,
+    naming the line to send. A false refusal costs one message, a false accept a
+    release.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "/release minor \N{THINKING FACE}",
+            "/release minor :)",
+            "/release minor ;)",
+            "/release \N{THINKING FACE}",
+            "/release patch accept-wip \N{PERSON WITH FOLDED HANDS}",
+            "/release minor \N{WHITE QUESTION MARK ORNAMENT}",
+            "/release minor \N{INTERROBANG}",
+            "/release minor *",
+        ],
+    )
+    def test_a_symbol_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="not punctuation") as caught:
+            parse_release_args(text)
+        assert not isinstance(caught.value, InvalidReleaseLine)
+
+    def test_the_refusal_names_the_line_to_send(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="send '/release minor'"):
+            parse_release_args("/release minor \N{THINKING FACE}")
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("/release minor .", ["minor"]),
+            ("/release minor !", ["minor"]),
+            ("/release patch \N{EN DASH}", ["patch"]),
+            ("/release patch \N{EM DASH} :", ["patch"]),
+        ],
+    )
+    def test_separator_punctuation_still_passes(self, text: str, expected: list[str]) -> None:
+        assert parse_release_args(text) == expected
+
+    def test_a_symbol_on_another_line_is_commentary(self) -> None:
+        assert parse_release_args("/release minor\n\N{THINKING FACE} fingers crossed") == ["minor"]
+
+
+class TestARefusedRequestBesideAnAuthorisingLineRefuses:
+    """#899 review: a /release line refused for what follows its arguments is a request.
+
+    Passing such a line over as commentary would let "/release major" then
+    "/release patch" with an emoji authorise major, where the plain two lines refuse
+    as disagreeing. A refused line that names an argument, a
+    near-miss of one, or a symbol where an argument goes asks for a release, so the
+    message no longer names one release and refuses (fail closed). A line whose first
+    word is prose ("/release the next minor") is still commentary.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "/release major\n/release patch \N{THINKING FACE}",
+            "/release patch \N{THINKING FACE}\n/release major",
+            "/release major\n/release patch ?",
+            "/release major\n/release major \N{THINKING FACE}",
+            "/release major\n/release majro",
+            "/release major\n/release \N{THINKING FACE}",
+            "/release minor\n/release auto :)",
+            "/release patch\n/release 3.0.0,",
+            "/release patch\n/release 3.0.0!",
+            "/release major\n/release v1.2.3",
+            "/release major\n/release V1.2.3",
+            "/release major\n/release 1.2.3x",
+            "/release major\n/release 2.0.0-rc1",
+            "/release patch\n/release accept wip",
+            "/release patch\n/release hot fix",
+            "/release minor\n/release major,",
+            "/release major\n/release \uff11.\uff12.\uff13",
+            "/release major\n/release =1.2.3",
+            "/release major\n/release (1.2.3)",
+            "/release major\n/release 3",
+            "/release major\n/release 3.",
+            "/release patch\n/release \u0663.0.0",
+        ],
+    )
+    def test_a_refused_request_beside_an_authorising_line_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="asks for a release but was refused"):
+            parse_release_args(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "/release the next minor once it lands\n/release minor",
+            "/release notes look good\n/release patch",
+            "/release when ready, thanks\n/release patch",
+            "/release 2 things to note\n/release patch",
+            "/release 10 minutes ago\n/release patch",
+            "/release 4 pm please\n/release patch",
+            "/release 3rd party\n/release patch",
+            "/release 2nd attempt\n/release patch",
+        ],
+    )
+    def test_prose_first_words_stay_commentary(self, text: str) -> None:
+        assert parse_release_args(text) in (["minor"], ["patch"])
+
+    def test_a_prose_release_line_is_still_commentary(self) -> None:
+        assert parse_release_args("/release the next minor once it lands\n/release minor") == [
+            "minor"
+        ]
+
+
+class TestTheHintIsNeverNarrowerThanTheLine:
+    """#899 review: a guess that drops the words after the bad one is not offered."""
+
+    def test_no_guess_when_words_follow_the_near_miss(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised word") as caught:
+            parse_release_args("/release majro accept-wip")
+        assert "did you mean" not in str(caught.value)

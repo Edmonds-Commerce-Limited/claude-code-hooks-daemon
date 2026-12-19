@@ -76,12 +76,30 @@ def test_a_merged_branch_is_deleted_and_its_report_names_the_holder(clone: Path)
     assert "refs/heads/done" not in _remote_heads(clone)
 
 
-def test_a_same_content_branch_is_not_a_merged_proof(clone: Path) -> None:
-    """The file survives on main in another commit; only ancestry proves a remote branch."""
+def test_a_same_content_branch_is_superseded_by_the_live_default(clone: Path) -> None:
+    """Main (live, fresh) holds dup's patch byte-exactly in another commit (#628 item 5)."""
     report = delete_remote_branches(clone, BranchesConfig(), "main", ["dup"])
+    assert report.deleted_remote == ("origin/dup",)
+    assert "refs/heads/dup" not in _remote_heads(clone)
+
+
+def test_a_branch_with_one_unpicked_commit_is_not_superseded(clone: Path) -> None:
+    """The twin of the above: main holds only the first of two commits, so it is refused."""
+    run_git(clone, "checkout", "-q", "-b", "half", "main~1")
+    for name in ("half-a", "half-b"):
+        (clone / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+        run_git(clone, "add", f"{name}.txt")
+        run_git(clone, "commit", "-m", name)
+    run_git(clone, "push", "-u", "origin", "half")
+    run_git(clone, "checkout", "-q", "main")
+    (clone / "half-a.txt").write_text("half-a\n", encoding="utf-8")
+    run_git(clone, "add", "half-a.txt")
+    run_git(clone, "commit", "-m", "half-a, independent commit")
+    run_git(clone, "push", "origin", "main")
+    run_git(clone, "fetch", "origin")
+    report = delete_remote_branches(clone, BranchesConfig(), "main", ["half"])
     assert report.deleted_remote == ()
-    assert report.commands == ()
-    assert "refs/heads/dup" in _remote_heads(clone)
+    assert "refs/heads/half" in _remote_heads(clone)
 
 
 def test_a_branch_the_proof_refuses_is_not_deleted(clone: Path) -> None:

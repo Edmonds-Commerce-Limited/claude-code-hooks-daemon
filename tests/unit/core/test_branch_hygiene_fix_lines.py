@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.utils.teamchat_seat import (
     SeatState,
     TeamSeat,
 )
+from tests.support.git_fixtures import content_tree
 from tests.unit.core.test_branch_stop_guard_removal import AGENT, SESSION, _git, _work, repo
 
 __all__ = ["repo"]
@@ -227,7 +228,7 @@ def _session_start_text(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     inventory = build_inventory(repo, config, now=time.time() + _AGE_SECONDS, cache_path=None)
     # A remote-only agent branch with no creator record: the orphan's fix line runs here too.
     # It holds a commit of its own, so `work` stays contained nowhere.
-    tree = _git(repo, "rev-parse", "main^{tree}").strip()
+    tree = content_tree(repo, _git(repo, "rev-parse", "main^{tree}").strip())
     main = _git(repo, "rev-parse", "main").strip()
     tip = _git(repo, "commit-tree", tree, "-p", main, "-m", "orphan work").strip()
     _git(repo, "push", "-q", "origin", f"{tip}:refs/heads/agent-orphan")
@@ -358,7 +359,8 @@ SKIPPED_ROUTES: dict[str, str] = {}
 #: (rule, route) pairs whose non-zero exit is the expected refusal on this repository, with
 #: why. Such a route is still checked to have lost and published nothing; every other daemon
 #: route must exit 0.
-#: The seat following the fix lines: a worker in one team, so only its own branches are its to vote on.
+#: The seat following the fix lines: a worker in one team, so it may vote on its own branches and
+#: on branches with no creator record, never on a branch recorded to another seat.
 _WORKER_SEAT = SeatContext(
     SeatState.RESOLVED, ProbeReason.RESOLVED, (TeamSeat("t", RoleKind.DECLARED, "worker"),)
 )

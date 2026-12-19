@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE, VALID_ROUTES
 from claude_code_hooks_daemon.core import branch_sweep
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
 from claude_code_hooks_daemon.core.branch_inventory import (
@@ -308,6 +308,7 @@ class TestSessionSummary:
     def test_over_cap_is_reported(self, inventory: BranchInventory) -> None:
         text = "\n".join(branch_sweep.session_summary(inventory, _CONFIG, cap=3, new_session=True))
         assert "Open work: 3 of 3" in text
+        assert VALID_ROUTES in text
 
     def test_output_is_capped(self) -> None:
         many = [
@@ -370,8 +371,8 @@ class TestBehindDefault:
         )
         assert not any("commits behind" in line for line in lines)
 
-    def test_a_park_carried_branch_far_behind_is_open_work_and_is_named(self) -> None:
-        far = _inventory(_record("carried", BranchState.PARK_CARRIED, behind=80))
+    def test_a_patch_equivalent_branch_far_behind_is_open_work_and_is_named(self) -> None:
+        far = _inventory(_record("carried", BranchState.PATCH_EQUIVALENT, behind=80))
         lines = branch_sweep.session_summary(far, _CONFIG, cap=10, new_session=True)
         assert any("Behind main: carried is 80 commits behind" in line for line in lines)
 

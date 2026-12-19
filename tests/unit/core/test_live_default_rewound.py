@@ -17,7 +17,12 @@ from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep, delete_if_merged
 from claude_code_hooks_daemon.core.merged_worktree_disposal import default_merged_proof
-from claude_code_hooks_daemon.core.worktree_reaping import decided_branch_delete, landed_proof_fn
+from claude_code_hooks_daemon.core.worktree_reaping import (
+    LandedProof,
+    decided_branch_delete,
+    landed_proof_fn,
+)
+from tests.support.commit_refusal import assert_commits_refused
 
 _CONFIG = BranchesConfig()
 _TARGETS = ("refs/remotes/origin/main", "main")
@@ -103,7 +108,7 @@ class TestRewoundRemote:
 
 
 class TestSquashMerged:
-    """A squash-merged branch is not an ancestor of the default, so no route deletes it."""
+    """A squash-merged branch is not an ancestor of the default; it is removable only as superseded."""
 
     @pytest.fixture
     def squashed(self, tmp_path: Path) -> Path:
@@ -129,24 +134,73 @@ class TestSquashMerged:
         _git(root, "push", "-q", "origin", "main")
         return root
 
-    def test_the_reaper_decision_keeps_the_branch(self, squashed: Path) -> None:
-        assert decided_branch_delete(squashed, "sq") is not None
-        assert _has(squashed, "sq")
+    @pytest.fixture
+    def squashed_with_extra(self, squashed: Path) -> Path:
+        """The same, but ``sq`` has one more commit that the squash never took."""
+        _git(squashed, "checkout", "-q", "sq")
+        (squashed / "g.txt").write_text("more\n")
+        _git(squashed, "add", "g.txt")
+        _git(squashed, "commit", "-q", "-m", "more")
+        _git(squashed, "push", "-q", "origin", "sq:sq")
+        _git(squashed, "checkout", "-q", "main")
+        return squashed
 
-    def test_the_reaper_proof_is_none(self, squashed: Path) -> None:
-        assert landed_proof_fn(squashed, _TARGETS, config=_CONFIG)("sq") is None
+    # Owner rule (#628 item 5): the squash commit on the FRESH live default carries the
+    # branch's only commit byte-exactly (its patch id is equal), so the work survives
+    # there and the branch is removable. Origin's main is not rewound in this scenario.
+    def test_the_reaper_decision_deletes_the_superseded_branch(self, squashed: Path) -> None:
+        assert decided_branch_delete(squashed, "sq") is None
+        assert not _has(squashed, "sq")
 
-    def test_delete_if_merged_keeps_the_branch(self, squashed: Path) -> None:
+    def test_the_reaper_proof_is_superseded(self, squashed: Path) -> None:
+        proof = landed_proof_fn(squashed, _TARGETS, config=_CONFIG)("sq")
+        assert isinstance(proof, LandedProof)
+        assert proof.tier == "superseded"
+
+    def test_delete_if_merged_deletes_the_superseded_branch(self, squashed: Path) -> None:
         report = delete_if_merged(squashed, "sq", config=_CONFIG, default="main")
 
-        assert report.deleted == ()
+        assert report.deleted == ("sq",)
+        assert not _has(squashed, "sq")
+
+    def test_a_rewound_live_default_no_longer_holds_the_work(self, squashed: Path) -> None:
+        """The tracking ref still holds the squash, the live default does not: keep it."""
+        remote = squashed.parent / "remote.git"
+        _git(remote, "update-ref", "refs/heads/main", _git(squashed, "rev-parse", "main~1"))
+
+        assert decided_branch_delete(squashed, "sq") is not None
+        assert_commits_refused(landed_proof_fn(squashed, _TARGETS, config=_CONFIG)("sq"))
         assert _has(squashed, "sq")
 
-    def test_clean_sweep_keeps_the_branch(self, squashed: Path) -> None:
-        report = clean_sweep(squashed, _CONFIG, dry_run=False, live_check=lambda _n, _t: None)
+    def test_the_reaper_decision_keeps_a_branch_with_an_unpicked_commit(
+        self, squashed_with_extra: Path
+    ) -> None:
+        assert decided_branch_delete(squashed_with_extra, "sq") is not None
+        assert _has(squashed_with_extra, "sq")
+
+    def test_the_reaper_proof_is_none_with_an_unpicked_commit(
+        self, squashed_with_extra: Path
+    ) -> None:
+        answer = landed_proof_fn(squashed_with_extra, _TARGETS, config=_CONFIG)("sq")
+        assert_commits_refused(answer)
+
+    def test_delete_if_merged_keeps_a_branch_with_an_unpicked_commit(
+        self, squashed_with_extra: Path
+    ) -> None:
+        report = delete_if_merged(squashed_with_extra, "sq", config=_CONFIG, default="main")
 
         assert report.deleted == ()
-        assert _has(squashed, "sq")
+        assert _has(squashed_with_extra, "sq")
+
+    def test_clean_sweep_keeps_a_branch_with_an_unpicked_commit(
+        self, squashed_with_extra: Path
+    ) -> None:
+        report = clean_sweep(
+            squashed_with_extra, _CONFIG, dry_run=False, live_check=lambda _n, _t: None
+        )
+
+        assert report.deleted == ()
+        assert _has(squashed_with_extra, "sq")
 
 
 class TestLedgeredBetweenPlanAndApply:

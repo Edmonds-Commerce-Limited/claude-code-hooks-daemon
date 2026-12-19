@@ -56,8 +56,8 @@ def _nested_clone(worktree: Path, relative: str) -> Path:
 
 
 def _scratch(worktree: Path) -> None:
-    (worktree / "untracked" / "scratch" / "out.txt").parent.mkdir(parents=True, exist_ok=True)
-    (worktree / "untracked" / "scratch" / "out.txt").write_text("report")
+    (worktree / "untracked" / "scratch" / "out.log").parent.mkdir(parents=True, exist_ok=True)
+    (worktree / "untracked" / "scratch" / "out.log").write_text("report")
 
 
 _SCRATCH_BLOCKERS = ("untracked/scratch/",)

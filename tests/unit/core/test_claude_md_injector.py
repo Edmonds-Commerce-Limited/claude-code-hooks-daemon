@@ -905,6 +905,90 @@ class TestClaudeMdInjectorFormatting:
         assert "# My Project" in content
 
 
+#: Another generator's block whose content mdformat would reflow (GitHub #920).
+_FOREIGN_BLOCK = (
+    "<!-- kotlin-qa:begin -->\nSummary:\n- one\n- two\n\n| a | bee |\n|---|---|\n| 1 | 2 |\n"
+    "<!-- kotlin-qa:end -->\n"
+)
+
+
+class TestOnlyTheDaemonsOwnBlockIsRewritten:
+    """GitHub #920: the daemon rewrites and formats its own block, nothing else.
+
+    A whole-file format reflowed other generators' blocks (and the user's own
+    prose), so their staleness checks failed after every daemon restart.
+    """
+
+    def _injector(self, root: Path) -> Any:
+        from claude_code_hooks_daemon.core.claude_md_injector import ClaudeMdInjector
+
+        handler = _StubHandler("tbl", "## Table\n\n| A | Bee |\n|---|---|\n| longvalue | 3 |\n")
+        return ClaudeMdInjector(workspace_root=root, handlers=[handler], promoted_handlers=["tbl"])
+
+    def test_bytes_outside_the_block_are_unchanged(self, tmp_path: Path) -> None:
+        before = f"# Project\n\nNotes:\n- not\n- reflowed\n\n{_FOREIGN_BLOCK}\n"
+        after = "\n| x | why |\n|---|---|\n| 1 | 2 |\n"
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_text(f"{before}{_OPEN_TAG}\nold\n{_CLOSE_TAG}{after}")
+
+        self._injector(tmp_path).inject()
+
+        written = claude_md.read_text()
+        assert written.startswith(before + _OPEN_TAG)
+        assert written.endswith(_CLOSE_TAG + after)
+        assert "old" not in written
+
+    def test_the_block_itself_is_formatted(self, tmp_path: Path) -> None:
+        (tmp_path / "CLAUDE.md").write_text(f"# Project\n\n{_FOREIGN_BLOCK}")
+
+        self._injector(tmp_path).inject()
+
+        written = (tmp_path / "CLAUDE.md").read_text()
+        assert written.startswith(f"# Project\n\n{_FOREIGN_BLOCK}")
+        assert "| longvalue | 3   |" in written
+
+    def test_a_crlf_file_stays_crlf_foreign_block_included(self, tmp_path: Path) -> None:
+        claude_md = tmp_path / "CLAUDE.md"
+        before = f"# Project\n\n{_FOREIGN_BLOCK}\n".replace("\n", "\r\n")
+        claude_md.write_bytes(f"{before}{_OPEN_TAG}\r\nold\r\n{_CLOSE_TAG}\r\n".encode())
+
+        self._injector(tmp_path).inject()
+
+        written = claude_md.read_bytes().decode()
+        assert written.startswith(before + _OPEN_TAG + "\r\n")
+        assert "old" not in written
+        assert "\n" not in written.replace("\r\n", "")
+
+    def test_a_crlf_file_is_left_as_it_is_on_a_restart(self, tmp_path: Path) -> None:
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_bytes(f"# Project\r\n\r\n{_FOREIGN_BLOCK}".replace("\n", "\r\n").encode())
+        self._injector(tmp_path).inject()
+        first = claude_md.read_bytes()
+
+        self._injector(tmp_path).inject()
+
+        assert claude_md.read_bytes() == first
+        assert b"\r\n" in first
+
+    def test_a_restart_leaves_the_file_as_it_is(self, tmp_path: Path) -> None:
+        (tmp_path / "CLAUDE.md").write_text(f"# Project\n\n{_FOREIGN_BLOCK}")
+        self._injector(tmp_path).inject()
+        first = (tmp_path / "CLAUDE.md").read_text()
+
+        self._injector(tmp_path).inject()
+
+        assert (tmp_path / "CLAUDE.md").read_text() == first
+
+    def test_a_current_block_beside_unformatted_prose_is_not_stale(self, tmp_path: Path) -> None:
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_text(f"# Project\n\nNotes:\n- a\n\n{_FOREIGN_BLOCK}")
+        injector = self._injector(tmp_path)
+        injector.inject()
+        generated = injector._generated_block()
+
+        assert injector._stale_message(claude_md, generated) is None
+
+
 _FORMATTER = "claude_code_hooks_daemon.core.claude_md_injector.format_markdown_document"
 
 
@@ -959,17 +1043,19 @@ class TestUnchangedBlockCostsNoFormatterRun:
         formatter.assert_called_once()
         assert (cached_root / "CLAUDE.md").read_text() == (fresh_root / "CLAUDE.md").read_text()
 
-    def test_edit_outside_the_block_is_still_formatted(self, tmp_path: Path) -> None:
+    def test_an_edit_outside_the_block_costs_no_formatter_run(self, tmp_path: Path) -> None:
+        """GitHub #920: only the block is formatted, so an edit beside it changes nothing."""
         _init_git_repo(tmp_path)
         self._injector(tmp_path).inject()
-        self._injector(tmp_path).inject()
         claude_md = tmp_path / "CLAUDE.md"
-        claude_md.write_text(claude_md.read_text() + "\nA user note.\n")
+        edited = claude_md.read_text() + "\nA user note.\n- with\n- a list\n"
+        claude_md.write_text(edited)
 
-        with patch(_FORMATTER, side_effect=lambda text: text) as formatter:
+        with patch(_FORMATTER) as formatter:
             self._injector(tmp_path).inject()
 
-        formatter.assert_called_once()
+        formatter.assert_not_called()
+        assert claude_md.read_text() == edited
 
     def test_workspace_that_is_not_a_git_repo_always_formats(self, tmp_path: Path) -> None:
         (tmp_path / "CLAUDE.md").write_text("# P\n")
@@ -1062,16 +1148,18 @@ class TestConcurrentEditIsNotDiscarded:
         claude_md = tmp_path / "CLAUDE.md"
         claude_md.write_text("# Project\n\nOriginal prose.\n")
 
-        original_format = ClaudeMdInjector._format_fail_safe
+        # Raced on every attempt's splice: the block is formatted once per
+        # content (GitHub #920), so the formatter is not called on each attempt.
+        original_splice = ClaudeMdInjector._replace_or_append_section
         counter = []
 
-        def _format_and_race_always(content: str) -> str:
+        def _splice_and_race_always(original: str, new_section: str) -> str:
             counter.append(True)
             claude_md.write_text(f"# Project\n\nEDIT NUMBER {len(counter)}\n")
-            return str(original_format(content))
+            return str(original_splice(original, new_section))
 
         monkeypatch.setattr(
-            ClaudeMdInjector, "_format_fail_safe", staticmethod(_format_and_race_always)
+            ClaudeMdInjector, "_replace_or_append_section", staticmethod(_splice_and_race_always)
         )
 
         handler = _StubHandler("h", "## H\n\nGuidance.")

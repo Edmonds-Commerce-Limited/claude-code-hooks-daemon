@@ -178,8 +178,8 @@ class TestANonMainIntegrationLineProvesTheRemoteCopy:
         assert proof.problems == {}
         assert "feat" in proof.tips
 
-    def test_a_feature_cherry_picked_on_the_line_is_not_proven(self, repo: Path) -> None:
-        """Only ancestry proves: an equal patch on the line is not the same commit."""
+    def test_a_feature_cherry_picked_on_the_line_is_superseded(self, repo: Path) -> None:
+        """An equal patch on a surviving pushed branch holds the work (owner rule, #628)."""
         tip = _feature_off_main(repo, "feat")
         _git(repo, "checkout", "-q", "-b", "develop", "main")
         _commit(repo, "develop-own")
@@ -187,8 +187,9 @@ class TestANonMainIntegrationLineProvesTheRemoteCopy:
         _git(repo, "push", "--quiet", "origin", "develop")
         _git(repo, "checkout", "-q", "main")
         proof = prove_remote_merged(repo, "origin", ["feat"], "main", _LINE_CONFIG)
-        assert proof.tips == {}
-        assert "neither merged" in proof.problems["feat"]
+        assert proof.problems == {}
+        assert "feat" in proof.tips
+        assert proof.holders["feat"] == "origin/develop"
 
     def test_a_line_rewritten_on_the_live_remote_refuses(self, repo: Path, tmp_path: Path) -> None:
         tip = _feature_off_main(repo, "feat")

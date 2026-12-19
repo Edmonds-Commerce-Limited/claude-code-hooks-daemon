@@ -490,13 +490,28 @@ class TestBoundedCostOfManyDirectoryChanges:
             # The bound is a few scans' worth -- not one call per word per cd (main: 201).
             assert spy.call_count <= 3 * baseline
 
-    def test_many_absent_directories_past_the_deadline_are_denied(
+    def test_many_absent_directories_past_the_deadline_are_allowed_with_an_advisory(
         self, checkouts: Checkouts, project: Path
     ) -> None:
-        """The same command, with its scan deadline already passed, is denied, never allowed."""
+        """Plan 00664 2a: the same command, its scan deadline already passed, warns."""
         targets = [f"/nonexistent-614/d{n}" for n in range(self._CDS)]
+        command = self._command(targets)
+        assert _bash(checkouts, command) is Decision.ALLOW
+        hook_input: dict[str, Any] = {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": str(checkouts.worktree),
+        }
+        handler = SecretFileGuardHandler()
         with patch.object(sfm, "SCAN_DEADLINE_SECONDS", -1.0):
-            assert _bash(checkouts, self._command(targets)) is Decision.DENY
+            assert handler.matches(hook_input)
+            result = handler.handle(hook_input)
+        assert result.decision is Decision.ALLOW
+        assert "the command took too long to judge" in " ".join(result.context or [])
+        # A literal protected path in the same command still denies.
+        with patch.object(sfm, "SCAN_DEADLINE_SECONDS", -1.0):
+            denied = _bash(checkouts, f"{command} && cat {_PROTECTED}")
+        assert denied is Decision.DENY
 
     def test_many_real_directories_fail_closed_on_a_link_word(
         self, checkouts: Checkouts, project: Path, tmp_path: Path

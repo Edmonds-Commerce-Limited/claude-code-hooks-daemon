@@ -87,7 +87,7 @@ def test_denies_directory_creation_at_block(tmp_path: Path) -> None:
 
 def test_the_deny_names_no_reviewed_route(tmp_path: Path) -> None:
     """The reviewed archiving route is gone: the deny points at the deleting step."""
-    _write(tmp_path, _entry("big-clone", "UNCERTAIN", 120))
+    _write(tmp_path, _entry("big-clone", "DISPOSABLE", 120, due=True))
     result = _handler(tmp_path).handle(_bash(MKDIR, tmp_path))
     assert result.decision == Decision.DENY
     assert result.reason is not None
@@ -214,6 +214,18 @@ def test_a_stranded_advisory_never_names_the_session_directory(tmp_path: Path) -
     assert f"{_SESSION}/work" in text
     assert f"  {_SESSION} (" not in text
     assert "harvest-background" in text
+
+
+@pytest.mark.parametrize("verdict", ["UNCERTAIN", "REFERENCED"])
+def test_a_cap_held_by_entries_the_sweep_keeps_is_an_advisory(tmp_path: Path, verdict: str) -> None:
+    """GitHub #857: the sweep keeps UNCERTAIN and REFERENCED entries, so denying a
+    directory and pointing at the sweep would loop: the sweep frees nothing."""
+    _write(tmp_path, _entry("drafts", verdict, 110, due=True), _entry("small", "OPEN", 5))
+    result = _handler(tmp_path).handle(_bash(MKDIR, tmp_path))
+    assert result.decision == Decision.ALLOW
+    text = "\n".join(result.context)
+    assert "drafts" in text
+    assert verdict in text
 
 
 def test_sweepable_entries_still_over_block_deny(tmp_path: Path) -> None:

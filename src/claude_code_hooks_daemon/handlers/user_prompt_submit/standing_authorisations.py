@@ -69,6 +69,7 @@ from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputF
 from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import UserPromptSubmitHandlerBase
 from claude_code_hooks_daemon.core.project_context import ProjectContext
+from claude_code_hooks_daemon.core.worktree_reaping import RM_PATH_LIMIT
 from claude_code_hooks_daemon.handlers.utils.bounded_fifo_map import BoundedFifoMap
 from claude_code_hooks_daemon.utils import ccy_supervisor
 from claude_code_hooks_daemon.utils.automated_prompt import is_automated_prompt
@@ -157,8 +158,12 @@ _SCRATCH_EXPIRED_CLEANUP_TEXT: Final[str] = (
     "STANDING AUTHORISATION (on file for this project). Cleaning up expired "
     "scratch is pre-requested here: you may run `"
     f"{_SCRATCH_STEP_COMMAND}` to remove the scratch entries the sweep finds "
-    "due, without asking each time. That housekeeping step is the only route "
-    "this covers: do not use `rm` or any other command to remove scratch. The "
+    "due, without asking each time. The sweep is the safety net, not the main "
+    "route: removing your own finished scratch directly is expected. Clean as "
+    "you go: remove your own scratch files with `rm`, chained after the command "
+    "that consumed them (`... && rm file`) or as a separate command once nothing "
+    "reads them, at most "
+    f"{RM_PATH_LIMIT} paths per `rm`. The "
     "step permanently deletes every entry it removes, with no archive and "
     "nothing to restore (one event line per entry goes to "
     "untracked/scratch-disposal-events.jsonl), and removes empty old session "
@@ -167,8 +172,8 @@ _SCRATCH_EXPIRED_CLEANUP_TEXT: Final[str] = (
     "means a process has its working directory inside it or a recorded "
     "background command names it, so an old, quiet session directory can be "
     "deleted even while its owner is still running elsewhere. Never remove "
-    "scratch yourself. Report what it removed (the counts and entry names it "
-    "printed) in your next message. "
+    "another seat's scratch, or an entry you did not write. Report what the "
+    "step removed (the counts and entry names it printed) in your next message. "
     f"This request is recorded in {_CONFIG_LOCATION}, where it can be read "
     "and withdrawn."
 )
@@ -213,12 +218,14 @@ _WORKFLOWS_SHORT: Final[str] = (
 
 _SCRATCH_EXPIRED_CLEANUP_SHORT: Final[str] = (
     "STANDING AUTHORISATION (on file): expired-scratch cleanup is pre-requested "
-    f"for this project — `{_SCRATCH_STEP_COMMAND}` only, never `rm`. It skips "
-    ".scratch-keep, in-TTL and in-use entries (in use = a process's working "
-    "directory or a recorded background command), so a quiet session directory "
-    "can go while its owner still runs. It permanently deletes what it removes; "
-    "there is no archive. Report what it removed in your next message. Recorded in "
-    ".claude/hooks-daemon.yaml."
+    f"for this project — run `{_SCRATCH_STEP_COMMAND}` without asking. The sweep "
+    "is the safety net: removing your own finished scratch directly with `rm` is "
+    f"expected (clean as you go, at most {RM_PATH_LIMIT} paths per `rm`); never "
+    "another seat's. The sweep skips .scratch-keep, in-TTL and in-use entries "
+    "(in use = a process's working directory or a recorded background command), "
+    "so a quiet session directory can go while its owner still runs. It "
+    "permanently deletes what it removes; there is no archive. Report what it "
+    "removed in your next message. Recorded in .claude/hooks-daemon.yaml."
 )
 
 _AUTO_UPGRADE_SHORT: Final[str] = (

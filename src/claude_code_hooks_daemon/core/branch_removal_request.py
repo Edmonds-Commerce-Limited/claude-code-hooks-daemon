@@ -13,22 +13,33 @@ retry, never that it is "not a coordinator".
 
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_cleanup, branch_reject
+from claude_code_hooks_daemon.core.branch_creation import (
+    LABELS_RELATIVE_PATH,
+    WorkGroup,
+    labels_snapshot,
+    read_pools,
+)
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     never_a_candidate,
     standard_refusals,
 )
+from claude_code_hooks_daemon.core.branch_inventory import Pool
 from claude_code_hooks_daemon.core.branch_records import (
     creator_names_session,
     has_creator_record,
 )
 from claude_code_hooks_daemon.utils import git_sync
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     ROLE_COORDINATOR,
     ProbeReason,
@@ -36,6 +47,8 @@ from claude_code_hooks_daemon.utils.teamchat_seat import (
     SeatContext,
     SeatState,
 )
+
+logger = logging.getLogger(__name__)
 
 #: What a seat that cannot be read is told; the probe may answer next time.
 SEAT_UNDETERMINED: Final[str] = "could not determine the seat, retry"
@@ -61,6 +74,66 @@ class FiledRemoval:
     already_filed: bool = False
 
 
+def _removal_shrinks_open_pool(
+    work: tuple[WorkGroup, ...], branch: str, remote: str, branches: BranchesConfig
+) -> bool:
+    """True when removing the ref ``branch`` (of scope ``remote``) takes its work out of the pool.
+
+    The work must be a member of the open pool, and the ref must be the only ref that
+    joins it: a name or a same-tip alias that stays, or a twin on the other side
+    (a remote copy of a local branch, or the reverse), keeps the work open.
+    """
+    if remote and remote != branches.remote:
+        return False
+    for group in work:
+        if branch not in group.names:
+            continue
+        if group.names != {branch}:
+            return False
+        return not group.on_remote if not remote else group.on_remote and not group.on_local
+    return False
+
+
+def open_pool_reader(
+    repo: Path, branches: BranchesConfig
+) -> Callable[[str, str], tuple[int, int] | None]:
+    """A reader of the open branch pool for one removal, as ``(count, cap)``.
+
+    The pool is read as the creation guard reads it (:func:`branch_creation.read_pools`,
+    with the same labels snapshot) and the cap is ``branches.wip.cap`` as
+    :meth:`BranchesConfig.effective_wip_cap` resolves it. The reader answers None, so
+    the removal counts toward the brake, when the refs cannot be read, when the pool is
+    not counted (``wip.mode: off``) and when the removal would not shrink the open pool
+    (:func:`_removal_shrinks_open_pool`).
+    """
+
+    def read(branch: str, remote: str) -> tuple[int, int] | None:
+        try:
+            if branches.wip.mode == "off":
+                return None
+            labels = labels_snapshot(repo / LABELS_RELATIVE_PATH)
+            if labels is None:
+                # A label can be what marks a branch cleanable, so a snapshot that is
+                # absent or unreadable cannot tell which branches are open work.
+                return None
+            reading = read_pools(repo, branches, labels=labels)
+            if not _removal_shrinks_open_pool(
+                tuple(reading.groups[Pool.OPEN]), branch, remote, branches
+            ):
+                return None
+            return reading.counts[Pool.OPEN], branches.effective_wip_cap()
+        except Exception as exc:  # an unreadable pool must leave the removal counted, not fail it
+            log_and_continue(
+                logger,
+                exc,
+                reason="a removal made while the pool cannot be read counts toward the brake",
+                level=logging.WARNING,
+            )
+            return None
+
+    return read
+
+
 def reject_route(
     repo: Path, branches: BranchesConfig, default_ref: str
 ) -> tuple[branch_reject.RejectRoute | None, str]:
@@ -81,6 +154,7 @@ def reject_route(
         now=time.time(),
         default_ref=default_ref,
         completion_days=branch_reject.completion_days(branches),
+        open_pool=open_pool_reader(repo, branches),
     )
     return route, ""
 
@@ -117,7 +191,7 @@ def file_removal(
         ignore_worktree=True,
         line_names=branches.integration_lines,
         line_targets=branch_cleanup.default_targets(repo, branches, default),
-        remote_listing=None,
+        remote_listing=LazyRemoteRefs(repo, branches.remote),
     )
     if verdict.refusal is not None:
         raise RemovalNotFiled(f"{name}: {verdict.detail}")

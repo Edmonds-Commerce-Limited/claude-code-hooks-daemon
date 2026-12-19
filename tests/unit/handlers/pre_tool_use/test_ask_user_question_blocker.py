@@ -443,10 +443,13 @@ class TestAskUserQuestionBlockerGetRules:
 
         return AskUserQuestionBlockerHandler()
 
-    def test_returns_one_rule(self, handler):
+    def test_returns_the_mode_rule_and_the_seat_rule(self, handler):
         rules = handler.get_rules()
-        assert len(rules) == 1
-        assert isinstance(rules[0], Rule)
+        assert [rule.rule_id for rule in rules] == [
+            RuleID.ASK_USER_QUESTION_UNJUSTIFIED,
+            RuleID.SEAT_ASK_QUESTION,
+        ]
+        assert all(isinstance(rule, Rule) for rule in rules)
 
     def test_rule_id_matches_constant(self, handler):
         assert handler.get_rules()[0].rule_id == RuleID.ASK_USER_QUESTION_UNJUSTIFIED

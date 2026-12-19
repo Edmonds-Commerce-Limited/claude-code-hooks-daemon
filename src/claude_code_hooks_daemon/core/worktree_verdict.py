@@ -288,7 +288,10 @@ def verdict_summary(counts: VerdictCounts, *, reap_command: str) -> list[str]:
     if counts.removable:
         lines.append(f"  Clear the removable ones, nothing lost: `{reap_command}`")
     if counts.human:
-        lines.append("  A human is needed for the rest: the same command names each reason.")
+        lines.append(
+            "  The rest could not be judged: the same command names each reason and the "
+            "agent action that clears it."
+        )
     if counts.foreign_side:
         lines.append(
             "  A foreign-side worktree was made from the other side of a shared checkout: "

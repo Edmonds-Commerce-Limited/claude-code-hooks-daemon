@@ -10,7 +10,7 @@ boundaries; documented in CLAUDE/HANDLER_DEVELOPMENT.md#priority-guide):
   ``cron_subagent_stop_enforcer``, ``teammate_reap_advisor``,
   ``subagent_report_path_verifier``, and the usage pause gates
   (``usage_pause_gate``, ``usage_pause_tool_gate``, ``usage_pause_stop_gate``)
-- 10-20: Safety and critical handlers (destructive operations, auto-approval)
+- 10-21: Safety and critical handlers (destructive operations, auto-approval)
 - 25-35: Code quality and QA enforcement
 - 36-55: Workflow and process enforcement
 - 56-65: Advisory and suggestions
@@ -43,7 +43,7 @@ class Priority:
     # one.
     TEST_HANDLER = 5
 
-    # Safety handlers (Priority: 10-20)
+    # Safety handlers (Priority: 10-21)
     DESTRUCTIVE_GIT = 10
     SED_BLOCKER = 10
     PIP_BREAK_SYSTEM = 10
@@ -274,6 +274,11 @@ class Priority:
     # (40), so a host seat's test run is told its lane, not to background it.
     # Shares 21 with human_approval_check: the command sets are disjoint.
     HOST_SEAT_LANE_GUARD = 21
+    # GitHub #843: EnterPlanMode only, so it shares no tool with
+    # any other handler here. The PermissionRequest guard sits AFTER
+    # auto_approve_reads (10), so a read that handler approves is never denied.
+    SEAT_TERMINAL_WAIT_GUARD = 21
+    SEAT_PERMISSION_PROMPT_GUARD = 20
 
     # Plan 00275: safety-band guard on git messages, beside git_message_backtick
     # (20) and the git-workflow opinions at 19-20. Matches a disjoint hazard
@@ -330,6 +335,11 @@ class Priority:
     # on this event today, so its own numbering starts fresh rather than
     # sharing PostToolUse's band)
     AGENT_TERMINATED_EARLY_FAILURE_DETECTOR = 10
+
+    # Branch-reject dispatch releaser (Priority: 20 - PostToolUseFailure
+    # sensor; GitHub #753): releases a review dispatch whose Agent call the
+    # harness rejected, so no agent ever ran for it.
+    BRANCH_REJECT_DISPATCH_RELEASER = 20
 
     # Model-downgrade recorder (Priority: 33 - PostToolUse sensor; Plan 00328,
     # next to goal_injection because it is the same kind of thing: a silent

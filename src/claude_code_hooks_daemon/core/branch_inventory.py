@@ -72,13 +72,17 @@ from claude_code_hooks_daemon.core.branch_park import (
     park_covers_tip,
     park_expired,
     read_park_records,
-    walk_park_range,
+    walk_range,
 )
 from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
 from claude_code_hooks_daemon.core.branch_reflog import (
+    NOT_EMPTY_STARTED,
+    EmptyStart,
     ReflogEntry,
     Unstarted,
     creation_time,
+    empty_started_bases,
+    grace_keeping_shas,
     judge_branch,
     parse_reflogs,
     read_common_dir,
@@ -109,7 +113,7 @@ CACHE_RELATIVE_PATH = Path("untracked/branch-inventory/cache.json")
 #: Containment never counts tags; a version-2 entry may hold a tag's vouch. Version 5:
 #: a park commit must carry the park writer's exact message (Plan 00617). Version 6:
 #: the net change sees a submodule pointer git was told to ignore (Plan 00594).
-_CACHE_VERSION = 6
+_CACHE_VERSION = 7
 
 _SECONDS_PER_DAY = 86_400
 _REFS = "refs/"
@@ -147,6 +151,11 @@ BUDGET_REASON = (
     "the sweep budget ran out before this tip was measured against every target; "
     "raise branches.sweep.budget_ms, or run branch-sweep --budget-ms N"
 )
+#: Why a local tip is UNCLASSIFIED when git could not say whether it is only empty commits.
+_EMPTY_START_UNREADABLE_REASON = (
+    "git could not read whether this branch holds only empty commits over merged history, "
+    "so it is not called merged"
+)
 #: Why a tip is UNCLASSIFIED when git itself failed on it; ``{target}`` names the target.
 _GIT_FAILED_REASON = (
     "git failed measuring this tip against {target}; "
@@ -183,10 +192,6 @@ class BranchState(StrEnum):
     MERGED_DEFAULT = "merged"
     MERGED_LINE = "merged-into-line"
     PATCH_EQUIVALENT = "patch-equivalent"
-    #: A park marker (an empty ``Parked-*`` commit) over work the default already holds:
-    #: nothing is unique but the marker. It is not an ancestor of the default, so it is
-    #: open work: it counts toward the open cap and no route deletes it.
-    PARK_CARRIED = "park-carried"
     #: The remote-tracking default holds the branch's whole net change (a squash, or
     #: the same bytes reaching it another way). Proved only by an inventory built with
     #: ``prove_content`` (``branch-sweep --clean``); every other pass calls it LIVE.
@@ -205,8 +210,7 @@ _DONE_RANK = {
     BranchState.MERGED_DEFAULT: 0,
     BranchState.MERGED_LINE: 1,
     BranchState.PATCH_EQUIVALENT: 2,
-    BranchState.PARK_CARRIED: 3,
-    BranchState.CONTENT_PRESERVED: 4,
+    BranchState.CONTENT_PRESERVED: 3,
 }
 
 
@@ -226,7 +230,6 @@ _POOL_OF_STATE = {
     # the open cap and no route deletes it.
     BranchState.PATCH_EQUIVALENT: Pool.OPEN,
     BranchState.CONTENT_PRESERVED: Pool.OPEN,
-    BranchState.PARK_CARRIED: Pool.OPEN,
     BranchState.PARKED: Pool.PARKED,
     BranchState.LIVE: Pool.OPEN,
     BranchState.DORMANT: Pool.OPEN,
@@ -240,16 +243,13 @@ def pool_of(state: BranchState) -> Pool | None:
     return _POOL_OF_STATE.get(state)
 
 
-def pool_for_ref(*, merged: bool, park_carried: bool, parked: bool) -> Pool | None:
+def pool_for_ref(*, merged: bool, parked: bool) -> Pool | None:
     """The pool of one ref from its facts: the rule the creation guard and the sweep share.
 
-    A park marker over work the default holds is open work (it is not an ancestor); a
-    ref the default holds is MERGED; a park trailer on a tip nothing else holds is
-    PARKED; anything else is open work. :func:`pool_of` is this rule applied to a
-    state, and a test pins the two together.
+    A ref the default holds (empty-tree commits at its top set aside) is MERGED; a park
+    trailer on a tip nothing else holds is PARKED; anything else is open work.
+    :func:`pool_of` is this rule applied to a state, and a test pins the two together.
     """
-    if park_carried:
-        return Pool.OPEN
     if merged:
         return Pool.MERGED
     return Pool.PARKED if parked else Pool.OPEN
@@ -328,7 +328,7 @@ class BranchRecord:
     author: str | None = None
     author_email: str | None = None
     #: The done state a FOREIGN branch was proven in (any ``_DONE_RANK`` state:
-    #: merged, merged-into-line, patch-equivalent, park-carried, or content-preserved
+    #: merged, merged-into-line, patch-equivalent, or content-preserved
     #: when built with ``prove_content``), so ``--clean --remote`` can still delete
     #: it, gated by the live remote-delete proof: proof matters more than ownership.
     proof_state: BranchState | None = None
@@ -398,14 +398,12 @@ _Row = _RefRow | _BadRow
 
 @dataclass(frozen=True)
 class _PairFacts:
-    """Step-5 facts for one ``(tip, target)`` pair, park commits excluded."""
+    """Step-5 facts for one ``(tip, target)`` pair, the empty-tree run at the tip excluded."""
 
     ahead: int
     unique: int
     merges: int
     lines: int | None
-    #: Park commits in the range (they are not in ``ahead``).
-    parks: int = 0
 
 
 @dataclass
@@ -679,14 +677,12 @@ def _pair_facts(
 
     None on any git failure; :class:`HistoryNotFetched` when a shallow clone lacks the fork point.
     """
-    walked = walk_park_range(repo, target, tip, timeout=_GIT_TIMEOUT)
+    walked = walk_range(repo, target, tip, timeout=_GIT_TIMEOUT)
     if walked is None:
         return None
-    ahead = len(walked.commits) - len(walked.parks)
+    ahead = walked.commits - len(walked.top.dropped)
     if ahead == 0:
-        return _PairFacts(
-            ahead=0, unique=0, merges=0, lines=0 if want_lines else None, parks=len(walked.parks)
-        )
+        return _PairFacts(ahead=0, unique=0, merges=0, lines=0 if want_lines else None)
     if _has_no_merge_base(repo, target, tip):
         # Nothing is shared with the target, so nothing in the tip can be a patch the
         # target already holds: git cherry would compare against the target's whole
@@ -696,9 +692,7 @@ def _pair_facts(
         lines = _empty_tree_lines(repo, tip) if want_lines else None
         if want_lines and lines is None:
             return None
-        return _PairFacts(
-            ahead=ahead, unique=ahead, merges=walked.merges, lines=lines, parks=len(walked.parks)
-        )
+        return _PairFacts(ahead=ahead, unique=ahead, merges=walked.merges, lines=lines)
     unique = branch_safety.cherry_unique_shas(repo, target, tip, timeout=_GIT_TIMEOUT)
     if unique is None:
         return None
@@ -707,10 +701,9 @@ def _pair_facts(
         return None
     return _PairFacts(
         ahead=ahead,
-        unique=len(set(unique) - walked.parks),
+        unique=len(set(unique) - set(walked.top.dropped)),
         merges=walked.merges,
         lines=lines,
-        parks=len(walked.parks),
     )
 
 
@@ -931,10 +924,7 @@ def _facts_from_cache(entry: dict[str, Any] | None) -> _PairFacts | None:
         return None
     if lines is not None and not isinstance(lines, int):
         return None
-    parks = entry.get("parks")
-    if not isinstance(parks, int):
-        return None
-    return _PairFacts(ahead=ahead, unique=unique, merges=merges, lines=lines, parks=parks)
+    return _PairFacts(ahead=ahead, unique=unique, merges=merges, lines=lines)
 
 
 # --- links ----------------------------------------------------------------------------
@@ -1013,6 +1003,10 @@ class _Pass:
         self._common_dir: Path | None = None
         self._reflogs: _ReflogRead | None = None
         self._common_dir_known = False
+        #: Every local branch's name and tip: the branches whose empty start is read.
+        self.local_heads: dict[str, str] = {}
+        self._empty_starts: dict[str, EmptyStart] | None = None
+        self._kept_shas: dict[tuple[str, ...], frozenset[str]] = {}
 
     def common_dir(self) -> Path | None:
         """The repository's common git directory, resolved once per pass; None when git cannot say.
@@ -1034,6 +1028,48 @@ class _Pass:
                 result = run_git(self.repo, *reflogs_args(names), timeout=_GIT_TIMEOUT)
                 self._reflogs = _ReflogRead(parse_reflogs(result))
         return self._reflogs
+
+    def empty_start(self, tip: str, target_tips: frozenset[str]) -> EmptyStart:
+        """The shared :class:`EmptyStart` of a local tip, read once per pass.
+
+        Every local tip that does not sit at a target tip is gated in ONE batch (two batched
+        object reads for all of them) the first time any is asked for. Only a tip that is
+        itself an empty-tree commit costs more: one range walk and one ancestry check per
+        target. The batch decides which empty-topped branches are merged, so it cannot be
+        limited to branches already judged merged. Like :meth:`common_dir` it runs outside
+        the budget: a spent budget must not turn a merged branch into a guess.
+        """
+        if self._empty_starts is None:
+            tips = {
+                sha
+                for sha in self.local_heads.values()
+                if not sits_at_a_target_tip(sha, target_tips)
+            }
+            self._empty_starts = empty_started_bases(
+                self.repo, tips, target_tips, timeout=_GIT_TIMEOUT
+            )
+        return self._empty_starts.get(tip, NOT_EMPTY_STARTED)
+
+    def kept_shas(self, batch: _ReflogRead, names: list[str]) -> frozenset[str]:
+        """The reflog commits of ``names`` that keep the unstarted grace, read once per name set.
+
+        See :func:`branch_reflog.grace_keeping_shas`; a branch with no known tip keeps every
+        commit entry, so it is held.
+        """
+        key = tuple(names)
+        if key not in self._kept_shas:
+            tips = {name: self.local_heads[name] for name in names if name in self.local_heads}
+            unknown = {
+                entry.sha
+                for name in names
+                if name not in self.local_heads
+                for entry in (batch.entries or {}).get(name, ())
+                if entry.sha
+            }
+            self._kept_shas[key] = frozenset(unknown) | grace_keeping_shas(
+                self.repo, batch.entries, tips, timeout=_GIT_TIMEOUT
+            )
+        return self._kept_shas[key]
 
     def park_records(self) -> dict[str, ParkRecord]:
         """Every readable park record, read once per pass (one git process)."""
@@ -1126,7 +1162,6 @@ class _Pass:
                 "unique": computed.unique,
                 "merges": computed.merges,
                 "lines": computed.lines,
-                "parks": computed.parks,
             }
         return computed
 
@@ -1329,6 +1364,11 @@ def build_inventory(
     resolved_cache = repo / CACHE_RELATIVE_PATH if cache_path == "default" else cache_path
     cache = _Cache() if resolved_cache is None else _load_cache(resolved_cache)
     run = _Pass(repo, config, cache, remote_refs, prove_content)
+    run.local_heads = {
+        row.refname.removeprefix(_HEADS): row.sha
+        for row in rows
+        if isinstance(row, _RefRow) and row.refname.startswith(_HEADS)
+    }
 
     records = {name: _record(run, context, name, *by_name[name]) for name in sorted(by_name)}
     records, stale_tracking = _without_stale_tracking(records, remote_refs)
@@ -1567,15 +1607,22 @@ def _unstarted_verdict(
     A branch made at the default (or a line) tip is an ancestor of it until its first
     commit, so ancestry reads it as merged: it counted in the merged pool and the
     sweep deleted it. It is open work when no reflog entry made a commit of its own
-    and it is younger than ``unstarted_grace_hours``. With no reflog (or one git
+    and it is younger than ``unstarted_grace_hours``. A branch whose only commits are
+    empty-tree ones reads the same way (:func:`empty_started_bases`). With no reflog (or one git
     could not read) the age is the worktree's creation, else the loose ref file's
     time, else the tip commit's date, so a broken reflog never holds a branch for
     good. A spent budget leaves it UNCLASSIFIED with the budget's reason.
     """
-    if not sits_at_a_target_tip(row.sha, context.target_tips):
+    at_a_tip = sits_at_a_target_tip(row.sha, context.target_tips)
+    start = NOT_EMPTY_STARTED if at_a_tip else run.empty_start(row.sha, context.target_tips)
+    if start.unknown:
+        return _Verdict(BranchState.UNCLASSIFIED, reason=_EMPTY_START_UNREADABLE_REASON)
+    empty_base = start.base
+    if not (at_a_tip or empty_base is not None):
         return None
     name = row.refname.removeprefix(_HEADS)
-    batch = run.reflogs(_merged_local_names(context))
+    names = _reflog_names(run, context)
+    batch = run.reflogs(names)
     if batch.spent:
         return _Verdict(BranchState.UNCLASSIFIED, reason=BUDGET_REASON)
 
@@ -1587,28 +1634,38 @@ def _unstarted_verdict(
             common_dir=run.common_dir(),
         )
 
+    entries = batch.entries
     found = judge_branch(
         name,
-        batch.entries,
+        entries,
         now=context.moment,
         grace_seconds=run.config.unstarted_grace_hours * 3600,
         fallback_created=created,
+        empty_base=empty_base,
+        kept_shas=run.kept_shas(batch, [name]) if empty_base is not None else frozenset(),
     )
     if found == Unstarted.NO:
         return None
-    reason = _UNREADABLE_REASON if batch.entries is None else _UNSTARTED_REASON
+    reason = _UNREADABLE_REASON if entries is None else _UNSTARTED_REASON
     return _Verdict(
         BranchState.LIVE, ahead=merged.ahead, lines=merged.lines, reason=reason, unstarted=True
     )
 
 
-def _merged_local_names(context: _Context) -> list[str]:
-    """Every local branch some target already holds: the only ones whose reflog is read."""
+def _reflog_names(run: _Pass, context: _Context) -> list[str]:
+    """The local branches whose reflog the pass reads, in its ONE batched read.
+
+    Every local branch some target already holds, plus each one that is only empty-tree
+    commits over merged history (ancestry does not list those: their empty commits sit
+    above the target). Both read from the pass's one empty-start batch.
+    """
     held = [merged for _ref, merged in context.merged_default]
     held += [merged for _line, merged in context.merged_lines]
-    return sorted(
-        {ref.removeprefix(_HEADS) for refs in held for ref in refs if ref.startswith(_HEADS)}
-    )
+    names = {ref.removeprefix(_HEADS) for refs in held for ref in refs if ref.startswith(_HEADS)}
+    for name, tip in run.local_heads.items():
+        if run.empty_start(tip, context.target_tips).base is not None:
+            names.add(name)
+    return sorted(names)
 
 
 def _tip_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:
@@ -1658,10 +1715,6 @@ def _merge_verdict(run: _Pass, context: _Context, row: _RefRow) -> _Verdict:
     contained_by = next((t for t, f in facts if f.ahead == 0), None)
     if contained_by is not None:
         state = BranchState.MERGED_DEFAULT if contained_by.is_default else BranchState.MERGED_LINE
-        carried = next((f for t, f in facts if t is contained_by), None)
-        if contained_by.is_default and carried is not None and carried.parks:
-            # Not an ancestor, yet nothing but park markers is ahead: the work is in the default.
-            state = BranchState.PARK_CARRIED
         return _Verdict(state, contained_by.name, contained_by.ref, ahead, lines)
     # A merge commit can carry content no patch-id shows, so it is never equivalent.
     equivalent = next((t for t, f in facts if f.unique == 0 and f.merges == 0), None)

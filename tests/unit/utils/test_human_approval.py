@@ -23,6 +23,7 @@ import pytest
 from claude_code_hooks_daemon.constants import Timeout
 from claude_code_hooks_daemon.utils import human_approval
 from claude_code_hooks_daemon.utils.human_approval import (
+    VERIFY_ANSWER_KEYS,
     ActClass,
     ApprovalCite,
     ApprovalRecords,
@@ -312,12 +313,49 @@ class TestParseVerifyAnswer:
             {"question": "None"},
             {"question": 7},
             {"headline": 7},
-            {"extra": "key"},
         ],
     )
     def test_off_contract_answer_is_unreadable(self, overrides: dict[str, Any]) -> None:
         answer = parse_verify_answer(fx.verify_answer(**overrides), CITE)
         assert answer == VerifyFailure(Refusal.ANSWER_UNREADABLE)
+
+    def test_a_newer_teamchat_answer_with_extra_keys_is_read(self) -> None:
+        # teamchat v0.1.25 adds these six keys to a verify record (#906); a
+        # record must not become unreadable because the contract grew.
+        newer = {
+            "fallback": None,
+            "link": "https://example.invalid/e",
+            "re": None,
+            "re_quote": None,
+            "thread": None,
+            "thread_quote": None,
+        }
+        line = parse_verify_answer(fx.verify_answer(**newer), CITE)
+        assert isinstance(line, VerifiedLine)
+
+    def test_an_extra_key_never_relaxes_the_bound_checks(self) -> None:
+        # The known keys are still all required and still bound: an extra key
+        # rides along with a peer sender, it does not make the peer a human.
+        with_extra = {"thread": None, "human": False}
+        answer = parse_verify_answer(fx.verify_answer(**with_extra), CITE)
+        assert answer == VerifyFailure(Refusal.NOT_HUMAN)
+        extra_without_kind = fx.verify_answer(thread=None, drop=("kind",))
+        assert parse_verify_answer(extra_without_kind, CITE) == VerifyFailure(
+            Refusal.ANSWER_UNREADABLE
+        )
+
+    def test_the_fixture_carries_exactly_the_required_keys(self) -> None:
+        # The missing-key cases below loop over the fixture, so a required key
+        # the fixture lacked would silently go untested.
+        assert set(fx.verify_document()) == VERIFY_ANSWER_KEYS
+
+    def test_a_full_record_with_a_repeated_human_key_is_unreadable(self) -> None:
+        # Every required key present, so only the duplicate-key refusal can
+        # stop a later "human": true overriding an earlier false.
+        full = fx.verify_answer()
+        doubled = full.replace('"human": true', '"human": false, "human": true')
+        assert doubled != full
+        assert parse_verify_answer(doubled, CITE) == VerifyFailure(Refusal.ANSWER_UNREADABLE)
 
     @pytest.mark.parametrize("key", sorted(fx.verify_document()))
     def test_a_missing_key_is_unreadable(self, key: str) -> None:

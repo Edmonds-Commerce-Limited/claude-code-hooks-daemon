@@ -176,18 +176,8 @@ class TestBinds:
 
 
 class TestDoesNotBind:
-    @pytest.mark.parametrize(
-        "response",
-        [
-            {"status": "completed"},
-            {"status": "completed", "agentId": ""},
-            {"status": "completed", "agentId": 42},
-            {"status": "completed", "agentId": None},
-            "not a dict",
-            None,
-        ],
-    )
-    def test_no_usable_agent_id(
+    @pytest.mark.parametrize("response", ["not a dict", None])
+    def test_an_unreadable_response_neither_binds_nor_releases(
         self, handler: BranchRejectAgentBinderHandler, root: Path, response: Any
     ) -> None:
         nonce = _dispatched(root)
@@ -218,6 +208,39 @@ class TestDoesNotBind:
     ) -> None:
         assert handler.handle(_event(new_id())).decision == Decision.ALLOW
         assert _files(root) == []
+
+
+class TestAnAgentlessResultReleasesNothing:
+    """A result without an agent id may still be a running reviewer, so the record stays.
+
+    The confirmed failure shape (PostToolUseFailure) is released by the releaser handler.
+    """
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            {"status": "completed"},
+            {"status": "teammate_spawned"},
+            {"status": "completed", "agentId": ""},
+            {"status": "completed", "agentId": 42},
+            {"status": "completed", "agentId": None},
+        ],
+    )
+    def test_no_usable_agent_id_leaves_the_record(
+        self, handler: BranchRejectAgentBinderHandler, root: Path, response: Any
+    ) -> None:
+        nonce = _dispatched(root)
+        assert handler.handle(_event(nonce, response=response)).decision == Decision.ALLOW
+        record = _store(root).read_dispatch(nonce)
+        assert record is not None
+        assert record.agent_id == ""
+
+    def test_a_bound_dispatch_is_not_released_by_a_later_agentless_result(
+        self, handler: BranchRejectAgentBinderHandler, root: Path
+    ) -> None:
+        nonce = _dispatched(root, agent_id="agent-first")
+        handler.handle(_event(nonce, response={"status": "completed"}))
+        assert _agent_id(root, nonce) == "agent-first"
 
 
 class TestFailsQuietly:

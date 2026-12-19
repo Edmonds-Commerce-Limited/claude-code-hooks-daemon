@@ -468,6 +468,10 @@ handlers:
       options:
         mode: advise           # off | advise | block (promote to block when ruled)
 
+    seat_terminal_wait_guard:  # A teamchat seat cannot enter plan mode: nobody watches its
+      enabled: true             # terminal (GitHub #843). On by default; listed as every handler is.
+      priority: 21
+
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
       priority: 20
@@ -1150,6 +1154,9 @@ handlers:
     agent_terminated_early_failure_detector:  # Dogfood: a foreground Agent/Task dispatch killed by a usage limit surfaces here, not PostToolUse (Plan 00466 N46 review 2)
       enabled: true  # On by default (opt-out); advisory-only, never blocks.
       priority: 10
+    branch_reject_dispatch_releaser:  # Releases a branch-reject dispatch whose Agent call the harness rejected, so the prompt can run again (GitHub #753); silent
+      enabled: true
+      priority: 20
 
   # SessionStart handlers (run when session starts)
   session_start:
@@ -1469,6 +1476,8 @@ handlers:
           # push atomically and regularly. git is your primary backup".
           - id: commit-push-cadence
             enabled: true
+          # Owner rule 2026-12-19: the sweep step is the safety net; seats clean their
+          # own finished scratch directly as they go (never another seat's).
           # Owner ruling, verified human event $T1O7a8pMKCrwiKGvFfobDuWFxvcF8NsXhEFJN66jwUM
           # (Plan 00627 R13, Plan 00474): "hell yes, lock that in" to unconfirmed
           # expired-scratch cleanup via `housekeeping --run scratch-sweep-apply` only.
@@ -1488,6 +1497,10 @@ handlers:
     auto_approve_reads:  # Auto-approves read-only file operations
       enabled: true
       priority: 10
+
+    seat_permission_prompt_guard:  # A teamchat seat's permission prompt is denied with a bus route:
+      enabled: true                 # nobody watches its terminal (GitHub #843). On by default.
+      priority: 20
 
   # Notification handlers. `notification_logger` was removed in Plan 00237 (it wrote
   # a JSONL nothing ever read); the one handler now records what limit_rebrief acts on.
@@ -1708,6 +1721,9 @@ plugins:
 # Branch hygiene (Plan 00558). Dogfood: a branch merged into main is deleted
 # after the merge, with its `git branch <name> <sha>` restore line printed.
 branches:
+  # Owner ruling Q33 (2026-12-16): a fix merged into a release batch branch counts as
+  # finished, so release/* is a merge target, not open work.
+  integration_lines: ["release/*"]
   cleanup_after_merge:
     mode: act
   parked:

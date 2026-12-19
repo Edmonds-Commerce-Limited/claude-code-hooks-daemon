@@ -164,6 +164,14 @@ _EARNS_GUIDANCE: dict[str, str] = {
         "block, and the guidance tells the agent before it reaches for pytest that "
         "the work belongs in a worker seat, which a deny can only teach after it"
     ),
+    "SeatTerminalWaitGuardHandler": (
+        "T1 denies EnterPlanMode in a team seat, and the guidance carries what the "
+        "deny cannot: that ExitPlanMode stays open and the bus route to a human"
+    ),
+    "SeatPermissionPromptGuardHandler": (
+        "T1 denies a permission request in a team seat, and the guidance carries the "
+        "bus route to a human that a seat must use instead of an approval dialog"
+    ),
     "PipBreakSystemHandler": "T1 denies --break-system-packages",
     "PipeBlockerHandler": "T1 denies expensive pipes to head/tail",
     "DocsQaEditHandler": "T1 denies documentation writes that break the docs QA rules",
@@ -587,6 +595,7 @@ _EXEMPT_FROM_GUIDANCE: dict[str, str] = {
     ),
     "DispatchModelRecorderHandler": "observe-only sensor, no agent-facing action",
     "BranchRejectAgentBinderHandler": "observe-only sensor, no agent-facing action",
+    "BranchRejectDispatchReleaserHandler": "observe-only sensor, no agent-facing action",
     "BranchRejectVerdictRecorderHandler": "observe-only sensor, no agent-facing action",
     "SubagentTierAdvisorHandler": (
         "T2: the advice arrives with the dispatch it is about and governs the NEXT one; "

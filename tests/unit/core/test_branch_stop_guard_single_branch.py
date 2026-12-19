@@ -22,7 +22,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     write_creator,
 )
 from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck, StopJudgement, judge_stop
-from tests.support.git_fixtures import age_branch_reflog
+from tests.support.git_fixtures import age_branch_reflog, content_tree
 
 SESSION = "sess-1"
 AGENT = "agent-1"
@@ -76,7 +76,7 @@ def _ephemeral(repo: Path, name: str, *, age_hours: float) -> None:
     write_creator(
         repo, name, f"{SESSION}:", WORKTREE_CREATE_ROUTE, now=time.time() - age_hours * HOUR
     )
-    tree = _git(repo, "rev-parse", f"{name}^{{tree}}").strip()
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{name}^{{tree}}").strip())
     sha = _git(repo, "commit-tree", tree, "-p", name, "-m", f"work on {name}").strip()
     _git(repo, "update-ref", f"refs/heads/{name}", sha)
     age_branch_reflog(repo, name)
@@ -104,7 +104,7 @@ class TestNamedBranch:
     def test_unpushed_work_is_told_to_land_not_to_push(self, repo: Path) -> None:
         """A push would make the remote branch single-branch mode exists to avoid."""
         _git(repo, "branch", "feat", "main")
-        tree = _git(repo, "rev-parse", "feat^{tree}").strip()
+        tree = content_tree(repo, _git(repo, "rev-parse", "feat^{tree}").strip())
         sha = _git(repo, "commit-tree", tree, "-p", "feat", "-m", "work").strip()
         _git(repo, "update-ref", "refs/heads/feat", sha)
         age_branch_reflog(repo, "feat")

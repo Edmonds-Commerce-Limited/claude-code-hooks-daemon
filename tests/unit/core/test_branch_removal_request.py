@@ -9,6 +9,7 @@ import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core import branch_removal_request as removal
+from claude_code_hooks_daemon.core.branch_park import _write_park_commit
 from claude_code_hooks_daemon.core.branch_records import CREATOR_KEY
 from claude_code_hooks_daemon.core.branch_reject import RejectStore, main_checkout
 from claude_code_hooks_daemon.utils.teamchat_seat import (
@@ -88,6 +89,40 @@ class TestFileRemoval:
         with pytest.raises(removal.RemovalNotFiled, match="proven"):
             removal.file_removal(repo, BranchesConfig(), "done")
 
+    def _merged_with_empty_top(self, repo: Path, name: str, *, park: bool) -> None:
+        _unmerged(repo, name)
+        _git(repo, "merge", "-q", "--ff-only", name)
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "switch", "-q", name)
+        if park:
+            tip = _git(repo, "rev-parse", "HEAD").strip()
+            marker = _write_park_commit(repo, tip, "waiting on review", clear=False)
+            _git(repo, "reset", "-q", "--soft", marker)
+        else:
+            _git(repo, "commit", "-q", "--allow-empty", "-m", "nothing")
+        _git(repo, "switch", "-q", "main")
+
+    @pytest.mark.parametrize("park", [True, False])
+    def test_empty_commits_over_merged_work_are_proven_and_never_filed(
+        self, repo: Path, park: bool
+    ) -> None:
+        self._merged_with_empty_top(repo, "done", park=park)
+        with pytest.raises(removal.RemovalNotFiled, match="proven"):
+            removal.file_removal(repo, BranchesConfig(), "done")
+        store = RejectStore(main_checkout(repo) / BranchesConfig().reject.state_dir)
+        assert store.requests() == []
+
+    def test_a_park_marker_over_unique_work_files_only_the_unique_commit(self, repo: Path) -> None:
+        _unmerged(repo, "work")
+        unique = _git(repo, "rev-parse", "work").strip()
+        marker = _write_park_commit(repo, unique, "waiting on review", clear=False)
+        _git(repo, "update-ref", "refs/heads/work", marker)
+        removal.file_removal(repo, BranchesConfig(), "work")
+        store = RejectStore(main_checkout(repo) / BranchesConfig().reject.state_dir)
+        (request,) = store.requests()
+        assert request.tip == marker
+        assert request.inventory.commits == (unique,)
+
     def test_a_protected_branch_is_refused(self, repo: Path) -> None:
         with pytest.raises(removal.RemovalNotFiled):
             removal.file_removal(repo, BranchesConfig(), "main")
@@ -130,7 +165,11 @@ class TestRequesterRefusal:
 
     def test_a_worker_may_request_a_remote_only_branch_with_no_record(self, repo: Path) -> None:
         """The record lives with the local branch, so a remote-only branch has none."""
-        assert removal.requester_refusal(repo, "gone", session_id="s1", seat=_seat("worker")) is None
+        head = _git(repo, "rev-parse", "HEAD").strip()
+        _git(repo, "update-ref", "refs/remotes/origin/gone", head)
+        assert (
+            removal.requester_refusal(repo, "gone", session_id="s1", seat=_seat("worker")) is None
+        )
 
     def test_a_worker_with_no_session_may_request_an_unrecorded_branch(self, repo: Path) -> None:
         _git(repo, "branch", "b")

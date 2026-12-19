@@ -1,8 +1,9 @@
 """Merged means ancestry of the live default only: no route treats a squash as done (C2-2).
 
-A squash-merged branch and a park-carried branch are not ancestors of the default. They
-stay open in the count, survive ``branch-sweep --clean``, and no printed advice (the
-sweep report, the stop guard's fix line) offers a command the delete decision refuses.
+A squash-merged branch is not an ancestor of the default. It stays open in the count,
+survives ``branch-sweep --clean``, and no printed advice (the sweep report, the stop
+guard's fix line) offers a command the delete decision refuses. A park marker over merged
+work is merged: the decision drops the empty-tree marker and then proves the work.
 """
 
 from __future__ import annotations
@@ -124,37 +125,25 @@ class TestSquashMergedBranchStaysOpen:
         assert not any("squashed" in c and ("delete" in c or "--clean" in c) for c in commands)
 
 
-class TestParkCarriedBranchIsOpenWork:
-    def test_it_counts_in_the_open_pool(self, repo: Path) -> None:
+class TestParkMarkerOverMergedWorkIsMerged:
+    def test_it_counts_in_the_merged_pool(self, repo: Path) -> None:
         _park_carried(repo, "carried")
         inventory = build_inventory(repo, _CONFIG)
-        assert branch_inventory.pool_of(inventory.records["carried"].state) == Pool.OPEN
-        assert branch_sweep.pool_count(inventory, Pool.OPEN) == 1
+        assert inventory.records["carried"].state == BranchState.MERGED_DEFAULT
+        assert branch_inventory.pool_of(inventory.records["carried"].state) == Pool.MERGED
+        assert branch_sweep.pool_count(inventory, Pool.OPEN) == 0
 
     def test_the_shared_ref_rule_agrees(self) -> None:
-        assert (
-            branch_inventory.pool_for_ref(merged=True, park_carried=True, parked=False) == Pool.OPEN
-        )
+        assert branch_inventory.pool_for_ref(merged=True, parked=False) == Pool.MERGED
 
-    def test_the_sweep_emits_no_delete_action_for_it(self, repo: Path) -> None:
+    def test_the_report_groups_it_as_merged(self, repo: Path) -> None:
         _park_carried(repo, "carried")
         inventory = build_inventory(repo, _CONFIG)
         document = branch_sweep.report_json(inventory, cap=10, config=_CONFIG)
         entry = next(b for b in document["branches"] if b["name"] == "carried")
-        assert entry["group"] == "park-carried"
-        assert entry["action"] is None
+        assert entry["group"] == "merged"
 
-
-class TestParkCarriedBranchIsNotAdvisedForDeletion:
-    def test_the_report_prints_no_delete_command_for_it(self, repo: Path) -> None:
-        _park_carried(repo, "carried")
-        inventory = build_inventory(repo, _CONFIG)
-        assert inventory.records["carried"].state == BranchState.PARK_CARRIED
-        text = "\n".join(branch_sweep.render_report(inventory, _CONFIG, cap=10))
-        assert "delete-branch carried" not in text
-        assert "git push origin --delete carried" not in text
-
-    def test_clean_sweep_never_deletes_it(self, repo: Path) -> None:
+    def test_clean_sweep_deletes_it_because_the_decision_proves_it(self, repo: Path) -> None:
         _park_carried(repo, "carried")
         branch_cleanup.clean_sweep(repo, _CONFIG, dry_run=False)
-        assert "carried" in _branches(repo)
+        assert "carried" not in _branches(repo)

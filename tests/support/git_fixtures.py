@@ -5,8 +5,10 @@ RV4-n4: three test files (``test_git_facts.py``, ``test_goal_injection.py``,
 function. One helper -- reused, not re-derived.
 """
 
+import os
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Final
 
@@ -74,3 +76,39 @@ def age_branch_reflog(repo: Path, name: str, *, hours: int = 48) -> None:
         fields[-2] = str(then)
         lines.append(f"{' '.join(fields)}\t{rest}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def content_tree(root: Path, base_tree: str) -> str:
+    """A tree that is ``base_tree`` plus one new file of unique content; returns its sha.
+
+    A branch commit whose tree equals its parent's is an empty-tree commit, which the branch
+    tools set aside (Plan 00666). A fixture standing for real work builds its commit on this
+    tree instead, so the commit changes a file.
+    """
+    unique = uuid.uuid4().hex
+    base_env = {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "PATH": os.environ["PATH"],
+    }
+
+    def run(*args: str, stdin: str | None = None, index: str | None = None) -> str:
+        env = {**base_env, **({"GIT_INDEX_FILE": index} if index else {})}
+        return subprocess.run(
+            ["git", "-C", str(root), *args],
+            input=stdin,
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=git_setup_timeout(),
+        ).stdout.strip()
+
+    blob = run("hash-object", "-w", "--stdin", stdin=unique)
+    index = f"{run('rev-parse', '--absolute-git-dir')}/content-tree-{unique}.index"
+    try:
+        run("read-tree", base_tree, index=index)
+        run("update-index", "--add", "--cacheinfo", f"100644,{blob},work-{unique}.txt", index=index)
+        return run("write-tree", index=index)
+    finally:
+        Path(index).unlink(missing_ok=True)

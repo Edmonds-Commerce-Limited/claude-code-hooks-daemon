@@ -68,13 +68,13 @@ def repo(tmp_path: Path) -> Path:
     _git(path, "remote", "add", "origin", str(bare))
     _git(path, "push", "--quiet", "origin", "main")
     _git(path, "fetch", "--quiet", "origin")
-    scratch = worktree / "untracked" / "scratch" / "s-20261101T000000Z-abcdefgh" / "notes.md"
+    scratch = worktree / "untracked" / "scratch" / "s-20261101T000000Z-abcdefgh" / "notes.log"
     scratch.parent.mkdir(parents=True)
     scratch.write_text("scratch note\n", encoding="utf-8")
     return path
 
 
-_NOTE = Path("untracked/scratch/s-20261101T000000Z-abcdefgh/notes.md")
+_NOTE = Path("untracked/scratch/s-20261101T000000Z-abcdefgh/notes.log")
 
 
 def _worktree(repo: Path) -> Path:
@@ -200,5 +200,5 @@ def test_a_keep_marker_refuses(repo: Path) -> None:
     marker = _worktree(repo) / "untracked" / "scratch" / "s-20261101T000000Z-abcdefgh"
     (marker / ".scratch-keep").write_text("keep\n", encoding="utf-8")
     assert _reap(repo) == 1
-    assert (marker / "notes.md").exists()
+    assert (marker / "notes.log").exists()
     assert _events(repo) == []

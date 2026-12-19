@@ -44,6 +44,7 @@ from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.constants.tools import ToolName
 from claude_code_hooks_daemon.core import Decision, GatingResult, get_data_layer
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
+from claude_code_hooks_daemon.core.handler_scope import acts_as_subagent
 from claude_code_hooks_daemon.core.relevance import Relevance, RelevanceContext
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import grep_targets
@@ -56,6 +57,7 @@ from claude_code_hooks_daemon.utils import (
 )
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
+from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.command_evasion import compile_command_name_pattern
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
@@ -129,6 +131,13 @@ _FIELD_FILE_PATH: Final[str] = "file_path"
 _FIELD_NOTEBOOK_PATH: Final[str] = "notebook_path"
 _FIELD_PATH: Final[str] = "path"
 _FIELD_COMMAND: Final[str] = "command"
+#: The script of a Code Mode ``REPL`` call.
+_FIELD_CODE: Final[str] = "code"
+_REPL_CAUSE: Final[str] = (
+    "Code Mode: this script names a quarantined artefact in its text. A Code Mode "
+    "script's own file API reads with no Read event of its own, so the script is judged "
+    "by its text, as a Read of that path is."
+)
 
 _PATH_FIELD_BY_TOOL: Final[dict[str, str]] = {
     ToolName.READ: _FIELD_FILE_PATH,
@@ -325,6 +334,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             raw_cwd = hook_input.get(HookInputField.CWD)
             cwd = raw_cwd if isinstance(raw_cwd, str) else None
             return self._bash_mention(command, patterns, cwd)
+        if tool_name == ToolName.REPL:
+            return self._repl_mention(hook_input, tool_input, patterns)
 
         path_field = _PATH_FIELD_BY_TOOL.get(str(tool_name or ""))
         if path_field is None:
@@ -342,6 +353,41 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         for pattern in patterns:
             if sfm.path_is_protected(path, (pattern,)):
                 return pattern
+        return None
+
+    @staticmethod
+    def _repl_mention(
+        hook_input: dict[str, Any], tool_input: dict[str, Any], patterns: tuple[str, ...]
+    ) -> str | None:
+        """The quarantine glob a Code Mode script reads by a literal path, or None (GitHub #913).
+
+        Code Mode's own file API reads with no PreToolUse:Read event; the daemon
+        sees only PreToolUse:REPL, with the JavaScript in ``tool_input.code``.
+        Every script's read calls (``file(...)``, ``readFileSync(...)``) are
+        judged like a Read of their literal argument; ``write()``/``edit()`` are
+        not reads, so the quarantine subagent still writes its own artefact. A
+        main-thread script, the context the boundary keeps the DETAIL out of, is
+        also judged on any literal mention, its inner ``$``/``tools.*`` calls left
+        to their own PreToolUse. A path computed at run time (variables, function
+        results) is not in the text and is not judged.
+        """
+        code = tool_input.get(_FIELD_CODE)
+        if not isinstance(code, str) or not code:
+            return None
+        for literal in read_call_literals(code):
+            for pattern in patterns:
+                if sfm.path_is_protected(literal, (pattern,)):
+                    return pattern
+        if acts_as_subagent(hook_input):
+            return None
+        raw_cwd = hook_input.get(HookInputField.CWD)
+        cwd = raw_cwd if isinstance(raw_cwd, str) else None
+        for view in script_scan_views(code):
+            mention = sfm.find_protected_mention_detail(
+                view.replace("${", "$ {"), patterns, cwd=cwd, context="content"
+            )
+            if mention is not None:
+                return mention[0]
         return None
 
     def _grep_target_pattern(self, path: str, patterns: tuple[str, ...]) -> str | None:
@@ -444,6 +490,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 tracker.mark_disclosed(transcript_path, RuleID.QUARANTINE_ARTEFACT_READ)
             message = formatter.verbose(_RULE)
 
+        if hook_input.get(HookInputField.TOOL_NAME) == ToolName.REPL:
+            message += f"\n\n{_REPL_CAUSE}"
         message += f"\n\nMatched glob: `{pattern}`"
 
         return GatingResult(decision=Decision.DENY, reason=message)
@@ -478,6 +526,16 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             "`git commit`/`git push` mentioning the path are unaffected — "
             "content-revealing git commands (`git diff`/`show`/`log -p`/"
             "`add -p`) are `flaggable_content_channel_guard`'s job.\n\n"
+            "**Code Mode: a REPL script's own file reads are judged by the "
+            "script's text only.** The REPL's file API reads with no `Read` "
+            "event, so the script (`PreToolUse:REPL`) is judged before it runs: "
+            "a read call (`file(...)`, `readFileSync(...)`) whose literal "
+            "argument is a quarantined artefact is denied, as a `Read` of it "
+            "is, in any context; `write()`/`edit()` stay allowed, so the "
+            "quarantine subagent still writes its own artefact. A main-thread "
+            "script naming one literally anywhere is denied too. A path "
+            "computed at run time (variables, function results) is NOT "
+            "judged.\n\n"
             "**Configure** via `handlers.pre_tool_use."
             "quarantine_artefact_read_guard.options`: "
             "`quarantine_artefact_globs` (additive onto the seed by "

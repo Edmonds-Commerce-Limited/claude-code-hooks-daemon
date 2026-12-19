@@ -22,7 +22,12 @@ from unittest.mock import patch
 
 from claude_code_hooks_daemon.core import Decision
 
-from .release_blocker import RULE_ID, ReleaseBlockerHandler
+from .release_blocker import (
+    RELEASE_STEP_GUARD_FROM,
+    RELEASE_STEP_VERSION_BUMP,
+    RULE_ID,
+    ReleaseBlockerHandler,
+)
 
 #: Repo-relative folder the block message points the reader at. Relative on
 #: purpose: it is joined to a root derived from ``__file__``, so the assertion
@@ -601,3 +606,115 @@ class TestTheReleaseModeIsNamed:
         assert "turbo" in reason
         assert "Hotfix fast path" not in reason
         assert "full acceptance playbook" in reason
+
+
+def _handled(root: Path, hook_input: dict[str, Any] | None = None, **fields: Any) -> Any:
+    """Run ``handle`` against a state file carrying ``fields``."""
+    _write_state(root, **fields)
+    with patch.object(ReleaseBlockerHandler, "_project_root", return_value=str(root)):
+        return ReleaseBlockerHandler().handle(hook_input or {})
+
+
+class TestBeforeTheVersionBumpTheGuardOnlyAdvises:
+    """Nothing is bumped or moved before the bump step, so a stop abandons nothing.
+
+    From the bump step on the guard blocks exactly as before. Any doubt about
+    the step order keeps the guard on.
+    """
+
+    def test_the_bump_step_is_the_version_update_step(self) -> None:
+        assert RELEASE_STEP_VERSION_BUMP == 3
+
+    def test_hotfix_at_step_one_advises_without_blocking(self, tmp_path: Path) -> None:
+        result = _handled(tmp_path, version="9.8.7", mode="hotfix", last_completed_step=1)
+
+        assert result.decision == Decision.ALLOW
+        advisory = "\n".join(result.context)
+        assert "9.8.7" in advisory
+        assert "step 1" in advisory
+        assert "RELEASING.md" in advisory
+
+    def test_standard_at_step_one_advises_without_blocking(self, tmp_path: Path) -> None:
+        result = _handled(tmp_path, version="3.81.0", last_completed_step=1)
+
+        assert result.decision == Decision.ALLOW
+        advisory = "\n".join(result.context)
+        assert "3.81.0" in advisory
+        assert "step 1" in advisory
+        assert "RELEASING.md" in advisory
+
+    def test_the_advisory_is_one_line(self, tmp_path: Path) -> None:
+        result = _handled(tmp_path, last_completed_step=0)
+
+        assert result.decision == Decision.ALLOW
+        assert len(result.context) == 1
+        assert "\n" not in result.context[0]
+
+    def test_the_guard_starts_at_the_step_before_the_bump(self) -> None:
+        assert RELEASE_STEP_GUARD_FROM == RELEASE_STEP_VERSION_BUMP - 1
+
+    def test_step_two_blocks_because_step_three_may_be_mid_bump(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, last_completed_step=2).decision == Decision.DENY
+
+    def test_hotfix_step_two_blocks(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, mode="hotfix", last_completed_step=2).decision == Decision.DENY
+
+    def test_step_one_still_advises(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, last_completed_step=1).decision == Decision.ALLOW
+
+    def test_the_bump_step_blocks(self, tmp_path: Path) -> None:
+        result = _handled(tmp_path, last_completed_step=RELEASE_STEP_VERSION_BUMP)
+
+        assert result.decision == Decision.DENY
+
+    def test_hotfix_at_the_bump_step_blocks(self, tmp_path: Path) -> None:
+        result = _handled(tmp_path, mode="hotfix", last_completed_step=RELEASE_STEP_VERSION_BUMP)
+
+        assert result.decision == Decision.DENY
+
+    def test_after_the_bump_step_blocks(self, tmp_path: Path) -> None:
+        for step in (RELEASE_STEP_VERSION_BUMP + 1, 8, 13):
+            assert _handled(tmp_path, last_completed_step=step).decision == Decision.DENY
+
+    def test_a_missing_step_blocks(self, tmp_path: Path) -> None:
+        state_path = _write_state(tmp_path)
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        del state["last_completed_step"]
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        with patch.object(ReleaseBlockerHandler, "_project_root", return_value=str(tmp_path)):
+            assert ReleaseBlockerHandler().handle({}).decision == Decision.DENY
+
+    def test_a_string_step_blocks(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, last_completed_step="1").decision == Decision.DENY
+
+    def test_a_bool_or_negative_step_blocks(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, last_completed_step=True).decision == Decision.DENY
+        assert _handled(tmp_path, last_completed_step=-1).decision == Decision.DENY
+
+    def test_an_unknown_mode_blocks_even_early(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, mode="turbo", last_completed_step=1).decision == Decision.DENY
+
+    def test_a_non_string_mode_blocks_even_early(self, tmp_path: Path) -> None:
+        assert _handled(tmp_path, mode=["hotfix"], last_completed_step=1).decision == Decision.DENY
+
+    def test_matches_still_fires_early_so_the_advisory_is_delivered(self, tmp_path: Path) -> None:
+        _write_state(tmp_path, last_completed_step=1)
+
+        with patch.object(ReleaseBlockerHandler, "_project_root", return_value=str(tmp_path)):
+            assert ReleaseBlockerHandler().matches({}) is True
+
+    def test_stop_hook_active_still_stands_down_early(self, tmp_path: Path) -> None:
+        _write_state(tmp_path, last_completed_step=1)
+
+        with patch.object(ReleaseBlockerHandler, "_project_root", return_value=str(tmp_path)):
+            assert ReleaseBlockerHandler().matches({"stop_hook_active": True}) is False
+
+    def test_a_tool_error_still_stands_down(self, tmp_path: Path) -> None:
+        _write_state(tmp_path, last_completed_step=8)
+
+        with (
+            patch.object(ReleaseBlockerHandler, "_project_root", return_value=str(tmp_path)),
+            patch.object(ReleaseBlockerHandler, "_stopped_on_a_tool_error", return_value=True),
+        ):
+            assert ReleaseBlockerHandler().matches({}) is False

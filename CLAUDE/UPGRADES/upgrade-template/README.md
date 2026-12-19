@@ -132,6 +132,11 @@ curl -fsSL "https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-co
 bash untracked/scratch/upgrade.sh --project-root "$PWD" v{NEW_VERSION}
 ```
 
+The `/hooks-daemon upgrade` skill fetches the upgrade script from `main` unless
+`HOOKS_DAEMON_UPGRADE_REF` names a ref. To pin it to this release, set
+`HOOKS_DAEMON_UPGRADE_REF=v{NEW_VERSION}`, never a ref older than the target
+(`CLAUDE/LLM-UPDATE.md`, "Upgrade Aborts on an Old Client", step 3).
+
 If the gate stops (exit `3` or `4`), follow "The pre-deploy gate" in
 `CLAUDE/LLM-UPDATE.md` and re-run the same command with
 `--skip-reading-confirmation=<digest>`.

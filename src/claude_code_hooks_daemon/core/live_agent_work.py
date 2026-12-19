@@ -36,6 +36,7 @@ from functools import cached_property
 from pathlib import Path
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.constants.branch_guard import JUST_STARTED_FLOOR_SECONDS
 from claude_code_hooks_daemon.core.agent_ownership import (
     LIVE_REASON,
     RunningHolds,
@@ -43,13 +44,20 @@ from claude_code_hooks_daemon.core.agent_ownership import (
     read_running_holds,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
+    NOT_EMPTY_STARTED,
+    EmptyStart,
+    ReflogEntry,
     Unstarted,
     creation_time,
+    empty_started_bases,
+    grace_keeping_shas,
     judge_branch,
     parse_reflogs,
     read_common_dir,
     reflogs_args,
+    sits_at_a_target_tip,
 )
+from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 from claude_code_hooks_daemon.utils.load_scaling import branch_metadata_timeout
 
@@ -88,6 +96,45 @@ class LivenessSources:
 
 def _unknown(what: str, where: Path | str) -> str:
     return f"whether an agent is working in it cannot be determined ({what}); kept: {where}"
+
+
+def _read_target_tips(
+    repo: Path, config: BranchesConfig, *, timeout: float
+) -> tuple[frozenset[str], frozenset[str]]:
+    """``(default tips, every target tip)`` from one ref listing; empty when unreadable.
+
+    The default's tips are its local and remote refs. Every target adds the tip of
+    each branch, local or remote, matching ``config.integration_lines``.
+    """
+    # Imported here: branch_safety imports the deletion modules that import this one.
+    from claude_code_hooks_daemon.daemon import branch_safety
+
+    default = git_sync.resolve_default_branch(config, repo)
+    if default is None:
+        return frozenset(), frozenset()
+    listing = run_git(
+        repo,
+        "for-each-ref",
+        "--format=%(refname)%09%(objectname)",
+        "refs/heads/",
+        f"refs/remotes/{config.remote}/",
+        timeout=timeout,
+    )
+    if listing.returncode != 0:
+        return frozenset(), frozenset()
+    remote_prefix = f"refs/remotes/{config.remote}/"
+    defaults: set[str] = set()
+    lines: set[str] = set()
+    for row in listing.stdout.splitlines():
+        refname, _tab, sha = row.partition("\t")
+        name = refname.removeprefix("refs/heads/").removeprefix(remote_prefix)
+        if not sha or name == "HEAD":
+            continue
+        if name == default:
+            defaults.add(sha)
+        elif branch_safety.matches_any_glob(name, config.integration_lines):
+            lines.add(sha)
+    return frozenset(defaults), frozenset(defaults | lines)
 
 
 class _Verdict:
@@ -174,7 +221,69 @@ def default_sources(
             if record.locked
         )
 
+    tips_read: list[tuple[frozenset[str], frozenset[str]]] = []
+
+    def target_tips() -> tuple[frozenset[str], frozenset[str]]:
+        """``(default tips, every target tip)``, read once per call of this function.
+
+        Every target tip is the default's local and remote tips plus the tip of each
+        declared integration line, the same set the inventory builds.
+        """
+        if not tips_read:
+            tips_read.append(_read_target_tips(repo, config, timeout=branch_metadata_timeout()))
+        return tips_read[0]
+
+    def behind_the_target(name: str) -> bool:
+        """True for a branch at an older commit the default already holds (N951, #752).
+
+        The inventory and the creation guard exempt such a branch from the unstarted
+        rule before they judge its age; this asks the same question
+        (:func:`sits_at_a_target_tip`, over the same targets) so the sweep cannot hold
+        it open either. Anything unreadable answers False, leaving the reflog judgement.
+        """
+        defaults, every_target = target_tips()
+        if not defaults:
+            return False
+        timeout = branch_metadata_timeout()
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", timeout=timeout)
+        if tip.returncode != 0:
+            return False
+        sha = tip.stdout.strip()
+        if sits_at_a_target_tip(sha, every_target):
+            return False
+        return any(
+            run_git(repo, "merge-base", "--is-ancestor", sha, held, timeout=timeout).returncode == 0
+            for held in defaults
+        )
+
+    def empty_start(name: str) -> EmptyStart:
+        """What the branch is, as empty-tree commits over a target's history (shared rule)."""
+        _defaults, every_target = target_tips()
+        timeout = branch_metadata_timeout()
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", timeout=timeout)
+        if tip.returncode != 0:
+            return NOT_EMPTY_STARTED
+        sha = tip.stdout.strip()
+        if sits_at_a_target_tip(sha, every_target):
+            return NOT_EMPTY_STARTED
+        return empty_started_bases(repo, [sha], every_target, timeout=timeout)[sha]
+
     def unstarted(name: str) -> bool:
+        # A branch the default has moved past holds nothing new (#752), so it is not
+        # held for the whole unstarted grace; it keeps only the just-started floor, so
+        # an agent that branched seconds ago is not swept as main moves on. A branch of
+        # only empty commits keeps the whole grace (never less than that floor), as the
+        # inventory and the creation guard hold it; one git cannot read is held.
+        start = empty_start(name)
+        if start.unknown:
+            return True
+        full_grace = config.unstarted_grace_hours * 3600
+        if start.base is not None:
+            grace_seconds = max(full_grace, JUST_STARTED_FLOOR_SECONDS)
+        elif behind_the_target(name):
+            grace_seconds = JUST_STARTED_FLOOR_SECONDS
+        else:
+            grace_seconds = full_grace
         timeout = branch_metadata_timeout()
         reflogs = parse_reflogs(run_git(repo, *reflogs_args([name]), timeout=timeout))
         common = read_common_dir(repo, timeout=timeout)
@@ -186,12 +295,24 @@ def default_sources(
             name,
             reflogs,
             now=clock(),
-            grace_seconds=config.unstarted_grace_hours * 3600,
+            grace_seconds=grace_seconds,
             fallback_created=lambda branch: creation_time(
                 branch, committed, worktrees=None, common_dir=common
             ),
+            empty_base=start.base,
+            kept_shas=kept_grace(name, reflogs, timeout) if start.base is not None else frozenset(),
         )
         return found == Unstarted.YES
+
+    def kept_grace(
+        name: str, reflogs: dict[str, tuple[ReflogEntry, ...]] | None, timeout: float
+    ) -> frozenset[str]:
+        """The branch's reflog commits that keep its grace (:func:`grace_keeping_shas`)."""
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", timeout=timeout)
+        if tip.returncode != 0:
+            # No readable tip: every commit entry keeps the grace, so the branch is held.
+            return frozenset(entry.sha for entry in (reflogs or {}).get(name, ()) if entry.sha)
+        return grace_keeping_shas(repo, reflogs, {name: tip.stdout.strip()}, timeout=timeout)
 
     return LivenessSources(
         process_cwds=default_process_cwds,

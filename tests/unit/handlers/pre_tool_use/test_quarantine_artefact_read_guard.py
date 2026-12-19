@@ -1097,3 +1097,117 @@ class TestAPlacementThatCannotFinishDenies:
         payload = _hook_input(tool, tool_input, Path("/p"))
         assert handler.matches(payload) is True
         assert handler.handle(payload).decision == Decision.DENY
+
+
+class TestCodeModeReplScript:
+    """GitHub #913: a Code Mode script naming a DETAIL artefact is judged like a Read.
+
+    Code Mode's own file API reads with no PreToolUse:Read event; the daemon
+    sees only PreToolUse:REPL, with the script in ``tool_input.code``. The
+    script's text cannot tell a read from the quarantine subagent writing its
+    own artefact, so the check holds the boundary where it matters: the main
+    thread. A subagent's script is left to its own Read/Bash checks.
+    """
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "await file('/p/topic-opus-security-DETAIL.md').text()",
+            'const d = await file("reports/x-opus-security-DETAIL.md").text();',
+            "const t = `${dir}/topic-opus-security-DETAIL.md`;\nawait file(t).text()",
+        ],
+    )
+    def test_a_main_thread_script_naming_a_detail_artefact_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, code: str
+    ) -> None:
+        payload = _hook_input(ToolName.REPL, {"code": code}, Path("/p"))
+
+        assert handler.matches(payload) is True
+        result = handler.handle(payload)
+        assert result.decision == Decision.DENY
+        assert "Code Mode" in (result.reason or "")
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "await file('/p/topic-opus-security-SUMMARY.md').text()",
+            "const a = await $`echo hello`.text();",
+            "",
+        ],
+    )
+    def test_a_script_naming_no_detail_artefact_is_allowed(
+        self, handler: QuarantineArtefactReadGuardHandler, code: str
+    ) -> None:
+        payload = _hook_input(ToolName.REPL, {"code": code}, Path("/p"))
+
+        assert handler.matches(payload) is False
+
+    def test_a_subagent_script_writing_its_artefact_is_allowed(
+        self, handler: QuarantineArtefactReadGuardHandler
+    ) -> None:
+        payload = _hook_input(
+            ToolName.REPL,
+            {"code": "await write('/p/topic-opus-security-DETAIL.md', body)"},
+            Path("/p"),
+        )
+        payload["agent_id"] = "a0123456789abcdef"
+
+        assert handler.matches(payload) is False
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "await file('/p/topic-opus-security-DETAIL.md').text()",
+            "await file('/p/topic-opus-security-DETAIL.md').json()",
+            "require('fs').readFileSync('/p/topic-opus-security-DETAIL.md', 'utf8')",
+            "await file(`${dir}/topic-opus-security-DETAIL.md`).lines()",
+        ],
+    )
+    def test_a_subagent_script_reading_a_detail_artefact_is_denied(
+        self, handler: QuarantineArtefactReadGuardHandler, code: str
+    ) -> None:
+        """PR #924 review: parity with Read and `cat`, which a subagent is denied too."""
+        payload = _hook_input(ToolName.REPL, {"code": code}, Path("/p"))
+        payload["agent_id"] = "a0123456789abcdef"
+
+        assert handler.matches(payload) is True
+        assert handler.handle(payload).decision == Decision.DENY
+
+    def test_a_main_thread_inner_bash_call_is_left_to_the_bash_route(
+        self, handler: QuarantineArtefactReadGuardHandler
+    ) -> None:
+        """The inner call fires its own PreToolUse:Bash, judged there."""
+        payload = _hook_input(
+            ToolName.REPL,
+            {"code": "await $`git add /p/topic-opus-security-DETAIL.md`"},
+            Path("/p"),
+        )
+
+        assert handler.matches(payload) is False
+
+    def test_an_escaped_name_is_decoded_before_the_scan(
+        self, handler: QuarantineArtefactReadGuardHandler
+    ) -> None:
+        payload = _hook_input(
+            ToolName.REPL,
+            {"code": "const d = 'topic-opus-security\\x2dDETAIL.md';"},
+            Path("/p"),
+        )
+
+        assert handler.matches(payload) is True
+
+    @pytest.mark.parametrize("code", [None, 7, ["topic-opus-security-DETAIL.md"]])
+    def test_a_script_field_that_is_not_text_is_not_judged(
+        self, handler: QuarantineArtefactReadGuardHandler, code: object
+    ) -> None:
+        payload = _hook_input(ToolName.REPL, {"code": code}, Path("/p"))
+
+        assert handler.matches(payload) is False
+
+    def test_the_guidance_says_a_computed_path_is_not_judged(
+        self, handler: QuarantineArtefactReadGuardHandler
+    ) -> None:
+        guidance = handler.get_claude_md() or ""
+
+        assert "REPL" in guidance
+        assert "run time" in guidance

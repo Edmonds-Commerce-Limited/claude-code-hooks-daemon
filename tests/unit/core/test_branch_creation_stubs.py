@@ -139,13 +139,27 @@ class TestStubsStayCountedOnDoubt:
         assert _STUB in _open(repo)
 
     def test_a_stub_made_from_a_remote_ref_then_advanced_is_open(self, repo: Path) -> None:
+        """Advanced to a tip only the LOCAL line holds: no pushed line proves it, so open."""
+        _git(repo, "update-ref", "refs/remotes/origin/release/1", "release/1~1")
+        _git(repo, "switch", "-q", "-c", _STUB, "origin/release/1")
+        _git(repo, "merge", "-q", "--ff-only", "release/1")
+        _git(repo, "switch", "-q", "main")
+        age_branch_reflog(repo, _STUB, hours=25)
+        assert _STUB in _open(repo)
+
+    def test_a_branch_advanced_onto_the_pushed_line_tip_is_finished(self, repo: Path) -> None:
+        """Past the unstarted grace, a branch whose tip a pushed line holds is merged work.
+
+        It holds no commit the pushed line lacks, exactly as a branch at the default's
+        tip past the grace is merged (owner ruling Q33: a line merge finishes a branch).
+        """
         _git(repo, "update-ref", "refs/remotes/origin/release/1", "release/1~1")
         _git(repo, "switch", "-q", "-c", _STUB, "origin/release/1")
         _git(repo, "update-ref", "refs/remotes/origin/release/1", "release/1")
         _git(repo, "merge", "-q", "--ff-only", "origin/release/1")
         _git(repo, "switch", "-q", "main")
         age_branch_reflog(repo, _STUB, hours=25)
-        assert _STUB in _open(repo)
+        assert _STUB not in _open(repo)
 
     def test_a_failed_reflog_read_keeps_the_stub_open(self, repo: Path) -> None:
         _stub_at(repo, "release/1~1")

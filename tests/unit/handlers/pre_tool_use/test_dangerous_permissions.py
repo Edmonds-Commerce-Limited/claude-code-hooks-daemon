@@ -95,13 +95,13 @@ class TestDangerousPermissionsHandler:
         assert handler.matches(hook_input) is True
 
     # matches() - Edge cases
-    def test_matches_chmod_777_at_end(self, handler):
-        """Should match when 777 appears at end."""
+    def test_a_777_after_the_mode_operand_is_not_a_mode(self, handler):
+        """GitHub #791: chmod reads its first operand as the mode, so this is `invalid mode: file.txt`."""
         hook_input = {
             "tool_name": "Bash",
             "tool_input": {"command": "chmod file.txt 777"},
         }
-        assert handler.matches(hook_input) is True
+        assert handler.matches(hook_input) is False
 
     def test_matches_chmod_with_verbose_flag(self, handler):
         """Should match with -v flag."""
