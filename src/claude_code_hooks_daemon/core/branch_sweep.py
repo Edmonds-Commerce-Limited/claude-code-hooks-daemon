@@ -252,6 +252,7 @@ class SweepGroups:
     bot_owned: tuple[BranchRecord, ...] = ()
     foreign: tuple[BranchRecord, ...] = ()
     blocked: tuple[BranchRecord, ...] = ()
+    rescued: tuple[BranchRecord, ...] = ()
 
 
 def _group_name(record: BranchRecord) -> str:
@@ -275,6 +276,8 @@ def _group_name(record: BranchRecord) -> str:
         return "parked"
     if state == BranchState.BLOCKED:
         return "blocked"
+    if state == BranchState.RESCUED:
+        return "rescued"
     if state == BranchState.LIVE:
         return "live"
     return "unclassified"
@@ -302,6 +305,7 @@ def group_records(inventory: BranchInventory) -> SweepGroups:
         bot_owned=take("bot-owned"),
         foreign=take("foreign"),
         blocked=take("blocked"),
+        rescued=take("rescued"),
     )
 
 
@@ -879,6 +883,11 @@ def render_report(
         "Blocked (waiting on a checkable blocker; in no capped pool, no park clock; open work "
         "again when it resolves):",
         [f"{_work_line(r)}, blocked on {r.blocked_on}" for r in groups.blocked],
+    )
+    out += _section(
+        "Rescued (existing work put under a ref; in no pool until its first new commit or "
+        f"branches.rescue.max_age_hours, {config.rescue.max_age_hours}h; land it before then):",
+        [_work_line(r) for r in groups.rescued],
     )
     out += _section(
         "Not yet classified:",

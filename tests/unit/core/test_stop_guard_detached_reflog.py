@@ -147,7 +147,7 @@ class TestWhatCannotBeCheckedIsSaid:
         self, detached: tuple[Path, Path, str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo, tree, _lost = detached
-        monkeypatch.setattr(branch_stop_guard, "unheld_reflog_commit", lambda _run: None)
+        monkeypatch.setattr(branch_stop_guard, "unheld_reflog_commit", lambda _run, **_kw: None)
         assert _findings(repo) == []
         unchecked = _findings(repo, check=StopCheck.DETACHED_UNCHECKED)
         assert len(unchecked) == 1
@@ -164,7 +164,9 @@ class TestWhatCannotBeCheckedIsSaid:
                 return True
 
         spent = cast("branch_stop_guard._Budget", Spent())
-        found, finished = branch_stop_guard._detached_reflog_findings(tmp_git_repo, spent)
+        found, finished = branch_stop_guard._detached_reflog_findings(
+            tmp_git_repo, spent, BranchesConfig()
+        )
         assert found == ()
         assert finished is False
 

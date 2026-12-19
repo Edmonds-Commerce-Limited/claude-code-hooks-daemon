@@ -55,6 +55,8 @@ LockReader = Callable[[Path], bool]
 
 #: Reflog commits handed to one ``rev-list`` (40-64 bytes each, far below the argument limit).
 _REFLOG_BATCH: Final[int] = 500
+#: Unheld reflog commits compared by patch before the next one is reported unread.
+_PATCH_COMPARISONS: Final[int] = 50
 
 _HEADS: Final[str] = "refs/heads/"
 _REMOTES: Final[str] = "refs/remotes/"
@@ -72,13 +74,14 @@ UNREADABLE_HOLD: Final[str] = "could not be checked for release ({what} failed):
 UNHELD_HEAD_HOLD: Final[str] = (
     "is detached at {sha}, which no ref holds (a ref private to the worktree, such as "
     "refs/worktree/* or refs/bisect/*, is deleted with it), so removing it would lose that commit: "
-    "run `git branch <name> {sha}` in it so a ref holds it, and the scratch sweep then "
-    "releases it"
+    "run `git branch <name> {sha}` in it so a ref holds it (the branch guard admits that as "
+    "a rescue, whatever the pools hold), and the scratch sweep then releases it"
 )
 REFLOG_HOLD: Final[str] = (
     "has commits only its own HEAD reflog holds (first {sha}), and the reflog is deleted "
-    "with its record: run `git branch <name> {sha}` in it so a ref holds them, and the "
-    "scratch sweep then releases it"
+    "with its record: run `git branch <name> {sha}` in it so a ref holds them (the branch "
+    "guard admits that as a rescue, whatever the pools hold), and the scratch sweep then "
+    "releases it"
 )
 LOCKED_HOLD: Final[str] = (
     "is locked by git (`git worktree lock`): run `git worktree unlock` on it and the "
@@ -104,16 +107,75 @@ POINTER_HOLD: Final[str] = (
 )
 
 
-def unheld_reflog_commit(run: ReflogGit) -> str | None:
+def unheld_reflog_commit(run: ReflogGit, landed_on: Sequence[str] = ()) -> str | None:
     """The newest commit only the worktree's HEAD reflog holds, "" when none, None if unreadable.
 
     The reflog is deleted with the worktree's record, so such a commit goes with it. The
     scratch sweep's release and ``worktree-reap`` (#677) both ask this one question.
+
+    ``landed_on`` are refs (the default branch, declared integration lines) whose patches
+    count as saved work: a commit patch-equivalent to one on any of them is not reported
+    (#832). A commit whose patch cannot be compared is reported, never assumed saved.
     """
-    return _reflog_scan(run)[0]
+    return _reflog_scan(run, landed_on=landed_on)[0]
 
 
-def _reflog_scan(run: ReflogGit, not_holders: Sequence[str] = ()) -> tuple[str | None, str]:
+def unlanded_commits(
+    run: ReflogGit, tip: str, candidates: Sequence[str], targets: Sequence[str]
+) -> list[str] | None:
+    """The ``candidates`` of ``tip`` whose patch no ref in ``targets`` carries; None if unread.
+
+    Patch-equivalence is git's own (``log --cherry-pick``: patch-ids from the merge-base),
+    so a cherry-pick or a rebase of the same change counts as landed. A merge commit has
+    no patch to compare and is never landed. With no ``targets`` nothing is landed.
+    """
+    if not candidates or not targets:
+        return list(candidates)
+    merges = run("rev-list", "--no-walk", "--merges", *candidates)
+    if merges.returncode != 0:
+        return None
+    unlanded = set(candidates)
+    for target in targets:
+        listed = run(
+            "log",
+            "--cherry-pick",
+            "--right-only",
+            "--no-merges",
+            "--format=%H",
+            f"{target}...{tip}",
+        )
+        if listed.returncode != 0:
+            return None
+        unlanded &= set(listed.stdout.split()) | set(merges.stdout.split())
+    return [sha for sha in candidates if sha in unlanded]
+
+
+def _first_unlanded(run: ReflogGit, lost: Sequence[str], landed_on: Sequence[str]) -> str | None:
+    """The first of ``lost`` (newest first) no ``landed_on`` ref carries; "" when all are landed.
+
+    None when a comparison could not be read. The comparison is ONE :func:`unlanded_commits`
+    call over the newest commit's history, so its cost does not grow with ``lost``. A
+    commit outside that history's first ``_PATCH_COMPARISONS``, or one the walk does not
+    reach, is reported, never assumed saved.
+    """
+    if not landed_on:
+        return lost[0]
+    newest = lost[0]
+    walked = run("rev-list", f"--max-count={_PATCH_COMPARISONS}", newest)
+    if walked.returncode != 0:
+        return None
+    reachable = set(walked.stdout.split())
+    chain = [sha for sha in lost if sha in reachable]
+    unlanded = unlanded_commits(run, newest, chain, landed_on)
+    if unlanded is None:
+        return None
+    at_risk = set(unlanded) | {sha for sha in lost if sha not in reachable}
+    return next((sha for sha in lost if sha in at_risk), "")
+
+
+def _reflog_scan(
+    run: ReflogGit, not_holders: Sequence[str] = (), landed_on: Sequence[str] = ()
+) -> tuple[str | None, str]:
     """:func:`unheld_reflog_commit`'s answer, and which read failed when it is None.
 
     ``not_holders`` are full ref names that do not count as holders.
@@ -131,7 +193,11 @@ def _reflog_scan(run: ReflogGit, not_holders: Sequence[str] = ()) -> tuple[str |
         if lost is None:
             return None, "rev-list of the HEAD reflog"
         if lost:
-            return lost[0], ""
+            found = _first_unlanded(run, lost, landed_on)
+            if found is None:
+                return None, "patch comparison of the HEAD reflog"
+            if found:
+                return found, ""
     return "", ""
 
 

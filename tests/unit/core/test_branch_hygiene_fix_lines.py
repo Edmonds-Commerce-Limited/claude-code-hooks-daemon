@@ -89,6 +89,7 @@ _PUSH_CHECKS = frozenset({"a push", "push wording"})
 _NO_ROW_NEEDED = {
     RuleID.BRANCH_SINGLE_BRANCH_MODE: "refuses a branch creation; the fix is commit on the default",
     RuleID.BRANCH_REJECT_DISPATCH: "gates a reviewer dispatch, not a branch's loss or publication",
+    RuleID.BRANCH_RESCUE_CAP: "refuses a staged-only rescue creation past the cap; the fix is land or vote",
 }
 
 

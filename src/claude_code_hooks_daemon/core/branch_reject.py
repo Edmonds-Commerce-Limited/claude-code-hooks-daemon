@@ -112,6 +112,8 @@ SCHEMA_VERSION = 1
 
 #: The ``outcome`` of a ledger line recording that git refused an appended removal.
 OUTCOME_GIT_REFUSED = "git-refused"
+#: The ``outcome`` of a ledger line recording a rescue creation (#821): no removal, no verdict.
+OUTCOME_RESCUED = "rescued"
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -3355,7 +3357,61 @@ class LedgerRefusal:
         )
 
 
-LedgerEntry = LedgerLine | LedgerRefusal
+@dataclass(frozen=True)
+class LedgerRescue:
+    """A branch created as a rescue, with the machine proof that admitted it (#821).
+
+    It removes nothing and consumes no verdict: the ledger is the audit trail, so a
+    rescue used to get past a pool is visible beside the removals.
+    """
+
+    branch: str
+    tip: str
+    kind: str
+    proof: str
+    rescued_at: float
+
+    @property
+    def verdict_ids(self) -> tuple[str, ...]:
+        """A rescue consumes no verdict."""
+        return ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA_VERSION,
+            "outcome": OUTCOME_RESCUED,
+            "branch": self.branch,
+            "tip": self.tip,
+            "kind": self.kind,
+            "proof": self.proof,
+            "rescued_at": self.rescued_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> LedgerRescue:
+        _schema(data)
+        return cls(
+            branch=_str(data, "branch"),
+            tip=_str(data, "tip"),
+            kind=_str(data, "kind"),
+            proof=_str(data, "proof"),
+            rescued_at=_float(data, "rescued_at"),
+        )
+
+
+LedgerEntry = LedgerLine | LedgerRefusal | LedgerRescue
+
+
+def append_rescue(path: Path, rescue: LedgerRescue) -> None:
+    """Append a ``rescued`` line with a single ``O_APPEND`` write, then fsync."""
+    _append_payload(path, rescue.to_dict())
+
+
+def _entry_from(data: Mapping[str, Any]) -> LedgerEntry:
+    """The ledger entry one JSON object stands for, by its ``outcome``."""
+    if data.get("outcome") == OUTCOME_RESCUED:
+        return LedgerRescue.from_dict(data)
+    return LedgerRefusal.from_dict(data) if "outcome" in data else LedgerLine.from_dict(data)
 
 
 def _checkout_root(path: Path) -> Path | None:
@@ -3478,9 +3534,7 @@ def ledger_entries_from_text(text: str, source: str) -> list[LedgerEntry]:
         if not isinstance(data, dict):
             raise RejectError(f"{source} line {number} is not a JSON object")
         try:
-            entry: LedgerEntry = (
-                LedgerRefusal.from_dict(data) if "outcome" in data else LedgerLine.from_dict(data)
-            )
+            entry = _entry_from(data)
         except RejectError as exc:
             raise RejectError(f"{source} line {number}: {exc}") from exc
         entries.append(entry)

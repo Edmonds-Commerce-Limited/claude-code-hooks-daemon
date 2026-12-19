@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import shlex
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -56,10 +56,14 @@ from claude_code_hooks_daemon.core.branch_records import (
     touched_by_session,
 )
 from claude_code_hooks_daemon.core.branch_reflog import never_worked, parse_reflog, reflog_args
+from claude_code_hooks_daemon.core.branch_rescue import landing_targets
 from claude_code_hooks_daemon.core.branch_sweep import open_work_count
 from claude_code_hooks_daemon.core.claude_md_injector import outside_generated_block
 from claude_code_hooks_daemon.core.ephemeral_branches import expired_unlanded, is_ephemeral
-from claude_code_hooks_daemon.core.scratch_worktree_release import unheld_reflog_commit
+from claude_code_hooks_daemon.core.scratch_worktree_release import (
+    unheld_reflog_commit,
+    unlanded_commits,
+)
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -749,7 +753,7 @@ def judge_stop(
     )
     findings.extend(_meta_findings(repo, clock))
     if agent_id is None:
-        detached, finished = _detached_reflog_findings(repo, clock)
+        detached, finished = _detached_reflog_findings(repo, clock, config)
         findings.extend(detached)
         incomplete = incomplete or not finished
     return StopJudgement(
@@ -830,7 +834,9 @@ def _meta_findings(repo: Path, budget: _Budget) -> tuple[StopFinding, ...]:
     return tuple(findings)
 
 
-def _detached_reflog_findings(repo: Path, budget: _Budget) -> tuple[tuple[StopFinding, ...], bool]:
+def _detached_reflog_findings(
+    repo: Path, budget: _Budget, config: BranchesConfig
+) -> tuple[tuple[StopFinding, ...], bool]:
     """Each linked detached worktree whose HEAD reflog alone holds a commit (#677).
 
     ``git worktree remove`` deletes that reflog, so the commit is one removal from
@@ -850,15 +856,19 @@ def _detached_reflog_findings(repo: Path, budget: _Budget) -> tuple[tuple[StopFi
         return (_unchecked_finding(repo, ("the worktree list",)),), True
     findings: list[StopFinding] = []
     unchecked: list[str] = []
+    # A commit whose patch the default branch or a declared line already carries is saved
+    # work, not a loss (#832); no readable target means nothing is compared, so it is flagged.
+    landed_on = landing_targets(repo, config) or []
     for record in parse_worktree_porcelain(listing.stdout)[1:]:
         if record.branch is not None or record.bare:
             continue
         if record.prunable:
-            lost = _recorded_head_commit(repo, record.head, budget)
+            lost = _recorded_head_commit(repo, record.head, budget, landed_on)
             where = repo.resolve()
         elif record.path.is_dir():
             lost = unheld_reflog_commit(
-                lambda *argv, at=record.path: budget.git(at, *argv) or _Unanswered()
+                lambda *argv, at=record.path: budget.git(at, *argv) or _Unanswered(),
+                landed_on=landed_on,
             )
             where = record.path.resolve()
         else:
@@ -884,7 +894,10 @@ def _detached_reflog_findings(repo: Path, budget: _Budget) -> tuple[tuple[StopFi
                 commands=(keep,),
                 advisory=True,
                 worktree=where,
-                note=f"commit {lost[:12]} is held only by {held_by}: run `{keep}` so a ref holds it",
+                note=(
+                    f"commit {lost[:12]} is held only by {held_by}: run `{keep}` so a ref holds "
+                    "it (the branch guard admits that as a rescue, whatever the pools hold)"
+                ),
             )
         )
     if unchecked:
@@ -892,12 +905,15 @@ def _detached_reflog_findings(repo: Path, budget: _Budget) -> tuple[tuple[StopFi
     return tuple(findings), True
 
 
-def _recorded_head_commit(repo: Path, head: str | None, budget: _Budget) -> str | None:
+def _recorded_head_commit(
+    repo: Path, head: str | None, budget: _Budget, landed_on: Sequence[str] = ()
+) -> str | None:
     """The prunable worktree's recorded HEAD when no shared ref holds it; None if unreadable.
 
     The worktree's directory is gone, so git cannot be run inside it, and its HEAD
     still counts in ``--all``: the question is asked of the refs alone, from the
     repository. A per-worktree ref (bisect, rewritten) holds nothing past a prune.
+    A head whose patch a ``landed_on`` ref already carries is saved work (#832).
     """
     if not head:
         return None
@@ -909,7 +925,14 @@ def _recorded_head_commit(repo: Path, head: str | None, budget: _Budget) -> str 
         for ref in result.stdout.split()
         if not ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/"))
     ]
-    return "" if shared else head
+    if shared:
+        return ""
+    unlanded = unlanded_commits(
+        lambda *argv: budget.git(repo, *argv) or _Unanswered(), head, [head], landed_on
+    )
+    if unlanded is None:
+        return None
+    return head if unlanded else ""
 
 
 def _unchecked_finding(repo: Path, what: tuple[str, ...]) -> StopFinding:

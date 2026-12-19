@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core import scratch_worktree_release
 from claude_code_hooks_daemon.core.conceded_removals import CONCEDED_TIER, conceded_removal_fn
 from claude_code_hooks_daemon.core.merged_worktree_disposal import default_merged_proof
 from claude_code_hooks_daemon.core.worktree_reaping import (
@@ -174,6 +175,63 @@ class TestTheReflogIsHeldToTheSameRule:
         state = _state(repo)
 
         assert reap_refusal_reason(state) is not None
+        assert _reap(repo, state).removed is False
+        assert worktree.exists()
+
+
+def _reflog_landed_beyond_the_judged_tip(repo: Path) -> tuple[Path, str]:
+    """A reflog holding ``first`` then ``second``; ``second``'s patch alone is on main.
+
+    Returns the worktree and ``first``. Neither proof covers both commits on its own:
+    the patch check saves only ``second``, and a removal judged at ``first`` covers only
+    ``first``.
+    """
+    worktree = repo / "untracked" / "worktrees" / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(worktree), "main")
+    for name in ("a", "b"):
+        (worktree / name).write_text(f"{name}\n", encoding="utf-8")
+        _git(worktree, "add", name)
+        _git(worktree, "commit", "-qm", name)
+    first = _git(worktree, "rev-parse", "HEAD~1")
+    second = _git(worktree, "rev-parse", "HEAD")
+    _git(worktree, "checkout", "-q", "--detach", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated work on main")
+    _git(repo, "cherry-pick", second)
+    return worktree, first
+
+
+class TestThePatchCheckAndTheConcededRemovalCombine:
+    """#821 meets #696: each proof clears the commits it covers, together all of them."""
+
+    def test_a_landed_patch_and_a_conceded_removal_clear_the_verdict(self, repo: Path) -> None:
+        worktree, first = _reflog_landed_beyond_the_judged_tip(repo)
+        _record_removal(repo, "feat", first)
+
+        state = _state(repo)
+
+        assert state.reflog_unheld == ""
+        assert reap_refusal_reason(state) is None
+        # The last check before the removal counts a conceded removal but not a landed
+        # patch yet, so it still keeps the worktree: the safe side. GitHub #832 gives every
+        # check one predicate, and this then becomes a removal.
+        outcome = _reap(repo, state)
+        assert outcome.removed is False
+        assert "held only by its own record" in outcome.detail
+        assert worktree.exists()
+
+    def test_a_patch_comparison_that_fails_keeps_it(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        worktree, first = _reflog_landed_beyond_the_judged_tip(repo)
+        _record_removal(repo, "feat", first)
+        monkeypatch.setattr(scratch_worktree_release, "unlanded_commits", lambda *_a, **_k: None)
+
+        state = _state(repo)
+
+        assert state.reflog_unheld is None
+        reason = reap_refusal_reason(state)
+        assert reason is not None
+        assert "HEAD reflog could not be read" in reason
         assert _reap(repo, state).removed is False
         assert worktree.exists()
 
