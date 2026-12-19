@@ -966,11 +966,31 @@ class TestARefusedRequestBesideAnAuthorisingLineRefuses:
             "/release major\n/release majro",
             "/release major\n/release \N{THINKING FACE}",
             "/release minor\n/release auto :)",
+            "/release patch\n/release 3.0.0,",
+            "/release patch\n/release 3.0.0!",
+            "/release major\n/release v1.2.3",
+            "/release major\n/release V1.2.3",
+            "/release major\n/release 1.2.3x",
+            "/release major\n/release 2.0.0-rc1",
+            "/release patch\n/release accept wip",
+            "/release patch\n/release hot fix",
+            "/release minor\n/release major,",
         ],
     )
     def test_a_refused_request_beside_an_authorising_line_refuses(self, text: str) -> None:
         with pytest.raises(ReleaseAuthoriseError, match="asks for a release but was refused"):
             parse_release_args(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "/release the next minor once it lands\n/release minor",
+            "/release notes look good\n/release patch",
+            "/release when ready, thanks\n/release patch",
+        ],
+    )
+    def test_prose_first_words_stay_commentary(self, text: str) -> None:
+        assert parse_release_args(text) in (["minor"], ["patch"])
 
     def test_a_prose_release_line_is_still_commentary(self) -> None:
         assert parse_release_args("/release the next minor once it lands\n/release minor") == [
