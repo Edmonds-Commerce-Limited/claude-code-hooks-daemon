@@ -117,8 +117,81 @@ def test_the_section_stays_inside_its_bound_and_counts_what_it_leaves_out() -> N
     start = prompt.index("Earlier reviews judged this work worth keeping")
     end = prompt.index("A concede verdict must answer")
     assert end - start <= EARLIER_REVIEWS_MAX_CHARS
-    assert "more reason" in prompt
-    assert "keep record" in prompt
+    assert "more earlier keep reason" in prompt
+    assert "Doubt means keep: do not concede" in prompt
+
+
+def _section(prompt: str) -> str:
+    start = prompt.index("Earlier reviews judged this work worth keeping")
+    return prompt[start : prompt.index("A concede verdict must answer")]
+
+
+def test_one_large_review_still_quotes_reasons_up_to_the_bound() -> None:
+    big = KeepRecord(
+        verdict_id="b" * 32,
+        branch="big",
+        tip="b" * 40,
+        commits=("b" * 40,),
+        reasons=tuple(f"reason {index:02d} " + "y" * 190 for index in range(20)),
+        recorded_at=NOW - 60,
+    )
+    prompt = _prompt([big])
+    section = _section(prompt)
+    quoted = [index for index in range(20) if f"reason {index:02d} " in section]
+    assert len(quoted) >= 10
+    assert big.verdict_id in section
+    assert len(section) <= EARLIER_REVIEWS_MAX_CHARS
+    assert f"{20 - len(quoted)} more earlier keep reason" in section
+    assert "Doubt means keep" in section
+
+
+def test_a_long_reason_is_clipped_not_dropped() -> None:
+    keep = KeepRecord(
+        verdict_id="c" * 32,
+        branch="long",
+        tip="c" * 40,
+        commits=("c" * 40,),
+        reasons=("start of a very long reason " + "z" * 5000,),
+        recorded_at=NOW - 60,
+    )
+    section = _section(_prompt([keep]))
+    assert "start of a very long reason" in section
+    assert "(clipped)" in section
+    assert len(section) <= EARLIER_REVIEWS_MAX_CHARS
+
+
+def test_past_the_bound_the_newest_reviews_are_kept_and_every_omitted_one_named() -> None:
+    many = [
+        KeepRecord(
+            verdict_id=f"{index:02d}" + "d" * 30,
+            branch=f"layer-{index}",
+            tip=f"{index:02d}" * 20,
+            commits=(f"{index:02d}" * 20,),
+            reasons=(f"reason {index} " + "x" * 400,),
+            recorded_at=NOW - 60 * (12 - index),
+        )
+        for index in range(12)
+    ]
+    section = _section(_prompt(many))
+    assert len(section) <= EARLIER_REVIEWS_MAX_CHARS
+    assert f"reason 11 {'x' * 10}" in section
+    for keep in many:
+        assert keep.verdict_id in section, keep.verdict_id
+
+
+def test_long_branch_names_keep_the_section_inside_its_bound() -> None:
+    many = [
+        KeepRecord(
+            verdict_id=f"{index:02d}" + "e" * 30,
+            branch="feature/" + "n" * 200 + str(index),
+            tip=f"{index:02d}" * 20,
+            commits=(f"{index:02d}" * 20,),
+            reasons=(f"reason {index}",),
+            recorded_at=NOW - 60 * (40 - index),
+        )
+        for index in range(40)
+    ]
+    assert len(_section(_prompt(many))) <= EARLIER_REVIEWS_MAX_CHARS
 
 
 def test_no_earlier_section_on_a_first_review() -> None:

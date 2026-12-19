@@ -2769,8 +2769,21 @@ def compose_prompt(
 
 #: The most characters the earlier-review section of a defender prompt may take (#880).
 EARLIER_REVIEWS_MAX_CHARS = 4000
-#: Room kept inside the bound for the line that counts the reasons left unquoted.
-_EARLIER_OMISSION_RESERVE = 240
+#: Room kept inside the bound for the line that counts and names what is left unquoted.
+_EARLIER_OMISSION_RESERVE = 600
+#: The longest one quoted reason may be; a longer one is clipped, never dropped.
+_EARLIER_REASON_MAX_CHARS = 500
+#: The longest a branch name may be in a review's reference line.
+_EARLIER_BRANCH_MAX_CHARS = 60
+#: The most omitted review ids named on the omission line.
+_EARLIER_OMITTED_IDS_SHOWN = 10
+_CLIPPED = " ...(clipped)"
+_ALL_QUOTED = ": its reasons are quoted above."
+_NOT_QUOTED = ": its reasons are not all quoted (see the count below)."
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - len(_CLIPPED)] + _CLIPPED
 
 
 def _earlier_review_lines(earlier: Sequence[KeepRecord]) -> list[str]:
@@ -2778,38 +2791,75 @@ def _earlier_review_lines(earlier: Sequence[KeepRecord]) -> list[str]:
 
     A stack's later branch shares the earlier commits, so every earlier keep is the same
     work and repeats the earlier reasons; quoting them per record grew each prompt by the
-    whole history. A review whose reasons are all quoted is listed by reference only. The
-    section stays within :data:`EARLIER_REVIEWS_MAX_CHARS`; reasons past it are counted and
-    pointed at their keep records, never silently dropped.
+    whole history. A reason belongs to the first review that gave it; a review whose
+    reasons are all quoted is listed by reference only.
+
+    The section stays within :data:`EARLIER_REVIEWS_MAX_CHARS`. The budget goes to the
+    newest reviews first, one reason at a time, each reason clipped to
+    :data:`_EARLIER_REASON_MAX_CHARS`. What does not fit is counted, its reviews named, and
+    stated as standing: the defender reads only git, so it could never follow a pointer,
+    and an unquoted reason must push towards keep, never towards a concede.
     """
-    lines = ["Earlier reviews judged this work worth keeping (each named once, each reason once):"]
-    used = len(lines[0])
-    budget = EARLIER_REVIEWS_MAX_CHARS - _EARLIER_OMISSION_RESERVE
+    intro = "Earlier reviews judged this work worth keeping (each named once, each reason once):"
+    ordered = sorted(earlier, key=lambda record: (record.recorded_at, record.verdict_id))
     seen: set[str] = set()
-    omitted_reasons = 0
-    omitted_reviews: list[str] = []
-    for keep in sorted(earlier, key=lambda record: (record.recorded_at, record.verdict_id)):
+    owned: list[tuple[KeepRecord, str, list[str]]] = []
+    for keep in ordered:
         fresh = [r for r in dict.fromkeys(keep.reasons) if r not in seen]
-        named = f"- review {keep.verdict_id} ({keep.branch} at {keep.tip[:12]}, "
-        named += f"{_date(keep.recorded_at)})"
-        header = named + (":" if fresh else ": its reasons are quoted above.")
-        quoted = [f"  - {reason}" for reason in fresh]
-        cost = sum(len(line) + 1 for line in [header, *quoted])
-        if omitted_reviews or used + cost > budget:
-            omitted_reasons += len(fresh)
-            omitted_reviews.append(keep.verdict_id)
-            seen.update(fresh)
-            continue
-        lines += [header, *quoted]
-        used += cost
         seen.update(fresh)
-    if omitted_reviews:
-        lines.append(
-            f"- {omitted_reasons} more reason(s) from {len(omitted_reviews)} later review(s), "
-            f"the newest {omitted_reviews[-1]}, are not quoted here: read each keep record, "
-            "named by its review id, in the branch-reject store's keeps directory."
-        )
+        branch = _clip(keep.branch, _EARLIER_BRANCH_MAX_CHARS)
+        named = f"- review {keep.verdict_id} ({branch} at {keep.tip[:12]}, "
+        named += f"{_date(keep.recorded_at)})"
+        owned.append((keep, named, fresh))
+    budget = EARLIER_REVIEWS_MAX_CHARS - _EARLIER_OMISSION_RESERVE - len(intro) - 1
+    used = 0
+    shown: dict[str, list[str]] = {}
+    omitted_reasons = 0
+    omitted_ids: list[str] = []
+    for keep, named, fresh in reversed(owned):
+        header_cost = len(named) + len(_NOT_QUOTED) + 1
+        if used + header_cost > budget:
+            omitted_reasons += len(fresh)
+            omitted_ids.append(keep.verdict_id)
+            continue
+        used += header_cost
+        quoted: list[str] = []
+        for reason in fresh:
+            line = f"  - {_clip(reason, _EARLIER_REASON_MAX_CHARS)}"
+            if used + len(line) + 1 > budget:
+                omitted_reasons += 1
+                continue
+            quoted.append(line)
+            used += len(line) + 1
+        shown[keep.verdict_id] = quoted
+    lines = [intro]
+    for keep, named, fresh in owned:
+        if keep.verdict_id not in shown:
+            continue
+        quoted = shown[keep.verdict_id]
+        if not fresh:
+            suffix = _ALL_QUOTED
+        elif len(quoted) < len(fresh):
+            suffix = _NOT_QUOTED
+        else:
+            suffix = ":"
+        lines += [named + suffix, *quoted]
+    if omitted_reasons or omitted_ids:
+        lines.append(_omission_line(omitted_reasons, list(reversed(omitted_ids))))
     return lines
+
+
+def _omission_line(reasons: int, review_ids: list[str]) -> str:
+    """The line that counts the earlier keep reasons the bound left out and names their reviews."""
+    text = (
+        f"- {reasons} more earlier keep reason(s) are not quoted "
+        f"(over the {EARLIER_REVIEWS_MAX_CHARS}-character bound)"
+    )
+    if review_ids:
+        named = ", ".join(review_ids[:_EARLIER_OMITTED_IDS_SHOWN])
+        more = len(review_ids) - _EARLIER_OMITTED_IDS_SHOWN
+        text += f"; reviews not shown: {named}" + (f" and {more} more" if more > 0 else "")
+    return text + ". Doubt means keep: do not concede an item one of them may cover."
 
 
 def _quotable(text: str) -> str:
