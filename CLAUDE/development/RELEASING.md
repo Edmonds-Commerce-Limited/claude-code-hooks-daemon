@@ -435,11 +435,16 @@ moved branch by itself, so an unannounced push is invisible to it.
 `scripts/upgrade.sh`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o untracked/scratch/upgrade.sh
+RC_DIR="$(.claude/hooks-daemon/bin/hooks-daemon scratch new rc-upgrade --purpose 'install rc/X.Y.Z')"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o "$RC_DIR/upgrade.sh"
 HOOKS_DAEMON_UNSAFE_TRACK_REF=rc/X.Y.Z \
 HOOKS_DAEMON_UNSAFE_TRACK_REF_BECAUSE="<why this seat needs the rc>" \
-  bash untracked/scratch/upgrade.sh --project-root "$PWD"
+  bash "$RC_DIR/upgrade.sh" --project-root "$PWD"
 ```
+
+`scratch new` prints the path of a fresh entry in the session's own scratch
+directory. The script is downloaded there, never to a fixed path that every
+seat on the machine would share.
 
 A full sha in `HOOKS_DAEMON_UNSAFE_TRACK_REF` pins an exact build. Session
 start flags the install as unreleased (`vA.B.C+rc-X.Y.Z.<sha>`). Only a seat
@@ -453,7 +458,9 @@ listing says "not checked", and a full-sha pin never moves. The push
 announcement above stays the primary signal.
 
 **Returning to stable:** run the script with `--release` and without the two
-variables: `bash untracked/scratch/upgrade.sh --project-root "$PWD" --release`.
+variables: `bash "$RC_DIR/upgrade.sh" --project-root "$PWD" --release`, with
+`RC_DIR` from a new `scratch new` entry and the script downloaded into it as
+above.
 It targets the release recorded before the RC (the latest tag when none was
 recorded) and clears the tracking record. A named tag still works:
 `... vX.Y.Z`.
@@ -1587,8 +1594,9 @@ Confirm the run passed and the release lists the five assets:
 gh run list --workflow release-assets.yml --branch vX.Y.Z --limit 1
 gh release view vX.Y.Z --json assets --jq '.assets[].name' \
   | grep -E '^(hooks-relay-|hooks-screen-)(x86_64|aarch64)-unknown-linux-musl$|^SHA256SUMS$'
-gh release download vX.Y.Z --pattern 'hooks-relay-aarch64-*' --dir untracked/scratch --clobber
-gh attestation verify untracked/scratch/hooks-relay-aarch64-unknown-linux-musl \
+ASSET_DIR="$(bin/hooks-daemon scratch new release-assets --purpose 'verify vX.Y.Z relay attestation')"
+gh release download vX.Y.Z --pattern 'hooks-relay-aarch64-*' --dir "$ASSET_DIR" --clobber
+gh attestation verify "$ASSET_DIR/hooks-relay-aarch64-unknown-linux-musl" \
   --repo Edmonds-Commerce-Limited/claude-code-hooks-daemon
 ```
 
@@ -1604,11 +1612,11 @@ asset as an advisory and never fails the install.
 # self-bootstrap stanza uses, and every script's published sha must match
 # its manifest entry. ABORT release if any curl fails or any sha mismatches.
 BASE="https://github.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/releases/latest/download"
-mkdir -p untracked/scratch
-curl -fsSL -o untracked/scratch/_check.txt "$BASE/bootstrap-checksums.txt"
+CHECK_DIR="$(bin/hooks-daemon scratch new release-checksums --purpose 'verify vX.Y.Z bootstrap checksums')"
+curl -fsSL -o "$CHECK_DIR/checksums.txt" "$BASE/bootstrap-checksums.txt"
 for script in upgrade.sh daemon-cli.sh health-check.sh init-handlers.sh; do
     PUBLISHED_SHA="$(curl -fsSL "$BASE/$script" | sha256sum | awk '{print $1}')"
-    MANIFEST_SHA="$(awk -v name="$script" '$2 == name {print $1; exit}' untracked/scratch/_check.txt)"
+    MANIFEST_SHA="$(awk -v name="$script" '$2 == name {print $1; exit}' "$CHECK_DIR/checksums.txt")"
     if [ -z "$MANIFEST_SHA" ]; then
         echo "ABORT: manifest has no entry for $script"; exit 1
     fi
