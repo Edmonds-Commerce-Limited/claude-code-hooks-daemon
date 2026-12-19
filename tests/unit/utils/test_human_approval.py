@@ -312,12 +312,36 @@ class TestParseVerifyAnswer:
             {"question": "None"},
             {"question": 7},
             {"headline": 7},
-            {"extra": "key"},
         ],
     )
     def test_off_contract_answer_is_unreadable(self, overrides: dict[str, Any]) -> None:
         answer = parse_verify_answer(fx.verify_answer(**overrides), CITE)
         assert answer == VerifyFailure(Refusal.ANSWER_UNREADABLE)
+
+    def test_a_newer_teamchat_answer_with_extra_keys_is_read(self) -> None:
+        # teamchat v0.1.25 adds these six keys to a verify record (#906); a
+        # record must not become unreadable because the contract grew.
+        newer = {
+            "fallback": None,
+            "link": "https://example.invalid/e",
+            "re": None,
+            "re_quote": None,
+            "thread": None,
+            "thread_quote": None,
+        }
+        line = parse_verify_answer(fx.verify_answer(**newer), CITE)
+        assert isinstance(line, VerifiedLine)
+
+    def test_an_extra_key_never_relaxes_the_bound_checks(self) -> None:
+        # The known keys are still all required and still bound: an extra key
+        # rides along with a peer sender, it does not make the peer a human.
+        with_extra = {"thread": None, "human": False}
+        answer = parse_verify_answer(fx.verify_answer(**with_extra), CITE)
+        assert answer == VerifyFailure(Refusal.NOT_HUMAN)
+        extra_without_kind = fx.verify_answer(thread=None, drop=("kind",))
+        assert parse_verify_answer(extra_without_kind, CITE) == VerifyFailure(
+            Refusal.ANSWER_UNREADABLE
+        )
 
     @pytest.mark.parametrize("key", sorted(fx.verify_document()))
     def test_a_missing_key_is_unreadable(self, key: str) -> None:
