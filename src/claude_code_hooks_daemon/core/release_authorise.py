@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess  # nosec B404 - argv only, never a shell
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -74,6 +75,8 @@ _SEPARATORS: Final = frozenset(".,;:!-\u2013\u2014")
 _VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 #: A version missing its patch number: the refusal suggests the `.0` release (N964).
 _PARTIAL_VERSION: Final = re.compile(r"^[0-9]+\.[0-9]+$")
+#: A word that starts like a dotted version ("1.2", "3.0.0,", "1.2.3x"), after normalising.
+_DOTTED_NUMBER: Final = re.compile(r"^\d+\.\d")
 #: Edits within which an unrecognised word is taken as a misspelt argument (N964).
 _NEAR_MISS_EDITS: Final = 2
 #: Bumps a hotfix may not take: invoke.sh refuses them, so the parser does too.
@@ -304,19 +307,49 @@ def _refuse_held_paste(text: str, line: str) -> None:
 def _asks_for_a_release(line: str) -> bool:
     """Whether a refused ``/release`` line still asks for a release, so it is not commentary.
 
-    It does when the word after ``/release`` is an argument, a near miss of one, or a
-    symbol standing where an argument goes. Only a line whose first word is prose
-    ("/release the next minor") is commentary.
+    It does when the word after ``/release`` is an argument, a near miss of one, a
+    version-shaped word ("3.0.0,", "v1.2.3", "1.2.3x", "=1.2.3"), a bare number alone
+    on the line ("/release 3"), a symbol standing where an argument goes, or the first
+    half of a mode split by a space ("accept wip"). A line whose first word is prose
+    ("/release the next minor"), or a number that starts a sentence ("/release 2 things
+    to note", "/release 3rd party"), is commentary.
     """
     words = line.split()[1:]
     if not words:
         return False
     first = words[0]
-    if first in _BUMPS or first in _MODES or first == _AUTO or _VERSION.match(first):
-        return True
     if not any(char.isalnum() for char in first):
         return True
-    word = first.lower()
+    word = _argument_core(first)
+    if _DOTTED_NUMBER.match(word) or (word.isdigit() and len(words) == 1):
+        return True
+    if _names_an_argument(word):
+        return True
+    return len(words) > 1 and _names_an_argument(f"{word}-{_argument_core(words[1])}")
+
+
+def _argument_core(word: str) -> str:
+    """``word`` NFKC-normalised and lower-cased, with no punctuation at either end and no ``v`` before a digit.
+
+    "3.0.0,", "=1.2.3", "v1.2.3" and full-width "\uff11.\uff12.\uff13" then read as the
+    versions they name, and "major," as "major".
+    """
+    normal = unicodedata.normalize("NFKC", word)
+    start, end = 0, len(normal)
+    while start < end and not normal[start].isalnum():
+        start += 1
+    while end > start and not normal[end - 1].isalnum():
+        end -= 1
+    core = normal[start:end].lower()
+    if core[:1] == "v" and core[1:2].isdigit():
+        return core[1:]
+    return core
+
+
+def _names_an_argument(word: str) -> bool:
+    """Whether ``word`` is a bump, a mode, "auto", or a near miss of one."""
+    if word in _BUMPS or word in _MODES or word == _AUTO or _VERSION.match(word):
+        return True
     return bool(_PARTIAL_VERSION.match(word)) or _nearest_argument(word) is not None
 
 
