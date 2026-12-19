@@ -73,6 +73,47 @@ DENIED = [
 ]
 
 
+_GLOB = "*." + _PLURAL + "*"
+
+BASH_ALLOWED = [
+    f"teamchat say --to someone <<'EOF'\nset gqaci.{_PLURAL}.local in config\nEOF",
+    f"echo gqaci.{_PLURAL}.local",
+    f"teamchat say --to someone <<'EOF'\nthe pattern is {_GLOB} here\nEOF",
+    f"git commit -q -m x && teamchat say --to someone <<'EOF'\nthe pattern is {_WORD} here\nEOF",
+]
+
+BASH_DENIED = [
+    f"cat ~/.{_WORD}",
+    f"cat {_GLOB}",
+]
+
+
+class TestBashMentionOfADottedIdentifier:
+    """Bash-tool route: recorded as regression tests for the same report."""
+
+    @pytest.mark.parametrize("command", BASH_ALLOWED)
+    def test_text_or_identifier_is_allowed(self, project: Project, command: str) -> None:
+        result = _run(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                "cwd": str(project.root),
+            }
+        )
+        assert result.decision == Decision.ALLOW
+
+    @pytest.mark.parametrize("command", BASH_DENIED)
+    def test_real_paths_still_deny(self, project: Project, command: str) -> None:
+        result = _run(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                "cwd": str(project.root),
+            }
+        )
+        assert result.decision == Decision.DENY
+
+
 class TestDottedIdentifierInSource:
     @pytest.mark.parametrize(("name", "text"), ALLOWED)
     def test_identifier_or_id_is_allowed_on_edit(
