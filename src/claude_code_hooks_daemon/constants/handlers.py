@@ -1658,6 +1658,15 @@ RETIRED_HANDLERS: dict[str, str] = {
     # user to know why. Surfaced by the manifest/registry guard added in
     # Plan 00237, not by hand: each was already documented as removed in a
     # config-changes manifest, and only the registry half was missing.
+    "thinking_mode": (
+        "removed in v3.31.0 — the status-line segment always showed the same "
+        "On state, because the daemon enforces always-thinking elsewhere. "
+        "Safe to delete this key from your config."
+    ),
+    "status_message": (
+        "removed in v3.44.0 — the standalone status-line handler was folded "
+        "into `supervisor_indicator`. Safe to delete this key from your config."
+    ),
     "eslint_disable": (
         "removed in v2.9.0 — replaced by the qa_suppression handler with a "
         "JavaScript/TypeScript strategy. Safe to delete this key from your "

@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.daemon.init_config import generate_config
 from claude_code_hooks_daemon.handlers.registry import iter_builtin_handler_classes
 from claude_code_hooks_daemon.install.config_cli import run_check_effective_handlers
 from claude_code_hooks_daemon.install.effective_handlers import (
+    _ADDED_IN_RELEASE,
     HandlerChange,
     effective_handler_changes,
     format_changes,
@@ -44,9 +45,6 @@ _V350_MISSING_BLOCKS: Final[frozenset[str]] = frozenset(
         "host_hostname",
     }
 )
-
-#: Introduced by v3.68.0, so it never ran under the old rule.
-_NEW_IN_V368: Final[str] = "plan_fact_check_feed"
 
 
 def _opt_in_keys() -> set[str]:
@@ -82,13 +80,70 @@ def _keys(changes: list[HandlerChange]) -> set[str]:
     return {change.config_key for change in changes}
 
 
+#: Opt-in handlers that did not exist at v3.67.0 (first release containing each).
+_ADDED_AFTER_V367: Final[frozenset[str]] = frozenset(
+    {
+        "plan_fact_check_feed",
+        "github_issue_assignment_guard",
+        "human_approval_check",
+        "long_running_command_guard",
+        "review_round_advisor",
+        "write_protected_paths",
+    }
+)
+
+
+class TestHandlersAddedAfterTheFromVersion:
+    """Issue #897: a handler the FROM version never shipped cannot 'stop'."""
+
+    def test_361_to_3805_never_restores_handlers_added_after_361(self) -> None:
+        changes = effective_handler_changes(_minimal(), "3.61.0", "3.80.5")
+
+        keys = _keys(changes)
+        for added_later in (
+            "github_issue_assignment_guard",
+            "human_approval_check",
+            "long_running_command_guard",
+            "review_round_advisor",
+            "subagent_full_qa_blocker",
+            "write_protected_paths",
+            "routine_qa_sweep",
+            "session_actions_directive",
+            "host_hostname",
+        ):
+            assert added_later not in keys
+        # A handler that did exist at 3.61.0 is still restored.
+        assert "lsp_enforcement" in keys
+        assert "goal_injection" in keys
+
+    def test_227_restores_only_handlers_that_existed_at_227(self) -> None:
+        keys = _keys(effective_handler_changes(_minimal(), "2.27.0", "3.80.5"))
+
+        assert keys == {"lsp_enforcement", "daemon_stats"}
+
+    def test_a_handler_is_restored_from_the_release_that_added_it(self) -> None:
+        before = _keys(effective_handler_changes(_minimal(), "3.66.9", "3.80.5"))
+        at = _keys(effective_handler_changes(_minimal(), "3.67.0", "3.80.5"))
+
+        assert "subagent_full_qa_blocker" not in before
+        assert "subagent_full_qa_blocker" in at
+
+    def test_every_opt_in_handler_has_a_recorded_introduction_release(self) -> None:
+        recorded = set(_ADDED_IN_RELEASE)
+
+        assert _opt_in_keys() <= recorded, (
+            "a new default-off handler must be recorded in _ADDED_IN_RELEASE, "
+            "or the upgrade restore will never keep it running"
+        )
+
+
 class TestEffectiveHandlerChanges:
     """The report for the three fixtures the plan names."""
 
     def test_minimal_config_loses_every_pre_existing_opt_in_handler(self) -> None:
         changes = effective_handler_changes(_minimal(), "3.67.0", "3.68.0")
 
-        assert _keys(changes) == _opt_in_keys() - {_NEW_IN_V368}
+        assert _keys(changes) == _opt_in_keys() - _ADDED_AFTER_V367
         assert {change.change for change in changes} == {"stops"}
 
     def test_v350_full_config_loses_exactly_its_eleven_missing_blocks(self) -> None:
@@ -177,7 +232,7 @@ class TestRunCheckEffectiveHandlers:
         result = run_check_effective_handlers("3.67.0", "3.68.0", path, "json")
 
         assert result["has_changes"] is True
-        assert {c["config_key"] for c in result["changes"]} == _opt_in_keys() - {_NEW_IN_V368}
+        assert {c["config_key"] for c in result["changes"]} == _opt_in_keys() - _ADDED_AFTER_V367
         assert "enabled: true" in result["restore_snippet"]
         json.dumps(result)
 

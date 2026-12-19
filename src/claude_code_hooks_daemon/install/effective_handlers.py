@@ -37,9 +37,37 @@ from claude_code_hooks_daemon.install.version_parse import parse_version_tuple
 #: declared ``default_enabled`` (Plan 00483 N55). Earlier releases enabled it.
 _ABSENT_BLOCK_DEFERS_SINCE: Final[tuple[int, ...]] = (3, 68, 0)
 
-#: Handlers that did not exist before that release. They never ran under the
-#: old rule, so they cannot "stop".
-_ADDED_WITH_DEFERRING_RULE: Final[frozenset[str]] = frozenset({"plan_fact_check_feed"})
+#: First release that shipped each opt-in (``default_enabled = False``) handler.
+#: A handler that did not exist at the FROM version never ran there under the
+#: old "absent block means enabled" rule, so it cannot "stop" and must never be
+#: restored (Issue #897). The FROM version's handler list is not available at
+#: upgrade time, so this is the record of it. A handler missing from the map is
+#: treated as added after any FROM version (never restored); a test requires
+#: every opt-in handler to be listed here.
+_ADDED_IN_RELEASE: Final[Mapping[str, tuple[int, ...]]] = {
+    "lsp_enforcement": (2, 18, 0),
+    "daemon_stats": (2, 3, 0),
+    "compaction_signal": (3, 33, 0),
+    "context_sidecar": (3, 33, 0),
+    "idle_housekeeping_advisory": (3, 40, 0),
+    "goal_injection": (3, 55, 0),
+    "skill_opportunity_detector": (3, 55, 0),
+    "flaggable_content_channel_guard": (3, 56, 0),
+    "flaggable_work_advisor": (3, 56, 0),
+    "quarantine_artefact_read_guard": (3, 56, 0),
+    "model_fallback_detector": (3, 56, 0),
+    "tool_disable_advisor": (3, 57, 0),
+    "routine_qa_sweep": (3, 65, 0),
+    "session_actions_directive": (3, 65, 0),
+    "host_hostname": (3, 65, 0),
+    "subagent_full_qa_blocker": (3, 67, 0),
+    "plan_fact_check_feed": (3, 68, 0),
+    "github_issue_assignment_guard": (3, 69, 0),
+    "review_round_advisor": (3, 70, 0),
+    "write_protected_paths": (3, 70, 0),
+    "long_running_command_guard": (3, 75, 0),
+    "human_approval_check": (3, 77, 0),
+}
 
 _HANDLERS_SECTION: Final[str] = "handlers"
 _ENABLED_KEY: Final[str] = "enabled"
@@ -105,10 +133,13 @@ def effective_handler_changes(
     old_defers = _absent_block_defers_to_default(from_version)
     new_defers = _absent_block_defers_to_default(to_version)
 
+    from_release = _version(from_version)
     changes: list[HandlerChange] = []
     for ref in iter_builtin_handler_classes():
-        if not old_defers and new_defers and ref.config_key in _ADDED_WITH_DEFERRING_RULE:
-            continue
+        if not old_defers and new_defers:
+            added_in = _ADDED_IN_RELEASE.get(ref.config_key)
+            if added_in is None or added_in > from_release:
+                continue
         event_block = _event_block(config, ref.event_dir)
         declared = ref.handler_cls.default_enabled
         # Tags are not passed: both sides apply the same tag gates, so they

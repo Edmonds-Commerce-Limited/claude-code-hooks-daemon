@@ -727,6 +727,24 @@ COMPAT_CHECK_PY
     export HOOKS_DAEMON_COMPAT_CHECK_DONE=1
 }
 
+# preserve_config_without_baseline() - Run the config merge when there is no
+# FROM-version default to diff against (Issue #896). The handler-key
+# relocations (for example `handlers.stop.hedging_language_detector` moving to
+# `pseudo_events.nitpick`) live in the merge and need no baseline: merging the
+# new default onto itself moves them and carries every customisation through.
+# Used by the "installed version unknown" branch of Step 10 and by the
+# idempotent "already at the target" path, neither of which has a baseline.
+preserve_config_without_baseline() {
+    if [ ! -f "$TARGET_CONFIG" ] || [ ! -f "$EXAMPLE_CONFIG" ]; then
+        return 0
+    fi
+    if preserve_config_for_upgrade "$VENV_PYTHON" "$PROJECT_ROOT" "$EXAMPLE_CONFIG" "$EXAMPLE_CONFIG"; then
+        print_success "Config key relocations applied (no previous version baseline)"
+    else
+        print_warning "Config merge had issues - run 'hooks-daemon check-config-migrations' and review the config manually"
+    fi
+}
+
 # run_effective_handler_restore() - Keep the opt-in handlers that ran before
 # this upgrade running after it (N360 / N445). `check-effective-handlers
 # --apply` writes `enabled: true` for each handler the new rules would switch
@@ -1219,6 +1237,10 @@ if [ "$ROLLBACK_REF" = "$TARGET_VERSION" ] || { [ -n "$TARGET_COMMIT" ] && [ "$T
     # restart below loads.
     run_effective_handler_restore
 
+    # Issue #896: a rerun is the documented recovery for an upgrade that skipped
+    # Step 10, so it applies the handler-key relocations too.
+    preserve_config_without_baseline
+
     # Plan 00099: clean up pre-v3.7.0 legacy venv on idempotent re-runs too.
     # The full upgrade path (Step 7) already does this, but multi-host projects
     # hit the fast path on every host after the first upgrade — so the legacy
@@ -1653,6 +1675,9 @@ elif [ ! -f "$TARGET_CONFIG" ] && [ -f "$NEW_DEFAULT_CONFIG" ]; then
     # No existing config - copy new default
     cp "$NEW_DEFAULT_CONFIG" "$TARGET_CONFIG"
     print_success "Installed new default config"
+elif [ -f "$TARGET_CONFIG" ] && [ -f "$NEW_DEFAULT_CONFIG" ] && venv_python_usable "$VENV_PYTHON"; then
+    # Issue #896: no FROM-version baseline, but the relocations need none.
+    preserve_config_without_baseline
 else
     print_info "Config preservation skipped (missing baseline or config)"
     if [ -n "$CONFIG_BACKUP" ]; then
