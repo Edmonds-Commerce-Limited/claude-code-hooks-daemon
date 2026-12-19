@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/statusline
-fetched_at: '2026-12-17T01:13:32.594554+00:00'
+fetched_at: '2026-12-19T06:28:55.094505+00:00'
 fidelity: converted
-source_sha256: 7b6067b36adbbff5b55ab955c46db2bc26d2f7081d091e745155e9b00320df7f
+source_sha256: 4a7bfc654fd044780aeafca029090d70338ca6ef59ac9aa61e0174769dd95edc
 licence: unreviewed
-stale_after: '2027-03-17'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 value_swaps:
 - kind: session-uuid
@@ -161,7 +161,7 @@ Claude Code runs your script with [JSON session data](#available-data) on stdin 
 
 ### When the status line updates
 
-Your script runs once when a session starts, including when you resume one. After that, it runs again on update triggers, for example:
+Your script runs once when a session starts, including when you resume one. After that, Claude Code runs it again on update triggers such as these:
 
 * A new assistant message arrives
 * `/compact` finishes
@@ -616,7 +616,7 @@ process.stdin.on('end', () => {
 
 ### Cost and duration tracking
 
-Track your session's API costs and elapsed time. The `cost.total_cost_usd` field accumulates the estimated cost of all API calls in the current session. The `cost.total_duration_ms` field measures the total time the session has been running, while `cost.total_api_duration_ms` tracks only the time spent waiting for API responses.
+Track your session's estimated cost and elapsed time with the `cost.total_cost_usd` and `cost.total_duration_ms` [fields](#available-data).
 
 Each script formats cost as currency and converts milliseconds to minutes and seconds:
 

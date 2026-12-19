@@ -231,6 +231,11 @@ _AUDITED_BLOCKING_ONLY_REASONS: dict[str, str] = {
         "session with no team seat must see no change; inside the handler a "
         "failure after arming is already the mode's refusal (deny under block)."
     ),
+    "seat_terminal_wait_guard": (
+        "GitHub #843: a workflow rule for a teamchat seat (no plan-mode dialog nobody "
+        "watches), not a data-loss guard. A chain-level crash or saturation must fail "
+        "OPEN, because a session with no team seat must see no change."
+    ),
     "plan_close_approval": "Approval workflow gate on closing a plan.",
     "plan_journal_guard": "Workflow integrity gate: only mkplan.bash --journal stamps a real timestamp.",
     "plan_number_helper": "Workflow integrity gate: prevents a plan-number collision, not a dangerous action.",

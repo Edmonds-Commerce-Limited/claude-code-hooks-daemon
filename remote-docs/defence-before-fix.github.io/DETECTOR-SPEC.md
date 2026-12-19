@@ -1,10 +1,10 @@
 ---
 source_url: https://defence-before-fix.github.io/DETECTOR-SPEC.html
-fetched_at: '2026-12-17T01:13:34.053079+00:00'
+fetched_at: '2026-12-19T06:28:56.514618+00:00'
 fidelity: converted
 source_sha256: 10b35537c1d6b179e1fda75a9dee62e7b2cfdee1a7bbec98a0a245e353faa509
 licence: CC-BY-4.0
-stale_after: '2027-03-17'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (llms-link)
 ---
 

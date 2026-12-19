@@ -218,7 +218,7 @@ class TestTheRefusalRoutesToWhoeverIsReading:
 
     def test_it_names_the_command_that_removes_the_worktree(self) -> None:
         reason = reap_refusal_reason(_state(uncommitted_paths=("a.py",))) or ""
-        assert "git worktree remove --force" in reason
+        assert "git worktree remove <path>" in reason
 
     def test_it_gives_a_test_for_accounted_for_rather_than_the_phrase_alone(self) -> None:
         """ "If the work is accounted for" told the reader nothing checkable."""
@@ -239,14 +239,19 @@ class TestTheRefusalNamesTheSafeRoutesFirst:
 
     def test_it_names_commit_and_land_before_any_force_remove(self) -> None:
         reason = self._reason()
-        assert "Commit the listed paths on the worktree's branch and land that branch" in reason
-        assert reason.index("Commit the listed paths") < reason.index("--force")
+        assert "Inspect the listed paths" in reason
+        assert "commit it on the worktree's branch, push, and merge" in reason
+        assert "--force" not in reason
 
-    def test_it_names_keeping_the_worktree(self) -> None:
-        assert "keep the worktree" in self._reason()
+    def test_it_names_clearing_leftovers_with_rm_in_a_separate_command(self) -> None:
+        reason = self._reason()
+        assert "`rm` in a separate command" in reason
+        assert "at most 150 paths" in reason
 
-    def test_a_force_remove_is_a_humans_decision_never_an_agents(self) -> None:
-        assert "is a human's decision, never an agent's" in self._reason()
+    def test_the_refusal_names_the_agent_route_not_a_human_decider(self) -> None:
+        reason = self._reason()
+        assert "a plain `git worktree remove <path>`" in reason
+        assert "human" not in reason.lower()
 
     def test_it_does_not_invite_the_reader_to_deal_with_each_path_and_remove(self) -> None:
         lowered = self._reason().lower()

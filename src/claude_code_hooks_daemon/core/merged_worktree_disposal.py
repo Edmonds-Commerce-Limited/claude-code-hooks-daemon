@@ -521,21 +521,35 @@ class _Planned:
     size: int
 
 
-def _scratch_expired(worktree: Path, scratch: ScratchConfig | None, now: float | None) -> bool:
-    """True when the scratch root is absent, or every entry in it is past the sweep's TTL."""
-    return _expired_scratch(worktree, scratch, now) is not None
+def _scratch_expired(
+    worktree: Path,
+    scratch: ScratchConfig | None,
+    now: float | None,
+    run_fn: Callable[..., Any] = run_git,
+) -> bool:
+    """True when the scratch root is absent, or every entry in it is past the TTL and DISPOSABLE."""
+    return _expired_scratch(worktree, scratch, now, run_fn=run_fn) is not None
 
 
 def scratch_keeper(
-    worktree: Path, scratch: ScratchConfig | None, now: float | None = None
+    worktree: Path,
+    scratch: ScratchConfig | None,
+    now: float | None = None,
+    *,
+    run_fn: Callable[..., Any] = run_git,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
 ) -> str | None:
     """The words saying scratch keeps ``worktree``, or None when scratch keeps nothing.
 
     The same verdict :func:`dispose_leftovers` gives (``_expired_scratch``), so a report
     can name the keeper the disposal would name, ahead of the leftovers it would delete.
+    An entry past its TTL that the scratch sweep does not judge DISPOSABLE is named with
+    its verdict and first reason.
     """
-    if _expired_scratch(worktree, scratch, now) is not None:
-        return None
+    planned = _ttl_expired_scratch(worktree, scratch, now)
+    if planned is not None:
+        hold = _verdict_hold(worktree, scratch, now, planned, run_fn, process_cwds)
+        return None if hold is None else f"{_SCRATCH_RELATIVE}/ is kept: {hold}"
     ttl = None
     if scratch is not None:
         try:
@@ -561,7 +575,158 @@ def _marker_only_session(name: str, nodes: Sequence[Node]) -> bool:
     }
 
 
+def _top_level_groups(planned: Sequence[_Planned]) -> dict[str, set[str]]:
+    """The planned paths grouped by the top-level scratch entry they sit in."""
+    groups: dict[str, set[str]] = {}
+    for item in planned:
+        groups.setdefault(item.path.split("/", 1)[0], set()).add(item.path)
+    return groups
+
+
+def _entry_hold(
+    name: str, paths: set[str], rows: Mapping[str, Any], sessions: Mapping[str, Any]
+) -> str | None:
+    """Why entry ``name`` is not DISPOSABLE by the sweep's verdict, or None when it is."""
+    from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
+    from claude_code_hooks_daemon.core.scratch_verdict import Verdict
+
+    if is_session_dir_name(name):
+        if paths == {name, f"{name}/{MANIFEST_NAME}"}:
+            return None
+        sub = sessions.get(name)
+        if sub is None:
+            return f"{name} has no verdict from the scratch sweep"
+        judged = [(f"{name}/{row.name}", row) for row in sub.rows]
+    else:
+        judged = [(name, rows[name])] if name in rows else []
+    if not judged:
+        return f"{name} has no verdict from the scratch sweep"
+    for label, row in judged:
+        if row.verdict != Verdict.DISPOSABLE:
+            reason = f" ({row.reasons[0]})" if row.reasons else ""
+            return f"{label} is {row.verdict.value}{reason}"
+    return None
+
+
+def _verdict_hold(
+    worktree: Path,
+    scratch: ScratchConfig | None,
+    now: float | None,
+    planned: Sequence[_Planned],
+    run_fn: Callable[..., Any],
+    process_cwds: Callable[[], Mapping[int, Path]] | None,
+) -> str | None:
+    """Why the scratch sweep's verdict keeps the planned entries, or None when all are DISPOSABLE.
+
+    The worktree's own scratch root is classified through the sweep pipeline
+    (:meth:`ScratchSources.classify`) as an evacuation: young repositories are judged,
+    an unreadable git pointer is a note, and the main checkout's background record is
+    read too. A classification that cannot run or does not finish keeps everything,
+    because removal is permanent.
+    """
+    if not planned or scratch is None:
+        return None
+    from claude_code_hooks_daemon.core import scratch_sweep
+    from claude_code_hooks_daemon.core.scratch_apply import (
+        ScratchSources,
+        delete_refusal,
+        project_config,
+    )
+    from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+    from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
+    from claude_code_hooks_daemon.utils.git_repo import GitRepo
+
+    found = GitRepo.resolve_for(worktree)
+    if found is None:
+        return "git could not name the main checkout, so no scratch verdict was read"
+    main = found.main_worktree_root()
+    try:
+        config = project_config(main)
+    except (OSError, ValueError) as exc:
+        log_and_continue(
+            _LOG,
+            exc,
+            reason=f"merged_worktree_disposal: the project config of {main} is unreadable, so "
+            "scratch is kept",
+        )
+        return "the project config could not be read, so no scratch verdict was read"
+    config = config.model_copy(update={"scratch": scratch})
+    moment = now if now is not None else _now()
+    # Liveness is judged by the disposal itself at the delete (:func:`live_refusal`), from
+    # the readable process map. The verdict is read from that same map, so an own-uid
+    # process a non-root host cannot read does not turn every due entry STUCK.
+    from claude_code_hooks_daemon.core.worktree_reaping import default_process_cwds
+
+    sources = ScratchSources(
+        repo=worktree,
+        config=config,
+        budget_seconds=_SCRATCH_WALK_SECONDS,
+        max_inodes=_REPO_WALK_BUDGET,
+        scandir=os.scandir,
+        wall_clock=lambda: moment,
+        budget_clock=time.monotonic,
+        process_cwds=process_cwds or default_process_cwds,
+        git_runner=run_fn,
+        store_checkout=main,
+        extra_background=(get_untracked_dir(main) / "background-processes.jsonl",),
+        classify_young_repos=True,
+        evacuating=True,
+    )
+    sweep_root = resolve_sweep_root(
+        worktree / _SCRATCH_RELATIVE,
+        project_root=worktree,
+        config=config.scratch,
+        reference_roots=tuple(config.reference_repos.roots),
+    )
+    refusal = delete_refusal(sweep_root)
+    if refusal:
+        return f"the scratch sweep refuses the root: {refusal}"
+    try:
+        report = sources.classify(sweep_root)
+    except Exception as exc:  # A failed classification keeps this worktree only.
+        log_and_continue(
+            _LOG,
+            exc,
+            reason=f"merged_worktree_disposal: the scratch classification of {worktree} failed, "
+            "so scratch is kept",
+        )
+        return f"the scratch classification failed ({type(exc).__name__}), so scratch is kept"
+    blocking = scratch_sweep.blocking_reasons(report)
+    if blocking:
+        return "the scratch classification is incomplete: " + "; ".join(blocking)
+    rows = {row.name: row for row in report.rows}
+    sessions = {Path(sub.root).name: sub for sub in report.sessions}
+    for name, paths in _top_level_groups(planned).items():
+        hold = _entry_hold(name, paths, rows, sessions)
+        if hold is not None:
+            return hold
+    return None
+
+
 def _expired_scratch(
+    worktree: Path,
+    scratch: ScratchConfig | None,
+    now: float | None,
+    *,
+    run_fn: Callable[..., Any] = run_git,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+) -> tuple[_Planned, ...] | None:
+    """The scratch inodes to delete: past the TTL and DISPOSABLE by the sweep, else None.
+
+    :func:`_ttl_expired_scratch` lists what the TTL allows; each entry among them must
+    also be judged DISPOSABLE by the scratch sweep (:func:`_verdict_hold`), or all is kept.
+    """
+    planned = _ttl_expired_scratch(worktree, scratch, now)
+    if planned is None:
+        return None
+    hold = _verdict_hold(worktree, scratch, now, planned, run_fn, process_cwds)
+    if hold is not None:
+        _LOG.info("%s: scratch kept: %s", worktree, hold)
+        return None
+    return planned
+
+
+def _ttl_expired_scratch(
     worktree: Path, scratch: ScratchConfig | None, now: float | None
 ) -> tuple[_Planned, ...] | None:
     """The exact scratch inodes past the TTL (empty when there is none), or None to keep all.
@@ -889,7 +1054,7 @@ def merged_leftovers_disposable(
         return False
     if not _tracked_clean(worktree, run_fn):
         return False
-    if not _scratch_expired(worktree, scratch, now):
+    if not _scratch_expired(worktree, scratch, now, run_fn):
         return False
     found = _leftovers(worktree, run_fn)
     if found is None:
@@ -1013,9 +1178,6 @@ def dispose_leftovers(
         _marker_at(worktree) or any(_kept_leftover(worktree, each) for each in leftovers or ())
     ):
         refusal = f"a {KEEP_MARKER} marker is inside it"
-    planned = _expired_scratch(worktree, scratch, now) if refusal is None else None
-    if refusal is None and planned is None:
-        refusal = "scratch is inside its time-to-live, its TTL never expires, or it holds a symlink"
     if refusal is None and leftovers is not None:
         nested = _nested_repository(worktree, leftovers)
         if nested is not None:
@@ -1023,6 +1185,16 @@ def dispose_leftovers(
                 f"leftover {nested} holds a git repository, whose commits may exist nowhere "
                 "else: move or push it first"
             )
+    planned = (
+        _expired_scratch(worktree, scratch, now, run_fn=run_fn, process_cwds=process_cwds)
+        if refusal is None
+        else None
+    )
+    if refusal is None and planned is None:
+        refusal = (
+            "scratch is inside its time-to-live, its TTL never expires, it holds a symlink, "
+            "or the scratch sweep does not judge every entry DISPOSABLE"
+        )
     regenerable: tuple[_Regenerable, ...] = ()
     if refusal is None and leftovers is not None:
         scanned = _regenerable_plans(worktree, leftovers)

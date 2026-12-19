@@ -131,6 +131,15 @@ def _write(content: str, cwd: Path) -> Decision:
     return handler.handle(hook_input).decision
 
 
+def _said(tool: str, tool_input: dict[str, Any], cwd: Path) -> tuple[Decision, str]:
+    """The decision on one call and everything the guard said: its reason and context lines."""
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)}
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    return result.decision, "\n".join([result.reason or "", *(result.context or [])])
+
+
 def _every_route(command: str, cwd: Path) -> tuple[Decision, Decision, Decision]:
     """The Bash route, the Write-script route, and the Bash route with no index."""
     with patch.object(SecretFileGuardHandler, "_index", return_value=None):
@@ -354,8 +363,14 @@ _NESTED_20 = "echo " + "$(echo " * 20 + "$(cat kit/@(bin)/late)" + ")" * 20
 
 
 class TestItem4ExtglobBesideASizeLimit:
-    """N720 item 4: an extglob word next to a scan size limit is a glob left unjudged."""
+    """N720 item 4, as Plan 00664 2a left it: an extglob word next to a size limit warns.
 
+    The guard never fails closed, so a glob it could not judge is allowed with an
+    advisory. A literal protected path in the same command still denies.
+    """
+
+    # Plan 00664 phase 2b acceptance cases: 2b judges these globs, and they then
+    # become denies again.
     @pytest.mark.parametrize(
         "command",
         [
@@ -365,10 +380,23 @@ class TestItem4ExtglobBesideASizeLimit:
             f"bash -c '{_NESTED_20.replace('@(bin)', 'b?n')}'",
         ],
     )
-    def test_an_extglob_word_beside_a_size_limit_is_denied(
+    def test_an_extglob_word_beside_a_size_limit_is_allowed_with_an_advisory(
         self, project: Project, command: str
     ) -> None:
-        assert _every_route(command, project.root) == _DENIED_EVERYWHERE
+        decision, said = _said("Bash", {"command": command}, project.root)
+        assert decision is Decision.ALLOW, said
+        assert "the command reached a size limit" in said
+        script = f"{_SHEBANG}{command}\n"
+        decision, said = _said(
+            "Write", {"file_path": str(project.root / "plan.bash"), "content": script}, project.root
+        )
+        # A script authored through Write is not part of the Bash doubt route: 2a leaves it denied.
+        assert decision is Decision.DENY, said
+
+    def test_a_size_limit_still_denies_a_literal_protected_path(self, project: Project) -> None:
+        command = f"cat kit/*/{_PROTECTED}; echo " + "{1..9}" * 7
+        decision, said = _said("Bash", {"command": command}, project.root)
+        assert decision is Decision.DENY, said
 
     @pytest.mark.parametrize("word", ["kit/@(bin)/late", "!(x)", "+(a|b)", "*(a)", "?(a)"])
     def test_an_extglob_group_counts_as_a_glob(self, word: str) -> None:

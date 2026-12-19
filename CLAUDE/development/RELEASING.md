@@ -299,8 +299,11 @@ There is **no local full QA run** anywhere in this pipeline. The whole gate
 (`llm_qa.py`'s every check, every supported Python, the performance sweeps)
 runs in CI on the release pull request (workflow `release-gate.yml`, summary
 check `Release gate`), and that run is the release's recorded QA result (the
-state file's `ci` record). Targeted checks the session can run cheaply
-(`llm_qa.py changed`, a single test file) are still fine at any step.
+state file's `ci` record). Targeted runs are still fine at any step: named
+checks, `llm_qa.py changed`, single test files, and the pre-push checks of
+[Before every push](#before-every-push-of-the-release-branch), which include
+one test shard when contract data changed. What is never run locally is the
+whole suite.
 
 Steps 9–12 do not need the CI run to have finished: run them while Step 8c
 waits. Any commit they add goes onto the release branch and is pushed, which
@@ -432,11 +435,16 @@ moved branch by itself, so an unannounced push is invisible to it.
 `scripts/upgrade.sh`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o untracked/scratch/upgrade.sh
+RC_DIR="$(.claude/hooks-daemon/bin/hooks-daemon scratch new rc-upgrade --purpose 'install rc/X.Y.Z')"
+curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o "$RC_DIR/upgrade.sh"
 HOOKS_DAEMON_UNSAFE_TRACK_REF=rc/X.Y.Z \
 HOOKS_DAEMON_UNSAFE_TRACK_REF_BECAUSE="<why this seat needs the rc>" \
-  bash untracked/scratch/upgrade.sh --project-root "$PWD"
+  bash "$RC_DIR/upgrade.sh" --project-root "$PWD"
 ```
+
+`scratch new` prints the path of a fresh entry in the session's own scratch
+directory. The script is downloaded there, never to a fixed path that every
+seat on the machine would share.
 
 A full sha in `HOOKS_DAEMON_UNSAFE_TRACK_REF` pins an exact build. Session
 start flags the install as unreleased (`vA.B.C+rc-X.Y.Z.<sha>`). Only a seat
@@ -450,7 +458,9 @@ listing says "not checked", and a full-sha pin never moves. The push
 announcement above stays the primary signal.
 
 **Returning to stable:** run the script with `--release` and without the two
-variables: `bash untracked/scratch/upgrade.sh --project-root "$PWD" --release`.
+variables: `bash "$RC_DIR/upgrade.sh" --project-root "$PWD" --release`, with
+`RC_DIR` from a new `scratch new` entry and the script downloaded into it as
+above.
 It targets the release recorded before the RC (the latest tag when none was
 recorded) and clears the tracking record. A named tag still works:
 `... vX.Y.Z`.
@@ -502,6 +512,15 @@ Two non-negotiable rules close that gap:
    filed for someone to schedule. Three ledger plans (00295, 00311, 00319)
    sat untouched for a week under the previous wording, which is exactly the
    silent tech debt this section exists to prevent.
+
+   **A finding is set aside only with a test that shows it harmless.** "That
+   cannot happen here" is a claim, and a claim is what the review was asked to
+   check. The #861 fix shipped a reviewer finding (an unreadable process
+   would make the scratch verdict unknown) set aside on argument alone; the
+   pull request's CI, on a runner that lists processes it cannot read, then
+   failed 17 tests on exactly that path. Write the test that drives the
+   finding's scenario: if it passes, the finding was harmless and the test
+   stays as the proof; if it fails, the finding is a defect and rule 2 applies.
 
    **What may be filed instead of fixed**: a finding that is not a defect — a
    refactoring suggestion, a design question, a judgement call the reviewer
@@ -631,18 +650,22 @@ releases. This sub-step records the version this release was tested against and 
 what changed since the previous one.
 
 1. Run `claude --version`. That is the TO version.
+
 2. The vendored changelog was refreshed by the Housekeeping phase (1H). Use that copy; refresh it again only if
    the refresh failed there.
+
 3. FROM is the newest `claude_code_version` that is not `unknown` in
    `CLAUDE/development/claude-code-versions.yaml`. Dispatch the
    `claude-code-changelog-reviewer` agent with FROM, TO and the report path
    `untracked/release-artifacts/claude-code-review-vX.Y.Z.md`.
+
 4. Add `vX.Y.Z` to `claude-code-versions.yaml`: `claude_code_version` (TO), `evidence`,
    `review_date`, `reviewed_through` (TO again; the `contract_staleness` SessionStart
    advisory compares the running Claude Code against the newest of these) and
    `review_report` (the path above). Every adopt, redundant or conflict
    row in the report becomes a plan or ledger entry before Step 8a; the report is copied
    into that plan's folder, because `untracked/` does not survive a container restart.
+
 5. The same review flags instruction-loading changes against the contract in
    `contracts/claude-code-instructions/` (the agent brief names the topics). When it does,
    refresh the contract by the instruction-loading section of
@@ -650,6 +673,13 @@ what changed since the previous one.
    `META.json` records the evidence; when it does not, bump only that `META.json`'s
    `last_audited_claude_code_version`. The version-record test requires it to stay at or above the
    hooks contract's.
+
+   Moving `last_audited_claude_code_version` claims the contract was checked against the memory page
+   that 1H just recaptured, so the "does not" branch above still needs that check: compare the
+   contract's facts with the recaptured page before bumping the version alone. A recaptured page whose
+   hash differs from the one `META.json` records fails `tests/unit/docs_qa/test_instructions_contract.py`
+   in CI; item 4 of [Before every push](#before-every-push-of-the-release-branch) runs it before Step 8a whenever this step or 1H
+   changed anything under `contracts/` or the Claude Code version record.
 
 A release with no entry for its own version, or whose entry names a report that does not
 exist, is an ABORT at Step 7.
@@ -713,6 +743,12 @@ Highlights section, grouped by its `Audience` header where that helps the
 reader. These are the sentences the commit log cannot supply, so a callout is
 never dropped and never paraphrased down to a changelog line. Step 6 then
 moves the files out; a callout still in the directory after that is an ABORT.
+
+**Check the callouts' shape before folding them in.** Run
+`tests/integration/test_pending_release_notes_holding_area.py` on the release
+branch first. After Step 6 the directory holds only its README, so the release
+pull request's CI never sees a callout; this run is the last check of their
+shape. A failure is fixed in the callout, then the fold goes ahead.
 
 ---
 
@@ -999,6 +1035,34 @@ Take the run whose `headSha` equals the pull request's head, and record
 under `ci`. If no run for that head is listed yet, wait a minute and list again;
 a run that never appears is an ABORT (the workflow did not trigger).
 
+#### Before every push of the release branch
+
+A failure found by the release pull request's CI restarts the whole CI run.
+Each push of the release branch, the first one here and every fix pushed later
+(FAIL-FAST cycle, review findings), is preceded by these local runs on the
+committed head:
+
+1. **RED before GREEN.** A fix starts with its failing test, and the failing
+   run is shown before any source file is edited.
+2. **The fast checks the gate runs.** Every check named in the `env` block of
+   `.github/workflows/release-gate.yml` (`CHECKS_STATIC`, `CHECKS_PYRIGHT`,
+   `CHECKS_DOCS`, and `CHECKS_CONTRACTS`, which needs the daemon and the
+   relay), passed as
+   names to `./scripts/qa/llm_qa.py` in the release worktree. Read the names
+   from that file each time rather than from a copy, so a check added to the
+   gate is added here too. A check that rewrites files (`format`) is run
+   again after its rewrite is committed.
+3. **The tests of everything changed, and of its importers.**
+   `./scripts/qa/llm_qa.py changed` runs the tests mapped from the change set,
+   one hop of dependents included ([QA.md](../QA.md)).
+4. **Contract and version data.** When the push changes anything under
+   `contracts/` or the Claude Code version record, also run
+   `tests/unit/docs_qa/test_instructions_contract.py` and the `unit-tooling`
+   shard (`scripts/qa/run_test_matrix.py --shard unit-tooling`).
+
+These are targeted runs, not the full local suite: the release pull request's
+CI remains the full gate.
+
 ### Step 8b: Start-up Budget Gate (BLOCKING, Plan 00495)
 
 Main Claude runs, on the release branch:
@@ -1010,12 +1074,25 @@ PY="$(resolve_venv_python /workspace)"
 ```
 
 It measures the CPU a daemon start spends before it binds its socket (fresh process, throwaway project, shipped example
-config) and fails when the median is over the budget in `CLAUDE/Performance/startup-budget.json`. ANY non-zero exit =
-ABORT: 1 means the start got slower than the budget (find the commit that added the cost; do not raise the budget to
-pass), 2 means the measurement itself failed.
+config) for the candidate AND for the previous release, in the same window, interleaved (baseline, candidate, baseline,
+candidate, ...), each with its own source on the path. The baseline is the latest `vX.Y.Z` tag, checked out as a
+detached `git worktree` under `untracked/` and removed afterwards; `--baseline-ref <tag>` or `--baseline-source <dir>`
+override it. It fails when the candidate's median is slower than the baseline's median by more than
+`baseline_margin_seconds` (0.05 s) in `CLAUDE/Performance/startup-budget.json`, naming both medians.
 
-It is a release step, not part of `llm_qa.py all`, because a sample costs about a CPU-second and five are taken. It
-measures CPU seconds, so other agents running tests on the host do not flake it. The budget and why it has that value
+The candidate's absolute median is always reported against the 2 s `cpu_seconds` budget. While it is over, the gate
+prints a WARNING naming #867 and does not fail on it: the absolute budget is advisory until #867 lands, and
+the 2 s absolute becomes blocking again when #867 lands (v3.80.7), by setting `absolute_blocking` to `true` in the budget file.
+
+It refuses to measure when the host is too loaded: the one-minute load average per core above `max_load_per_core` (0.5;
+`--max-load-per-core` overrides) exits 3 without a pass or a fail. Run it again when the host is quiet; do not raise the
+limit to get a verdict.
+
+ANY non-zero exit = ABORT: 1 means the start got slower than the previous release (find the commit that added the cost;
+do not raise the margin to pass), 2 means the measurement itself failed, 3 means the host was too loaded to measure.
+
+It is a release step, not part of `llm_qa.py all`, because a sample costs about a CPU-second and five are taken per side.
+It measures CPU seconds, so other agents running tests on the host do not flake it. The budget and why it has that value
 are in [../Performance/README.md](../Performance/README.md#start-up-budget).
 
 ### Step 8c: Wait for the `Release gate` check
@@ -1048,6 +1125,18 @@ its `headSha`, which must still equal `head_sha`), then set
 | `failure` / `cancelled` / `timed_out`          | **ABORT**, or fix on the release branch: commit, push, record the NEW run (`pending`), wait again. `gh run view <id> --log-failed` |
 | `cancelled` because a newer push superseded it | Not a failure: record the newer run and wait for it                                                                                |
 | Still running at the cap                       | Wait again (same command); the cap only bounds one wait                                                                            |
+
+**On a failure, read every failed job before fixing any.** One run can fail
+in several places for unrelated reasons (a format check, a type error and a
+test shard), and fixing the first one found only to see the next a run later
+costs a whole CI cycle each time. List them all:
+`gh pr checks <N>` names every failed check. For each, read its log:
+`gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job_id>/logs`
+works while the rest of the run is still going, whereas `gh run view --log-failed` waits for the
+whole run. A test job's log only carries shard totals; the failing test names
+are in the run's artifacts (`gh run download <run> --pattern 'qa-tests-*'`,
+then the `FAILED` lines). A QA job that names only a count (pyright's `N errors`) leaves the detail in its report: run the same check locally on the
+changed files.
 
 **Every push to the release branch starts a new run**, and the record must
 always name the run for the branch's current head. A fix made in Steps 9–12
@@ -1191,13 +1280,25 @@ end-to-end against a fresh fixture project. Together they catch:
 - Any future bug in `install_version.sh` → `ensure_venv` → `verify_venv` →
   `write-venv-metadata` → daemon-start that produces a non-running daemon.
 
+Run it in the release worktree, at the head CI is testing, with that worktree's
+own daemon running. The live-daemon tests talk to the daemon of the checkout they
+run in, and with none running there the gate fails them. Start it first from the
+worktree root (`./bin/hooks-daemon restart`), and resolve the interpreter for
+the worktree rather than for `/workspace`. This leaves the shared checkout and
+its daemon, which other sessions' hooks use, untouched.
+
+Every fix pushed to the release branch makes a new head, and the gate runs
+again on it: a pass on an earlier head does not carry over.
+
 ```bash
 # pytest needs the daemon's venv interpreter. Resolve it through the CANONICAL
 # resolver — never hand-roll a venv path, and never assume the shell exports an
 # interpreter variable (python-var-guidance-exempt: $PYTHON is named here as the
 # banned pattern to warn against — no agent shell ever sets it; Plan 00192).
+# Run from the release worktree's root; the next line starts its daemon.
+./bin/hooks-daemon restart
 source scripts/lib/resolve_venv.sh
-PY="$(resolve_venv_python /workspace)"
+PY="$(resolve_venv_python "$PWD")"
 # HOOKS_DAEMON_RELEASE_GATE=1 is the explicit signal blocking_gate_guard.py
 # (tests/acceptance/) requires before it escalates a skip of one of these
 # files to a failure — this IS that release-gate invocation, so it must be
@@ -1338,7 +1439,8 @@ into the skip list with its reason attached; it never disappears.
 
 1. STOP testing immediately
 2. Fix bug with TDD, on the release branch
-3. Run targeted QA (`./scripts/qa/llm_qa.py changed`), commit (Step 7.1), push
+3. Commit (Step 7.1), run the
+   [pre-push checks](#before-every-push-of-the-release-branch), push
 4. Record the new CI run and wait for it (Step 8c); the whole gate re-runs there
 5. Restart daemon
 6. **RESTART ALL tests from Step 12.1** (code changes can regress earlier tests)
@@ -1359,8 +1461,14 @@ that never reached CI: commit, push, and go back to Step 8c.
 to Step 8c); it prints one line naming the reason:
 
 ```bash
-scripts/release/check_release_ci.py
+scripts/release/check_release_ci.py --state-file /workspace/untracked/release-state.json
 ```
+
+Name the state file by its absolute path in the main checkout. Its default,
+`untracked/release-state.json`, is relative to the directory the script runs
+in, and run from the release worktree that is the worktree's own `untracked/`,
+which holds no state file: the check then refuses with `no-state-file` on a
+release that is in fact recorded.
 
 **13.3 The branch is up to date with `main`**, so the merge commit's tree is
 the gated tree ([why](#the-release-pull-request-and-the-merge-freeze)):
@@ -1499,8 +1607,9 @@ Confirm the run passed and the release lists the five assets:
 gh run list --workflow release-assets.yml --branch vX.Y.Z --limit 1
 gh release view vX.Y.Z --json assets --jq '.assets[].name' \
   | grep -E '^(hooks-relay-|hooks-screen-)(x86_64|aarch64)-unknown-linux-musl$|^SHA256SUMS$'
-gh release download vX.Y.Z --pattern 'hooks-relay-aarch64-*' --dir untracked/scratch --clobber
-gh attestation verify untracked/scratch/hooks-relay-aarch64-unknown-linux-musl \
+ASSET_DIR="$(bin/hooks-daemon scratch new release-assets --purpose 'verify vX.Y.Z relay attestation')"
+gh release download vX.Y.Z --pattern 'hooks-relay-aarch64-*' --dir "$ASSET_DIR" --clobber
+gh attestation verify "$ASSET_DIR/hooks-relay-aarch64-unknown-linux-musl" \
   --repo Edmonds-Commerce-Limited/claude-code-hooks-daemon
 ```
 
@@ -1516,11 +1625,11 @@ asset as an advisory and never fails the install.
 # self-bootstrap stanza uses, and every script's published sha must match
 # its manifest entry. ABORT release if any curl fails or any sha mismatches.
 BASE="https://github.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/releases/latest/download"
-mkdir -p untracked/scratch
-curl -fsSL -o untracked/scratch/_check.txt "$BASE/bootstrap-checksums.txt"
+CHECK_DIR="$(bin/hooks-daemon scratch new release-checksums --purpose 'verify vX.Y.Z bootstrap checksums')"
+curl -fsSL -o "$CHECK_DIR/checksums.txt" "$BASE/bootstrap-checksums.txt"
 for script in upgrade.sh daemon-cli.sh health-check.sh init-handlers.sh; do
     PUBLISHED_SHA="$(curl -fsSL "$BASE/$script" | sha256sum | awk '{print $1}')"
-    MANIFEST_SHA="$(awk -v name="$script" '$2 == name {print $1; exit}' untracked/scratch/_check.txt)"
+    MANIFEST_SHA="$(awk -v name="$script" '$2 == name {print $1; exit}' "$CHECK_DIR/checksums.txt")"
     if [ -z "$MANIFEST_SHA" ]; then
         echo "ABORT: manifest has no entry for $script"; exit 1
     fi

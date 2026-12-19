@@ -132,6 +132,23 @@ class TestRequest:
         code, _, _ = _run(project, capsys, branch="absent")
         assert code == 1
 
+    def test_a_branch_held_by_a_linked_worktree_still_gets_a_request(
+        self,
+        project: Path,
+        store: RejectStore,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # worktree-reap keeps an unmerged worktree, so the vote is its only route: the
+        # request cannot be refused for the very checkout the vote is meant to free.
+        _git(project, "worktree", "add", "-q", str(tmp_path / "held-wt"), "feat")
+        code, out, err = _run(project, capsys)
+        assert code == 0, err
+        (entry,) = json.loads(out)["requests"]
+        stored = store.read_request(entry["nonce"])
+        assert stored is not None
+        assert stored.tip == _tip(project)
+
 
 class TestParser:
     def test_it_takes_one_branch_and_the_requesters_reasons(self) -> None:

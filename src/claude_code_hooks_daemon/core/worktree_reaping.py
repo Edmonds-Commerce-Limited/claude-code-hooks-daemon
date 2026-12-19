@@ -14,7 +14,7 @@ a superseded draft of a *gitignored* file. But establishing that took reading a
 commit subject, checking a plan folder's location, and comparing byte counts —
 judgements this predicate cannot make. From here, a rebased-and-landed commit
 and genuinely unlanded work look identical. So it refuses, and the caller
-surfaces those for a human rather than reaping them.
+names each one for the agent to clear rather than reaping them.
 
 The alternative — teaching it that ignored files or already-landed patches do
 not count — would have cleared those six correctly and then been wrong the
@@ -662,13 +662,39 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
     return tuple(problems)
 
 
+#: The most paths one `rm` removes in the route below.
+RM_PATH_LIMIT = 150
+
+#: The agent route for a worktree whose leftovers or commits are the reason it is kept.
+_CLEAR_ROUTE_ADVICE = (
+    "Inspect the listed paths. Land anything worth keeping: commit it on the worktree's "
+    "branch, push, and merge. Remove leftovers that are only agent logs, caches or "
+    f"generated output with `rm` in a separate command (at most {RM_PATH_LIMIT} paths per "
+    "`rm`), then run a plain `git worktree remove <path>`: it is allowed only when nothing "
+    "would be lost, and R-GIT-WORKTREE-REMOVE-FORCE names any path that still blocks it."
+)
+
+#: The agent action for each KEEP reason the clear route does not cover, in print order.
+_REASON_ACTIONS: dict[KeepReason, str] = {
+    KeepReason.UNMERGED: (
+        "Commits not proven merged: push the branch and merge it (its pull request) so the "
+        "tip is an ancestor of the remote default, then re-run. If the remote default could "
+        "not be read, check the remote is reachable with `git ls-remote` and re-run."
+    ),
+    KeepReason.LIVE_PROCESS: (
+        "A live process is inside it: stop it, or wait for it to exit, then re-run."
+    ),
+    KeepReason.YOUNG: (
+        "It is too new to tell apart from one that just started: re-run once the minimum "
+        "age has passed."
+    ),
+}
+
+#: The reasons whose action is the clear route.
+_CLEAR_ROUTE_REASONS: frozenset[KeepReason] = frozenset({KeepReason.DIRTY})
+
 _REFUSAL_ADVICE = (
-    ". Commit the listed paths on the worktree's branch and land that branch "
-    "(push it and merge its pull request), or keep the worktree as it is. "
-    "Removing it with `git worktree remove --force <path>` is a human's "
-    "decision, never an agent's: the hook R-GIT-WORKTREE-REMOVE-FORCE names any "
-    "path that blocks it and allows the removal only when nothing would "
-    "be lost. The work is accounted for when "
+    "The work is accounted for when "
     "`git log --oneline <base>..<branch>` is empty AND every path listed "
     "above is generated output or a change already on the base. This command "
     "accepts the one proof `delete-branch` accepts (the tip is an ancestor of the "
@@ -678,12 +704,23 @@ _REFUSAL_ADVICE = (
 )
 
 
+def _advice_for(problems: Sequence[Problem]) -> str:
+    """The agent action for each reason present, then the accounting rule."""
+    reasons = {problem.reason for problem in problems}
+    parts: list[str] = []
+    if reasons & _CLEAR_ROUTE_REASONS:
+        parts.append(_CLEAR_ROUTE_ADVICE)
+    parts.extend(text for reason, text in _REASON_ACTIONS.items() if reason in reasons)
+    parts.append(_REFUSAL_ADVICE)
+    return ". " + " ".join(parts)
+
+
 def problems_text(state: WorktreeState, problems: Sequence[Problem]) -> str:
     """The refusal text for ``problems`` of ``state`` (what ``reap_refusal_reason`` returns)."""
     return (
         f"{state.name} is not safe to reap: "
         + "; ".join(problem.text for problem in problems)
-        + _REFUSAL_ADVICE
+        + _advice_for(problems)
     )
 
 

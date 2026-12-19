@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 
 # The deny reason a chain gets when it was cut off before its verdict.
 NOT_JUDGED_IN_TIME_PREFIX = "chain: not judged in time"
+# Events whose chain is allowed, not denied, when it overruns its budget (#800).
+_NEVER_HELD_ON_OVERRUN_EVENTS: frozenset[str | None] = frozenset({"Stop", "SubagentStop"})
 DISPATCH_SATURATED_DETAIL = "dispatch pool saturated"
 # The whole reason for a refusal by a full pool (Plan 00533, issue #124).
 # init.sh carries a verbatim copy: on the exact recovery command it treats a
@@ -889,7 +891,10 @@ class HandlerChain:
                 f"BoundedDispatcher.run() returned an unexpected type: {type(outcome).__name__}"
             )
         execution_time_ms = (time.perf_counter() - start_time) * 1000
-        if any(
+        # A stop is never held on a failure to judge it (#800): holding it
+        # strands the session on every stop while the chain stays slow, so the
+        # stop falls through to the allow below, which names what never ran.
+        if self.event_type not in _NEVER_HELD_ON_OVERRUN_EVENTS and any(
             HandlerTag.SAFETY in h.tags and HandlerTag.BLOCKING in h.tags for h in self.handlers
         ):
             denied_result = HookResult.deny(reason=f"{NOT_JUDGED_IN_TIME_PREFIX} ({detail})")

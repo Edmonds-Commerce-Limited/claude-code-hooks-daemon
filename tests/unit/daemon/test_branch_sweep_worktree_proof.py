@@ -51,7 +51,7 @@ def main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # One scratch entry: the sweep disposes of it between the plan and the removal.
     scratch = worktree / "untracked" / "scratch"
     scratch.mkdir(parents=True)
-    (scratch / "note.txt").write_text("note\n", encoding="utf-8")
+    (scratch / "note.log").write_text("note\n", encoding="utf-8")
     # Plan 00665 O10: only scratch past its TTL is disposed of.
     from claude_code_hooks_daemon.core import merged_worktree_disposal
 
@@ -109,7 +109,7 @@ def test_a_commit_landed_before_the_disposal_is_not_proven_merged(
     report = _sweep(main)
 
     lines = render(report)
-    assert (worktree / "untracked" / "scratch" / "note.txt").exists(), lines
+    assert (worktree / "untracked" / "scratch" / "note.log").exists(), lines
     assert worktree not in report.removed_worktrees
     assert any("not proven merged" in line for line in report.skipped), lines
 

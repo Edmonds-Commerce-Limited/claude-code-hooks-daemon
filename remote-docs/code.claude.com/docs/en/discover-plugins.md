@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/discover-plugins.md
-fetched_at: '2026-12-17T01:13:22.792631+00:00'
+fetched_at: '2026-12-19T06:28:45.781888+00:00'
 fidelity: converted
-source_sha256: 2dcd7659c173f3083b5928f902a35c4af3c011e47949927a5ed162e2f08519f5
+source_sha256: 320a3181ee46f00b286f4a110bcb6c4bee383d3e7eebcc18c9a7888d2dc62b7f
 licence: unreviewed
-stale_after: '2027-03-17'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -333,7 +333,7 @@ The **Installed** tab in `/plugin` also lists the [plugins synced from your clau
 * **Enable or disable**: use the **Installed** tab, unless your organization marked the plugin as required.
 * **Remove**: turn the plugin off on claude.ai.
 
-When Claude Code syncs an added, updated, or removed plugin into an interactive session, you can see `Plugins changed. Run /reload-plugins to activate.` in that session. Run `/reload-plugins` there to load the change, or leave it for the next time you start Claude Code.
+When Claude Code syncs an added or removed plugin into an interactive session, you can see `Plugins changed. Run /reload-plugins to activate.` in that session. Run `/reload-plugins` there to load the change, or leave it for the next time you start Claude Code.
 
 ### Uninstall a plugin the project enables
 
@@ -380,7 +380,7 @@ claude plugin uninstall formatter@your-org --scope project
 
 Plugins update automatically when the marketplace they came from has auto-update turned on. After a session starts, Claude Code refreshes those marketplaces and updates the on-disk copies of the plugins you installed from them.
 
-The new versions load by your next launch. To load them sooner, run [`/reload-plugins`](https://code.claude.com/docs/en/plugins/cli-reference#reload-plugins) in the session.
+To load the new versions in a running session, run [`/reload-plugins`](https://code.claude.com/docs/en/plugins/cli-reference#reload-plugins). Otherwise, they load by the next time you start Claude Code.
 
 These are the auto-update defaults for each kind of marketplace:
 

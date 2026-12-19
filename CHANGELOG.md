@@ -11,6 +11,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Branch removal vote: a reviewer or decider dispatch whose Agent call the harness rejects (for example "agent type not found") no longer leaves its nonce recorded as dispatched forever. A new silent `post_tool_use_failure` handler, `branch_reject_dispatch_releaser` (on by default), releases the unbound dispatch record, so the same printed prompt is admitted again. A dispatch whose agent started (bound to an agent id, or whose reviewer has stopped) keeps its one-agent-per-nonce guarantee, and a result that merely lacks an agent id leaves its record alone (#753).
 
+## [3.80.6] - 2026-12-19
+
+_Patch release: the secret-file guard warns instead of denying when it runs out of time, a session holding a teamchat seat can no longer open a dialog nobody watches, the voted branch delete works for a non-root user, and the release start-up gate compares against the previous release. No breaking changes, no config changes required, no handlers removed or renamed._
+
+### Added
+
+- `seat_terminal_wait_guard` (PreToolUse) denies `EnterPlanMode` while a teamchat seat is connected (rule `R-SEAT-PLAN-MODE`; `ExitPlanMode` stays allowed), and `seat_permission_prompt_guard` (PermissionRequest, after `auto_approve_reads`) denies every permission prompt for a seat (rule `R-SEAT-PERMISSION-PROMPT`). Each deny names the route that reaches a human without blocking (Addresses #843).
+- `ask_user_question_blocker` gains the option `deny_while_seat_connected` (default on): while a seat is connected `AskUserQuestion` is denied in every mode, a justified `ASKING BECAUSE:` question included (rule `R-SEAT-ASK-QUESTION`). Set it to `false` to keep the mode's normal rules (Addresses #843).
+- The release start-up gate (`scripts/release/check_startup_budget.py`) measures the candidate against the previous release in the same window, interleaved, and refuses to measure (exit 3) when the host load per core is above `max_load_per_core`. New options `--baseline-ref`, `--baseline-source` and `--max-load-per-core` (Addresses #867).
+
+### Changed
+
+- The release start-up gate fails only when the candidate's median is slower than the baseline's by more than `baseline_margin_seconds` (0.05 s). The 2 s absolute budget is reported as a WARNING naming #867 and is advisory until #867 lands, when it becomes blocking again (`absolute_blocking` in `CLAUDE/Performance/startup-budget.json`). The baseline is the newest release tag merged into HEAD, the probed source is verified, and a failed baseline cleanup is raised (Addresses #867).
+- The refusal of `worktree-reap` gives one agent route (inspect, land what is worth keeping, `rm` agent-only leftovers in a separate command, then `git worktree remove`), and no removal advice says a human must decide any more; a guard test fails the build if such wording returns. The standing authorisation for expired scratch no longer forbids `rm` of a seat's own scratch (at most 150 paths per `rm`) (Addresses #862).
+- The voted delete's refusal names each process (pid and shortened command line) or recorded background command that holds the worktree, and `delete-branch --dry-run` reports the same blocker in text and in `--format json`, which also carries a `warnings` list (Addresses #869).
+- `RELEASING.md` takes scratch paths from `scratch new`, never a fixed path, and records lessons from the v3.80.5 release. The remote docs vendored under the project are refreshed, and the Claude Code version record carries the v3.80.6 entry.
+
+### Fixed
+
+- The secret-file guard allows a Bash command it cannot finish judging, with a warning that it took too long, reached a size limit or hit an internal error and that only literal protected names were checked. A literal protected path or name is still refused on this path. `git merge` and `git pull` after a move are no longer read as a walk of the whole tree through its links; a merge strategy (`-s`, `-X`), `--rebase`, pull's `--upload-pack` or a global `-c` still are. A recursive read whose starting directory the guard cannot place is still denied until 3.80.7 (Plan 00664 phase 2a; Addresses #849).
+- A remote `cd` in an `ssh` launched behind a wrapper (`timeout`, `env`, `nice`, `nohup`, `stdbuf`, `command`) is no longer read by the secret-file guard as a local directory move, which denied a later relative word as unplaceable (Addresses #848).
+- A Stop or SubagentStop chain that overruns its dispatch budget is allowed, keeping the output of the handlers that finished and naming those that did not, instead of denied: every such chain holds a safety blocking handler, so on a slow host most stops were held. Tool-call chains are unchanged and still fail closed; their overrun is tracked with #852 (Addresses #800).
+- The voted delete of a branch held by a linked worktree works for a non-root user: it judges the processes whose working directory can be read and, for one it cannot read (under `sudo`, setuid or setcap), prints a warning naming the pid instead of refusing. An unreadable background record, or a process table nothing could be read from, still refuses. This lifts the 3.80.5 known limitation (Addresses #868).
+- Disposing of a merged worktree deletes its `untracked/scratch` only when the scratch sweep judges every entry DISPOSABLE. An UNCERTAIN or REFERENCED entry keeps the scratch and the worktree, and the report names the entry, its verdict and the first reason. The verdict is read from the readable process map, and one merged worktree whose classification raises no longer stops the sweep (Addresses #861).
+
+## [3.80.5] - 2026-12-18
+
+_Patch release: the scratch sweep no longer deletes entries it cannot prove disposable, and a voted branch delete no longer deadlocks on a branch held by a linked worktree. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Fixed
+
+- The scratch sweep (`housekeeping --run scratch-sweep-apply` and the automatic branch-hygiene run) deletes only a DISPOSABLE entry. An UNCERTAIN or REFERENCED entry is kept and reported with its verdict and reason. The scratch cap guard treats the kept entries as space the sweep cannot free, so a cap they hold is an advisory, not a block (Addresses #857).
+- A voted delete of a branch held by a linked worktree no longer deadlocks. When the vote approves removal and the holding worktree has no tracked change and nothing staged, no process has its cwd there, and no recorded background command names it, the worktree is detached at the proven tip and the branch is deleted. A dirty, in-use, moved or untracked-file holder is refused and named, and the main checkout is still refused (Addresses #816). Known limitation: as a non-root user the delete refuses every holder while an unreadable privileged process of your own uid (under `sudo`, setuid or setcap) is running; tracked in #868.
+- A failed voted delete puts the worktree back on its branch, including after an exception following the detach (a git timeout, an OSError), which used to leave the worktree detached. The same undo covers the hygiene detach paths. A held branch whose vote does not carry reports the vote's refusal beside the worktree refusal (Addresses #833).
+- The scratch sweep re-reads a worktree's git status right before deleting it, so a tracked edit written between classification and deletion keeps the worktree instead of being deleted with it (Addresses #822).
+- `branch-reject request` admits a branch held by a linked worktree. It classifies as the stop-gate filing does, so the vote, the one route for such a branch, can start (Addresses #747).
+
+### Changed
+
+- `release_kept_branch` returns its report straight away when the branch delete is refused, with the worktree put back on its branch, instead of reporting a detach that no longer stands.
+- `delete_branches` gains an `ignore_worktree` option that changes only the classification (a real delete still refuses a held branch at the delete step) and is rejected without `dry_run`.
+
+## [3.80.4] - 2026-12-18
+
+_Patch release: one fix (the instruction footprint's user scope), the release practice written down, and a stricter release-note callout schema. No breaking changes, no config changes, no handlers removed or renamed._
+
+### Changed
+
+- The release pre-push practice and the pinned upgrade route are written down in `CLAUDE/development/RELEASING.md`: the Step 12.0 gate runs in the release worktree on its own daemon, and the pending release-notes test runs before every release push.
+- A pending release-note callout's plan line now names the issues an issue fix closes, and the holding-area test checks the shape of that line. `RELEASING.md` Step 5 runs that test before the callouts are folded in.
+- The remote docs vendored under the project are refreshed, and the Claude Code version record carries the v3.80.4 entry.
+
+### Fixed
+
+- `docs-qa --footprint`, and the `docs-optimise` proposal built on it, read user-scope instructions (`CLAUDE.md` and `rules/`) from `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Without the variable the footprint is unchanged (Addresses #799).
+
 ## [3.80.3] - 2026-12-17
 
 _Patch release: four guard fixes (the re-land check, the secret guard, the chmod guard and the branch-creation guard) and one docstring correction. No breaking changes, no config changes, no handlers removed or renamed._

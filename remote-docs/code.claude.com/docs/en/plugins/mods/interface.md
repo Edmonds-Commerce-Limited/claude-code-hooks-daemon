@@ -1,10 +1,10 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/mods/interface
-fetched_at: '2026-12-17T01:13:28.758608+00:00'
+fetched_at: '2026-12-19T06:28:51.355417+00:00'
 fidelity: converted
-source_sha256: 0b8e967ad233bbfe25830a7411814aac474fc45fd2aa4c365a2741157bac3c6c
+source_sha256: c195b1ac3ea965b7cb51d8392557abd2a683b5c20ea737a04c8d4641be1d7c80
 licence: unreviewed
-stale_after: '2027-03-17'
+stale_after: '2027-03-19'
 fetch_method: agent-browser-lite-headless (accept-markdown)
 ---
 
@@ -197,7 +197,9 @@ To clear the count, have the mod call `$.store.delete('count')`. [Keep state](#k
 
 To choose the render site a `ui.render` hook draws in, pass a filter, called a [matcher](https://code.claude.com/docs/en/plugins/mods/events.md#filter-which-events-a-hook-handles), as the second argument to `on`. `{ component: 'Pane' }` runs the hook only for panes. In the hook, `e.component` names the site, `e.surface` says which app is drawing, and `e.props` holds the site's own data. For a pane, `e.requestId` is the `id` you opened it with.
 
-The pane and the band are empty until a mod fills them. Select a tab to see what each one is and how to draw in it:
+The pane, the band above the prompt, and the space beside the prompt are empty until a mod fills them.
+
+Select a tab to see what each site is and how to draw in it:
 
 > [tab] Pane
 >
@@ -214,6 +216,33 @@ The pane and the band are empty until a mod fills them. Select a tab to see what
 > To draw your mod's row, filter on `{ component: 'AbovePrompt' }` and return a [tree](#build-a-tree-from-elements). To draw nothing, return `next(e)`.
 >
 > Before v2.1.323, all mods shared one drawing in the band, and your tree replaced what the mods after yours drew. To support those releases too, put the result of `await next(e)` among the children of a [`Box` that stays valid](https://code.claude.com/docs/en/plugins/mods/troubleshoot#another-mods-band-shows-and-yours-doesnt). On v2.1.323 or later, that child doesn't draw other mods' rows.
+
+> [tab] Beside the prompt
+>
+> Draw in [`BesidePrompt`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) to keep a short status in view beside the prompt, at the bottom right of the terminal. Keep the status within `e.props.maxColumns` columns.
+>
+> You need Claude Code v2.1.331 or later. In the terminal, you also need [fullscreen rendering](https://code.claude.com/docs/en/fullscreen.md), so run `/tui fullscreen` at the Claude Code prompt.
+>
+> This example shows `busy` or `idle` with a count of tool calls:
+>
+> ```javascript theme={null}
+> let calls = 0
+>
+> on('tool.call', async ($, e, next) => {
+>   calls += 1
+>   // Redraw with the new count
+>   $.ui.invalidate('ui.render')
+>   return next(e)
+> })
+>
+> on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+>   const { Text } = $.ui.resolve(e)
+>   const status = (e.props.isWorking ? 'busy ' : 'idle ') + calls
+>   // Pass the event on when the status is too wide
+>   if (status.length > e.props.maxColumns) return next(e)
+>   return Text({ children: [status] })
+> })
+> ```
 
 A mod can also [place a row of its own in the transcript](#place-a-row-in-the-transcript).
 
@@ -420,7 +449,7 @@ The call doesn't always show a row, and a row can go away later, so handle these
 >
 > `$.theme.set` and `$.theme.clear` replace `$.ui.backdrop`, which Claude Code v2.1.319 removed. Change `$.ui.backdrop({ id: 'your-backdrop' })` to a `$.theme.set` call like the one in this section's example, and `$.ui.backdrop(undefined)` to `$.theme.clear()`, which removes any mod's backdrop.
 
-To put a backdrop behind the conversation in the Desktop app's Code tab, call [`$.theme.set`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-methods) with a `backdrop`, then draw the backdrop at the [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) render site. To take the backdrop off, call `$.theme.clear()`. The terminal doesn't draw one. `$.theme.set` and `$.theme.clear` require Claude Code v2.1.319 or later.
+To put a backdrop behind the conversation in the Desktop app's Code tab, call [`$.theme.set`](https://code.claude.com/docs/en/plugins/mods/reference#mods-api-methods) with a `backdrop`, then draw the backdrop at the [`Backdrop`](https://code.claude.com/docs/en/plugins/mods/reference#render-sites) render site. To take the backdrop off, call `$.theme.clear()`. The terminal doesn't draw backdrops. `$.theme.set` and `$.theme.clear` require Claude Code v2.1.319 or later.
 
 This example requires Claude Code v2.1.323 or later, so [check your version](https://code.claude.com/docs/en/plugins/mods/overview.md#turn-mods-on-or-off) first. The mod sets a backdrop when the session starts, draws the backdrop, and adds a `/plain` command that takes the backdrop off:
 

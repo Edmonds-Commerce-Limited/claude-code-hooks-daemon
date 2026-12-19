@@ -23,7 +23,8 @@ from claude_code_hooks_daemon.utils.git_repo import run_git as real_run_git
 #: Two days on: the scratch these fixtures build is past the 24h scratch TTL at this time.
 _TWO_DAYS = 48 * 3600
 #: The one file the ``worktree`` fixture leaves: expired scratch, the only output that goes.
-_SCRATCH_FILE = Path("untracked/scratch/s-x/entry/a.txt")
+#: A log file, which the scratch sweep proves holds no value, so the entry is DISPOSABLE.
+_SCRATCH_FILE = Path("untracked/scratch/s-x/entry/a.log")
 
 
 def merged_leftovers_disposable(worktree: Path, blockers: tuple[str, ...], **kwargs: Any) -> bool:
@@ -73,7 +74,7 @@ def worktree(tmp_path: Path) -> Path:
     wt = tmp_path / "wt"
     _git(main, "worktree", "add", "-q", "-b", "wt", str(wt))
     (wt / "untracked" / "scratch" / "s-x" / "entry").mkdir(parents=True)
-    (wt / "untracked" / "scratch" / "s-x" / "entry" / "a.txt").write_text("in ttl")
+    (wt / "untracked" / "scratch" / "s-x" / "entry" / "a.log").write_text("in ttl")
     return wt
 
 
@@ -733,9 +734,9 @@ class TestTheProofIsTheLastThingBeforeTheDelete:
         real_scratch = disposal._expired_scratch
         real_nested = disposal._nested_repository
 
-        def scratch_walk(*args: Any) -> Any:
+        def scratch_walk(*args: Any, **kwargs: Any) -> Any:
             calls.append("scratch-walk")
-            return real_scratch(*args)
+            return real_scratch(*args, **kwargs)
 
         def nested_walk(*args: Any) -> str | None:
             calls.append("nested-walk")
