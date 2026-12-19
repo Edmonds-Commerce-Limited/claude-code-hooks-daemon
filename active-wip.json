@@ -1,4 +1,12 @@
 {
   "version": 1,
-  "entries": []
+  "entries": [
+    {
+      "branch": "release/3.80.9",
+      "seat": "dev",
+      "reason": "v3.80.9 batch integration line (#789, #780, #832, #947, #846 interim, #962, #963)",
+      "set_at": "2026-12-19T19:15:54Z",
+      "tip": "f44ff84745e491fdfce9bf21799c5e0d6a6793c2"
+    }
+  ]
 }
