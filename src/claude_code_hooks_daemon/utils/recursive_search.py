@@ -613,6 +613,21 @@ EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
 _TOKEN_PREVIEW: Final[int] = 60
 
 
+class BudgetStoppedSearchError(IncompleteScanOnBudgetError):
+    """A reader followed a move whose link scan stopped only on time or size.
+
+    Raised by :func:`search_reads` once every read in the command is found, and
+    carrying them in ``reads``: the stopped scan leaves a relative root unplaced,
+    but a root it does not depend on (an absolute one) is still judged, so the
+    caller denies a read that reaches a protected file before it warns (guard
+    branch review of GitHub #958).
+    """
+
+    def __init__(self, detail: str, why: str, reads: list[Read]) -> None:
+        super().__init__(detail, why)
+        self.reads = reads
+
+
 @dataclass
 class _Evaluation:
     """One :func:`search_reads` call's deadline, and the text it already split."""
@@ -701,12 +716,16 @@ def search_reads(command: str, cwd: str | None) -> list[Read]:
         _evaluation.reset(evaluation_reset)
     if tracker.physical_places:
         reads = _marked_physical(reads, tracker.physical_places)
-    if not any(read.glob for read in reads):
-        return reads
-    default_expansion = default_glob_semantics(command)
-    return [
-        replace(read, default_expansion=default_expansion) if read.glob else read for read in reads
-    ]
+    if any(read.glob for read in reads):
+        default_expansion = default_glob_semantics(command)
+        reads = [
+            replace(read, default_expansion=default_expansion) if read.glob else read
+            for read in reads
+        ]
+    if tracker.budget_stop is not None:
+        detail, why = tracker.budget_stop
+        raise BudgetStoppedSearchError(detail, why, reads)
+    return reads
 
 
 def _marked_physical(reads: list[Read], places: Sequence[str]) -> list[Read]:
@@ -1588,6 +1607,8 @@ class _SearchCwds:
     unscanned: bool = False
     # Why each scan that left it unscanned stopped (GitHub #958: only time or size warns).
     unscanned_causes: list[str] = field(default_factory=list)
+    # A reader ran after a scan stopped on time or size: what it says, and why the scan stopped.
+    budget_stop: tuple[str, str] | None = None
     # The whole command, for what a move's spelling depends on (git's top level).
     command: str = ""
     # The directory links a computed move's scan found: a later reader may pass through one.
@@ -1962,15 +1983,27 @@ def _command_reads(
         # started stays a base, so a move read twice never loses the real one.
         here = tuple(dict.fromkeys((*here, *current)))
     head = posixpath.basename(words[0])
+    placed_only = False
     if tracker.unscanned and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
         # Review D2: the reader may run from a directory the unfinished scan never reached.
         detail = "a computed directory change's link scan stopped before it finished"
         causes = tracker.unscanned_causes
-        if causes and all(cause in BUDGET_SCAN_STOPS for cause in causes):
-            # GitHub #958: a scan stopped on time or size only is the guard unable to judge.
-            raise IncompleteScanOnBudgetError(detail, causes[0])
-        raise IncompleteScanError(detail)
-    if tracker.computed_links and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
+        if not (causes and all(cause in BUDGET_SCAN_STOPS for cause in causes)):
+            raise IncompleteScanError(detail)
+        # GitHub #958: a scan stopped on time or size only is the guard unable to judge
+        # where this reader runs, so its relative roots and the stand-in roots for them
+        # are left to the advisory. An absolute root does not depend on the move and is
+        # still found, so a read of a protected tree is judged (guard-branch review).
+        if tracker.budget_stop is None:
+            tracker.budget_stop = (detail, causes[0])
+        placed_only = True
+        here = ()
+    if (
+        tracker.computed_links
+        and not placed_only
+        and head not in _DIRECTORY_CHANGERS
+        and _reads_files(words, head)
+    ):
         # Round 6 class sweep: after a computed move the shell may sit above a directory
         # link, and a deeper root (`sub/a/dl`) reaches it; each such link is read as a root.
         for link in dict.fromkeys(tracker.computed_links):

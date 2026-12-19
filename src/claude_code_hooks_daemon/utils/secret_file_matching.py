@@ -2511,6 +2511,23 @@ class _GlobExpansionGate:
 _GLOB_SPECIAL_PARAMETER: Final = re.compile(r"\$[?*]")
 #: What a glob character bash never expands is replaced with in :func:`unexpanded_globs_masked`.
 _UNEXPANDED_GLOB_STAND_IN: Final = "_"
+#: A word naming a program that hands text to a second shell to read again. Matched
+#: as a whole word or the last component of an absolute path (``/bin/sh``), so
+#: ``run.sh`` and ``tools/bash`` are not one; naming too many only judges a glob main
+#: judged as well. A script's shebang line is not searched (:func:`_names_a_second_shell`).
+_SECOND_SHELL: Final = re.compile(
+    r"(?:^|[\s;|&(`'\"])(?:/[^\s;|&()`'\"]*/)?"
+    r"(?:(?:a|ba|da|k|mk|z|fi|c|tc|yash|busybox)?sh"
+    r"|eval|watch|ssh|su|runuser|script|flock|xargs|parallel|tmux|screen)"
+    r"(?=[\s;|&)`'\"]|$)"
+)
+#: A script's interpreter line: it names the shell running the script, not a second one.
+_SHEBANG_LINE: Final = re.compile(r"^#!.*$", re.MULTILINE)
+
+
+def _names_a_second_shell(command: str) -> bool:
+    """Whether ``command`` names a program that reads text again as a shell (``eval``, ``sh``)."""
+    return _SECOND_SHELL.search(_SHEBANG_LINE.sub("", command)) is not None
 
 
 def unexpanded_globs_masked(command: str) -> str:
@@ -2525,18 +2542,28 @@ def unexpanded_globs_masked(command: str) -> str:
     substitution (``--format='%G?'``). A quoted span that could be a body some
     shell runs (``bash -c 'cat d/*'``, ``echo 'cat d/*' | bash``) is left as
     written, so a glob in it is still judged.
+
+    An escape or a quote keeps a glob from one shell only. When the command names
+    a program that hands text to a second shell to read again (``watch``,
+    ``eval``, ``ssh``, ``sh -c``, ``| sh``: :data:`_SECOND_SHELL`), that shell
+    expands it, so only the special parameters are masked (guard-branch review).
     """
     out = list(command)
-    quoted: set[int] = set()
-    for start, end in _quoted_spans(command):
-        quoted.update(range(start, end + 1))
-        if _is_glued_option_text(command, start, end):
-            for position in range(start + 1, end):
-                if command[position] in _GLOB_CHARACTERS:
-                    out[position] = _UNEXPANDED_GLOB_STAND_IN
-    for position, char in enumerate(command):
-        if char in _GLOB_CHARACTERS and position not in quoted and _is_escaped(command, position):
-            out[position] = _UNEXPANDED_GLOB_STAND_IN
+    if not _names_a_second_shell(command):
+        quoted: set[int] = set()
+        for start, end in _quoted_spans(command):
+            quoted.update(range(start, end + 1))
+            if _is_glued_option_text(command, start, end):
+                for position in range(start + 1, end):
+                    if command[position] in _GLOB_CHARACTERS:
+                        out[position] = _UNEXPANDED_GLOB_STAND_IN
+        for position, char in enumerate(command):
+            if (
+                char in _GLOB_CHARACTERS
+                and position not in quoted
+                and _is_escaped(command, position)
+            ):
+                out[position] = _UNEXPANDED_GLOB_STAND_IN
     for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
         # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
         if not _is_escaped(command, parameter.start()):

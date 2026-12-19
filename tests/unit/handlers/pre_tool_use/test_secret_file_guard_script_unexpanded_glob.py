@@ -119,6 +119,55 @@ class TestARealGlobIsStillJudged:
         assert _write(project, project, body) == Decision.DENY
 
 
+#: Text a second shell reads again: its escaped or glued glob is expanded there.
+REPARSED = [
+    "watch -n1 cat .claude/\\*",
+    "bash -c cat\\ .claude/\\*",
+    "sudo sh -c cat\\ .claude/\\*",
+    "find scripts -exec sh -c cat\\ .claude/\\* \\;",
+    "ssh localhost cat .claude/\\*",
+    "eval cat .claude/\\*",
+    "echo cat .claude/'*' | sh",
+    "sh -c \"cat \".claude'/*'",
+]
+
+
+def _bash(root: Path, command: str) -> Decision:
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(root),
+        "transcript_path": str(root.parent / "transcript.jsonl"),
+    }
+    if not handler.matches(hook_input):
+        return Decision.ALLOW
+    return handler.handle(hook_input).decision
+
+
+class TestAGlobASecondShellReadsIsJudged:
+    """Guard-branch review: an escape or a quote protects a glob from ONE shell only.
+
+    `watch`, `eval`, `ssh`, `sh -c` and kin hand the text to a shell that reads it
+    again, and that shell expands the glob, so it is judged as on main.
+    """
+
+    @pytest.mark.parametrize("command", REPARSED)
+    def test_it_is_refused(self, project: Path, command: str) -> None:
+        assert _bash(project, command) == Decision.DENY
+
+    @pytest.mark.parametrize("command", REPARSED)
+    def test_its_glob_character_is_not_masked(self, command: str) -> None:
+        assert sfm.unexpanded_globs_masked(command) == command
+
+    def test_an_exit_status_is_still_masked_beside_a_second_shell(self) -> None:
+        assert "?" not in sfm.unexpanded_globs_masked("watch -n1 'make; echo $?'")
+
+    @pytest.mark.parametrize("command", ["cat run.sh", "git log --format='%G?' -- tools/bash"])
+    def test_a_shell_name_inside_a_path_is_not_a_second_shell(self, command: str) -> None:
+        assert "?" not in sfm.unexpanded_globs_masked(command + " x\\?")
+
+
 class TestOnlyTextNoShellRunsIsMasked:
     """A quoted glob is literal only in glued option text; a body some shell runs is not."""
 

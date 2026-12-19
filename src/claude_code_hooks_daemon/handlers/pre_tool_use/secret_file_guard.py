@@ -1827,7 +1827,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 )
             if isinstance(exc, UnscannedOnBudgetError):
                 # GitHub #958, owner's rule: a scan stopped on time or size warns; a
-                # literal protected path in the command is still denied by the re-check.
+                # literal protected path, or a recursive read the stop leaves placed
+                # (an absolute root), is still denied first.
+                searched = self._budget_stopped_search_finding(hook_input)
+                if searched is not None:
+                    return searched
                 return self._gave_up_finding_or_advisory(
                     hook_input,
                     # The word passes the redactor: no secret-list term enters an advisory.
@@ -1868,6 +1872,9 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     hook_input, "placing its words raised an error"
                 )
             # GitHub #958, owner's rule: as for a word, a scan stopped on time or size warns.
+            searched = self._budget_stopped_search_finding(hook_input)
+            if searched is not None:
+                return searched
             return self._gave_up_finding_or_advisory(
                 hook_input,
                 _UNSCANNED_READ_ON_BUDGET_REASON.format(why=exc.why),
@@ -1925,6 +1932,46 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         return self._unresolved_link_finding(
             hook_input, _TOO_SLOW_TOKEN, pattern=_UNCERTAIN_READ_ROOT_PATTERN
         )
+
+    def _budget_stopped_search_finding(
+        self, hook_input: dict[str, Any]
+    ) -> tuple[str, str, str] | None:
+        """A recursive read in a Bash command reaching a protected file despite a budget stop.
+
+        Guard-branch review of GitHub #958: the stop cuts the word scan short, so the
+        recursive-read judgement after it never ran. A root the stop leaves placed
+        (an absolute one) is judged here, and a hit denies. Anything the search
+        cannot settle is left to the budget stop's advisory, which names it.
+        """
+        tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+        command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
+        patterns = self._patterns()
+        if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH or not isinstance(
+            command, str
+        ):
+            return None
+        if not patterns:
+            return None
+        raw_cwd = hook_input.get(HookInputField.CWD)
+        cwd = raw_cwd if isinstance(raw_cwd, str) else None
+        found: tuple[str, str, str] | None = None
+        try:
+            found = self._search_reach(command, patterns, cwd)
+        except IncompleteScanOnBudgetError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="GitHub #958: the search met the same budget-stopped scan and found no protected read, so the budget stop's advisory follows",
+                level=logging.INFO,
+            )
+        except TimeoutError as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the search ran out of time after a budget stop; the advisory that follows already says only literal names were checked",
+                level=logging.INFO,
+            )
+        return found if found is not None and found[2] == _SEARCH_ROUTE else None
 
     def _literal_finding_or_advisory(
         self, hook_input: dict[str, Any], reason: str
@@ -2460,7 +2507,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         said, so a command with no search in it still gets the advisory.
         """
         started = time.monotonic()
-        reads = recursive_search.search_reads(command, cwd)
+        try:
+            reads = recursive_search.search_reads(command, cwd)
+        except recursive_search.BudgetStoppedSearchError as budget_stop:
+            # GitHub #958 review: the stopped scan leaves a relative root unplaced, not an
+            # absolute one. A read that still reaches a protected file denies; else warn.
+            budget_hit = self._budget_stopped_reach(budget_stop.reads, patterns)
+            if budget_hit is not None:
+                return budget_hit
+            raise
         searched = time.monotonic() - started
         if not reads:
             if searched > recursive_search.EVALUATION_DEADLINE_SECONDS:
@@ -2494,6 +2549,24 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 )
             return None
         return (reached[0], reached[1], _SEARCH_ROUTE)
+
+    def _budget_stopped_reach(
+        self, reads: list[recursive_search.Read], patterns: tuple[str, ...]
+    ) -> tuple[str, str, str] | None:
+        """The protected file one of ``reads`` reaches although a link scan stopped, or None.
+
+        None also when there is nothing to judge them against: the caller then
+        gives the budget stop's advisory, which already says what went unjudged.
+        """
+        index = self._index(patterns) if reads else None
+        if index is None:
+            return None
+        # A link walk that stops here is part of the same advisory, not a deny (#952).
+        walk_stops: list[str] = []
+        reached = recursive_search.protected_reached(
+            reads, index, is_exempt=self._is_encrypted, on_stopped=walk_stops.append
+        )
+        return None if reached is None else (reached[0], reached[1], _SEARCH_ROUTE)
 
     def _directory_reach(self, path: str, patterns: tuple[str, ...]) -> tuple[str, str, str] | None:
         """A protected file under the directory a Grep tool call is rooted at, or None."""

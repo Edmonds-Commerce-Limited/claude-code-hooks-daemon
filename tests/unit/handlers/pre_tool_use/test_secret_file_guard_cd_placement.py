@@ -308,6 +308,34 @@ def test_a_literal_protected_path_after_a_cd_is_still_denied_when_the_scan_stopp
     assert _decision(cap_stopped, command) is Decision.DENY
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "cd fx/$R && grep -r x {root}",
+        "cd fx/$R && rg x {root}",
+        "cd fx/$R && find {root} -type f -exec cat {{}} +",
+        "cd fx/$R && cat repo-a; grep -r x {root}",
+        "cd fx/$R && grep -r x repo-a {root}",
+    ],
+)
+def test_an_absolute_recursive_read_after_a_cd_is_still_denied_when_the_scan_stopped_on_its_cap(
+    cap_stopped: Project, template: str
+) -> None:
+    """Guard-branch review: the budget stop must not cut short judging a read it CAN place.
+
+    An absolute root needs no placing, so the stopped scan leaves nothing about it
+    unknown: a read of a tree holding a protected file is denied, as on main.
+    """
+    command = template.format(root=cap_stopped.root)
+    assert _decision(cap_stopped, command) is Decision.DENY
+
+
+def test_a_relative_recursive_read_after_a_cd_is_warned_about_when_the_scan_stopped_on_its_cap(
+    cap_stopped: Project,
+) -> None:
+    assert "could not place" in _advisory(cap_stopped, "cd fx/$R && grep -r x repo-a")
+
+
 @pytest.mark.parametrize("command", DENIED_UNSCANNED)
 def test_a_relative_word_read_after_an_unplaced_cd_is_denied(
     unlisted: Project, command: str
