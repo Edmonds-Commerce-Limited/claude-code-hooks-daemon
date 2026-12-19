@@ -656,12 +656,16 @@ _GIT_VALUE_OPTIONS: Final[frozenset[str]] = frozenset({"-C", "-c", "--work-tree"
 
 #: Per verb, the options whose value only changes the directory the command runs in.
 #: Each is confirmed by that tool's documentation to do nothing else: `go -C dir`
-#: ("change to dir before running the command"), GNU make `-C dir`,
-#: `-Cdir`, `--directory=dir` and `--directory dir`.
+#: ("change to dir before running the command"; `--C` and `-C=dir` too), GNU make
+#: `-C dir`, `-Cdir`, `--directory=dir` and `--directory dir`.
 _WORKING_DIRECTORY_OPTIONS: Final[dict[str, frozenset[str]]] = {
-    "go": frozenset({"-C"}),
+    "go": frozenset({"-C", "--C"}),
     "make": frozenset({"-C", "--directory"}),
 }
+
+#: go reads `-C` only as its first argument: anywhere later it is passed on to the
+#: program, so the command still runs where it was started.
+_FIRST_ARGUMENT_ONLY: Final[frozenset[str]] = frozenset({"go"})
 
 
 def _working_directory(
@@ -672,6 +676,9 @@ def _working_directory(
 
     A value the shell would still expand (a variable, a substitution, a
     wildcard, `~`) cannot be followed, so it is left to be judged as an operand.
+    Only an option the tool itself reads counts: go's `-C` must come first, and
+    make reads no option after `--`. make takes `=` only in its long form:
+    `-C=dir` is the directory `=dir` to make, which the glued branch gives.
     """
     options = _WORKING_DIRECTORY_OPTIONS.get(verb)
     if options is None:
@@ -679,12 +686,16 @@ def _working_directory(
     directory = base
     consumed: set[int] = set()
     position = 0
-    while position < len(operands):
+    end = min(1, len(operands)) if verb in _FIRST_ARGUMENT_ONLY else len(operands)
+    while position < end:
         word, raw = operands[position]
+        if word == "--":
+            break
         option, equals, value = word.partition("=")
-        glued = verb == "make" and word.startswith("-C") and len(word) > 2 and not equals
+        long_form = verb == "go" or option.startswith("--")
+        glued = verb == "make" and word.startswith("-C") and len(word) > 2
         taken = 1
-        if option in options and equals:
+        if option in options and equals and long_form:
             pass
         elif word in options and position + 1 < len(operands):
             value, raw = operands[position + 1]

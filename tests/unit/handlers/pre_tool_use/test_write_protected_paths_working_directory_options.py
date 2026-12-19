@@ -61,6 +61,9 @@ class TestWorkingDirectoryOptionsAreAllowed:
             "make --directory=qa test",
             "make --directory qa test",
             "make test -C qa",
+            "go --C qa get example.com/m@v1.2.3",
+            "go -C=qa mod tidy",
+            "go -C qa/.. get example.com/m@v1.2.3",
             "cd {root}/qa && go get example.com/m@v1.2.3",
             "git -C {root}/qa status",
         ],
@@ -76,13 +79,17 @@ class TestOperandsArePlacedUnderTheDirectory:
         "command",
         [
             "go -C qa run x.go record.toml",
+            "go --C qa run x.go record.toml",
             "make -C qa clean record.toml",
+            "make -C {root}/qa clean record.toml",
             "make --directory=qa clean record.toml",
+            "make -C sub -C ../qa clean record.toml",
+            "make clean qa/record.toml -C",
             "cd qa && go run x.go record.toml",
         ],
     )
     def test_refused(self, guard: WriteProtectedPathsHandler, root: Path, command: str) -> None:
-        assert _decision(guard, root, command) == "deny"
+        assert _decision(guard, root, command.format(root=root)) == "deny"
 
     def test_an_operand_outside_the_directory_is_not_placed_under_it(
         self, guard: WriteProtectedPathsHandler, root: Path
@@ -90,17 +97,30 @@ class TestOperandsArePlacedUnderTheDirectory:
         assert _decision(guard, root, "go -C other run x.go record.toml") == "allow"
 
 
-class TestOtherShapesAreUnchanged:
-    """No table entry, no change."""
+class TestAnOptionTheToolDoesNotReadIsNoCover:
+    """Only where the tool itself reads the option does it move the command.
+
+    go reads `-C` only as its first argument; later it is passed on to the program.
+    make reads no option after `--`. Both shapes stay as strict as without the option.
+    """
 
     @pytest.mark.parametrize(
         "command",
         [
-            "frobnicate -C qa",
-            "rm -rf qa",
-            "go -C qa/.. get example.com/m@v1.2.3",
+            "go run x.go qa/record.toml -C sub",
+            "go run x.go -C sub qa/record.toml",
+            "go run -C sub x.go qa/record.toml",
+            "make -- -C sub qa/record.toml",
+            "make clean -- --directory=sub qa/record.toml",
         ],
     )
-    def test_unchanged(self, guard: WriteProtectedPathsHandler, root: Path, command: str) -> None:
-        expected = "allow" if command.startswith("go -C qa/..") else "deny"
-        assert _decision(guard, root, command) == expected
+    def test_refused(self, guard: WriteProtectedPathsHandler, root: Path, command: str) -> None:
+        assert _decision(guard, root, command) == "deny"
+
+
+class TestOtherShapesAreUnchanged:
+    """No table entry, no change."""
+
+    @pytest.mark.parametrize("command", ["frobnicate -C qa", "rm -rf qa"])
+    def test_refused(self, guard: WriteProtectedPathsHandler, root: Path, command: str) -> None:
+        assert _decision(guard, root, command) == "deny"
