@@ -2354,6 +2354,14 @@ allowed with a warning that says what was not checked, like any other call the
 guard cannot judge (below); a literal protected path in the same content is
 still denied. `Glob` is never blocked — presence is the feature.
 
+**Code Mode:** a REPL script's own file API reads with no `Read` event, so the
+guard judges the script text (`PreToolUse:REPL`) before it runs. A protected
+path written literally in the script (string escapes decoded) is denied under
+R-SECRET-READ. A path computed at run time (variables, function results) is
+not judged. The script's `$` and `tools.*` calls are left to their own
+PreToolUse, so `secret-meta` works from a script as it does in Bash. With Code
+Mode requested, `secret_file_hygiene_checker` says so at every new session.
+
 Two sanctioned routes remain: the `hooks-daemon secret-meta <path>` CLI
 (existence, bucketed size, mtime, permissions with a `chmod 600` hygiene
 hint, and a keyed HMAC digest — never content), and allowlisted consumers
@@ -2500,6 +2508,17 @@ content (`cat`, `head`, `tail`, `less`, `more`,
 `grep`/`egrep`/`fgrep`/`rg`, `strings`, `xxd`/`hexdump`/`od`, `awk`, or an
 interpreter one-liner) mentioning such a path. A `Grep` rooted at a
 DIRECTORY gets the same bounded protected-name walk as `secret_file_guard`.
+
+**Code Mode:** the REPL's file API reads with no `Read` event, so a REPL
+script (`PreToolUse:REPL`) whose read call (`file(...)`, `readFileSync(...)`)
+names such a path literally is denied in any context, while `write()`/`edit()`
+stay allowed for the quarantine subagent. A main-thread script naming one
+literally anywhere is denied too. A path computed at run time (variables,
+function results) is not judged. A read call is recognised only when its
+literal path directly follows the opening parenthesis (whitespace and comments
+between them are fine); an extra pair of parentheses around the literal
+(`file(('…'))`) is not read as a read call, so in a subagent that form is not
+judged.
 
 Writing/creating the artefact is deliberately ALLOWED — the subagent authors
 it — so `Write` is never checked, and a Bash command that AUTHORS the path
