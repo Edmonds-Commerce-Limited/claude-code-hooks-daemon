@@ -210,8 +210,18 @@ class CreationReport:
 
 
 def render_creation_report(report: CreationReport) -> list[str]:
-    """The lines of every section, in order: what the deny and the preflight both print."""
-    return [line for section in report.sections for line in section.lines]
+    """The lines of every section, in order: what the deny and the preflight both print.
+
+    Each full pool's section carries the limit principle so it stands alone (the JSON
+    keeps it per blocker); one rendered message prints it once (#391).
+    """
+    lines: list[str] = []
+    for section in report.sections:
+        for line in section.lines:
+            if line == BRANCH_LIMIT_PRINCIPLE and line in lines:
+                continue
+            lines.append(line)
+    return lines
 
 
 def creation_report_json(report: CreationReport) -> dict[str, object]:
