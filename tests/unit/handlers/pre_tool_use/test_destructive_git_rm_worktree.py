@@ -235,10 +235,30 @@ class TestRmThatLosesNothing:
         (repo / "build").mkdir()
         assert handler.matches(_input(command.format(plain=plain, repo=repo, wt=wt), repo)) is False
 
-    def test_a_pure_variable_target_names_no_worktree_and_is_allowed(
+    def test_a_pure_variable_target_is_allowed_when_no_worktree_is_under_the_cwd(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path
     ) -> None:
         assert handler.matches(_input("rm -rf $TMPDIR_FOR_BUILD", repo)) is False
+
+    @pytest.fixture
+    def dot_wt(self, repo: Path) -> Path:
+        """A dirty worktree under the hidden `.claude/` directory of the repository root."""
+        path = repo / ".claude" / "worktrees" / "wt"
+        _git(repo, "worktree", "add", "-b", "dotlane", str(path))
+        _dirty(path)
+        return path
+
+    @pytest.mark.parametrize("command", ["rm -rf *", "rm -rf ./*"])
+    def test_a_star_does_not_reach_a_dot_directory(
+        self, handler: DestructiveGitHandler, repo: Path, dot_wt: Path, command: str
+    ) -> None:
+        assert handler.matches(_input(command, repo)) is False
+
+    @pytest.mark.parametrize("command", ["rm -rf .*", "rm -rf .c*", "rm -rf .claude/*"])
+    def test_a_pattern_naming_the_dot_reaches_it(
+        self, handler: DestructiveGitHandler, repo: Path, dot_wt: Path, command: str
+    ) -> None:
+        _denied(handler, command, repo)
 
     def test_a_glob_matching_no_worktree_is_allowed(
         self, handler: DestructiveGitHandler, repo: Path, wt: Path, tmp_path: Path

@@ -74,6 +74,24 @@ class TestRecursiveRmTargets:
         assert found is not None
         assert sorted(found.paths) == [root / "a" / "b", root / "a" / "c"]
 
+    def test_a_wildcard_does_not_match_a_dot_entry_unless_the_pattern_starts_with_a_dot(
+        self, root: Path
+    ) -> None:
+        (root / ".hidden" / "x").mkdir(parents=True)
+        star = recursive_rm_targets("rm -rf *", root)
+        assert star is not None
+        assert root / ".hidden" not in star.paths
+        assert root / "a" in star.paths
+        deep = recursive_rm_targets("rm -rf */x", root)
+        assert deep is not None
+        assert deep.paths == ()
+        dotted = recursive_rm_targets("rm -rf .*", root)
+        assert dotted is not None
+        assert root / ".hidden" in dotted.paths
+        assert recursive_rm_targets("rm -rf .hid*/x", root) == RmTargets(
+            paths=(root / ".hidden" / "x",), doubts=()
+        )
+
     def test_a_glob_with_no_match_removes_nothing(self, root: Path) -> None:
         found = recursive_rm_targets(f"rm -rf {root}/zzz*", root)
         assert found == RmTargets(paths=(), doubts=())

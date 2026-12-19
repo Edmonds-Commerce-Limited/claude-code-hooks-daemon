@@ -6,9 +6,11 @@ This module reads the targets of every recursive ``rm`` in a command so the call
 hand the worktrees they reach to that same judgement.
 
 A non-recursive ``rm`` cannot delete a directory, so it is not read. A target the text
-cannot name (a variable, a substitution, a brace expansion) is a *doubt* when a literal
-leading directory is known: any worktree under that directory may be the target. A target
-with nothing literal in it (``$X``, ``$X/a``) names no path and is not a doubt.
+cannot name (a variable, a substitution, a brace expansion) is a *doubt*: any worktree
+under its literal leading directory may be the target. A leading ``$HOME`` or ``$PWD`` is
+expanded first. A target with nothing literal in it (``$X``, ``$X/a``) starts from the
+directory the ``rm`` runs in, so that directory is the doubt. A wildcard is expanded like
+bash does without ``dotglob``: ``*`` never matches a name starting with ``.``.
 """
 
 import os
@@ -104,6 +106,22 @@ def _literal_prefix(word: str, base: Path) -> Path:
     return _placed(Path(joined) if joined.startswith("/") else base / joined)
 
 
+def _wildcard_hit_a_dot(pattern: Path, match: Path) -> bool:
+    """Whether ``match`` has a dot entry a wildcard component produced.
+
+    Bash does not let ``*`` (without ``dotglob``) match a name starting with ``.``;
+    ``Path.glob`` does. A match whose parts do not line up with the pattern's (a
+    recursive ``**``) is kept: reading it as reached errs toward judging.
+    """
+    pattern_parts, match_parts = pattern.parts, match.parts
+    if len(pattern_parts) != len(match_parts):
+        return False
+    return any(
+        _GLOB.search(wanted) is not None and not wanted.startswith(".") and got.startswith(".")
+        for wanted, got in zip(pattern_parts, match_parts, strict=True)
+    )
+
+
 def _expand_known(word: str, base: Path) -> str:
     """``word`` with a leading ``$HOME`` or ``$PWD`` (also ``${...}``) spelled out.
 
@@ -138,7 +156,8 @@ def _targets_of(word: str, base: Path) -> tuple[list[Path], Path | None]:
         except ValueError:
             # A pattern pathlib refuses is still a pattern bash expands: it stays a doubt.
             return [], _literal_prefix(word, base)
-        return [place(match) for match in matches], None
+        kept = [match for match in matches if not _wildcard_hit_a_dot(full, match)]
+        return [place(match) for match in kept], None
     return [place(full)], None
 
 
