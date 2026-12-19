@@ -1,29 +1,11 @@
-# Issue #753: a branch-reject dispatch whose Agent call fails is released, so
-# the same printed prompt can run again. One new handler, on by default.
-version: "3.80.7"
-date: "UNRELEASED"
+# Issue #391: branch-park writes nothing onto the branch by default, and
+# pushes nothing unless asked. Two changed defaults; nothing to migrate.
+version: "3.80.8"
+date: "2026-12-19"
 
 breaking: false
 
 config_changes:
-  added:
-    - key: handlers.post_tool_use_failure.branch_reject_dispatch_releaser
-      recommended: true
-      dormant: false
-      description: >-
-        NEW (issue #753). When the Agent call of a branch-reject reviewer or
-        decider dispatch fails, releases its dispatch record so the same
-        printed prompt is admitted again. A dispatch whose agent started keeps
-        its one-agent-per-nonce guarantee. Silent; never blocks.
-      migration_note: >-
-        Nothing to do. Disabling it brings back the old behaviour, where a
-        failed dispatch left its nonce taken and the vote could not go on.
-      example_yaml: |
-        handlers:
-          post_tool_use_failure:
-            branch_reject_dispatch_releaser:
-              enabled: true
-              priority: 20
   changed:
     - key: branches.park.commit
       description: >-
