@@ -274,7 +274,7 @@ class Priority:
     # (40), so a host seat's test run is told its lane, not to background it.
     # Shares 21 with human_approval_check: the command sets are disjoint.
     HOST_SEAT_LANE_GUARD = 21
-    # GitHub #843: EnterPlanMode/ExitPlanMode only, so it shares no tool with
+    # GitHub #843: EnterPlanMode only, so it shares no tool with
     # any other handler here. The PermissionRequest guard sits AFTER
     # auto_approve_reads (10), so a read that handler approves is never denied.
     SEAT_TERMINAL_WAIT_GUARD = 21

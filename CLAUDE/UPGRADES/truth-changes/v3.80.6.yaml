@@ -1,0 +1,40 @@
+# Added at the v3.80.6 release documentation review (Step 7): issue #862 changed
+# what removal advice and the scratch authorisation tell an agent, and issue
+# #843 changed what a teamchat seat session may open. A project's own docs are
+# likely to assert the earlier behaviour.
+version: "3.80.6"
+
+truth_changes:
+  - topic: scratch-cleanup
+    id: seat-removes-its-own-scratch
+    was: >
+      Never use `rm` on scratch: expired-scratch cleanup goes only through
+      `housekeeping --run scratch-sweep-apply`.
+    now: >
+      A seat removes its own scratch itself, in the same command that consumed
+      it, at most 150 paths per `rm`. The sweep stays the route for expired
+      entries in general.
+  - topic: worktree-removal
+    id: removal-advice-names-the-agent-route
+    was: >
+      When `worktree-reap` keeps a worktree, or `destructive_git` refuses a
+      forced worktree remove, ask a human to decide or sign off the removal.
+    now: >
+      No worktree or branch removal advice asks for a human. The agent
+      inspects the listed paths, lands anything worth keeping, removes
+      leftovers that are only logs, caches or generated output with `rm` in a
+      separate command (at most 150 paths per `rm`), then runs a plain
+      `git worktree remove <path>`.
+  - topic: teamchat-seats
+    id: seat-opens-no-terminal-dialog
+    was: >
+      A session holding a teamchat seat may ask with AskUserQuestion (when its
+      mode allows), enter plan mode, and raise permission prompts like any
+      other session.
+    now: >
+      While a teamchat seat is connected, AskUserQuestion, EnterPlanMode and
+      every permission prompt are denied, each naming the bus route instead:
+      `teamchat ask-human` for a coordinator seat, `teamchat say
+      --to-coordinator` for a worker seat. ExitPlanMode stays allowed. Each
+      deny can be switched off in config (see the v3.80.6 config-changes
+      manifest).

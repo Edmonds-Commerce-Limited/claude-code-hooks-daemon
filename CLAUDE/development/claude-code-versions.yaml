@@ -332,3 +332,18 @@ releases:
       adopt, redundant or conflict rows, and nothing touches instruction
       loading. The hook contract is still audited at 2.1.296, so 2.1.352 is
       not recorded as the tested version.
+  v3.80.6:
+    claude_code_version: unknown
+    evidence: ""
+    review_date: "2026-12-19"
+    reviewed_through: "2.1.353"
+    review_report: CLAUDE/Plan/00474-niggles-ledger-seventeen/subagent-reports/261219-claude-code-review-v3.80.6.md
+    note: >-
+      The release host runs Claude Code 2.1.353 (`claude --version` on
+      2026-12-19); this release reviewed 2.1.353 (FROM taken as v3.80.5's
+      reviewed_through, 2.1.352). Seven relevant changes, all no impact; no
+      adopt, redundant or conflict rows, and nothing touches instruction
+      loading (the recaptured memory page's body and source_sha256 are
+      unchanged, so only the instructions contract's audited version moved).
+      The hook contract is still audited at 2.1.296, so 2.1.353 is not
+      recorded as the tested version.
