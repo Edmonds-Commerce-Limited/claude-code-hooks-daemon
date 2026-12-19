@@ -46,11 +46,18 @@ from claude_code_hooks_daemon.core.branch_practice import (
     nested_worktree_advisory,
     recovery_copy_advisory,
 )
-from claude_code_hooks_daemon.core.dispatch_write_capability import dispatch_may_create_branch
+from claude_code_hooks_daemon.core.dispatch_write_capability import (
+    READ_ONLY_BUILTIN_TYPES,
+    READ_ONLY_TOOL_NAMES,
+    dispatch_may_create_branch,
+)
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
 from claude_code_hooks_daemon.core.hook_result import Decision
 from claude_code_hooks_daemon.core.project_context import ProjectContext
-from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
+from claude_code_hooks_daemon.core.release_branch_exemption import (
+    authorised_release_reason,
+    release_in_flight_reason,
+)
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_reject_dispatch_gate import (
@@ -85,6 +92,14 @@ _SEVERITY = {"allow": 0, "warn": 1, "deny": 2}
 #: The plan scaffolder run as a command word; ``--journal`` writes into an existing plan.
 _MKPLAN = re.compile(r"(?:^|[\s/;&|(])mkplan\.bash\b")
 _JOURNAL_FLAG = "--journal"
+#: #780: the dispatches that still pass over the cap, so a review or diagnosis has a route.
+_READ_ONLY_ROUTE = (
+    "A dispatch with no worktree isolation still passes when the agent cannot write: "
+    f"the built-in {', '.join(sorted(READ_ONLY_BUILTIN_TYPES))} type, or a project agent "
+    "in .claude/agents/ whose tools are only "
+    f"{', '.join(READ_ONLY_TOOL_NAMES)} and Bash; so does any non-isolated dispatch "
+    "while an authorised release is in flight."
+)
 
 
 class BranchCreationGuardHandler(PreToolUseHandlerBase):
@@ -252,11 +267,19 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
 
         A dispatch of a read-only agent type without worktree isolation creates no
         branch and is not new work (Plan 00665 G9a); an unknown type still counts.
+        Nor is a non-isolated dispatch while an authorised release is in flight (#780):
+        the release is what relieves the pool, so its agents must run. An isolated one
+        gets a branch of its own and still counts.
         """
         if hook_input.get(HookInputField.TOOL_NAME) in SUBAGENT_DISPATCH_TOOL_NAMES:
-            return dispatch_may_create_branch(
-                hook_input, self._project_root()
-            ) and not self._is_admitted_removal_vote(hook_input)
+            return (
+                dispatch_may_create_branch(hook_input, self._project_root())
+                and not self._is_admitted_removal_vote(hook_input)
+                and (
+                    self._is_isolated_dispatch(hook_input)
+                    or release_in_flight_reason(self._project_root()) is None
+                )
+            )
         command = get_bash_command(hook_input)
         return (
             command is not None and bool(_MKPLAN.search(command)) and (_JOURNAL_FLAG not in command)
@@ -291,7 +314,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             f"Starting new work (a sub-agent dispatch or a new plan) is refused while the open "
             f"pool is over its cap: {count} open, cap {cap}. Finish (merge) one, "
             f"{POOL_PARK_CLAUSE}, or delete it ({POOL_DELETE_CONDITION}); every other tool "
-            f"call still passes. {VALID_ROUTES}"
+            f"call still passes. {_READ_ONLY_ROUTE} {VALID_ROUTES}"
         ]
 
     def matches(self, hook_input: dict[str, Any]) -> bool:

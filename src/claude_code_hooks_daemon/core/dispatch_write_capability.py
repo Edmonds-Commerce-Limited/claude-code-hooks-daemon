@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 
 #: The only tools known to be unable to write or run a command. Every other name,
 #: including one this list has never heard of, is treated as able to make a branch.
-READ_ONLY_TOOLS: frozenset[str] = frozenset({"Read", "Glob", "Grep", "WebFetch", "WebSearch"})
+#: In a fixed order, so a message that names them reads the same every time.
+READ_ONLY_TOOL_NAMES: tuple[str, ...] = ("Read", "Glob", "Grep", "WebFetch", "WebSearch")
+READ_ONLY_TOOLS: frozenset[str] = frozenset(READ_ONLY_TOOL_NAMES)
 
 #: Read-only tools plus Bash: a branch Bash makes meets the Bash cap check, not this one.
 READER_TOOLS: frozenset[str] = READ_ONLY_TOOLS | {"Bash"}

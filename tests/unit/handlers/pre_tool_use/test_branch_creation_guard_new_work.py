@@ -144,3 +144,57 @@ class TestPoolReducersAreNeverCapped:
         )
         assert handler.matches(command) is True
         assert handler.handle(command).decision == Decision.DENY
+
+
+def _record_release(handler: BranchCreationGuardHandler, state: str) -> None:
+    root = handler._project_root_override
+    assert root is not None
+    (root / "untracked").mkdir(exist_ok=True)
+    (root / "untracked" / "release-state.json").write_text(state, encoding="utf-8")
+
+
+class TestAnAuthorisedReleaseIsNeverCappedOnItsDispatches:
+    """#780: the release that would relieve the pool must dispatch its own agents."""
+
+    def test_with_no_release_recorded_a_writing_dispatch_is_refused(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        hook_input = _with_cwd(DISPATCH, handler)
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == Decision.DENY
+
+    def test_with_a_release_recorded_a_writing_dispatch_passes(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        _record_release(handler, '{"version": "9.9.9", "last_completed_step": "8a"}')
+        assert handler.matches(_with_cwd(DISPATCH, handler)) is False
+
+    def test_with_a_release_recorded_an_isolated_dispatch_is_still_refused(
+        self, tmp_path: Path
+    ) -> None:
+        handler = _handler(tmp_path, 11)
+        _record_release(handler, '{"version": "9.9.9"}')
+        hook_input = _dispatch_of(handler, "general-purpose", isolation="worktree")
+        assert handler.matches(hook_input) is True
+        assert handler.handle(hook_input).decision == Decision.DENY
+
+    def test_an_unreadable_release_state_exempts_nothing(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        _record_release(handler, "{nope")
+        assert handler.matches(_with_cwd(DISPATCH, handler)) is True
+
+    def test_a_new_plan_is_still_refused_during_a_release(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        _record_release(handler, '{"version": "9.9.9"}')
+        assert handler.matches(_with_cwd(NEW_PLAN, handler)) is True
+
+
+class TestTheDenyNamesTheReadOnlyRoute:
+    """#780: a diagnosis at the cap is told which dispatches still pass."""
+
+    def test_the_deny_names_the_read_only_dispatches_that_pass(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 11)
+        hook_input = _with_cwd(DISPATCH, handler)
+        assert handler.matches(hook_input) is True
+        reason = handler.handle(hook_input).reason or ""
+        assert "claude-code-guide" in reason
+        assert "Read, Glob, Grep, WebFetch, WebSearch and Bash" in reason
+        assert "isolation" in reason

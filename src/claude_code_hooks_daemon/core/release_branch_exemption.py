@@ -69,6 +69,28 @@ def _requested_version(window: dict[str, Any]) -> str | None:
     return None
 
 
+def release_in_flight_reason(root: Path) -> str | None:
+    """Why a release is in flight, or None (#780).
+
+    The state file is written only once a human-authorised release passes its first
+    gate, so a readable state naming an ``N.N.N`` version is an authorised release in
+    flight. An unreadable state proves nothing and exempts nothing.
+    """
+    try:
+        state = _read_object(root / RELEASE_STATE_FILE)
+    except ReleaseFileUnreadable as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="release_branch_exemption: an unreadable release state proves no release",
+        )
+        return None
+    version = None if state is None else state.get("version")
+    if not isinstance(version, str) or not _EXPLICIT_VERSION.fullmatch(version):
+        return None
+    return f"{RELEASE_STATE_FILE} records the authorised release of {version} in flight"
+
+
 def authorised_release_reason(root: Path, name: str | None, now_ms: int) -> str | None:
     """Why creating branch ``name`` is an authorised release, or None when it is not.
 

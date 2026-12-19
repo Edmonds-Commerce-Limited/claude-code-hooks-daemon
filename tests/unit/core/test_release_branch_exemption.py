@@ -11,7 +11,10 @@ from claude_code_hooks_daemon.core.release_authorise import (
     AUTHORISATION_FILE,
     USED_AUTHORISATION_FILE,
 )
-from claude_code_hooks_daemon.core.release_branch_exemption import authorised_release_reason
+from claude_code_hooks_daemon.core.release_branch_exemption import (
+    authorised_release_reason,
+    release_in_flight_reason,
+)
 
 NOW_MS = 1_800_000_000_000
 
@@ -130,3 +133,27 @@ class TestUsedWindowAgainstState:
         _write(tmp_path, AUTHORISATION_FILE, {**_window(), "args": ["minor"]})
         _write(tmp_path, "untracked/release-state.json", {"version": "3.79.0"})
         assert authorised_release_reason(tmp_path, "release/3.80.0", NOW_MS) is not None
+
+
+class TestReleaseInFlight:
+    """#780: a recorded release, whatever its branch, is in flight."""
+
+    def test_a_state_recording_a_version_is_in_flight(self, tmp_path: Path) -> None:
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.9"})
+        reason = release_in_flight_reason(tmp_path)
+        assert reason is not None and "3.80.9" in reason
+
+    def test_no_state_is_not_in_flight(self, tmp_path: Path) -> None:
+        assert release_in_flight_reason(tmp_path) is None
+
+    @pytest.mark.parametrize("document", [{}, {"version": "next"}, {"version": 3}, ["3.80.9"]])
+    def test_a_state_naming_no_version_is_not_in_flight(
+        self, tmp_path: Path, document: object
+    ) -> None:
+        _write(tmp_path, "untracked/release-state.json", document)
+        assert release_in_flight_reason(tmp_path) is None
+
+    def test_an_unreadable_state_is_not_in_flight(self, tmp_path: Path) -> None:
+        (tmp_path / "untracked").mkdir()
+        (tmp_path / "untracked/release-state.json").write_text("{nope", encoding="utf-8")
+        assert release_in_flight_reason(tmp_path) is None
