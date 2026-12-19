@@ -20,6 +20,7 @@ import hashlib
 import importlib.metadata
 import logging
 import re
+from collections.abc import Callable
 from typing import Any, Final
 
 import yaml
@@ -341,25 +342,58 @@ def _generated_block_spans(lines: list[str]) -> list[tuple[int, int]]:
     an opener naming ``begin``/``start`` as a word (``<!-- BEGIN_TF_DOCS -->``,
     ``<!-- kotlin-qa:begin -->``) closes at the next comment naming ``end``;
     any other comment ``<!-- name -->`` closes at a later ``<!-- /name -->``.
-    Comment lines inside a code fence are examples, not markers. An opener
-    with no closer protects nothing.
+    A block nested inside another never closes the outer one: the closer is
+    the one whose name matches the opener (``BEGIN_A`` closes at ``END_A``),
+    or, with no such name, the one at the same depth. Comment lines inside a
+    code fence are examples, not markers. An opener with no closer protects
+    nothing.
     """
     comments = _comment_lines_outside_fences(lines)
     spans: list[tuple[int, int]] = []
     position = 0
     while position < len(comments):
-        start, body = comments[position]
-        closer_at: int | None = None
-        for later in range(position + 1, len(comments)):
-            later_body = comments[later][1]
-            if (
-                _OPENER_WORD_RE.search(body) and _CLOSER_WORD_RE.search(later_body)
-            ) or later_body == _NAMED_CLOSER_PREFIX + body:
-                closer_at = later
-                break
+        start = comments[position][0]
+        closer_at = _closer_of(comments, position)
         if closer_at is None:
             position += 1
             continue
         spans.append((start, comments[closer_at][0]))
         position = closer_at + 1
     return spans
+
+
+def _closer_of(comments: list[tuple[int, str]], position: int) -> int | None:
+    """The index in ``comments`` of the comment that closes the opener at ``position``."""
+    body = comments[position][1]
+    bodies = [text for _, text in comments[position + 1 :]]
+    if _OPENER_WORD_RE.search(body) is None:
+        found = _same_depth_closer(
+            bodies, lambda text: text == body, lambda text: text == _NAMED_CLOSER_PREFIX + body
+        )
+    else:
+        opener, named = body.casefold(), _OPENER_WORD_RE.sub("end", body).casefold()
+        found = _same_depth_closer(
+            bodies, lambda text: text.casefold() == opener, lambda text: text.casefold() == named
+        )
+        if found is None:
+            found = _same_depth_closer(
+                bodies,
+                lambda text: _OPENER_WORD_RE.search(text) is not None,
+                lambda text: _CLOSER_WORD_RE.search(text) is not None,
+            )
+    return None if found is None else position + 1 + found
+
+
+def _same_depth_closer(
+    bodies: list[str], opens: Callable[[str], bool], closes: Callable[[str], bool]
+) -> int | None:
+    """The index in ``bodies`` of the first closer not taken by a nested opener."""
+    depth = 0
+    for index, text in enumerate(bodies):
+        if closes(text):
+            if depth == 0:
+                return index
+            depth -= 1
+        elif opens(text):
+            depth += 1
+    return None

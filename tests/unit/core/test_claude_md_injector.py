@@ -947,6 +947,29 @@ class TestOnlyTheDaemonsOwnBlockIsRewritten:
         assert written.startswith(f"# Project\n\n{_FOREIGN_BLOCK}")
         assert "| longvalue | 3   |" in written
 
+    def test_a_crlf_file_stays_crlf_foreign_block_included(self, tmp_path: Path) -> None:
+        claude_md = tmp_path / "CLAUDE.md"
+        before = f"# Project\n\n{_FOREIGN_BLOCK}\n".replace("\n", "\r\n")
+        claude_md.write_bytes(f"{before}{_OPEN_TAG}\r\nold\r\n{_CLOSE_TAG}\r\n".encode())
+
+        self._injector(tmp_path).inject()
+
+        written = claude_md.read_bytes().decode()
+        assert written.startswith(before + _OPEN_TAG + "\r\n")
+        assert "old" not in written
+        assert "\n" not in written.replace("\r\n", "")
+
+    def test_a_crlf_file_is_left_as_it_is_on_a_restart(self, tmp_path: Path) -> None:
+        claude_md = tmp_path / "CLAUDE.md"
+        claude_md.write_bytes(f"# Project\r\n\r\n{_FOREIGN_BLOCK}".replace("\n", "\r\n").encode())
+        self._injector(tmp_path).inject()
+        first = claude_md.read_bytes()
+
+        self._injector(tmp_path).inject()
+
+        assert claude_md.read_bytes() == first
+        assert b"\r\n" in first
+
     def test_a_restart_leaves_the_file_as_it_is(self, tmp_path: Path) -> None:
         (tmp_path / "CLAUDE.md").write_text(f"# Project\n\n{_FOREIGN_BLOCK}")
         self._injector(tmp_path).inject()

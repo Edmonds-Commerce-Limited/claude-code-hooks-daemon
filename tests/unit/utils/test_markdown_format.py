@@ -280,6 +280,26 @@ class TestForeignGeneratedBlocksAreKeptByteForByte:
     """
 
     @pytest.mark.parametrize(
+        ("outer_open", "inner_open", "inner_close", "outer_close"),
+        [
+            ("<!-- BEGIN_A -->", "<!-- BEGIN_B -->", "<!-- END_B -->", "<!-- END_A -->"),
+            ("<!-- x:start -->", "<!-- y:start -->", "<!-- y:end -->", "<!-- x:end -->"),
+            ("<!-- BEGIN -->", "<!-- BEGIN -->", "<!-- END -->", "<!-- END -->"),
+            ("<!-- outer -->", "<!-- outer -->", "<!-- /outer -->", "<!-- /outer -->"),
+        ],
+    )
+    def test_a_nested_block_keeps_the_outer_block_whole(
+        self, outer_open: str, inner_open: str, inner_close: str, outer_close: str
+    ) -> None:
+        block = (
+            f"{outer_open}\n{_REFLOWABLE}{inner_open}\n{_REFLOWABLE}{inner_close}\n"
+            f"{_REFLOWABLE}{outer_close}\n"
+        )
+        document = f"# Doc\n\n{block}\nTail *text*\n"
+
+        assert block in format_markdown_document(document)
+
+    @pytest.mark.parametrize(
         ("opener", "closer"),
         [
             ("<!-- kotlin-qa:begin -->", "<!-- kotlin-qa:end -->"),
