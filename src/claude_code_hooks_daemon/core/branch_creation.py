@@ -76,6 +76,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
     created_at,
     creation_time,
+    empty_commit_shas,
     empty_started_bases,
     loose_ref_mtime,
     made_commits,
@@ -779,6 +780,7 @@ def _young_empty_started(
         return set()
     reflogs = reflog_cache.read(names)
     common = read_common_dir(repo, timeout=branch_metadata_timeout())
+    empties = empty_commit_shas(repo, reflogs, names, timeout=Timeout.GIT_CONTEXT)
     young = unstarted_names(
         names,
         reflogs,
@@ -788,6 +790,7 @@ def _young_empty_started(
             name, local[name].committed, worktrees=None, common_dir=common
         ),
         empty_base={name: held[local[name].refname] for name in names},
+        empty_shas=empties,
     )
     return {local[name].refname for name in young}
 

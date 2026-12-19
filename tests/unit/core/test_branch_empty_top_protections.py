@@ -207,15 +207,20 @@ def test_the_inventory_reads_every_tip_once(repo: Path, monkeypatch: pytest.Monk
     for name in ("one", "two", "three"):
         _start_with_an_empty_commit(repo, name)
     _main_moves(repo)
-    reads: list[int] = []
+    tips = {
+        _git(repo, "rev-parse", f"refs/heads/{name}").strip() for name in ("one", "two", "three")
+    }
+    reads: list[set[str]] = []
     real = branch_park.tips_may_be_empty
 
     def counting(
-        repo_path: Path, tips: Sequence[str], timeout: float = 0
+        repo_path: Path, shas: Sequence[str], timeout: float = 0
     ) -> dict[str, bool | None]:
-        reads.append(len(tips))
-        return real(repo_path, tips, timeout)
+        reads.append(set(shas))
+        return real(repo_path, shas, timeout)
 
     monkeypatch.setattr(_REFLOG_TIPS_GATE, counting)
     build_inventory(repo, _config())
-    assert len(reads) == 1
+    # One batch gates every tip; one more batch judges the reflogs' commit entries.
+    assert len(reads) == 2
+    assert tips <= reads[0]

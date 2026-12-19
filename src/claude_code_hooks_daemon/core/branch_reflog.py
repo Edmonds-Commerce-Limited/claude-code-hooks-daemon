@@ -331,12 +331,49 @@ def empty_started_bases(
     return {tip: _empty_start_of(repo, tip, ordered, gate.get(tip), timeout) for tip in wanted}
 
 
-def _started_empty(entries: tuple[ReflogEntry, ...], empty_base: str | None) -> bool:
-    """True when the branch was created at ``empty_base`` and only empty commits came since."""
-    return (
-        empty_base is not None
-        and entries[-1].subject.startswith(CREATED_SUBJECT)
-        and entries[-1].sha == empty_base
+def empty_commit_shas(
+    repo: Path,
+    reflogs: Mapping[str, tuple[ReflogEntry, ...]] | None,
+    names: Collection[str],
+    *,
+    timeout: float = Timeout.GIT_CONTEXT,
+) -> frozenset[str]:
+    """The commits named by the branches' commit entries that hold nothing: empty-tree commits.
+
+    One batched read of the stored objects (:func:`branch_park.tips_may_be_empty`). A commit
+    git cannot read counts as empty, so an unreadable entry never ends a branch's unstarted
+    grace: the caller then holds the branch, never offers it.
+    """
+    if not reflogs:
+        return frozenset()
+    shas = sorted(
+        {
+            entry.sha
+            for name in names
+            for entry in reflogs.get(name, ())
+            if entry.sha and COMMIT_REFLOG.match(entry.subject)
+        }
+    )
+    if not shas:
+        return frozenset()
+    gate = tips_may_be_empty(repo, shas, timeout)
+    return frozenset(sha for sha in shas if gate.get(sha) is not False)
+
+
+def _made_work(
+    entries: tuple[ReflogEntry, ...], empty_base: str | None, empty_shas: Collection[str]
+) -> bool:
+    """Whether an entry made work of the branch's own.
+
+    For a branch of empty-tree commits over a target (``empty_base`` set), a commit entry
+    whose commit is an empty-tree commit made no work, wherever a rebase or reset has since
+    moved the branch; an entry with no recorded commit still counts.
+    """
+    if empty_base is None:
+        return made_commits(entries)
+    return any(
+        COMMIT_REFLOG.match(entry.subject) and (not entry.sha or entry.sha not in empty_shas)
+        for entry in entries
     )
 
 
@@ -347,6 +384,7 @@ def judge_unstarted(
     grace_seconds: float,
     fallback_created: Callable[[], int],
     empty_base: str | None = None,
+    empty_shas: Collection[str] = frozenset(),
 ) -> Unstarted:
     """Whether the branch made no commit of its own AND was created inside the grace window.
 
@@ -356,14 +394,14 @@ def judge_unstarted(
     else the loose ref file's time, else the tip's committer date): a broken reflog
     must never hold a branch open for good.
 
-    ``empty_base`` is :attr:`EmptyStart.base` of the branch: when the reflog shows the
-    branch was created at that base, its ``commit:`` entries are empty commits and made no
-    work, so they do not end the grace.
+    ``empty_base`` is :attr:`EmptyStart.base` of the branch and ``empty_shas`` the commits
+    :func:`empty_commit_shas` found empty: for such a branch a ``commit:`` entry of an
+    empty-tree commit made no work and does not end the grace.
     """
     created = created_at(entries) if entries else None
     if created is not None:
         young = now - created < grace_seconds
-        worked = made_commits(entries or ()) and not _started_empty(entries or (), empty_base)
+        worked = _made_work(entries or (), empty_base, empty_shas)
         return Unstarted.YES if young and not worked else Unstarted.NO
     return Unstarted.YES if now - fallback_created() < grace_seconds else Unstarted.NO
 
@@ -376,6 +414,7 @@ def judge_branch(
     grace_seconds: float,
     fallback_created: Callable[[str], int],
     empty_base: str | None = None,
+    empty_shas: Collection[str] = frozenset(),
 ) -> Unstarted:
     """:func:`judge_unstarted` for ONE named branch of a batched ``reflogs_args`` read.
 
@@ -390,6 +429,7 @@ def judge_branch(
         grace_seconds=grace_seconds,
         fallback_created=lambda: fallback_created(name),
         empty_base=empty_base,
+        empty_shas=empty_shas,
     )
 
 
@@ -401,10 +441,12 @@ def unstarted_names(
     grace_seconds: float,
     fallback_created: Callable[[str], int],
     empty_base: Mapping[str, str] | None = None,
+    empty_shas: Collection[str] = frozenset(),
 ) -> set[str]:
     """The named local branches that are just-created open work (see :func:`judge_branch`).
 
-    ``empty_base`` maps a branch whose every commit beyond its target is empty-tree to that base.
+    ``empty_base`` maps a branch whose every commit beyond its target is empty-tree to that
+    base; ``empty_shas`` are the empty-tree commits of their reflogs (:func:`empty_commit_shas`).
     """
     return {
         name
@@ -416,6 +458,7 @@ def unstarted_names(
             grace_seconds=grace_seconds,
             fallback_created=fallback_created,
             empty_base=(empty_base or {}).get(name),
+            empty_shas=empty_shas,
         )
         == Unstarted.YES
     }

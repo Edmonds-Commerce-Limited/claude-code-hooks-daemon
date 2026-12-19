@@ -48,6 +48,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     EmptyStart,
     Unstarted,
     creation_time,
+    empty_commit_shas,
     empty_started_bases,
     judge_branch,
     parse_reflogs,
@@ -298,6 +299,11 @@ def default_sources(
                 branch, committed, worktrees=None, common_dir=common
             ),
             empty_base=start.base,
+            empty_shas=(
+                empty_commit_shas(repo, reflogs, [name], timeout=timeout)
+                if start.base is not None
+                else frozenset()
+            ),
         )
         return found == Unstarted.YES
 

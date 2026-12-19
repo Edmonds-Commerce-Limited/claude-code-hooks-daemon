@@ -81,6 +81,7 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
     Unstarted,
     creation_time,
+    empty_commit_shas,
     empty_started_bases,
     judge_branch,
     parse_reflogs,
@@ -1005,6 +1006,7 @@ class _Pass:
         #: Every local branch's name and tip: the branches whose empty start is read.
         self.local_heads: dict[str, str] = {}
         self._empty_starts: dict[str, EmptyStart] | None = None
+        self._empty_commits: frozenset[str] | None = None
 
     def common_dir(self) -> Path | None:
         """The repository's common git directory, resolved once per pass; None when git cannot say.
@@ -1030,10 +1032,12 @@ class _Pass:
     def empty_start(self, tip: str, target_tips: frozenset[str]) -> EmptyStart:
         """The shared :class:`EmptyStart` of a local tip, read once per pass.
 
-        Every local tip that does not sit at a target tip is read in ONE batch (two cheap
-        git reads plus a walk of each empty tip) the first time any is asked for, so no tip
-        is read twice whatever the number of targets. Like :meth:`common_dir` it runs
-        outside the budget: a spent budget must not turn a merged branch into a guess.
+        Every local tip that does not sit at a target tip is gated in ONE batch (two batched
+        object reads for all of them) the first time any is asked for. Only a tip that is
+        itself an empty-tree commit costs more: one range walk and one ancestry check per
+        target. The batch decides which empty-topped branches are merged, so it cannot be
+        limited to branches already judged merged. Like :meth:`common_dir` it runs outside
+        the budget: a spent budget must not turn a merged branch into a guess.
         """
         if self._empty_starts is None:
             tips = {
@@ -1045,6 +1049,14 @@ class _Pass:
                 self.repo, tips, target_tips, timeout=_GIT_TIMEOUT
             )
         return self._empty_starts.get(tip, NOT_EMPTY_STARTED)
+
+    def empty_commits(self, batch: _ReflogRead, names: list[str]) -> frozenset[str]:
+        """The empty-tree commits the batched reflog's commit entries name, read once per pass."""
+        if self._empty_commits is None:
+            self._empty_commits = empty_commit_shas(
+                self.repo, batch.entries, names, timeout=_GIT_TIMEOUT
+            )
+        return self._empty_commits
 
     def park_records(self) -> dict[str, ParkRecord]:
         """Every readable park record, read once per pass (one git process)."""
@@ -1596,7 +1608,8 @@ def _unstarted_verdict(
     if not (at_a_tip or empty_base is not None):
         return None
     name = row.refname.removeprefix(_HEADS)
-    batch = run.reflogs(_reflog_names(run, context))
+    names = _reflog_names(run, context)
+    batch = run.reflogs(names)
     if batch.spent:
         return _Verdict(BranchState.UNCLASSIFIED, reason=BUDGET_REASON)
 
@@ -1616,6 +1629,7 @@ def _unstarted_verdict(
         grace_seconds=run.config.unstarted_grace_hours * 3600,
         fallback_created=created,
         empty_base=empty_base,
+        empty_shas=run.empty_commits(batch, names) if empty_base is not None else frozenset(),
     )
     if found == Unstarted.NO:
         return None
