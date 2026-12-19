@@ -43,6 +43,7 @@ from claude_code_hooks_daemon.core.force_removal import (
     ContainmentUnknown,
     lost_commit_count,
     uncontained_tips,
+    unreached_commits,
 )
 from claude_code_hooks_daemon.core.gh_delete_routes import (
     API,
@@ -77,7 +78,10 @@ from claude_code_hooks_daemon.core.rm_worktree_targets import (
     worktrees_a_variable_may_name,
 )
 from claude_code_hooks_daemon.core.rule import Rule, RuleFormatter
-from claude_code_hooks_daemon.core.scratch_worktree_release import unlanded_commits
+from claude_code_hooks_daemon.core.scratch_worktree_release import (
+    PATCH_COMPARISONS,
+    unlanded_commits,
+)
 from claude_code_hooks_daemon.core.utils import get_bash_command
 from claude_code_hooks_daemon.core.worktree_reaping import LiveReads
 from claude_code_hooks_daemon.core.worktree_side import stale_tracking_refs
@@ -1121,10 +1125,21 @@ class _ForceRemovalJudge:
         if not targets:
             return False
         tip = held.tip
+        # Every commit no surviving ref reaches, not the tip alone: the tip's landed patch
+        # saves nothing beneath it. A chain over the comparison cap is kept.
+        try:
+            chain = unreached_commits(held.directory, [tip], stale, self._namespaces)
+        except ContainmentUnknown as exc:
+            log_and_continue(
+                logger, exc, reason=f"destructive_git: the unheld chain of {tip} could not be read"
+            )
+            return False
+        if len(chain) > PATCH_COMPARISONS:
+            return False
         unlanded = unlanded_commits(
             lambda *argv: run_git(held.directory, *argv, timeout=Timeout.GIT_CONTEXT),
             tip,
-            [tip],
+            chain,
             targets,
         )
         return unlanded == []

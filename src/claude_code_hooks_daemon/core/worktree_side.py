@@ -1030,9 +1030,21 @@ def unique_commit_reason(
     listed = _rev_list_unheld(repo, commits, timeout, stale)
     if listed.returncode != 0:
         return f"its commits could not be checked ({listed.stderr.strip()[:200]})"
-    lost = set(listed.stdout.split())
-    unheld = [sha for sha in commits if sha in lost and (covered_fn is None or not covered_fn(sha))]
-    targets = _surviving_targets(repo, landed_on, stale, timeout) if unheld else []
+    # Every commit no surviving ref reaches, not only the ones the record names: the
+    # record's tips hold their ancestors, and a landed patch on a tip saves none of them.
+    unheld = [
+        sha
+        for sha in dict.fromkeys(listed.stdout.split())
+        if covered_fn is None or not covered_fn(sha)
+    ]
+    # A chain longer than the comparison cap is kept, never partly compared (fails closed).
+    from claude_code_hooks_daemon.core.scratch_worktree_release import PATCH_COMPARISONS
+
+    targets = (
+        _surviving_targets(repo, landed_on, stale, timeout)
+        if unheld and len(unheld) <= PATCH_COMPARISONS
+        else []
+    )
     if unheld and targets:
         unlanded = _unlanded_by_equivalence(repo, unheld, targets, timeout)
         if unlanded is None:

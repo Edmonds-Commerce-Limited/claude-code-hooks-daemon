@@ -528,6 +528,21 @@ class TestOwnRecordKept:
         WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
         assert wt.exists()
 
+    def test_the_landing_targets_reach_the_unique_commit_check(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        wt = _add_worktree(repo, "agent-landing")
+        seen: list[Any] = []
+
+        def record(_path: Path, _git_dir: Path, **kwargs: Any) -> str | None:
+            seen.append(kwargs.get("landed_on"))
+            return None
+
+        monkeypatch.setattr(wrh, "landing_targets", lambda *_a, **_k: ["refs/heads/main"])
+        monkeypatch.setattr(wrh, "unique_commit_reason", record)
+        WorktreeRemoveHandler().handle({"cwd": str(repo), "worktree_path": str(wt)})
+        assert seen == [["refs/heads/main"]]
+
     def test_a_unique_commit_check_past_its_slot_keeps_the_worktree(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:

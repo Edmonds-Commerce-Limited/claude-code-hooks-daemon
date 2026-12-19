@@ -56,7 +56,7 @@ LockReader = Callable[[Path], bool]
 #: Reflog commits handed to one ``rev-list`` (40-64 bytes each, far below the argument limit).
 _REFLOG_BATCH: Final[int] = 500
 #: Unheld reflog commits compared by patch before the next one is reported unread.
-_PATCH_COMPARISONS: Final[int] = 50
+PATCH_COMPARISONS: Final[int] = 50
 
 #: Nested unsaved merges followed before a merge is called not saved (fails closed).
 _MERGE_DEPTH: Final[int] = 20
@@ -218,12 +218,25 @@ class _MergeJudge:
                 return True
             if held.returncode != 1:
                 return None
-        merges = self._run("rev-list", "--no-walk", "--merges", parent)
+        # A parent's own history no target reaches is judged with it: a landed patch on
+        # the parent saves nothing beneath it.
+        walked = self._run(
+            "rev-list", f"--max-count={PATCH_COMPARISONS + 1}", parent, "--not", *self._targets
+        )
+        if walked.returncode != 0:
+            return None
+        chain = walked.stdout.split()
+        if len(chain) > PATCH_COMPARISONS:
+            return False
+        merges = self._run("rev-list", "--no-walk", "--merges", *chain)
         if merges.returncode != 0:
             return None
-        if merges.stdout.split():
-            return self.merge_saved(parent, depth + 1)
-        return self.patch_saved(parent)
+        merge_set = set(merges.stdout.split())
+        for sha in chain:
+            saved = self.merge_saved(sha, depth + 1) if sha in merge_set else self.patch_saved(sha)
+            if not saved:
+                return saved
+        return True
 
 
 def _first_unlanded(run: ReflogGit, lost: Sequence[str], landed_on: Sequence[str]) -> str | None:
@@ -231,13 +244,13 @@ def _first_unlanded(run: ReflogGit, lost: Sequence[str], landed_on: Sequence[str
 
     None when a comparison could not be read. The comparison is ONE :func:`unlanded_commits`
     call over the newest commit's history, so its cost does not grow with ``lost``. A
-    commit outside that history's first ``_PATCH_COMPARISONS``, or one the walk does not
+    commit outside that history's first ``PATCH_COMPARISONS``, or one the walk does not
     reach, is reported, never assumed saved.
     """
     if not landed_on:
         return lost[0]
     newest = lost[0]
-    walked = run("rev-list", f"--max-count={_PATCH_COMPARISONS}", newest)
+    walked = run("rev-list", f"--max-count={PATCH_COMPARISONS}", newest)
     if walked.returncode != 0:
         return None
     reachable = set(walked.stdout.split())

@@ -563,6 +563,81 @@ class TestWorktreeHeadSavedByEquivalence:
         assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
         assert "would lose" in reason
 
+    def _detached_chain(self, repo: Path, wt: Path) -> tuple[str, str]:
+        """`wt` detached on `tip` over `under`: two commits no ref holds."""
+        _git(wt, "checkout", "--detach", "main")
+        _commit(wt, "under")
+        under = _git(wt, "rev-parse", "HEAD")
+        _commit(wt, "tip")
+        return under, _git(wt, "rev-parse", "HEAD")
+
+    def _land(self, repo: Path, *commits: str) -> None:
+        _git(repo, "commit", "--allow-empty", "-m", "main-moves-first")
+        for commit in commits:
+            _git(repo, "cherry-pick", commit)
+
+    @pytest.mark.parametrize("flags", ["", "-f"])
+    def test_a_landed_tip_over_an_unlanded_parent_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path, flags: str
+    ) -> None:
+        _under, tip = self._detached_chain(repo, wt)
+        self._land(repo, tip)
+        rule, reason = _deny(handler, f"git worktree remove {flags} {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "would lose" in reason
+
+    def test_a_whole_chain_that_landed_is_allowed(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        under, tip = self._detached_chain(repo, wt)
+        self._land(repo, under, tip)
+        assert _allowed(handler, f"git worktree remove {wt}", repo)
+
+    def test_a_merge_whose_parent_has_an_unlanded_ancestor_is_denied(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        _git(wt, "checkout", "--detach", "main")
+        _commit(wt, "ancestor")
+        ancestor = _git(wt, "rev-parse", "HEAD")
+        _commit(wt, "left")
+        left = _git(wt, "rev-parse", "HEAD")
+        _git(wt, "checkout", "--detach", "main")
+        _commit(wt, "right")
+        right = _git(wt, "rev-parse", "HEAD")
+        _git(wt, "checkout", "--detach", left)
+        _git(wt, "merge", "--no-ff", "-m", "clean merge", right)
+        self._land(repo, left, right)
+        rule, reason = _deny(handler, f"git worktree remove {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "would lose" in reason
+        self._land(repo, ancestor)
+        assert _allowed(handler, f"git worktree remove {wt}", repo)
+
+    def test_a_landing_commit_only_a_stale_tracking_ref_holds_saves_nothing(
+        self, handler: DestructiveGitHandler, repo: Path, wt: Path
+    ) -> None:
+        origin = repo.parent / "origin.git"
+        _git(repo, "init", "--bare", "-b", "main", str(origin))
+        _git(repo, "remote", "add", "origin", str(origin))
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "fetch", "-q", "origin")
+        _git(wt, "checkout", "--detach", "main")
+        _commit(wt, "pick")
+        picked = _git(wt, "rev-parse", "HEAD")
+        _git(repo, "checkout", "-q", "-b", "scratch", "main")
+        _commit(repo, "scratch-extra")
+        _git(repo, "cherry-pick", picked)
+        landed = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "branch", "-D", "scratch")
+        # The remote's main is still the base: a pruning fetch drops what this ref holds.
+        _git(repo, "update-ref", "refs/remotes/origin/main", landed)
+        rule, reason = _deny(handler, f"git worktree remove {wt}", repo)
+        assert rule == RuleID.GIT_WORKTREE_REMOVE_FORCE
+        assert "would lose" in reason
+        _git(repo, "push", "-q", "origin", f"{landed}:refs/heads/main", "--force")
+        assert _allowed(handler, f"git worktree remove {wt}", repo)
+
 
 class TestWorktreeRemoveIgnoredContent:
     def test_unforced_removal_with_scratch_notes_is_denied(
