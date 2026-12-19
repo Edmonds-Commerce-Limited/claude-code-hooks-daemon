@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import Timeout
-from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE, VALID_ROUTES
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_line
 from claude_code_hooks_daemon.core.branch_inventory import (
@@ -45,7 +45,6 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
     judge_stop,
 )
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
-from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.session_load import (
     LiveAgent,
@@ -121,13 +120,13 @@ def _principle(state: dict[str, Any]) -> str:
     """The branch-limit paragraph the first time this session meets it, then a citation.
 
     Plan 00668 Task 2.2: the paragraph rode every stop block and every noisy-stage line.
-    It is given once per session; later ones name the rule and where to read it in full.
+    It is given once per session; later ones name the rule and keep the valid routes,
+    which are what the agent acts on, dropping only the prose before them.
     """
     if state.get(_PRINCIPLE_KEY):
-        preflight = daemon_cli_command_for_docs("branch-preflight")
         return (
-            f"{RuleID.BRANCH_STOP_GUARD}: the branch-limit principle was given earlier in "
-            f"this session; `{preflight}` prints it in full."
+            f"{RuleID.BRANCH_STOP_GUARD}: the branch limit exists so work finishes, "
+            f"never so it disappears. {VALID_ROUTES}"
         )
     state[_PRINCIPLE_KEY] = True
     return BRANCH_LIMIT_PRINCIPLE
@@ -633,6 +632,22 @@ def decide_stop(
     if state.get(_ADVICE_KEY) != told_before:
         write_state(state_file, state)
     return StopDecision(reason, tuple(advice + context + ladder))
+
+
+def forget_told(untracked: Path, session_id: str) -> None:
+    """Forget what this session's main thread was told at a stop (#391 review finding 2).
+
+    Called when a compaction or clear drops the context that held it, so the next stop
+    says the advice and the branch-limit paragraph in full again. The block counter
+    and every other record stay.
+    """
+    path = state_path(untracked, session_id, STATE_KIND, _MAIN_KEY)
+    state = read_state(path)
+    if _ADVICE_KEY not in state and _PRINCIPLE_KEY not in state:
+        return
+    state.pop(_ADVICE_KEY, None)
+    state.pop(_PRINCIPLE_KEY, None)
+    write_state(path, state)
 
 
 def _told_already(state: dict[str, Any], lines: list[str]) -> bool:

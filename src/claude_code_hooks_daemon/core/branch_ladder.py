@@ -139,9 +139,11 @@ class LadderThrottle:
     def clear(self, session_id: str | None, pool: Pool) -> None:
         """Forget what this session was told about ``pool``: it fell below warn."""
         with self._lock:
-            had = self._told.pop((session_id, pool), None)
+            self._told.pop((session_id, pool), None)
             path = self._state_file(session_id, pool)
-            if path is not None and (had is not None or path.exists()):
+            # Only a record still on disk needs erasing: clear runs on every quiet tool
+            # call, and rewriting an empty file each time is a write per call per pool.
+            if path is not None and _TOLD_KEY in read_state(path):
                 write_state(path, {})
 
     def _recall(self, session_id: str | None, pool: Pool) -> LadderLevel | None:

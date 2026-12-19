@@ -158,7 +158,10 @@ class TestPrincipleOncePerSession:
     def test_the_second_block_cites_the_rule_instead_of_the_paragraph(
         self, repo: Path, untracked: Path
     ) -> None:
-        from claude_code_hooks_daemon.constants.branch_guard import BRANCH_LIMIT_PRINCIPLE
+        from claude_code_hooks_daemon.constants.branch_guard import (
+            BRANCH_LIMIT_PRINCIPLE,
+            VALID_ROUTES,
+        )
         from claude_code_hooks_daemon.constants.rule_ids import RuleID
 
         _pushed_branch(repo, "work-a")
@@ -170,7 +173,9 @@ class TestPrincipleOncePerSession:
         assert BRANCH_LIMIT_PRINCIPLE in first.reason
         assert BRANCH_LIMIT_PRINCIPLE not in second.reason
         assert RuleID.BRANCH_STOP_GUARD in second.reason
-        assert "branch-preflight" in second.reason
+        # The routes are what the agent acts on: a later block shortens the prose, never them.
+        assert VALID_ROUTES in second.reason
+        assert len(second.reason) < len(first.reason)
 
     def test_another_session_gets_the_paragraph_on_its_own_first_block(
         self, repo: Path, untracked: Path

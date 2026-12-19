@@ -110,6 +110,19 @@ def test_a_same_reason_repark_exits_two(project: Path, capsys: pytest.CaptureFix
     assert "new reason" in capsys.readouterr().err
 
 
+def test_a_plain_clear_of_a_pushed_trailer_park_unparks_the_remote_too(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review finding 3: a park made before the no-commit default (a pushed trailer
+    commit) must not be left parked on the remote by a plain `--clear`."""
+    _publish(project)
+    assert _run(project, "work", "--reason", "waiting", *_COMMIT_AND_PUSH) == 0
+    assert _run(project, "work", "--clear") == 0
+    local = _git(project, "rev-parse", "work")
+    assert "Unparked:" in _git(project, "log", "-1", "--format=%B", "work")
+    assert _git(project, "ls-remote", "--heads", "origin", "work").split()[0] == local
+
+
 def test_clear_unparks(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(project, "work", "--reason", "w", "--commit") == 0
     assert _run(project, "work", "--clear", "--commit") == 0

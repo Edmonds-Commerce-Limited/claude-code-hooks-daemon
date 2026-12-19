@@ -60,16 +60,46 @@ def _branch_text(handler: BranchSweepHandler, repo: Path, payload: dict[str, Any
         return "\n".join(handler._branch_lines(payload))
 
 
-def test_a_compaction_with_nothing_changed_gets_one_pointer_line(
-    repo: Path, tmp_path: Path
-) -> None:
+def test_a_resume_with_nothing_changed_gets_one_pointer_line(repo: Path, tmp_path: Path) -> None:
     handler = _handler(tmp_path / "untracked")
     first = _branch_text(handler, repo, _payload(tmp_path, "startup"))
-    again = _branch_text(handler, repo, _payload(tmp_path, "compact"))
+    again = _branch_text(handler, repo, _payload(tmp_path, "resume"))
     assert "BRANCH POOLS" in first
     assert "BRANCH POOLS" not in again
     assert "unchanged" in again and "branch-preflight" in again
     assert len(again) < len(first) // 3
+
+
+@pytest.mark.parametrize("source", ["compact", "clear"])
+def test_a_compaction_or_clear_gets_the_whole_report_again(
+    repo: Path, tmp_path: Path, source: str
+) -> None:
+    """Review finding 2: compaction and clear drop the context that held the report,
+    so that is exactly when it must be said in full."""
+    handler = _handler(tmp_path / "untracked")
+    _branch_text(handler, repo, _payload(tmp_path, "startup"))
+    assert "BRANCH POOLS" in _branch_text(handler, repo, _payload(tmp_path, source))
+
+
+@pytest.mark.parametrize("source", ["compact", "clear"])
+def test_a_compaction_or_clear_resets_what_stop_and_the_ladder_told(
+    repo: Path, tmp_path: Path, source: str
+) -> None:
+    from claude_code_hooks_daemon.core import branch_ladder
+    from claude_code_hooks_daemon.core.branch_inventory import Pool
+    from claude_code_hooks_daemon.core.branch_ladder import LadderLevel, LadderThrottle
+    from claude_code_hooks_daemon.core.branch_stop_gate import STATE_KIND
+    from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
+
+    untracked = tmp_path / "untracked"
+    stop_state = state_path(untracked, _SESSION, STATE_KIND, "main")
+    write_state(stop_state, {"advice_told": ["x"], "principle_told": True, "blocks": 2})
+    throttle = LadderThrottle(untracked=lambda: untracked)
+    assert throttle.should_show(_SESSION, Pool.OPEN, LadderLevel.WARN)
+    with patch.object(branch_ladder, "SESSION_THROTTLE", throttle):
+        _branch_text(_handler(untracked), repo, _payload(tmp_path, source))
+    assert read_state(stop_state) == {"blocks": 2}
+    assert throttle.should_show(_SESSION, Pool.OPEN, LadderLevel.WARN)
 
 
 def test_a_change_brings_the_full_report_back(repo: Path, tmp_path: Path) -> None:
@@ -91,7 +121,7 @@ def test_a_new_session_always_gets_the_full_report(repo: Path, tmp_path: Path) -
 def test_the_record_survives_a_daemon_restart(repo: Path, tmp_path: Path) -> None:
     _branch_text(_handler(tmp_path / "untracked"), repo, _payload(tmp_path, "startup"))
     restarted = _handler(tmp_path / "untracked")
-    assert "BRANCH POOLS" not in _branch_text(restarted, repo, _payload(tmp_path, "compact"))
+    assert "BRANCH POOLS" not in _branch_text(restarted, repo, _payload(tmp_path, "resume"))
 
 
 def test_a_contained_nowhere_branch_is_still_named(repo: Path, tmp_path: Path) -> None:

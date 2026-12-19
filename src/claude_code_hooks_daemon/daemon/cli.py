@@ -7918,7 +7918,11 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
     cleared_record = read_park_record(repo, args.name) if args.clear else None
     try:
         commit = branches.park.commit if args.commit is None else args.commit
-        push = branches.park.push if args.push is None else args.push
+        # A clear keeps the push default it always had: a park made before the no-commit
+        # default is a pushed trailer commit, and an unpushed unpark would leave the
+        # remote parked. A config-only park writes no commit, so nothing is pushed for it.
+        default_push = True if args.clear else branches.park.push
+        push = default_push if args.push is None else args.push
         result = park_branch(
             repo,
             args.name,

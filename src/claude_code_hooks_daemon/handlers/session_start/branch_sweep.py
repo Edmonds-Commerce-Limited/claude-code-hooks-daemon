@@ -26,7 +26,7 @@ from typing import Any
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
-from claude_code_hooks_daemon.core import AdvisoryResult, Decision, ownership
+from claude_code_hooks_daemon.core import AdvisoryResult, Decision, branch_ladder, ownership
 from claude_code_hooks_daemon.core.branch_block import (
     BranchBlockError,
     announce_ended_blocks,
@@ -51,6 +51,7 @@ from claude_code_hooks_daemon.core.branch_park import (
     announce_ended_parks,
     default_ref_of,
 )
+from claude_code_hooks_daemon.core.branch_stop_gate import forget_told
 from claude_code_hooks_daemon.core.branch_sweep import (
     deprecation_line,
     effective_behind_threshold,
@@ -73,6 +74,9 @@ logger = logging.getLogger(__name__)
 _ICON = "🌿"
 #: The per-session record of the branch report a session last saw (#391).
 _TOLD_STATE_KIND = "branch_sweep_told"
+_SOURCE_FIELD = "source"
+#: SessionStart sources that drop the conversation's context: what it was told is gone.
+_CONTEXT_LOST_SOURCES = frozenset({"compact", "clear"})
 _NOTICE_ICON = "⚠️"
 _REJECT_ICON = "🗑️"
 
@@ -300,19 +304,27 @@ class BranchSweepHandler(SessionStartHandlerBase):
         """``full``, or one pointer line when this session last saw exactly ``full`` (#391).
 
         ``full`` is the pool report and the warning ladder, the same on every source. The
-        record is keyed by session id, so a brand-new session always gets it whole; a
-        compaction, resume or clear of the same session that would repeat it word for word
-        gets a pointer instead. The summary
-        lines above it (already trimmed on a resume, and carrying every CONTAINED NOWHERE
-        line) are never replaced.
+        record is keyed by session id, so a brand-new session always gets it whole, and
+        only a resume, whose context still holds the earlier report, gets the pointer. A
+        compaction or clear drops that context, so it gets the report whole and also makes
+        the next stop and the next ladder warning say theirs in full. The summary lines
+        above it (already trimmed on a resume, and carrying every CONTAINED NOWHERE line)
+        are never replaced.
         """
         session_id = hook_input.get(HookInputField.SESSION_ID)
         untracked = self._untracked()
-        if not full or not isinstance(session_id, str) or not session_id or untracked is None:
+        if not isinstance(session_id, str) or not session_id or untracked is None:
+            return full
+        context_lost = hook_input.get(_SOURCE_FIELD) in _CONTEXT_LOST_SOURCES
+        if context_lost:
+            forget_told(untracked, session_id)
+            for pool in Pool:
+                branch_ladder.SESSION_THROTTLE.clear(session_id, pool)
+        if not full:
             return full
         path = state_path(untracked, session_id, _TOLD_STATE_KIND, "main")
         digest = hashlib.sha256("\n".join(full).encode("utf-8")).hexdigest()
-        if read_state(path).get("digest") == digest:
+        if not context_lost and read_state(path).get("digest") == digest:
             preflight = daemon_cli_command_for_docs("branch-preflight")
             return [
                 f"{_ICON}  Branches and pools unchanged since this session last saw them; "

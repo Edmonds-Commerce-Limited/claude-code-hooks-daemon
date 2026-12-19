@@ -201,6 +201,25 @@ class TestThrottle:
         first.clear("s1", Pool.OPEN)
         assert LadderThrottle(untracked=lambda: tmp_path).should_show("s1", Pool.OPEN, B)
 
+    def test_a_repeated_clear_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review finding 4: clear runs on every quiet tool call; only the first after
+        a told record may write."""
+        throttle = LadderThrottle(untracked=lambda: tmp_path)
+        assert throttle.should_show("s1", Pool.OPEN, B)
+        writes: list[Path] = []
+        real = branch_ladder.write_state
+
+        def counting(path: Path, data: dict[str, object]) -> None:
+            writes.append(path)
+            real(path, data)
+
+        monkeypatch.setattr(branch_ladder, "write_state", counting)
+        for _ in range(5):
+            throttle.clear("s1", Pool.OPEN)
+        assert len(writes) == 1
+
     def test_no_untracked_dir_keeps_the_record_in_memory(self) -> None:
         throttle = LadderThrottle(untracked=lambda: None)
         assert throttle.should_show("s1", Pool.OPEN, B) is True
