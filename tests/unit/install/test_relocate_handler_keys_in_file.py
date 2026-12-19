@@ -8,8 +8,6 @@ has nothing to move byte-identical.
 
 from __future__ import annotations
 
-import subprocess
-import sys
 from pathlib import Path
 
 import yaml
@@ -59,19 +57,21 @@ def test_only_the_relocatable_key_moves(tmp_path: Path) -> None:
     assert set(after) == set(before) | {"pseudo_events"}
 
 
-def test_the_module_entry_point_relocates_and_reports(tmp_path: Path) -> None:
+def test_a_changed_config_keeps_its_original_beside_it(tmp_path: Path) -> None:
     config = tmp_path / "hooks-daemon.yaml"
     config.write_text(_WITH_RELOCATABLE, encoding="utf-8")
 
-    result = subprocess.run(
-        [sys.executable, "-m", "claude_code_hooks_daemon.install.handler_key_audit", str(config)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    relocate_handler_keys_in_file(config)
 
-    assert result.returncode == 0, result.stderr
-    assert "handlers.stop.hedging_language_detector" in result.stdout
-    assert "hedging_language_detector" not in yaml.safe_load(config.read_text())["handlers"].get(
-        "stop", {}
-    )
+    backups = [p for p in tmp_path.iterdir() if p != config]
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == _WITH_RELOCATABLE
+
+
+def test_a_config_with_nothing_to_move_leaves_no_new_file(tmp_path: Path) -> None:
+    config = tmp_path / "hooks-daemon.yaml"
+    config.write_text(_MINIMAL, encoding="utf-8")
+
+    relocate_handler_keys_in_file(config)
+
+    assert list(tmp_path.iterdir()) == [config]

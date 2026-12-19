@@ -26,7 +26,7 @@ ran.
 from __future__ import annotations
 
 import copy
-import sys
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -447,6 +447,10 @@ def applied_relocations(before: dict[str, Any], after: dict[str, Any]) -> list[H
     return applied
 
 
+#: Appended to the config's file name for the copy kept when a relocation rewrites it.
+RELOCATION_BACKUP_SUFFIX: Final[str] = ".pre-relocation"
+
+
 def relocate_handler_keys_in_file(config_path: Path) -> list[HandlerKeyMigration]:
     """Move every ``RELOCATED_HANDLERS`` key in ``config_path``, and change nothing else.
 
@@ -454,7 +458,8 @@ def relocate_handler_keys_in_file(config_path: Path) -> list[HandlerKeyMigration
     stays out. A config with nothing to move is not rewritten at all, which
     keeps its comments and layout byte for byte; a config with something to
     move is re-serialised with every other key and value unchanged (comments
-    are not kept in that case).
+    are not kept in that case). Before that rewrite the original is copied to
+    ``<config>.pre-relocation``; a file left untouched gets no copy.
 
     Args:
         config_path: The project's ``hooks-daemon.yaml``.
@@ -473,22 +478,11 @@ def relocate_handler_keys_in_file(config_path: Path) -> list[HandlerKeyMigration
     if not records:
         return records
     text = yaml.safe_dump(migrated, sort_keys=False, default_flow_style=False)
+    shutil.copy2(
+        config_path, config_path.with_name(f"{config_path.name}{RELOCATION_BACKUP_SUFFIX}")
+    )
     temp = config_path.with_name(f".{config_path.name}.relocate")
     temp.write_text(text, encoding="utf-8")
     temp.chmod(config_path.stat().st_mode & 0o7777)
     temp.replace(config_path)
     return records
-
-
-def main(argv: list[str]) -> int:
-    """Command-line entry point: relocate the keys in the named config file."""
-    if len(argv) != 1:
-        print("usage: python -m claude_code_hooks_daemon.install.handler_key_audit <config>")
-        return 2
-    for record in relocate_handler_keys_in_file(Path(argv[0])):
-        print(record.summary)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))

@@ -740,7 +740,7 @@ relocate_config_keys_without_baseline() {
         return 0
     fi
     local moved
-    if moved=$("$VENV_PYTHON" -m claude_code_hooks_daemon.install.handler_key_audit "$TARGET_CONFIG"); then
+    if moved=$("$VENV_PYTHON" -m claude_code_hooks_daemon.install.relocate_handler_keys "$TARGET_CONFIG"); then
         if [ -n "$moved" ]; then
             print_info "Handler keys moved to their pseudo-event home:"
             while IFS= read -r line; do

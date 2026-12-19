@@ -31,19 +31,24 @@ _BULLET = re.compile(r"^\s*[-*] ")
 #: Backticked names in a removal bullet that are not handler config keys.
 _NOT_HANDLER_KEYS = {
     "command_redirection": "a handler OPTION removed in v3.0.0, not a handler",
+    "stale_file_days": "a `daemon.*` config item named beside a handler in v2.28.0",
 }
 
 
-def _names_released_as_removed() -> dict[str, str]:
+_HANDLER_ONLY = re.compile(r"handler", re.IGNORECASE)
+
+
+def _names_released_as_removed(releases_dir: Path = RELEASES_DIR) -> dict[str, str]:
     """Names the release notes announce as removed handlers, mapped to where they were read.
 
-    Two shapes count: a bullet whose headline says a handler or segment was
-    removed or retired, and any handler-related bullet under a ``### Removed``
-    heading (its lead is not always bold or worded the same way).
+    Three shapes count: a bullet whose headline says a handler or segment was
+    removed or retired, any handler-related bullet under a ``### Removed``
+    heading, and any bullet, under any heading, whose line says "removed" or
+    "retired" and "handler" (the lead is not always bold or worded the same way).
     """
     live = {ref.config_key for ref in iter_builtin_handler_classes()}
     found: dict[str, str] = {}
-    for notes in sorted(RELEASES_DIR.glob("v*.md")):
+    for notes in sorted(releases_dir.glob("v*.md")):
         in_removed = False
         for number, line in enumerate(notes.read_text(encoding="utf-8").splitlines(), start=1):
             if _HEADING.match(line):
@@ -52,14 +57,27 @@ def _names_released_as_removed() -> dict[str, str]:
             headline_says_removed = bool(
                 head and _REMOVAL.search(head.group(1)) and _HANDLER_WORD.search(head.group(1))
             )
-            under_removed = in_removed and bool(_BULLET.match(line) and _HANDLER_WORD.search(line))
-            if not (headline_says_removed or under_removed):
+            is_bullet = bool(_BULLET.match(line))
+            under_removed = in_removed and is_bullet and bool(_HANDLER_WORD.search(line))
+            line_says_removed = (
+                is_bullet and bool(_REMOVAL.search(line)) and bool(_HANDLER_ONLY.search(line))
+            )
+            if not (headline_says_removed or under_removed or line_says_removed):
                 continue
-            searched = line if under_removed else (head.group(1) if head else "")
+            searched = (head.group(1) if headline_says_removed and head else "") + line
             for name in _BACKTICKED.findall(searched):
                 if "_" in name and name not in live and name not in _NOT_HANDLER_KEYS:
                     found.setdefault(name, f"{notes.name}:{number}")
     return found
+
+
+def test_a_removal_bullet_outside_a_removed_heading_is_found(tmp_path: Path) -> None:
+    (tmp_path / "v9.9.9.md").write_text(
+        "### Changed\n\n- **Removed** the `x_gone_handler` handler, folded into another.\n",
+        encoding="utf-8",
+    )
+
+    assert _names_released_as_removed(tmp_path) == {"x_gone_handler": "v9.9.9.md:3"}
 
 
 def test_the_release_notes_scan_finds_the_known_removals() -> None:
