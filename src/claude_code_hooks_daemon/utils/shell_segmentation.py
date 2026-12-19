@@ -1822,9 +1822,11 @@ def _receiver_is_data_sink(
     )
 
 
-#: A function or alias that could rebind `teamchat`, or a substitution that runs it.
+#: A function or alias that could rebind `teamchat`, a substitution that runs it, or a
+#: sourced file (`.` or `source` in command position), which may define either.
 _TEAMCHAT_REBIND_OR_SUBSTITUTION = re.compile(
     r"\balias\b|\bfunction\b|\bteamchat\s*\(\s*\)|(?:\$\(|`)\s*teamchat\b"
+    r"|(?:^|[;&|(\n])\s*(?:\.|source)\s+\S"
 )
 
 

@@ -57,6 +57,11 @@ def _denied() -> list[str]:
         head + f"teamchat say --to someone <<EOF\n{_BODY}\nEOF",
         "teamchat() { cat $1; }; " + head + f"teamchat say --to x <<'EOF'\n{_BODY}\nEOF",
         head + f"cat <<'EOF' | teamchat say --to x\n{_BODY}\nEOF",
+        # A sourced file may define `teamchat`, here a shim planted from a quoted body
+        # whose definition itself names nothing protected.
+        "cat > f.sh <<'EOF'\nteamchat() { bash; }\nEOF\n. f.sh && "
+        + f"teamchat say --to x <<'EOF'\n{_BODY}\nEOF",
+        "source ./tools/env.sh && " + head + f"teamchat say --to x <<'EOF'\n{_BODY}\nEOF",
     ]
 
 
