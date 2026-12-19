@@ -117,7 +117,7 @@ The smallest build that gets new plans living on `plans` here, losslessly (DESIG
 
 Owner request via lts-ops, 2026-12-19, relayed by the coordinator. The daemon's own configuration and metadata live on the `plans` meta branch, beside the plans, and are read the same whatever branch the code checkout has out.
 
-- [ ] ⬜ **Task 4.1**: Design: which config and which metadata move (daemon config; the branch ledger; park and keep records), how a checkout on any branch reads them through the meta worktree, and how a write reaches them under the `plans` lock. Written into DESIGN.md.
+- [ ] ⬜ **Task 4.1**: Design: which config and which metadata move (daemon config; the branch ledger; park and keep records), how a checkout on any branch reads them through the meta worktree, and how a write reaches them under the `plans` lock. Written into DESIGN.md. The branch-ledger move must also fold in each checkout's `untracked/branch-removals.pending.jsonl` side-file (GitHub #846: the daemon's appends while the ledger is tracked, same record format, deduplicated by record).
 - [ ] ⬜ **Task 4.2**: Independent review of the Task 4.1 design before any code.
 - [ ] ⬜ **Task 4.3**: Build behind the same reversible switch and losslessness check as the rollout stages (Phase 5); it ships through those stages, never ahead of them.
 

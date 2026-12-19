@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -119,6 +120,13 @@ _ID_BYTES = 16
 _SECONDS_PER_HOUR = 3600.0
 _SECONDS_PER_DAY = 86_400.0
 _LEDGER_MODE = 0o644
+#: The gitignored directory, under the checkout, holding a tracked ledger's side-file.
+LEDGER_SIDE_DIR = "untracked"
+#: Inserted before the ledger's suffix to name its side-file.
+LEDGER_SIDE_INFIX = ".pending"
+#: ``git ls-files --error-unmatch`` exit for a path git does not track.
+_LS_FILES_UNMATCHED = 1
+_LOG = logging.getLogger(__name__)
 _GIT_DIR_NAME = ".git"
 _HEADS = "refs/"
 _REMOTES = "refs/remotes/"
@@ -3350,7 +3358,45 @@ class LedgerRefusal:
 LedgerEntry = LedgerLine | LedgerRefusal
 
 
+def _checkout_root(path: Path) -> Path | None:
+    """The working tree holding ``path`` (the nearest directory with a ``.git``), else None."""
+    start = path.parent
+    return next((d for d in (start, *start.parents) if (d / ".git").exists()), None)
+
+
+def _side_path(path: Path) -> Path | None:
+    """Where the daemon's own records for ``path`` go when ``path`` is tracked (#846)."""
+    root = _checkout_root(path)
+    if root is None:
+        return None
+    return root / LEDGER_SIDE_DIR / f"{path.stem}{LEDGER_SIDE_INFIX}{path.suffix}"
+
+
+def ledger_side_file(path: Path) -> Path | None:
+    """The untracked side-file the daemon appends to while git tracks ``path``, else None.
+
+    A tracked ledger changed by the daemon's own appends blocks the next ``git switch``,
+    merge or upgrade that carries another version of it (#846), so those appends go to a
+    gitignored file under the checkout's ``untracked/`` in the same record format. An
+    untracked ledger (the default), or one git cannot judge, is appended to directly.
+    """
+    side = _side_path(path)
+    if side is None or not path.parent.is_dir():
+        return None
+    listed = run_git(path.parent, "ls-files", "--error-unmatch", "--", path.name)
+    if listed.returncode == 0:
+        return side
+    if listed.returncode != _LS_FILES_UNMATCHED:
+        _LOG.warning(
+            "could not tell whether the ledger %s is tracked (%s), so it is appended to directly",
+            path,
+            listed.stderr.strip(),
+        )
+    return None
+
+
 def _append_payload(path: Path, data: Mapping[str, Any]) -> None:
+    path = ledger_side_file(path) or path
     payload = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3370,11 +3416,24 @@ def append_refusal(path: Path, refusal: LedgerRefusal) -> None:
 
 
 def read_ledger_entries(path: Path) -> list[LedgerEntry]:
-    """Every ledger entry in file order; a missing ledger is empty.
+    """Every ledger entry in file order, then the side-file's not already in it.
+
+    A missing ledger is empty. The side-file (:func:`ledger_side_file`) holds the
+    daemon's appends while the ledger is tracked; a record in both is read once.
 
     Strict: a line that is not JSON, not an object, missing a field or naming an
     unknown outcome raises RejectError, so a damaged ledger refuses the route.
     """
+    entries = _entries_of(path)
+    return entries + _side_only(path, entries)
+
+
+def pending_side_records(path: Path) -> int:
+    """How many side-file records the ledger at ``path`` does not hold yet."""
+    return len(_side_only(path, _entries_of(path)))
+
+
+def _entries_of(path: Path) -> list[LedgerEntry]:
     if not path.exists():
         return []
     try:
@@ -3382,6 +3441,25 @@ def read_ledger_entries(path: Path) -> list[LedgerEntry]:
     except (OSError, UnicodeDecodeError) as exc:
         raise RejectError(f"could not read the ledger {path}: {exc}") from exc
     return ledger_entries_from_text(text, str(path))
+
+
+def _side_only(path: Path, entries: Sequence[LedgerEntry]) -> list[LedgerEntry]:
+    """The side-file's entries for ``path`` that ``entries`` does not already hold."""
+    side = _side_path(path)
+    if side is None or side == path:
+        return []
+    seen = {_record_key(entry) for entry in entries}
+    extra: list[LedgerEntry] = []
+    for entry in _entries_of(side):
+        key = _record_key(entry)
+        if key not in seen:
+            seen.add(key)
+            extra.append(entry)
+    return extra
+
+
+def _record_key(entry: LedgerEntry) -> str:
+    return json.dumps(entry.to_dict(), sort_keys=True)
 
 
 def ledger_entries_from_text(text: str, source: str) -> list[LedgerEntry]:
