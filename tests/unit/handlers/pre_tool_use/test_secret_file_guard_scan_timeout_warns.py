@@ -66,11 +66,15 @@ def _assert_warned(command: str, root: Path) -> None:
     assert TOO_LONG_ADVISORY in said
 
 
-def test_rr_10a_a_mention_scan_timeout_warns(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rr_10a_a_mention_scan_timeout_warns(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(sfm, "find_protected_mention_detail", _raise(TimeoutError))
     _assert_warned("echo hello", project)
     # The literal re-check had its own grace and finished: the warning says so.
-    assert "only literal protected names were checked" in judge_with_context("echo hello", project)[1]
+    assert (
+        "only literal protected names were checked" in judge_with_context("echo hello", project)[1]
+    )
 
 
 def test_rr_10a_a_scan_deadline_already_passed_warns_on_a_plain_command(
@@ -123,9 +127,7 @@ def test_rr_10c_an_internal_error_still_denies_a_literal_protected_path(
     assert decision == Decision.DENY
 
 
-def test_rr_10b_a_cap_beside_a_search_warns(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rr_10b_a_cap_beside_a_search_warns(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         sfm, "find_protected_mention_detail", _raise(shell_expansion.TooManyToEnumerateError)
     )

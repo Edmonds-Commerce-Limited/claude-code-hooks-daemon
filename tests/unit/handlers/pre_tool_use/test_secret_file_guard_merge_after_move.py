@@ -109,9 +109,7 @@ class TestTheVerdict:
     def test_a_pull_after_a_move_is_allowed(self, project: Path) -> None:
         assert _decision(_MOVE + "git pull --ff-only", project) == Decision.ALLOW
 
-    def test_a_strategy_merge_after_a_move_is_still_judged_as_a_reader(
-        self, project: Path
-    ) -> None:
+    def test_a_strategy_merge_after_a_move_is_still_judged_as_a_reader(self, project: Path) -> None:
         assert _decision(_MOVE + "git merge -s ours origin/main", project) == Decision.DENY
 
     def test_reading_the_protected_file_through_the_moved_link_is_still_denied(
