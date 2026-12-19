@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import functools
+import hashlib
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -13,8 +16,11 @@ import pytest
 from claude_code_hooks_daemon.config.models import Config
 from claude_code_hooks_daemon.core.release_authorise import (
     AUTHORISATION_FILE,
+    WITHDRAWALS_FILE,
     Authorisation,
     ReleaseAuthoriseError,
+    authorise,
+    withdraw,
 )
 from claude_code_hooks_daemon.daemon.cli import cmd_release_authorise
 
@@ -138,3 +144,108 @@ class TestGrantArgs:
         ) as mocked:
             assert cmd_release_authorise(_namespace()) == 0
         assert mocked.call_args.kwargs["requested_args"] is None
+
+
+_TEAM = "hooks-daemon"
+_GRANT_ID = "$grant"
+_WITHDRAW_ID = "$withdraw"
+
+
+def _verified(event_id: str, text: str, sent_ms: int) -> dict[str, object]:
+    return {
+        "kind": "verified",
+        "v": 1,
+        "team": _TEAM,
+        "id": event_id,
+        "item": "human",
+        "from": "@owner:x",
+        "room": "questions",
+        "text": text,
+        "body_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "sent_ms": sent_ms,
+        "human": True,
+        "question": "none",
+        "headline": None,
+    }
+
+
+class TestWithdrawRoute:
+    """#789 review 1: an owner's /release withdraw sent through the one teamchat route is recorded."""
+
+    @pytest.fixture
+    def records(self, tmp_path: Path) -> Iterator[dict[str, dict[str, object]]]:
+        _config(tmp_path, f"version: '2.0'\nrelease_authorise:\n  teams: [{_TEAM}]\n")
+        now = int(time.time() * 1000)
+        records = {
+            _GRANT_ID: _verified(
+                _GRANT_ID, "/release grant patch until withdrawn uses unlimited", now - 5000
+            ),
+            _WITHDRAW_ID: _verified(_WITHDRAW_ID, "/release withdraw", now - 1000),
+        }
+
+        def verify(event_id: str, team: str) -> str:
+            return json.dumps(records[event_id])
+
+        with (
+            patch(
+                "claude_code_hooks_daemon.daemon.cli.authorise",
+                functools.partial(authorise, verify=verify),
+            ),
+            patch(
+                "claude_code_hooks_daemon.daemon.cli.withdraw",
+                functools.partial(withdraw, verify=verify),
+            ),
+        ):
+            yield records
+
+    @staticmethod
+    def _run(event_id: str, args: list[str] | None = None, *, as_json: bool = False) -> int:
+        namespace = argparse.Namespace(teamchat=event_id, team=_TEAM, json=as_json, args=args)
+        return cmd_release_authorise(namespace)
+
+    def test_a_withdraw_message_is_recorded_and_exits_zero(
+        self,
+        tmp_path: Path,
+        records: dict[str, dict[str, object]],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert self._run(_WITHDRAW_ID) == 0
+        assert "withdraw" in capsys.readouterr().out.lower()
+        entry = json.loads((tmp_path / WITHDRAWALS_FILE).read_text(encoding="utf-8"))
+        assert entry["event_id"] == _WITHDRAW_ID
+        assert not (tmp_path / AUTHORISATION_FILE).exists()
+
+    def test_the_json_form_names_the_withdraw(
+        self,
+        records: dict[str, dict[str, object]],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert self._run(_WITHDRAW_ID, as_json=True) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["withdrawn"] is True
+        assert payload["event_id"] == _WITHDRAW_ID
+
+    def test_a_grant_sent_before_the_withdraw_is_refused_afterwards(
+        self,
+        tmp_path: Path,
+        records: dict[str, dict[str, object]],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert self._run(_GRANT_ID, ["patch"]) == 0
+        (tmp_path / AUTHORISATION_FILE).unlink()
+        assert self._run(_WITHDRAW_ID) == 0
+        capsys.readouterr()
+        assert self._run(_GRANT_ID, ["patch"]) == 1
+        assert "withdrawn" in capsys.readouterr().err
+
+    def test_a_withdraw_from_an_agent_is_refused(
+        self,
+        tmp_path: Path,
+        records: dict[str, dict[str, object]],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        records[_WITHDRAW_ID]["item"] = "peer"
+        records[_WITHDRAW_ID]["human"] = False
+        assert self._run(_WITHDRAW_ID) == 1
+        assert "human" in capsys.readouterr().err
+        assert not (tmp_path / WITHDRAWALS_FILE).exists()
