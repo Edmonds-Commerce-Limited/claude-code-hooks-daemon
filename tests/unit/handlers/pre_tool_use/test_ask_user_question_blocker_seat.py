@@ -66,7 +66,7 @@ def ask(question: str, *, runtime: str = RUNTIME) -> dict[str, Any]:
 def test_justified_question_is_denied_for_a_seat_in_every_mode(mode: str) -> None:
     result = ModedHandler(mode, WORKER).handle(ask("ASKING BECAUSE: both valid. A or B?"))
     assert result.decision == Decision.DENY
-    assert RuleID.SEAT_TERMINAL_WAIT in (result.reason or "")
+    assert RuleID.SEAT_ASK_QUESTION in (result.reason or "")
     assert "teamchat say --to-coordinator" in (result.reason or "")
 
 

@@ -14,19 +14,23 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from claude_code_hooks_daemon.constants import HandlerID, HandlerTag, HookInputField, Priority
+from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core import BlockingResult, Decision
 from claude_code_hooks_daemon.core.handler_bases import PermissionRequestHandlerBase
 from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.utils.seat_terminal_wait import (
-    SEAT_WAIT_RULE,
     SeatResolver,
     seat_wait_acceptance_test,
     seat_wait_refusal,
+    seat_wait_rule,
 )
 from claude_code_hooks_daemon.utils.teamchat_seat import TeamOnlyGuidance, shared_resolver
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.config.models import TeamSeatConfig
+
+
+_RULE = seat_wait_rule(RuleID.SEAT_PERMISSION_PROMPT, "a permission prompt")
 
 
 class SeatPermissionPromptGuardHandler(TeamOnlyGuidance, PermissionRequestHandlerBase):
@@ -65,11 +69,11 @@ class SeatPermissionPromptGuardHandler(TeamOnlyGuidance, PermissionRequestHandle
         text = self._refusal(hook_input)
         if text is None:
             return BlockingResult(decision=Decision.CONTINUE)
-        return BlockingResult(decision=Decision.DENY, reason=text).under_rule(SEAT_WAIT_RULE)
+        return BlockingResult(decision=Decision.DENY, reason=text).under_rule(_RULE)
 
     def get_rules(self) -> list[Rule]:
         """The rule behind the deny."""
-        return [SEAT_WAIT_RULE]
+        return [_RULE]
 
     def get_claude_md(self) -> str | None:
         """Resident guidance: no approval dialog in a team seat."""
@@ -89,5 +93,6 @@ class SeatPermissionPromptGuardHandler(TeamOnlyGuidance, PermissionRequestHandle
                 title="seat permission prompt guard - a permission request is denied for a seat",
                 command="Trigger a permission prompt from a session holding a teamchat seat",
                 requires_event="PermissionRequest",
+                rule_id=RuleID.SEAT_PERMISSION_PROMPT,
             )
         ]

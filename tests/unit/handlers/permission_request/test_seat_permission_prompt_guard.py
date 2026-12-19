@@ -52,7 +52,7 @@ def make(context: SeatContext) -> SeatPermissionPromptGuardHandler:
 def test_prompt_is_denied_for_a_worker_seat() -> None:
     result = make(WORKER).handle(request("Bash"))
     assert result.decision == Decision.DENY
-    assert RuleID.SEAT_TERMINAL_WAIT in (result.reason or "")
+    assert RuleID.SEAT_PERMISSION_PROMPT in (result.reason or "")
     assert "teamchat say --to-coordinator" in (result.reason or "")
 
 

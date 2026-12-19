@@ -46,23 +46,23 @@ def make(context: SeatContext) -> SeatTerminalWaitGuardHandler:
     return handler
 
 
-@pytest.mark.parametrize("tool", ["EnterPlanMode", "ExitPlanMode"])
+@pytest.mark.parametrize("tool", ["EnterPlanMode"])
 def test_plan_mode_is_denied_for_a_seat(tool: str) -> None:
     handler = make(WORKER)
     assert handler.matches(call(tool))
     result = handler.handle(call(tool))
     assert result.decision == Decision.DENY
-    assert RuleID.SEAT_TERMINAL_WAIT in (result.reason or "")
+    assert RuleID.SEAT_PLAN_MODE in (result.reason or "")
     assert tool in (result.reason or "")
     assert "teamchat say --to-coordinator" in (result.reason or "")
 
 
 def test_coordinator_seat_is_pointed_at_ask_human() -> None:
-    result = make(COORDINATOR).handle(call("ExitPlanMode"))
+    result = make(COORDINATOR).handle(call("EnterPlanMode"))
     assert "teamchat ask-human" in (result.reason or "")
 
 
-@pytest.mark.parametrize("tool", ["Bash", "AskUserQuestion", "Read"])
+@pytest.mark.parametrize("tool", ["Bash", "AskUserQuestion", "Read", "ExitPlanMode"])
 def test_other_tools_do_not_match(tool: str) -> None:
     assert not make(WORKER).matches(call(tool))
 
@@ -78,4 +78,16 @@ def test_no_runtime_allows() -> None:
 
 
 def test_declares_one_rule() -> None:
-    assert [rule.rule_id for rule in make(WORKER).get_rules()] == [RuleID.SEAT_TERMINAL_WAIT]
+    assert [rule.rule_id for rule in make(WORKER).get_rules()] == [RuleID.SEAT_PLAN_MODE]
+
+
+def test_leaving_plan_mode_is_never_denied() -> None:
+    """A seat already in plan mode must be able to leave it."""
+    handler = make(WORKER)
+    assert not handler.matches(call("ExitPlanMode"))
+
+
+def test_deny_text_says_leaving_plan_mode_stays_open() -> None:
+    result = make(WORKER).handle(call("EnterPlanMode"))
+    assert "ExitPlanMode" in (result.reason or "")
+    assert "ExitPlanMode" in (make(WORKER).get_claude_md() or "")

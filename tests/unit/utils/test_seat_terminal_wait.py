@@ -9,6 +9,8 @@ that resolved a seat earlier (the resolver reports that as UNRESOLVED).
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -16,8 +18,11 @@ import pytest
 from claude_code_hooks_daemon.constants import HookInputField
 from claude_code_hooks_daemon.utils.seat_terminal_wait import seat_wait_refusal
 from claude_code_hooks_daemon.utils.teamchat_seat import (
+    CommandOutcome,
+    CommandStatus,
     ProbeReason,
     SeatContext,
+    SeatContextResolver,
     SessionSignals,
     parse_whoami,
 )
@@ -85,7 +90,7 @@ def test_coordinator_in_any_held_team_wins() -> None:
     assert ASK_HUMAN in text
 
 
-def test_unanswered_probe_after_a_resolved_seat_stays_armed_naming_both_routes() -> None:
+def test_unresolved_context_names_both_routes() -> None:
     text = seat_wait_refusal(event(), FakeResolver(UNRESOLVED), waits_on="AskUserQuestion")
     assert text is not None
     assert ASK_HUMAN in text
@@ -107,4 +112,67 @@ def test_probe_failure_before_arming_is_silent_and_logged(
     resolver = FakeResolver(RuntimeError("boom"))
     with caplog.at_level("WARNING"):
         assert seat_wait_refusal(event(), resolver, waits_on="AskUserQuestion") is None
-    assert "boom" in caplog.text or "seat" in caplog.text
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "claude_code_hooks_daemon.utils.seat_terminal_wait"
+        and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert "boom" in warnings[0].getMessage()
+    assert "no change" in warnings[0].getMessage()
+
+
+def test_unreadable_role_names_both_routes() -> None:
+    conflicting = parse_whoami(fx.CONFLICTING_ROWS)
+    text = seat_wait_refusal(event(), FakeResolver(conflicting), waits_on="AskUserQuestion")
+    assert text is not None
+    assert ASK_HUMAN in text
+    assert TO_COORDINATOR in text
+
+
+class ScriptedRunner:
+    """Answers each probe with the next scripted outcome."""
+
+    def __init__(self, *outcomes: CommandOutcome) -> None:
+        self._outcomes = list(outcomes)
+
+    def __call__(
+        self, args: Sequence[str], env_overlay: Mapping[str, str], timeout: float
+    ) -> CommandOutcome:
+        return self._outcomes.pop(0)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+TIMEOUT = CommandOutcome(CommandStatus.TIMEOUT)
+WORKER_ANSWER = CommandOutcome(CommandStatus.OK, fx.WORKER_ONLY, 0)
+
+
+def kit_event() -> dict[str, Any]:
+    """An event the real resolver can probe: it needs the kit as well as the runtime."""
+    return event(**{HookInputField.TEAMCHAT_KIT: "/opt/teamchat-kit"})
+
+
+def test_real_resolver_probe_stops_answering_after_a_seat_resolved_still_refuses() -> None:
+    clock = Clock()
+    resolver = SeatContextResolver(
+        ttl_seconds=60, clock=clock, runner=ScriptedRunner(WORKER_ANSWER, TIMEOUT)
+    )
+    assert seat_wait_refusal(kit_event(), resolver, waits_on="AskUserQuestion") is not None
+    clock.now += 61
+    text = seat_wait_refusal(kit_event(), resolver, waits_on="AskUserQuestion")
+    assert text is not None
+    assert ASK_HUMAN in text
+    assert TO_COORDINATOR in text
+
+
+def test_real_resolver_probe_never_answering_without_a_seat_is_silent() -> None:
+    resolver = SeatContextResolver(ttl_seconds=60, clock=Clock(), runner=ScriptedRunner(TIMEOUT))
+    assert seat_wait_refusal(kit_event(), resolver, waits_on="AskUserQuestion") is None

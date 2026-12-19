@@ -73,9 +73,9 @@ from claude_code_hooks_daemon.utils.human_presence import (
     human_prompt_within,
 )
 from claude_code_hooks_daemon.utils.seat_terminal_wait import (
-    SEAT_WAIT_RULE,
     SeatResolver,
     seat_wait_refusal,
+    seat_wait_rule,
 )
 from claude_code_hooks_daemon.utils.teamchat_seat import shared_resolver
 
@@ -171,8 +171,11 @@ _SEAT_CLAUDE_MD = (
     "\n\n**In a teamchat seat, every question is denied** (any mode, prefix or not): "
     "nobody watches a seat's terminal, so the dialog would lock the seat. Use "
     "`teamchat ask-human` (coordinator seat) or `teamchat say --to-coordinator` "
-    "(worker seat). Rule `R-SEAT-TERMINAL-WAIT`."
+    "(worker seat). Rule `R-SEAT-ASK-QUESTION`."
 )
+
+
+_SEAT_RULE = seat_wait_rule(RuleID.SEAT_ASK_QUESTION, "AskUserQuestion")
 
 
 class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
@@ -254,8 +257,8 @@ class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
         where it never can.
         """
         if getattr(self, "_mode", MODE_STRICT) == MODE_UNATTENDED:
-            return [self._build_unattended_rule(), SEAT_WAIT_RULE]
-        return [self._build_rule(DEFAULT_REQUIRED_PREFIX), SEAT_WAIT_RULE]
+            return [self._build_unattended_rule(), _SEAT_RULE]
+        return [self._build_rule(DEFAULT_REQUIRED_PREFIX), _SEAT_RULE]
 
     def handle(self, hook_input: dict[str, Any]) -> GatingResult:
         """Allow if every question carries the required prefix; otherwise act per mode."""
@@ -270,7 +273,7 @@ class AskUserQuestionBlockerHandler(PreToolUseHandlerBase):
         )
         seat_text = seat_wait_refusal(hook_input, resolver, waits_on="AskUserQuestion")
         if seat_text is not None:
-            return GatingResult(decision=Decision.DENY, reason=seat_text).under_rule(SEAT_WAIT_RULE)
+            return GatingResult(decision=Decision.DENY, reason=seat_text).under_rule(_SEAT_RULE)
 
         # Checked BEFORE the justification test, because unattended the
         # justification does not change the verdict — there is no reader.

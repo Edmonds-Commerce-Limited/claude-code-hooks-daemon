@@ -447,7 +447,7 @@ class TestAskUserQuestionBlockerGetRules:
         rules = handler.get_rules()
         assert [rule.rule_id for rule in rules] == [
             RuleID.ASK_USER_QUESTION_UNJUSTIFIED,
-            RuleID.SEAT_TERMINAL_WAIT,
+            RuleID.SEAT_ASK_QUESTION,
         ]
         assert all(isinstance(rule, Rule) for rule in rules)
 

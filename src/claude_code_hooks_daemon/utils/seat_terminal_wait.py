@@ -25,12 +25,12 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Final, Protocol
 
-from claude_code_hooks_daemon.constants.rule_ids import RuleID
 from claude_code_hooks_daemon.core.handler_scope import acts_as_main_thread
 from claude_code_hooks_daemon.core.rule import Rule
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     ROLE_COORDINATOR,
+    RoleKind,
     SeatContext,
     SeatState,
     SessionSignals,
@@ -48,34 +48,38 @@ BOTH_ROUTES: Final[str] = (
     "The teamchat probe gave no answer, so the role is unknown. A coordinator seat uses "
     "`teamchat ask-human`; a worker seat uses `teamchat say --to-coordinator`."
 )
+UNKNOWN_ROLE_ROUTES: Final[str] = (
+    "Your role on this seat could not be read: if you are the coordinator use "
+    "`teamchat ask-human`, otherwise use `teamchat say --to-coordinator`."
+)
 DISPATCHER_ROUTE: Final[str] = (
     "You are a sub-agent of a seat: report the question back to your dispatcher in your "
     "final message instead."
 )
 
 
-SEAT_WAIT_RULE: Final[Rule] = Rule(
-    rule_id=RuleID.SEAT_TERMINAL_WAIT,
-    blocked=(
-        "a tool that waits on a person at the terminal (a question, plan mode, a permission "
-        "prompt) in a session holding a teamchat seat"
-    ),
-    why="Nobody watches a seat's terminal, so the dialog locks the seat until someone looks",
-    fix=(
-        "Reach a human over the bus: `teamchat ask-human` (coordinator seat) or "
-        "`teamchat say --to-coordinator` (worker seat)"
-    ),
-    verbose=(
-        "WHY BLOCKED:\n"
-        "This session holds a teamchat seat. A dialog opened at its terminal waits for a\n"
-        "person nobody is watching for, and the seat's queued messages go unread meanwhile.\n\n"
-        "DO INSTEAD:\n"
-        "  Coordinator seat: `teamchat ask-human` (the questions room).\n"
-        "  Worker seat: `teamchat say --to-coordinator`.\n"
-        "  Sub-agent: report back to your dispatcher.\n"
-        "Then carry on with work that does not depend on the answer."
-    ),
-)
+def seat_wait_rule(rule_id: str, blocked: str) -> Rule:
+    """One handler's rule for a seat refusal: shared why/fix/verbose, its own ID and subject."""
+    return Rule(
+        rule_id=rule_id,
+        blocked=f"{blocked} in a session holding a teamchat seat",
+        why="Nobody watches a seat's terminal, so the dialog locks the seat until someone looks",
+        fix=(
+            "Reach a human over the bus: `teamchat ask-human` (coordinator seat) or "
+            "`teamchat say --to-coordinator` (worker seat)"
+        ),
+        verbose=(
+            "WHY BLOCKED:\n"
+            "This session holds a teamchat seat. A dialog opened at its terminal waits for a\n"
+            "person nobody is watching for, and the seat's queued messages go unread "
+            "meanwhile.\n\n"
+            "DO INSTEAD:\n"
+            "  Coordinator seat: `teamchat ask-human` (the questions room).\n"
+            "  Worker seat: `teamchat say --to-coordinator`.\n"
+            "  Sub-agent: report back to your dispatcher.\n"
+            "Then carry on with work that does not depend on the answer."
+        ),
+    )
 
 
 class SeatResolver(Protocol):
@@ -89,10 +93,11 @@ def _route(context: SeatContext, hook_input: Mapping[str, Any]) -> str:
         return DISPATCHER_ROUTE
     if context.state is SeatState.UNRESOLVED:
         return BOTH_ROUTES
-    if any(
-        context.role_for_team(team).holds_role(ROLE_COORDINATOR) for team in context.teams_held()
-    ):
+    roles = [context.role_for_team(team) for team in context.teams_held()]
+    if any(role.holds_role(ROLE_COORDINATOR) for role in roles):
         return ASK_HUMAN_ROUTE
+    if any(role.kind is RoleKind.UNKNOWN for role in roles):
+        return UNKNOWN_ROLE_ROUTES
     return COORDINATOR_ROUTE
 
 
@@ -139,7 +144,9 @@ HARNESS_CANNOT_PRODUCE: Final[str] = (
 )
 
 
-def seat_wait_acceptance_test(*, title: str, command: str, requires_event: str) -> Any:
+def seat_wait_acceptance_test(
+    *, title: str, command: str, requires_event: str, rule_id: str
+) -> Any:
     """One refusal acceptance test; harness-undrivable, as arming needs a live seat."""
     from claude_code_hooks_daemon.core import (
         AcceptanceTest,
@@ -153,7 +160,7 @@ def seat_wait_acceptance_test(*, title: str, command: str, requires_event: str) 
         command=command,
         description="A session holding a teamchat seat is denied, with the bus route named.",
         expected_decision=Decision.DENY,
-        expected_message_patterns=[RuleID.SEAT_TERMINAL_WAIT, r"teamchat"],
+        expected_message_patterns=[rule_id, r"teamchat"],
         safety_notes="Never opens the dialog: the call is denied before it starts.",
         test_type=TestType.BLOCKING,
         requires_event=requires_event,
