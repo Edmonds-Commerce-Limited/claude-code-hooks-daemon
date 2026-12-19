@@ -32,6 +32,7 @@ from claude_code_hooks_daemon.utils.human_approval import (
     LedgerOutcome,
     Refusal,
     TeamchatVerifyCli,
+    VERIFY_ANSWER_KEYS,
     VerifiedLine,
     VerifyFailure,
     check_approval,
@@ -342,6 +343,19 @@ class TestParseVerifyAnswer:
         assert parse_verify_answer(extra_without_kind, CITE) == VerifyFailure(
             Refusal.ANSWER_UNREADABLE
         )
+
+    def test_the_fixture_carries_exactly_the_required_keys(self) -> None:
+        # The missing-key cases below loop over the fixture, so a required key
+        # the fixture lacked would silently go untested.
+        assert set(fx.verify_document()) == VERIFY_ANSWER_KEYS
+
+    def test_a_full_record_with_a_repeated_human_key_is_unreadable(self) -> None:
+        # Every required key present, so only the duplicate-key refusal can
+        # stop a later "human": true overriding an earlier false.
+        full = fx.verify_answer()
+        doubled = full.replace('"human": true', '"human": false, "human": true')
+        assert doubled != full
+        assert parse_verify_answer(doubled, CITE) == VerifyFailure(Refusal.ANSWER_UNREADABLE)
 
     @pytest.mark.parametrize("key", sorted(fx.verify_document()))
     def test_a_missing_key_is_unreadable(self, key: str) -> None:
