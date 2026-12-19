@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.core.branch_inventory import (
     DormancyStage,
     build_inventory,
 )
+from claude_code_hooks_daemon.core.branch_keep import kept_branch_names
 from claude_code_hooks_daemon.core.branch_ladder import ladder_notice
 from claude_code_hooks_daemon.core.branch_open_pr_record import (
     OPEN_PR_RECORD_FILENAME,
@@ -538,7 +539,10 @@ def decide_stop(
     # is merged, parked or open, read from git.
     findings = list(judgement.findings)
     blocking = [f for f in findings if not f.advisory]
-    advisory = [f for f in findings if f.advisory]
+    # #391: a branch a standing completion record holds is still open work (D7), but
+    # it is proven to need keeping, so no advisory line names it. Blocking is unchanged.
+    kept = kept_branch_names(repo, branches, inventory.default_branch, now) if findings else ()
+    advisory = [f for f in findings if f.advisory and f.branch not in kept]
     flying, live = _live_reading(
         blocking,
         judgement.touched_by,

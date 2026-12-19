@@ -121,6 +121,25 @@ class TestQuietRepeat:
         other = _decide(repo, untracked, config, session="sess-other")
         assert _branch_chars(other) > 0
 
+    def test_a_kept_branch_is_never_named_in_the_advice(
+        self, repo: Path, untracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The owner's rule: a branch proven to need keeping causes no stop noise.
+
+        It still counts as open work (D7); it is only no longer named.
+        """
+        from claude_code_hooks_daemon.core import branch_stop_gate
+
+        monkeypatch.setattr(
+            branch_stop_gate, "kept_branch_names", lambda *_a, **_k: frozenset({"work-a"})
+        )
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        decision = _decide(repo, untracked, _config(**WARN_OVER_CAP))
+        advice = [line for line in decision.context if line.startswith("Branch")]
+        assert any("work-b" in line for line in advice)
+        assert not any("work-a" in line for line in advice)
+
     def test_a_blocking_reason_is_never_held_back(self, repo: Path, untracked: Path) -> None:
         _pushed_branch(repo, "work-a")
         _pushed_branch(repo, "work-b")
