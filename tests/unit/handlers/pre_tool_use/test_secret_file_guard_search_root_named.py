@@ -28,7 +28,9 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 
 _ = project
 #: The computed-cd module's project, under its own name so it does not shadow `project`.
-_computed_project = pytest.fixture(name="computed_project")(computed_cd.project.__wrapped__)
+#: pytest sets this on a fixture at runtime; its typed fixture object does not declare it.
+_WRAPPED = "__wrapped__"
+_computed_project = pytest.fixture(name="computed_project")(getattr(computed_cd.project, _WRAPPED))
 
 
 @pytest.fixture
