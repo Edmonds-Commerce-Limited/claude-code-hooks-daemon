@@ -148,18 +148,18 @@ def test_the_dry_run_reports_keep_not_a_removal(
     assert "would remove" not in out.lower()
 
 
-def test_a_store_only_the_wide_regenerable_list_names_keeps_the_worktree(
+def test_a_store_the_configured_regenerable_list_names_does_not_keep_the_worktree(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The removal gate is the narrow disposal list, never the wide configured one."""
+    """#862: the reap judges a loss by the guard's rule, the configured regenerable globs."""
     store = _worktree(repo) / "untracked" / "qa" / "report.json"
     store.parent.mkdir(parents=True)
     store.write_text("{}\n", encoding="utf-8")
 
     _reap(repo, reap=True)
 
-    assert store.read_text(encoding="utf-8") == "{}\n"
-    assert "REAPED" not in capsys.readouterr().out
+    assert not _worktree(repo).exists()
+    assert "REAPED" in capsys.readouterr().out
 
 
 def test_a_git_failure_reading_the_worktree_keeps_it(
@@ -223,3 +223,58 @@ def test_a_note_written_after_the_blockers_check_is_not_deleted(
     assert "untracked/" in line
     assert rc == 1
     assert _NAME in _git(repo, "branch", "--list", _NAME)
+
+
+def _write(path: Path, text: str = "x\n") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_a_merged_worktree_holding_only_regenerable_content_is_reaped(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#862: the reap's loss check is the guard's rule (the configured regenerable globs)."""
+    worktree = _worktree(repo)
+    (repo / ".gitignore").write_text(
+        "untracked/\n.claude/worktrees/\n__pycache__/\n*.egg-info/\n", encoding="utf-8"
+    )
+    _write(repo / "src" / "pkg" / "mod.py")
+    _git(repo, "add", ".gitignore", "src")
+    _git(repo, "commit", "-m", "Ignore generated output")
+    _git(worktree, "merge", "--ff-only", "main")
+    _git(repo, "push", "--quiet", "origin", "main")
+    _git(repo, "fetch", "--quiet", "origin")
+    _write(worktree / "untracked" / ".python-cmd-cache" / "entry.json")
+    _write(worktree / "src" / "pkg" / "__pycache__" / "mod.pyc")
+    _write(worktree / "src" / "pkg.egg-info" / "PKG-INFO")
+
+    rc = _reap(repo, reap=True)
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "REAPED" in out, out
+    assert not worktree.exists()
+
+
+def test_a_merged_worktree_holding_a_non_regenerable_ignored_file_is_kept_naming_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worktree = _worktree(repo)
+    (repo / ".gitignore").write_text(
+        "untracked/\n.claude/worktrees/\n__pycache__/\n*.keepsake\n", encoding="utf-8"
+    )
+    _write(repo / "src" / "pkg" / "mod.py")
+    _git(repo, "add", ".gitignore", "src")
+    _git(repo, "commit", "-m", "Ignore notes")
+    _git(worktree, "merge", "--ff-only", "main")
+    _git(repo, "push", "--quiet", "origin", "main")
+    _git(repo, "fetch", "--quiet", "origin")
+    _write(worktree / "src" / "pkg" / "__pycache__" / "mod.pyc")
+    _write(worktree / "findings.keepsake", "only copy\n")
+
+    _reap(repo, reap=True)
+
+    assert worktree.exists()
+    line = _line_for(capsys.readouterr().out)
+    assert line.startswith("KEEP")
+    assert "findings.keepsake" in line

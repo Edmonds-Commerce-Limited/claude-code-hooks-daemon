@@ -12308,8 +12308,11 @@ def cmd_worktree_reap(
     def blockers_of(path: Path) -> Sequence[str]:
         # `is_reapable` reads `git status`, which lists no ignored file, and git
         # deletes ignored files on a plain remove: scratch would go with it.
+        # The guard's own rule (destructive_git reads the same configured globs for a plain
+        # `git worktree remove`), so the reap and the guard cannot disagree on what a
+        # removal loses (#862).
         return (blockers_fn or branch_cleanup.worktree_blockers)(
-            path, branch_cleanup.removal_regenerable()
+            path, reap_config.cleanup_after_merge.regenerable
         )
 
     def verdict_of(

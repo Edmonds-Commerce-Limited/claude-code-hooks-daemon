@@ -142,7 +142,13 @@ class TestEnablingAnAuthorisation:
         _enable(handler, AUTHORISATION_SCRATCH_EXPIRED_CLEANUP)
         text = " ".join(handler.handle(_hook_input()).context)
         assert "hooks-daemon housekeeping --run scratch-sweep-apply" in text
-        assert "`rm`" in text
+        # #862: the sweep is the route for EXPIRED entries; a seat removes its own scratch
+        # itself, in the command that consumed it, at most 150 paths per rm.
+        assert "Never remove scratch yourself" not in text
+        assert "do not use `rm`" not in text
+        assert "your own scratch" in text
+        assert "same command that consumed" in text
+        assert "150 paths" in text
         assert ".scratch-keep" in text
         assert "next message" in text
         # Issue #632: the step keeps no archive, so the text must not promise a restore.
