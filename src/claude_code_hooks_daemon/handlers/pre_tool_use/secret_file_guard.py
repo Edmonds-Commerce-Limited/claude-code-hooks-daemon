@@ -534,7 +534,20 @@ def _rules_by_route() -> dict[str, Rule]:
 # excluded: its token is the caller's single path argument (nothing to
 # locate), and a directory-rooted Grep reaches it carrying a protected
 # filename the index DISCOVERED rather than one the caller typed.
-_TOKEN_ECHO_ROUTES: Final[frozenset[str]] = frozenset({"bash", "script"})
+#: A Code Mode script naming a protected path (GitHub #913): the `read` rule,
+#: since the script's file API reads with no Read event of its own, but a
+#: haystack like `script`, so the matched word is named.
+_REPL_ROUTE: Final[str] = "repl"
+_TOKEN_ECHO_ROUTES: Final[frozenset[str]] = frozenset({"bash", "script", _REPL_ROUTE})
+#: The routes denied under the `read` rule beside `read` itself.
+_READ_RULE_ROUTES: Final[frozenset[str]] = frozenset({_SEARCH_ROUTE, _REPL_ROUTE})
+#: A Code Mode script is JavaScript: the name its shell-executing calls are read by.
+_REPL_LANGUAGE_PATH: Final[str] = "code-mode-script.js"
+_REPL_CAUSE: Final[str] = (
+    "Code Mode: this script names a protected path in its text. A Code Mode script's own "
+    "file API reads with no Read event of its own, so the script is judged by its text, "
+    "as a Read of that path is. A path the script builds at run time is not judged."
+)
 
 _FIELD_FILE_PATH: Final[str] = "file_path"
 _FIELD_NOTEBOOK_PATH: Final[str] = "notebook_path"
@@ -542,6 +555,8 @@ _FIELD_PATH: Final[str] = "path"
 _FIELD_COMMAND: Final[str] = "command"
 _FIELD_CONTENT: Final[str] = "content"
 _FIELD_NEW_STRING: Final[str] = "new_string"
+#: The script of a Code Mode ``REPL`` call.
+_FIELD_CODE: Final[str] = "code"
 
 # Tools whose single path argument is checked directly. `Glob` is deliberately
 # absent (Plan 00650 Task 2.3): it returns file NAMES, never content, and this
@@ -1665,7 +1680,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if tool_name == ToolName.GREP:
             path = "\0".join(grep_targets(tool_input))
         command = str(tool_input.get(_FIELD_COMMAND, ""))
-        content = str(tool_input.get(_FIELD_CONTENT, "") or tool_input.get(_FIELD_NEW_STRING, ""))
+        content = str(
+            tool_input.get(_FIELD_CONTENT, "")
+            or tool_input.get(_FIELD_NEW_STRING, "")
+            or tool_input.get(_FIELD_CODE, "")
+        )
         cwd = str(hook_input.get(HookInputField.CWD, ""))
         return _DispatchKey(
             tool_name=tool_name, path=path, command=command, content=content, cwd=cwd
@@ -2097,6 +2116,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     return in_view
             return found
 
+        if tool_name == ToolName.REPL:
+            repl_mention = self._repl_script_mention(tool_input, patterns, cwd)
+            return None if repl_mention is None else (*repl_mention, _REPL_ROUTE)
+
         path_field = _PATH_FIELD_BY_TOOL.get(str(tool_name or ""))
         if path_field is None:
             return None
@@ -2515,13 +2538,47 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             if (is_shell_extension or is_makefile or is_ci_yaml or is_shebang_shell)
             else "content"
         )
-        deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
         if context == "bash" and not is_ci_yaml and tool_input.get(_FIELD_CONTENT):
             # GitHub #739: `cd "$(dirname "${BASH_SOURCE[0]}")"` goes to the written file's
             # directory. A whole file only: an Edit's fragment may land in a nested body.
             content = place_own_directory(content, path)
         if is_ci_yaml:
             content = _GITHUB_EXPRESSION_RE.sub(_GITHUB_EXPRESSION_PLACEHOLDER, content)
+        return self._authored_text_mention(path, content, context, patterns, cwd)
+
+    def _repl_script_mention(
+        self, tool_input: object, patterns: tuple[str, ...], cwd: str | None
+    ) -> tuple[str, str] | None:
+        """A protected path written in a Code Mode script's text (GitHub #913), or None.
+
+        Code Mode's own file API reads a file with no PreToolUse:Read event, so
+        PreToolUse:REPL, carrying the whole JavaScript in ``tool_input.code``
+        before it runs, is the only hook that sees the read. The script is
+        authored source, so it is scanned like a written ``.js`` file: the
+        literal scan, then the arguments of a known shell-executing call as
+        shell text. A path the script computes at run time is not in its text
+        and is not judged; the guidance says so. No encrypted-at-rest exemption:
+        the file is read when the script runs, and nothing checks it then.
+        """
+        code = tool_input.get(_FIELD_CODE) if isinstance(tool_input, dict) else None
+        if not isinstance(code, str) or not code:
+            return None
+        return self._authored_text_mention(_REPL_LANGUAGE_PATH, code, "content", patterns, cwd)
+
+    def _authored_text_mention(
+        self,
+        path: str,
+        content: str,
+        context: sfm.MentionContext,
+        patterns: tuple[str, ...],
+        cwd: str | None,
+    ) -> tuple[str, str] | None:
+        """The protected mention in authored ``content`` scanned in ``context``, or None.
+
+        ``path`` names the language, for the shell-executing calls a
+        ``"content"`` scan also reads (``_shell_exec_call_literals``).
+        """
+        deadline = deadline_within(sfm.SCAN_DEADLINE_SECONDS)
         try:
             whole_file_mention = sfm.find_protected_mention_detail(
                 content,
@@ -2607,7 +2664,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             return self._build_deny_result(hook_input, matched)
         except Exception:
             logger.exception("secret_file_guard: could not build the explanation of a real match")
-            rule = _rules_by_route()["read" if route == _SEARCH_ROUTE else route]
+            rule = _rules_by_route()["read" if route in _READ_RULE_ROUTES else route]
             explained = _UNPLACED_CAUSES.get(pattern) or _class_line(pattern, self._patterns())
             return GatingResult(
                 decision=Decision.DENY,
@@ -2620,9 +2677,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
     ) -> GatingResult:
         """The deny message of a positive finding."""
         pattern, token, route = matched
-        rule_route = "read" if route == _SEARCH_ROUTE else route
+        rule_route = "read" if route in _READ_RULE_ROUTES else route
         rule = _rules_by_route()[rule_route]
         message = self._disclosed(hook_input, rule)
+        if route == _REPL_ROUTE:
+            message += f"\n\n{_REPL_CAUSE}"
         if token in _CAUSE_BY_TOKEN:
             return GatingResult(
                 decision=Decision.DENY,
@@ -2653,6 +2712,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 tool_input.get(_FIELD_COMMAND)
                 or tool_input.get(_FIELD_CONTENT)
                 or tool_input.get(_FIELD_NEW_STRING)
+                or tool_input.get(_FIELD_CODE)
                 or ""
             )
             line = _TOKEN_LINE if cause is None else _CAUSED_TOKEN_LINE
@@ -2772,6 +2832,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "YAML with only inline `!vault` values stays protected. Authoring "
             "a script that names an encrypted file stays denied: the script "
             "runs later, when the file may be plaintext.\n\n"
+            "**Code Mode: a REPL script's own file reads are judged by the "
+            "script's text only.** The REPL's file API reads with no `Read` "
+            "event, so the guard judges the script (`PreToolUse:REPL`) before "
+            "it runs: a protected path written literally in it is denied under "
+            "R-SECRET-READ, as a `Read` of that path is. A path the script "
+            "builds at run time (joined, decoded or read from elsewhere) is NOT "
+            "judged. The script's `Bash`, `Read`, `Write` and `Edit` calls are "
+            "judged as usual.\n\n"
             "**What the guard could not judge is ALLOWED, with a loud "
             "advisory — never denied** (the owner's ruling). A cap or the scan "
             "deadline reached, an unresolved variable, a command it cannot "

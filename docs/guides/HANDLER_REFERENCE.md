@@ -2354,6 +2354,12 @@ allowed with a warning that says what was not checked, like any other call the
 guard cannot judge (below); a literal protected path in the same content is
 still denied. `Glob` is never blocked — presence is the feature.
 
+**Code Mode:** a REPL script's own file API reads with no `Read` event, so the
+guard judges the script text (`PreToolUse:REPL`) before it runs. A protected
+path written literally in the script is denied under R-SECRET-READ. A path the
+script builds at run time is not judged. With Code Mode requested,
+`secret_file_hygiene_checker` says so at every new session.
+
 Two sanctioned routes remain: the `hooks-daemon secret-meta <path>` CLI
 (existence, bucketed size, mtime, permissions with a `chmod 600` hygiene
 hint, and a keyed HMAC digest — never content), and allowlisted consumers
@@ -2500,6 +2506,12 @@ content (`cat`, `head`, `tail`, `less`, `more`,
 `grep`/`egrep`/`fgrep`/`rg`, `strings`, `xxd`/`hexdump`/`od`, `awk`, or an
 interpreter one-liner) mentioning such a path. A `Grep` rooted at a
 DIRECTORY gets the same bounded protected-name walk as `secret_file_guard`.
+
+**Code Mode:** a main-thread REPL script (`PreToolUse:REPL`) that names such a
+path literally is denied, because the REPL's file API reads with no `Read`
+event. A path built at run time is not judged, and a subagent's script is not
+judged by its text (it cannot tell the quarantine subagent writing its own
+artefact from a read).
 
 Writing/creating the artefact is deliberately ALLOWED — the subagent authors
 it — so `Write` is never checked, and a Bash command that AUTHORS the path
