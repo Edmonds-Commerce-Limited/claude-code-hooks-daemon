@@ -328,3 +328,37 @@ def test_an_exhausted_time_budget_refuses_and_says_so(world: World) -> None:
     assert not verdict.allowed
     assert verdict.unproven
     assert "time budget" in (verdict.refusal or "")
+
+
+def test_a_wording_search_never_costs_a_later_branch_its_superseded_proof(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The held-elsewhere wording of a checked-out branch spends only the time left over."""
+    world.branch("aco", "main", "a.txt")
+    _hold(world, "holds-aco", "aco")
+    world.worktree("aco")
+    world.branch("feat", "main", "b.txt")
+    _hold(world, "holds-feat", "feat")
+    git(world.work, "fetch", "origin", "--prune")
+    now = [0.0]
+
+    def slow_wording(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
+        now[0] += 1000.0
+        return ()
+
+    monkeypatch.setattr(branch_delete_decision, "_held_labels", slow_wording)
+    config = BranchesConfig()
+    verdicts = decide_deletions(
+        world.work,
+        config,
+        "main",
+        ["aco", "feat"],
+        scope=Scope.LOCAL,
+        live_tips=live_heads(world.work, config.remote),
+        refusals=(),
+        budget=100.0,
+        clock=lambda: now[0],
+    )
+    assert verdicts["feat"].allowed, verdicts["feat"].refusal
+    assert verdicts["feat"].proof == "superseded"
+    assert not verdicts["aco"].allowed

@@ -489,6 +489,7 @@ def decide_deletions(
     batch = set(names)
     deadline = clock() + budget
     wording: dict[str, Callable[[], str | None]] = {}
+    labelling: dict[str, Callable[[], tuple[str, ...]]] = {}
     decisions = {
         name: _decide_one(
             repo,
@@ -511,11 +512,23 @@ def decide_deletions(
             deadline=deadline,
             clock=clock,
             wording=wording,
+            labelling=labelling,
         )
         for name in names
     }
     # Second pass: every verdict is made. Wording may only use the time that is left, and
     # never re-decides: the refusal text alone changes.
+    for name, find_labels in labelling.items():
+        if clock() >= deadline:
+            break
+        labels = find_labels()
+        if labels:
+            decisions[name] = replace(
+                decisions[name],
+                refusal=_checked_out_wording(name, labels),
+                held_by=labels,
+                remaining=(),
+            )
     for name, search in wording.items():
         if clock() >= deadline:
             break
@@ -574,6 +587,7 @@ def _decide_one(
     deadline: float,
     clock: Callable[[], float],
     wording: dict[str, Callable[[], str | None]],
+    labelling: dict[str, Callable[[], tuple[str, ...]]],
 ) -> DeleteDecision:
     never = never_a_candidate(name, config, default)
     if never is not None:
@@ -635,8 +649,7 @@ def _decide_one(
                 replace(
                     _refuse(
                         name,
-                        f"{name} is checked out; only the default or a pushed, declared "
-                        "integration line may prove it",
+                        _checked_out_wording(name, (f"{config.remote}/{ordinary}",)),
                         tip,
                     ),
                     held_by=(f"{config.remote}/{ordinary}",),
@@ -719,7 +732,8 @@ def _decide_one(
         )
         if name in held_names and until_merged is None:
             # Wording only, and the verdict stays a refusal: Q33 lets no holder prove it.
-            labels = _held_labels(
+            # Searched after every verdict is made, on the time left over.
+            labelling[name] = lambda: _held_labels(
                 repo,
                 config,
                 name,
@@ -732,12 +746,7 @@ def _decide_one(
                 deadline,
                 clock,
             )
-            if labels:
-                unproven = replace(
-                    unproven, refusal=_checked_out_wording(name, labels), held_by=labels
-                )
-        if not unproven.held_by:
-            unproven = replace(unproven, remaining=_remaining_commits(repo, judged, default_ref))
+        unproven = replace(unproven, remaining=_remaining_commits(repo, judged, default_ref))
         return finish(unproven)
 
     if scope is Scope.REMOTE or ignore_checkouts or name not in checkouts:
