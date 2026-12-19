@@ -80,6 +80,16 @@ Coordinator decision (2026-12-19): moved into the v3.80.7 slice, because prompt 
 
 - [ ] ⬜ **Task 2.3**: The parked-pool warning never repeats an unchanged count and named branch.
 
+### Phase 2b: Park never writes onto the branch (v3.80.7, same pull request)
+
+Owner ruling (lts-ops Q145, via the coordinator, 2026-12-19): a park commit on the branch is a major defect, and no-commit parking becomes the default in v3.80.7. It was raised in #211, #224 and #810. Each time the readers were taught to skip the marker, but the write was never stopped. A record-only park already exists (`branch-park --no-commit`, `branches.park.commit: false`); only its default was never flipped.
+
+- [ ] ⬜ **Task 2b.1**: `branches.park.commit` and `branches.park.push` default to false, and `branch-park` with no flag writes only the git-config record: the tip is untouched and nothing is pushed. `--commit` stays as an explicit opt-in. The same applies to `--clear`.
+- [ ] ⬜ **Task 2b.2**: Every reader of a park (inventory, pools, the stop guard, preflight, the ladder) honours the config record exactly as it honours a marker. The readers keep skipping old markers (#894).
+- [ ] ⬜ **Task 2b.3**: Check whether the branch-reject keep verdict, `branch-keep` or `branch-block` writes anything onto the branch. If any does, it records outside the branch in the same release.
+- [ ] ⬜ **Task 2b.4**: Upgrade guide and config-changes entry for the default flip. A callout says that a no-commit park is local to its clone, and that existing marker commits stay harmless because the readers skip them.
+- [ ] ⬜ **Task 2b.5**: Regression tests: a default park leaves the tip and the remote unchanged; a parked, merged branch is deleted by `delete-branch`. The pull request addresses #810 and #653.
+
 ### Phase 3: The branch ledger (#391)
 
 - [ ] ⬜ **Task 3.1**: Design note: how the ledger relates to the park, keep and block records (one store or a view over them), where it lives so every clone sees it, and its fields:
@@ -113,9 +123,10 @@ Coordinator decision (2026-12-19): moved into the v3.80.7 slice, because prompt 
 - [ ] On a branch-working seat with nothing changed, a Stop adds 0 branch characters (before and after figures recorded in the pull request).
 - [ ] No advisory names a branch with a live park, keep, block or ledger record.
 - [ ] Every blocking decision is unchanged (existing tests pass).
+- [ ] A default `branch-park` changes no branch tip and pushes nothing.
 - [ ] A callout for each phase is written in the pending-release holding area, `CLAUDE/UPGRADES/UNRELEASED/release-notes/`.
 
 ## Delivery & Milestones
 
-- Phase 1: v3.80.7, with .4's pull request for #391.
+- Phases 1, 2 and 2b: v3.80.7 (target 2026-12-19), with .4's pull request for #391.
 - Phases 2 to 4: scheduled by the coordinator after v3.80.7.
