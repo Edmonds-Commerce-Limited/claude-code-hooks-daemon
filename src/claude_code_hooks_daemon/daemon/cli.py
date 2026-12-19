@@ -12407,22 +12407,23 @@ def cmd_worktree_reap(
             # Plan 00657: a proven-merged worktree's leftovers are deleted, never archived.
             from claude_code_hooks_daemon.core.scratch_deletion import EVENTS_FILE_NAME
 
-            disposal = (
-                dispose_leftovers(
-                    state.path,
-                    events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
-                    prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
-                    run_fn=git,
-                    scratch=project_scratch(repo_root),
-                )
-                if reap
-                else None
+            # #962: the dry run reads every refusal the delete reads, so both give one verdict.
+            disposal = dispose_leftovers(
+                state.path,
+                events_path=repo_root / "untracked" / EVENTS_FILE_NAME,
+                prove_merged=default_merged_proof(reap_config, resolved_default, run_fn=git),
+                run_fn=git,
+                scratch=project_scratch(repo_root),
+                dry_run=not reap,
             )
-            if disposal is None:
-                print(
-                    f"OFFER   {state.name}: --reap deletes its untracked leftovers "
-                    "(permanent, never archived) and removes it"
-                )
+            if disposal.offered:
+                for line in disposal.lines:
+                    print(line)
+            elif not reap:
+                for line in disposal.lines:
+                    print(line)
+                refused += 1
+                continue
             else:
                 for line in disposal.lines:
                     print(line)

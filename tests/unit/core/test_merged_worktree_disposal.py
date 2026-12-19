@@ -622,18 +622,61 @@ class TestTheMergeIsProvedAtDisposal:
         assert result.deleted is False
         assert (worktree / _SCRATCH_FILE).exists()
 
-    def test_a_worktree_on_an_integration_line_is_never_disposed(
+    @staticmethod
+    def _line_proof(ledgered: str | None) -> Callable[[Path], str | None]:
+        """The real proof, with the active-wip ledger answering ``ledgered`` for every branch."""
+        return disposal.default_merged_proof(
+            _config(), "main", ledger_fn=lambda _worktree, _branch: ledgered
+        )
+
+    def test_a_just_cut_integration_line_in_the_ledger_is_kept(
         self, worktree: Path, tmp_path: Path
     ) -> None:
+        """#962: a line cut a moment ago has main's tip, so only the ledger shows it is live."""
         _git(worktree, "checkout", "-q", "-b", "release/x")
         result = dispose_leftovers(
             worktree,
             events_path=tmp_path / "e.jsonl",
             process_cwds=lambda: {1: Path("/x")},
-            prove_merged=_real_proof(worktree),
+            prove_merged=self._line_proof("release/x is in the active-wip ledger"),
         )
         assert result.deleted is False
         assert "integration line" in result.lines[0]
+        assert "active-wip ledger" in result.lines[0]
+        assert (worktree / _SCRATCH_FILE).exists()
+
+    def test_a_released_integration_line_merged_into_the_default_is_disposed(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        """#962: a line merged into the default and out of the ledger is finished work."""
+        _git(worktree, "checkout", "-q", "-b", "release/x")
+        _commit_in(worktree, "line.txt")
+        main = tmp_path / "main"
+        _git(main, "push", "-q", "origin", f"{_git_out(worktree, 'rev-parse', 'HEAD')}:main")
+        _git(main, "fetch", "-q", "origin")
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=self._line_proof(None),
+        )
+        assert result.deleted is True, result.lines
+        assert not (worktree / _SCRATCH_FILE).exists()
+
+    def test_an_integration_line_held_only_by_its_own_copy_is_kept(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        """#962: a line's own pushed copy proves nothing about the line; only the default does."""
+        _git(worktree, "checkout", "-q", "-b", "release/x")
+        self._merge_into_line(worktree, tmp_path)
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=self._line_proof(None),
+        )
+        assert result.deleted is False
+        assert "not merged into refs/remotes/origin/main" in result.lines[0]
         assert (worktree / _SCRATCH_FILE).exists()
 
     def test_a_worktree_on_the_default_is_never_disposed(
@@ -651,6 +694,55 @@ class TestTheMergeIsProvedAtDisposal:
         assert result.deleted is False
         assert "default" in result.lines[0]
         assert (worktree / _SCRATCH_FILE).exists()
+
+
+class TestADryRunGivesTheVerdictTheDeleteWould:
+    """#962: the dry run reads every refusal the delete reads, the merge proof included."""
+
+    def test_an_unproven_merge_is_refused_by_the_dry_run(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            prove_merged=lambda _worktree: "its HEAD is not merged",
+            dry_run=True,
+        )
+        assert (result.deleted, result.offered) == (False, False)
+        assert result.lines[0].startswith("KEEP")
+        assert "not proven merged into the default: its HEAD is not merged" in result.lines[0]
+        assert (worktree / _SCRATCH_FILE).exists()
+
+    def test_a_proven_merge_is_offered_and_nothing_is_deleted(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        result = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            dry_run=True,
+        )
+        assert (result.deleted, result.offered) == (False, True)
+        assert result.lines[0].startswith("OFFER")
+        assert (worktree / _SCRATCH_FILE).exists()
+        assert not (tmp_path / "e.jsonl").exists()
+
+    def test_a_dry_run_and_a_delete_agree_on_a_refusal(
+        self, worktree: Path, tmp_path: Path
+    ) -> None:
+        (worktree / "stray.txt").write_text("not output")
+        dry = dispose_leftovers(
+            worktree,
+            events_path=tmp_path / "e.jsonl",
+            process_cwds=lambda: {1: Path("/x")},
+            dry_run=True,
+        )
+        real = dispose_leftovers(
+            worktree, events_path=tmp_path / "e.jsonl", process_cwds=lambda: {1: Path("/x")}
+        )
+        assert dry.offered is False
+        assert dry.lines == real.lines
 
 
 def _scripted_git(replies: dict[str, int]) -> Callable[..., subprocess.CompletedProcess[str]]:

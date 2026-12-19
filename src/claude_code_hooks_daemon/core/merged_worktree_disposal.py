@@ -53,6 +53,11 @@ _LOG = logging.getLogger(__name__)
 
 EVENT_NAME: Final[str] = "worktree-leftovers-delete"
 EVENT_REASON: Final[str] = "merged-worktree"
+#: A dry run's line for a worktree the delete would act on (#962: one verdict for both).
+_OFFER_LINE: Final[str] = (
+    "OFFER   {name}: --reap deletes its untracked leftovers (permanent, never archived) "
+    "and removes it"
+)
 #: The scratch root, relative to a worktree, and the key of its TTL in the scratch config.
 #: This is the self-install layout (``<worktree>/untracked/scratch``); in a normal install
 #: scratch lives elsewhere, so it is an untracked file outside this root, which only keeps.
@@ -384,10 +389,15 @@ def _delete_regenerable(
 
 @dataclass(frozen=True)
 class Disposal:
-    """``deleted`` only when the leftovers are gone; ``lines`` are printed as given."""
+    """``deleted`` only when the leftovers are gone; ``lines`` are printed as given.
+
+    ``offered`` is a dry run's pass: every refusal the delete reads was read and none
+    applied, so the same call without ``dry_run`` would delete.
+    """
 
     deleted: bool
     lines: tuple[str, ...]
+    offered: bool = False
 
 
 def _marker_inside(path: Path, depth: int = _MARKER_DEPTH) -> bool:
@@ -1029,19 +1039,38 @@ def default_merged_proof(
     *,
     run_fn: Callable[..., Any] = run_git,
     live_fn: Callable[[Path, str], Mapping[str, str] | None] | None = None,
+    ledger_fn: Callable[[Path, str], str | None] | None = None,
 ) -> Callable[[Path], str | None]:
     """A proof, read at the moment of deletion, that a worktree's HEAD is finished work.
 
     The returned callable gives the reason a worktree is NOT proven, or None: its HEAD
     must pass :func:`default_merged_commit_proof`, or be covered by a recorded no-value
     removal (#696, :mod:`conceded_removals`: HEAD equal to or an ancestor of the judged
-    tip; a branch worktree counts only a removal of its own branch). A worktree whose
-    branch is the default or an integration line is never proven.
+    tip; a branch worktree counts only a removal of its own branch). A worktree on the
+    default is never proven.
+
+    A worktree on an integration line (#962) is proven only when its HEAD is merged into
+    the live default itself, never by a line's own copy, AND ``ledger_fn`` (the
+    active-wip ledger, :func:`~claude_code_hooks_daemon.core.active_wip.ledger_refusal`)
+    does not hold the branch. A line cut a moment ago already has the default's tip, so
+    the ledger is what keeps an open line; Step 13 of a release clears it.
     """
     from claude_code_hooks_daemon.core.conceded_removals import conceded_removal_fn
     from claude_code_hooks_daemon.daemon.branch_safety import matches_any_glob
 
+    if ledger_fn is None:
+        from claude_code_hooks_daemon.core.active_wip import ledger_refusal
+
+        def ledger_fn(worktree: Path, branch: str) -> str | None:
+            return ledger_refusal(worktree, branch, remote=config.remote)
+
     prove_commit = default_merged_commit_proof(config, default, run_fn=run_fn, live_fn=live_fn)
+    prove_on_default = default_merged_commit_proof(
+        config.model_copy(update={"integration_lines": []}),
+        default,
+        run_fn=run_fn,
+        live_fn=live_fn,
+    )
 
     def prove(worktree: Path) -> str | None:
         head = run_fn(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -1050,13 +1079,19 @@ def default_merged_proof(
         if head.returncode not in (0, _NOT_A_SYMBOLIC_REF):
             return "git could not say which branch its HEAD is on"
         branch = head.stdout.strip() if head.returncode == 0 else None
-        if branch is not None and (
-            branch == default or matches_any_glob(branch, config.integration_lines)
-        ):
-            return f"its branch {branch} is the default or an integration line"
+        if branch is not None and branch == default:
+            return f"its branch {branch} is the default"
         tip = run_fn(worktree, "rev-parse", "--verify", "--quiet", "HEAD")
         if tip.returncode != 0 or not tip.stdout.strip():
             return "its HEAD could not be read"
+        if branch is not None and matches_any_glob(branch, config.integration_lines):
+            on_default = prove_on_default(worktree, tip.stdout.strip())
+            if on_default is not None:
+                return f"its branch {branch} is an integration line and {on_default}"
+            held = ledger_fn(worktree, branch)
+            if held is not None:
+                return f"its branch {branch} is an integration line held open: {held}"
+            return None
         unproven = prove_commit(worktree, tip.stdout.strip())
         if unproven is None:
             return None
@@ -1184,6 +1219,7 @@ def dispose_leftovers(
     run_fn: Callable[..., Any] = run_git,
     now: float | None = None,
     scratch: ScratchConfig | None = None,
+    dry_run: bool = False,
 ) -> Disposal:
     """Delete ``worktree``'s disposable output and expired scratch; one event line when it does.
 
@@ -1192,6 +1228,9 @@ def dispose_leftovers(
     the worktree is not merged into the default (see :func:`default_merged_proof`), or
     None. Any ignored or untracked path that is not scratch
     keeps the worktree.
+
+    ``dry_run`` reads every refusal, the merge proof included, and stops before the
+    first delete, so a dry run and a delete give one verdict (#962).
     """
     name = worktree.name
     refusal = _refusal(worktree, process_cwds, run_fn)
@@ -1242,6 +1281,8 @@ def dispose_leftovers(
             refusal = f"it is not proven merged into the default: {unproven}"
     if refusal is not None or leftovers is None:
         return Disposal(False, (f"KEEP    {name}: leftovers not deleted: {refusal}",))
+    if dry_run:
+        return Disposal(False, (_OFFER_LINE.format(name=name),), offered=True)
     total_bytes, total_files, kept = _delete_planned(worktree, planned or ())
     regen_bytes, regen_files, regen_kept = _delete_regenerable(worktree, regenerable)
     total_bytes += regen_bytes
