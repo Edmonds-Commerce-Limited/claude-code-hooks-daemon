@@ -1074,12 +1074,25 @@ PY="$(resolve_venv_python /workspace)"
 ```
 
 It measures the CPU a daemon start spends before it binds its socket (fresh process, throwaway project, shipped example
-config) and fails when the median is over the budget in `CLAUDE/Performance/startup-budget.json`. ANY non-zero exit =
-ABORT: 1 means the start got slower than the budget (find the commit that added the cost; do not raise the budget to
-pass), 2 means the measurement itself failed.
+config) for the candidate AND for the previous release, in the same window, interleaved (baseline, candidate, baseline,
+candidate, ...), each with its own source on the path. The baseline is the latest `vX.Y.Z` tag, checked out as a
+detached `git worktree` under `untracked/` and removed afterwards; `--baseline-ref <tag>` or `--baseline-source <dir>`
+override it. It fails when the candidate's median is slower than the baseline's median by more than
+`baseline_margin_seconds` (0.05 s) in `CLAUDE/Performance/startup-budget.json`, naming both medians.
 
-It is a release step, not part of `llm_qa.py all`, because a sample costs about a CPU-second and five are taken. It
-measures CPU seconds, so other agents running tests on the host do not flake it. The budget and why it has that value
+The candidate's absolute median is always reported against the 2 s `cpu_seconds` budget. While it is over, the gate
+prints a WARNING naming #867 and does not fail on it: the absolute budget is advisory until #867 lands, and
+the 2 s absolute becomes blocking again when #867 lands (v3.80.7), by setting `absolute_blocking` to `true` in the budget file.
+
+It refuses to measure when the host is too loaded: the one-minute load average per core above `max_load_per_core` (0.5;
+`--max-load-per-core` overrides) exits 3 without a pass or a fail. Run it again when the host is quiet; do not raise the
+limit to get a verdict.
+
+ANY non-zero exit = ABORT: 1 means the start got slower than the previous release (find the commit that added the cost;
+do not raise the margin to pass), 2 means the measurement itself failed, 3 means the host was too loaded to measure.
+
+It is a release step, not part of `llm_qa.py all`, because a sample costs about a CPU-second and five are taken per side.
+It measures CPU seconds, so other agents running tests on the host do not flake it. The budget and why it has that value
 are in [../Performance/README.md](../Performance/README.md#start-up-budget).
 
 ### Step 8c: Wait for the `Release gate` check

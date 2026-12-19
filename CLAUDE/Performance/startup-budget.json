@@ -1,5 +1,8 @@
 {
   "cpu_seconds": 2,
   "samples": 5,
-  "attempts": 2
+  "attempts": 2,
+  "baseline_margin_seconds": 0.05,
+  "absolute_blocking": false,
+  "max_load_per_core": 0.5
 }
