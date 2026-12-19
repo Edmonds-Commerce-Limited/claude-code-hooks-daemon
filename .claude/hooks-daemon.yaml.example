@@ -223,6 +223,10 @@ handlers:
       options:
         mode: advise           # off | advise | block
 
+    seat_terminal_wait_guard: # A teamchat seat opens no plan-mode dialog: nobody watches its terminal
+      enabled: true
+      priority: 21            # Silent with no team seat; EnterPlanMode only (ExitPlanMode stays allowed).
+
     lock_file_edit_blocker: # Prevents editing package lock files
       enabled: true
       priority: 19
@@ -1050,6 +1054,10 @@ handlers:
     auto_approve_reads:  # Auto-approves read-only file operations
       enabled: true
       priority: 10
+
+    seat_permission_prompt_guard:  # A teamchat seat's permission prompt is denied with a bus route
+      enabled: true
+      priority: 20          # After auto_approve_reads; silent with no team seat.
 
   # cron_stop_enforcer sits BELOW auto_continue_stop's priority 10 deliberately
   # (see priority: 7), so it is not shadowed -- a handler placed above it would

@@ -362,6 +362,18 @@ class HandlerID:
         config_key="host_seat_lane_guard",
         display_name="host-seat-lane-guard",
     )
+    # GitHub #843: a session holding a teamchat seat opens no tool that waits
+    # on a person at the terminal (plan mode, permission prompts).
+    SEAT_TERMINAL_WAIT_GUARD = HandlerIDMeta(
+        class_name="SeatTerminalWaitGuardHandler",
+        config_key="seat_terminal_wait_guard",
+        display_name="seat-terminal-wait-guard",
+    )
+    SEAT_PERMISSION_PROMPT_GUARD = HandlerIDMeta(
+        class_name="SeatPermissionPromptGuardHandler",
+        config_key="seat_permission_prompt_guard",
+        display_name="seat-permission-prompt-guard",
+    )
     # Backtick substitution in a git message (Plan 00219): backticks inside a
     # DOUBLE-quoted -m are executed by bash, not quoted, so the span is
     # replaced by the command's stdout and the text is silently lost.

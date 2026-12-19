@@ -274,6 +274,11 @@ class Priority:
     # (40), so a host seat's test run is told its lane, not to background it.
     # Shares 21 with human_approval_check: the command sets are disjoint.
     HOST_SEAT_LANE_GUARD = 21
+    # GitHub #843: EnterPlanMode/ExitPlanMode only, so it shares no tool with
+    # any other handler here. The PermissionRequest guard sits AFTER
+    # auto_approve_reads (10), so a read that handler approves is never denied.
+    SEAT_TERMINAL_WAIT_GUARD = 21
+    SEAT_PERMISSION_PROMPT_GUARD = 20
 
     # Plan 00275: safety-band guard on git messages, beside git_message_backtick
     # (20) and the git-workflow opinions at 19-20. Matches a disjoint hazard
