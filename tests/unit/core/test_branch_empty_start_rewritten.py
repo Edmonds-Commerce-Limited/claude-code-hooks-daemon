@@ -1,9 +1,10 @@
 """A young branch of empty-tree commits stays held after its commits are rewritten (Plan 00666).
 
-Only a reflog commit entry whose commit changed the tree is work. A rebase or reset onto a
-default that moved on rewrites the empty commits, so the branch is no longer at the place it
-was created; it is still unstarted work and no tool may offer it while young. Real work,
-even rebased, still ends the grace, so merged work with an empty commit on top is offered.
+A reflog commit entry ends the grace only when its commit changed the tree AND is still in
+the branch's history. A rebase or reset rewrites empty commits, which hold nothing; it can
+also strand a content commit that only the reflog now holds, which deleting the branch would
+lose. Either way the young branch is held. Merged work with an empty commit on top, whose
+commits are all in the branch's history, is offered.
 """
 
 from __future__ import annotations
@@ -82,7 +83,20 @@ def test_merged_real_work_then_young_empty_is_offered(repo: Path, ff: bool, move
     _assert_offered(repo, "feat")
 
 
-def test_rebased_real_work_merged_then_young_empty_is_offered(repo: Path) -> None:
+def test_young_branch_whose_real_work_only_its_reflog_holds_is_held(repo: Path) -> None:
+    _publish_default(repo)
+    _git(repo, "checkout", "-q", "-b", "fresh", "main")
+    (repo / "work.txt").write_text("work")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "real work")
+    _git(repo, "reset", "-q", "--hard", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "start again")
+    _git(repo, "checkout", "-q", "main")
+    _assert_held(repo, "fresh")
+
+
+def test_rebased_real_work_merged_then_young_empty_is_held(repo: Path) -> None:
+    """The pre-rebase commit is content only the reflog holds, so the young branch is held."""
     _publish_default(repo)
     _git(repo, "checkout", "-q", "-b", "feat", "main")
     (repo / "feat.txt").write_text("feat")
@@ -98,7 +112,7 @@ def test_rebased_real_work_merged_then_young_empty_is_offered(repo: Path) -> Non
     _git(repo, "checkout", "-q", "feat")
     _git(repo, "commit", "-q", "--allow-empty", "-m", "empty on top")
     _git(repo, "checkout", "-q", "main")
-    _assert_offered(repo, "feat")
+    _assert_held(repo, "feat")
 
 
 def _entries(*shas: str) -> tuple[ReflogEntry, ...]:
@@ -114,7 +128,7 @@ def test_judge_ignores_commit_entries_of_empty_commits() -> None:
         grace_seconds=60,
         fallback_created=lambda: 0,
         empty_base="b" * 40,
-        empty_shas=frozenset({"e" * 40}),
+        kept_shas=frozenset({"e" * 40}),
     )
     assert found == Unstarted.YES
 
@@ -126,7 +140,7 @@ def test_judge_counts_a_commit_entry_of_a_content_commit() -> None:
         grace_seconds=60,
         fallback_created=lambda: 0,
         empty_base="b" * 40,
-        empty_shas=frozenset({"e" * 40}),
+        kept_shas=frozenset({"e" * 40}),
     )
     assert found == Unstarted.NO
 
@@ -138,6 +152,6 @@ def test_judge_counts_every_commit_entry_when_the_branch_is_not_empty_started() 
         grace_seconds=60,
         fallback_created=lambda: 0,
         empty_base=None,
-        empty_shas=frozenset({"e" * 40}),
+        kept_shas=frozenset({"e" * 40}),
     )
     assert found == Unstarted.NO

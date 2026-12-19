@@ -81,8 +81,8 @@ from claude_code_hooks_daemon.core.branch_reflog import (
     ReflogEntry,
     Unstarted,
     creation_time,
-    empty_commit_shas,
     empty_started_bases,
+    grace_keeping_shas,
     judge_branch,
     parse_reflogs,
     read_common_dir,
@@ -1006,7 +1006,7 @@ class _Pass:
         #: Every local branch's name and tip: the branches whose empty start is read.
         self.local_heads: dict[str, str] = {}
         self._empty_starts: dict[str, EmptyStart] | None = None
-        self._empty_commits: frozenset[str] | None = None
+        self._kept_shas: dict[tuple[str, ...], frozenset[str]] = {}
 
     def common_dir(self) -> Path | None:
         """The repository's common git directory, resolved once per pass; None when git cannot say.
@@ -1050,13 +1050,26 @@ class _Pass:
             )
         return self._empty_starts.get(tip, NOT_EMPTY_STARTED)
 
-    def empty_commits(self, batch: _ReflogRead, names: list[str]) -> frozenset[str]:
-        """The empty-tree commits the batched reflog's commit entries name, read once per pass."""
-        if self._empty_commits is None:
-            self._empty_commits = empty_commit_shas(
-                self.repo, batch.entries, names, timeout=_GIT_TIMEOUT
+    def kept_shas(self, batch: _ReflogRead, names: list[str]) -> frozenset[str]:
+        """The reflog commits of ``names`` that keep the unstarted grace, read once per name set.
+
+        See :func:`branch_reflog.grace_keeping_shas`; a branch with no known tip keeps every
+        commit entry, so it is held.
+        """
+        key = tuple(names)
+        if key not in self._kept_shas:
+            tips = {name: self.local_heads[name] for name in names if name in self.local_heads}
+            unknown = {
+                entry.sha
+                for name in names
+                if name not in self.local_heads
+                for entry in (batch.entries or {}).get(name, ())
+                if entry.sha
+            }
+            self._kept_shas[key] = frozenset(unknown) | grace_keeping_shas(
+                self.repo, batch.entries, tips, timeout=_GIT_TIMEOUT
             )
-        return self._empty_commits
+        return self._kept_shas[key]
 
     def park_records(self) -> dict[str, ParkRecord]:
         """Every readable park record, read once per pass (one git process)."""
@@ -1629,7 +1642,7 @@ def _unstarted_verdict(
         grace_seconds=run.config.unstarted_grace_hours * 3600,
         fallback_created=created,
         empty_base=empty_base,
-        empty_shas=run.empty_commits(batch, names) if empty_base is not None else frozenset(),
+        kept_shas=run.kept_shas(batch, names) if empty_base is not None else frozenset(),
     )
     if found == Unstarted.NO:
         return None

@@ -46,10 +46,11 @@ from claude_code_hooks_daemon.core.agent_ownership import (
 from claude_code_hooks_daemon.core.branch_reflog import (
     NOT_EMPTY_STARTED,
     EmptyStart,
+    ReflogEntry,
     Unstarted,
     creation_time,
-    empty_commit_shas,
     empty_started_bases,
+    grace_keeping_shas,
     judge_branch,
     parse_reflogs,
     read_common_dir,
@@ -299,13 +300,19 @@ def default_sources(
                 branch, committed, worktrees=None, common_dir=common
             ),
             empty_base=start.base,
-            empty_shas=(
-                empty_commit_shas(repo, reflogs, [name], timeout=timeout)
-                if start.base is not None
-                else frozenset()
-            ),
+            kept_shas=kept_grace(name, reflogs, timeout) if start.base is not None else frozenset(),
         )
         return found == Unstarted.YES
+
+    def kept_grace(
+        name: str, reflogs: dict[str, tuple[ReflogEntry, ...]] | None, timeout: float
+    ) -> frozenset[str]:
+        """The branch's reflog commits that keep its grace (:func:`grace_keeping_shas`)."""
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", timeout=timeout)
+        if tip.returncode != 0:
+            # No readable tip: every commit entry keeps the grace, so the branch is held.
+            return frozenset(entry.sha for entry in (reflogs or {}).get(name, ()) if entry.sha)
+        return grace_keeping_shas(repo, reflogs, {name: tip.stdout.strip()}, timeout=timeout)
 
     return LivenessSources(
         process_cwds=default_process_cwds,

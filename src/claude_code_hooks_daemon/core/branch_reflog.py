@@ -331,48 +331,60 @@ def empty_started_bases(
     return {tip: _empty_start_of(repo, tip, ordered, gate.get(tip), timeout) for tip in wanted}
 
 
-def empty_commit_shas(
+def grace_keeping_shas(
     repo: Path,
     reflogs: Mapping[str, tuple[ReflogEntry, ...]] | None,
-    names: Collection[str],
+    tips: Mapping[str, str],
     *,
     timeout: float = Timeout.GIT_CONTEXT,
 ) -> frozenset[str]:
-    """The commits named by the branches' commit entries that hold nothing: empty-tree commits.
+    """The commits of the named branches' commit entries that must not end the unstarted grace.
 
-    One batched read of the stored objects (:func:`branch_park.tips_may_be_empty`). A commit
-    git cannot read counts as empty, so an unreadable entry never ends a branch's unstarted
-    grace: the caller then holds the branch, never offers it.
+    ``tips`` maps each branch to its tip. Two kinds keep the grace:
+
+    - an empty-tree commit, which holds nothing (one batched stored-object read,
+      :func:`branch_park.tips_may_be_empty`);
+    - a content commit that is no longer in the branch's history (a reset or rebase left it
+      behind), which only the reflog still holds, so deleting the branch would lose it.
+
+    Any commit git cannot judge keeps the grace too, so the caller holds the branch and
+    never offers it on a failed read.
     """
     if not reflogs:
         return frozenset()
-    shas = sorted(
-        {
-            entry.sha
-            for name in names
-            for entry in reflogs.get(name, ())
-            if entry.sha and COMMIT_REFLOG.match(entry.subject)
-        }
-    )
-    if not shas:
+    owners: dict[str, set[str]] = {}
+    for name in tips:
+        for entry in reflogs.get(name, ()):
+            if entry.sha and COMMIT_REFLOG.match(entry.subject):
+                owners.setdefault(entry.sha, set()).add(name)
+    if not owners:
         return frozenset()
+    shas = sorted(owners)
     gate = tips_may_be_empty(repo, shas, timeout)
-    return frozenset(sha for sha in shas if gate.get(sha) is not False)
+    kept = {sha for sha in shas if gate.get(sha) is not False}
+    for sha in shas:
+        if sha in kept:
+            continue
+        for name in owners[sha]:
+            if _is_ancestor(repo, sha, tips[name], timeout) is not True:
+                kept.add(sha)
+                break
+    return frozenset(kept)
 
 
 def _made_work(
-    entries: tuple[ReflogEntry, ...], empty_base: str | None, empty_shas: Collection[str]
+    entries: tuple[ReflogEntry, ...], empty_base: str | None, kept_shas: Collection[str]
 ) -> bool:
-    """Whether an entry made work of the branch's own.
+    """Whether an entry made work of the branch's own that ends its unstarted grace.
 
     For a branch of empty-tree commits over a target (``empty_base`` set), a commit entry
-    whose commit is an empty-tree commit made no work, wherever a rebase or reset has since
-    moved the branch; an entry with no recorded commit still counts.
+    whose commit :func:`grace_keeping_shas` keeps (empty, or content only the reflog holds)
+    does not end the grace; an entry with no recorded commit still counts.
     """
     if empty_base is None:
         return made_commits(entries)
     return any(
-        COMMIT_REFLOG.match(entry.subject) and (not entry.sha or entry.sha not in empty_shas)
+        COMMIT_REFLOG.match(entry.subject) and (not entry.sha or entry.sha not in kept_shas)
         for entry in entries
     )
 
@@ -384,7 +396,7 @@ def judge_unstarted(
     grace_seconds: float,
     fallback_created: Callable[[], int],
     empty_base: str | None = None,
-    empty_shas: Collection[str] = frozenset(),
+    kept_shas: Collection[str] = frozenset(),
 ) -> Unstarted:
     """Whether the branch made no commit of its own AND was created inside the grace window.
 
@@ -394,14 +406,14 @@ def judge_unstarted(
     else the loose ref file's time, else the tip's committer date): a broken reflog
     must never hold a branch open for good.
 
-    ``empty_base`` is :attr:`EmptyStart.base` of the branch and ``empty_shas`` the commits
-    :func:`empty_commit_shas` found empty: for such a branch a ``commit:`` entry of an
-    empty-tree commit made no work and does not end the grace.
+    ``empty_base`` is :attr:`EmptyStart.base` of the branch and ``kept_shas`` the commits
+    :func:`grace_keeping_shas` keeps: for such a branch a ``commit:`` entry of one of them
+    (an empty-tree commit, or content only the reflog holds) does not end the grace.
     """
     created = created_at(entries) if entries else None
     if created is not None:
         young = now - created < grace_seconds
-        worked = _made_work(entries or (), empty_base, empty_shas)
+        worked = _made_work(entries or (), empty_base, kept_shas)
         return Unstarted.YES if young and not worked else Unstarted.NO
     return Unstarted.YES if now - fallback_created() < grace_seconds else Unstarted.NO
 
@@ -414,7 +426,7 @@ def judge_branch(
     grace_seconds: float,
     fallback_created: Callable[[str], int],
     empty_base: str | None = None,
-    empty_shas: Collection[str] = frozenset(),
+    kept_shas: Collection[str] = frozenset(),
 ) -> Unstarted:
     """:func:`judge_unstarted` for ONE named branch of a batched ``reflogs_args`` read.
 
@@ -429,7 +441,7 @@ def judge_branch(
         grace_seconds=grace_seconds,
         fallback_created=lambda: fallback_created(name),
         empty_base=empty_base,
-        empty_shas=empty_shas,
+        kept_shas=kept_shas,
     )
 
 
@@ -441,12 +453,12 @@ def unstarted_names(
     grace_seconds: float,
     fallback_created: Callable[[str], int],
     empty_base: Mapping[str, str] | None = None,
-    empty_shas: Collection[str] = frozenset(),
+    kept_shas: Collection[str] = frozenset(),
 ) -> set[str]:
     """The named local branches that are just-created open work (see :func:`judge_branch`).
 
     ``empty_base`` maps a branch whose every commit beyond its target is empty-tree to that
-    base; ``empty_shas`` are the empty-tree commits of their reflogs (:func:`empty_commit_shas`).
+    base; ``kept_shas`` are the reflog commits that keep the grace (:func:`grace_keeping_shas`).
     """
     return {
         name
@@ -458,7 +470,7 @@ def unstarted_names(
             grace_seconds=grace_seconds,
             fallback_created=fallback_created,
             empty_base=(empty_base or {}).get(name),
-            empty_shas=empty_shas,
+            kept_shas=kept_shas,
         )
         == Unstarted.YES
     }
