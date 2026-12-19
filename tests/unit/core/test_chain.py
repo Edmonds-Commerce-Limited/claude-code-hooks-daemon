@@ -1287,6 +1287,53 @@ class TestHandlerChain:
         assert result.result.decision == Decision.ALLOW
         assert any(ctx.startswith("Chain skipped: exceeded its") for ctx in result.result.context)
 
+    @pytest.mark.parametrize("event_type", ["Stop", "SubagentStop"])
+    @pytest.mark.usefixtures("manual_clock")
+    def test_a_stop_chain_that_runs_out_of_budget_allows_the_stop_and_names_who_did_not_finish(
+        self, event_type: str
+    ) -> None:
+        """#800: a stop whose chain overran its budget was DENIED because the
+        chain holds SAFETY+BLOCKING stop guards, so a slow chain held a seat's
+        every stop. Holding a stop on a failure to judge it strands the
+        session; the stop is allowed and the line names what never ran.
+        """
+        chain = HandlerChain(event_type=event_type)
+        chain.add(
+            MockHandler(
+                "slow-stop-guard",
+                priority=10,
+                terminal=True,
+                tags=[HandlerTag.SAFETY, HandlerTag.BLOCKING],
+                sleep_in_handle=5.0,
+            )
+        )
+
+        result = chain.execute({"hook_event_name": event_type}, deadline_seconds=0.1)
+
+        assert result.result.decision == Decision.ALLOW
+        assert any(
+            "exceeded its" in ctx and "did not finish: slow-stop-guard" in ctx
+            for ctx in result.result.context
+        )
+
+    @pytest.mark.usefixtures("manual_clock")
+    def test_a_tool_chain_that_runs_out_of_budget_is_still_denied(self) -> None:
+        """#800 is scoped to stops: a tool call's guards still fail closed."""
+        chain = HandlerChain(event_type="PreToolUse")
+        chain.add(
+            MockHandler(
+                "slow-tool-guard",
+                priority=10,
+                terminal=True,
+                tags=[HandlerTag.SAFETY, HandlerTag.BLOCKING],
+                sleep_in_handle=5.0,
+            )
+        )
+
+        result = chain.execute({"tool_name": "Bash"}, deadline_seconds=0.1)
+
+        assert result.result.decision == Decision.DENY
+
     def test_a_handler_that_finished_before_the_budget_keeps_its_output(self) -> None:
         """N276: the whole-chain budget used to discard EVERY handler's output
         when one later handler overran it. A handler that already returned has

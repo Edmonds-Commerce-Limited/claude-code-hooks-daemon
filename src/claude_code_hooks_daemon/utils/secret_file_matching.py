@@ -7960,6 +7960,37 @@ def _blank_grep_quoted_operands(text: str) -> str:
     return "".join(blanked)
 
 
+#: A character no wrapper word, flag, value or assignment of a peelable prefix holds.
+_WRAPPER_PREFIX_STOP: Final[frozenset[str]] = frozenset(";|&<>()`$\n")
+
+
+def _wrapped_command_position(text: str, spans: list[tuple[int, int]], position: int) -> int:
+    """Index in ``spans`` of the command the wrappers starting at ``position`` run.
+
+    ``timeout 60 env FOO=1 nice -n 5 ssh host 'cd d'`` runs ``ssh``: each
+    wrapper is skipped with its own flag grammar (:func:`peel_command_wrappers`)
+    and the assignments ``env`` takes are skipped with it. ``position`` itself
+    when no wrapper starts there. Peeling stops at a word holding an operator,
+    a substitution or a redirect, so it never crosses into another command.
+    """
+    argv: list[str] = []
+    for start, end in spans[position:]:
+        word = text[start:end]
+        if _WRAPPER_PREFIX_STOP.intersection(word):
+            break
+        argv.append(word)
+    index = 0
+    while True:
+        _, peeled = peel_command_wrappers(argv[index:])
+        advanced = index + peeled
+        while advanced < len(argv) and _ASSIGNMENT_WORD.match(argv[advanced]):
+            advanced += 1  # `env FOO=1 cmd`: the assignment is env's, cmd is run
+        if advanced == index or advanced >= len(argv):
+            break
+        index = advanced
+    return position + index
+
+
 def _blank_ssh_remote_commands(text: str) -> str:
     """``text`` with the remote command of each top-level `ssh` blanked.
 
@@ -7979,15 +8010,27 @@ def _blank_ssh_remote_commands(text: str) -> str:
     awaiting_value = False
     previous: str | None = None
     previous_end = 0
-    for start, end in shell_word_spans(text):
+    spans = list(shell_word_spans(text))
+    wrapped_at = -1
+    for position, (start, end) in enumerate(spans):
         word = text[start:end]
+        if position < wrapped_at:
+            previous, previous_end = word, end
+            continue  # a wrapper's own word, flag, value or assignment: never blanked
         starts_command = (
-            previous is None
+            position == wrapped_at
+            or previous is None
             or "\n" in text[previous_end:start]
             or previous in _COMMAND_LEADING_WORDS
             or previous.endswith((";", "&&", "||", "|", "("))
         )
         previous, previous_end = word, end
+        if starts_command and position != wrapped_at:
+            wrapped_at = _wrapped_command_position(text, spans, position)
+            if wrapped_at > position:
+                in_ssh = False
+                previous, previous_end = word, end
+                continue
         if starts_command:
             in_ssh = word.rsplit("/", 1)[-1] in shell_expansion.SSH_BASENAMES
             ssh_options_end = False
