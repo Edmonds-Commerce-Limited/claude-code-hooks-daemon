@@ -17,10 +17,19 @@ from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.stop import auto_continue_stop as module
 from claude_code_hooks_daemon.handlers.stop.auto_continue_stop import AutoContinueStopHandler
 
+#: Claude Code stamps each transcript entry with the version that wrote it.
+_CURRENT = "2.1.353"
+#: Before this, a Stop payload could carry an EARLIER turn's reply (Plan 00474 review).
+_BEFORE_FIX = "2.1.338"
 
-def _line(role: str, text: str) -> str:
+
+def _line(role: str, text: str, version: str = _CURRENT) -> str:
     return json.dumps(
-        {"type": role, "message": {"role": role, "content": [{"type": "text", "text": text}]}}
+        {
+            "type": role,
+            "version": version,
+            "message": {"role": role, "content": [{"type": "text", "text": text}]},
+        }
     )
 
 
@@ -65,9 +74,50 @@ def test_a_late_transcript_line_still_sees_the_payload_explanation(
     assert result.decision == Decision.ALLOW
 
 
-def test_the_payload_explanation_is_enough_without_a_transcript(no_poll: None) -> None:
+def test_without_a_transcript_the_client_version_is_unknown_so_the_payload_is_not_trusted(
+    instant_poll: None,
+) -> None:
     result = AutoContinueStopHandler().handle(_stop(None, "STOPPING BECAUSE: all done."))
+    assert result.decision == Decision.DENY
+
+
+def test_before_the_fix_a_payload_explanation_is_not_trusted(
+    tmp_path: Path, instant_poll: None
+) -> None:
+    """An older client may hand the previous turn's reply: the transcript decides."""
+    transcript = _transcript(
+        tmp_path,
+        _line("user", "go", _BEFORE_FIX),
+        _line("assistant", "Done.", _BEFORE_FIX),
+    )
+    result = AutoContinueStopHandler().handle(
+        _stop(transcript, "STOPPING BECAUSE: an earlier turn's reason.")
+    )
+    assert result.decision == Decision.DENY
+
+
+def test_before_the_fix_the_transcript_explanation_still_allows(
+    tmp_path: Path, instant_poll: None
+) -> None:
+    transcript = _transcript(
+        tmp_path,
+        _line("user", "go", _BEFORE_FIX),
+        _line("assistant", "STOPPING BECAUSE: done.", _BEFORE_FIX),
+    )
+    result = AutoContinueStopHandler().handle(_stop(transcript, "Something else entirely."))
     assert result.decision == Decision.ALLOW
+
+
+def test_an_unstamped_transcript_counts_as_an_older_client(
+    tmp_path: Path, instant_poll: None
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({"type": "user", "message": {"role": "user", "content": "go"}}) + "\n",
+        encoding="utf-8",
+    )
+    result = AutoContinueStopHandler().handle(_stop(transcript, "STOPPING BECAUSE: done."))
+    assert result.decision == Decision.DENY
 
 
 def test_a_payload_without_a_reason_is_denied_even_over_a_stale_prefixed_tail(
@@ -91,7 +141,7 @@ def test_no_reason_in_either_place_is_denied(tmp_path: Path, instant_poll: None)
     assert result.rule == module.RuleID.STOP_NO_REASON
 
 
-@pytest.mark.parametrize("payload", [None, ""])
+@pytest.mark.parametrize("payload", [None, "", "   \n\t "])
 def test_without_a_payload_message_the_transcript_is_read(
     tmp_path: Path, instant_poll: None, payload: str | None
 ) -> None:

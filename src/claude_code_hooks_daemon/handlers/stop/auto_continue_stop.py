@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -67,6 +68,7 @@ from claude_code_hooks_daemon.utils.goal_ledger import (
     GoalLedger,
     resolve_plan_dir,
 )
+from claude_code_hooks_daemon.utils.hook_registration import claude_code_at_least
 from claude_code_hooks_daemon.utils.private_io import make_private_dir, open_private_append
 from claude_code_hooks_daemon.utils.retention import cap_log_file
 from claude_code_hooks_daemon.utils.session_modes import declared_blocked_entry
@@ -539,9 +541,59 @@ _STALE_TAIL_THRESHOLD_SECONDS = 4.0
 _PAYLOAD_MESSAGE_FIELD = "last_assistant_message"
 
 
+#: Before this Claude Code, a Stop payload's last_assistant_message could hold an EARLIER
+#: turn's reply (Plan 00474's v3.80.0 changelog review), so it is not trusted there.
+_MIN_CLAUDE_CODE_FOR_PAYLOAD_MESSAGE = "2.1.339"
+#: How much of the transcript's end is read for the writing client's version stamp.
+_VERSION_TAIL_BYTES = 65536
+
+
 def _text_has_stop_prefix(text: str) -> bool:
     """Whether any line of ``text`` starts with the STOPPING BECAUSE: prefix."""
     return any(line.lstrip().startswith(_STOP_EXPLANATION_PREFIX) for line in text.splitlines())
+
+
+def _session_claude_code_version(transcript_path: object) -> str | None:
+    """The ``version`` Claude Code stamped on the transcript's last stamped entry, or None.
+
+    That is the client running this session, which may differ from the ``claude`` on
+    PATH. Only the file's last :data:`_VERSION_TAIL_BYTES` are read.
+    """
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return None
+    try:
+        with open(transcript_path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - _VERSION_TAIL_BYTES))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError as error:
+        logger.info("transcript version stamp unreadable (%s); payload not trusted", error)
+        return None
+    for line in reversed(tail.splitlines()):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        version = entry.get("version") if isinstance(entry, dict) else None
+        if isinstance(version, str) and version:
+            return version
+    return None
+
+
+def _payload_message(hook_input: dict[str, Any]) -> str | None:
+    """The Stop payload's last_assistant_message, when it can be trusted as this turn's.
+
+    It must be a non-empty string, and the session's Claude Code (read from the
+    transcript's version stamp) must be one that hands only this turn's reply.
+    An unknown version counts as older, which keeps the transcript route.
+    """
+    payload = hook_input.get(_PAYLOAD_MESSAGE_FIELD)
+    if not isinstance(payload, str) or not payload.strip():
+        return None
+    version = _session_claude_code_version(hook_input.get(HookInputField.TRANSCRIPT_PATH))
+    if claude_code_at_least(version, _MIN_CLAUDE_CODE_FOR_PAYLOAD_MESSAGE) is not True:
+        return None
+    return payload
 
 
 _HAS_EXPLANATION_RETRY_ATTEMPTS = 30
@@ -971,12 +1023,12 @@ class AutoContinueStopHandler(StopHandlerBase):
         # Branch 2's retry logic reloads internally but doesn't propagate back.
         # By this point the transcript is more likely to have been flushed.
         reader = get_transcript_reader(hook_input)
-        payload = hook_input.get(_PAYLOAD_MESSAGE_FIELD)
-        if (isinstance(payload, str) and payload.strip()) or reader:
+        payload = _payload_message(hook_input)
+        if payload is not None or reader:
             last_message = (
                 payload
-                if isinstance(payload, str) and payload.strip()
-                else reader.get_last_assistant_text() if reader else ""
+                if payload is not None
+                else (reader.get_last_assistant_text() if reader else "")
             )
             if last_message:
                 continue_on_errors = self._continue_on_errors
@@ -1230,8 +1282,8 @@ class AutoContinueStopHandler(StopHandlerBase):
         never excuses a payload without the prefix. The transcript is read only when the
         payload carries no message.
         """
-        payload = hook_input.get(_PAYLOAD_MESSAGE_FIELD)
-        if isinstance(payload, str) and payload.strip():
+        payload = _payload_message(hook_input)
+        if payload is not None:
             return payload if _text_has_stop_prefix(payload) else None
         if reader is None:
             return None
