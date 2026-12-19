@@ -9,6 +9,8 @@ read call is found wherever it sits, inside an inner call included.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from claude_code_hooks_daemon.utils.code_mode_script import (
@@ -111,6 +113,30 @@ class TestUnreadableScriptsFailClosed:
     )
     def test_the_whole_text_is_scanned(self, code: str) -> None:
         assert "conf/app.keep-out" in _joined(code)
+
+
+class TestLinearTime:
+    """CodeQL py/redos on the fallback pattern: no input makes the reader backtrack."""
+
+    def test_an_unreadable_script_of_many_escapes_is_read_quickly(self) -> None:
+        code = 'file("' + "\\a" * 50_000 + "\nunterminated 'quote"
+
+        started = time.process_time()
+        read_call_literals(code)
+        assert time.process_time() - started < 2.0
+
+    def test_many_literals_in_a_long_script_are_read_quickly(self) -> None:
+        code = "const x = 'a';\n" * 20_000
+
+        started = time.process_time()
+        read_call_literals(code)
+        script_scan_views(code)
+        assert time.process_time() - started < 4.0
+
+    def test_a_name_ending_in_a_read_call_name_past_the_window_is_not_a_read(self) -> None:
+        code = "my" + "file" + "(" + " " * 125 + "'conf/app.keep-out')"
+
+        assert "conf/app.keep-out" not in read_call_literals(code)
 
 
 class TestCommentsAndRegexes:

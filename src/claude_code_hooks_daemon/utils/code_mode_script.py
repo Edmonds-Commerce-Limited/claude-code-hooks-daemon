@@ -39,9 +39,13 @@ _READ_CALL_RE: Final[re.Pattern[str]] = re.compile(
 #: The fallback for a script the lexer cannot read: a read call with a quoted argument.
 _READ_CALL_FALLBACK_RE: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z0-9_$])(?:file|readFileSync|readFile|createReadStream|readTextFile"
-    r"|readTextFileSync|openSync)\s*\(\s*(['\"`])((?:\\.|(?!\1).)*)\1",
+    r"|readTextFileSync|openSync)\s*\(\s*(['\"`])((?:\\.|(?!\1)[^\\])*)\1",
     re.DOTALL,
 )
+#: How far before a literal the read-call name is looked for: the longest name,
+#: its parenthesis and generous whitespace. Bounded, so the search per literal
+#: does not grow with the script.
+_READ_CALL_WINDOW: Final[int] = 128
 _ESCAPE_RE: Final[re.Pattern[str]] = re.compile(
     r"\\(x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|[0-7]{1,3}|\r\n|.)", re.DOTALL
 )
@@ -306,7 +310,10 @@ def read_call_literals(code: str) -> list[str]:
         if literal.template is not None and literal.template in by_template:
             by_template[literal.template].append(text)
             continue
-        if not _READ_CALL_RE.search(code[: literal.opener]):
+        # `pos`/`endpos`, not a slice: the lookbehind still sees the character
+        # before the window, so `myfile(` never reads as `file(`.
+        window_start = max(0, literal.opener - _READ_CALL_WINDOW)
+        if not _READ_CALL_RE.search(code, window_start, literal.opener):
             continue
         if literal.template is None:
             found.append(text)
