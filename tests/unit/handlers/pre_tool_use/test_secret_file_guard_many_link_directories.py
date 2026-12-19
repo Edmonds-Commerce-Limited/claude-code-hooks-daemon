@@ -212,7 +212,7 @@ class TestAMoveFromAnUnplacedBase:
     link the guard could place exactly; the bare word ``zz`` spells no link path.)
     """
 
-    CHAINED = ['cd "$D" && cd zz && cat late', f'cd "$D" && cd {_LAST}/zz && cat late']
+    CHAINED = ('cd "$D" && cd zz && cat late', f'cd "$D" && cd {_LAST}/zz && cat late')
 
     @pytest.mark.parametrize("command", CHAINED)
     def test_the_second_move_past_the_cap_warns(self, reaching: Project, command: str) -> None:

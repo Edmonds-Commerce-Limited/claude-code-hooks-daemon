@@ -2530,6 +2530,7 @@ _SHELL_INTERPRETER_BASENAMES: Final[frozenset[str]] = frozenset(
         "yash",
         "posh",
         "pdksh",
+        "oksh",
     }
 )
 

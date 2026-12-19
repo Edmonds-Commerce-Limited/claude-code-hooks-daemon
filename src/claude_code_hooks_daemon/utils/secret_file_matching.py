@@ -2529,8 +2529,8 @@ _UNEXPANDED_GLOB_STAND_IN: Final = "_"
 #: judged as well. A script's shebang line is not searched (:func:`_names_a_second_shell`).
 _SECOND_SHELL: Final = re.compile(
     r"(?:^|[\s;|&(`'\"])(?:/[^\s;|&()`'\"]*/)?"
-    r"(?:(?:a|ba|da|k|mk|z|fi|c|tc|yash|busybox)?sh"
-    r"|eval|watch|ssh|su|runuser|script|flock|xargs|parallel|tmux|screen)"
+    r"(?:(?:a|ba|da|k|ok|mk|z|fi|c|tc|r|yash|busybox)?sh|\$\{?SHELL\}?"
+    r"|eval|watch|ssh|sg|at|su|runuser|script|flock|xargs|parallel|tmux|screen)"
     r"(?=[\s;|&)`'\"]|$)"
 )
 #: A script's interpreter line: it names the shell running the script, not a second one.

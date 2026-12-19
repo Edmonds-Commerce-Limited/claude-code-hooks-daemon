@@ -129,6 +129,17 @@ REPARSED = [
     "eval cat .claude/\\*",
     "echo cat .claude/'*' | sh",
     "sh -c \"cat \".claude'/*'",
+    "echo cat .claude/\\* | at now",
+    "rsh localhost cat .claude/\\*",
+    "oksh -c cat\\ .claude/\\*",
+]
+
+#: Second shells whose body the placement walk does not read as a shell body (as on
+#: main): the glob stays unmasked, so every other check still sees it as written.
+UNMASKED_ONLY = [
+    "$SHELL -c cat\\ .claude/\\*",
+    '"${SHELL}" -c cat\\ .claude/\\*',
+    "sg staff -c cat\\ .claude/\\*",
 ]
 
 
@@ -156,7 +167,7 @@ class TestAGlobASecondShellReadsIsJudged:
     def test_it_is_refused(self, project: Path, command: str) -> None:
         assert _bash(project, command) == Decision.DENY
 
-    @pytest.mark.parametrize("command", REPARSED)
+    @pytest.mark.parametrize("command", [*REPARSED, *UNMASKED_ONLY])
     def test_its_glob_character_is_not_masked(self, command: str) -> None:
         assert sfm.unexpanded_globs_masked(command) == command
 
