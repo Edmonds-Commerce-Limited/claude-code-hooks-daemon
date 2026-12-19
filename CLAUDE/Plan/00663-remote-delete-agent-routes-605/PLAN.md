@@ -4,7 +4,7 @@
 **Created**: 2026-12-12
 **Owner**: dev
 **Priority**: Medium
-**GitHub Issue**: #605
+**GitHub Issue**: #605, #937
 **Recommended Executor**: Opus
 **Execution Strategy**: Single-Threaded
 
@@ -89,6 +89,41 @@ This phase loosens a delete guard, so it waits on the owner's coordinator-behavi
 
 - [ ] ⬜ **Task 5.1**: Add a test that every remote-delete deny names `delete-branch --remote-only` and `branch-reject request … --remote-only` before any line that asks a person. That covers the push, `gh api`, unverified and placement-problem paths. Gap 3 of #605 is then held by a test.
 
+### Phase 6: Coordinator approval of a rhetorical removal, and a verified human yes (#937)
+
+A branch removal sometimes needs a decision nobody seriously disputes: a leaked branch, or a merged branch that still blocks a pool. Today only a verified human can make it, so seats wait on an owner for a formality. The fedora-desktop owner asked for the coordinator to settle these (Q126, 19 Dec 14:54:41Z, verified human), verbatim:
+
+> "I do think that the coordinator itself shoudl be able to approve this kind of stuff when it is fairly rhetorical"
+
+The same path also refuses a real human approval: `delete-branch --approval` accepts only the exact reply `delete <branch>`, so a verified "yes" to a thread whose headline names the exact branch and tip is refused (#937, `_thread_tip` in `core/branch_approved_delete.py`).
+
+Scope, as the hooks-daemon coordinator set it:
+
+- The team coordinator may approve a **rhetorical** removal: a leaked branch, or a merged-but-blocking one.
+
+- Each approval is recorded with the coordinator's own reason, and the restore line (`git push <remote> <sha>:refs/heads/<branch>` or the local equivalent) is printed at removal.
+
+- It is **opt-in per project** in config, off by default.
+
+- It never covers secrets, permissions, history rewrites or visibility changes.
+
+- It never covers a branch with unmerged work that no independent vote has judged. The coordinator's approval replaces the human's word, never the merged proof or the three-vote route (Plan 00637).
+
+- [ ] ⬜ **Task 6.1**: Tests first for #937. A verified human reply that clearly agrees ("yes", "approved", "go ahead") to a questions-room thread whose headline names the exact branch and the exact tip SHA is accepted. These are refused: a headline naming another branch or another tip; a reply that does not clearly agree; a reply by anyone but a declared human; an answer teamchat cannot verify. The exact `delete <branch>` reply keeps working.
+
+- [ ] ⬜ **Task 6.2**: Change `_thread_tip` and its caller to take the branch and tip from the headline (the coordinator's words) and the agreement from the human's verified reply, using the superset-tolerant verify parse from #906.
+
+- [ ] ⬜ **Task 6.3**: Tests first for the coordinator route. With the config key off, nothing changes. With it on, a removal is allowed on a verified coordinator-role answer naming the branch, the tip and a reason only when the branch is:
+
+  - **leaked**: held only on the remote, with no local copy, no creator record and no open pull request; or
+  - **merged but blocking**: proven merged by the shared delete decision (Plan 00666) and still counted in a pool.
+
+  Refused even with the key on: unmerged work with no vote verdict, a default, protected or exempt branch, any tag, and any command that also rewrites history, changes visibility or touches permissions or secrets.
+
+- [ ] ⬜ **Task 6.4**: Build the route in `human_approval_check` (Plan 00634) as a second approver kind, configured like Plan 00502's approver setting so the two designs stay one concept. The removal record carries the approver kind, the coordinator's handle, the cited id, the reason and the restore line, and `branch-removals.jsonl` keeps it.
+
+- [ ] ⬜ **Task 6.5**: Docs. Name the key, the two rhetorical classes and every exclusion in the handler guidance and the branch hygiene guide, and say plainly that it is opt-in.
+
 ## Risks
 
 Folded in from .4's plan review:
@@ -113,6 +148,10 @@ Folded in from .4's plan review:
 
 - **Cross-repository records.** A `--repo` record must never satisfy a delete in the project, or the reverse. Mitigation: the repository key is part of the record and of the lease check, with a test for each direction.
 
+- **The coordinator approves its own seat's removal.** A coordinator could remove a branch its own team made on its own word. Mitigation: the route covers only the two rhetorical classes, both machine-checked, and every approval is journalled with its reason and restore line, so a wrong call is visible and reversible.
+
+- **"Rhetorical" stretched.** A future change could widen the classes until unmerged work goes on a coordinator's word. Mitigation: Task 6.3's refusal tests pin the boundary, and the Success Criteria forbid changing them without an owner ruling.
+
 - **Interaction with the approval handler.** Two handlers judge the same `gh api` command, and a mismatch shows as either an unexplained deny or an unintended allow. Mitigation: Task 1.3 tests the pair together.
 
 ## Success Criteria
@@ -122,8 +161,11 @@ Folded in from .4's plan review:
 - [ ] No test that refuses a delete today is changed to allow one, except where a phase above names the case.
 - [ ] .4 has reviewed this plan before Phase 1 starts, and the implementation before it merges.
 - [ ] The change ships through the pending-release holding area `CLAUDE/UPGRADES/UNRELEASED/release-notes/`, with a callout naming the new routes.
+- [ ] Phase 6 is off unless the project config turns it on, and with it on, unmerged work with no vote verdict is still refused (Task 6.3 tests).
+- [ ] #937 gets an implementation summary once it is on main, and go-qa-ci's refused approval run is re-run with the same Q126 id.
 - [ ] #605 gets an implementation summary and is closed once it is on main.
 
 ## Delivery & Milestones
 
 - Plan drafted for #605, held for after v3.80.0.
+- Phase 6 added for the coordinator-approval design and #937 (v3.80.8 group).

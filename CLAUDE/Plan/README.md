@@ -32,7 +32,7 @@ Ordered as the roadmap: tiers run top to bottom in the order the work will be do
 
 ### Next (ordered; work top to bottom)
 
-- [00663: remote delete agent routes 605](00663-remote-delete-agent-routes-605/PLAN.md) - Not Started, Medium (#605: gh api DELETE through the merged proof, a live tag as a surviving holder, branch-reject --remote-only with no pull request and with --repo for a nested clone; held for after v3.80.0; .4 reviews the plan before code)
+- [00663: remote delete agent routes 605](00663-remote-delete-agent-routes-605/PLAN.md) - Not Started, Medium (#605: gh api DELETE through the merged proof, a live tag as a surviving holder, branch-reject --remote-only with no pull request and with --repo for a nested clone; held for after v3.80.0; .4 reviews the plan before code; Phase 6: opt-in coordinator approval of a rhetorical removal (leaked or merged-but-blocking) and a verified human yes for #937, v3.80.8 group)
 
 Triage GitHub #169-#173 first (issue triage, not a plan). Then these plans, in this order:
 
