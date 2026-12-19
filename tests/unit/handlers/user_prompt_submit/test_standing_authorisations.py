@@ -172,6 +172,25 @@ class TestEnablingAnAuthorisation:
         assert "permanently deletes" in short.lower()
         assert "archive" not in short.replace("no archive", "")
 
+    def test_scratch_cleanup_never_reads_as_a_ban_on_removing_your_own_scratch(self) -> None:
+        """Owner rule: seats clean their own scratch as they go; the sweep is the safety net.
+
+        The short form is injected on every prompt, so "never `rm`" there read as a ban
+        and seats held hundreds of megabytes of their own finished probe clones.
+        """
+        handler = StandingAuthorisationsHandler()
+        _enable(handler, AUTHORISATION_SCRATCH_EXPIRED_CLEANUP)
+        long_text = " ".join(handler.handle(_hook_input()).context)
+        short = " ".join(handler._resolve_entries(short=True))
+        for text in (long_text, short):
+            assert "never `rm`" not in text
+            assert "only route" not in text
+            assert "expected" in text
+            assert "your own finished scratch" in text
+            assert "another seat's" in text
+            assert "safety net" in text
+        assert f"{RM_PATH_LIMIT} paths" in short
+
     def test_unknown_entry_id_is_ignored_not_crashed(self) -> None:
         handler = StandingAuthorisationsHandler()
         _enable(handler, "no-such-authorisation")

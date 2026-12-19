@@ -329,6 +329,105 @@ class TestInventory:
             Inventory.from_dict({"commits": "abc", "paths": []})
 
 
+class TestMeasuredAgainstEveryBase:
+    """GitHub #908, #809, #872: work already landed elsewhere is not the branch's own.
+
+    The inventory used to read only the local default ref. A stale local default
+    listed everything the remote default had gained since as unique to the branch
+    (the lts-infra.1 case), and work held on a declared integration line was listed
+    as unmerged (the lts-infra.2 case), so the defender was bound to answer keep.
+    """
+
+    def _landed_upstream(self, repo: Path) -> str:
+        """``origin/main`` gains 3 commits the local main never sees; ``work`` branches from it."""
+        _git(repo, "switch", "-q", "-c", "upstream", "main")
+        for index in range(3):
+            _commit(repo, f"landed/{index}.py", f"{index}\n", f"landed {index}")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "upstream")
+        _git(repo, "switch", "-q", "-c", "work", "upstream")
+        own = _commit(repo, "own.py", "own\n", "own work")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "branch", "-q", "-D", "upstream")
+        return own
+
+    def test_a_stale_local_default_lists_only_the_branchs_own_work(self, repo: Path) -> None:
+        own = self._landed_upstream(repo)
+
+        inventory = compute_inventory(repo, "work", "main", also=("refs/remotes/origin/main",))
+
+        assert inventory.commits == (own,)
+        assert inventory.paths == ("own.py",)
+
+    def test_the_local_default_alone_still_reads_the_gap_as_unique(self, repo: Path) -> None:
+        self._landed_upstream(repo)
+
+        assert len(compute_inventory(repo, "work", "main").commits) == 4
+
+    def test_a_branch_merged_into_an_integration_line_lists_nothing(self, repo: Path) -> None:
+        _git(repo, "switch", "-q", "-c", "release/next", "main")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "take feat", "feat")
+        _git(repo, "switch", "-q", "main")
+
+        inventory = compute_inventory(repo, "feat", "main", also=("refs/heads/release/next",))
+
+        assert inventory.commits == ()
+        assert inventory.paths == ()
+
+    def test_a_patch_equivalent_copy_on_an_integration_line_is_not_listed(self, repo: Path) -> None:
+        _git(repo, "switch", "-q", "-c", "release/next", "main")
+        _git(repo, "cherry-pick", "feat")
+        _git(repo, "switch", "-q", "main")
+
+        inventory = compute_inventory(
+            repo, "feat", "main", also=("refs/remotes/origin/release/next", "release/next")
+        )
+
+        assert inventory.commits == ()
+        assert inventory.paths == ()
+
+    def test_a_base_that_does_not_resolve_is_skipped(self, repo: Path) -> None:
+        inventory = compute_inventory(repo, "feat", "main", also=("refs/remotes/origin/gone",))
+
+        assert inventory.commits == (_tip(repo),)
+
+    @pytest.mark.parametrize(
+        "own",
+        [
+            ("refs/heads/release/1",),
+            ("release/1",),
+            ("refs/remotes/origin/release/1",),
+            ("refs/heads/release/1", "refs/remotes/origin/release/1", "refs/remotes/up/release/1"),
+        ],
+        ids=["local-ref", "bare-name", "remote-copy", "every-copy"],
+    )
+    def test_the_branch_under_review_is_never_its_own_base(
+        self, repo: Path, own: tuple[str, ...]
+    ) -> None:
+        """Review of #928: a branch that is itself a line was measured against itself."""
+        _git(repo, "switch", "-q", "-c", "release/1", "main")
+        unique = _commit(repo, "release.py", "r\n", "release work")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "update-ref", "refs/remotes/origin/release/1", unique)
+        _git(repo, "update-ref", "refs/remotes/up/release/1", unique)
+
+        inventory = compute_inventory(repo, "release/1", "main", also=own)
+
+        assert inventory.commits == (unique,)
+        assert inventory.paths == ("release.py",)
+
+    def test_another_line_holding_the_same_tip_still_counts(self, repo: Path) -> None:
+        _git(repo, "switch", "-q", "-c", "release/1", "main")
+        _commit(repo, "release.py", "r\n", "release work")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "branch", "-q", "release/2", "release/1")
+
+        inventory = compute_inventory(
+            repo, "release/1", "main", also=("refs/heads/release/1", "refs/heads/release/2")
+        )
+
+        assert inventory.commits == ()
+
+
 class TestKeepByDefault:
     @pytest.mark.parametrize(
         "path",
@@ -602,6 +701,31 @@ class TestKeepByDefaultCitations:
         cited = f"commit:{_main_sha(doc_repo)}"
         verdict = self._cited(_issue(doc_repo, store), (cited,))
         assert _problems(doc_repo, store, verdict, config) == []
+
+    @pytest.mark.parametrize(
+        "citation", ["path:docs/guide.md", "commit:feat"], ids=["path", "commit"]
+    )
+    def test_a_citation_only_the_branch_itself_holds_never_clears_it(
+        self, doc_repo: Path, store: RejectStore, config: BranchRejectConfig, citation: str
+    ) -> None:
+        """Review of #928: the branch's own refs are no base, so they hold no citation."""
+        if citation == "commit:feat":
+            citation = f"commit:{_tip(doc_repo, 'feat')}"
+        verdict = self._cited(_issue(doc_repo, store), (citation,))
+
+        found = verdict_problems(
+            verdict,
+            repo=doc_repo,
+            store=store,
+            default_ref="main",
+            now=NOW,
+            consumed=frozenset(),
+            consumed_agents=frozenset(),
+            config=config,
+            also=("refs/heads/feat", "refs/remotes/origin/feat"),
+        )
+
+        assert any("does not resolve on the default branch" in each for each in found)
 
     @pytest.mark.parametrize(
         "citation", ["path:docs/absent.md", "nonsense", "path:", "commit:zzz", "path:-p"]

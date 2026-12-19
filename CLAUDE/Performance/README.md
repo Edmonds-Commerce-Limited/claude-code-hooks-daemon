@@ -75,7 +75,7 @@ The release step `scripts/release/check_startup_budget.py` (RELEASING.md, Step 8
 `CLAUDE/Performance/startup-budget.json`. Shipped v3.80.4 measures 2.13-2.27 s even on a quiet host (#867), so the gate
 is relative: the candidate is measured against the previous release in the same window and fails only when slower by
 more than `baseline_margin_seconds`. The 2 s CPU line is reported but advisory (`absolute_blocking`: false); the 2 s
-absolute becomes blocking again when #867 lands (v3.80.7). The gate refuses to measure above `max_load_per_core` (0.5:
+absolute becomes blocking again when #867 lands. The gate refuses to measure above `max_load_per_core` (0.5:
 half a runnable task per core leaves the cores the probe uses unshared, where CPU time starts to inflate). It runs at
 release rather than per commit because a sample costs about a CPU-second, and it counts CPU seconds so that other
 agents' test runs do not flake it. A round in which the candidate is slower than the baseline by more than the margin is

@@ -8163,18 +8163,19 @@ def _branch_sweep_clean(args: argparse.Namespace, repo: Path, branches: Branches
 
 
 def _delete_reject_route(
-    repo: Path, branches: BranchesConfig, default_ref: str
+    repo: Path, branches: BranchesConfig, default_ref: str, *, fetch: bool = False
 ) -> "tuple[RejectRoute | None, str]":
     """The no-value route for ``delete-branch``, or None and why it cannot be built.
 
     The state store lives under the MAIN checkout, so building the route fails on a
     bare repository or one with no main checkout. That failure is not a crash: the
     delete runs without the route, which refuses every ``unproven`` branch exactly as
-    it did before the route existed (Plan 00620).
+    it did before the route existed (Plan 00620). ``fetch`` is set only by the verbs
+    that issue a vote request (GitHub #908).
     """
     from claude_code_hooks_daemon.core import branch_removal_request
 
-    return branch_removal_request.reject_route(repo, branches, default_ref)
+    return branch_removal_request.reject_route(repo, branches, default_ref, fetch=fetch)
 
 
 def _requester_seat_resolver(repo: Path) -> "SeatContextResolver":
@@ -8309,7 +8310,7 @@ def cmd_branch_reject_request(args: argparse.Namespace) -> int:
         )
         _print_remote_review_hint(repo, branches, name)
         return 1
-    route, unavailable = _delete_reject_route(repo, branches, resolved_default)
+    route, unavailable = _delete_reject_route(repo, branches, resolved_default, fetch=True)
     if route is None:
         print(f"REFUSED: the no-value route is unavailable here: {unavailable}", file=sys.stderr)
         return 1
@@ -8387,7 +8388,7 @@ def _branch_reject_request_remote(
             file=sys.stderr,
         )
         return 2
-    route, unavailable = _delete_reject_route(repo, branches, default)
+    route, unavailable = _delete_reject_route(repo, branches, default, fetch=True)
     if route is None:
         print(f"REFUSED: the no-value route is unavailable here: {unavailable}", file=sys.stderr)
         return 1
@@ -12196,6 +12197,10 @@ def cmd_worktree_reap(
     proof_targets = tuple(dict.fromkeys((proof_base, base_branch)))
     landed_fn = landed_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
     landed_tip_fn = landed_tip_proof_fn(repo_root, proof_targets, live_heads_fn=live_reads)
+    # #696: a recorded no-value removal whose judged tip covers HEAD is a proof too.
+    from claude_code_hooks_daemon.core.conceded_removals import conceded_removal_fn
+
+    conceded_fn = conceded_removal_fn(repo_root, reap_config)
     reap = bool(getattr(args, "reap", False))
     reap_branches = bool(getattr(args, "reap_branches", False))
     raw_only = getattr(args, "only", None)
@@ -12224,6 +12229,7 @@ def cmd_worktree_reap(
             landed_fn=landed_fn,
             landed_tip_fn=landed_tip_fn,
             live_heads_fn=live_reads,
+            conceded_fn=conceded_fn,
             age_fn=age_fn if age_fn is not None else default_worktree_age,
             process_cwds_fn=(
                 process_cwds_fn if process_cwds_fn is not None else default_process_cwds
@@ -12444,6 +12450,7 @@ def cmd_worktree_reap(
             run_fn=git,
             live_heads_fn=live_reads,
             branches=reap_config,
+            conceded_fn=conceded_fn,
         )
         if outcome.blocked:
             refused += 1

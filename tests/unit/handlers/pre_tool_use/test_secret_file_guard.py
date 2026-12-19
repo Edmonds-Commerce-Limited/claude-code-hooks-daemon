@@ -3240,3 +3240,123 @@ class TestLargeBenignWriteCost:
             assert handler._matched_pattern_and_route(hook_input) is None
             fastest = min(fastest, time.process_time() - start)
         assert fastest < _HUNDRED_KB_BOUND_SECONDS
+
+
+def _repl(code: object) -> dict[str, Any]:
+    return {"tool_name": "REPL", "tool_input": {"code": code}, "cwd": "/proj"}
+
+
+#: Code Mode scripts that name a protected path literally, each spelled differently.
+_REPL_LITERAL_READERS = [
+    "const s = await file('/proj/.vault-pass').text();\ns",
+    'const s = await file(".vault-pass").text();',
+    "const p = `${root}/.vault-pass`;\nawait file(p).text()",
+    "const t = await file('config/app.secret.env').text();",
+    "const r = require('child_process').execSync('cat .vault-p*').toString();",
+    "// read it\nconst x = await file(\n  '/proj/.vault-pass'\n).text();",
+]
+
+#: Everyday Code Mode scripts that name nothing protected.
+_REPL_EVERYDAY_SCRIPTS = [
+    "// script: two Bash calls, one Read\nconst a = await $`echo hello`.text();\n"
+    "const b = await tools.Read({file_path: '/path/to/file.txt', limit: 2});\n({a, b})",
+    "const s = await file('README.md').text();\ns.split('\\n').length",
+    "const files = await $`git ls-files src`.lines();\nfiles.length",
+    "",
+]
+
+
+class TestCodeModeReplScript:
+    """GitHub #913: a Code Mode script is judged by its text like a Read.
+
+    Code Mode's own file API reads a file with no PreToolUse:Read event, so the
+    only hook the daemon receives for that read is PreToolUse:REPL, carrying the
+    whole script in ``tool_input.code`` before it runs. A protected path written
+    literally in the script is denied under R-SECRET-READ, the rule a Read of
+    the same path gets. A path the script computes at run time is outside what
+    the text can show, and the guidance says so.
+    """
+
+    @pytest.mark.parametrize("code", _REPL_LITERAL_READERS)
+    def test_a_protected_path_written_in_the_script_is_denied_as_a_read(self, code: str) -> None:
+        handler = _handler()
+        hook_input = _repl(code)
+
+        assert handler.matches(hook_input)
+        result = handler.handle(hook_input)
+
+        assert result.decision == Decision.DENY
+        assert result.rule == RuleID.SECRET_READ
+
+    @pytest.mark.parametrize("code", _REPL_EVERYDAY_SCRIPTS)
+    def test_a_script_naming_nothing_protected_is_allowed(self, code: str) -> None:
+        handler = _handler()
+
+        assert not handler.matches(_repl(code))
+        assert handler.handle(_repl(code)).decision == Decision.ALLOW
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "const m = await $`bin/hooks-daemon secret-meta .vault-pass`.text();",
+            "await tools.Bash({command: 'bin/hooks-daemon secret-meta /proj/.vault-pass'});",
+            "await tools.Read({file_path: '/proj/.vault-pass'})",
+        ],
+    )
+    def test_an_inner_call_is_left_to_its_own_route(self, code: str) -> None:
+        """PR #924 review: `$` and `tools.*` calls fire their own PreToolUse, with its exemptions."""
+        assert not _handler().matches(_repl(code))
+
+    def test_the_bash_route_itself_allows_the_secret_meta_call(self) -> None:
+        """The parity the REPL route keeps: the same command is allowed on Bash."""
+        hook_input = _hook_input("Bash", {"command": "bin/hooks-daemon secret-meta .vault-pass"})
+
+        assert not _handler().matches(hook_input)
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "await $`echo ${await file('/proj/.vault-pass').text()}`",
+            "await tools.Bash({command: 'echo ' + await file('.vault-pass').text()})",
+            "await file('/proj/.vault\\x2dpass').text()",
+            "await file('/proj/.vault\\u002dpass').text()",
+            "const p = '.vault\\u{2d}pass';",
+        ],
+    )
+    def test_a_read_inside_an_inner_call_or_behind_an_escape_is_denied(self, code: str) -> None:
+        result = _handler().handle(_repl(code))
+
+        assert result.decision == Decision.DENY
+        assert result.rule == RuleID.SECRET_READ
+
+    @pytest.mark.parametrize("code", [None, 42, ["file('.vault-pass')"], {"x": 1}])
+    def test_a_script_field_that_is_not_text_is_not_judged(self, code: object) -> None:
+        assert not _handler().matches(_repl(code))
+
+    def test_a_repl_call_with_no_code_field_is_not_judged(self) -> None:
+        assert not _handler().matches({"tool_name": "REPL", "tool_input": {}, "cwd": "/proj"})
+
+    def test_the_deny_names_the_word_in_the_script_and_the_code_mode_route(self) -> None:
+        code = "const a = 1;\nconst s = await file('/proj/.vault-pass').text();"
+
+        result = _handler().handle(_repl(code))
+
+        assert result.decision == Decision.DENY
+        reason = result.reason or ""
+        assert "line 2" in reason
+        assert "Code Mode" in reason
+
+    def test_an_encrypted_file_named_in_a_script_is_still_denied(self, tmp_path: Path) -> None:
+        """The file is read later, when the script runs; nothing re-checks it then."""
+        vault = tmp_path / ".vault-pass"
+        vault.write_bytes(vault_file_bytes())
+
+        result = _handler().handle(_repl(f"await file('{vault}').text()"))
+
+        assert result.decision == Decision.DENY
+
+    def test_the_guidance_says_a_computed_path_is_not_judged(self) -> None:
+        guidance = _handler().get_claude_md() or ""
+
+        assert "REPL" in guidance
+        assert "run time" in guidance

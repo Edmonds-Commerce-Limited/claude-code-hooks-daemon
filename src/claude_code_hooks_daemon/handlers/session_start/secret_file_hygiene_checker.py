@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.utils import protected_file_index
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
 from claude_code_hooks_daemon.utils import secret_redaction as sr
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
+from claude_code_hooks_daemon.utils.code_mode import code_mode_requested
 from claude_code_hooks_daemon.utils.encrypted_at_rest import AtRestFormat, classify_at_rest
 from claude_code_hooks_daemon.utils.git_file_states import (
     GitFileStates,
@@ -145,6 +146,16 @@ _ABSENT_ONCE_NOTICE: Final[str] = (
     "Told once: this repeats only when the config or the file's presence changes."
 )
 
+# ── Code Mode (GitHub #913) ──────────────────────────────────────────────────
+_CODE_MODE_WARNING: Final[str] = (
+    "⚠️  SECRET FILES UNDER Code Mode: a REPL script's own file reads are NOT seen by the Read-side guards. "
+    "The REPL's file API reads with no Read event, so secret_file_guard (and "
+    "quarantine_artefact_read_guard, where enabled) judge such a read only by the script's "
+    "text: a protected path written literally in the script is denied, but a path computed "
+    "at run time (variables, function results) is not judged. The script's Bash, Read, Write and Edit calls are "
+    "judged as usual."
+)
+
 
 @dataclass(frozen=True)
 class _Absent:
@@ -200,8 +211,21 @@ class SecretFileHygieneCheckerHandler(SessionStartHandlerBase):
         return not is_resume_session(hook_input)
 
     def handle(self, hook_input: dict[str, Any]) -> AdvisoryResult:
-        project_root = ProjectContext.project_root()
         patterns = sfm.resolve_configured_patterns()
+        result = self._hygiene(hook_input, patterns)
+        if not patterns or not code_mode_requested():
+            return result
+        # GitHub #913: the one place a Code Mode session hears what the Read
+        # guards cannot see, whatever the hygiene sweep found.
+        context = list(result.context or [])
+        if context:
+            context.append("")
+        context.append(_CODE_MODE_WARNING)
+        return AdvisoryResult(decision=result.decision, context=context)
+
+    def _hygiene(self, hook_input: dict[str, Any], patterns: tuple[str, ...]) -> AdvisoryResult:
+        """The hygiene sweep's advisory for the protected files on disk."""
+        project_root = ProjectContext.project_root()
         scan = scan_git_file_states_for_event(project_root, hook_input, patterns)
         absence = self._absent_to_report(project_root)
 
@@ -559,7 +583,12 @@ class SecretFileHygieneCheckerHandler(SessionStartHandlerBase):
             "configured is no gap. It repeats only when the config or the "
             "file's presence changes. Act on it by creating the file (the word "
             "list is gitignored, so a fresh clone never has one) or by removing "
-            "the declaration."
+            "the declaration.\n\n"
+            "**With Code Mode requested** (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`) "
+            "every new session is also told that a REPL script's own file reads "
+            "fire no Read event: the guards judge such a read only by the "
+            "script's text, so a path computed at run time (variables, function "
+            "results) is not judged."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

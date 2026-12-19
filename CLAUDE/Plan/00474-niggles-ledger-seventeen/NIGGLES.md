@@ -11339,3 +11339,27 @@ Related: [N910](#n910) records the same scratch_sweep symptom; fix them together
 **Related**: Plan 00665 M1; the coordinator's ruling that a holder which is itself a candidate never vouches.
 
 **Status**: ⬜ Open. Wanted: exclude every name in the same delete batch from the integration-line targets of the ancestry proof. Test: a batch of the line plus a branch it contains refuses both.
+
+### N991 — a teamchat verify record with an unknown key is accepted, so a future cancelling key would be ignored
+
+**Source**: the v3.80.7 release code review (Step 10), 19 December 2026; a design question, not a defect today.
+
+**Evidence**: `utils/human_approval.py:343` (#906) requires the 13 keys the daemon reads and ignores any other key. If teamchat later adds a key that cancels a verification (a revoked or edited flag), the daemon would still accept the record. `v == 1` and `human is True` must both hold, which limits it. No test covers a cancelling key.
+
+**Severity**: LOW, design (fails open only against a teamchat change that has not happened).
+
+**Related**: GitHub #906; callout 009 in the v3.80.6-to-v3.80.7 guide.
+
+**Status**: ⬜ Open. Wanted: a short list of keys that refuse when present and truthy, or a pinned teamchat record version above which the daemon refuses. Test: a record carrying such a key is refused.
+
+### N992 — the agent-liveness check reads the same branch tip twice
+
+**Source**: the v3.80.7 release code review (Step 10), 19 December 2026; a refactor.
+
+**Evidence**: `core/live_agent_work.py:263` (`empty_start`) and `:311` (`kept_grace`) each run the same `rev-parse` on the branch tip, so every liveness check pays two git calls for one fact.
+
+**Severity**: LOW, performance only.
+
+**Related**: Plan 00666 (one branch-finished verdict).
+
+**Status**: ⬜ Open. Wanted: read the tip once and pass it to both. Test: a call-count test that one liveness check reads the tip once.

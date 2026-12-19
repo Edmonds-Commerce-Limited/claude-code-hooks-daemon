@@ -1476,6 +1476,8 @@ handlers:
           # push atomically and regularly. git is your primary backup".
           - id: commit-push-cadence
             enabled: true
+          # Owner rule 2026-12-19: the sweep step is the safety net; seats clean their
+          # own finished scratch directly as they go (never another seat's).
           # Owner ruling, verified human event $T1O7a8pMKCrwiKGvFfobDuWFxvcF8NsXhEFJN66jwUM
           # (Plan 00627 R13, Plan 00474): "hell yes, lock that in" to unconfirmed
           # expired-scratch cleanup via `housekeeping --run scratch-sweep-apply` only.

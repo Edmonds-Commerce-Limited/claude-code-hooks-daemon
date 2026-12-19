@@ -238,7 +238,7 @@ class TestGate:
         assert "PASS" in text
         assert "v3.80.5" in text
         assert "WARNING" in text and "#867" in text
-        assert "becomes blocking again when #867 lands (v3.80.7)" in text
+        assert "becomes blocking again when #867 lands" in text
 
     def test_a_slower_candidate_fails_naming_both_medians(
         self, mod: ModuleType, tmp_path: Path
@@ -677,7 +677,7 @@ class TestTheReleaseProcedureRunsIt:
 
     def test_step_8b_says_the_absolute_is_advisory_until_867(self) -> None:
         text = RELEASING.read_text(encoding="utf-8")
-        assert "the 2 s absolute becomes blocking again when #867 lands (v3.80.7)" in text
+        assert "the 2 s absolute becomes blocking again when #867 lands," in text
 
     def test_it_is_a_blocking_gate_in_the_pipeline_overview(self) -> None:
         text = RELEASING.read_text(encoding="utf-8")
