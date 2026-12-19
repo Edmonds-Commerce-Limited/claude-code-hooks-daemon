@@ -2563,7 +2563,14 @@ _EVAL_COMMAND_NAME: Final[str] = "eval"
 #: -- the code flag can follow one or more POSITIONAL words first, so the
 #: option walk must not stop at the first non-option word the way a real
 #: interpreter's does.
-_TOLERANT_DASH_C_WRAPPER_BASENAMES: Final[frozenset[str]] = frozenset({"flock", "su", "script"})
+#: `sg GROUP -c CMD` runs CMD in the user's shell exactly as `su USER -c CMD` does.
+_TOLERANT_DASH_C_WRAPPER_BASENAMES: Final[frozenset[str]] = frozenset(
+    {"flock", "su", "script", "sg"}
+)
+
+#: The user's login shell as a command word (`$SHELL -c CMD`, `"${SHELL}" -c CMD`):
+#: the variable decodes to nothing, so the raw word is what names the shell.
+_SHELL_VARIABLE_WORD_RE: Final[re.Pattern[str]] = re.compile(r'^"?\$(?:SHELL|\{SHELL\})"?$')
 
 #: `watch [options] COMMAND` runs `COMMAND` via a shell internally with NO
 #: introducing flag at all -- the first non-option word (after skipping the
@@ -3473,6 +3480,7 @@ def _iter_normalised_shell_words(
             command, i, _WORD_SEPARATOR_CHARS, substitutions=nested_substitutions
         )
         count += 1
+        raw_word = command[i:end]
         yield decoded
         # Review 7 MAJOR-2: every `$(...)`/backtick body this word's decode
         # just collapsed to a bare `*` is a genuine nested COMMAND -- judged
@@ -4091,7 +4099,7 @@ def _iter_normalised_shell_words(
 
         # 7. Fresh triggers.
         basename = _interpreter_basename(decoded)
-        if _is_shell_interpreter(basename):
+        if _is_shell_interpreter(basename) or _SHELL_VARIABLE_WORD_RE.match(raw_word):
             scanning_interpreter_options = True
             scanning_tolerant = False
         elif basename in _TOLERANT_DASH_C_WRAPPER_BASENAMES:
