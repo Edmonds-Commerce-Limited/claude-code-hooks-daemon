@@ -727,21 +727,28 @@ COMPAT_CHECK_PY
     export HOOKS_DAEMON_COMPAT_CHECK_DONE=1
 }
 
-# preserve_config_without_baseline() - Run the config merge when there is no
-# FROM-version default to diff against (Issue #896). The handler-key
-# relocations (for example `handlers.stop.hedging_language_detector` moving to
-# `pseudo_events.nitpick`) live in the merge and need no baseline: merging the
-# new default onto itself moves them and carries every customisation through.
-# Used by the "installed version unknown" branch of Step 10 and by the
-# idempotent "already at the target" path, neither of which has a baseline.
-preserve_config_without_baseline() {
-    if [ ! -f "$TARGET_CONFIG" ] || [ ! -f "$EXAMPLE_CONFIG" ]; then
+# relocate_config_keys_without_baseline() - Apply ONLY the handler-key
+# relocations (Issue #896), for the paths that have no FROM-version default to
+# diff against. A key such as `handlers.stop.hedging_language_detector` moves
+# to `pseudo_events.nitpick`; nothing else in the config is touched. A merge
+# is deliberately not used here: with no baseline it would bring back every
+# block the user left out of their config. A config with nothing to move is
+# not rewritten at all. Used by the "installed version unknown" branch of
+# Step 10 and by the idempotent "already at the target" path.
+relocate_config_keys_without_baseline() {
+    if [ ! -f "$TARGET_CONFIG" ]; then
         return 0
     fi
-    if preserve_config_for_upgrade "$VENV_PYTHON" "$PROJECT_ROOT" "$EXAMPLE_CONFIG" "$EXAMPLE_CONFIG"; then
-        print_success "Config key relocations applied (no previous version baseline)"
+    local moved
+    if moved=$("$VENV_PYTHON" -m claude_code_hooks_daemon.install.handler_key_audit "$TARGET_CONFIG"); then
+        if [ -n "$moved" ]; then
+            print_info "Handler keys moved to their pseudo-event home:"
+            while IFS= read -r line; do
+                print_info "  $line"
+            done <<< "$moved"
+        fi
     else
-        print_warning "Config merge had issues - run 'hooks-daemon check-config-migrations' and review the config manually"
+        print_warning "Could not relocate handler keys - run 'hooks-daemon check-config-migrations' and move the flagged keys by hand"
     fi
 }
 
@@ -1239,7 +1246,7 @@ if [ "$ROLLBACK_REF" = "$TARGET_VERSION" ] || { [ -n "$TARGET_COMMIT" ] && [ "$T
 
     # Issue #896: a rerun is the documented recovery for an upgrade that skipped
     # Step 10, so it applies the handler-key relocations too.
-    preserve_config_without_baseline
+    relocate_config_keys_without_baseline
 
     # Plan 00099: clean up pre-v3.7.0 legacy venv on idempotent re-runs too.
     # The full upgrade path (Step 7) already does this, but multi-host projects
@@ -1677,7 +1684,7 @@ elif [ ! -f "$TARGET_CONFIG" ] && [ -f "$NEW_DEFAULT_CONFIG" ]; then
     print_success "Installed new default config"
 elif [ -f "$TARGET_CONFIG" ] && [ -f "$NEW_DEFAULT_CONFIG" ] && venv_python_usable "$VENV_PYTHON"; then
     # Issue #896: no FROM-version baseline, but the relocations need none.
-    preserve_config_without_baseline
+    relocate_config_keys_without_baseline
 else
     print_info "Config preservation skipped (missing baseline or config)"
     if [ -n "$CONFIG_BACKUP" ]; then

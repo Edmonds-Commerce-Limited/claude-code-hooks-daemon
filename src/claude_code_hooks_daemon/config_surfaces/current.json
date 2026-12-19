@@ -2062,6 +2062,8 @@
      "usage_tracking",
      "validate_plan_number",
      "validate_sitemap",
+     "workflow_state_pre_compact",
+     "workflow_state_restoration",
      "yolo_container_detection"
     ],
     "unknown_keys": "degraded"

@@ -1,14 +1,15 @@
-"""Issue #896: handler-key relocations run on every upgrade path.
+"""Issue #896: handler-key relocations run on every upgrade path, and only they.
 
-``preserve_config_for_upgrade`` is the only step that runs
-``migrate_relocated_handler_keys``. Step 10 called it only when a FROM-version
-baseline existed, and the idempotent "already at the target" path never called
-it, so a project with a config but no previous checkout, or one re-running the
-upgrade, kept ``handlers.stop.hedging_language_detector`` where nothing runs it
-and the summary said "no config changes".
+Step 10 ran the config merge only when a FROM-version baseline existed, and the
+idempotent "already at the target" path never ran it, so a project with a
+config but no previous checkout, or one re-running the upgrade, kept
+``handlers.stop.hedging_language_detector`` where nothing runs it.
 
-A relocation needs no baseline: the merge with the new default as BOTH
-baselines still moves the keys, so both paths call the merge that way.
+A merge with the new default as BOTH baselines is not the answer: the merger
+never applies a removal, so every block the user left out comes back from the
+example (default-on handlers switch off) and comments are lost. Both paths
+call ``relocate_config_keys_without_baseline``, which moves the relocated keys
+and nothing else.
 """
 
 from __future__ import annotations
@@ -24,13 +25,24 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LAYER2 = REPO_ROOT / "scripts" / "upgrade_version.sh"
-CONFIG_PRESERVE_SH = REPO_ROOT / "scripts" / "install" / "config_preserve.sh"
 BASH = shutil.which("bash") or "/bin/bash"
 
 _IDEMPOTENT_START = 'if [ "$ROLLBACK_REF" = "$TARGET_VERSION" ]'
 _STEP_10 = 'log_step "10" "Merging config customizations"'
 _STEP_11 = 'log_step "11" "Verifying .gitignore"'
-_HELPER_CALL = "preserve_config_without_baseline"
+_HELPER = "relocate_config_keys_without_baseline"
+
+_MINIMAL = """\
+# my own comment
+version: "2.0"
+daemon:
+  log_level: INFO  # trailing comment
+handlers:
+  pre_tool_use:
+    sed_blocker:
+      enabled: true
+"""
+_WITH_RELOCATABLE = _MINIMAL + "  stop:\n    hedging_language_detector:\n      enabled: true\n"
 
 
 def _idempotent_block(script: str) -> str:
@@ -42,55 +54,69 @@ def _step_10_block(script: str) -> str:
     return script[script.index(_STEP_10) : script.index(_STEP_11)]
 
 
+def _helper_source(script: str) -> str:
+    match = re.search(rf"^{_HELPER}\(\) \{{.*?^\}}", script, re.M | re.S)
+    assert match is not None
+    return match.group(0)
+
+
+def _run_helper(config: Path) -> subprocess.CompletedProcess[str]:
+    script = textwrap.dedent(f"""
+        set -uo pipefail
+        print_info() {{ echo "$*"; }}
+        print_warning() {{ echo "WARN $*" >&2; }}
+        VENV_PYTHON="{sys.executable}"
+        TARGET_CONFIG="{config}"
+        {_helper_source(LAYER2.read_text())}
+        {_HELPER}
+        """)
+    return subprocess.run(
+        [BASH, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": str(REPO_ROOT / "src"),
+            "HOME": str(config.parent),
+        },
+    )
+
+
 class TestBothPathsRunTheRelocations:
-    def test_the_idempotent_path_runs_the_config_merge(self) -> None:
-        assert _HELPER_CALL in _idempotent_block(LAYER2.read_text())
+    def test_the_idempotent_path_runs_the_relocation(self) -> None:
+        assert _HELPER in _idempotent_block(LAYER2.read_text())
 
-    def test_step_10_without_a_baseline_runs_the_config_merge(self) -> None:
-        assert _HELPER_CALL in _step_10_block(LAYER2.read_text())
+    def test_step_10_without_a_baseline_runs_the_relocation(self) -> None:
+        assert _HELPER in _step_10_block(LAYER2.read_text())
 
-    def test_the_helper_merges_the_new_default_onto_itself(self) -> None:
+    def test_neither_path_merges_the_example_onto_itself(self) -> None:
         script = LAYER2.read_text()
-        match = re.search(r"^preserve_config_without_baseline\(\) \{.*?^\}", script, re.M | re.S)
 
-        assert match is not None
-        assert re.search(
-            r'preserve_config_for_upgrade[^\n]*"\$EXAMPLE_CONFIG"[^\n]*"\$EXAMPLE_CONFIG"',
-            match.group(0),
-        )
+        assert "preserve_config_without_baseline" not in script
+        assert not re.search(r'"\$EXAMPLE_CONFIG"\s+"\$EXAMPLE_CONFIG"', _helper_source(script))
+        assert "preserve_config_for_upgrade" not in _helper_source(script)
 
 
-class TestTheMergeWithOneBaselineRelocates:
-    def test_old_equal_to_new_still_moves_the_detector_keys(self, tmp_path: Path) -> None:
-        project = tmp_path / "project"
-        (project / ".claude").mkdir(parents=True)
-        example = REPO_ROOT / ".claude" / "hooks-daemon.yaml.example"
-        config = project / ".claude" / "hooks-daemon.yaml"
-        config.write_text(
-            yaml.dump(
-                {
-                    **yaml.safe_load(example.read_text(encoding="utf-8")),
-                    "handlers": {"stop": {"hedging_language_detector": {"enabled": True}}},
-                }
-            )
-        )
-        script = textwrap.dedent(f"""
-            set -uo pipefail
-            source "{CONFIG_PRESERVE_SH}"
-            preserve_config_for_upgrade "{sys.executable}" "{project}" "{example}" "{example}"
-            """)
-        env_pythonpath = str(REPO_ROOT / "src")
+class TestTheHelperTouchesOnlyTheRelocatedKeys:
+    def test_a_config_with_nothing_to_move_comes_back_byte_identical(self, tmp_path: Path) -> None:
+        config = tmp_path / "hooks-daemon.yaml"
+        config.write_text(_MINIMAL, encoding="utf-8")
 
-        result = subprocess.run(
-            [BASH, "-c", script],
-            capture_output=True,
-            text=True,
-            cwd=REPO_ROOT,
-            check=False,
-            env={"PATH": "/usr/bin:/bin", "PYTHONPATH": env_pythonpath, "HOME": str(tmp_path)},
-        )
+        result = _run_helper(config)
 
         assert result.returncode == 0, result.stdout + result.stderr
-        merged = yaml.safe_load(config.read_text(encoding="utf-8"))
-        assert "hedging_language_detector" not in merged.get("handlers", {}).get("stop", {})
-        assert "hedging_language" in merged["pseudo_events"]["nitpick"]["handlers"]
+        assert config.read_text(encoding="utf-8") == _MINIMAL
+
+    def test_a_config_with_a_relocatable_key_has_only_that_key_moved(self, tmp_path: Path) -> None:
+        config = tmp_path / "hooks-daemon.yaml"
+        config.write_text(_WITH_RELOCATABLE, encoding="utf-8")
+
+        result = _run_helper(config)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        after = yaml.safe_load(config.read_text(encoding="utf-8"))
+        assert "hedging_language_detector" not in after["handlers"].get("stop", {})
+        assert "hedging_language" in after["pseudo_events"]["nitpick"]["handlers"]
+        assert after["handlers"]["pre_tool_use"] == {"sed_blocker": {"enabled": True}}
+        assert set(after["handlers"]) == {"pre_tool_use", "stop"}

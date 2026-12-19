@@ -26,8 +26,12 @@ ran.
 from __future__ import annotations
 
 import copy
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final, Literal
+
+import yaml
 
 from claude_code_hooks_daemon.config.validator import ConfigValidator
 from claude_code_hooks_daemon.constants.handlers import (
@@ -441,3 +445,50 @@ def applied_relocations(before: dict[str, Any], after: dict[str, Any]) -> list[H
                 )
             )
     return applied
+
+
+def relocate_handler_keys_in_file(config_path: Path) -> list[HandlerKeyMigration]:
+    """Move every ``RELOCATED_HANDLERS`` key in ``config_path``, and change nothing else.
+
+    No merge with a default config is involved, so a block the user left out
+    stays out. A config with nothing to move is not rewritten at all, which
+    keeps its comments and layout byte for byte; a config with something to
+    move is re-serialised with every other key and value unchanged (comments
+    are not kept in that case).
+
+    Args:
+        config_path: The project's ``hooks-daemon.yaml``.
+
+    Returns:
+        One record per key moved or dropped; empty when the file is untouched.
+
+    Raises:
+        ValueError: If the file is not a YAML mapping.
+        yaml.YAMLError: If the file is not valid YAML.
+    """
+    loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{config_path} is not a YAML mapping")
+    migrated, records = migrate_relocated_handler_keys(loaded)
+    if not records:
+        return records
+    text = yaml.safe_dump(migrated, sort_keys=False, default_flow_style=False)
+    temp = config_path.with_name(f".{config_path.name}.relocate")
+    temp.write_text(text, encoding="utf-8")
+    temp.chmod(config_path.stat().st_mode & 0o7777)
+    temp.replace(config_path)
+    return records
+
+
+def main(argv: list[str]) -> int:
+    """Command-line entry point: relocate the keys in the named config file."""
+    if len(argv) != 1:
+        print("usage: python -m claude_code_hooks_daemon.install.handler_key_audit <config>")
+        return 2
+    for record in relocate_handler_keys_in_file(Path(argv[0])):
+        print(record.summary)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

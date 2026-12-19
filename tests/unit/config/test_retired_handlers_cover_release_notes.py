@@ -24,19 +24,40 @@ _HANDLER_WORD = re.compile(r"handler|segment", re.IGNORECASE)
 _BACKTICKED = re.compile(r"`([a-z][a-z0-9_]+)`")
 
 
+_HEADING = re.compile(r"^#{2,4} ")
+_REMOVED_HEADING = re.compile(r"^### Removed\b")
+_BULLET = re.compile(r"^\s*[-*] ")
+
+#: Backticked names in a removal bullet that are not handler config keys.
+_NOT_HANDLER_KEYS = {
+    "command_redirection": "a handler OPTION removed in v3.0.0, not a handler",
+}
+
+
 def _names_released_as_removed() -> dict[str, str]:
-    """Backticked names in removal bullet headlines, mapped to where they were read."""
+    """Names the release notes announce as removed handlers, mapped to where they were read.
+
+    Two shapes count: a bullet whose headline says a handler or segment was
+    removed or retired, and any handler-related bullet under a ``### Removed``
+    heading (its lead is not always bold or worded the same way).
+    """
     live = {ref.config_key for ref in iter_builtin_handler_classes()}
     found: dict[str, str] = {}
     for notes in sorted(RELEASES_DIR.glob("v*.md")):
+        in_removed = False
         for number, line in enumerate(notes.read_text(encoding="utf-8").splitlines(), start=1):
+            if _HEADING.match(line):
+                in_removed = bool(_REMOVED_HEADING.match(line))
             head = _BULLET_HEAD.match(line)
-            if not head or not _REMOVAL.search(head.group(1)):
+            headline_says_removed = bool(
+                head and _REMOVAL.search(head.group(1)) and _HANDLER_WORD.search(head.group(1))
+            )
+            under_removed = in_removed and bool(_BULLET.match(line) and _HANDLER_WORD.search(line))
+            if not (headline_says_removed or under_removed):
                 continue
-            if not _HANDLER_WORD.search(head.group(1)):
-                continue
-            for name in _BACKTICKED.findall(head.group(1)):
-                if name not in live:
+            searched = line if under_removed else (head.group(1) if head else "")
+            for name in _BACKTICKED.findall(searched):
+                if "_" in name and name not in live and name not in _NOT_HANDLER_KEYS:
                     found.setdefault(name, f"{notes.name}:{number}")
     return found
 
@@ -44,7 +65,9 @@ def _names_released_as_removed() -> dict[str, str]:
 def test_the_release_notes_scan_finds_the_known_removals() -> None:
     names = _names_released_as_removed()
 
-    assert "thinking_mode" in names, "the scan no longer understands the notes' format"
+    assert {"thinking_mode", "workflow_state_pre_compact", "workflow_state_restoration"} <= set(
+        names
+    ), "the scan no longer understands the notes' format"
 
 
 def test_every_handler_the_release_notes_remove_is_retired() -> None:

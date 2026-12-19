@@ -1658,6 +1658,14 @@ RETIRED_HANDLERS: dict[str, str] = {
     # user to know why. Surfaced by the manifest/registry guard added in
     # Plan 00237, not by hand: each was already documented as removed in a
     # config-changes manifest, and only the registry half was missing.
+    "workflow_state_pre_compact": (
+        "removed in v3.17.0 — the workflow-state-across-compaction subsystem "
+        "was removed. Safe to delete this key from your config."
+    ),
+    "workflow_state_restoration": (
+        "removed in v3.17.0 — the workflow-state-across-compaction subsystem "
+        "was removed. Safe to delete this key from your config."
+    ),
     "thinking_mode": (
         "removed in v3.31.0 — the status-line segment always showed the same "
         "On state, because the daemon enforces always-thinking elsewhere. "

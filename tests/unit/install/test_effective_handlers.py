@@ -120,6 +120,13 @@ class TestHandlersAddedAfterTheFromVersion:
 
         assert keys == {"lsp_enforcement", "daemon_stats"}
 
+    def test_a_two_part_from_version_compares_like_its_zero_patch_release(self) -> None:
+        short = _keys(effective_handler_changes(_minimal(), "3.67", "3.80.5"))
+        full = _keys(effective_handler_changes(_minimal(), "3.67.0", "3.80.5"))
+
+        assert "subagent_full_qa_blocker" in short
+        assert short == full
+
     def test_a_handler_is_restored_from_the_release_that_added_it(self) -> None:
         before = _keys(effective_handler_changes(_minimal(), "3.66.9", "3.80.5"))
         at = _keys(effective_handler_changes(_minimal(), "3.67.0", "3.80.5"))

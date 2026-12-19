@@ -96,7 +96,10 @@ class HandlerChange:
 
 def _version(version: str) -> tuple[int, ...]:
     """Parse a release or branch-install version, ignoring a ``+build`` suffix."""
-    return parse_version_tuple(version.split("+", 1)[0])
+    parsed = parse_version_tuple(version.split("+", 1)[0])
+    # (3, 67) < (3, 67, 0) in Python, so a short version is padded to
+    # major.minor.patch before it is compared with the recorded releases.
+    return parsed + (0,) * (len(_ABSENT_BLOCK_DEFERS_SINCE) - len(parsed))
 
 
 def _absent_block_defers_to_default(version: str) -> bool:
