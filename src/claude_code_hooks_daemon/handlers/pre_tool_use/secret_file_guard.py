@@ -335,6 +335,11 @@ _GAVE_UP_CAUSE: Final[str] = (
     "heredoc, `*`, `?` and `[` count as glob characters wherever they appear, code "
     "included: write the program to a file and run the file."
 )
+#: Advisory text for a link-following read whose link walk stopped (GitHub #952).
+_STOPPED_WALK_REASON: Final[str] = (
+    "what lies behind the links below a recursive read's root, because {why} before "
+    "every link was judged (a slow evaluation, or a project too large to walk in time)"
+)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
     "index of protected files is not available yet (the daemon has just started, or the "
@@ -2423,13 +2428,23 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if index is None:
             return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE)
         judging = time.monotonic()
-        reached = recursive_search.protected_reached(reads, index, is_exempt=self._is_encrypted)
+        stopped: list[str] = []
+        reached = recursive_search.protected_reached(
+            reads, index, is_exempt=self._is_encrypted, on_stopped=stopped.append
+        )
         if reached is None:
             # Finding the reads and judging them (not loading the index) share one deadline:
             # a clean verdict reached only after it passed is not trusted.
             elapsed = searched + time.monotonic() - judging
             if elapsed > recursive_search.EVALUATION_DEADLINE_SECONDS:
                 raise TimeoutError(_TOO_SLOW_TOKEN)
+            if stopped:
+                # The guard warns, never fails closed, on what it could not judge (#952).
+                return (
+                    _NOT_JUDGED_PATTERN,
+                    _STOPPED_WALK_REASON.format(why=stopped[0]),
+                    _ADVISORY_ROUTE,
+                )
             return None
         return (reached[0], reached[1], _SEARCH_ROUTE)
 

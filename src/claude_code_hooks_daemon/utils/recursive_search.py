@@ -729,13 +729,19 @@ def _at_or_below(path: str, place: str) -> bool:
 
 @fails_closed
 def protected_reached(
-    reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
+    reads: Sequence[Read],
+    index: ProtectedFileIndex,
+    *,
+    is_exempt: ExemptHook | None = None,
+    on_stopped: Callable[[str], None] | None = None,
 ) -> tuple[str, str] | None:
     """``(pattern, searched root)`` when one of ``reads`` reaches a protected file in ``index``.
 
     ``is_exempt`` skips a protected file the caller confirmed safe to read. A read
     that follows links is also judged on what lies behind each link below its root
-    (Plan 00613: a worktree's seeded links into the main checkout). A raise while
+    (Plan 00613: a worktree's seeded links into the main checkout). A link walk that
+    stops before judging every link is handed to ``on_stopped`` and the other reads
+    are still judged (GitHub #952); with no ``on_stopped`` it fails closed. A raise while
     judging (a root holding a NUL byte) is a :class:`ResolutionFailedError`, which
     every caller denies: a read that could not be judged is never allowed.
     """
@@ -753,7 +759,9 @@ def protected_reached(
         if read.follows is LinkFollow.NONE:
             continue
         root = _glob_literal_directory(read.root) if read.glob else read.root
-        hit = reached_through_links(root, read.follows, index, is_exempt=is_exempt)
+        hit = reached_through_links(
+            root, read.follows, index, is_exempt=is_exempt, on_stopped=on_stopped
+        )
         if hit is not None:
             return hit, root
     return None

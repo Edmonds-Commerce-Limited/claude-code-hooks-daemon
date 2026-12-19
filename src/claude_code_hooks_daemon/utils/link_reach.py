@@ -18,10 +18,11 @@ target as a read of the target itself would be judged:
 
 The links come from the verified in-memory link index (Plan 00623) when the
 root lies in the project and the index is complete, and otherwise from a
-bounded walk that does not follow links. Fail closed: a walk past its caps or
-deadline, more links than :data:`LINK_CAP`, a link whose target cannot be
-stat-ed, or a project with no link index for a root above it each answer the
-first protected pattern, so the caller denies.
+bounded walk that does not follow links. A walk past its caps or deadline, more
+links than :data:`LINK_CAP`, a link whose target cannot be stat-ed, or a project
+with no link index for a root above it stop the judgement: a caller that passes
+``on_stopped`` is told why (and can warn); any other caller gets the first
+protected pattern, so it denies.
 """
 
 from __future__ import annotations
@@ -183,22 +184,33 @@ def reached_through_links(
     index: ProtectedFileIndex,
     *,
     is_exempt: Callable[[str], bool] | None = None,
+    on_stopped: Callable[[str], None] | None = None,
 ) -> str | None:
     """The protected pattern a read of ``root`` that follows ``follow`` links reaches, else None.
 
     Only what lies BEHIND a link is judged here: what ``root`` lexically holds is
-    :meth:`ProtectedFileIndex.find_under`'s answer.
+    :meth:`ProtectedFileIndex.find_under`'s answer. A root that is not a directory
+    (a copier's file operand, a missing path, a link to a file) holds no link below
+    it and is never walked (GitHub #952: a slow evaluation's spent deadline denied a
+    plain ``cp``). A walk that stops before judging every link is handed to
+    ``on_stopped`` with why, and answers None; with no ``on_stopped`` it fails closed
+    on the first protected pattern.
     """
     if follow is LinkFollow.NONE or not index.patterns:
         return None
-    fail_closed = index.patterns[0]
+    if not Path(root).is_dir():
+        return None
     deadline = deadline_within(DEADLINE_SECONDS)
     links = _Links(index.project_root, deadline)
     try:
         return _judge(root, follow, index, links, is_exempt, deadline)
     except _Stopped as stopped:
+        if on_stopped is not None:
+            logger.info("link-following read not judged in full: %s (reported)", stopped)
+            on_stopped(str(stopped))
+            return None
         logger.debug("link-following read not judged in full: %s (fail closed)", stopped)
-        return fail_closed
+        return index.patterns[0]
 
 
 def _judge(
