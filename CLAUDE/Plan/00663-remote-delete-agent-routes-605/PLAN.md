@@ -109,9 +109,9 @@ Scope, as the hooks-daemon coordinator set it:
 
 - It never covers a branch with unmerged work that no independent vote has judged. The coordinator's approval replaces the human's word, never the merged proof or the three-vote route (Plan 00637).
 
-- [ ] ⬜ **Task 6.1** (built under #937 by the dc seat as a standalone fix; not rebuilt here): Tests first for #937. A verified human reply that clearly agrees ("yes", "approved", "go ahead") to a questions-room thread whose headline names the exact branch and the exact tip SHA is accepted. These are refused: a headline naming another branch or another tip; a reply that does not clearly agree; a reply by anyone but a declared human; an answer teamchat cannot verify. The exact `delete <branch>` reply keeps working.
+- [ ] ⬜ **Task 6.1** (being built under #937 by the dc seat as a standalone fix; rebuild here only if that fix does not land): Tests first for #937. A verified human reply that clearly agrees ("yes", "approved", "go ahead") to a questions-room thread whose headline names the exact branch and the exact tip SHA is accepted. These are refused: a headline naming another branch or another tip; a reply that does not clearly agree; a reply by anyone but a declared human; an answer teamchat cannot verify. The exact `delete <branch>` reply keeps working.
 
-- [ ] ⬜ **Task 6.2** (built under #937 by the dc seat; this phase only checks it landed): Change `_thread_tip` and its caller to take the branch and tip from the headline (the coordinator's words) and the agreement from the human's verified reply, using the superset-tolerant verify parse from #906.
+- [ ] ⬜ **Task 6.2** (being built under #937 by the dc seat; this phase checks it landed): Change `_thread_tip` and its caller to take the branch and tip from the headline (the coordinator's words) and the agreement from the human's verified reply, using the superset-tolerant verify parse from #906.
 
 - [ ] ⬜ **Task 6.3**: Tests first for the coordinator route. With the config key off, nothing changes. With it on, a removal is allowed on a verified coordinator-role answer naming the branch, the tip and a reason only when the branch is:
 
