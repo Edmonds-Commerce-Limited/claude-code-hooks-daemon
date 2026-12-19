@@ -1,0 +1,61 @@
+# Issue #843: a session holding a teamchat seat can no longer open a dialog
+# nobody watches. Two new handlers and one new option, all on by default.
+version: "3.80.6"
+date: "2026-12-19"
+
+breaking: false
+
+config_changes:
+  added:
+    - key: handlers.pre_tool_use.seat_terminal_wait_guard
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (issue #843). In a session holding a teamchat seat, EnterPlanMode
+        is denied (R-SEAT-PLAN-MODE) with the route that reaches a human
+        without blocking: teamchat ask-human for a coordinator seat, teamchat
+        say --to-coordinator for a worker seat. ExitPlanMode stays allowed.
+        Silent in a session with no team seat.
+      migration_note: >-
+        Nothing to do. Set enabled to false only if a seat's terminal is
+        watched by a person who answers plan-mode dialogs.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            seat_terminal_wait_guard:
+              enabled: true
+              priority: 21
+    - key: handlers.permission_request.seat_permission_prompt_guard
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (issue #843). In a session holding a teamchat seat, every
+        permission prompt is denied (R-SEAT-PERMISSION-PROMPT) with the same
+        bus route, so the seat never waits on a terminal nobody watches. Runs
+        after auto_approve_reads. Silent in a session with no team seat.
+      migration_note: >-
+        Nothing to do. Set enabled to false only if a seat's terminal is
+        watched by a person who answers permission prompts.
+      example_yaml: |
+        handlers:
+          permission_request:
+            seat_permission_prompt_guard:
+              enabled: true
+              priority: 20
+    - key: handlers.pre_tool_use.ask_user_question_blocker.options.deny_while_seat_connected
+      recommended: true
+      dormant: false
+      description: >-
+        NEW (issue #843). Default true: while a teamchat seat is connected,
+        AskUserQuestion is denied in every ask_user_question_blocker mode, a
+        justified ASKING BECAUSE: question included (R-SEAT-ASK-QUESTION).
+        Set false to keep the mode's normal rules for a seat.
+      migration_note: >-
+        Nothing to do. Leave it on unless a seat's terminal is watched by a
+        person who answers questions there.
+      example_yaml: |
+        handlers:
+          pre_tool_use:
+            ask_user_question_blocker:
+              options:
+                deny_while_seat_connected: true

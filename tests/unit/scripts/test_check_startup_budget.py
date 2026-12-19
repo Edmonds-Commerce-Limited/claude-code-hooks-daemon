@@ -345,6 +345,69 @@ class TestMainRefusals:
         assert "too loaded" not in capsys.readouterr().err
 
 
+class TestMainBaselineCleanup:
+    """A baseline checkout that cannot be removed is a measurement failure (exit 2).
+
+    The removal runs when the checkout's context exits, after the measurement
+    itself, so a failure there must still reach ``main``'s own exit code and never
+    escape as a traceback, whose exit code 1 is the documented "slower" verdict.
+    """
+
+    def _stub_run(
+        self,
+        mod: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        gate_raises: bool,
+    ) -> list[str]:
+        import contextlib
+
+        @contextlib.contextmanager
+        def leaky_checkout(label: str) -> Any:
+            source = tmp_path / "baseline-src"
+            source.mkdir(exist_ok=True)
+            yield source
+            raise mod.MeasurementError("could not remove the baseline worktree /x: refused")
+
+        def fake_gate(*args: object, **kwargs: object) -> tuple[int, str]:
+            if gate_raises:
+                raise mod.MeasurementError("the probe died")
+            return 0, "startup-budget: PASS"
+
+        monkeypatch.setattr(mod, "load_per_core", lambda: 0.1)
+        monkeypatch.setattr(mod, "resolve_baseline_ref", lambda repo, ref: "v0.0.1")
+        monkeypatch.setattr(mod, "baseline_checkout", leaky_checkout)
+        monkeypatch.setattr(mod, "make_project", lambda path, config: path)
+        monkeypatch.setattr(mod, "_measure", lambda python, project, source: lambda: 0.1)
+        monkeypatch.setattr(mod, "gate", fake_gate)
+        return ["--budget-file", str(_write_budget(tmp_path / "b.json"))]
+
+    def test_a_removal_failure_after_a_pass_exits_2(
+        self,
+        mod: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        argv = self._stub_run(mod, tmp_path, monkeypatch, gate_raises=False)
+        assert mod.main(argv) == mod.EXIT_MEASUREMENT_FAILED
+        captured = capsys.readouterr()
+        assert "MEASUREMENT FAILED" in captured.err
+        assert "could not remove the baseline worktree" in captured.err
+
+    def test_a_removal_failure_after_a_failed_measurement_exits_2(
+        self,
+        mod: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        argv = self._stub_run(mod, tmp_path, monkeypatch, gate_raises=True)
+        assert mod.main(argv) == mod.EXIT_MEASUREMENT_FAILED
+        assert "MEASUREMENT FAILED" in capsys.readouterr().err
+
+
 def _git(repo: Path, *args: str) -> str:
     env = {
         **os.environ,

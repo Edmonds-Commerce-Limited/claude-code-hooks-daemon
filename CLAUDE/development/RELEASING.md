@@ -515,7 +515,7 @@ Two non-negotiable rules close that gap:
 
    **A finding is set aside only with a test that shows it harmless.** "That
    cannot happen here" is a claim, and a claim is what the review was asked to
-   check. v3.80.6's #861 fix shipped a reviewer finding (an unreadable process
+   check. The #861 fix shipped a reviewer finding (an unreadable process
    would make the scratch verdict unknown) set aside on argument alone; the
    pull request's CI, on a runner that lists processes it cannot read, then
    failed 17 tests on exactly that path. Write the test that drives the

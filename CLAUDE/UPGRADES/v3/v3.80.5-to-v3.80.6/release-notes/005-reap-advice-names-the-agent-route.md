@@ -1,4 +1,4 @@
-# Callout: worktree-reap names the agent route and judges a removal's loss by the guard's rule
+# Callout: worktree-reap names the agent route, and no removal advice asks for a human
 
 **Plan**: none (GitHub #862)
 **Audience**: operators

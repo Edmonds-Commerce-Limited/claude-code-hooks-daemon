@@ -320,7 +320,7 @@ class ConfigTemplate:
             "    host_seat_lane_guard: {enabled: true, priority: 21, options: {mode: advise}}  "
             "# A teamchat seat with duty host runs no test/build/lint/QA command\n"
             "    seat_terminal_wait_guard: {enabled: true, priority: 21}  "
-            "# A teamchat seat opens no plan-mode dialog (EnterPlanMode/ExitPlanMode): nobody watches its terminal\n"
+            "# A teamchat seat opens no plan-mode dialog (EnterPlanMode; ExitPlanMode allowed): nobody watches its terminal\n"
             "\n"
             "    # CODE QUALITY HANDLERS (Priority 25-35)\n"
             "    qa_suppression: {enabled: true, priority: 30}  # Unified multi-language QA suppression blocker (11 languages)\n"
