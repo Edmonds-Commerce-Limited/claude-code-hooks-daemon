@@ -221,3 +221,24 @@ iterations each:
 | Empty state file exists | 269 µs per tool call                           |
 
 That is negligible next to the cost of dispatching a hook.
+
+## Second re-check of 3ae25789f
+
+VERDICT: APPROVED
+
+**I1 (fixed).** I re-ran `probe_rm_doubt2.py` against the worktree code. `rm -rf build-$VERSION` and
+`rm -rf "out_${NAME}"` are now allowed. The other seven commands keep their earlier verdicts.
+
+An extra probe checked commands that can match a worktree at `lane` directly under the repository root:
+
+| Command                 | Verdict  | Why |
+| ----------------------- | -------- | --- |
+| `rm -rf lan$X`          | deny     | The stem can match the worktree |
+| `rm -rf l$(echo a)ne`   | deny     | The stem can match the worktree |
+| `rm -rf build-$V`       | allow    | No worktree matches `build-*` |
+| `rm -rf "${P}ane"`      | advisory | A leading variable, as designed |
+
+Targeted tests: `tests/unit/core/test_rm_worktree_targets.py` and
+`tests/unit/handlers/pre_tool_use/test_destructive_git_rm_worktree.py` give 149 passed.
+
+No open findings remain.
