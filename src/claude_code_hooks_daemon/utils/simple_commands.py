@@ -355,6 +355,15 @@ def _verb_index(words: list[str], known: frozenset[str]) -> int:
     return index
 
 
+def command_verb_index(words: list[str], known: frozenset[str]) -> int:
+    """Where, among ``words``, the command behind any leading wrappers sits.
+
+    The wrapper reading :func:`simple_commands` uses, for a caller that already holds the
+    words of one command (``sudo rm -rf x`` is 1, ``timeout 5 rm x`` is 2).
+    """
+    return _verb_index(words, known)
+
+
 def simple_commands(command: str, *, known_verbs: frozenset[str]) -> list[SimpleCommand]:
     """Every simple command ``command`` runs.
 
