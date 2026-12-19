@@ -7923,8 +7923,13 @@ def cmd_branch_park(args: argparse.Namespace) -> int:
         # (a pushed trailer commit): an unpushed unpark would leave the remote parked.
         # Any other clear follows branches.park.push, so it never publishes work the
         # agent chose not to push.
+        # The remote checked is the one the push goes to (branch.<name>.pushRemote,
+        # remote.pushDefault), not branches.remote: a park pushed to a fork is held there.
+        push_target = resolve_push_target(repo, args.name, branches.remote)[0]
         default_push = branches.park.push or (
-            args.clear and remote_holds_tip(repo, args.name, branches.remote)
+            args.clear
+            and push_target is not None
+            and remote_holds_tip(repo, args.name, push_target)
         )
         push = default_push if args.push is None else args.push
         result = park_branch(

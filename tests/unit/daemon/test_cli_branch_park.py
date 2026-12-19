@@ -123,6 +123,25 @@ def test_a_plain_clear_of_a_pushed_trailer_park_unparks_the_remote_too(
     assert _git(project, "ls-remote", "--heads", "origin", "work").split()[0] == local
 
 
+def test_a_plain_clear_unparks_the_push_remote_the_park_went_to(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Confirming review: with branch.<name>.pushRemote set, the park was pushed there,
+    so the clear must check (and push to) that remote, not branches.remote."""
+    fork = tmp_path / "fork.git"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(fork)], check=True, timeout=git_setup_timeout()
+    )
+    _git(project, "remote", "add", "fork", str(fork))
+    _git(project, "config", "branch.work.pushRemote", "fork")
+    _git(project, "push", "-q", "fork", "work")
+    assert _run(project, "work", "--reason", "waiting", *_COMMIT_AND_PUSH) == 0
+    assert _run(project, "work", "--clear") == 0
+    local = _git(project, "rev-parse", "work")
+    assert "Unparked:" in _git(project, "log", "-1", "--format=%B", "work")
+    assert _git(project, "ls-remote", "--heads", "fork", "work").split()[0] == local
+
+
 def test_a_plain_clear_never_pushes_a_park_that_was_not_pushed(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
