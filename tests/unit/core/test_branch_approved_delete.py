@@ -354,6 +354,54 @@ def test_a_yes_in_a_thread_whose_headline_names_no_branch_says_what_to_ask(clone
     assert "refs/heads/pub" in _heads(clone)
 
 
+@pytest.mark.parametrize(
+    "headline",
+    [
+        "Keep origin/pub at {tip}?",
+        "origin/pub at {tip}: delete it, or park it?",
+        "Is origin/pub at {tip} still needed?",
+        "Delete origin/pub at {tip} or park it?",
+        "Do not delete origin/pub at {tip}?",
+        "Remove origin/pub ({tip})",
+    ],
+)
+def test_a_yes_counts_only_under_the_canonical_delete_headline(
+    clone: Path, tip: str, headline: str
+) -> None:
+    """A bare yes has no verb, so the headline must be exactly the delete question (.2)."""
+    with pytest.raises(ApprovalRefusedError) as refused:
+        _run(clone, _thread_line(headline.format(tip=tip), reply="yes"))
+    assert "Delete origin/pub at <40-hex tip>" in str(refused.value)
+    assert "refs/heads/pub" in _heads(clone)
+
+
+@pytest.mark.parametrize(
+    "headline",
+    ["Delete origin/pub at {tip}", "delete origin/pub at {tip}?", "Delete origin/pub at {tip}."],
+)
+def test_a_yes_under_the_canonical_headline_deletes(clone: Path, tip: str, headline: str) -> None:
+    _run(clone, _thread_line(headline.format(tip=tip), reply="yes"))
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_delete_branch_reply_still_works_under_a_free_form_headline(clone: Path, tip: str) -> None:
+    """The ``delete <branch>`` reply carries its own verb, so any binding headline serves."""
+    _run(clone, _thread_line(f"Remove origin/pub ({tip})?", reply="delete pub"))
+    assert "refs/heads/pub" not in _heads(clone)
+
+
+def test_a_yes_given_after_a_retitle_binds_only_the_first_headline(clone: Path, tip: str) -> None:
+    """Residual: verify returns the headline as first asked (A), never a retitle (B).
+
+    A yes given to a thread retitled to name ``keeper`` is read against the first
+    headline naming ``pub``, so it can never delete ``keeper``.
+    """
+    first = _headline(tip)
+    with pytest.raises(ApprovalRefusedError, match="origin/pub"):
+        _run(clone, _thread_line(first, reply="yes"), name="keeper")
+    assert "refs/heads/keeper" in _heads(clone)
+
+
 def test_a_yes_in_another_branchs_thread_is_refused_naming_both(clone: Path, tip: str) -> None:
     with pytest.raises(ApprovalRefusedError) as refused:
         _run(clone, _thread_line(_headline(tip, "origin/keeper"), reply="yes"))

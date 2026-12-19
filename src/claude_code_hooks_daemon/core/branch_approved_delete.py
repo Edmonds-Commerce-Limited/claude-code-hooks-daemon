@@ -69,6 +69,10 @@ _TOKEN_EDGE: Final[str] = ".,;:!?()[]'\"`"
 #: Replies that agree to the act a thread headline names (#937). A closed list, compared
 #: whole after trimming and case-folding: any other wording, qualified or not, is refused.
 AGREEMENT_REPLIES: Final[tuple[str, ...]] = ("yes", "approve", "approved", "go ahead")
+#: The only headline an agreement reply approves: the delete question, nothing around it.
+_CANONICAL_HEADLINE: Final[re.Pattern[str]] = re.compile(
+    r"(?i:delete) [A-Za-z0-9._+@-]+/[A-Za-z0-9._/+@-]+ at [0-9a-fA-F]{40}[?.]?"
+)
 
 #: ``cite -> the bus's answer about that line``. Must never raise.
 ReadLine = Callable[[ApprovalCite], "VerifiedLine | VerifyFailure"]
@@ -216,10 +220,20 @@ def _thread_tip(answer: VerifiedLine, remote: str, name: str) -> str:
             f"the thread headline names `{headline_remote}/{headline_name}`, "
             f"not `{remote}/{name}`"
         )
+    if answer.reply_digest == reply_digest_of(f"delete {name}"):
+        return tip
     accepted = (*AGREEMENT_REPLIES, f"delete {name}")
     if answer.reply_digest not in {reply_digest_of(reply) for reply in accepted}:
         allowed = ", ".join(f"`{reply}`" for reply in accepted)
         raise ApprovalRefusedError(f"the reply must be exactly one of {allowed}")
+    # A bare agreement carries no verb of its own, so the headline must be the delete
+    # question itself: "Keep origin/x at <tip>?" answered "yes" deletes nothing.
+    if not _CANONICAL_HEADLINE.fullmatch(answer.headline.strip()):
+        raise ApprovalRefusedError(
+            f"a `yes`-style reply approves only a thread headed exactly "
+            f"`Delete {remote}/{name} at <40-hex tip>`; teamchat verify returns "
+            f"{answer.headline!r}. Reply `delete {name}`, or ask a new question in that form"
+        )
     return tip
 
 

@@ -16126,9 +16126,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="EVENT_ID",
         help="With --remote-only: the questions-room line ($id) in which a declared human "
-        "of --approval-team replied `delete <branch>`, `yes`, `approve`, `approved` or `go "
-        "ahead` to a thread whose headline (as teamchat verify returns it) names the "
-        "remote, the branch and the full 40-hex tip (or posted `approve-delete <remote> "
+        "of --approval-team replied `delete <branch>` to a thread whose headline (as "
+        "teamchat verify returns it) names the remote, the branch and the full 40-hex tip, "
+        "or `yes`/`approve`/`approved`/`go ahead` to one headed exactly `Delete "
+        "<remote>/<branch> at <40-hex tip>` (or posted `approve-delete <remote> "
         "<branch> <40-hex tip>`). Deletes that one unmerged published "
         "branch at exactly that tip, once, under a lease on that tip; no "
         "backup ref is made",
