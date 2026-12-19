@@ -56,14 +56,14 @@ _DELETES = [
     'gh api --hostname github.com "$EP"',
     'gh api --hostname github.com repos/o/r/git/refs/heads/x -iX "$M"',
     # Triggers the earlier doubt path had.
-    "gh api -X POST repos/o/r/branches/main/rename -f new_name=x; echo \"it's\"",
-    "gh api -X PATCH repos/o/r/git/refs/heads/x -F force=true; echo \"it's\"",
+    'gh api -X POST repos/o/r/branches/main/rename -f new_name=x; echo "it\'s"',
+    'gh api -X PATCH repos/o/r/git/refs/heads/x -F force=true; echo "it\'s"',
 ]
 
 _ALIAS_DELETES = [
     "gh mm 5",
     "gh rr",
-    "echo \"it's\"; gh mm 5",
+    'echo "it\'s"; gh mm 5',
 ]
 
 
