@@ -211,6 +211,37 @@ class TestRefusesWhatIsNotProvenDisposable:
         assert busy.exists()
         assert "in use" in _line(result, "busy")
 
+    def test_another_process_working_in_the_session_directory_holds_its_entries(
+        self, gp: GitProject
+    ) -> None:
+        # A process whose cwd is the session directory may be writing ``out/`` by relative path.
+        out = _own(gp, "out/a.log")
+        result = _retire(gp, "out", cwds={4242: gp.tree.root / _SESSION})
+        assert result.refused
+        assert out.exists()
+        assert "in use" in _line(result, "out")
+
+    def test_only_this_process_is_not_held_against_its_own_session_directory(
+        self, gp: GitProject
+    ) -> None:
+        out = _own(gp, "out/a.log")
+        result = _retire(gp, "out", cwds={os.getpid(): gp.tree.root / _SESSION})
+        assert not result.refused
+        assert not out.exists()
+
+    def test_a_relative_path_is_read_from_the_injected_cwd(self, gp: GitProject) -> None:
+        path = _own(gp, "done.log")
+        assert Path.cwd() != gp.tree.root / _SESSION
+        result = retire_entries(
+            gp.project,
+            gp.tree.root / _SESSION,
+            ["./done.log"],
+            process_cwds=lambda: {1: Path("/elsewhere")},
+            cwd=gp.tree.root / _SESSION,
+        )
+        assert not result.refused
+        assert not path.exists()
+
     def test_an_entry_in_use_by_a_recorded_background_command(self, gp: GitProject) -> None:
         busy = _own(gp, "busy/a.log")
         record = {"command": f"tail -f {busy.parent}/a.log", "pid": os.getpid()}

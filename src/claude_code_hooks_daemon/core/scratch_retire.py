@@ -89,10 +89,10 @@ def _refusal_line(entry: str, reason: str) -> RetireLine:
     return RetireLine(entry, False, f"refused: {reason}")
 
 
-def _entry_name(argument: str, session_dir: Path) -> tuple[str, str]:
+def _entry_name(argument: str, session_dir: Path, cwd: Path) -> tuple[str, str]:
     """``(name, "")`` when ``argument`` names an entry directly inside ``session_dir``, else ``("", why)``.
 
-    A bare name is relative to the session directory. A path is checked by where its parent
+    A bare name is relative to the session directory. A path (relative to ``cwd``) is checked by where its parent
     really is, so another session's directory, the scratch root and a link that leads out are
     all "not directly inside". ``..`` is refused outright.
     """
@@ -103,7 +103,7 @@ def _entry_name(argument: str, session_dir: Path) -> tuple[str, str]:
     name = argument
     if "/" in argument:
         # ``..`` is already refused, so joining is the whole normalisation; no link is followed.
-        path = Path.cwd() / argument
+        path = cwd / argument
         if path.parent.resolve() != session_dir:
             return "", "not directly inside this session's own scratch directory"
         name = path.name
@@ -249,6 +249,7 @@ def retire_entries(
     budget_clock: Callable[[], float] = time.monotonic,
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
     git_runner: Callable[..., Any] | None = None,
+    cwd: Path | None = None,
 ) -> RetireResult:
     """Retire the named entries of ``session_dir``, the caller's own; one line per entry.
 
@@ -265,6 +266,7 @@ def retire_entries(
         budget_clock: Monotonic clock for the walk budget (tests).
         process_cwds: Replaces the process-table read (tests).
         git_runner: Replaces the git runner (tests).
+        cwd: What a relative path argument is relative to; the process's directory when None.
 
     Returns:
         The line for each entry: retired (or "would retire"), or refused with its reason.
@@ -274,10 +276,11 @@ def retire_entries(
     if problem:
         return RetireResult(tuple(_refusal_line(each, problem) for each in names))
     session = session_dir.resolve()
+    base = Path.cwd() if cwd is None else cwd
     outcome: dict[str, RetireLine] = {}
     candidates: dict[str, str] = {}
     for argument in names:
-        name, why = _entry_name(argument, session)
+        name, why = _entry_name(argument, session, base)
         why = why or _lstat_problem(session, name)
         if why:
             outcome[argument] = _refusal_line(argument, why)

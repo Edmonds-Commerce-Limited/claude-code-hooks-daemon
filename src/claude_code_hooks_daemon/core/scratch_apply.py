@@ -93,8 +93,9 @@ class ScratchSources:
     #: (issue #617). Only the apply core records the next start. None: start at the beginning.
     walk_cursor: Any = None
     #: ``scratch retire``: judge the caller's own session directory's entries now. The
-    #: minimum age and the session directory's LIVE holds are dropped; an entry's own
-    #: liveness and every other rung of the verdict still apply.
+    #: minimum age is dropped and the retiring process's own pid no longer holds the
+    #: session directory; every other process, an entry's own liveness and every other
+    #: rung of the verdict still apply.
     retiring: bool = False
 
     def with_shared_reading(self) -> ScratchSources:
@@ -253,7 +254,7 @@ class ScratchSources:
             evacuating=self.evacuating,
             resume_from=resume_from,
             progress=self.progress,
-            ignore_container_live=self.retiring,
+            ignore_pids=frozenset({os.getpid()}) if self.retiring else frozenset(),
         )
 
 

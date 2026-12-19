@@ -7682,9 +7682,10 @@ def cmd_scratch_retire(
     env = os.environ if environ is None else environ
     session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
     repo = get_project_path(getattr(args, "project_root", None))
+    here = Path.cwd() if cwd is None else cwd
     try:
         check_session_id(session_id)
-        checkout, main = _scratch_checkout(repo, Path.cwd() if cwd is None else cwd)
+        checkout, main = _scratch_checkout(repo, here)
         session_dir = find_session_dir(checkout / "untracked" / "scratch", session_id)
     except (SessionError, ValueError) as exc:
         print(f"scratch retire: refused: {exc}", file=sys.stderr)
@@ -7699,6 +7700,7 @@ def cmd_scratch_retire(
         dry_run=args.dry_run,
         store_checkout=main,
         process_cwds=process_cwds,
+        cwd=here,
     )
     for line in result.lines:
         print(f"{line.entry}: {line.text}")
