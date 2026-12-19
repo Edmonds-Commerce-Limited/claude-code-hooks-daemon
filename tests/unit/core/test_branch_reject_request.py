@@ -351,6 +351,27 @@ class TestMeasuredAgainstTheLiveBases:
             "refs/remotes/origin/release/next",
         )
 
+    @pytest.mark.parametrize("lines", [[], ["release/*"]], ids=["no-lines", "release-lines"])
+    def test_a_branch_that_is_itself_a_line_lists_its_own_work(
+        self, repo: Path, route: RejectRoute, lines: list[str]
+    ) -> None:
+        """Review of #928: release/1 was measured against its own refs and listed nothing."""
+        _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        _git(repo, "switch", "-q", "-c", "release/1", "main")
+        unique = _commit(repo, "release.py", "r\n", "release work")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "update-ref", "refs/remotes/origin/release/1", unique)
+        _fetched, refs = measurement_refs(
+            repo, BranchesConfig(integration_lines=lines), "main", fetch=False
+        )
+        lined = replace(route, also_refs=refs)
+
+        (issued,) = issue_requests(repo, "release/1", lined, reasons=REASONS)
+
+        assert issued.request.inventory.commits == (unique,)
+        assert "`refs/heads/release/1`" not in issued.prompt
+        assert "`refs/remotes/origin/release/1`" not in issued.prompt
+
 
 class TestRequesterReasons:
     """Vote 1 (Plan 00637 Phase 4, D1): the requester says why the branch should go."""

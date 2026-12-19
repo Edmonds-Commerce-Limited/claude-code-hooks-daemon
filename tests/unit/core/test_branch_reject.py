@@ -390,6 +390,43 @@ class TestMeasuredAgainstEveryBase:
 
         assert inventory.commits == (_tip(repo),)
 
+    @pytest.mark.parametrize(
+        "own",
+        [
+            ("refs/heads/release/1",),
+            ("release/1",),
+            ("refs/remotes/origin/release/1",),
+            ("refs/heads/release/1", "refs/remotes/origin/release/1", "refs/remotes/up/release/1"),
+        ],
+        ids=["local-ref", "bare-name", "remote-copy", "every-copy"],
+    )
+    def test_the_branch_under_review_is_never_its_own_base(
+        self, repo: Path, own: tuple[str, ...]
+    ) -> None:
+        """Review of #928: a branch that is itself a line was measured against itself."""
+        _git(repo, "switch", "-q", "-c", "release/1", "main")
+        unique = _commit(repo, "release.py", "r\n", "release work")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "update-ref", "refs/remotes/origin/release/1", unique)
+        _git(repo, "update-ref", "refs/remotes/up/release/1", unique)
+
+        inventory = compute_inventory(repo, "release/1", "main", also=own)
+
+        assert inventory.commits == (unique,)
+        assert inventory.paths == ("release.py",)
+
+    def test_another_line_holding_the_same_tip_still_counts(self, repo: Path) -> None:
+        _git(repo, "switch", "-q", "-c", "release/1", "main")
+        _commit(repo, "release.py", "r\n", "release work")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "branch", "-q", "release/2", "release/1")
+
+        inventory = compute_inventory(
+            repo, "release/1", "main", also=("refs/heads/release/1", "refs/heads/release/2")
+        )
+
+        assert inventory.commits == ()
+
 
 class TestKeepByDefault:
     @pytest.mark.parametrize(
@@ -664,6 +701,31 @@ class TestKeepByDefaultCitations:
         cited = f"commit:{_main_sha(doc_repo)}"
         verdict = self._cited(_issue(doc_repo, store), (cited,))
         assert _problems(doc_repo, store, verdict, config) == []
+
+    @pytest.mark.parametrize(
+        "citation", ["path:docs/guide.md", "commit:feat"], ids=["path", "commit"]
+    )
+    def test_a_citation_only_the_branch_itself_holds_never_clears_it(
+        self, doc_repo: Path, store: RejectStore, config: BranchRejectConfig, citation: str
+    ) -> None:
+        """Review of #928: the branch's own refs are no base, so they hold no citation."""
+        if citation == "commit:feat":
+            citation = f"commit:{_tip(doc_repo, 'feat')}"
+        verdict = self._cited(_issue(doc_repo, store), (citation,))
+
+        found = verdict_problems(
+            verdict,
+            repo=doc_repo,
+            store=store,
+            default_ref="main",
+            now=NOW,
+            consumed=frozenset(),
+            consumed_agents=frozenset(),
+            config=config,
+            also=("refs/heads/feat", "refs/remotes/origin/feat"),
+        )
+
+        assert any("does not resolve on the default branch" in each for each in found)
 
     @pytest.mark.parametrize(
         "citation", ["path:docs/absent.md", "nonsense", "path:", "commit:zzz", "path:-p"]

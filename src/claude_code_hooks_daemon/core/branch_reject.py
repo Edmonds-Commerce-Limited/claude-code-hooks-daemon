@@ -1151,6 +1151,24 @@ def _also_resolved(repo: Path, also: Sequence[str], base: str) -> list[str]:
     return shas
 
 
+def without_subject(refs: Sequence[str], branch: str) -> tuple[str, ...]:
+    """``refs`` less every copy of ``branch`` itself: its bare name, local ref and remote copies.
+
+    A branch that is itself an integration line is among the lines the vote measures
+    against; measured against its own refs it would hold nothing of its own (review of
+    #928). Another ref at the same commit still counts: that line does hold the work.
+    """
+    own = {branch, branch_ref(branch)}
+    return tuple(
+        ref
+        for ref in refs
+        if ref not in own
+        and not (
+            ref.startswith(_REMOTES) and ref.removeprefix(_REMOTES).partition("/")[2] == branch
+        )
+    )
+
+
 def resolved_bases(repo: Path, refs: Sequence[str]) -> tuple[tuple[str, str], ...]:
     """``(ref, sha)`` of each ref in ``refs`` that resolves to a commit, in order."""
     found: list[tuple[str, str]] = []
@@ -1188,7 +1206,7 @@ def compute_inventory(
     base = _resolve(repo, default)
     if not base:
         raise RejectError(f"{default} does not resolve to a commit")
-    bases = [base, *_also_resolved(repo, also, base)]
+    bases = [base, *_also_resolved(repo, without_subject(also, branch), base)]
     unique_sets: list[set[str]] = []
     for each in bases:
         found = branch_safety.cherry_unique_shas(repo, each, tip, timeout=_git_budget())
@@ -1371,6 +1389,9 @@ def _citation_problems(
     verdict: Verdict, repo: Path, default_ref: str, also: Sequence[str] = ()
 ) -> list[str]:
     problems: list[str] = []
+    # A citation is held elsewhere only when a base other than the branch itself holds it.
+    bases = without_subject(also, verdict.branch)
+    where = "the default branch or any measured line" if bases else "the default branch"
     for item in verdict.items:
         if (
             item.kind == KIND_PATH
@@ -1383,9 +1404,9 @@ def _citation_problems(
                 "superseding citation is given"
             )
         problems.extend(
-            f"citation {citation!r} on {item.ref} does not resolve on the default branch"
+            f"citation {citation!r} on {item.ref} does not resolve on {where}"
             for citation in item.superseded_by
-            if not citation_resolves(repo, citation, default_ref, also)
+            if not citation_resolves(repo, citation, default_ref, bases)
         )
     return problems
 
@@ -3107,13 +3128,14 @@ def issue_requests(
     read_ledger_entries(route.ledger_path)
     tip = branch_tip(repo, branch, remote=remote)
     default_sha = _resolve(repo, _full_ref(default_ref))
-    bases = resolved_bases(repo, route.also_refs)
+    also = without_subject(route.also_refs, branch)
+    bases = resolved_bases(repo, also)
     inventory = compute_inventory(
         repo, branch, default_ref, remote=remote, also=tuple(ref for ref, _ in bases)
     )
     current = branch_tip(repo, branch, remote=remote)
     moved = (current, _resolve(repo, _full_ref(default_ref))) != (tip, default_sha)
-    if moved or resolved_bases(repo, route.also_refs) != bases:
+    if moved or resolved_bases(repo, also) != bases:
         raise RejectError("the branch or a base moved while the inventory was computed")
     plan = plan_vote(
         route.store,
