@@ -115,6 +115,17 @@ _GIT_STEERING_VARIABLE: Final[re.Pattern[str]] = re.compile(r"GIT_|HOME|EDITOR|V
 _follow_steering_named: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
     "follow_steering_named", default=True
 )
+# Whether a directory handed to a script or program run counts as read (GitHub #911): set
+# by :func:`search_reads` for a caller that opts in. The script's text is never read, so
+# what it does with the directory is unknown, and the directory is judged as searched.
+_program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
+    "program_operands_read", default=False
+)
+#: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
+_SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
+    r"(?:ba|z|da|k|mk|c|tc|fi|nu)?sh|busybox|(?:python|pypy)[0-9.]*|node(?:js)?|deno|bun"
+    r"|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|lua[0-9.]*|tclsh|Rscript|pwsh|osascript"
+)
 
 TOOL_GREP: Final[str] = "grep"
 TOOL_RG: Final[str] = "rg"
@@ -662,14 +673,27 @@ def _current_evaluation() -> _Evaluation:
 
 
 @fails_closed
-def search_reads(command: str, cwd: str | None) -> list[Read]:
+def search_reads(command: str, cwd: str | None, *, program_operands: bool = False) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
     Relative roots are placed from ``cwd``, moved by any literal ``cd`` that
     precedes the search; with no absolute directory to place them from they are
     left out (the hook always supplies one). A root only the running shell can
     place raises :class:`UncertainReadRootError`.
+
+    With ``program_operands`` every path operand of a script or program run
+    (:func:`_runs_a_program`) is read as a whole tree too (GitHub #911): the script's
+    text is never read, so a directory it is handed may be searched.
     """
+    operands_reset = _program_operands_read.set(program_operands)
+    try:
+        return _operand_bound_search_reads(command, cwd)
+    finally:
+        _program_operands_read.reset(operands_reset)
+
+
+def _operand_bound_search_reads(command: str, cwd: str | None) -> list[Read]:
+    """:func:`search_reads` once the program-operand choice is bound."""
     bases = (cwd,) if cwd is not None and posixpath.isabs(cwd) else ()
     evaluation_reset = _evaluation.set(
         _Evaluation(deadline=deadline_within(EVALUATION_DEADLINE_SECONDS))
@@ -739,23 +763,44 @@ def protected_reached(
     judging (a root holding a NUL byte) is a :class:`ResolutionFailedError`, which
     every caller denies: a read that could not be judged is never allowed.
     """
+    reach = protected_reach(reads, index, is_exempt=is_exempt)
+    return None if reach is None else (reach.pattern, reach.root)
+
+
+@dataclass(frozen=True)
+class Reach:
+    """How a read reached a protected file: the pattern, the searched root, and the route.
+
+    ``through_link`` is True when the file lies behind a link below the root, or the
+    root stepped out of a link to a place the project's index never listed (#927).
+    """
+
+    pattern: str
+    root: str
+    through_link: bool
+
+
+def protected_reach(
+    reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
+) -> Reach | None:
+    """:func:`protected_reached`, saying also whether a link was followed to the file."""
     for read in reads:
         if read.physical and _outside_project(read.root, index):
             # `link/..` stepped out of a link to a place the project's index never listed
             # (a worktree-root daemon, the main checkout): no file there is vouched for.
-            return (index.patterns[0], read.root) if index.patterns else None
+            return Reach(index.patterns[0], read.root, True) if index.patterns else None
         for searched in _directories_read(read, index):
             hit = index.find_under(
                 searched.root, view=searched.view, skip=searched.skip, is_exempt=is_exempt
             )
             if hit is not None:
-                return hit, searched.root
+                return Reach(hit, searched.root, False)
         if read.follows is LinkFollow.NONE:
             continue
         root = _glob_literal_directory(read.root) if read.glob else read.root
         hit = reached_through_links(root, read.follows, index, is_exempt=is_exempt)
         if hit is not None:
-            return hit, root
+            return Reach(hit, root, True)
     return None
 
 
@@ -1889,6 +1934,52 @@ def _segment_state(
     return fed_by, current
 
 
+def _runs_a_program(words: list[str], head: str) -> bool:
+    """Does the command run a script or program whose text the hook never reads (#911)?
+
+    A path-qualified command word (``./x.sh``, ``tools/x``, ``/opt/x``), ``source``/``.``,
+    or an interpreter handed a script file rather than only a ``-c`` body or a module.
+    """
+    if not words:
+        return False
+    if posixpath.sep in words[0] or head in _SOURCING:
+        return True
+    if not _SCRIPT_INTERPRETER.fullmatch(head):
+        return False
+    for word in _before_background(words[1:]):
+        if not word.startswith("-"):
+            return True  # the first operand is the script file
+        if _is_inline_code_option(word, head):
+            return False  # `bash -c BODY`, `python3 -c`, `node -e`: no script file
+    return False
+
+
+#: Interpreter options whose value is program text to run, not a script file.
+_INLINE_CODE_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"-c", "-e", "-E", "-r", "-p", "--eval", "--print", "--command", "-Command"}
+)
+#: Shells take `-c` inside a cluster of short options (`bash -lc`, `sh -ec`).
+_SHELL_HEADS: Final[frozenset[str]] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+#: The background operator; the shell splitter leaves a lone `&` among a segment's words.
+_BACKGROUND: Final[str] = "&"
+
+
+def _is_inline_code_option(word: str, head: str) -> bool:
+    """Is ``word`` an option that hands ``head`` program text rather than a script?
+
+    A shell's only such option is ``-c``, alone or in a cluster (``-lc``); its ``-e``
+    is errexit. Every other interpreter is judged by :data:`_INLINE_CODE_OPTIONS`.
+    """
+    if head in _SHELL_HEADS:
+        return not word.startswith("--") and len(word) > 1 and "c" in word[1:]
+    return word in _INLINE_CODE_OPTIONS
+
+
+def _before_background(words: list[str]) -> list[str]:
+    """``words`` up to an unquoted background ``&``, which ends the command it follows."""
+    return words[: words.index(_BACKGROUND)] if _BACKGROUND in words else words
+
+
 def _segment_reads(
     segment: str,
     piped_in: bool,
@@ -1971,6 +2062,13 @@ def _command_reads(
         for directory in tracker.indeterminate():
             yield Read(directory, view=TreeView.ALL)
     yield from _reads_through_made_links(words, segment, here, tracker)
+    if _program_operands_read.get() and _runs_a_program(words, head):
+        # GitHub #911: the run's operands may be searched by a script no one reads.
+        yield from _reads_from_each(tuple(_path_operands(_before_background(words[1:]))), here)
+    if head in _TAR_COMMANDS:
+        # #933 review: a program tar runs is judged as the command it is.
+        for program in _tar_program_values(words[1:]):
+            yield from _reads(program, here, depth + 1, tracker)
     made = _made_link(words, here, segment)
     if made is not None and made not in tracker.made_links:
         tracker.made_links.append(made)
@@ -2388,9 +2486,10 @@ def _made_link(words: list[str], here: tuple[str, ...], segment: str) -> _MadeLi
     else:
         return None
     destinations = _places(destination_words, here)
-    # A link's relative target is read from the directory the link lands in.
+    # A symbolic link's relative target is read from the directory the link lands in,
+    # and only from there (#931); a hard link's source is opened from where ln runs.
     anchors = (
-        *here,
+        *(() if _surely_symbolic(head, words[1:]) and destinations else here),
         *(posixpath.dirname(place) for place in destinations or ()),
         *(destinations or ()),
     )
@@ -2403,6 +2502,33 @@ def _made_link(words: list[str], here: tuple[str, ...], segment: str) -> _MadeLi
         ]
         placed.update(dict.fromkeys(found or [_EVERYTHING]))
     return _MadeLink(tuple(placed), destinations, tuple(words))
+
+
+def _surely_symbolic(head: str, arguments: list[str]) -> bool:
+    """Is this certainly a symbolic link: ``ln -s``/``--symbolic`` or a ``cp -s``?
+
+    ``install -l`` and ``link`` may make a hard link, so they are never certain. An
+    ``ln -r``/``--relative`` reads its source from where ln runs before rewriting it, so
+    it is not counted: its source stays placed from there too.
+    """
+    if head == _SYMBOLIC_COPY:
+        return True
+    if head != "ln":
+        return False
+    symbolic = False
+    for word in arguments:
+        if word == _END_OF_OPTIONS:
+            break
+        if word.startswith(_LONG_OPTION_PREFIX):
+            name = word.partition("=")[0]
+            if len(name) > 2 and "--relative".startswith(name):
+                return False
+            symbolic = symbolic or (len(name) > 3 and "--symbolic".startswith(name))
+        elif word.startswith("-") and word != _LONE_DASH:
+            if "r" in word[1:]:
+                return False
+            symbolic = symbolic or "s" in word[1:]
+    return symbolic
 
 
 def _makes_a_link(head: str, arguments: list[str]) -> bool:
@@ -2533,7 +2659,12 @@ def _reads_through_made_links(
         return
     if _INPUT_REDIRECT not in segment and not _runs_a_reader(words):
         return
-    recursive = bool(words) and _reads_files(words, head)
+    # GitHub #931: only a reader that descends a tree, following links, reaches a link
+    # from above it; a git builtin walking a work tree records a link as a link.
+    recursive = bool(words) and (
+        (_reads_files(words, head) and not _git_follows_no_link(words))
+        or (_program_operands_read.get() and _runs_a_program(words, head))
+    )
     candidates = [*_path_operands(words[1:]), *(["."] if recursive else [])]
     mentioned = path_mention_words(segment)
     named: list[str | None] = []
@@ -2545,11 +2676,45 @@ def _reads_through_made_links(
         if link.origin == tuple(words):
             continue
         if link.destinations is None or any(
-            place is None or any(_overlaps(place, landed) for landed in link.destinations)
+            place is None
+            or any(_reaches(place, landed, descends=recursive) for landed in link.destinations)
             for place in named
         ):
             for source in link.sources:
                 yield Read(source, view=TreeView.ALL, physical=True)
+
+
+#: The value-taking global option that only moves where git starts.
+_GIT_DIRECTORY_OPTION: Final[str] = "-C"
+
+
+def _git_follows_no_link(words: list[str]) -> bool:
+    """Is ``words`` a git command that never opens a link's target in the tree (#931)?
+
+    Exactly the commands :func:`_git_reads_no_tree` trusts (a status, commit, merge or
+    pull with every option in its allowlist, so no strategy, editor or program it may
+    run), here also after literal ``-C <dir>`` options: they move where git starts, and
+    git records a link in the work tree as a link wherever it starts.
+    """
+    if posixpath.basename(words[0]) != TOOL_GIT:
+        return False
+    rest = words[1:]
+    while rest and rest[0] == _GIT_DIRECTORY_OPTION and len(rest) > 1:
+        if _GIT_NON_LITERAL.search(rest[1]):
+            return False
+        rest = rest[2:]
+    return _git_reads_no_tree([words[0], *rest])
+
+
+def _reaches(place: str, landed: str, *, descends: bool) -> bool:
+    """Does a reader naming ``place`` pass through a link at ``landed``?
+
+    Naming the link or a path below it does; naming a directory above it does only
+    for a reader that descends the tree (#931).
+    """
+    if place == landed or place.startswith(landed.rstrip("/") + "/"):
+        return True
+    return descends and _overlaps(place, landed)
 
 
 def _overlaps(place: str, landed: str) -> bool:
@@ -2665,8 +2830,10 @@ _GIT_TREELESS_GRAMMARS: Final[dict[str, _GitOptionGrammar]] = {
             }
         ),
     ),
+    # `-S`/`--gpg-sign` signs the commit object: it reads no work tree (#853). A key id
+    # attached to `-S` is not parsed, so it leaves the commit a possible reader.
     "commit": _GitOptionGrammar(
-        flags=frozenset("aqsn"),
+        flags=frozenset("aqsnS"),
         short_valued=frozenset("mF"),
         long_flags=frozenset(
             {
@@ -2684,6 +2851,7 @@ _GIT_TREELESS_GRAMMARS: Final[dict[str, _GitOptionGrammar]] = {
                 "only",
                 "reset-author",
                 "no-gpg-sign",
+                "gpg-sign",
             }
         ),
         long_valued=frozenset({"message", "file", "author", "date", "cleanup"}),
@@ -2801,7 +2969,15 @@ def _git_options_named(arguments: list[str], grammar: _GitOptionGrammar) -> set[
     """The options ``arguments`` name, or ``None`` when one is outside ``grammar`` or not literal."""
     named: set[str] = set()
     expects_value = False
+    message_value = False
     for position, word in enumerate(arguments):
+        if message_value:
+            # A message is one argument git takes whole (#853): only text the shell may
+            # still split into more words (an expansion, a glob, a brace) is a risk.
+            if _GIT_SPLITTABLE.search(word):
+                return None
+            expects_value = message_value = False
+            continue
         if _GIT_NON_LITERAL.search(word):
             return None
         if expects_value:
@@ -2818,6 +2994,7 @@ def _git_options_named(arguments: list[str], grammar: _GitOptionGrammar) -> set[
             name, has_value, _value = word[2:].partition("=")
             if name in grammar.long_valued:
                 expects_value = not has_value
+                message_value = expects_value and name in _GIT_MESSAGE_OPTIONS
             elif name not in grammar.long_flags or (has_value and name not in _GIT_OPTIONAL_VALUED):
                 return None
             named.add(name)
@@ -2826,8 +3003,15 @@ def _git_options_named(arguments: list[str], grammar: _GitOptionGrammar) -> set[
             if cluster is None:
                 return None
             letters, expects_value = cluster
+            message_value = expects_value and word[-1] in _GIT_MESSAGE_OPTIONS
             named.update(letters)
     return None if expects_value else named
+
+
+#: Options whose value is a commit or tag message: one argument, never an option (#853).
+_GIT_MESSAGE_OPTIONS: Final[frozenset[str]] = frozenset({"m", "message"})
+#: What lets the shell turn one written word into several: an expansion, a glob, a brace.
+_GIT_SPLITTABLE: Final[re.Pattern[str]] = re.compile(r"[$`*?\[\]{}]")
 
 
 # Long status options whose value is optional and attached (`--porcelain=v2`).
@@ -2839,6 +3023,7 @@ _GIT_OPTIONAL_VALUED: Final[frozenset[str]] = frozenset(
         "ignore-submodules",
         "column",
         "find-renames",
+        "gpg-sign",
     }
 )
 
@@ -3347,6 +3532,40 @@ _COPY_COMMANDS: Final[frozenset[str]] = frozenset({"cp", "rsync", "scp"})
 _CP: Final[str] = "cp"
 _COPY_TARGET_DIRECTORY_OPTION: Final[str] = "--target-directory"
 _TAR_DIRECTORY_OPTIONS: Final[frozenset[str]] = frozenset({"-C", "--directory"})
+#: tar modes that read only the archive (#927): extract and list. ``-C`` and the member
+#: names then say where tar writes or what it lists, never a path it reads.
+_TAR_ARCHIVE_ONLY_MODES: Final[frozenset[str]] = frozenset("xt")
+#: tar modes that read the paths they are handed: create, append, update, catenate, diff.
+_TAR_PATH_READING_MODES: Final[frozenset[str]] = frozenset("cruAd")
+_TAR_ARCHIVE_ONLY_LONG: Final[frozenset[str]] = frozenset({"--extract", "--get", "--list"})
+#: Every other long mode option, which reads paths or rewrites the archive (``--delete``).
+_TAR_OTHER_MODE_LONG: Final[frozenset[str]] = frozenset(
+    {"--create", "--append", "--update", "--catenate", "--concatenate", "--diff", "--compare"}
+    | {"--delete", "--test-label"}
+)
+#: Short options whose value follows (attached or as the next word): the rest of a
+#: cluster after one of them is its value, never more option letters.
+_TAR_VALUE_LETTERS: Final[frozenset[str]] = frozenset("fCTXbHKNgLFVI")
+#: The files an archive-only tar reads besides the archive: its member and exclude lists.
+_TAR_LIST_FILE_SHORT: Final[frozenset[str]] = frozenset({"-T", "-X"})
+_TAR_LIST_FILE_LONG: Final[frozenset[str]] = frozenset({"--files-from", "--exclude-from"})
+#: Long options whose value is a program tar runs (#933 review). Its value is judged as a
+#: command, and an extraction carrying one is never archive-only.
+_TAR_PROGRAM_LONG: Final[frozenset[str]] = frozenset(
+    {"--to-command", "--use-compress-program", "--info-script", "--new-volume-script"}
+    | {"--rsh-command", "--checkpoint-action"}
+)
+#: The ``--checkpoint-action`` value that runs a command: ``exec=<command>``.
+_TAR_CHECKPOINT_EXEC: Final[str] = "exec="
+_TAR_CHECKPOINT_ACTION: Final[str] = "--checkpoint-action"
+#: Short options whose value is a program: ``-I`` (compressor), ``-F`` (info script).
+_TAR_PROGRAM_LETTERS: Final[frozenset[str]] = frozenset("IF")
+#: The shortest abbreviation of a long option GNU tar is credited with resolving here.
+_TAR_ABBREVIATION_MIN: Final[int] = 4
+#: Long options whose value may be the next word.
+_TAR_LONG_VALUE_OPTIONS: Final[frozenset[str]] = (
+    frozenset({"--file", "--directory"}) | _TAR_LIST_FILE_LONG
+)
 _GIT_DIFF_SUBCOMMANDS: Final[frozenset[str]] = frozenset({"diff", "difftool"})
 _GIT_NO_INDEX_FLAG: Final[str] = "--no-index"
 _LONE_DASH: Final[str] = "-"
@@ -3450,6 +3669,8 @@ def _directory_reader_roots(words: list[str]) -> tuple[str, ...] | None:
     if head in _DIFF_COMMANDS or head in _ARCHIVE_COMMANDS:
         return tuple(_path_operands(arguments))
     if head in _TAR_COMMANDS:
+        if _tar_reads_only_its_archive(arguments):
+            return _tar_archive_only_roots(arguments)
         return _tar_roots(arguments)
     if head in _COPY_COMMANDS:
         return _copy_sources(head, arguments)
@@ -3592,6 +3813,165 @@ def _tar_archive_names(arguments: list[str]) -> list[str]:
         ):
             names.append(following)
     return names
+
+
+def _tar_modes(arguments: list[str]) -> set[str] | None:
+    """The mode letters and long mode options ``tar`` is given; None when one is unknowable.
+
+    The old-style leading bundle (``xzf``) is all letters. In a dash cluster the letters
+    stop at one that takes a value (``-Cdest`` is ``C`` and its value). A word the shell
+    expands at run time may be any mode, so it makes the mode unknowable.
+    """
+    modes: set[str] = set()
+    words = arguments
+    if arguments and not arguments[0].startswith("-"):
+        if _EXPANSION_MARK.search(arguments[0]):
+            return None
+        modes |= set(arguments[0])
+        words = arguments[1:]
+    value_next = False
+    for word in words:
+        if value_next:
+            # The value of the option before it (`-f "$OUT"`), whatever it expands to.
+            value_next = False
+            continue
+        if _EXPANSION_MARK.search(word):
+            # Any other word the shell expands may turn out to be a mode option.
+            return None
+        if not word.startswith("-") or word == _LONE_DASH:
+            continue
+        if word.startswith(_LONG_OPTION_PREFIX):
+            name, equals, _value = word.partition("=")
+            if name in _TAR_ARCHIVE_ONLY_LONG or name in _TAR_OTHER_MODE_LONG:
+                modes.add(name)
+            value_next = not equals and name in _TAR_LONG_VALUE_OPTIONS
+            continue
+        for position, letter in enumerate(word[1:], start=1):
+            modes.add(letter)
+            if letter in _TAR_VALUE_LETTERS:
+                value_next = position == len(word) - 1
+                break
+    return modes
+
+
+def _tar_program_option(word: str) -> str | None:
+    """The program-running long option ``word`` names, abbreviations included, or None."""
+    name = word.partition("=")[0]
+    if name in _TAR_PROGRAM_LONG:
+        return name
+    if len(name) < _TAR_ABBREVIATION_MIN:
+        return None
+    matches = [full for full in _TAR_PROGRAM_LONG if full.startswith(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _tar_program_values(arguments: list[str]) -> list[str]:
+    """The command of each program-running option ``tar`` is given (#933 review).
+
+    ``--to-command``, ``-I``/``--use-compress-program``, ``-F``/``--info-script``,
+    ``--new-volume-script``, ``--rsh-command`` and ``--checkpoint-action=exec=...`` each
+    run their value. A program letter in an old-style leading bundle takes a value from a
+    later word the bundle order decides, which is not paired here, so it raises.
+    """
+    if arguments and not arguments[0].startswith("-") and _TAR_PROGRAM_LETTERS & set(arguments[0]):
+        raise UncertainReadRootError(
+            arguments[0], "a tar bundle naming a program option, whose command is not paired"
+        )
+    values: list[str] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        following = arguments[index + 1] if index + 1 < len(arguments) else None
+        index += 1
+        if word.startswith(_LONG_OPTION_PREFIX):
+            option = _tar_program_option(word)
+            if option is None:
+                continue
+            _name, equals, value = word.partition("=")
+            if not equals:
+                if following is None:
+                    continue
+                value, index = following, index + 1
+            if option == _TAR_CHECKPOINT_ACTION:
+                if not value.startswith(_TAR_CHECKPOINT_EXEC):
+                    continue
+                value = value[len(_TAR_CHECKPOINT_EXEC) :]
+            values.append(value)
+        elif word.startswith("-") and word != _LONE_DASH:
+            for position, letter in enumerate(word[1:], start=1):
+                if letter not in _TAR_VALUE_LETTERS:
+                    continue
+                rest = word[position + 1 :]
+                if not rest and following is not None:
+                    rest, index = following, index + 1
+                if letter in _TAR_PROGRAM_LETTERS and rest:
+                    values.append(rest)
+                break
+    return values
+
+
+def _tar_reads_only_its_archive(arguments: list[str]) -> bool:
+    """Is this ``tar`` an extraction or listing and nothing else (#927)?
+
+    Only when every mode it is given is ``x``/``t`` (or ``--extract``/``--get``/``--list``)
+    and none reads paths. No mode, two modes, a mode word only the shell knows, or an
+    abbreviated long option the hook does not resolve all leave it judged as reading.
+    """
+    modes = _tar_modes(arguments)
+    if modes is None or _tar_program_values(arguments):
+        return False
+    if any(_tar_program_option(word) for word in arguments if word.startswith("--")):
+        # `--checkpoint-action` with no exec value, or a program option with no value.
+        return False
+    archive_only = modes & (_TAR_ARCHIVE_ONLY_MODES | _TAR_ARCHIVE_ONLY_LONG)
+    reading = modes & (_TAR_PATH_READING_MODES | _TAR_OTHER_MODE_LONG)
+    abbreviated = any(
+        word.startswith(_LONG_OPTION_PREFIX)
+        and word.partition("=")[0] not in (_TAR_ARCHIVE_ONLY_LONG | _TAR_OTHER_MODE_LONG)
+        and any(
+            full.startswith(word.partition("=")[0])
+            for full in _TAR_ARCHIVE_ONLY_LONG | _TAR_OTHER_MODE_LONG
+        )
+        for word in arguments
+    )
+    return bool(archive_only) and not reading and not abbreviated
+
+
+def _tar_archive_only_roots(arguments: list[str]) -> tuple[str, ...]:
+    """What an extraction or listing reads: its archive and any member or exclude list file.
+
+    The archive is opened from the working directory; ``-C`` moves only where members go.
+    """
+    roots: list[str] = []
+    base: str | None = None
+    archives = {name for name in _tar_archive_names(arguments) if name != _LONE_DASH}
+    words = arguments[1:] if arguments and not arguments[0].startswith("-") else arguments
+    index = 0
+    while index < len(words):
+        word = words[index]
+        following = words[index + 1] if index + 1 < len(words) else None
+        directory: str | None = None
+        listed: str | None = None
+        if word in _TAR_DIRECTORY_OPTIONS and following is not None:
+            directory, index = following, index + 1
+        elif word.startswith("--directory="):
+            directory = word.partition("=")[2]
+        elif word.startswith("-C") and len(word) > 2 and not word.startswith(_LONG_OPTION_PREFIX):
+            directory = word[2:]
+        elif word in _TAR_LIST_FILE_SHORT and following is not None:
+            listed, index = following, index + 1
+        elif word.partition("=")[0] in _TAR_LIST_FILE_LONG and "=" in word:
+            listed = word.partition("=")[2]
+        elif word in _TAR_LIST_FILE_LONG and following is not None:
+            listed, index = following, index + 1
+        if directory is not None:
+            base = _under(base, directory)
+        if listed:
+            # Read from the cwd or, by some tars, from the `-C` directory: both count.
+            roots.extend((listed, _under(base, listed)))
+        index += 1
+    roots.extend(archives)
+    return tuple(dict.fromkeys(roots))
 
 
 def _tar_roots(arguments: list[str]) -> tuple[str, ...]:
