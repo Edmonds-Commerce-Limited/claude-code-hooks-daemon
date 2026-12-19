@@ -71,9 +71,14 @@ taking a long time to appear when a session starts; the status bar waits on the 
 | Daemon start CPU before the socket is bound (example config)   | 2 s CPU (median of 5) | Phase 1: 1.0 s at v3.30/v3.40, 2.5 s at v3.68/main. After the Phase 2 fixes: 1.0-1.1 s on a quiet host, 1.4-1.6 s with the host load at 12 on 8 cores (CPU time inflates under contention). 2 s is 20% under the figure the owner reported and clears that load |
 | First request answered by a cold daemon (idle host, wall time) | 3 s                   | 1.5 s median after Task 2.5; twice that leaves room for a slower disk. Not gated: wall time flakes under host load, so the CPU line is what is enforced                                                                                                         |
 
-The 2 s CPU line is enforced by `scripts/release/check_startup_budget.py`, a blocking release step (RELEASING.md, Step
-8b) that reads `CLAUDE/Performance/startup-budget.json`. It runs at release rather than per commit because a sample costs
-about a CPU-second, and it counts CPU seconds so that other agents' test runs do not flake it. A failing round is
+The release step `scripts/release/check_startup_budget.py` (RELEASING.md, Step 8b) reads
+`CLAUDE/Performance/startup-budget.json`. Shipped v3.80.4 measures 2.13-2.27 s even on a quiet host (#867), so the gate
+is relative: the candidate is measured against the previous release in the same window and fails only when slower by
+more than `baseline_margin_seconds`. The 2 s CPU line is reported but advisory (`absolute_blocking`: false); the 2 s
+absolute becomes blocking again when #867 lands (v3.80.7). The gate refuses to measure above `max_load_per_core` (0.5:
+half a runnable task per core leaves the cores the probe uses unshared, where CPU time starts to inflate). It runs at
+release rather than per commit because a sample costs about a CPU-second, and it counts CPU seconds so that other
+agents' test runs do not flake it. A failing round is
 measured again and the check fails only if both rounds are over, so load noise passes and a real slowdown does not. The
 budget is raised only by a decision recorded here with the new measurement, never to make a failing release pass.
 

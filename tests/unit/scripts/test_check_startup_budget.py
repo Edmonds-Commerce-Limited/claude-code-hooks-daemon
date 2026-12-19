@@ -182,13 +182,9 @@ class TestCheck:
         assert verdict.passed is True
         assert order == ["B", "C", "B", "C", "B", "C"]
 
-    def test_a_noisy_first_round_passes_on_the_retry(
-        self, mod: ModuleType, tmp_path: Path
-    ) -> None:
+    def test_a_noisy_first_round_passes_on_the_retry(self, mod: ModuleType, tmp_path: Path) -> None:
         candidate_readings = iter([3.0, 3.0, 3.0, 1.0, 1.0, 1.0])
-        verdict = mod.check(
-            _budget(mod, tmp_path), lambda: 1.0, lambda: next(candidate_readings)
-        )
+        verdict = mod.check(_budget(mod, tmp_path), lambda: 1.0, lambda: next(candidate_readings))
         assert verdict.passed is True
 
     def test_a_planted_slowdown_fails_every_round(self, mod: ModuleType, tmp_path: Path) -> None:
@@ -258,9 +254,7 @@ class TestGate:
         )
         assert code == mod.EXIT_TOO_LOADED
 
-    def test_a_load_exactly_at_the_limit_is_measured(
-        self, mod: ModuleType, tmp_path: Path
-    ) -> None:
+    def test_a_load_exactly_at_the_limit_is_measured(self, mod: ModuleType, tmp_path: Path) -> None:
         code, _ = self._run(mod, tmp_path, load=0.5, candidate=2.2)
         assert code == mod.EXIT_PASS
 
