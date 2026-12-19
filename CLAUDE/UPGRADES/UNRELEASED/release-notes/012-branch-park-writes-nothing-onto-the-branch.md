@@ -1,4 +1,7 @@
-# branch-park writes nothing onto the branch by default
+# Callout: branch-park writes nothing onto the branch by default
+
+**Plan**: 00668
+**Audience**: operators
 
 Addresses #391 (Plan 00668 Phase 2b), #810 and #653.
 

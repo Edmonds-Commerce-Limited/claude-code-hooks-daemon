@@ -1,6 +1,9 @@
-# Stop says unchanged branch advice once
+# Callout: branch advice on Stop, prompts and tool calls is said once per change
 
-Addresses #391, phase 1 of Plan 00668. This is the unmet Stop half of Plan 00656 R5 ("the pool warning appears once per change, not per call").
+**Plan**: 00668
+**Audience**: operators
+
+Addresses #391, phases 1 and 2 of Plan 00668. This is the unmet Stop half of Plan 00656 R5 ("the pool warning appears once per change, not per call").
 
 Before this change, every main-thread stop repeated the same advisory branch text even when nothing had changed:
 
