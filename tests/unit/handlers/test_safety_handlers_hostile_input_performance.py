@@ -87,6 +87,9 @@ _NESTING_DEPTH = 5_000
 # would turn the same-path check into a measurement of host speed (N281).
 _HOST_INDEPENDENT_DEADLINE_SECONDS = 120.0
 
+# What the secret guard says when its judgement ran out of time (Plan 00664 RR-10a).
+_TOO_LONG_ADVISORY = "the command took too long to judge"
+
 
 def _many_quotes(size: int) -> str:
     """Many small quoted tokens -- the shape that actually caused Task 2's bug.
@@ -319,38 +322,40 @@ class TestSweepVerdictIsHostIndependent:
         assert recursive_search.EVALUATION_DEADLINE_SECONDS >= _HOST_INDEPENDENT_DEADLINE_SECONDS
 
     @pytest.mark.parametrize("size", [12_500, 100_000])
-    def test_an_expired_scan_deadline_denies_a_wildcard_command(
+    def test_an_expired_scan_deadline_allows_a_wildcard_command(
         self, size: int, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A scan that gave up beside a glob is denied (review 614c P2, Plan 00623):
-        the literal fallback cannot see what a glob expands to, so what the scan
-        never reached is unknown, not harmless. The deadline is far above any
-        host's scan time, so this verdict is still the same on every host."""
+        """Plan 00664 RR-10a: a scan that gave up, beside a glob or not, is doubt,
+        not a finding, so the command is allowed with a warning. The deadline is
+        far above any host's scan time, so this verdict is the same on every host."""
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         matched, decision, _warned = _regime(
             SecretFileGuardHandler(), _bash_input(_hostile_bash_command_at("wildcards", size))
         )
         assert matched is True
-        assert decision == "deny"
+        assert decision == "allow"
 
-    def test_the_deny_names_the_deadline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_the_warning_says_the_command_took_too_long(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         handler = SecretFileGuardHandler()
         result = handler.handle(_bash_input(_hostile_bash_command_at("wildcards", 12_500)))
-        assert "deadline" in str(result.reason)
+        said = "\n".join([result.reason or "", *(result.context or [])])
+        assert _TOO_LONG_ADVISORY in said
 
-    def test_an_expired_deadline_without_a_glob_denies(
+    def test_an_expired_deadline_without_a_glob_allows_with_a_warning(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """No glob and no recursive search: a scan that never finished is still not
-        judged with certainty (Plan 00664), so the call is denied as too slow to judge."""
+        """No glob and no recursive search: the same RR-10a doubt, the same verdict."""
         monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
         handler = SecretFileGuardHandler()
         hook_input = _bash_input("git commit -m 'x' && echo " + "word " * 2_500)
         assert handler.matches(hook_input)
         result = handler.handle(hook_input)
-        assert result.decision == "deny"
-        assert "takes too long to judge" in str(result.reason)
+        assert result.decision == "allow"
+        said = "\n".join([result.reason or "", *(result.context or [])])
+        assert _TOO_LONG_ADVISORY in said
 
 
 class TestBashCommandShapesStayLinear:

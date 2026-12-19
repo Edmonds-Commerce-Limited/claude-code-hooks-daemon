@@ -97,6 +97,14 @@ Paths are under `tests/unit/handlers/pre_tool_use/`, file prefix `test_secret_fi
 | many_link_directories::test_a_cold_index_still_denies                                                       | RR-10d (same)                                                               |
 | many_link_directories::test_an_overflowed_index_still_denies                                                | RR-10d (same)                                                               |
 
+Outside `pre_tool_use/`: the seeding listed only that directory, and PR #681's CI found these after a merge of main. The search in step 1 matches them; read its output across the whole of `tests/`.
+
+| File::test (under `tests/unit/handlers/test_safety_handlers_hostile_input_performance.py`)           | Case   |
+| ---------------------------------------------------------------------------------------------------- | ------ |
+| TestSweepVerdictIsHostIndependent::test_an_expired_scan_deadline_denies_a_wildcard_command (2 sizes) | RR-10a |
+| TestSweepVerdictIsHostIndependent::test_the_deny_names_the_deadline                                  | RR-10a |
+| TestSweepVerdictIsHostIndependent::test_an_expired_deadline_without_a_glob_denies                    | RR-10a |
+
 ### Stays deny
 
 | File::test                                                                             | Reason                                       |
