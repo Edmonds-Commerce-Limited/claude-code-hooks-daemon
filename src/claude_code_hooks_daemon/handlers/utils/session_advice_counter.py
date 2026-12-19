@@ -86,3 +86,29 @@ class SessionAdviceCounter:
         """How many sessions the map currently holds (for tests and reports)."""
         with self._lock:
             return len(self._counts)
+
+
+class SessionChangeTracker:
+    """Bounded, thread-safe "has this session been told this exact thing?" record.
+
+    For an advisory that should be said once per distinct state and then held
+    until the state changes (#391), not every Nth event. Same lock and the same
+    FIFO eviction as :class:`SessionAdviceCounter`, for the same reasons.
+    """
+
+    def __init__(self, *, max_sessions: int) -> None:
+        if max_sessions < 1:
+            raise ValueError(f"max_sessions must be >= 1, got {max_sessions}")
+        self._max_sessions = max_sessions
+        self._told: dict[str, frozenset[str]] = {}
+        self._lock = threading.Lock()
+
+    def is_new(self, session_id: str, state: frozenset[str]) -> bool:
+        """True when ``state`` differs from what ``session_id`` was last told; records it."""
+        with self._lock:
+            if self._told.get(session_id) == state:
+                return False
+            if session_id not in self._told and len(self._told) >= self._max_sessions:
+                self._told.pop(next(iter(self._told)), None)
+            self._told[session_id] = state
+            return True

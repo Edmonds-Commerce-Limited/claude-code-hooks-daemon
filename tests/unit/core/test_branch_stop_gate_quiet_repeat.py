@@ -1,0 +1,132 @@
+"""#391: an unchanged branch state says nothing at a second Stop; a change says it once.
+
+The owner's acceptance test: on a seat with open branches and nothing changing,
+a second Stop adds no branch characters, and a new branch or a pool change
+shows once. Only advisory text is held back; a blocking reason never is.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_records import TOUCHED_KEY
+from claude_code_hooks_daemon.core.branch_stop_gate import StopDecision, decide_stop
+from claude_code_hooks_daemon.core.branch_stop_guard import StopCheck
+from tests.support.git_fixtures import content_tree
+
+SESSION = "sess-quiet-repeat"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    root = tmp_path / "repo"
+    _git(tmp_path, "clone", "-q", str(remote), str(root))
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    (root / ".git" / "info" / "exclude").write_text("untracked/\n")
+    _git(root, "checkout", "-q", "-b", "main")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "root")
+    _git(root, "push", "-q", "-u", "origin", "main")
+    _git(root, "remote", "set-head", "origin", "main")
+    return root
+
+
+@pytest.fixture
+def untracked(tmp_path: Path) -> Path:
+    path = tmp_path / "untracked"
+    path.mkdir()
+    return path
+
+
+def _pushed_branch(repo: Path, name: str) -> None:
+    _git(repo, "branch", name, "main")
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{name}^{{tree}}").strip())
+    parent = _git(repo, "rev-parse", name).strip()
+    tip = _git(repo, "commit-tree", tree, "-p", parent, "-m", name).strip()
+    _git(repo, "update-ref", f"refs/heads/{name}", tip)
+    _git(repo, "push", "-q", "origin", name)
+    _git(repo, "config", "--add", f"branch.{name}.{TOUCHED_KEY}", f"{SESSION}:")
+
+
+def _config(**sections: Any) -> BranchesConfig:
+    return BranchesConfig.model_validate(sections)
+
+
+def _decide(
+    repo: Path, untracked: Path, config: BranchesConfig, *, session: str = SESSION
+) -> StopDecision:
+    return decide_stop(
+        repo,
+        config,
+        untracked,
+        session_id=session,
+        agent_id=None,
+        handoff=False,
+        now=1_000_000.0,
+    )
+
+
+def _branch_chars(decision: StopDecision) -> int:
+    return sum(len(line) for line in decision.context if "Branch" in line or "BRANCH" in line)
+
+
+WARN_OVER_CAP = {"wip": {"cap": 1, "creation_grace": 0, "mode": "warn"}}
+
+
+class TestQuietRepeat:
+    def test_a_second_stop_with_nothing_changed_adds_no_branch_text(
+        self, repo: Path, untracked: Path
+    ) -> None:
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        config = _config(**WARN_OVER_CAP)
+        first = _decide(repo, untracked, config)
+        assert _branch_chars(first) > 0
+        assert any(StopCheck.OVER_CAP.value in line for line in first.context)
+        assert any("BRANCH POOL" in line for line in first.context)
+        second = _decide(repo, untracked, config)
+        assert _branch_chars(second) == 0
+
+    def test_a_new_branch_is_said_once(self, repo: Path, untracked: Path) -> None:
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        config = _config(**WARN_OVER_CAP)
+        _decide(repo, untracked, config)
+        _pushed_branch(repo, "work-c")
+        changed = _decide(repo, untracked, config)
+        assert any("work-c" in line for line in changed.context)
+        again = _decide(repo, untracked, config)
+        assert _branch_chars(again) == 0
+
+    def test_another_session_is_told_on_its_own_first_stop(
+        self, repo: Path, untracked: Path
+    ) -> None:
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        config = _config(**WARN_OVER_CAP)
+        _decide(repo, untracked, config)
+        other = _decide(repo, untracked, config, session="sess-other")
+        assert _branch_chars(other) > 0
+
+    def test_a_blocking_reason_is_never_held_back(self, repo: Path, untracked: Path) -> None:
+        _pushed_branch(repo, "work-a")
+        _pushed_branch(repo, "work-b")
+        config = _config(wip={"cap": 1, "creation_grace": 0, "mode": "block"})
+        first = _decide(repo, untracked, config)
+        second = _decide(repo, untracked, config)
+        assert first.reason is not None
+        assert second.reason is not None
+        assert StopCheck.OVER_CAP.value in second.reason

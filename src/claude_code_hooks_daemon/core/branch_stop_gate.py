@@ -84,6 +84,8 @@ _UNPUSHED_TRUTH: Final[str] = (
 )
 #: State key: the branches the last stop let through as in flight with a live agent.
 _IN_FLIGHT_KEY: Final[str] = "in_flight"
+#: State key: the advisory branch lines this session was last told at a stop (#391).
+_ADVICE_KEY: Final[str] = "advice_told"
 #: The main thread's id on a touch record.
 _MAIN_TOUCH: Final[str] = ""
 _LEAVE_IT_TO_THE_AGENT: Final[str] = (
@@ -559,18 +561,19 @@ def decide_stop(
     blocks = _int(state.get(_BLOCKS_KEY))
     if branches.stop_guard.mode != "warn" and blocks < MAX_STOP_BLOCKS:
         blocking = _without_cited_over_cap(blocking, waiting_headlines)
-    context: list[str] = [
+    advice: list[str] = [
         f"Branch {'handed over' if f.check == StopCheck.HANDED_TO_PR else 'left behind (advisory)'}"
         f": {f.branch}: {f.check.value}" + (f" ({f.note})" if f.note else "")
         for f in advisory
     ]
+    context: list[str] = []
     if judgement.incomplete:
         context.append(_unjudged_line(judgement.incomplete_reason or "it did not finish"))
     context.extend(_in_flight_line(name, agents) for name, agents in flying.items())
     state_changed = _record_in_flight(state, flying)
     reason: str | None = None
     if blocking and branches.stop_guard.mode == "warn":
-        context.extend(f"Branch left behind: {f.branch}: {f.check.value}" for f in blocking)
+        advice.extend(f"Branch left behind: {f.branch}: {f.check.value}" for f in blocking)
     elif blocking:
         if blocks < MAX_STOP_BLOCKS:
             state[_BLOCKS_KEY] = blocks + 1
@@ -582,10 +585,33 @@ def decide_stop(
         context.extend(_worktree_context(repo, branches, state, now=now))
     if state or state_changed:
         write_state(state_file, state)
+    ladder: list[str] = []
     if agent_id is None:
         # Plan 00619: the warning ladder, from the first warning up to the block. Context
         # only and read AFTER the decision and its counter are settled and persisted: it
         # holds nothing, and it cannot raise (a failed read is no lines), so the stop
         # decision above is exactly the one it was before the ladder existed.
-        context.extend(ladder_notice(repo, branches, session_id=None, throttle=None, now=now))
-    return StopDecision(reason, tuple(context))
+        ladder = ladder_notice(repo, branches, session_id=None, throttle=None, now=now)
+    told_before = state.get(_ADVICE_KEY)
+    if _told_already(state, advice + ladder):
+        advice, ladder = [], []
+    if state.get(_ADVICE_KEY) != told_before:
+        write_state(state_file, state)
+    return StopDecision(reason, tuple(advice + context + ladder))
+
+
+def _told_already(state: dict[str, Any], lines: list[str]) -> bool:
+    """True when this session was last told exactly ``lines``; records them otherwise.
+
+    #391 (the unmet Stop half of Plan 00656 R5): the advisory branch lines and the
+    pool ladder repeated on every stop. They are now said once and then held until
+    any of them changes; an empty set clears the record, so a pressure that goes and
+    comes back is said again. A blocking reason never passes through here.
+    """
+    if not lines:
+        state.pop(_ADVICE_KEY, None)
+        return False
+    if state.get(_ADVICE_KEY) == lines:
+        return True
+    state[_ADVICE_KEY] = list(lines)
+    return False
