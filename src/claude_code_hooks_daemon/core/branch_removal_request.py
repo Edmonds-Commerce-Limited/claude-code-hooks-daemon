@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.core.branch_records import (
 )
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import branch_ref
 from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     ROLE_COORDINATOR,
@@ -135,28 +136,60 @@ def open_pool_reader(
 
 
 def reject_route(
-    repo: Path, branches: BranchesConfig, default_ref: str
+    repo: Path, branches: BranchesConfig, default_ref: str, *, fetch: bool = False
 ) -> tuple[branch_reject.RejectRoute | None, str]:
     """The no-value route, or None and why it cannot be built (no main checkout).
 
     The state store lives under the MAIN checkout, so building the route fails on a bare
-    repository or one with no main checkout.
+    repository or one with no main checkout. ``fetch`` is for a route that issues a vote
+    request: it refreshes the bases first (:func:`measurement_refs`). A delete never
+    fetches, since moving the remote-tracking refs would change what it proves.
     """
     config = branches.reject
     try:
         store_root = branch_reject.main_checkout(repo) / config.state_dir
     except branch_reject.RejectError as exc:
         return None, str(exc)
+    fetched, also = measurement_refs(repo, branches, default_ref, fetch=fetch)
     route = branch_reject.RejectRoute(
         store=branch_reject.RejectStore(store_root),
         ledger_path=repo / config.ledger_path,
         config=config,
         now=time.time(),
         default_ref=default_ref,
+        also_refs=also,
+        bases_fetched=fetched,
         completion_days=branch_reject.completion_days(branches),
         open_pool=open_pool_reader(repo, branches),
     )
     return route, ""
+
+
+def measurement_refs(
+    repo: Path, branches: BranchesConfig, default_ref: str, *, fetch: bool = True
+) -> tuple[bool, tuple[str, ...]]:
+    """The refs besides the local default the vote measures against (#908), fetched first.
+
+    The remote's copy of the default and every integration line, local and remote
+    (:func:`branch_cleanup.cleanup_targets`): work held on any of them is not the
+    branch's own, so a stale local default or a release line holding the work no
+    longer reads as unmerged. The fetch (only with ``fetch``) is additive and bounded;
+    its answer is returned so the prompt can say the refs are as last fetched when it
+    failed. Without ``fetch`` the answer is False: the refs are as last fetched.
+    """
+    fetched = git_sync.fetch_all(repo) if fetch else False
+    try:
+        targets = branch_cleanup.cleanup_targets(repo, branches, default_ref)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="the vote then measures against the local default alone, as before #908",
+            level=logging.WARNING,
+        )
+        return fetched, ()
+    local = {default_ref, branch_ref(default_ref)}
+    return fetched, tuple(ref for ref in targets if ref not in local)
 
 
 def file_removal(
@@ -197,7 +230,7 @@ def file_removal(
         raise RemovalNotFiled(f"{name}: {verdict.detail}")
     if verdict.tier != branch_safety.TIER_UNPROVEN:
         raise RemovalNotFiled(f"{name} is proven ({verdict.tier}); it needs no vote")
-    route, unavailable = reject_route(repo, branches, default)
+    route, unavailable = reject_route(repo, branches, default, fetch=True)
     if route is None:
         raise RemovalNotFiled(f"the no-value route is unavailable here: {unavailable}")
     try:

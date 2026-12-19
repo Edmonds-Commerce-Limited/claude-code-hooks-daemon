@@ -621,7 +621,7 @@ pull request whose head branch starts with `release/`.
 
 ```bash
 git -C /workspace switch -c release/X.Y.Z main
-bin/hooks-daemon active-wip add release/X.Y.Z --seat release --reason "release in progress"
+bin/hooks-daemon active-wip add release/X.Y.Z --reason "release in progress"
 ```
 
 The second command ledgers the release branch as active wip, so it counts against
@@ -1082,7 +1082,7 @@ override it. It fails when the candidate's median is slower than the baseline's 
 
 The candidate's absolute median is always reported against the 2 s `cpu_seconds` budget. While it is over, the gate
 prints a WARNING naming #867 and does not fail on it: the absolute budget is advisory until #867 lands, and
-the 2 s absolute becomes blocking again when #867 lands (v3.80.7), by setting `absolute_blocking` to `true` in the budget file.
+the 2 s absolute becomes blocking again when #867 lands, by setting `absolute_blocking` to `true` in the budget file.
 
 It refuses to measure when the host is too loaded: the one-minute load average per core above `max_load_per_core` (0.5;
 `--max-load-per-core` overrides) exits 3 without a pass or a fail. Run it again when the host is quiet; do not raise the
