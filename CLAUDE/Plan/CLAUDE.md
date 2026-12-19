@@ -14,10 +14,10 @@ Directory shape: `NNNNN-description/PLAN.md` (+ supporting docs and
   one — see [core/PlanWorkflow.core.md](../core/PlanWorkflow.core.md).
 
 - **Plan sources**: a plan may originate from a GitHub issue — record
-  `**GitHub Issue**: #N` in the PLAN.md header. At merge, comment "fixed in
-  main by PR #M, awaiting the vX.Y.Z re-run" and leave it open: it closes on
-  the reporter's re-run evidence after the release. The plan may still archive
-  at merge. Internal plans live in the plan files and `README.md`.
+  `**GitHub Issue**: #N` in the PLAN.md header. A client-reported issue stays
+  open at merge ("fixed in main by PR #M, awaiting the vX.Y.Z re-run") until
+  their re-run after the release; one we found may close at merge, naming the
+  PR. Internal plans live in the plan files and `README.md`.
 
 - **Always commit the plan folder alongside the work it tracks.**
   `CLAUDE/Plan/*` files are tracked source, not temporary artifacts — check
