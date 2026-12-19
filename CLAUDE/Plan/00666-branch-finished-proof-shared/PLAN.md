@@ -100,3 +100,5 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
 - Third review: nothing blocking. Slice 7 (ef7133387): a reflog commit entry of an empty-tree commit is never work,
   so a young empty branch rebased or reset onto a moved default stays held; real work, even rebased, still ends the
   grace. Test: `tests/unit/core/test_branch_empty_start_rewritten.py`.
+- Slice 7 review (.2), fixed in 8ee802dc8: a content commit only the reflog holds (reset or rebase left it behind)
+  keeps a young empty branch held, never offered; the inventory caches that read per name set.
