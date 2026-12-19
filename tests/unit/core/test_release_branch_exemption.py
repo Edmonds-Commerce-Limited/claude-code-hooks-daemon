@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -138,10 +139,42 @@ class TestUsedWindowAgainstState:
 class TestReleaseInFlight:
     """#780: a recorded release, whatever its branch, is in flight."""
 
-    def test_a_state_recording_a_version_is_in_flight(self, tmp_path: Path) -> None:
+    @staticmethod
+    def _repo(root: Path) -> Path:
+        for args in (
+            ["init", "-q", "-b", "main"],
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        ):
+            subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+        return root
+
+    def test_a_state_recording_an_untagged_version_is_in_flight(self, tmp_path: Path) -> None:
+        self._repo(tmp_path)
         _write(tmp_path, "untracked/release-state.json", {"version": "3.80.9"})
         reason = release_in_flight_reason(tmp_path)
         assert reason is not None and "3.80.9" in reason
+
+    def test_a_stale_state_whose_version_is_tagged_is_not_in_flight(self, tmp_path: Path) -> None:
+        """The tag is written at Step 14, so a state left past it is a finished release."""
+        self._repo(tmp_path)
+        subprocess.run(["git", "-C", str(tmp_path), "tag", "v3.80.9"], check=True)
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.9"})
+        assert release_in_flight_reason(tmp_path) is None
+
+    def test_a_state_whose_tags_cannot_be_read_is_not_in_flight(self, tmp_path: Path) -> None:
+        """Outside a repository the tag lookup fails, and an unknown proves nothing."""
+        _write(tmp_path, "untracked/release-state.json", {"version": "3.80.9"})
+        assert release_in_flight_reason(tmp_path) is None
 
     def test_no_state_is_not_in_flight(self, tmp_path: Path) -> None:
         assert release_in_flight_reason(tmp_path) is None

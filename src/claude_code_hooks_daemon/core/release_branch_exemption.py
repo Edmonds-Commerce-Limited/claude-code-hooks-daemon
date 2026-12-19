@@ -21,10 +21,14 @@ from claude_code_hooks_daemon.core.release_authorise import (
     _window_open,
 )
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import run_git
 
 logger = logging.getLogger(__name__)
 
 RELEASE_STATE_FILE: Final = "untracked/release-state.json"
+#: ``git rev-parse --verify --quiet`` exits 1 for a ref that does not exist; any other
+#: non-zero code is git failing, which proves nothing.
+_GIT_REF_ABSENT: Final = 1
 _EXPLICIT_VERSION: Final = re.compile(r"\d+\.\d+\.\d+")
 _RELEASE_NAME: Final = re.compile(r"release/(\d+\.\d+\.\d+)")
 
@@ -74,7 +78,10 @@ def release_in_flight_reason(root: Path) -> str | None:
 
     The state file is written only once a human-authorised release passes its first
     gate, so a readable state naming an ``N.N.N`` version is an authorised release in
-    flight. An unreadable state proves nothing and exempts nothing.
+    flight. An unreadable state proves nothing and exempts nothing, and nor does a
+    stale one: once ``v<version>`` is tagged (Step 14) the release is finished, whether
+    or not Step 15 has removed the state yet. A tag lookup git cannot answer exempts
+    nothing either.
     """
     try:
         state = _read_object(root / RELEASE_STATE_FILE)
@@ -87,6 +94,9 @@ def release_in_flight_reason(root: Path) -> str | None:
         return None
     version = None if state is None else state.get("version")
     if not isinstance(version, str) or not _EXPLICIT_VERSION.fullmatch(version):
+        return None
+    tag = run_git(root, "rev-parse", "--verify", "--quiet", f"refs/tags/v{version}")
+    if tag.returncode != _GIT_REF_ABSENT:
         return None
     return f"{RELEASE_STATE_FILE} records the authorised release of {version} in flight"
 
