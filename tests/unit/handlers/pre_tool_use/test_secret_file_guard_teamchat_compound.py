@@ -1,0 +1,57 @@
+"""GitHub #970: a teamchat message-verb stage inside a compound is a text reader.
+
+``git commit -F msg.txt && teamchat say ... <<'EOF'`` posts its stdin, so a glob
+in the heredoc body is text, not a path. A teamchat stage that reads a file
+(unknown flag, a stdin redirect, a non-message verb) stays judged.
+
+Synthetic fixtures only: protected words are assembled at run time.
+"""
+
+from __future__ import annotations
+
+import pytest
+from tests.unit.handlers.pre_tool_use.test_secret_file_guard_quoted_text import (
+    _SECRET_GLOB,
+    Project,
+    _bash,
+    project,
+)
+
+from claude_code_hooks_daemon.core import Decision
+
+_ = project
+
+_BODY = f"the pattern is {_SECRET_GLOB} here"
+
+ALLOWED = [
+    f"git commit -q -F msg.txt && teamchat say --to someone --team t <<'EOF'\n{_BODY}\nEOF",
+    f"git commit -q -F msg.txt && teamchat reply 'abc123' --team t <<'EOF'\n{_BODY}\nEOF",
+    f"git commit -q -m x && printf '%s\\n' '{_BODY}' | teamchat say --to someone --team t",
+    f"git add -A && git commit -q -m x && teamchat say --to someone <<'EOF'\n{_BODY}\nEOF",
+]
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_message_verb_stage_in_a_compound_is_text(project: Project, command: str) -> None:
+    assert _bash(command, project.root).decision == Decision.ALLOW
+
+
+def _denied() -> list[str]:
+    protected = "vault/app" + ".sec" + "ret"
+    head = "git commit -q -F msg.txt && "
+    return [
+        head + f"teamchat say --to someone --team t --file {protected} <<'EOF'\n{_BODY}\nEOF",
+        head + f"teamchat say --to someone --team t < {protected}\necho {_SECRET_GLOB}",
+        head + f"teamchat say --to someone --team t < {protected} && cat {_SECRET_GLOB}",
+        head + f"teamchat run --to someone <<'EOF'\n{_BODY}\nEOF",
+        head + f"teamchat say --to someone --bogus x <<'EOF'\n{_BODY}\nEOF",
+        head + f"teamchat say --to someone > out.txt <<'EOF'\n{_BODY}\nEOF",
+        head + f"teamchat say --to someone <<EOF\n{_BODY}\nEOF",
+        "teamchat() { cat $1; }; " + head + f"teamchat say --to x <<'EOF'\n{_BODY}\nEOF",
+        head + f"cat <<'EOF' | teamchat say --to x\n{_BODY}\nEOF",
+    ]
+
+
+@pytest.mark.parametrize("command", _denied())
+def test_teamchat_stage_that_reads_a_file_stays_judged(project: Project, command: str) -> None:
+    assert _bash(command, project.root).decision == Decision.DENY
