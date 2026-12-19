@@ -113,6 +113,52 @@ class TestLadderFailsOpen:
         assert ladder_notice(repo, CONFIG, session_id=None, throttle=None) == []
 
 
+class TestWhatClearsTheThrottle:
+    """#391: only a readable pass that finds the pool below warn re-arms the ladder."""
+
+    def test_an_unchanged_pool_is_said_once_across_calls(self, repo: Path) -> None:
+        throttle = LadderThrottle()
+        cache = PressureCache(ttl=0.0)
+        first = ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache)
+        second = ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache)
+        assert first
+        assert second == []
+
+    def test_another_seats_branch_churn_says_nothing_new(self, repo: Path) -> None:
+        """Plan 00668 Task 2.0: a branch that comes and goes elsewhere, at the same level
+        or across a threshold and back, re-arms nothing."""
+        from tests.support.ladder_repo import git
+
+        throttle = LadderThrottle()
+        cache = PressureCache(ttl=0.0)
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache)
+        git(repo, "branch", "-m", "work-00", "agent-elsewhere")
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache) == []
+        git(repo, "branch", "-D", "agent-elsewhere")
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache) == []
+        add_open_branches(repo, 1)
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache) == []
+
+    def test_an_unreadable_pass_does_not_re_arm_it(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        throttle = LadderThrottle()
+        cache = PressureCache(ttl=0.0, failure_ttl=0.0)
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache)
+        monkeypatch.setattr(branch_creation, "read_park_records", _boom)
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache) == []
+        monkeypatch.undo()
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache) == []
+
+    def test_a_readable_pass_below_warn_re_arms_it(self, repo: Path) -> None:
+        throttle = LadderThrottle()
+        cache = PressureCache(ttl=0.0)
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache)
+        roomy = BranchesConfig(wip=BranchWipConfig(cap=100, count_remote=False))
+        assert ladder_notice(repo, roomy, session_id="s1", throttle=throttle, cache=cache) == []
+        assert ladder_notice(repo, CONFIG, session_id="s1", throttle=throttle, cache=cache)
+
+
 def _handler(cls: type, repo: Path) -> Any:
     handler = cls()
     handler._branches = CONFIG

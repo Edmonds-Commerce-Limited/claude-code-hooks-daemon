@@ -19,6 +19,7 @@ Plan 00656 R5): a warning repeated on every call is noise an agent learns to ski
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
 from claude_code_hooks_daemon.core.branch_inventory import Pool
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.spend_ledger import read_state, state_path, write_state
 
 logger = logging.getLogger(__name__)
 
@@ -97,33 +99,77 @@ def pool_base(config: BranchesConfig, pool: Pool) -> int:
     return config.effective_pool_cap(pool) + 1
 
 
-#: What identifies a pool's state for the throttle: its count and its branch names.
-Ledger = tuple[object, ...]
+#: The state-document kind the throttle keeps per session (one file per pool).
+_THROTTLE_STATE_KIND: Final[str] = "branch_ladder_told"
+_TOLD_KEY: Final[str] = "told"
 
 
 class LadderThrottle:
-    """What each session was last told about each pool (Plan 00656 R5)."""
+    """The highest level each session has been told about each pool (Plan 00656 R5).
 
-    def __init__(self) -> None:
-        self._last: dict[tuple[str | None, Pool], tuple[LadderLevel, Ledger]] = {}
+    A level is said only when it rises above what the session was already told, and
+    the record clears only when a readable pass finds the pool below warn (#391).
+    Neither the count nor the branch names re-arm it: another seat's short-lived
+    branch, or a count wobbling across a threshold, is not news to this session. The
+    creation guard still refuses at the block point whether or not this repeats.
 
-    def should_show(
-        self, session_id: str | None, pool: Pool, level: LadderLevel, ledger: Ledger = ()
-    ) -> bool:
-        """True when the level or the ledger differs from what this session was last told.
+    ``untracked`` names the directory the record is kept under, so a daemon restart
+    (one follows every merge) does not re-tell every session the whole ladder; with
+    no directory the record is in memory only.
+    """
 
-        Every level, the block included, is said once and then held until the pool's
-        count or its branches change; the creation guard still refuses at the block
-        point whether or not the warning was repeated.
-        """
+    def __init__(self, *, untracked: Callable[[], Path | None] | None = None) -> None:
+        self._told: dict[tuple[str | None, Pool], LadderLevel] = {}
+        self._untracked = untracked
+        self._lock = threading.Lock()
+
+    def should_show(self, session_id: str | None, pool: Pool, level: LadderLevel) -> bool:
+        """True when ``level`` is above what this session was told; records it."""
         if level == LadderLevel.NONE:
+            self.clear(session_id, pool)
             return False
+        with self._lock:
+            told = self._recall(session_id, pool)
+            if told is not None and level <= told:
+                return False
+            self._told[(session_id, pool)] = level
+            self._persist(session_id, pool, {_TOLD_KEY: int(level)})
+            return True
+
+    def clear(self, session_id: str | None, pool: Pool) -> None:
+        """Forget what this session was told about ``pool``: it fell below warn."""
+        with self._lock:
+            had = self._told.pop((session_id, pool), None)
+            path = self._state_file(session_id, pool)
+            if path is not None and (had is not None or path.exists()):
+                write_state(path, {})
+
+    def _recall(self, session_id: str | None, pool: Pool) -> LadderLevel | None:
         key = (session_id, pool)
-        state = (level, ledger)
-        if self._last.get(key) == state:
-            return False
-        self._last[key] = state
-        return True
+        if key in self._told:
+            return self._told[key]
+        path = self._state_file(session_id, pool)
+        if path is None:
+            return None
+        stored = read_state(path).get(_TOLD_KEY)
+        known = {int(level) for level in LadderLevel}
+        if not isinstance(stored, int) or stored not in known:
+            return None
+        self._told[key] = LadderLevel(stored)
+        return self._told[key]
+
+    def _persist(self, session_id: str | None, pool: Pool, data: dict[str, object]) -> None:
+        path = self._state_file(session_id, pool)
+        if path is not None:
+            write_state(path, data)
+
+    def _state_file(self, session_id: str | None, pool: Pool) -> Path | None:
+        if not session_id or self._untracked is None:
+            return None
+        untracked = self._untracked()
+        if untracked is None:
+            return None
+        return state_path(untracked, session_id, _THROTTLE_STATE_KIND, pool.value)
 
 
 @dataclass(frozen=True)
@@ -297,7 +343,9 @@ class PressureCache:
     ) -> None:
         self._ttl = ttl
         self._failure_ttl = failure_ttl
-        self._entries: dict[tuple[str, str], tuple[float, float, list[PoolPressure]]] = {}
+        self._entries: dict[
+            tuple[str, str], tuple[float, float, PoolReading, list[PoolPressure]]
+        ] = {}
 
     def get(
         self,
@@ -308,6 +356,18 @@ class PressureCache:
         clock: Callable[[], float] = time.monotonic,
     ) -> list[PoolPressure]:
         """The pressures of ``repo``, read afresh once the last reading has expired."""
+        self.reading(repo, config, labels, clock=clock)
+        return self._entries[(str(repo), config.model_dump_json())][3]
+
+    def reading(
+        self,
+        repo: Path,
+        config: BranchesConfig,
+        labels: Labels,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> PoolReading:
+        """The whole reading of ``repo``, ``unreadable`` included, cached as :meth:`get` is."""
         key = (str(repo), config.model_dump_json())
         stamp = clock()
         cached = self._entries.get(key)
@@ -315,13 +375,28 @@ class PressureCache:
             return cached[2]
         reading = try_pool_pressures(repo, config, labels)
         ttl = self._failure_ttl if reading.unreadable else self._ttl
-        pressures = list(reading.pressures)
-        self._entries[key] = (stamp, ttl, pressures)
-        return pressures
+        self._entries[key] = (stamp, ttl, reading, list(reading.pressures))
+        return reading
 
 
-#: What this daemon process has already told each session (warn and strong only).
-SESSION_THROTTLE: Final[LadderThrottle] = LadderThrottle()
+def _daemon_untracked() -> Path | None:
+    """The daemon's untracked directory, or None without a project context (memory only)."""
+    from claude_code_hooks_daemon.core.project_context import ProjectContext
+
+    try:
+        return ProjectContext.daemon_untracked_dir()
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="without a project context the ladder throttle keeps its record in memory",
+            level=logging.DEBUG,
+        )
+        return None
+
+
+#: What each session has been told, kept on disk so a daemon restart does not repeat it.
+SESSION_THROTTLE: Final[LadderThrottle] = LadderThrottle(untracked=_daemon_untracked)
 #: The reading the every-call advisories share.
 PRESSURE_CACHE: Final[PressureCache] = PressureCache()
 
@@ -347,15 +422,23 @@ def ladder_notice(
         return []
     try:
         labels = read_labels(repo / LABELS_RELATIVE_PATH)
-        pressures = (
-            cache.get(repo, config, labels) if cache else pool_pressures(repo, config, labels)
+        reading = (
+            cache.reading(repo, config, labels)
+            if cache
+            else try_pool_pressures(repo, config, labels)
         )
         moment = time.time() if now is None else now
         lines: list[str] = []
-        for pressure in pressures:
-            ledger = (pressure.count, tuple(sorted(work.name for work in pressure.work)))
+        if throttle is not None and not reading.unreadable:
+            # #391: only a pass that READ the pools may say a pool fell below warn; a
+            # failed read says nothing, so it cannot re-arm the whole ladder.
+            pressing = {pressure.pool for pressure in reading.pressures}
+            for pool in Pool:
+                if pool not in pressing:
+                    throttle.clear(session_id, pool)
+        for pressure in reading.pressures:
             if throttle is None or throttle.should_show(
-                session_id, pressure.pool, pressure.level, ledger
+                session_id, pressure.pool, pressure.level
             ):
                 lines.extend(pressure_lines(pressure, now=moment))
     except Exception as exc:  # advisory only: the ladder must never deny or hide a decision
