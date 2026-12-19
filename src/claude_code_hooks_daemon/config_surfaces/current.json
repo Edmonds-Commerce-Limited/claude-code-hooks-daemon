@@ -2053,14 +2053,18 @@
      "python_qa_suppression_blocker",
      "remind_prompt_library",
      "remind_validator",
+     "status_message",
      "subagent_completion_logger",
      "task_completion_checker",
      "task_tdd_advisor",
+     "thinking_mode",
      "transcript_archiver",
      "upgrade_approval_guard",
      "usage_tracking",
      "validate_plan_number",
      "validate_sitemap",
+     "workflow_state_pre_compact",
+     "workflow_state_restoration",
      "yolo_container_detection"
     ],
     "unknown_keys": "degraded"
