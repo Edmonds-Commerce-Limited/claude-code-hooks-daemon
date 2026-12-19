@@ -11,8 +11,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.support.commit_refusal import assert_commits_refused
 
-from claude_code_hooks_daemon.core.worktree_reaping import landed_proof_fn
+from claude_code_hooks_daemon.core.worktree_reaping import LandedProof, landed_proof_fn
 from claude_code_hooks_daemon.daemon.cli import cmd_worktree_reap
 
 pytestmark = pytest.mark.usefixtures("default_branch_is_main")
@@ -65,19 +66,19 @@ def _reap(repo: Path) -> int:
 
 
 def test_a_tip_held_only_by_another_remote_ref_is_not_landed(repo: Path) -> None:
-    assert landed_proof_fn(repo, ("main",))(_NAME) is None
+    assert_commits_refused(landed_proof_fn(repo, ("main",))(_NAME))
 
 
 def test_a_tip_merged_into_a_base_only_this_clone_holds_is_not_landed(repo: Path) -> None:
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge", _NAME)
-    assert landed_proof_fn(repo, ("main",))(_NAME) is None
+    assert_commits_refused(landed_proof_fn(repo, ("main",))(_NAME))
 
 
 def test_a_tip_merged_into_the_pushed_base_is_landed(repo: Path) -> None:
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge", _NAME)
     _git(repo, "push", "-q", "origin", "main")
     proof = landed_proof_fn(repo, ("main",))(_NAME)
-    assert proof is not None
+    assert isinstance(proof, LandedProof)
     assert proof.tip == _git(repo, "rev-parse", _NAME)
 
 

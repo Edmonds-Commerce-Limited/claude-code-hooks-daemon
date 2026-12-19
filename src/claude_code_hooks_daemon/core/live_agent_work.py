@@ -44,8 +44,13 @@ from claude_code_hooks_daemon.core.agent_ownership import (
     read_running_holds,
 )
 from claude_code_hooks_daemon.core.branch_reflog import (
+    NOT_EMPTY_STARTED,
+    EmptyStart,
+    ReflogEntry,
     Unstarted,
     creation_time,
+    empty_started_bases,
+    grace_keeping_shas,
     judge_branch,
     parse_reflogs,
     read_common_dir,
@@ -251,15 +256,34 @@ def default_sources(
             for held in defaults
         )
 
+    def empty_start(name: str) -> EmptyStart:
+        """What the branch is, as empty-tree commits over a target's history (shared rule)."""
+        _defaults, every_target = target_tips()
+        timeout = branch_metadata_timeout()
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", timeout=timeout)
+        if tip.returncode != 0:
+            return NOT_EMPTY_STARTED
+        sha = tip.stdout.strip()
+        if sits_at_a_target_tip(sha, every_target):
+            return NOT_EMPTY_STARTED
+        return empty_started_bases(repo, [sha], every_target, timeout=timeout)[sha]
+
     def unstarted(name: str) -> bool:
         # A branch the default has moved past holds nothing new (#752), so it is not
         # held for the whole unstarted grace; it keeps only the just-started floor, so
-        # an agent that branched seconds ago is not swept as main moves on.
-        grace_seconds = (
-            JUST_STARTED_FLOOR_SECONDS
-            if behind_the_target(name)
-            else config.unstarted_grace_hours * 3600
-        )
+        # an agent that branched seconds ago is not swept as main moves on. A branch of
+        # only empty commits keeps the whole grace (never less than that floor), as the
+        # inventory and the creation guard hold it; one git cannot read is held.
+        start = empty_start(name)
+        if start.unknown:
+            return True
+        full_grace = config.unstarted_grace_hours * 3600
+        if start.base is not None:
+            grace_seconds = max(full_grace, JUST_STARTED_FLOOR_SECONDS)
+        elif behind_the_target(name):
+            grace_seconds = JUST_STARTED_FLOOR_SECONDS
+        else:
+            grace_seconds = full_grace
         timeout = branch_metadata_timeout()
         reflogs = parse_reflogs(run_git(repo, *reflogs_args([name]), timeout=timeout))
         common = read_common_dir(repo, timeout=timeout)
@@ -275,8 +299,20 @@ def default_sources(
             fallback_created=lambda branch: creation_time(
                 branch, committed, worktrees=None, common_dir=common
             ),
+            empty_base=start.base,
+            kept_shas=kept_grace(name, reflogs, timeout) if start.base is not None else frozenset(),
         )
         return found == Unstarted.YES
+
+    def kept_grace(
+        name: str, reflogs: dict[str, tuple[ReflogEntry, ...]] | None, timeout: float
+    ) -> frozenset[str]:
+        """The branch's reflog commits that keep its grace (:func:`grace_keeping_shas`)."""
+        tip = run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}", timeout=timeout)
+        if tip.returncode != 0:
+            # No readable tip: every commit entry keeps the grace, so the branch is held.
+            return frozenset(entry.sha for entry in (reflogs or {}).get(name, ()) if entry.sha)
+        return grace_keeping_shas(repo, reflogs, {name: tip.stdout.strip()}, timeout=timeout)
 
     return LivenessSources(
         process_cwds=default_process_cwds,

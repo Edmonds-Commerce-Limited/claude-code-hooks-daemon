@@ -10,6 +10,7 @@ itself merged.
 from __future__ import annotations
 
 import subprocess
+import uuid
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,14 @@ from tests.support.git_fixtures import age_branch_reflog, git_setup_timeout
 
 _LINES = BranchesConfig(default="main", integration_lines=["release/*"])
 _NO_LINES = BranchesConfig(default="main")
+
+
+def _work_commit(repo: Path, message: str) -> None:
+    """A commit that changes a file: real work, not an empty-tree commit."""
+    name = f"work-{uuid.uuid4().hex}.txt"
+    (repo / name).write_text(message, encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", message)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -114,6 +123,6 @@ def test_a_line_on_another_remote_proves_nothing(repo: Path, tmp_path: Path) -> 
 def test_a_branch_with_commits_past_the_line_stays_open(repo: Path) -> None:
     _git(repo, "push", "-q", "origin", "release/1.0")
     _git(repo, "checkout", "-q", "feat")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "more")
+    _work_commit(repo, "more")
     _git(repo, "checkout", "-q", "main")
     assert "feat" in _open(repo, _LINES)

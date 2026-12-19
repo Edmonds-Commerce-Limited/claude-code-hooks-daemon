@@ -1540,7 +1540,7 @@ def clean_sweep(
     fresh worktree listing at apply time shows it still holds the planned branch.
 
     Only an ancestor of the live default (or of an integration line) is a candidate;
-    a squash-merged or park-carried branch is open work and is never cleaned.
+    a squash-merged branch is open work and is never cleaned.
 
     A branch and worktree a live agent owns (:mod:`agent_ownership`: a ``running``
     work-queue record in ``untracked``, the harness's ``.claude/worktrees/``

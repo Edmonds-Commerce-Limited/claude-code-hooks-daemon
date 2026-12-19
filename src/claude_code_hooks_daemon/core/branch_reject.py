@@ -55,6 +55,7 @@ from claude_code_hooks_daemon.core.branch_keep import (
 from claude_code_hooks_daemon.core.branch_keep import (
     completion_days as completion_days,  # re-export: callers name it here
 )
+from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.branch_records import branch_identities, identity
 from claude_code_hooks_daemon.core.branch_reject_markers import (
     DECIDER_AGENT_TYPE,
@@ -1147,6 +1148,12 @@ def compute_inventory(repo: Path, branch: str, default_ref: str, *, remote: str 
     if unique is None:
         raise RejectError(f"git cherry {default} {tip_ref} failed")
     merges = _git_out(repo, "rev-list", "--merges", f"{base}..{tip}").split()
+    top = empty_top_run(repo, tip, base, timeout=_git_budget())
+    if top is None:
+        raise RejectError(f"the empty-commit walk of {tip_ref} against {default} failed")
+    # The delete decision drops empty-tree commits at the top before it judges anything,
+    # so they are not among what remains.
+    unique = [sha for sha in unique if sha not in top.dropped]
     try:
         reachable = branch_safety.reachable_object_shas(repo, base)
         paths = branch_safety.content_unique_paths_of(repo, tip, reachable)

@@ -57,7 +57,7 @@ from claude_code_hooks_daemon.core.branch_delete_decision import (
     undo_detach_note,
 )
 from claude_code_hooks_daemon.core.branch_delete_exec import delete_local_branch
-from claude_code_hooks_daemon.core.branch_park import walk_park_range
+from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.worktree_side import MetaBranch, resolve_meta_branch
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
@@ -760,16 +760,14 @@ def _protected_base_ref(repo: Path, protected_ref: str) -> str:
 def patch_equivalent(repo: Path, target: str, tip_ref: str) -> tuple[bool, int | None]:
     """Whether every patch of ``tip_ref`` is in ``target``, and the unique count.
 
-    A park commit (``branch_park.walk_park_range``: the park writer's message on a
-    tree identical to its single parent) carries no patch, so it is not counted as
-    unique; every other commit still needs its patch in ``target``.
+    The empty-tree commits at the TOP of the branch (``branch_park.empty_top_run``, the
+    run the delete decision drops, a park marker among them) carry no patch, so they
+    are not counted as unique; every other commit still needs its patch in ``target``.
 
-    Other empty commits are NOT excused here (Plan 00622 D1). A patch-id ignores
+    An empty commit beneath real work is NOT excused here. A patch-id ignores
     whitespace, and with no merge base ``git cherry`` matches against the whole
-    history, so this tier can pass content the target lacks; excusing every empty
-    commit would extend that to any branch carrying one. An empty commit is proven
-    lossless only by ``empty-commits-only`` (the tip's tree is in the target's
-    history) or by the net-change proof.
+    history, so this count can pass content the target lacks. It is evidence for a
+    refusal only.
 
     A patch-id cannot see a submodule pointer git is told to ignore, so this is
     never a proof alone, and no delete route accepts it as one.
@@ -781,10 +779,15 @@ def patch_equivalent(repo: Path, target: str, tip_ref: str) -> tuple[bool, int |
     if unique is None:
         return False, None
     if unique:
-        walked = walk_park_range(repo, target, tip_ref, timeout=_safety_timeout())
-        if walked is None:
+        tip = _git(repo, "rev-parse", "--verify", "--quiet", f"{tip_ref}^{{commit}}", check=False)
+        top = (
+            empty_top_run(repo, tip.stdout.strip(), target, timeout=_safety_timeout())
+            if tip.returncode == 0
+            else None
+        )
+        if top is None:
             return False, len(unique)
-        unique = [sha for sha in unique if sha not in walked.parks]
+        unique = [sha for sha in unique if sha not in top.dropped]
     if unique:
         return False, len(unique)
     return _has_merge_commits(repo, target, tip_ref) is False, 0

@@ -220,8 +220,8 @@ def _first_to_close(pressure: PoolPressure) -> WorkGroup:
     """The branch to finish or remove first.
 
     From the strong level up, the oldest comes first. Only a branch the live default
-    holds by ancestry is in the merged pool; a patch-equivalent, content-preserved or
-    park-carried branch is open work, so every branch of the open pool is unfinished.
+    holds by ancestry is in the merged pool; a patch-equivalent or content-preserved
+    branch is open work, so every branch of the open pool is unfinished.
     At warn the cheapest to close comes first, as the deny list orders them.
     """
     work = pressure.work

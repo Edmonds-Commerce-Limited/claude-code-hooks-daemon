@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchRejectConfig
+from claude_code_hooks_daemon.core.branch_park import _write_park_commit
 from claude_code_hooks_daemon.core.branch_reject import (
     DECISION_CONCEDE,
     DECISION_KEEP,
@@ -271,6 +272,37 @@ class TestInventory:
         _git(repo, "merge", "-q", "--ff-only", "side")
         inventory = compute_inventory(repo, "feat", "main")
         assert merge in inventory.commits
+
+    def test_a_park_marker_on_top_of_a_unique_commit_is_not_listed(self, repo: Path) -> None:
+        _git(repo, "config", "user.name", "t")
+        _git(repo, "config", "user.email", "t@example.invalid")
+        unique = _tip(repo)
+        marker = _write_park_commit(repo, unique, "waiting on review", clear=False)
+        _git(repo, "update-ref", "refs/heads/feat", marker)
+        inventory = compute_inventory(repo, "feat", "main")
+        assert inventory.commits == (unique,)
+        assert inventory.paths == ("src/feature.py",)
+
+    def test_empty_commits_on_top_of_a_unique_commit_are_not_listed(self, repo: Path) -> None:
+        unique = _tip(repo)
+        _git(repo, "switch", "-q", "feat")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "nothing one")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "nothing two")
+        _git(repo, "switch", "-q", "main")
+        assert compute_inventory(repo, "feat", "main").commits == (unique,)
+
+    def test_a_branch_of_only_empty_commits_lists_nothing(self, repo: Path) -> None:
+        _git(repo, "switch", "-q", "-c", "hollow", "main")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "nothing")
+        _git(repo, "switch", "-q", "main")
+        assert compute_inventory(repo, "hollow", "main").commits == ()
+
+    def test_a_content_commit_above_an_empty_one_is_listed(self, repo: Path) -> None:
+        _git(repo, "switch", "-q", "feat")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "nothing")
+        top = _commit(repo, "late.py", "late\n", "late")
+        _git(repo, "switch", "-q", "main")
+        assert top in compute_inventory(repo, "feat", "main").commits
 
     def test_results_are_sorted(self, repo: Path) -> None:
         _git(repo, "switch", "-q", "feat")

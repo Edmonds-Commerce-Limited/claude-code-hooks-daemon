@@ -4,7 +4,7 @@ DESIGN.md section 7.1: a stack is a chain of this owner's open branches where ea
 tip is a strict ancestor of the next. It counts 1 against ``branches.wip.cap`` up to
 ``branches.wip.stack_max_depth`` links, and each link past that counts 1 more. A
 fork ends the chain: each arm is its own stream and the shared base counts with the
-first arm. Grouping reads tips only. Parked, merged, park-carried and unowned
+first arm. Grouping reads tips only. Parked, merged and unowned
 branches are classified before grouping. The sweep, the preflight, the creation
 guard and the ladder read one count from one function.
 """

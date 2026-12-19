@@ -12,7 +12,7 @@ stream, and the shared base goes with the first arm by name.
 Grouping reads tips only (one ``git rev-list``, no forge call), because reported
 stacks are pushed as separate pull requests and may exist only as remote-tracking
 refs. The callers classify first: only units already in the OPEN pool are passed
-in, so a parked, merged, park-carried or foreign branch never joins a stack.
+in, so a parked, merged or foreign branch never joins a stack.
 
 Fail closed: when the ancestry cannot be read, nothing is grouped and every unit
 counts on its own. That over-counts, which is the safe direction for a cap.

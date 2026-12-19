@@ -114,7 +114,9 @@ def _guard(repo: Path, command: str, *, by_proof: bool = True) -> str:
 
 
 class TestCherryRoute:
-    def test_interleaved_cherry_picks_with_park_markers_are_not_proven(self, repo: Path) -> None:
+    def test_interleaved_cherry_picks_under_park_markers_are_held_elsewhere(
+        self, repo: Path
+    ) -> None:
         first, second = _branch_with_markers(repo, "feat")
         _git(repo, "commit", "-q", "--allow-empty", "-m", "an empty commit on the default")
         _git(repo, "cherry-pick", first)
@@ -122,8 +124,10 @@ class TestCherryRoute:
         _git(repo, "cherry-pick", second)
         _publish(repo)
         tips, problems, _evidence = _prove(repo, "feat")
-        assert tips == {}
-        assert "neither merged" in problems["feat"]
+        # The park markers are empty-tree commits at the top, so they hold nothing; both
+        # real commits are patch-equivalent to commits the default holds (held elsewhere).
+        assert tips == {"feat": _git(repo, "rev-parse", "origin/feat")}
+        assert problems == {}
 
     def test_the_guard_refuses_a_cherry_picked_delete(self, repo: Path) -> None:
         first, second = _branch_with_markers(repo, "feat")

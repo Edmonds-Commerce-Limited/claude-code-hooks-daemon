@@ -385,9 +385,9 @@ class TestParkCommits:
         self, inventory: BranchInventory
     ) -> None:
         # Only the empty park marker is ahead: the work is in the default, so the
-        # branch is in no pool (park-carried), and it is never unique work.
+        # branch is merged (the delete decision drops the marker), never unique work.
         record = inventory.records["parked-merged"]
-        assert record.state == BranchState.PARK_CARRIED
+        assert record.state == BranchState.MERGED_DEFAULT
         assert record.ahead == 0
 
 
@@ -767,7 +767,7 @@ class TestEdges:
     def test_an_unreadable_park_walk_is_no_facts(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(branch_inventory, "walk_park_range", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(branch_inventory, "walk_range", lambda *_args, **_kwargs: None)
         assert branch_inventory._pair_facts(repo, "live", "main", want_lines=True) is None
 
     def test_an_empty_listing_has_no_rows(self) -> None:

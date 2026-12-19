@@ -39,6 +39,7 @@ from claude_code_hooks_daemon.core.branch_records import (
 )
 from claude_code_hooks_daemon.utils import git_sync
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.remote_refs import LazyRemoteRefs
 from claude_code_hooks_daemon.utils.teamchat_seat import (
     ROLE_COORDINATOR,
     ProbeReason,
@@ -190,7 +191,7 @@ def file_removal(
         ignore_worktree=True,
         line_names=branches.integration_lines,
         line_targets=branch_cleanup.default_targets(repo, branches, default),
-        remote_listing=None,
+        remote_listing=LazyRemoteRefs(repo, branches.remote),
     )
     if verdict.refusal is not None:
         raise RemovalNotFiled(f"{name}: {verdict.detail}")

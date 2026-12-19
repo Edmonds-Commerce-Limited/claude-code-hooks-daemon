@@ -456,9 +456,11 @@ def test_an_undeclared_line_does_not_prove_a_worktree_branch(world: World) -> No
     _line_held_worktree(world)
     verdict = world.decide(["feat"], live_check=_idle)["feat"]
     assert not verdict.allowed
-    assert "checked out; only the default or a pushed, declared integration line" in (
+    assert "held elsewhere on origin/" in (verdict.refusal or "")
+    assert "checked out here; only the default or a pushed, declared integration line" in (
         verdict.refusal or ""
     )
+    assert "remove its worktree and then run delete-branch" in (verdict.refusal or "")
 
 
 def test_a_dirty_worktree_held_by_a_line_is_refused(world: World) -> None:
@@ -478,7 +480,9 @@ def test_holder_proven_worktree_is_refused_even_when_idle(world: World) -> None:
     world.worktree("feat")
     verdict = world.decide(["feat"], live_check=_idle)["feat"]
     assert not verdict.allowed
-    assert "checked out; only the default or a pushed, declared integration line" in (
+    assert "held elsewhere on origin/" in (verdict.refusal or "")
+    assert "checked out here; only the default or a pushed, declared integration line" in (
         verdict.refusal or ""
     )
+    assert "remove its worktree and then run delete-branch" in (verdict.refusal or "")
     assert "neither merged" not in (verdict.refusal or "")

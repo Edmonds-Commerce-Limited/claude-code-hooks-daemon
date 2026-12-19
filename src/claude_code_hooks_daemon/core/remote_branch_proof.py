@@ -366,7 +366,8 @@ def _net_change_state(directory: Path, target: str, tracking_ref: str, *, timeou
     default interleaved with its own edits leave behind (Plan 00626); it is
     never a proof alone.
     ``_EMPTY`` (the branch's diff against the merge base is nothing) is never a proof
-    here; only the caller's empty-commit walk may prove such a branch (Plan 00622).
+    here; a branch of empty-tree commits only is decided by ancestry after
+    ``branch_park.empty_top_run`` drops them (``branch_delete_decision.decide_deletions``).
     No merge base at all is ``_NOT_HELD``, so ``git cherry``'s whole-history match
     never reaches a proof.
 

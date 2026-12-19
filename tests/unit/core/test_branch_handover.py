@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.core.branch_handover import (
 from claude_code_hooks_daemon.core.branch_hygiene_runner import sweep_handed_over
 from claude_code_hooks_daemon.core.holder_refs import fetch_holder_refs
 from claude_code_hooks_daemon.utils.github_issue_validity import LIST_LIMIT, GhError
+from tests.support.git_fixtures import commit_content, content_tree
 
 #: A clock past every worktree's grace period.
 LATER = time.time() + 2 * WORKTREE_GRACE_SECONDS
@@ -58,7 +59,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _commit_on(repo: Path, name: str, base: str, message: str) -> str:
-    tree = _git(repo, "rev-parse", f"{base}^{{tree}}")
+    tree = content_tree(repo, _git(repo, "rev-parse", f"{base}^{{tree}}"))
     parent = _git(repo, "rev-parse", base)
     tip = _git(repo, "commit-tree", tree, "-p", parent, "-m", message)
     _git(repo, "update-ref", f"refs/heads/{name}", tip)
@@ -304,7 +305,7 @@ class TestRemoveHandedOver:
         found = handed_over(repo, config, "main")
 
         def commits_then_refuses(*_a: Any, **_k: Any) -> str:
-            _git(where, "commit", "-q", "--allow-empty", "-m", "made while detached")
+            commit_content(where, "made while detached")
             return "git said no"
 
         monkeypatch.setattr(branch_handover, "_remove_worktree", commits_then_refuses)
@@ -425,7 +426,7 @@ class TestRemoveHandedOver:
         _git(repo, "worktree", "add", "-q", str(where), "feat")
         config = BranchesConfig()
         found = handed_over(repo, config, "main")
-        _git(where, "commit", "-q", "--allow-empty", "-m", "an agent committed meanwhile")
+        commit_content(where, "an agent committed meanwhile")
         removal = remove_handed_over(repo, config, "main", found, now=LATER)
         assert removal.local == ()
         assert where.exists()
@@ -479,7 +480,7 @@ class TestReviewFindings:
         _git(other, "config", "user.email", "o@example.com")
         _git(other, "config", "user.name", "o")
         _git(other, "checkout", "-q", "-B", "feat-b", "origin/main")
-        _git(other, "commit", "-q", "--allow-empty", "-m", "rewritten")
+        commit_content(other, "rewritten")
         _git(other, "push", "-q", "-f", "origin", "feat-b")
         config = BranchesConfig()
         removal = remove_handed_over(
@@ -557,7 +558,7 @@ class TestArchiveHolders:
 
     def _archived(self, repo: Path) -> str:
         _git(repo, "checkout", "-q", "-b", "feat", "main")
-        _git(repo, "commit", "-q", "--allow-empty", "-m", "feat work")
+        commit_content(repo, "feat work")
         _git(repo, "checkout", "-q", "main")
         _git(repo, "push", "-q", "origin", "feat:refs/archive/feat")
         return _git(repo, "rev-parse", "feat")
