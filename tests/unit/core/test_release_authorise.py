@@ -943,3 +943,45 @@ class TestASymbolAfterTheArgumentsRefuses:
 
     def test_a_symbol_on_another_line_is_commentary(self) -> None:
         assert parse_release_args("/release minor\n\N{THINKING FACE} fingers crossed") == ["minor"]
+
+
+class TestARefusedRequestBesideAnAuthorisingLineRefuses:
+    """#899 review: a /release line refused for what follows its arguments is a request.
+
+    Passing such a line over as commentary would let "/release major" then
+    "/release patch" with an emoji authorise major, where the plain two lines refuse
+    as disagreeing. A refused line that names an argument, a
+    near-miss of one, or a symbol where an argument goes asks for a release, so the
+    message no longer names one release and refuses (fail closed). A line whose first
+    word is prose ("/release the next minor") is still commentary.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "/release major\n/release patch \N{THINKING FACE}",
+            "/release patch \N{THINKING FACE}\n/release major",
+            "/release major\n/release patch ?",
+            "/release major\n/release major \N{THINKING FACE}",
+            "/release major\n/release majro",
+            "/release major\n/release \N{THINKING FACE}",
+            "/release minor\n/release auto :)",
+        ],
+    )
+    def test_a_refused_request_beside_an_authorising_line_refuses(self, text: str) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="asks for a release but was refused"):
+            parse_release_args(text)
+
+    def test_a_prose_release_line_is_still_commentary(self) -> None:
+        assert parse_release_args("/release the next minor once it lands\n/release minor") == [
+            "minor"
+        ]
+
+
+class TestTheHintIsNeverNarrowerThanTheLine:
+    """#899 review: a guess that drops the words after the bad one is not offered."""
+
+    def test_no_guess_when_words_follow_the_near_miss(self) -> None:
+        with pytest.raises(ReleaseAuthoriseError, match="unrecognised word") as caught:
+            parse_release_args("/release majro accept-wip")
+        assert "did you mean" not in str(caught.value)

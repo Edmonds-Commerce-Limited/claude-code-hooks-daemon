@@ -188,11 +188,12 @@ def _parse_release_line(line: str) -> list[str]:
         args.append(rest.pop(0))
     if "hotfix" in args and _NOT_HOTFIX_BUMPS.intersection(args):
         raise InvalidReleaseLine("refused: a hotfix is a patch release, not major or minor")
-    for token in rest:
+    for position, token in enumerate(rest):
         if any(char.isalnum() for char in token) or "?" in token:
+            last = position == len(rest) - 1
+            hint = _closest_line_hint(args, token) if last else ""
             raise ReleaseAuthoriseError(
-                f"refused: unrecognised word {token!r} after /release"
-                f"{_closest_line_hint(args, token)} "
+                f"refused: unrecognised word {token!r} after /release{hint} "
                 f"(commentary belongs on its own line; {_LINE_TO_SEND})"
             )
         if not set(token) <= _SEPARATORS:
@@ -300,6 +301,25 @@ def _refuse_held_paste(text: str, line: str) -> None:
         )
 
 
+def _asks_for_a_release(line: str) -> bool:
+    """Whether a refused ``/release`` line still asks for a release, so it is not commentary.
+
+    It does when the word after ``/release`` is an argument, a near miss of one, or a
+    symbol standing where an argument goes. Only a line whose first word is prose
+    ("/release the next minor") is commentary.
+    """
+    words = line.split()[1:]
+    if not words:
+        return False
+    first = words[0]
+    if first in _BUMPS or first in _MODES or first == _AUTO or _VERSION.match(first):
+        return True
+    if not any(char.isalnum() for char in first):
+        return True
+    word = first.lower()
+    return bool(_PARTIAL_VERSION.match(word)) or _nearest_argument(word) is not None
+
+
 def parse_release_args(text: str) -> list[str]:
     """The ``/release`` arguments a human's message carries (#646 part A).
 
@@ -308,7 +328,9 @@ def parse_release_args(text: str) -> list[str]:
     never counts, so a quoted command cannot authorise. A ``/release`` line with
     words after its arguments is prose and is passed over, but a line whose
     arguments are themselves invalid (a hotfix that is not a patch) refuses the
-    message. Two parseable lines asking for different releases refuse it too.
+    message. Two parseable lines asking for different releases refuse it too, and so
+    does a refused line that still asks for a release (:func:`_asks_for_a_release`)
+    beside one that parses: the message then names no single release.
 
     Raises:
         ReleaseAuthoriseError: When no line authorises, a line is invalid, or two
@@ -316,6 +338,7 @@ def parse_release_args(text: str) -> list[str]:
     """
     parsed: list[tuple[str, list[str]]] = []
     errors: list[ReleaseAuthoriseError] = []
+    refused_requests: list[str] = []
     for line in _release_lines(text):
         try:
             parsed.append((line.strip(), _parse_release_line(line)))
@@ -323,11 +346,18 @@ def parse_release_args(text: str) -> list[str]:
             raise
         except ReleaseAuthoriseError as exc:
             errors.append(exc)
+            if _asks_for_a_release(line):
+                refused_requests.append(line.strip())
     if not parsed:
         if errors:
             raise errors[0]
         raise ReleaseAuthoriseError(f"refused: no line starts with /release ({_LINE_TO_SEND})")
     first_line, args = parsed[0]
+    if refused_requests:
+        raise ReleaseAuthoriseError(
+            f"refused: {refused_requests[0]!r} asks for a release but was refused, so beside "
+            f"{first_line!r} the message names no single release; send one line"
+        )
     for line, other in parsed[1:]:
         if other != args:
             raise ReleaseAuthoriseError(
