@@ -13,6 +13,7 @@ directory the ``rm`` runs in, so that directory is the doubt. A wildcard is expa
 bash does without ``dotglob``: ``*`` never matches a name starting with ``.``.
 """
 
+import logging
 import os
 import re
 from collections.abc import Iterable
@@ -20,10 +21,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_commit_parsing import simple_commands
 from claude_code_hooks_daemon.utils.git_invocation_directory import placed_moves
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 from claude_code_hooks_daemon.utils.simple_commands import command_verb_index
+
+logger = logging.getLogger(__name__)
 
 _RM: Final[str] = "rm"
 _RM_VERBS: Final[frozenset[str]] = frozenset({_RM})
@@ -142,8 +146,14 @@ def _targets_of(word: str, base: Path) -> tuple[list[Path], Path | None]:
         return [], _literal_prefix(word, base)
     try:
         named = Path(word).expanduser()
-    except RuntimeError:
-        # `~user` of an unknown user: bash leaves the word as written, a path under cwd.
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason="`~user` of an unknown user: bash leaves the word as written, "
+            "so it is judged as a path under the working directory",
+            level=logging.DEBUG,
+        )
         named = Path(word)
     full = named if named.is_absolute() else base / named
     # GNU rm of `link/` empties the directory the link points at, so a trailing slash
