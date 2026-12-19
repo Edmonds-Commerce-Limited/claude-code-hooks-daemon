@@ -124,6 +124,26 @@ def _decision(tree: Tree, command: str) -> Decision:
     return _result(tree, command)[0]
 
 
+def _judge_from(cwd: Path, command: str) -> tuple[Decision, str]:
+    """The decision on ``command`` run from ``cwd``, and its deny reason or advisory."""
+    hook_input: dict[str, Any] = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(cwd),
+    }
+    handler = SecretFileGuardHandler()
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    return result.decision, str(result.reason or "") + " ".join(result.context or [])
+
+
+def _assert_budget_advisory(decision: Decision, text: str) -> None:
+    """GitHub #958: a scan that stopped on its budget is allowed, with an advisory."""
+    assert decision is Decision.ALLOW, text
+    assert "could not" in text, text
+    assert "link" in text, text
+
+
 class TestOverLongDirectoryChange:
     """R1: a move to a name the filesystem cannot stat leaves every read judged."""
 
@@ -623,8 +643,13 @@ class TestAWideCdInAProjectWithNoLinkOut:
         return handler.handle(hook_input).decision
 
     @pytest.mark.parametrize("command", ["cd t/*/*/*; ls t", "cd t && cd */*/*; ls t"])
-    def test_a_wide_cd_past_the_scan_cap_denied(self, plain: Path, command: str) -> None:
-        assert self._decide(plain, command) is Decision.DENY
+    def test_a_wide_cd_past_the_scan_cap_warns(self, plain: Path, command: str) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". The stop is the tree being past ``LINK_SCAN_DIRECTORY_CAP``; the
+        command names no protected path, so it is allowed with an advisory."""
+        _assert_budget_advisory(*_judge_from(plain, command))
 
     @pytest.mark.parametrize("command", ["cd t/*/*/*; ls", "cd t && cd */*/*; ls"])
     def test_a_command_name_alone_after_a_wide_cd_reads_no_path(
@@ -643,11 +668,16 @@ class TestAWideCdInAProjectWithNoLinkOut:
             'cd t/d00 && cd "$(git rev-parse --show-toplevel)" && grep -r x t/d01',
         ],
     )
-    def test_a_move_to_the_top_level_past_the_scan_cap_denies(
+    def test_a_move_to_the_top_level_past_the_scan_cap_warns(
         self, plain: Path, command: str
     ) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". Past ``LINK_SCAN_DIRECTORY_CAP`` with no link index built is a
+        budget stop; no command holds a protected path."""
         with patch.object(link_index, "link_scan_for", return_value=None):
-            assert self._decide(plain, command) is Decision.DENY
+            _assert_budget_advisory(*_judge_from(plain, command))
 
     @pytest.mark.parametrize(
         "command",
@@ -672,8 +702,13 @@ class TestAWideCdInAProjectWithNoLinkOut:
             link_index.reset_link_indexes()
 
     def test_a_relocated_top_level_is_a_computed_move(self, plain: Path) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". Still a computed move, whose scan stops past the cap (a budget
+        stop): allowed with an advisory."""
         command = 'GIT_WORK_TREE=t; cd "$(git rev-parse --show-toplevel)" && ls'
-        assert self._decide(plain, command) is Decision.DENY
+        _assert_budget_advisory(*_judge_from(plain, command))
 
 
 class TestComputedDirectoryChangeIntoALink:
@@ -1473,18 +1508,6 @@ class TestAnArgumentEndingInAnEqualsSignIsStillARead:
         link_index.reset_link_indexes()
         protected_file_index.reset_index_cache()
 
-    @staticmethod
-    def _decide(root: Path, command: str) -> Decision:
-        hook_input: dict[str, Any] = {
-            "tool_name": "Bash",
-            "tool_input": {"command": command},
-            "cwd": str(root),
-        }
-        handler = SecretFileGuardHandler()
-        if not handler.matches(hook_input):
-            return Decision.ALLOW
-        return handler.handle(hook_input).decision
-
     @pytest.mark.parametrize(
         "command",
         [
@@ -1493,12 +1516,24 @@ class TestAnArgumentEndingInAnEqualsSignIsStillARead:
             'cd "$d"; cat lnk=x',
         ],
     )
-    def test_an_argument_ending_in_equals_is_denied(self, project: Path, command: str) -> None:
-        assert self._decide(project, command) is Decision.DENY
+    def test_an_argument_ending_in_equals_is_warned_on(self, project: Path, command: str) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". The link scan stops on ``LINK_SCAN_DIRECTORY_CAP`` (set to 1,
+        no index), so the word is allowed with an advisory; it must still be judged
+        as a read, which the advisory naming the word (``lnk``) shows."""
+        decision, text = _judge_from(project, command)
+        _assert_budget_advisory(decision, text)
+        assert "`lnk`" in text, text
 
     @pytest.mark.parametrize("command", ['cd "$d"; f=lnk; cat "$f"', 'cd "$d"; f=lnk cat "$f"'])
     def test_a_leading_assignment_is_still_judged_by_its_value(
         self, project: Path, command: str
     ) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". Same budget stop (cap 1, no index); the value is judged."""
         # The assigned name is no read, but the value it carries is the link that is opened.
-        assert self._decide(project, command) is Decision.DENY
+        _assert_budget_advisory(*_judge_from(project, command))
