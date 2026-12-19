@@ -17,7 +17,11 @@ from claude_code_hooks_daemon.core import branch_cleanup
 from claude_code_hooks_daemon.core.active_wip import add_active_wip
 from claude_code_hooks_daemon.core.branch_cleanup import clean_sweep, delete_if_merged
 from claude_code_hooks_daemon.core.merged_worktree_disposal import default_merged_proof
-from claude_code_hooks_daemon.core.worktree_reaping import decided_branch_delete, landed_proof_fn
+from claude_code_hooks_daemon.core.worktree_reaping import (
+    LandedProof,
+    decided_branch_delete,
+    landed_proof_fn,
+)
 
 _CONFIG = BranchesConfig()
 _TARGETS = ("refs/remotes/origin/main", "main")
@@ -164,7 +168,9 @@ class TestSquashMerged:
         _git(remote, "update-ref", "refs/heads/main", _git(squashed, "rev-parse", "main~1"))
 
         assert decided_branch_delete(squashed, "sq") is not None
-        assert landed_proof_fn(squashed, _TARGETS, config=_CONFIG)("sq") is None
+        assert not isinstance(
+            landed_proof_fn(squashed, _TARGETS, config=_CONFIG)("sq"), LandedProof
+        )
         assert _has(squashed, "sq")
 
     def test_the_reaper_decision_keeps_a_branch_with_an_unpicked_commit(
@@ -176,7 +182,8 @@ class TestSquashMerged:
     def test_the_reaper_proof_is_none_with_an_unpicked_commit(
         self, squashed_with_extra: Path
     ) -> None:
-        assert landed_proof_fn(squashed_with_extra, _TARGETS, config=_CONFIG)("sq") is None
+        answer = landed_proof_fn(squashed_with_extra, _TARGETS, config=_CONFIG)("sq")
+        assert not isinstance(answer, LandedProof)
 
     def test_delete_if_merged_keeps_a_branch_with_an_unpicked_commit(
         self, squashed_with_extra: Path

@@ -92,3 +92,5 @@ objects (the existing `core/branch_park.py` shape walk). A merge commit and a ro
 ## Delivery & Milestones
 
 - Plan filed.
+- Task 3.2 in progress: draft PR #894 opened; independent review done and its findings fixed (slice 5). PR CI and
+  the merge (after the v3.80.6 freeze lifts) remain.
