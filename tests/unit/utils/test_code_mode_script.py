@@ -191,3 +191,38 @@ class TestCommentsAndRegexes:
         view = _joined(code)
         assert "conf/app.keep-out" not in view
         assert "conf/b.keep-out" in view
+
+    @pytest.mark.parametrize("keyword", ["return", "typeof", "case", "in", "of", "void", "yield"])
+    def test_a_slash_after_a_keyword_opens_a_regex(self, keyword: str) -> None:
+        code = f"x = {keyword} /'/.test(s); await $`echo conf/app.keep-out`;"
+
+        assert "conf/app.keep-out" not in _joined(code)
+
+    def test_a_slash_after_an_identifier_is_still_division(self) -> None:
+        code = (
+            "const half = total / 2; const p = 'conf/b.keep-out'; await $`echo conf/app.keep-out`;"
+        )
+
+        view = _joined(code)
+        assert "conf/app.keep-out" not in view
+        assert "conf/b.keep-out" in view
+
+    @pytest.mark.parametrize(
+        "operand",
+        ["return 'x' / 2", "return `x` / 2", "return /x/ / 2", "o.in / 2", "o.return / 2"],
+    )
+    def test_a_slash_after_a_keyword_operand_or_a_property_is_division(self, operand: str) -> None:
+        code = f"y = {operand}; const p = 'conf/b.keep-out'; await $`echo conf/app.keep-out`;"
+
+        view = _joined(code)
+        assert "conf/app.keep-out" not in view
+        assert "conf/b.keep-out" in view
+
+    def test_a_keyword_suffix_of_an_identifier_is_not_a_keyword(self) -> None:
+        code = (
+            "const r = noreturn / 2; const p = 'conf/b.keep-out'; await $`echo conf/app.keep-out`;"
+        )
+
+        view = _joined(code)
+        assert "conf/app.keep-out" not in view
+        assert "conf/b.keep-out" in view

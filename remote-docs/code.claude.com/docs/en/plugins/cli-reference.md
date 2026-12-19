@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/cli-reference
-fetched_at: '2026-12-19T06:28:48.578858+00:00'
+fetched_at: '2026-12-19T13:35:54.196884+00:00'
 fidelity: converted
 source_sha256: 8cfb7fa9f10abc05b24d53ebcf01f5feb0c352a636d152b3dadf0d280d22fffa
 licence: unreviewed
