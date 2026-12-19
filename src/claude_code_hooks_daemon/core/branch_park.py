@@ -710,6 +710,41 @@ def is_content_free(
     return bool(shape.in_range) and len(shape.empties) == len(shape.in_range)
 
 
+@dataclass(frozen=True)
+class EmptyTop:
+    """The run of empty-tree commits at the top of a branch, and what lies beneath it.
+
+    ``dropped`` are the empty commits, newest first, from the tip down the first parent
+    chain. ``effective_tip`` is the first commit below them (the tip itself when none).
+    """
+
+    effective_tip: str
+    dropped: tuple[str, ...]
+
+
+def empty_top_run(
+    repo: Path, tip: str, target: str, *, timeout: float = Timeout.GIT_CONTEXT
+) -> EmptyTop | None:
+    """The empty-tree commits at the top of ``target..tip``; None when git cannot say.
+
+    An empty commit has exactly one parent and that parent's tree, confirmed against the
+    stored objects (:func:`_walk_shape`); a merge or a root commit never is. Only a
+    run that starts AT the tip counts, so an empty commit beneath real work is left
+    where it is. The message plays no part: a park marker is one empty commit among others.
+    """
+    shape = _walk_shape(repo, target, tip, timeout)
+    if shape is None:
+        return None
+    parents = dict(shape.in_range)
+    empties = set(shape.empties)
+    current = tip
+    dropped: list[str] = []
+    while current in empties:
+        dropped.append(current)
+        current = parents[current][0]
+    return EmptyTop(effective_tip=current, dropped=tuple(dropped))
+
+
 def _park_bodies_match(repo: Path, shas: list[str], timeout: float) -> set[str] | None:
     """Which of ``shas`` carry exactly the park writer's message; None when git cannot say.
 

@@ -21,6 +21,10 @@ ref and contains the tip. On top of that:
   surviving remote ref: see :func:`_superseded`. The owner's rule (issue #628): as long
   as the work survives somewhere, removing the branch is not destructive.
 
+Empty-tree commits at the top of a branch (one parent, that parent's tree: a park marker
+is one) hold nothing, so every proof above judges the newest commit beneath them
+(:func:`branch_park.empty_top_run`); the delete still removes the ref at its real tip.
+
 Work proven only by a holder stays on that holder.
 """
 
@@ -39,6 +43,7 @@ from typing import Final
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core.branch_park import empty_top_run
 from claude_code_hooks_daemon.core.live_agent_work import LiveCheck
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
@@ -87,6 +92,10 @@ class DeleteDecision:
         refusal: Why not, when not allowed.
         unproven: True when the refusal is that nothing proved the branch merged (as
             opposed to a keep rule, a moved tip or an unreadable remote).
+        effective_tip: The commit the proofs judged: ``tip`` with the empty-tree commits
+            at its top dropped (``tip`` itself when there are none). The delete still
+            removes the ref at ``tip``. None for a verdict made before a tip was read.
+        empties_dropped: Those empty-tree commits, newest first.
     """
 
     name: str
@@ -100,6 +109,8 @@ class DeleteDecision:
     unproven: bool = False
     holders: tuple[str, ...] = ()
     holder_anchors: Mapping[str, str] = field(default_factory=dict)
+    effective_tip: str | None = None
+    empties_dropped: tuple[str, ...] = ()
 
     def proof_detail(self) -> str:
         """The proof in words, naming the ref(s) that hold the work (for a log or a report)."""
@@ -561,31 +572,46 @@ def _decide_one(
     holder: str | None = None
     holder_tip: str | None = None
     default_tip = tracking.get(default_ref)
-    if default_fresh and default_tip is not None and _is_ancestor(repo, tip, default_ref):
+    on_default = default_fresh and default_tip is not None and _is_ancestor(repo, tip, default_ref)
+    judged = tip
+    dropped: tuple[str, ...] = ()
+    if not on_default and default_tip is not None:
+        # Empty-tree commits at the top hold nothing: the proofs judge what lies beneath.
+        top = empty_top_run(repo, tip, default_ref)
+        if top is not None and top.dropped:
+            judged, dropped = top.effective_tip, top.dropped
+            on_default = default_fresh and _is_ancestor(repo, judged, default_ref)
+
+    def finish(decision: DeleteDecision) -> DeleteDecision:
+        return replace(decision, effective_tip=judged, empties_dropped=dropped)
+
+    if on_default and default_tip is not None:
         proof, holder, holder_tip = "default", default, default_tip
     elif until_merged is None and live_tips is not None:
         checked_out = name in held_names
         lines = config.integration_lines if checked_out else holder_lines
         found = _holder(
-            repo, config, name, tip, scope, prefix, batch, tracking, live_tips, lines=lines
+            repo, config, name, judged, scope, prefix, batch, tracking, live_tips, lines=lines
         )
         if (
             found is None
             and checked_out
-            and _holder(repo, config, name, tip, scope, prefix, batch, tracking, live_tips)
+            and _holder(repo, config, name, judged, scope, prefix, batch, tracking, live_tips)
             is not None
         ):
             # Searched again only to word the refusal: an ordinary branch holds it.
-            return _refuse(
-                name,
-                f"{name} is checked out; only the default or a pushed, declared integration "
-                "line may prove it",
-                tip,
+            return finish(
+                _refuse(
+                    name,
+                    f"{name} is checked out; only the default or a pushed, declared "
+                    "integration line may prove it",
+                    tip,
+                )
             )
         if found is not None:
             proof, holder, holder_tip = HOLDER_TIER, found, tracking[f"{prefix}{found}"]
     if proof is None and until_merged is not None:
-        return _refuse(name, f"{name} {until_merged}", tip)
+        return finish(_refuse(name, f"{name} {until_merged}", tip))
     held: _Held | None = None
     if proof is None and live_tips is not None and default_fresh and name not in held_names:
         try:
@@ -593,7 +619,7 @@ def _decide_one(
                 repo,
                 config,
                 name,
-                tip,
+                judged,
                 default_ref,
                 batch,
                 tracking,
@@ -603,16 +629,18 @@ def _decide_one(
                 clock,
             )
         except SupersededOutOfTime:
-            return DeleteDecision(
-                name=name,
-                allowed=False,
-                tip=tip,
-                refusal=(
-                    f"{name} is not proven held: the superseded proof ran out of its time "
-                    "budget before it found every commit on another branch; retry, or "
-                    "prove it another way"
-                ),
-                unproven=True,
+            return finish(
+                DeleteDecision(
+                    name=name,
+                    allowed=False,
+                    tip=tip,
+                    refusal=(
+                        f"{name} is not proven held: the superseded proof ran out of its "
+                        "time budget before it found every commit on another branch; "
+                        "retry, or prove it another way"
+                    ),
+                    unproven=True,
+                )
             )
     if held is not None:
         decision = DeleteDecision(
@@ -625,6 +653,7 @@ def _decide_one(
             holders=held.labels,
             holder_anchors={b: tracking[f"{prefix}{b}"] for b in held.branches},
         )
+        decision = finish(decision)
         logger.info("branch delete decision: %s", decision.proof_detail())
         return decision
     if proof is None:
@@ -635,7 +664,7 @@ def _decide_one(
                 repo,
                 config,
                 name,
-                tip,
+                judged,
                 default_ref,
                 batch,
                 tracking,
@@ -647,27 +676,29 @@ def _decide_one(
                 deadline,
                 clock,
             )
-        return DeleteDecision(
-            name=name,
-            allowed=False,
-            tip=tip,
-            refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
-            unproven=True,
+        return finish(
+            DeleteDecision(
+                name=name,
+                allowed=False,
+                tip=tip,
+                refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
+                unproven=True,
+            )
         )
 
     if scope is Scope.REMOTE or ignore_checkouts or name not in checkouts:
-        return DeleteDecision(name, True, proof, holder, holder_tip, tip)
+        return finish(DeleteDecision(name, True, proof, holder, holder_tip, tip))
     path, is_main, kept = checkouts[name]
     if is_main:
-        return _refuse(name, f"{name} is checked out in the main checkout", tip)
+        return finish(_refuse(name, f"{name} is checked out in the main checkout", tip))
     if kept:
-        return _refuse(name, f"its worktree {path} is locked or prunable", tip)
+        return finish(_refuse(name, f"its worktree {path} is locked or prunable", tip))
     live = live_check(name, path)
     if live is not None:
-        return _refuse(name, f"its worktree {path} is live: {live}", tip)
+        return finish(_refuse(name, f"its worktree {path} is live: {live}", tip))
     if not _tree_is_clean(path):
-        return _refuse(name, f"its worktree {path} is not clean", tip)
-    return DeleteDecision(name, True, proof, holder, holder_tip, tip, checkout=path)
+        return finish(_refuse(name, f"its worktree {path} is not clean", tip))
+    return finish(DeleteDecision(name, True, proof, holder, holder_tip, tip, checkout=path))
 
 
 def _holder(
