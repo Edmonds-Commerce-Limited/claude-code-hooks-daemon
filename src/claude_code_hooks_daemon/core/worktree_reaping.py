@@ -268,9 +268,13 @@ class CommitVerdict:
     Attributes:
         reason: The one sentence that says why the commits keep the worktree; empty when a
             proof exists and a keep rule (not the commits) refuses.
+        tip: The tip the decision judged. An empty reason clears the commit rules only for a
+            worktree whose HEAD is that tip (#596), so a commit landing since the decision
+            is not covered by it.
     """
 
     reason: str
+    tip: str | None = None
 
 
 #: The proof for a branch name, or the decision's reason when it has none, or None when the
@@ -497,7 +501,7 @@ def landed_proof_fn(
         if decision is None:
             return None
         if decision.proof_blocked:
-            return CommitVerdict("")
+            return CommitVerdict("", tip=decision.tip)
         if not decision.allowed:
             reason = describe_unproven(repo_root, decision)
             return CommitVerdict(reason) if reason else None
@@ -537,8 +541,8 @@ def describe_unproven(repo_root: Path, decision: DeleteDecision) -> str:
     more = len(decision.remaining) - len(lines)
     tail = f" (and {more} more)" if more > 0 else ""
     return (
-        f"{len(decision.remaining)} commit(s) remain on {decision.name} that the default "
-        f"and every live holder lack: {'; '.join(lines)}{tail}"
+        f"{len(decision.remaining)} commit(s) remain on {decision.name} that the delete "
+        f"decision found on neither the default nor a live holder: {'; '.join(lines)}{tail}"
     )
 
 
@@ -604,6 +608,21 @@ class WorktreeState:
     #: reports a commit this clone lacks): the counts are then unknown and nothing is proven.
     base_unread: bool = False
 
+    def verdict_in_force(self) -> CommitVerdict | None:
+        """The commit verdict, unless it is a keep-rule one judged at some other tip.
+
+        A verdict with no reason says the commits ARE proven and a keep rule refuses; that
+        only holds for the tip the decision judged. Any other tip is read from the counts.
+        """
+        verdict = self.commit_verdict
+        if (
+            verdict is not None
+            and not verdict.reason
+            and (self.tip is None or verdict.tip != self.tip)
+        ):
+            return None
+        return verdict
+
     def landed_at_tip(self) -> bool:
         """Whether :attr:`landed` proves the tip this state was read at, with counts read."""
         return (
@@ -636,6 +655,7 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
     # collection failure into a deletion.
     # A delete-branch proof for this exact tip clears both commit rules (#596).
     proven = state.landed_at_tip()
+    verdict = state.verdict_in_force()
     if state.base_unread:
         problems.append(
             Problem(
@@ -644,10 +664,10 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
                 "proves its commits are merged",
             )
         )
-    elif state.commit_verdict is not None and not proven:
+    elif verdict is not None and not proven:
         # The delete decision's own words: one problem, not two raw counts.
-        if state.commit_verdict.reason:
-            problems.append(Problem(KeepReason.UNMERGED, state.commit_verdict.reason))
+        if verdict.reason:
+            problems.append(Problem(KeepReason.UNMERGED, verdict.reason))
     elif state.commits_ahead_of_base != 0 and not proven:
         problems.append(
             Problem(
@@ -658,12 +678,7 @@ def reap_problems(state: WorktreeState) -> tuple[Problem, ...]:
             )
         )
 
-    if (
-        state.unlanded_patches != 0
-        and not proven
-        and not state.base_unread
-        and state.commit_verdict is None
-    ):
+    if state.unlanded_patches != 0 and not proven and not state.base_unread and verdict is None:
         problems.append(
             Problem(
                 KeepReason.UNMERGED,

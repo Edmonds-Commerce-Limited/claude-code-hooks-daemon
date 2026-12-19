@@ -7,6 +7,7 @@ held elsewhere (named, with the route) or the remaining commits (listed), as ONE
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.core.branch_delete_decision import Scope, decide_deletions, live_heads
 from claude_code_hooks_daemon.core.branch_park import _write_park_commit
 from claude_code_hooks_daemon.core.worktree_reaping import (
+    CommitVerdict,
     WorktreeState,
     collect_worktree_states,
     landed_proof_fn,
@@ -158,3 +160,36 @@ def test_a_dirty_worktree_on_unique_work_reports_both_the_paths_and_the_commits(
     reasons = [p.reason for p in reap_problems(state)]
     assert KeepReason.DIRTY in reasons
     assert len(_commit_problems(reap_problems(state))) == 1
+
+
+def _state_with_commits_ahead() -> WorktreeState:
+    return WorktreeState(
+        name="feat",
+        path=Path("/tree/feat"),
+        branch="feat",
+        uncommitted_paths=(),
+        commits_ahead_of_base=2,
+        unlanded_patches=2,
+        live_process_pids=(),
+        age_seconds=_OLD_SECONDS,
+        tip="a" * 40,
+        reflog_unheld="",
+    )
+
+
+def test_a_keep_rule_verdict_clears_the_commit_rules_only_at_the_tip_it_judged() -> None:
+    tip = "a" * 40
+    at_tip = replace(_state_with_commits_ahead(), commit_verdict=CommitVerdict("", tip=tip))
+    assert _commit_problems(reap_problems(at_tip)) == []
+
+
+def test_a_keep_rule_verdict_for_another_tip_does_not_clear_the_commit_rules() -> None:
+    stale = replace(_state_with_commits_ahead(), commit_verdict=CommitVerdict("", tip="b" * 40))
+    texts = [p.text for p in _commit_problems(reap_problems(stale))]
+    assert any("not on the base branch" in t for t in texts), texts
+    assert any("patch(es)" in t for t in texts), texts
+
+
+def test_a_keep_rule_verdict_with_no_tip_does_not_clear_the_commit_rules() -> None:
+    unbound = replace(_state_with_commits_ahead(), commit_verdict=CommitVerdict(""))
+    assert _commit_problems(reap_problems(unbound))
