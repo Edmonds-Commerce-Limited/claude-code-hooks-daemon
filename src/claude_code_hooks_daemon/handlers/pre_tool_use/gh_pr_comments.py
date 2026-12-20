@@ -35,7 +35,7 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
         )
         self._rule = Rule(
             rule_id=RuleID.GH_PR_VIEW_NO_COMMENTS,
-            blocked="`gh pr view` that does not request the comments (`--json` with `comments`)",
+            blocked="`gh pr view` without `--json …comments`",
             why="PR comments contain review feedback and discussion context not in the PR body",
             fix="Use --json with body and comments (--comments alone omits the body)",
             verbose=(

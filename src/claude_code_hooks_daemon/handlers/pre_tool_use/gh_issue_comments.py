@@ -34,7 +34,7 @@ class GhIssueCommentsHandler(PreToolUseHandlerBase):
         )
         self._rule = Rule(
             rule_id=RuleID.GH_ISSUE_VIEW_NO_COMMENTS,
-            blocked="`gh issue view` that does not request the comments (`--json` with `comments`)",
+            blocked="`gh issue view` without `--json …comments`",
             why="Issue comments contain critical context, clarifications and "
             "updates not in the issue body",
             fix="Use --json with body and comments (--comments alone omits the body)",

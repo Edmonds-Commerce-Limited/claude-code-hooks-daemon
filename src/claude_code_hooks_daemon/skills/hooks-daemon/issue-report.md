@@ -48,8 +48,8 @@ the user a round trip and the maintainers a triage slot.
    `src/claude_code_hooks_daemon/` (client install:
    `.claude/hooks-daemon/src/...`). Find the code that produces the behaviour
    and note it as `file.py:123`. A defect in the install, upgrade or provision
-   scripts is cited from `scripts/`, `bin/`, or the root `install.sh`,
-   `install.py`, `init.sh`, `provision.sh`, `daemon.sh`. If reading it explains the behaviour as
+   scripts is cited from `scripts/`, `bin/`, or the root `./install.sh`,
+   `./install.py`, `./init.sh`, `./provision.sh`, `./daemon.sh`. If reading it explains the behaviour as
    intended, stop — that is a documentation gap or a configuration question,
    not a defect, and it is a different conversation.
 

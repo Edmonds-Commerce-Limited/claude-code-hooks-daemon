@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from tests.load_scaling import scaled_seconds
 from tests.unit.handlers.pre_tool_use.test_secret_file_guard_quoted_text import (
     _SECRET_GLOB,
     Project,
@@ -83,4 +84,4 @@ def test_the_rebind_check_is_linear_on_many_blank_lines() -> None:
     command = "\n" * 50_000 + "x && teamchat say --to someone"
     started = time.monotonic()
     shell_segmentation._teamchat_is_unshadowed(command)
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < scaled_seconds(1.0)

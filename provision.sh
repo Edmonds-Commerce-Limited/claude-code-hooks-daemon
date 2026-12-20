@@ -1759,11 +1759,19 @@ _provision_closing_notes() {
     fi
 }
 
-# Leave the run: 0, or RELAY_STEP_FAILED_EXIT_CODE when the relay step failed.
-_provision_finish() {
+# The run's exit status: 0, or RELAY_STEP_FAILED_EXIT_CODE when the relay step failed.
+_provision_exit_status() {
     if [[ "$_PROVISION_RELAY_FAILED" == true ]]; then
-        exit "$RELAY_STEP_FAILED_EXIT_CODE"
+        return "$RELAY_STEP_FAILED_EXIT_CODE"
     fi
+    return 0
+}
+
+# Ends the run with that status. The script's own last line calls
+# _provision_exit_status and falls off the end instead, so the end of the script
+# stays reachable and the EXIT trap of a background sync is seen to run.
+_provision_finish() {
+    _provision_exit_status || exit "$?"
     exit 0
 }
 
@@ -1956,4 +1964,4 @@ else
     _provision_say "call this daemon yet. That file is tracked and belongs to the project;"
     _provision_say "restore it from git or ask whoever maintains the project."
 fi
-_provision_finish
+_provision_exit_status
