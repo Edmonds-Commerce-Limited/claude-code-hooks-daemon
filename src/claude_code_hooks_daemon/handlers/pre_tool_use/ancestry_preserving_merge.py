@@ -184,9 +184,12 @@ _PUSH_VERBOSE = (
     "USE INSTEAD:\n"
     "  move the commits to a branch, push it, and land it with\n"
     "  gh pr merge --merge <number>  (or git merge --no-ff <branch> on a branch)\n\n"
-    "A repository whose owner has approved direct commits sets the "
-    "handler option allow_direct_commits: true -- that is the owner's "
-    "decision, not an agent's."
+    "A repository that never uses pull requests, where work is committed "
+    "straight to the default branch, is what branches.mode: single-branch is "
+    "for: it lets those pushes through and declares there are no feature "
+    "branches (creating a named branch is then refused). The narrower handler "
+    "option allow_direct_commits: true only lets direct commits through. Either "
+    "is the owner's decision, not an agent's."
 )
 
 _REAPPLY_VERBOSE = (
@@ -286,7 +289,8 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
         RuleID.GIT_PUSH_NON_MERGE_DEFAULT,
         "a `git push` adding non-merge commits to the default branch",
         "Code and config reach the default branch only by merge commit",
-        "Push a branch and land it with gh pr merge --merge",
+        "Push a branch and land it with gh pr merge --merge; a repository that never "
+        "uses pull requests is set to branches.mode: single-branch (the owner's choice)",
         _PUSH_VERBOSE,
     ),
     (
