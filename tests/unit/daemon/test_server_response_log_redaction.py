@@ -30,7 +30,7 @@ import pytest
 from claude_code_hooks_daemon.daemon import server as server_module
 from claude_code_hooks_daemon.utils import secret_redaction as sr
 
-SECRET = "zzqx-nonsense-term"
+REDACTION_TERM = "zzqx-nonsense-term"
 
 
 class TestIsBlockingResponse:
@@ -127,15 +127,15 @@ def test_secret_term_is_redacted_from_the_blocking_response_log() -> None:
     response = {
         "hookSpecificOutput": {
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"matched line: password = '{SECRET}'",
+            "permissionDecisionReason": f"matched line: password = '{REDACTION_TERM}'",
         }
     }
     response_json = json.dumps(response)
 
-    with patch.object(server_module, "get_active_secret_terms", return_value=(SECRET,)):
+    with patch.object(server_module, "get_active_secret_terms", return_value=(REDACTION_TERM,)):
         logged = server_module.redacted_blocking_response(response_json)
 
-    assert SECRET not in logged
+    assert REDACTION_TERM not in logged
     assert "permissionDecision" in logged, "redaction must not destroy the diagnostic"
 
 
@@ -174,9 +174,9 @@ def test_redaction_is_skipped_when_debug_logging_is_off() -> None:
 
 
 def test_redaction_runs_when_debug_logging_is_on() -> None:
-    with patch.object(server_module, "get_active_secret_terms", return_value=(SECRET,)) as terms:
+    with patch.object(server_module, "get_active_secret_terms", return_value=(REDACTION_TERM,)) as terms:
         server_module.log_blocking_response(
-            json.dumps({"decision": "block", "reason": SECRET}), debug_enabled=True
+            json.dumps({"decision": "block", "reason": REDACTION_TERM}), debug_enabled=True
         )
 
     terms.assert_called_once()
@@ -196,7 +196,7 @@ def test_only_a_bounded_window_is_redacted() -> None:
     """
     huge = "x" * 500_000
     longest = "a" * 40
-    terms = (SECRET, longest)
+    terms = (REDACTION_TERM, longest)
     expected_window = server_module.BLOCKING_RESPONSE_LOG_CHARS + len(longest)
 
     with patch.object(server_module, "get_active_secret_terms", return_value=terms):
@@ -222,13 +222,13 @@ def test_redaction_happens_before_truncation() -> None:
     """
     limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
     # Place the term so it starts just inside the window and ends outside it.
-    padding = "x" * (limit - (len(SECRET) // 2))
-    response_json = padding + SECRET + "tail"
+    padding = "x" * (limit - (len(REDACTION_TERM) // 2))
+    response_json = padding + REDACTION_TERM + "tail"
 
-    with patch.object(server_module, "get_active_secret_terms", return_value=(SECRET,)):
+    with patch.object(server_module, "get_active_secret_terms", return_value=(REDACTION_TERM,)):
         logged = server_module.redacted_blocking_response(response_json)
 
-    assert SECRET[: len(SECRET) // 2] not in logged
+    assert REDACTION_TERM[: len(REDACTION_TERM) // 2] not in logged
 
 
 def _boundary_response(offset: int, term: str) -> str:
