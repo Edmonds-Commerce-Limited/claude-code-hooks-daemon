@@ -70,6 +70,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
     IncompleteScanOnBudgetError,
     ReadRootDeadlineError,
+    ShellPlacedRootError,
     UncertainReadRootError,
     fails_closed,
 )
@@ -3798,15 +3799,14 @@ def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
 def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:
     """The trees one program operand may hand a script, or none when it is set aside (#988).
 
-    An operand only the running shell can place (``"$D"``) is recorded in the caller's
-    list as a doubt rather than raised, so the run's other operands are still judged.
-    Any other failure (a ``/proc/self`` view, the search deadline) raises as before.
+    An operand only the running shell can place (``"$D"``, a :class:`ShellPlacedRootError`)
+    is recorded in the caller's list as a doubt rather than raised, so the run's other
+    operands are still judged. Any other failure (an extended glob, a dot glob, a rebound
+    tilde, a ``/proc/self`` view, the search deadline) raises as before.
     """
     try:
         return list(_reads_from_each((operand,), bases))
-    except ReadRootDeadlineError:
-        raise
-    except UncertainReadRootError:
+    except ShellPlacedRootError:
         unplaced = _unplaced_program_operands.get()
         if unplaced is None:
             raise
@@ -4409,11 +4409,11 @@ def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str
     if any(opener in root for opener in EXTGLOB_OPENERS):
         raise UncertainReadRootError(root, "an extended glob root")
     if _EXPANSION_MARK.search(root) and _PATH_SIGNIFICANT.search(root):
-        raise UncertainReadRootError(root, "a quoted or expanded root beside a glob or `..`")
+        raise ShellPlacedRootError(root, "a quoted or expanded root beside a glob or `..`")
     if any(_matches_parent(part) for part in root.split("/")):
         raise UncertainReadRootError(root, "a dot glob that can match `..`")
     if _EXPANSION_ROOT.search(root) and spelled not in single_files:
-        raise UncertainReadRootError(root, "a root only the running shell can place")
+        raise ShellPlacedRootError(root, "a root only the running shell can place")
 
 
 #: The raw text of the segment being judged, so a split word can be traced to its quoting.
