@@ -60,11 +60,15 @@ from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_sta
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.command_evasion import compile_command_name_pattern
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
+    IncompleteScanOnBudgetError,
+    ReadRootDeadlineError,
     ResolutionFailedError,
+    UnscannedOnBudgetError,
     fail_closed_finding,
 )
 from claude_code_hooks_daemon.utils.shell_segmentation import split_unquoted
@@ -204,6 +208,45 @@ class _UnplacedOperandsError(Exception):
         )
 
 
+#: The placement failures that stopped only on time or size (GitHub #994, owner rule 41):
+#: a doubt about what the command reaches, so they warn rather than deny.
+_BUDGET_STOPS: Final[tuple[type[ResolutionFailedError], ...]] = (
+    ReadRootDeadlineError,
+    IncompleteScanOnBudgetError,
+    UnscannedOnBudgetError,
+)
+_BUDGET_STOP_REASON: Final[str] = (
+    "the scan stopped on its time or size limit before every path in the command was placed "
+    "({why}); the host may be loaded or the tree slow to scan"
+)
+
+
+def _stop_why(stop: ResolutionFailedError) -> str:
+    """Why a budget stop stopped, as its raiser said."""
+    if isinstance(stop, (IncompleteScanOnBudgetError, UnscannedOnBudgetError)):
+        return stop.why
+    return str(stop)
+
+
+def _ignore_stop(_why: str) -> None:
+    """A second stop while re-judging the placed reads, deliberately ignored.
+
+    The call is already on the advisory route, whose reason names the first stop; a
+    second adds nothing to it, and a reach found despite it still denies.
+    """
+
+
+class _ScanStoppedError(Exception):
+    """A link walk stopped on its deadline or cap and no read reached an artefact (#994).
+
+    Never a :class:`ResolutionFailedError`, so it is the advisory route, not the deny route.
+    """
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.reason = _BUDGET_STOP_REASON.format(why=why)
+
+
 class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
     """Deny reading a quarantined DETAIL artefact from the main context.
 
@@ -263,8 +306,22 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         """
         try:
             pattern = self._evaluate_matched_pattern(hook_input)
-        except _UnplacedOperandsError as doubt:
+        except (_UnplacedOperandsError, _ScanStoppedError) as doubt:
             return (_NOT_JUDGED_PATTERN, doubt.reason)
+        except _BUDGET_STOPS as stop:
+            # GitHub #994, owner rule 41: a scan stopped on time or size warns. A read the
+            # stop left placed, or a literal artefact path, is still denied first.
+            log_and_continue(
+                logger,
+                stop,
+                reason="the placement stopped on its time or size limit; judged on what it did place and on literal paths",
+            )
+            placed = self._budget_stopped_reach(stop)
+            if placed is not None:
+                return (placed, placed)
+            return self._literal_finding_or_advisory(
+                hook_input, _BUDGET_STOP_REASON.format(why=_stop_why(stop))
+            )
         except ResolutionFailedError:
             # Plan 00614 round 6: a placement or scan that could not finish is a
             # finding, as in the secret guard; it never reaches the advisory route.
@@ -319,7 +376,43 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 literal = None
             if literal is not None:
                 return (literal, literal)
+            reached = self._indexed_reach(command, hook_input)
+            if reached is not None:
+                return (reached, reached)
         return (_NOT_JUDGED_PATTERN, reason)
+
+    def _indexed_reach(self, command: str, hook_input: dict[str, Any]) -> str | None:
+        """An artefact the index places under an operand, with no walk (GitHub #994 review).
+
+        A scan that gave up is a doubt, but a directory, glob or recursive search the
+        in-memory index knows holds an artefact is a known reach, so it is still denied.
+        """
+        index = self._index(self._effective_globs())
+        if index is None:
+            return None
+        raw_cwd = hook_input.get(HookInputField.CWD)
+        cwd = raw_cwd if isinstance(raw_cwd, str) else None
+        try:
+            # As this guard's own search_reads call: a script run's operands are reads (#911).
+            return lexical_reach(command, cwd, index, program_operands=True)
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the indexed re-check is a second opinion on a scan that already gave up; if it raises, the not-judged advisory is still returned",
+                level=logging.ERROR,
+            )
+            return None
+
+    def _budget_stopped_reach(self, stop: ResolutionFailedError) -> str | None:
+        """The artefact glob a read the stop left placed reaches (an absolute root), else None."""
+        if not isinstance(stop, recursive_search.BudgetStoppedSearchError) or not stop.reads:
+            return None
+        index = self._index(self._effective_globs())
+        if index is None:
+            return None
+        reached = recursive_search.protected_reached(stop.reads, index, on_stopped=_ignore_stop)
+        return None if reached is None else reached[0]
 
     def prewarm_index(self) -> None:
         """Start building the quarantined-artefact index now; never waits for it."""
@@ -470,9 +563,13 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         index = self._index(patterns)
         if index is None:
             return _NOT_JUDGED_PATTERN
-        reached = recursive_search.protected_reached(reads, index)
+        stopped: list[str] = []
+        reached = recursive_search.protected_reached(reads, index, on_stopped=stopped.append)
         if reached is not None:
             return reached[0]
+        if stopped:
+            # GitHub #994: a link walk stopped on time or size is a doubt, not a finding.
+            raise _ScanStoppedError(stopped[0])
         if unplaced:
             # GitHub #988, owner rule 41: an operand only the shell can place is a doubt.
             raise _UnplacedOperandsError(unplaced)

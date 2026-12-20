@@ -1988,6 +1988,15 @@ def _segment_state(
     return fed_by, current
 
 
+def runs_a_program(words: list[str]) -> bool:
+    """Does this command's word list run a script or program the hook never reads (#911)?
+
+    The give-up re-check (:mod:`lexical_reach`) shares this rule so it never judges a
+    run the full evaluation leaves alone (GitHub #994 review).
+    """
+    return bool(words) and _runs_a_program(words, posixpath.basename(words[0]))
+
+
 def _runs_a_program(words: list[str], head: str) -> bool:
     """Does the command run a script or program whose text the hook never reads (#911)?
 

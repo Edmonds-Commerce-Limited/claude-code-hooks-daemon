@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/interactive-mode.md
-fetched_at: '2026-12-20T04:27:34.828923+00:00'
+fetched_at: '2026-12-20T10:32:42.377863+00:00'
 fidelity: converted
 source_sha256: fe2304b0e30580532c74b182d061f8e316e8d9786757c983aea73c62b6b8a79a
 licence: unreviewed
