@@ -37,6 +37,9 @@ _DELETES = [
     "gh api $(cat a) repos/O/R/x | cat",
     "gh api $(cat a) repos/O/R/x > o.txt",
     "gh api repos/O/R/x > $(cat t) $(cat a)",
+    "gh api repos/O/R/x > $D $M",
+    "x=1; eval \"$(printf '%s' \">\" | tr -d '>'; echo 'gh api -X DELETE repos/O/R/git/refs/heads/fix')\"",
+    "x=1; bash -c \"$(printf '%s' \">\" | tr -d '>'; echo 'gh api -X DELETE repos/O/R/git/refs/heads/f')\"",
 ]
 
 

@@ -1768,7 +1768,6 @@ _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
     r"delete|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
     r"|\balias\b|\brepo\W+sync\b"
     r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,][\"']?-\w*d"
-    r"|\bapi\b[^|;&\n]*\s[\"']?\$[\w{(]"
     r"|(?:-\w*X|--method)[\s=]*[\"']?\$"
     r"|\bxargs\b"
     r"|\bgh\b[^|;&\n]*(?:\$\(|`)"
@@ -1780,86 +1779,41 @@ _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
 
 #: A bare ``refs/heads`` word (a loop value, a query string; the ``git/refs`` endpoint is judged
 #: on its own in :data:`_COULD_CARRY_REF_DELETE`). It counts only with a writing option
-#: (:data:`_WRITING_OPTION`): a ``gh api`` call with no method, field or input is a GET, and a GET deletes nothing (#851).
+#: (:data:`_WRITING_OPTION`): a ``gh api`` call with no method, field or input is a GET,
+#: and a GET deletes nothing (#851).
 _REF_PATH: Final[re.Pattern[str]] = re.compile(r"refs/heads", re.IGNORECASE)
 _WRITING_OPTION: Final[re.Pattern[str]] = re.compile(
     r"(?<![\w-])-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)", re.IGNORECASE
 )
-#: Characters that end an unquoted redirect target word.
-_TARGET_END: Final[str] = " \t\n;&|()<>"
+#: A ``gh api`` call and what follows it up to a pipe, a list operator or a newline.
+_API_SEGMENT: Final[re.Pattern[str]] = re.compile(r"\bapi\b([^|;&\n]*)", re.IGNORECASE)
+#: A word of such a segment that starts with an expansion, so its value cannot be known.
+_EXPANSION_WORD: Final[re.Pattern[str]] = re.compile(r"\s[\"']?\$[\w{(]")
+#: What precedes the ``$`` of a redirect target: an operator, then optional blanks.
+_REDIRECT_BEFORE: Final[re.Pattern[str]] = re.compile(r"[<>]\s*\Z")
 
 
-def _redirect_end(text: str, start: int) -> int | None:
-    """The end of the redirect operator at ``start`` and its target word, or None to keep it.
+def _api_takes_an_expansion_word(text: str) -> bool:
+    """Whether a ``gh api`` segment of ``text`` holds a word that starts with ``$``.
 
-    None for a here-document or here-string (a shell runs its text), a process substitution,
-    and a target that holds a command substitution (it runs, so it is kept as typed).
+    A ``$`` that directly follows a redirect operator (``> $D/o.txt``) begins a file name,
+    which supplies no argument to ``gh``, so it does not count. The text is read as typed,
+    so any ``gh`` call inside such a target is still seen by the other patterns.
     """
-    index = start + 1
-    following = text[index : index + 1]
-    if following == "(" or (text[start] == "<" and following == "<"):
-        return None
-    if following in (">", "&", "|"):
-        index += 1
-    while index < len(text) and text[index] in " \t":
-        index += 1
-    target_start = index
-    quote = ""
-    while index < len(text):
-        char = text[index]
-        if char == "\\" and quote != "'":
-            index += 2
-            continue
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char in _TARGET_END:
-            break
-        index += 1
-    target = text[target_start:index]
-    if not target or quote or "$(" in target or "`" in target:
-        return None
-    return index
-
-
-def _without_redirections(command: str) -> str:
-    """``command`` as typed, with each redirect operator and its target word cut out.
-
-    A redirect target is a file name, never an argument of ``gh``, so a ``$`` in it says
-    nothing about the method or endpoint. The rest of the text is left exactly as typed, so
-    a substitution elsewhere still reads as one. A target that runs a substitution is kept.
-    """
-    kept: list[str] = []
-    quote = ""
-    index = 0
-    copied = 0
-    while index < len(command):
-        char = command[index]
-        if char == "\\" and quote != "'":
-            index += 2
-            continue
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char in "<>" and command[index - 1 : index] != "<":
-            end = _redirect_end(command, index)
-            if end is not None:
-                kept.append(command[copied:index])
-                copied = index = end
-                continue
-        index += 1
-    kept.append(command[copied:])
-    return " ".join(kept)
+    for call in _API_SEGMENT.finditer(text):
+        segment = call.group(1)
+        for word in _EXPANSION_WORD.finditer(segment):
+            if not _REDIRECT_BEFORE.search(segment, 0, word.start()):
+                return True
+    return False
 
 
 def _could_carry_a_ref_delete(command: str) -> bool:
     """Whether the text of an unreadable ``command`` could carry a remote ref delete."""
-    text = _without_redirections(command)
     return bool(
-        _COULD_CARRY_REF_DELETE.search(text)
-        or (_REF_PATH.search(text) and _WRITING_OPTION.search(text))
+        _COULD_CARRY_REF_DELETE.search(command)
+        or _api_takes_an_expansion_word(command)
+        or (_REF_PATH.search(command) and _WRITING_OPTION.search(command))
     )
 
 
