@@ -107,6 +107,11 @@ _RULE = Rule(
 _NOT_JUDGED_PATTERN: Final[str] = "<not-judged>"
 #: The detail of a finding for a call whose paths could not be placed (no artefact is named).
 _UNPLACED_DETAIL: Final[str] = "a path in this call could not be placed"
+#: GitHub #998: a fail-closed finding names its cause, so it never reads as a real match.
+_GIVE_UP_CAUSE: Final[str] = (
+    "Cause: {detail}. This is a give-up deny: no artefact was found; the guard could "
+    "not finish judging this call, so it fails closed."
+)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the index of "
     "quarantined artefacts is not available yet (the daemon has just started, or "
@@ -619,6 +624,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if hook_input.get(HookInputField.TOOL_NAME) == ToolName.REPL:
             message += f"\n\n{_REPL_CAUSE}"
         message += f"\n\nMatched glob: `{pattern}`"
+        if detail != pattern:
+            message += "\n\n" + _GIVE_UP_CAUSE.format(detail=detail)
 
         return GatingResult(decision=Decision.DENY, reason=message)
 

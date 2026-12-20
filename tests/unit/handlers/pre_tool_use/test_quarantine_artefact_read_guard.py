@@ -1099,6 +1099,55 @@ class TestAPlacementThatCannotFinishDenies:
         assert handler.handle(payload).decision == Decision.DENY
 
 
+class TestAGiveUpDenySaysWhy:
+    """GitHub #998: a give-up deny names its cause, so it never reads as a real match.
+
+    The three fail-closed routes return the first glob with a detail naming what
+    could not be placed; the deny printed only the glob, so a seat could not tell
+    a command that reaches an artefact from one the guard failed to place.
+    """
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ResolutionFailedError("unplaceable"),
+            shell_expansion.SpanNestingTooDeepError("simulated depth bound"),
+        ],
+    )
+    def test_the_deny_names_the_give_up(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+    ) -> None:
+        def _raise(self: Any, hook_input: dict[str, Any]) -> str | None:
+            raise error
+
+        monkeypatch.setattr(QuarantineArtefactReadGuardHandler, "_evaluate_matched_pattern", _raise)
+        payload = _hook_input("Bash", {"command": "bash untracked/scratch/qx/run.sh"}, Path("/p"))
+        result = handler.handle(payload)
+        assert result.decision == Decision.DENY
+        assert guard._UNPLACED_DETAIL in result.reason
+        assert "give-up" in result.reason
+
+    def test_a_real_match_is_not_called_a_give_up(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        glob = handler._effective_globs()[0]
+
+        def _match(self: Any, hook_input: dict[str, Any]) -> str | None:
+            return glob
+
+        monkeypatch.setattr(QuarantineArtefactReadGuardHandler, "_evaluate_matched_pattern", _match)
+        payload = _hook_input("Bash", {"command": "cat untracked/scratch/qx/a.md"}, Path("/p"))
+        result = handler.handle(payload)
+        assert result.decision == Decision.DENY
+        assert f"Matched glob: `{glob}`" in result.reason
+        assert "give-up" not in result.reason
+
+
 class TestCodeModeReplScript:
     """GitHub #913: a Code Mode script naming a DETAIL artefact is judged like a Read.
 
