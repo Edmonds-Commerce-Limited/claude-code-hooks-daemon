@@ -1267,9 +1267,13 @@ def _merges_onto_an_older_tip(
 
     Such a branch (a ci/ merge that failed CI after the line moved on) cannot land
     more work: a further merge on it has the old merge as its first parent, not the
-    line's current tip (GitHub #1011). A merge whose first parent is the branch's own
-    work (main merged into a feature branch) is not one. A git failure finds none,
-    which leaves the general hint, and that already names a fresh branch.
+    line's current tip (GitHub #1011). A tip is that shape when its first parent is
+    on the line but is not a current tip of it, AND it brings in a parent that is not
+    on the line, AND no current tip of the line is already inside it. A branch that
+    merged the line into its own work brings in only line commits, which is how a
+    long-lived branch that landed part of its work and then synced is told apart. A
+    git failure finds none, which leaves the general hint, and that already names a
+    fresh branch.
     """
     wanted = _default_targets(config, refs, default)
     targets = {ref.refname: ref.tip for ref in refs if ref.refname in wanted}
@@ -1281,25 +1285,35 @@ def _merges_onto_an_older_tip(
     if listing.returncode != 0:
         logger.info("branch_creation: tip parents unreadable: %s", listing.stderr.strip())
         return set()
-    first_parent: dict[str, str] = {}
-    for line in listing.stdout.splitlines():
-        sha, *parents = line.split()
-        if len(parents) >= 2:
-            first_parent[sha] = parents[0]
-    older = {
-        parent
-        for parent in set(first_parent.values()) - set(targets.values())
-        if any(
-            run_git(repo, "merge-base", "--is-ancestor", parent, target, timeout=timeout).returncode
+    known: dict[tuple[str, str], bool] = {}
+
+    def on_line(commit: str) -> bool:
+        """``commit`` is held by a current tip of the line (cached; a failure is False)."""
+        for target in targets:
+            if (commit, target) not in known:
+                found = run_git(
+                    repo, "merge-base", "--is-ancestor", commit, target, timeout=timeout
+                )
+                known[(commit, target)] = found.returncode == 0
+            if known[(commit, target)]:
+                return True
+        return False
+
+    def stuck(line: str) -> bool:
+        tip, *parents = line.split()
+        if len(parents) < 2 or parents[0] in targets.values():
+            return False
+        if not on_line(parents[0]) or all(on_line(parent) for parent in parents[1:]):
+            return False
+        # The literal test: the line's current tip is not already inside the branch.
+        return not any(
+            run_git(repo, "merge-base", "--is-ancestor", current, tip, timeout=timeout).returncode
             == 0
-            for target in targets
+            for current in set(targets.values())
         )
-    }
-    return {
-        work.name
-        for work in works
-        if work.tips and all(first_parent.get(tip) in older for tip in work.tips)
-    }
+
+    stuck_tips = {line.split()[0] for line in listing.stdout.splitlines() if stuck(line)}
+    return {work.name for work in works if work.tips and work.tips <= stuck_tips}
 
 
 def _duplicate_line(detail: str, default: str | None, stuck: bool) -> str:

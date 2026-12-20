@@ -116,6 +116,37 @@ class TestBranchesThatCanStillTakeWork:
 
         assert "continue there" in hint
 
+    def test_a_branch_that_landed_part_and_synced_main_is_still_offered(self, repo: Path) -> None:
+        # Review of #1011: its first parent X already landed on main, so it IS on the
+        # line; what marks it as "main merged in" is the second parent, which is main.
+        part = _side(repo, "fix-login part 1")
+        main_before = _git(repo, "rev-parse", "main")
+        landed = _commit(repo, [main_before, part], "land part 1")
+        _git(repo, "update-ref", "refs/heads/main", landed)
+        _advance_main(repo)
+        merge = _commit(repo, [part, _git(repo, "rev-parse", "main")], "Merge main in")
+        _git(repo, "update-ref", "refs/heads/fix-login", merge)
+
+        hint = _hint(repo, "fix-login-2", "fix-login")
+
+        assert "continue there" in hint
+        assert "older tip" not in hint
+
+    def test_the_same_branch_synced_with_an_older_main_is_still_offered(self, repo: Path) -> None:
+        # Its second parent is an older main tip: still main merged in, not a merge onto
+        # the line, so it stays offered even though main has moved on since.
+        part = _side(repo, "fix-login part 1")
+        landed = _commit(repo, [_git(repo, "rev-parse", "main"), part], "land part 1")
+        _git(repo, "update-ref", "refs/heads/main", landed)
+        _advance_main(repo)
+        merge = _commit(repo, [part, _git(repo, "rev-parse", "main")], "Merge main in")
+        _git(repo, "update-ref", "refs/heads/fix-login", merge)
+        _advance_main(repo)
+
+        hint = _hint(repo, "fix-login-2", "fix-login")
+
+        assert "older tip" not in hint
+
     def test_the_hint_names_a_fresh_branch_as_an_accepted_route(self, repo: Path) -> None:
         # The daemon cannot see every project's landing rules, so the hint is a
         # possibility, never the only route.
