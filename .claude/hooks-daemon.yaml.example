@@ -205,6 +205,7 @@ handlers:
       priority: 19
       # options:
       #   allow_direct_commits: false  # switch on only with the owner's approval for this repository
+      #   (a repository with no pull requests at all: branches.mode: single-branch instead)
 
     merge_to_main_approval: # A human approves the parent-to-main merge when
       enabled: false         # worktree.merge_to_main_requires_human_approval is true (Plan 00367)
