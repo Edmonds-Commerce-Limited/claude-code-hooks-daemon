@@ -2775,6 +2775,7 @@ _MODULE_SHAPED: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _QUOTE_CHARS: Final = "'\"`"
 _TOKEN_PUNCTUATION: Final = ",;:()'\"`"
 _CONTENT_PATH_PRECEDERS: Final = "/\\~$:=@"
+_LITERAL_BRACKETS: Final = "[]{}"
 
 
 _DOTTED_WORD_ANYWHERE: Final = re.compile(r"[A-Za-z0-9_]\.[A-Za-z0-9_]")
@@ -3625,6 +3626,70 @@ def _is_config_extension(part: str) -> bool:
     )
 
 
+# What precedes a string literal that is a path: the opening of a file-open or
+# path-building call (any earlier arguments on the line allowed), a `"./" +`
+# prefix, or a `/` path join. Common call shapes only; obfuscation is not chased.
+_PATH_CALL_NAME: Final = re.compile(
+    r"(?:"
+    r"(?:(?<![\w.])|\b(?:io|gzip|codecs)\.)open"
+    r"|\bos\.(?:Open|OpenFile|ReadFile|WriteFile|Create|Stat|Lstat|Remove|Mkdir)"
+    r"|\bioutil\.(?:ReadFile|WriteFile)|\b(?:Pure(?:Posix|Windows)?)?(?:Posix|Windows)?Path"
+    r"|\b(?:os\.path|posixpath|ntpath|filepath|path)\.[Jj]oin|\bpath\.resolve|\.joinpath"
+    r"|\b(?:read|write|append)File(?:Sync)?|\bcreate(?:Read|Write)Stream"
+    r"|\b(?:exists|stat|lstat|unlink|readdir|mkdir|rm|access)Sync"
+    r"|\bFile(?:InputStream|OutputStream|Reader|Writer)?"
+    r")\s*$"
+)
+# A `"./" +` prefix or a `/` join right before the literal.
+_PATH_JOIN_BEFORE_LITERAL: Final = re.compile(r"(?:[\"'`]\./[\"'`]\s*\+|/)\s*$")
+# A string prefix letter (`f`, `r`, `b`, `u`, two together) between the opener and the quote.
+_STRING_PREFIX: Final = re.compile(r"(?<![\w])[rRbBfFuU]{1,2}$")
+_CLOSERS: Final = frozenset(")]}")
+_OPENERS: Final = frozenset("([{")
+# How far back from a literal the wrapping call is looked for. The walk runs for
+# every literal on every authored line, so an unbounded one is quadratic on a
+# long generated line; a call opened further back than this is not read.
+_CALL_WINDOW: Final = 400
+
+
+def _enclosing_call_head(before: str) -> str | None:
+    """The text before the innermost unclosed ``(`` that contains the end of ``before``.
+
+    None when there is no unclosed bracket, or the innermost one is not a ``(``.
+    """
+    depth = 0
+    for index in range(len(before) - 1, -1, -1):
+        char = before[index]
+        if char in _CLOSERS:
+            depth += 1
+        elif char in _OPENERS:
+            if depth == 0:
+                return before[:index] if char == "(" else None
+            depth -= 1
+    return None
+
+
+def _is_path_call_argument(command: str, token: str) -> bool:
+    """Whether ``token`` is a whole string literal handed to a file-open or path-building call."""
+    for match in re.finditer(re.escape(token), command):
+        start, end = match.span()
+        if (
+            start == 0
+            or not _is_quote(command[start - 1])
+            or command[end : end + 1] != command[start - 1]
+        ):
+            continue
+        line_start = command.rfind("\n", max(0, start - 1 - _CALL_WINDOW), start) + 1
+        before = command[max(line_start, start - 1 - _CALL_WINDOW) : start - 1]
+        before = _STRING_PREFIX.sub("", before)
+        if _PATH_JOIN_BEFORE_LITERAL.search(before) is not None:
+            return True
+        head = _enclosing_call_head(before)
+        if head is not None and _PATH_CALL_NAME.search(head) is not None:
+            return True
+    return False
+
+
 def _is_source_identifier(token: str, pattern: str) -> bool:
     """Whether ``token``, matched by ``pattern`` in authored source, is a dotted identifier.
 
@@ -3897,6 +3962,10 @@ def iter_protected_mentions(
             dots_hidden=dots_hidden,
         )
         core = word.strip(_TOKEN_PUNCTUATION)
+        # The token as an id in source: a table row or list attaches its opening
+        # bracket to the quoted literal, and an id prefix ends in a dot (GitHub #969).
+        literal = core.strip(_LITERAL_BRACKETS)
+        ident = literal.rstrip(".")
         if (
             found is None
             and index is not None
@@ -3936,13 +4005,14 @@ def iter_protected_mentions(
         if (
             found is not None
             and context == "content"
-            and _is_source_identifier(core, found)
+            and _is_source_identifier(ident, found)
+            and not _is_path_call_argument(command, literal)
             and not _names_a_present_file(
-                core, index=present_index, cwds=effective, cwd=cwd, project_root=project_root
+                ident, index=present_index, cwds=effective, cwd=cwd, project_root=project_root
             )
         ):
             if present_index is None and index_unavailable is not None:
-                index_unavailable.append(core)
+                index_unavailable.append(ident)
             return None
         if (
             found is not None
