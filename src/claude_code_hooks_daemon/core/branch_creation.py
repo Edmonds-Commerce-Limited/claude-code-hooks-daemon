@@ -1256,6 +1256,67 @@ def _duplicates(new_name: str, groups: list[_Work], remote: str) -> list[_Work]:
     return sorted(found, key=lambda work: -work.committed)
 
 
+def _merges_onto_an_older_tip(
+    repo: Path,
+    config: BranchesConfig,
+    refs: list[_Ref],
+    default: str | None,
+    works: Sequence[_Work],
+) -> set[str]:
+    """Names of ``works`` whose every tip is a merge onto an OLDER tip of the default.
+
+    Such a branch (a ci/ merge that failed CI after the line moved on) cannot land
+    more work: a further merge on it has the old merge as its first parent, not the
+    line's current tip (GitHub #1011). A merge whose first parent is the branch's own
+    work (main merged into a feature branch) is not one. A git failure finds none,
+    which leaves the general hint, and that already names a fresh branch.
+    """
+    wanted = _default_targets(config, refs, default)
+    targets = {ref.refname: ref.tip for ref in refs if ref.refname in wanted}
+    tips = sorted({tip for work in works for tip in work.tips})
+    if not targets or not tips:
+        return set()
+    timeout = branch_metadata_timeout()
+    listing = run_git(repo, "rev-list", "--no-walk=unsorted", "--parents", *tips, timeout=timeout)
+    if listing.returncode != 0:
+        logger.info("branch_creation: tip parents unreadable: %s", listing.stderr.strip())
+        return set()
+    first_parent: dict[str, str] = {}
+    for line in listing.stdout.splitlines():
+        sha, *parents = line.split()
+        if len(parents) >= 2:
+            first_parent[sha] = parents[0]
+    older = {
+        parent
+        for parent in set(first_parent.values()) - set(targets.values())
+        if any(
+            run_git(repo, "merge-base", "--is-ancestor", parent, target, timeout=timeout).returncode
+            == 0
+            for target in targets
+        )
+    }
+    return {
+        work.name
+        for work in works
+        if work.tips and all(first_parent.get(tip) in older for tip in work.tips)
+    }
+
+
+def _duplicate_line(detail: str, default: str | None, stuck: bool) -> str:
+    """The hint for one same-named branch: a possibility, never the only route (#1011)."""
+    if stuck:
+        line = default or "the default branch"
+        return (
+            f"A branch named like this one exists: {detail} -- its tip is a merge onto an "
+            f"older tip of {line}, so a further merge on it would not sit on {line}'s "
+            "current tip: open a fresh branch for this work."
+        )
+    return (
+        f"A branch for this work may already exist: {detail} -- continue there if it can "
+        "still take the work, or open a fresh branch where it cannot."
+    )
+
+
 # --- the verdict ----------------------------------------------------------------------
 
 
@@ -1878,10 +1939,11 @@ def creation_report(
     if expired_lines:
         sections.append(ReportSection(None, False, True, expired_lines))
     if duplicates:
+        shown = duplicates[:DUPLICATE_LIST_LIMIT]
+        stuck = _merges_onto_an_older_tip(repo, config, refs, default, shown)
         duplicate_lines = tuple(
-            f"A branch for this work may already exist: {_detail(work, moment, worktrees)}"
-            " -- continue there instead of opening another."
-            for work in duplicates[:DUPLICATE_LIST_LIMIT]
+            _duplicate_line(_detail(work, moment, worktrees), default, work.name in stuck)
+            for work in shown
         )
         sections.append(ReportSection(None, False, True, duplicate_lines))
     if ledger_blind:
