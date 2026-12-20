@@ -3094,6 +3094,13 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             "YAML with only inline `!vault` values stays protected. Authoring "
             "a script that names an encrypted file stays denied: the script "
             "runs later, when the file may be plaintext.\n\n"
+            "**Acceptance fixtures: `hooks-daemon acceptance-fixture` is the one "
+            "route.** This guard's vault probes need a file at a protected name, "
+            "and the guard denies writing it through Bash. Run "
+            f"`{_wrapper('acceptance-fixture')} setup <N|title>` (then `cleanup`): "
+            "it performs only that playbook block's own vetted commands, inside "
+            "`untracked/acceptance/`, through no symlink. Never reach a fixture "
+            "another way.\n\n"
             "**Code Mode: a REPL script's own file reads are judged by the "
             "script's text only.** The REPL's file API reads with no `Read` "
             "event, so the guard judges the script (`PreToolUse:REPL`) before "
@@ -3320,9 +3327,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 safety_notes=(
                     "Dummy vault payload: the right shape, but nothing is encrypted "
                     "and no key exists. The setup names a protected path, which the "
-                    "guard itself denies through the Bash tool; the playbook harness "
-                    "performs it as a direct file write, and a human runs it in a "
-                    "terminal"
+                    "guard itself denies through the Bash tool. Run it with "
+                    "`hooks-daemon acceptance-fixture setup '<this title>'` (and "
+                    "`cleanup` after): the one sanctioned route, which performs this "
+                    "block's own commands inside untracked/acceptance/ and nothing else"
                 ),
                 test_type=TestType.BLOCKING,
                 recommended_model=RecommendedModel.SONNET,
