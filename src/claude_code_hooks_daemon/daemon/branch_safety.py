@@ -64,6 +64,7 @@ from claude_code_hooks_daemon.core.worktree_side import MetaBranch, resolve_meta
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.git_repo import (
+    AGENT_BRANCH_PREFIX,
     GIT_COMMAND_ERRORS,
     HEADS_PREFIX,
     branch_ref,
@@ -1062,9 +1063,9 @@ def _own_copy_withheld(repo: Path, name: str) -> str | None:
     name, a creator record, or a creator record that could not be read, which counts as
     one so an unproven branch is never deleted.
     """
-    if name.startswith(branch_records.AGENT_BRANCH_PREFIX):
+    if name.startswith(AGENT_BRANCH_PREFIX):
         return (
-            f"{name} carries the harness's {branch_records.AGENT_BRANCH_PREFIX} name, so it is "
+            f"{name} carries the harness's {AGENT_BRANCH_PREFIX} name, so it is "
             "an agent branch, which goes to the no-value vote"
         )
     try:
