@@ -7685,7 +7685,12 @@ def cmd_scratch_retire(
         )
         return 1
     if worktree:
-        return _scratch_retire_worktree(args, Path(worktree), process_cwds)
+        return _scratch_retire_worktree(
+            args,
+            Path(worktree),
+            process_cwds,
+            (os.environ if environ is None else environ).get("CLAUDE_CODE_SESSION_ID", "").strip(),
+        )
     env = os.environ if environ is None else environ
     session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
     repo = get_project_path(getattr(args, "project_root", None))
@@ -7718,17 +7723,23 @@ def _scratch_retire_worktree(
     args: argparse.Namespace,
     worktree: Path,
     process_cwds: Callable[[], Mapping[int, Path]] | None,
+    own_session: str,
 ) -> int:
     """``scratch retire --worktree <path>``: dispose of a finished worktree's scratch (GitHub #596).
 
     Prints one line per entry (top-level ``session/entry`` names only, never a path inside
     an entry) and, after a real run, the top of what still blocks a plain worktree removal.
+    The caller's own session directory in the worktree is kept, as is any live one.
     """
     from claude_code_hooks_daemon.core.scratch_worktree_dispose import dispose_worktree_scratch
 
     repo = get_project_path(getattr(args, "project_root", None))
     result = dispose_worktree_scratch(
-        repo, worktree, dry_run=args.dry_run, process_cwds=process_cwds
+        repo,
+        worktree,
+        dry_run=args.dry_run,
+        process_cwds=process_cwds,
+        own_session=own_session or None,
     )
     for line in result.lines:
         # A refusal of the worktree itself is an error; a kept entry is a result.

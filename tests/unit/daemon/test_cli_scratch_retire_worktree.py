@@ -67,6 +67,19 @@ def test_a_dry_run_deletes_nothing(
     assert (worktree / "untracked" / "scratch" / "s-20261201T000000Z-aaaaaaaa").exists()
 
 
+def test_the_callers_own_session_directory_in_the_worktree_is_kept(
+    gp: GitProject, worktree: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = cmd_scratch_retire(
+        _args(gp, worktree, []),
+        environ={"CLAUDE_CODE_SESSION_ID": "aaaaaaaa11112222"},
+        process_cwds=lambda: {1: Path("/elsewhere")},
+    )
+    assert code == 1
+    assert "calling session" in capsys.readouterr().out
+    assert (worktree / "untracked" / "scratch" / "s-20261201T000000Z-aaaaaaaa").exists()
+
+
 def test_entries_and_a_worktree_together_are_refused(
     gp: GitProject, worktree: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

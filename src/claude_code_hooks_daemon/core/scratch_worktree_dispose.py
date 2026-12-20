@@ -8,24 +8,30 @@ the worktree is finished. Only an entry the sweep proves DISPOSABLE is deleted, 
 kept and reported with its reason. Two things go beyond the sweep:
 
 * A session directory left holding only the daemon's own bookkeeping files is removed.
-* An entry whose names look like a credentials store is deleted whole WITHOUT being read: it is
-  found by names alone (``scandir`` and ``lstat``, never ``open``), is never hashed by the
-  sweep, and is only ever named by its top-level ``session/entry`` in the output.
+* A credentials-looking PATH is taken as disposable without being read: a file or folder the
+  secret guards protect, or a folder named like a credentials store (:data:`CREDENTIAL_STORE_DIRS`).
+  It is found by names alone (``scandir`` and ``lstat``, never ``open``) and is hidden from the
+  sweep, so nothing opens or hashes it. The REST of its entry must still be proved DISPOSABLE
+  by the sweep's usual proofs; when it is not, the whole entry is kept and named by its
+  top-level ``session/entry`` only. A path that holds a repository marker or a keep marker is
+  not taken this way: the sweep judges it as it would any other.
 
-What still blocks a plain ``git worktree remove`` is returned in ``remaining``.
+A session directory that is the caller's own, has a keep marker, or is live is never touched,
+and a process working inside the worktree (outside its scratch entries) means it is not
+finished: the disposal is refused. What still blocks a plain ``git worktree remove`` is
+returned in ``remaining``.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import fnmatch
 import logging
 import os
 import stat
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
@@ -35,6 +41,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     ScratchSources,
     delete_refusal,
     project_config,
+    registered_worktrees,
     scratch_relative_root,
 )
 from claude_code_hooks_daemon.core.scratch_retire import (
@@ -51,6 +58,7 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
     pending_verdict,
 )
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict, keep_marker_present
+from claude_code_hooks_daemon.core.scratch_verdict_types import KEEP_MARKER
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 
 logger = logging.getLogger(__name__)
@@ -58,29 +66,10 @@ logger = logging.getLogger(__name__)
 #: The ``reason`` the disposal event line carries.
 DISPOSE_EVENT_REASON: Final[str] = "worktree-dispose"
 
-#: Names, matched case-insensitively against each component, that mark a credentials store.
-CREDENTIAL_NAME_GLOBS: Final[tuple[str, ...]] = (
-    "credential*",
-    ".aws",
-    ".ssh",
-    ".gnupg",
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    ".env",
-    ".env.*",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    ".git-credentials",
-    "id_rsa*",
-    "id_ed25519*",
-    "id_ecdsa*",
-    "*.token",
-    "token",
-    "tokens",
-)
+#: FOLDER names (matched case-insensitively) that clearly mean a credentials store. Anything
+#: else is a credentials-looking path only when the secret guards' own patterns protect it:
+#: a source file called ``credentials.py`` or a folder of ``tokens`` is ordinary work.
+CREDENTIAL_STORE_DIRS: Final[frozenset[str]] = frozenset({".aws", ".ssh", ".gnupg", "credentials"})
 #: The most nodes one entry's name scan visits; past it the entry is left to the sweep's verdict.
 CREDENTIAL_SCAN_MAX_NODES: Final[int] = 100_000
 _PROBE_NAME: Final[str] = "an-ordinary-scratch-entry"
@@ -117,12 +106,9 @@ def _worktree_problem(
     repo: Path, worktree: Path, git_runner: Callable[..., Any] | None
 ) -> tuple[str, Path]:
     """``("", main checkout)`` for a registered, live, linked worktree of ``repo``; else ``(why, repo)``."""
-    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
-
-    listing = (git_runner or run_git)(repo, "worktree", "list", "--porcelain")
-    if listing.returncode != 0:
-        return f"git worktree list failed: {listing.stderr.strip()}", repo
-    records = parse_worktree_porcelain(listing.stdout)
+    records, failure = registered_worktrees(repo, git_runner)
+    if failure:
+        return failure, repo
     if not records:
         return "git lists no worktrees", repo
     main = records[0].path
@@ -141,15 +127,36 @@ def _worktree_problem(
 class _NameScan:
     """What a names-only walk of one entry found."""
 
-    credentials: bool = False
+    #: The credentials-looking paths found (not descended into), as absolute strings.
+    hits: list[str] = field(default_factory=list)
     git: bool = False
+    keep: bool = False
     complete: bool = True
 
+    @property
+    def clean(self) -> bool:
+        """True when the walk finished and met no repository marker and no keep marker."""
+        return self.complete and not self.git and not self.keep
 
-def _scan_names(path: Path, patterns: tuple[str, ...]) -> _NameScan:
-    """Walk ``path`` by names alone: ``scandir`` and ``lstat``, no file is ever opened or read."""
+
+def _credentials_looking(children: Sequence[_Child], patterns: tuple[str, ...]) -> set[str]:
+    """The paths among ``children`` that look like a credentials store, by their names alone."""
     from claude_code_hooks_daemon.utils.secret_file_matching import protected_among
 
+    named = {
+        child.path
+        for child in children
+        if child.is_dir and child.name.lower() in CREDENTIAL_STORE_DIRS
+    }
+    return named | set(protected_among([child.path for child in children], patterns))
+
+
+def _scan_names(path: Path, patterns: tuple[str, ...], *, look: bool = True) -> _NameScan:
+    """Walk ``path`` by names alone: ``scandir`` and ``lstat``, no file is ever opened or read.
+
+    With ``look``, a credentials-looking child is recorded in ``hits`` and not descended into;
+    without it the walk only checks for markers.
+    """
     found = _NameScan()
     pending = [str(path)]
     visited = 0
@@ -158,25 +165,32 @@ def _scan_names(path: Path, patterns: tuple[str, ...]) -> _NameScan:
         try:
             with os.scandir(current) as listing:
                 children = [
-                    (each.name, each.path, each.is_dir(follow_symlinks=False)) for each in listing
+                    _Child(each.name, each.path, each.is_dir(follow_symlinks=False))
+                    for each in listing
                 ]
         except OSError:
             found.complete = False
             continue
-        names = {name for name, _path, _is_dir in children}
+        names = {child.name for child in children}
         found.git = found.git or ".git" in names or {"HEAD", "objects"} <= names
-        if not found.credentials:
-            found.credentials = any(
-                fnmatch.fnmatchcase(name.lower(), glob)
-                for name in names
-                for glob in CREDENTIAL_NAME_GLOBS
-            ) or bool(patterns and protected_among([child for _n, child, _d in children], patterns))
+        found.keep = found.keep or KEEP_MARKER in names
+        hits = _credentials_looking(children, patterns) if look else set()
+        found.hits.extend(sorted(hits))
         visited += len(children)
         if visited > CREDENTIAL_SCAN_MAX_NODES:
             found.complete = False
             return found
-        pending.extend(child for _name, child, is_dir in children if is_dir)
+        pending.extend(child.path for child in children if child.is_dir and child.path not in hits)
     return found
+
+
+@dataclass(frozen=True)
+class _Child:
+    """One name in a directory listing, and whether it is a real (not linked) directory."""
+
+    name: str
+    path: str
+    is_dir: bool
 
 
 def _protected_patterns(scratch_root: Path) -> tuple[str, ...]:
@@ -235,18 +249,38 @@ def _holding_reason(sources: ScratchSources, directory: Path, name: str, root: P
     return "in use" if in_use else ""
 
 
-def _credentials_pass(
-    sources: ScratchSources, root: Path, *, dry_run: bool
-) -> tuple[list[DisposeLine], frozenset[str]]:
-    """Dispose of credentials-looking entries by name alone; returns lines and the paths to hide.
+@dataclass(frozen=True)
+class _Credentials:
+    """What the names-only pass found: lines for entries taken whole, paths to hide, entries cut."""
 
-    An entry that is a link, holds a repository marker anywhere, or whose scan could not finish
-    is left to the sweep's verdicts. Nothing inside an entry is ever printed.
+    lines: tuple[DisposeLine, ...] = ()
+    hidden: frozenset[str] = frozenset()
+    #: Labels of entries judged with a credentials-looking part hidden (the rest still proved).
+    masked: frozenset[str] = frozenset()
+
+
+def _hideable(path: Path, patterns: tuple[str, ...]) -> bool:
+    """True when ``path`` may be hidden unread: a link or file, or a folder with no marker inside."""
+    return path.is_symlink() or not path.is_dir() or _scan_names(path, patterns, look=False).clean
+
+
+def _credentials_pass(
+    sources: ScratchSources, root: Path, skip: frozenset[str], *, dry_run: bool
+) -> _Credentials:
+    """Find credentials-looking paths by name alone, so the sweep never reads them.
+
+    A top-level entry that is itself such a path is deleted whole, unread. Inside any other
+    entry only the credentials-looking paths are hidden: the entry is still judged by the
+    sweep's proofs on the rest, and deleted whole only when those prove it DISPOSABLE. An entry
+    that is a link, holds a repository marker or a keep marker anywhere, or whose scan could
+    not finish is left to the sweep entirely. Session directories in ``skip`` are not looked
+    into. Nothing inside an entry is ever printed.
     """
     patterns = _protected_patterns(root)
     lines: list[DisposeLine] = []
     hidden: set[str] = set()
-    places = [root, *_containers(root)]
+    masked: set[str] = set()
+    places = [root, *(each for each in _containers(root) if each.name not in skip)]
     for directory in places:
         for name, is_dir in sorted(_listing(directory)):
             if container_file(name) or (directory == root and is_session_dir_name(name) and is_dir):
@@ -254,22 +288,20 @@ def _credentials_pass(
             path = directory / name
             if path.is_symlink():
                 continue
-            scan = _scan_names(path, patterns) if is_dir else _file_scan(name, patterns, path)
-            if not scan.credentials or scan.git or not scan.complete:
-                continue
-            hidden.add(str(path))
             label = _label(root, directory, name)
-            lines.append(_credentials_line(sources, root, directory, name, label, dry_run))
-    return lines, frozenset(hidden)
-
-
-def _file_scan(name: str, patterns: tuple[str, ...], path: Path) -> _NameScan:
-    from claude_code_hooks_daemon.utils.secret_file_matching import protected_among
-
-    by_name = any(fnmatch.fnmatchcase(name.lower(), glob) for glob in CREDENTIAL_NAME_GLOBS)
-    return _NameScan(
-        credentials=by_name or bool(patterns and protected_among([str(path)], patterns))
-    )
+            if _credentials_looking([_Child(name, str(path), is_dir)], patterns):
+                if _hideable(path, patterns):
+                    hidden.add(str(path))
+                    lines.append(_credentials_line(sources, root, directory, name, label, dry_run))
+                    continue
+            if not is_dir:
+                continue
+            scan = _scan_names(path, patterns)
+            inside = {hit for hit in scan.hits if _hideable(Path(hit), patterns)}
+            if scan.clean and inside:
+                hidden.update(inside)
+                masked.add(label)
+    return _Credentials(tuple(lines), frozenset(hidden), frozenset(masked))
 
 
 def _credentials_line(
@@ -302,7 +334,8 @@ def _hiding_scandir(real: Callable[[str], Any], hidden: frozenset[str]) -> Calla
 #: Said of a held entry whose repository's object store no proof covered.
 _OWN_COMMITS = (
     "a nested repository's objects are unproved, most likely commits of its own that "
-    "no project history holds (or more tips than can be proved)"
+    "no project history holds, unreachable objects (an orphaned commit, a dropped stash), "
+    "or more tips than can be proved"
 )
 
 
@@ -324,19 +357,28 @@ def _dispose_rows(
     root: Path,
     directory: Path,
     rows: Sequence[EntryRow],
+    masked: frozenset[str],
     *,
     dry_run: bool,
 ) -> list[DisposeLine]:
-    """Judge ``rows`` of ``directory``; delete the DISPOSABLE ones, keep (and explain) the rest."""
+    """Judge ``rows`` of ``directory``; delete the DISPOSABLE ones, keep (and explain) the rest.
+
+    An entry in ``masked`` was judged with its credentials-looking parts hidden and unread;
+    it goes whole only because everything else in it was proved.
+    """
     lines: list[DisposeLine] = []
     deletable: list[str] = []
     holders = {row.name: row.releasable_worktrees for row in rows if row.releasable_worktrees}
+
+    def unread(label: str) -> str:
+        return ", credentials-looking parts deleted unread" if label in masked else ""
+
     for row in rows:
         label = _label(root, directory, row.name)
         if not row.walk_complete or pending_verdict(row) is not Verdict.DISPOSABLE:
             lines.append(DisposeLine(label, False, f"kept, {_held_text(row)}"))
         elif dry_run:
-            lines.append(DisposeLine(label, True, f"would dispose {label}"))
+            lines.append(DisposeLine(label, True, f"would dispose {label}{unread(label)}"))
         else:
             deletable.append(row.name)
     if deletable:
@@ -348,35 +390,79 @@ def _dispose_rows(
             if why:
                 lines.append(DisposeLine(label, False, f"kept, {why}"))
             else:
-                lines.append(DisposeLine(label, True, f"disposed {label} (deleted, permanent)"))
+                text = f"disposed {label} (deleted, permanent{unread(label)})"
+                lines.append(DisposeLine(label, True, text))
     return lines
 
 
+def _held_sessions(sources: ScratchSources, root: Path, own_session: str | None) -> dict[str, str]:
+    """``{session directory: why it is left alone}``: the caller's own, kept, or live ones."""
+    from claude_code_hooks_daemon.core.scratch_session import is_session_dir_of
+
+    resolved, relative = scratch_relative_root(sources, _Root(root))
+    held: dict[str, str] = {}
+    for session in _containers(root):
+        sources.discard_shared_reading()
+        if own_session and is_session_dir_of(session.name, own_session):
+            held[session.name] = "is the calling session's own"
+        elif keep_marker_present(session, root):
+            held[session.name] = "has a keep marker"
+        elif sources.container_live(resolved, relative, session.name) or _worked_in(
+            sources.cwds(), session
+        ):
+            held[session.name] = "is in use"
+    return held
+
+
+def _worked_in(reading: Any, directory: Path) -> bool:
+    """True when a process has its working directory in ``directory`` or anywhere below it."""
+    real = directory.resolve()
+    return any(Path(cwd) == real or real in Path(cwd).parents for cwd in reading.cwds.values())
+
+
+def _worktree_in_use(reading: Any, worktree: Path, root: Path) -> str:
+    """The pid of a process working inside ``worktree`` but not inside one of its scratch entries.
+
+    A process in ``untracked/scratch/<session>/...`` holds that session (and entry) only;
+    one anywhere else in the worktree, or in the scratch root itself, means the worktree is
+    still being worked in. "" when there is none.
+    """
+    target = worktree.resolve()
+    scratch = root.resolve()
+    for pid, cwd in sorted(reading.cwds.items()):
+        place = Path(cwd)
+        inside = place == target or target in place.parents
+        within_entry = scratch in place.parents
+        if inside and not within_entry:
+            return str(pid)
+    return ""
+
+
 def _session_lines(
-    sources: ScratchSources, root: Path, gone: frozenset[str], *, dry_run: bool
+    sources: ScratchSources,
+    root: Path,
+    gone: frozenset[str],
+    held: Mapping[str, str],
+    *,
+    dry_run: bool,
 ) -> list[DisposeLine]:
     """Remove each session directory left with only its own bookkeeping; say why another stays."""
     from claude_code_hooks_daemon.core.scratch_archive_claim import open_dir
     from claude_code_hooks_daemon.core.scratch_session import remove_empty_session_dir
 
-    resolved, relative = scratch_relative_root(sources, _Root(root))
-    lines: list[DisposeLine] = []
+    lines: list[DisposeLine] = [
+        DisposeLine(name, False, f"kept, session directory {why}") for name, why in held.items()
+    ]
     for session in _containers(root):
         leftover = [
             name
             for name, _is_dir in _listing(session)
             if not container_file(name) and f"{session.name}/{name}" not in gone
         ]
-        if leftover:
+        if leftover or session.name in held:
             continue
         sources.discard_shared_reading()
-        if keep_marker_present(session, root):
-            lines.append(
-                DisposeLine(session.name, False, "kept, session directory has a keep marker")
-            )
-        elif sources.container_live(resolved, relative, session.name):
-            lines.append(DisposeLine(session.name, False, "kept, session directory is in use"))
-        elif dry_run:
+        if dry_run:
             lines.append(
                 DisposeLine(session.name, True, "would remove the empty session directory")
             )
@@ -441,6 +527,7 @@ def dispose_worktree_scratch(
     git_runner: Callable[..., Any] | None = None,
     proc_root: Path | None = None,
     own_pid: int | None = None,
+    own_session: str | None = None,
 ) -> DisposeResult:
     """Dispose of everything in ``worktree``'s own scratch that is proven to hold no value.
 
@@ -458,6 +545,7 @@ def dispose_worktree_scratch(
         git_runner: Replaces the git runner (tests).
         proc_root: Replaces ``/proc`` (tests).
         own_pid: Replaces this process's pid (tests).
+        own_session: The calling session's id; its session directory in the worktree is kept.
 
     Returns:
         One line per entry judged (or one refusal line) and what still blocks a plain removal.
@@ -512,16 +600,27 @@ def dispose_worktree_scratch(
         own_pid=own_pid,
         release_landed_objects=True,
     ).with_shared_reading()
-    lines, hidden = _credentials_pass(sources, root, dry_run=dry_run)
-    judging = dataclasses.replace(sources, scandir=_hiding_scandir(scandir, hidden))
+    process = _worktree_in_use(sources.cwds(), worktree, root)
+    if process:
+        return _refused(
+            str(worktree),
+            f"a process (pid {process}) has its working directory inside the worktree: "
+            "it is not finished",
+        )
+    held = _held_sessions(sources, root, own_session)
+    found = _credentials_pass(sources, root, frozenset(held), dry_run=dry_run)
+    lines = list(found.lines)
+    judging = dataclasses.replace(sources, scandir=_hiding_scandir(scandir, found.hidden))
     report, why = judge_scratch_root(judging)
     if report is None:
         lines.append(DisposeLine(str(worktree), False, f"refused: {why}"))
         return DisposeResult(tuple(lines), _remaining(worktree, removal_blockers, dry_run))
     for directory, rows in _sections(report, root):
-        lines.extend(_dispose_rows(sources, root, directory, rows, dry_run=dry_run))
+        if directory != root and directory.name in held:
+            continue
+        lines.extend(_dispose_rows(sources, root, directory, rows, found.masked, dry_run=dry_run))
     gone = frozenset(line.entry for line in lines if line.disposed)
-    lines.extend(_session_lines(sources, root, gone, dry_run=dry_run))
+    lines.extend(_session_lines(sources, root, gone, held, dry_run=dry_run))
     return DisposeResult(tuple(lines), _remaining(worktree, removal_blockers, dry_run))
 
 

@@ -31,6 +31,7 @@ from claude_code_hooks_daemon.utils.path_containment import path_relative_to
 
 if TYPE_CHECKING:
     from claude_code_hooks_daemon.core.scratch_store_view import StoreStatus
+    from claude_code_hooks_daemon.utils.git_repo import WorktreeRecord
 
 logger = logging.getLogger(__name__)
 
@@ -335,6 +336,22 @@ def scratch_relative_root(sources: ScratchSources, sweep_root: Any) -> tuple[Pat
     return resolved, path_relative_to(resolved, sources.repo.resolve()).as_posix()
 
 
+def registered_worktrees(
+    repo: Path, runner: Callable[..., Any] | None = None
+) -> tuple[tuple[WorktreeRecord, ...], str]:
+    """``(records, "")`` of ``git worktree list --porcelain``, the main checkout first.
+
+    On a failed listing, ``((), why)``. The one reader both the sweep's worktree walk and the
+    worktree disposal share, so they cannot disagree about what git said.
+    """
+    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
+
+    listing = (runner or run_git)(repo, "worktree", "list", "--porcelain")
+    if listing.returncode != 0:
+        return (), f"git worktree list failed: {listing.stderr.strip()}"
+    return parse_worktree_porcelain(listing.stdout), ""
+
+
 def linked_worktree_scratch_roots(repo: Path, config: Config) -> list[tuple[Path, Any]]:
     """``(checkout, sweep root)`` for every OTHER registered worktree's scratch root.
 
@@ -344,16 +361,15 @@ def linked_worktree_scratch_roots(repo: Path, config: Config) -> list[tuple[Path
     refuses, is skipped; nothing is created.
     """
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
-    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
 
     if not (repo / ".git").is_dir():
         return []
-    listing = run_git(repo, "worktree", "list", "--porcelain")
-    if listing.returncode != 0:
-        logger.warning("scratch-sweep: git worktree list failed: %s", listing.stderr.strip())
+    records, failure = registered_worktrees(repo)
+    if failure:
+        logger.warning("scratch-sweep: %s", failure)
         return []
     roots: list[tuple[Path, Any]] = []
-    for record in parse_worktree_porcelain(listing.stdout):
+    for record in records:
         checkout = record.path
         root = checkout / "untracked" / "scratch"
         if record.prunable or checkout.resolve() == repo.resolve():

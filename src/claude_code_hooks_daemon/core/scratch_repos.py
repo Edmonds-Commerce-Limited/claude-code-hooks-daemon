@@ -1390,11 +1390,28 @@ def _landed(
     root: Path,
     worktree_heads: Sequence[str],
 ) -> list[str]:
-    """The repository's object stores when the project's history holds every tip, else none."""
+    """The repository's object stores when the project holds every tip and nothing is lost.
+
+    Every tip must be in the project's history AND the repository must hold no unreachable
+    object (an orphaned commit, a dropped stash, an unstaged file's blob): a store holding
+    one is released to no proof, so it stays held.
+    """
     if not project.release_landed_objects:
         return []
     tips = _tips(repo, project, refs, root, worktree_heads)
-    return _landed_store(repo, root) if _tips_landed(project, tips) else []
+    if not _tips_landed(project, tips) or not _nothing_unreachable(repo, project):
+        return []
+    return _landed_store(repo, root)
+
+
+def _nothing_unreachable(repo: _Repo, project: ProjectGit) -> bool:
+    """True when ``git fsck --unreachable --no-reflogs`` reports nothing for the repository.
+
+    Without reflogs as roots, so an object only a reflog still names is reported too: the
+    store is kept for a person. A failure, a timeout or any output answers False.
+    """
+    found = _nested(repo, project, "fsck", "--unreachable", "--no-reflogs", "--no-progress")
+    return found.returncode == 0 and not found.stdout.strip()
 
 
 __all__ = [
