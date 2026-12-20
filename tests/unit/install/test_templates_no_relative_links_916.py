@@ -8,6 +8,11 @@ A client's docs QA then reports the link as dead (a coordination repository with
 docs under ``CLAUDE/coordination`` did). So a template names other documents as
 plain text; a link inside a fenced example is not a link and is not checked, exactly
 as docs QA does not check it.
+
+The guard covers what docs QA covers, not every link form: it reads links with the
+same extractor, which sees inline ``[text](target)`` links only. A reference-style
+definition, an autolink or an HTML ``href`` would pass here and in a client's docs
+QA alike; no template uses those forms.
 """
 
 from __future__ import annotations
