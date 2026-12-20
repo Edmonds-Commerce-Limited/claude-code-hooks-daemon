@@ -74,6 +74,23 @@ class TestASubstitutionNamingNothingProtectedIsAllowed:
         assert _decision(guard, root, command) == "allow"
 
 
+class TestAHiddenTailUnderAnAllWildcardGlobStaysRefused:
+    """A glob with no literal part gives the whole-text fallback nothing to look for.
+
+    The hidden tail records only an unknown cause then; it never turns into an
+    allow, because the same command is still refused on what it visibly names.
+    """
+
+    @pytest.mark.parametrize("glob", ["**", "*/*", "*"])
+    @pytest.mark.parametrize(
+        "command", ["make -C $(pwd) clean x", "make -C $(pwd)", "make -C $(pwd) clean"]
+    )
+    def test_refused(self, root: Path, glob: str, command: str) -> None:
+        handler = WriteProtectedPathsHandler(project_root=root)
+        apply_handler_options(handler, {"paths": [glob]})
+        assert _decision(handler, root, command) == "deny"
+
+
 class TestAClusterEndingInCNamesTheDirectory:
     """`-kC work` is `-k -C work`."""
 
