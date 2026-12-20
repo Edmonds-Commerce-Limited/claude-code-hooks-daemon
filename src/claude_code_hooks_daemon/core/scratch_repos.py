@@ -235,6 +235,9 @@ class ProjectGit:
     default_branch: str | None = None
     #: What one run already asked git, shared by its roots and worktrees; None: ask every time.
     scan_cache: ScanCache | None = None
+    #: Opt in (``scratch retire --worktree``): a nested repository whose every tip the
+    #: project's own history already holds has object stores nothing is lost with.
+    release_landed_objects: bool = False
 
 
 #: One ``git grep`` hit: ``(path, line, matched text)``.
@@ -286,6 +289,9 @@ class RepoFindings:
     #: Roots (from the scratch root) of the DETACHED_WORKTREE repositories: once the entry
     #: is deleted the apply step prunes their registrations.
     releasable_worktrees: tuple[str, ...] = ()
+    #: Object stores (from the scratch root) of repositories whose every tip the project's
+    #: history holds, when :attr:`ProjectGit.release_landed_objects` asked: P4/P7 cover them.
+    landed_stores: tuple[str, ...] = ()
 
 
 def _shas(text: str) -> list[str] | None:
@@ -1104,6 +1110,61 @@ def _standalone_roots(repo: _Repo, root: Path) -> list[str]:
     return [path_relative_to(place, root).as_posix() for place in places]
 
 
+def _tips(
+    repo: _Repo,
+    project: ProjectGit,
+    refs: Mapping[str, str],
+    root: Path,
+    worktree_heads: Sequence[str] = (),
+    *,
+    skip: str | None = None,
+) -> set[str]:
+    """Every commit tip a repository holds: refs (less ``skip``), worktree heads, pseudo-refs,
+    reflogs and HEAD."""
+    head = _nested(repo, project, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    tips = set(refs.values()) - ({skip} if skip is not None else set())
+    tips.update(worktree_heads)
+    for directory in dict.fromkeys((repo.gitdir, repo.common)):
+        tips.update(_pseudo_ref_tips(directory, path_relative_to(directory, root).as_posix()))
+    tips.update(_reflog_tips(repo, project))
+    if head.returncode == 0:
+        head_sha = _shas(head.stdout)
+        if head_sha is None or len(head_sha) != 1:
+            raise _Broken(f"{repo.marker}: unparseable HEAD")
+        tips.add(head_sha[0])
+    elif head.returncode != 1 or head.stdout.strip():
+        raise _Broken(f"{repo.marker}: HEAD could not be read ({head.returncode})")
+    return tips
+
+
+def _tips_landed(project: ProjectGit, tips: set[str]) -> bool:
+    """True when every tip is in the project's object store AND reachable from its history.
+
+    No tips is landed; more than :data:`MAX_TIPS` is not (not proved). Any git failure or
+    surprise (a tag object peels to another sha) answers False: the store stays held.
+    """
+    if not tips:
+        return True
+    if len(tips) > MAX_TIPS:
+        return False
+    ordered = sorted(tips)
+    present = project.runner(project.root, "rev-list", "--no-walk", "--ignore-missing", *ordered)
+    if present.returncode != 0 or set(present.stdout.split()) != tips:
+        return False
+    unheld = project.runner(
+        project.root, "rev-list", *ordered, "--not", "--branches", "--remotes", "HEAD"
+    )
+    return unheld.returncode == 0 and not unheld.stdout.strip()
+
+
+def _landed_store(repo: _Repo, root: Path) -> list[str]:
+    """The object stores of a repository, from the scratch root."""
+    return [
+        f"{path_relative_to(directory, root).as_posix()}/objects"
+        for directory in dict.fromkeys((repo.gitdir, repo.common))
+    ]
+
+
 def _related_problems(
     repo: _Repo,
     project: ProjectGit,
@@ -1122,19 +1183,7 @@ def _related_problems(
     problems = _dirty_problems(repo, project, root)
     if _STASH_REF in refs:
         problems.append("a stash")
-    head = _nested(repo, project, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    tips = set(refs.values()) - ({refs[_STASH_REF]} if _STASH_REF in refs else set())
-    tips.update(worktree_heads)
-    for directory in dict.fromkeys((repo.gitdir, repo.common)):
-        tips.update(_pseudo_ref_tips(directory, path_relative_to(directory, root).as_posix()))
-    tips.update(_reflog_tips(repo, project))
-    if head.returncode == 0:
-        head_sha = _shas(head.stdout)
-        if head_sha is None or len(head_sha) != 1:
-            raise _Broken(f"{repo.marker}: unparseable HEAD")
-        tips.add(head_sha[0])
-    elif head.returncode != 1 or head.stdout.strip():
-        raise _Broken(f"{repo.marker}: HEAD could not be read ({head.returncode})")
+    tips = _tips(repo, project, refs, root, worktree_heads, skip=refs.get(_STASH_REF))
     if len(tips) > MAX_TIPS:
         problems.append(f"{len(tips)} ref tips, more than {MAX_TIPS} are proved")
     elif foreign and tips:
@@ -1227,9 +1276,11 @@ def classify_entry(
     standalone: set[str] = set()
     others: set[str] = set()
     releasable: list[str] = []
+    landed: list[str] = []
     for marker in [*markers, *_bare_candidates(root, node_set, markers)]:
-        kind, reasons, cover = _classify_one(root, entry, marker, node_set, project)
+        kind, reasons, cover, stores = _classify_one(root, entry, marker, node_set, project)
         kinds[marker] = kind
+        landed.extend(stores)
         if kind is RepoKind.STANDALONE:
             standalone.update(cover)
             continue
@@ -1255,12 +1306,13 @@ def classify_entry(
         tuple(sorted(standalone)),
         tuple(sorted(others - standalone)),
         tuple(sorted(releasable)),
+        tuple(sorted(set(landed))),
     )
 
 
 def _classify_one(
     root: Path, entry: Path, marker: str, nodes: frozenset[str], project: ProjectGit
-) -> tuple[RepoKind, list[str], list[str]]:
+) -> tuple[RepoKind, list[str], list[str], list[str]]:
     try:
         repo = _locate(root, entry, marker, project)
         progress = _in_progress(repo, root, nodes)
@@ -1278,7 +1330,12 @@ def _classify_one(
             if worktree_problems:
                 # Another tree depends on this git directory: a human decides.
                 raise _Decided(RepoKind.OUTSIDE_POINTING, "; ".join(worktree_problems))
-            return RepoKind.STANDALONE, [], _standalone_roots(repo, root)
+            return (
+                RepoKind.STANDALONE,
+                [],
+                _standalone_roots(repo, root),
+                _landed(repo, project, refs, root, worktree_heads),
+            )
         foreign = (
             related != _SHARED_HISTORY
             and any(ref.startswith(_REMOTES) for ref in refs)
@@ -1294,6 +1351,7 @@ def _classify_one(
                 RepoKind.RELATED,
                 [f"{marker}: related ({related}) and holds {'; '.join(problems)}"],
                 [],
+                [],
             )
         tracked, flagged = _tracked(repo, project, root, nodes)
         if flagged:
@@ -1304,22 +1362,39 @@ def _classify_one(
                     f"flagged so status hides their edits, first {flagged[0]}"
                 ],
                 [],
+                [],
             )
         return (
             RepoKind.RELATED,
             [],
             [f"{path_relative_to(repo.gitdir, root).as_posix()}/", *tracked],
+            _landed(repo, project, refs, root, worktree_heads),
         )
     except _Decided as decided:
         if decided.kind is RepoKind.DETACHED_WORKTREE:
-            return decided.kind, [], []
+            return decided.kind, [], [], []
         return (
             decided.kind,
             [str(decided) if marker in str(decided) else f"{marker}: {decided}"],
             [],
+            [],
         )
     except _Broken as broken:
-        return RepoKind.BROKEN, [str(broken)], []
+        return RepoKind.BROKEN, [str(broken)], [], []
+
+
+def _landed(
+    repo: _Repo,
+    project: ProjectGit,
+    refs: Mapping[str, str],
+    root: Path,
+    worktree_heads: Sequence[str],
+) -> list[str]:
+    """The repository's object stores when the project's history holds every tip, else none."""
+    if not project.release_landed_objects:
+        return []
+    tips = _tips(repo, project, refs, root, worktree_heads)
+    return _landed_store(repo, root) if _tips_landed(project, tips) else []
 
 
 __all__ = [

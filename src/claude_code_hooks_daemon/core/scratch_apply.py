@@ -104,6 +104,9 @@ class ScratchSources:
     #: The process table and our pid, when not the real ones (tests).
     proc_root: Path | None = None
     own_pid: int | None = None
+    #: ``scratch retire --worktree``: object stores whose every commit the project's own
+    #: history holds are not kept back (see ``ProjectGit.release_landed_objects``).
+    release_landed_objects: bool = False
 
     def with_shared_reading(self) -> ScratchSources:
         """These sources, reading the process table once per run (:class:`SharedReading`)."""
@@ -224,17 +227,20 @@ class ScratchSources:
         one, so the apply and daemon paths never carry a cache from one classification to
         the next.
         """
+        import dataclasses
+
         from claude_code_hooks_daemon.core.scratch_repos import ScanCache, build_project_git
         from claude_code_hooks_daemon.utils.git_repo import run_git
         from claude_code_hooks_daemon.utils.git_sync import resolve_remote_default_branch
 
-        return build_project_git(
+        project = build_project_git(
             self.repo,
             remote=self.config.branches.remote,
             default_branch=resolve_remote_default_branch(self.config.branches, self.repo),
             runner=self.git_runner or run_git,
             scan_cache=ScanCache() if scan_cache is None else scan_cache,
         )
+        return dataclasses.replace(project, release_landed_objects=self.release_landed_objects)
 
     def classify(self, sweep_root: Any, scan_cache: Any = None) -> Any:
         """One fresh classification: clock, process cwds, background records and git.

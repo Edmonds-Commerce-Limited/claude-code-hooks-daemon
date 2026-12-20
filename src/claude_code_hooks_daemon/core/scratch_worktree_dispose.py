@@ -299,6 +299,26 @@ def _hiding_scandir(real: Callable[[str], Any], hidden: frozenset[str]) -> Calla
     return listing
 
 
+#: Said of a held entry whose repository's object store no proof covered.
+_OWN_COMMITS = (
+    "a nested repository's objects are unproved, most likely commits of its own that "
+    "no project history holds (or more tips than can be proved)"
+)
+
+
+def _held_text(row: EntryRow) -> str:
+    """Why a row is kept; names the repository's own commits when its objects were held back.
+
+    This route releases the object store of a repository whose every tip the project holds,
+    so an UNCERTAIN entry holding a repository most likely has something the project lacks.
+    A TTL-held row does not carry the underlying judgement's reasons, so this is a likelihood.
+    """
+    text = held_description(row)
+    if row.git_markers and pending_verdict(row) is Verdict.UNCERTAIN:
+        return f"{text}; {_OWN_COMMITS}"
+    return text
+
+
 def _dispose_rows(
     sources: ScratchSources,
     root: Path,
@@ -314,7 +334,7 @@ def _dispose_rows(
     for row in rows:
         label = _label(root, directory, row.name)
         if not row.walk_complete or pending_verdict(row) is not Verdict.DISPOSABLE:
-            lines.append(DisposeLine(label, False, f"kept, {held_description(row)}"))
+            lines.append(DisposeLine(label, False, f"kept, {_held_text(row)}"))
         elif dry_run:
             lines.append(DisposeLine(label, True, f"would dispose {label}"))
         else:
@@ -490,6 +510,7 @@ def dispose_worktree_scratch(
         retiring=True,
         proc_root=proc_root,
         own_pid=own_pid,
+        release_landed_objects=True,
     ).with_shared_reading()
     lines, hidden = _credentials_pass(sources, root, dry_run=dry_run)
     judging = dataclasses.replace(sources, scandir=_hiding_scandir(scandir, hidden))

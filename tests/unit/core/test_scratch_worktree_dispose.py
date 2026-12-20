@@ -268,7 +268,10 @@ class TestNestedFixtureRepositories:
         result = _dispose(gp, worktree)
         assert result.refused
         assert (nested / "notes.txt").exists()
-        assert _line(result, "fixture").startswith("kept")
+        text = _line(result, "fixture")
+        assert text.startswith("kept")
+        assert "commits of its own" in text
+        assert "no project history holds" in text
 
     def test_a_nested_clone_with_a_commit_the_project_lacks_is_kept(
         self, gp: GitProject, worktree: Path
