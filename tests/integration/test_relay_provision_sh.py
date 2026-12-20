@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.constants import Timeout
+from claude_code_hooks_daemon.install.relay_deploy import RELAY_STALE_EXIT_CODE
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _RELAY_PROVISION_SH: Final[Path] = _REPO_ROOT / "scripts" / "install" / "relay_provision.sh"
@@ -177,6 +179,24 @@ class TestNotProvisioned:
             assert f"--project-root {project_root}" in part
             assert "--version-tag v9.9.9" in part
 
+    def test_the_rerun_command_survives_paths_with_spaces(self, tmp_path: Path) -> None:
+        project_root = tmp_path / "my project"
+        (project_root / ".claude" / "hooks").mkdir(parents=True)
+        daemon_dir = project_root / ".claude" / "hooks daemon"
+        daemon_dir.mkdir()
+        stub = _stub_python(tmp_path, provision_exit=1, provision_output="")
+
+        result = _run(stub, project_root, daemon_dir)
+
+        line = next(
+            ln for ln in result.stdout.splitlines() if ln.startswith("Rerun it to see more")
+        )
+        words = shlex.split(line.split(": ", 1)[1])
+        assert words[0] == str(stub)
+        assert words[words.index("--daemon-dir") + 1] == str(daemon_dir)
+        assert words[words.index("--project-root") + 1] == str(project_root)
+        assert words[words.index("--version-tag") + 1] == "v9.9.9"
+
     def test_the_banner_names_the_step(self, tmp_path: Path) -> None:
         project_root, daemon_dir = _dirs(tmp_path)
         stub = _stub_python(tmp_path, provision_exit=1, provision_output="")
@@ -214,6 +234,46 @@ class TestRealCli:
         assert result.returncode == 0, result.stderr
         assert result.stdout.count(_BANNER_HEAD) == 2
         assert "transport on" in result.stdout.split("---- later steps ----", 1)[1]
+
+    def test_a_rerun_check_reads_the_real_version_marker(self, tmp_path: Path) -> None:
+        """The marker the deploy writes decides the real ``--check`` answer: no fake exit code."""
+        project_root, daemon_dir = _dirs(tmp_path)
+        binary = tmp_path / "hooks-relay"
+        binary.write_bytes(b"\x7fELF" + b"\x00" * 60)
+        binary.chmod(0o755)
+        self._config(
+            project_root, f"relay_enabled: true\nrelay_source: download\nrelay_binary: {binary}\n"
+        )
+
+        def check() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "claude_code_hooks_daemon.install.relay_deploy",
+                    "--check",
+                    "--daemon-dir",
+                    str(daemon_dir),
+                    "--project-root",
+                    str(project_root),
+                    "--version-tag",
+                    "v9.9.9",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=Timeout.REQUEST_DEFAULT,
+            )
+
+        unmarked = check()
+        (tmp_path / "hooks-relay.version").write_text("v9.9.8\n")
+        older = check()
+        (tmp_path / "hooks-relay.version").write_text("v9.9.9\n")
+        current = check()
+
+        assert unmarked.returncode == RELAY_STALE_EXIT_CODE, unmarked.stdout + unmarked.stderr
+        assert older.returncode == RELAY_STALE_EXIT_CODE, older.stdout + older.stderr
+        assert "v9.9.8" in older.stdout
+        assert current.returncode == 0, current.stdout + current.stderr
 
 
 def _final_exit_line(lines: list[str]) -> int:

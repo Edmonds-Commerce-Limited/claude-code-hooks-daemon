@@ -94,8 +94,11 @@ provision_relay_binary() {
         # means the step really printed nothing: say so, and name the command
         # that reproduces it, rather than leaving the banner with no reason.
         if [ -z "$output" ]; then
+            local rerun
+            rerun="$(printf '%q -m claude_code_hooks_daemon.install.relay_deploy --daemon-dir %q --project-root %q --version-tag %q' \
+                "$venv_python" "$daemon_dir" "$project_root" "$version_tag")"
             output="(the step printed nothing on stdout or stderr)
-Rerun it to see more: $venv_python -m claude_code_hooks_daemon.install.relay_deploy --daemon-dir $daemon_dir --project-root $project_root --version-tag $version_tag"
+Rerun it to see more: $rerun"
         fi
         RELAY_PROVISION_BANNER="$(printf '%s\n%s\n%s\n%s' \
             "WARNING: RELAY BINARY NOT PROVISIONED" \

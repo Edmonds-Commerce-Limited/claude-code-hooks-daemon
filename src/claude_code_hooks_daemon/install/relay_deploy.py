@@ -700,6 +700,12 @@ RELAY_PROVISION_FAILED_EXIT_CODE: int = 3
 #: arrives without a reason.
 RELAY_CLI_ERROR_EXIT_CODE: int = 1
 
+#: ``--check --version-tag`` exit code for a binary that is present and usable
+#: but was deployed for another tag (or has no marker). Distinct from the failed
+#: code (3, missing or defective): the binary still serves, so a caller that must
+#: not provision (a background sync) can say so instead of calling it unusable.
+RELAY_STALE_EXIT_CODE: int = 4
+
 ProvisionStatus = Literal["disabled", "provisioned", "failed"]
 
 
@@ -818,7 +824,7 @@ def _check_relay(project_root: Path, transport: TransportConfig, version_tag: st
     code when it is enabled and the binary is missing or defective. With a
     ``version_tag`` and a ``relay_source`` (so a deploy could replace it), a
     usable binary not recorded as deployed for that tag is stale and also
-    returns the failed code. Nothing is built, downloaded or written.
+    returns :data:`RELAY_STALE_EXIT_CODE`. Nothing is built, downloaded or written.
     """
     if not transport.relay_enabled:
         print("Relay disabled (daemon.transport.relay_enabled is false); nothing to do")
@@ -835,7 +841,7 @@ def _check_relay(project_root: Path, transport: TransportConfig, version_tag: st
                 f"Relay binary is stale: deployed for {deployed or 'an unrecorded version'}, "
                 f"expected {version_tag}: {binary}"
             )
-            return RELAY_PROVISION_FAILED_EXIT_CODE
+            return RELAY_STALE_EXIT_CODE
     print(f"Relay binary in place: {binary}")
     return 0
 
@@ -848,7 +854,8 @@ def main(argv: list[str] | None = None) -> int:
     provisioned, :data:`RELAY_CLI_ERROR_EXIT_CODE` (1) = an unexpected error,
     whose traceback is printed to stderr. With ``--check`` nothing is
     provisioned: 0 means no provisioning is needed, 3 means the binary is
-    missing, defective or (given ``--version-tag``) stale.
+    missing or defective, and :data:`RELAY_STALE_EXIT_CODE` (4) means it works
+    but (given ``--version-tag``) was deployed for another tag.
     """
     try:
         return _run_cli(argv)

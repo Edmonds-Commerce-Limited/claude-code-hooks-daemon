@@ -21,6 +21,7 @@ from claude_code_hooks_daemon.install.relay_deploy import (
     RELAY_DEFECT_NOT_EXECUTABLE,
     RELAY_DEFECT_NOT_RUNNABLE,
     RELAY_PROVISION_FAILED_EXIT_CODE,
+    RELAY_STALE_EXIT_CODE,
     RELAY_TARGET,
     SHA256SUMS_ASSET_NAME,
     RelayDeployResult,
@@ -1189,7 +1190,7 @@ class TestCheckModeDetectsAStaleRelay:
     ) -> None:
         self._configure(tmp_path, "download")
 
-        assert self._check(tmp_path, "--version-tag", "v2.0.0") == RELAY_PROVISION_FAILED_EXIT_CODE
+        assert self._check(tmp_path, "--version-tag", "v2.0.0") == RELAY_STALE_EXIT_CODE
         assert "v2.0.0" in capsys.readouterr().out
 
     def test_a_binary_deployed_for_an_older_tag_is_stale(
@@ -1198,10 +1199,23 @@ class TestCheckModeDetectsAStaleRelay:
         binary = self._configure(tmp_path, "download")
         (binary.parent / "hooks-relay.version").write_text("v1.0.0\n")
 
-        assert self._check(tmp_path, "--version-tag", "v2.0.0") == RELAY_PROVISION_FAILED_EXIT_CODE
+        assert self._check(tmp_path, "--version-tag", "v2.0.0") == RELAY_STALE_EXIT_CODE
         out = capsys.readouterr().out
         assert "v1.0.0" in out
         assert "v2.0.0" in out
+
+    def test_the_stale_code_is_distinct_from_every_other_check_outcome(self) -> None:
+        """A stale-but-working binary must not read as missing (3), argparse (2) or a crash (1)."""
+        assert RELAY_STALE_EXIT_CODE not in (0, 1, 2, RELAY_PROVISION_FAILED_EXIT_CODE)
+
+    def test_a_missing_binary_is_still_the_failed_code_with_a_tag(self, tmp_path: Path) -> None:
+        _write_transport_config(
+            tmp_path,
+            f"    relay_enabled: true\n    relay_source: download\n"
+            f"    relay_binary: {tmp_path / 'absent'}\n",
+        )
+
+        assert self._check(tmp_path, "--version-tag", "v2.0.0") == RELAY_PROVISION_FAILED_EXIT_CODE
 
     def test_a_binary_deployed_for_the_tag_is_current(self, tmp_path: Path) -> None:
         binary = self._configure(tmp_path, "download")

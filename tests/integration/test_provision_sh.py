@@ -1695,6 +1695,11 @@ RELAY_STEP_FAILED_EXIT = 4
 BANNER = "WARNING: RELAY BINARY NOT PROVISIONED (stand-in banner)"
 RELAY_FAILED = {"SANDBOX_RELAY_EXIT": "3", "SANDBOX_RELAY_OUTPUT": BANNER}
 RELAY_MISSING = {"SANDBOX_RELAY_CHECK_EXIT": "3", "SANDBOX_RELAY_CHECK_OUTPUT": "relay is missing"}
+#: The check's answer for a binary that works but was deployed for another tag.
+RELAY_STALE = {
+    "SANDBOX_RELAY_CHECK_EXIT": "4",
+    "SANDBOX_RELAY_CHECK_OUTPUT": "Relay binary is stale: deployed for v1.0.0, expected v2.0.0",
+}
 
 
 def _provisioning_calls(p: Provisioning) -> list[str]:
@@ -1728,7 +1733,9 @@ class TestAFreshProvisionProvisionsTheRelay:
     def test_a_failed_relay_step_is_loud_and_non_zero_but_still_provisions(
         self, fresh: Provisioning
     ) -> None:
-        result = fresh.provision(extra_env=RELAY_FAILED)
+        result = fresh.provision(
+            extra_env={**RELAY_FAILED, "SANDBOX_RELAY_CHECK_UNTAGGED_EXIT": "3"}
+        )
 
         assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert BANNER in _out(result)
@@ -1853,6 +1860,41 @@ class TestAnExistingCloneProvisionsAMissingRelay:
 
         assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert BANNER in _out(result)
+        assert "transport on" in _out(result)
+
+    def test_a_stale_binary_is_provisioned(self, fresh: Provisioning) -> None:
+        assert fresh.provision().returncode == 0
+        before = len(_provisioning_calls(fresh))
+
+        result = fresh.provision(extra_env=RELAY_STALE)
+
+        assert result.returncode == 0, _out(result)
+        assert len(_provisioning_calls(fresh)) == before + 1
+
+    def test_a_failed_retry_over_a_working_stale_binary_names_provision_not_transport_on(
+        self, fresh: Provisioning
+    ) -> None:
+        assert fresh.provision().returncode == 0
+
+        result = fresh.provision(
+            extra_env={**RELAY_STALE, **RELAY_FAILED, "SANDBOX_RELAY_CHECK_UNTAGGED_EXIT": "0"}
+        )
+
+        out = _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, out
+        assert "bash .claude/provision.sh" in out
+        assert "transport on" not in out
+
+    def test_a_failure_with_no_usable_binary_still_names_transport_on(
+        self, fresh: Provisioning
+    ) -> None:
+        assert fresh.provision().returncode == 0
+
+        result = fresh.provision(
+            extra_env={**RELAY_MISSING, **RELAY_FAILED, "SANDBOX_RELAY_CHECK_UNTAGGED_EXIT": "3"}
+        )
+
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert "transport on" in _out(result)
 
     def test_a_clone_whose_cli_has_no_check_mode_is_provisioned(self, fresh: Provisioning) -> None:
@@ -2047,4 +2089,21 @@ class TestASyncProvisionsTheRelay:
         log = (_sync_dir(fresh) / f"v{MAIN_VERSION}.log").read_text()
         assert state["status"] == "synced", log
         assert "A background run does not build or download it" in log
+        assert len(_provisioning_calls(fresh)) == before
+
+    def test_a_background_sync_over_a_stale_but_working_binary_does_not_call_it_unusable(
+        self, fresh: Provisioning
+    ) -> None:
+        _provisioned_at(fresh, CLONE_VERSION)
+        before = len(_provisioning_calls(fresh))
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision(args=BACKGROUND, extra_env=RELAY_STALE)
+
+        assert result.returncode == 0, _out(result)
+        log = (_sync_dir(fresh) / f"v{MAIN_VERSION}.log").read_text()
+        assert "not usable" not in log
+        assert "fallback transport" not in log
+        assert "deployed for v1.0.0" in log
+        assert "foreground provision updates it" in log
         assert len(_provisioning_calls(fresh)) == before

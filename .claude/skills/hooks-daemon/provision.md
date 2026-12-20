@@ -48,7 +48,12 @@ deployed for that version (`hooks-relay.version`), the relay step runs again.
 The relay binary step never aborts or rolls back a sync, but when it fails it is
 loud: its stdout and stderr are printed (a step that printed nothing says so and
 names the `relay_deploy` command to rerun), and provision exits 4 instead of 0.
-Running provision again retries it.
+Running provision again retries it. When an older relay binary still works, the
+closing lines name `bash .claude/provision.sh` as the fix (`transport on` only
+redeploys a missing or defective binary). `relay_deploy --check --version-tag`
+exits 4 for such a stale-but-working binary (3 is missing or defective); a
+background sync reports it as deployed for another version and leaves updating
+it to a foreground provision.
 
 For a clone at another version, for a newer or an older expected version:
 

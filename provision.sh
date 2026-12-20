@@ -1609,6 +1609,12 @@ _PROVISION_RELAY_FAILED=false
 _PROVISION_FORWARDERS_CHANGED=false
 readonly RELAY_CHECK_MISSING_EXIT_CODE=3
 readonly RELAY_CHECK_OLD_CLI_EXIT_CODE=2
+# Present and working, but deployed for another tag (or no marker): mirrors
+# RELAY_STALE_EXIT_CODE in install/relay_deploy.py.
+readonly RELAY_CHECK_STALE_EXIT_CODE=4
+# Set when the relay step failed while the binary already in place still works,
+# so the closing advice names provision (which retries) rather than transport on.
+_PROVISION_RELAY_OLD_SERVES=false
 # provision's own exit status when the relay step failed (issue 968): the sync or
 # build is kept and the run still finishes, but the status is no longer 0, so a
 # caller that gates on it sees the failure. Distinct from 1 (provision failed),
@@ -1647,6 +1653,11 @@ _provision_relay_provision() {
         _ "$helper" "$python_cmd" "$DAEMON_DIR" "$PROJECT_PATH" "$TAG" || rc=$?
     if ((rc != 0)); then
         _PROVISION_RELAY_FAILED=true
+        # An untagged check judges usability only: 0 means an older binary still serves.
+        if "$python_cmd" -m claude_code_hooks_daemon.install.relay_deploy --check \
+            --daemon-dir "$DAEMON_DIR" --project-root "$PROJECT_PATH" > /dev/null; then
+            _PROVISION_RELAY_OLD_SERVES=true
+        fi
     fi
     after="$(_provision_hooks_state)"
     if [[ "$before" != "$after" ]]; then
@@ -1658,7 +1669,8 @@ _provision_relay_provision() {
 # Is the relay binary missing or defective? $1 is the venv interpreter. Prints
 # the CLI's answer. Returns 0 when it is, 1 when it is not, 2 when the clone's
 # CLI cannot say (argparse rejects --check on a release before it: the caller then
-# provisions), and 3 when the check itself failed (the output says why).
+# provisions), 3 when the check itself failed (the output says why), and 4 when the
+# binary works but was deployed for another tag (the output says which).
 _provision_relay_needed() {
     local python_cmd="$1" rc=0
     "$python_cmd" -m claude_code_hooks_daemon.install.relay_deploy --check \
@@ -1667,6 +1679,7 @@ _provision_relay_needed() {
         0) return 1 ;;
         "$RELAY_CHECK_MISSING_EXIT_CODE") return 0 ;;
         "$RELAY_CHECK_OLD_CLI_EXIT_CODE") return 2 ;;
+        "$RELAY_CHECK_STALE_EXIT_CODE") return 4 ;;
         *) return 3 ;;
     esac
 }
@@ -1689,10 +1702,13 @@ _provision_relay_ensure() {
             _provision_say "$answer"
             _provision_say "The relay is on, but its binary is not usable, so hooks run on the slower fallback transport. A background run does not build or download it."
             _provision_say "Provision it by running: $DAEMON_DIR/bin/hooks-daemon transport on"
+        elif ((needed == 4)); then
+            _provision_say "$answer"
+            _provision_say "The relay binary in place still works; it was deployed for another version. A background run does not build or download, so a foreground provision updates it: bash .claude/provision.sh"
         fi
         return 0
     fi
-    if ((needed == 0)); then
+    if ((needed == 0 || needed == 4)); then
         _provision_say "$answer"
     fi
     _provision_relay_provision "$python_cmd"
@@ -1724,7 +1740,11 @@ _provision_closing_notes() {
     if [[ "$_PROVISION_RELAY_FAILED" == true ]]; then
         _provision_say "WARNING: the relay binary step FAILED, so the relay binary is NOT provisioned (the output above says why)."
         _provision_say "Hooks run on the slower bash transport; every rule is still enforced. The daemon sync itself is kept."
-        _provision_say "To fix it, run: $DAEMON_DIR/bin/hooks-daemon transport on"
+        if [[ "$_PROVISION_RELAY_OLD_SERVES" == true ]]; then
+            _provision_say "The relay binary already in place still works. To update it, fix the error above, then run: bash .claude/provision.sh"
+        else
+            _provision_say "To fix it, run: $DAEMON_DIR/bin/hooks-daemon transport on"
+        fi
         _provision_say "Running provision again retries the relay step; this run exits $RELAY_STEP_FAILED_EXIT_CODE because of it."
     fi
     if [[ "$_PROVISION_FORWARDERS_CHANGED" == true ]]; then
