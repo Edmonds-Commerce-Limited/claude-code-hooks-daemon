@@ -375,9 +375,13 @@ def has_creator_record(repo: Path, name: str, *, timeout: float = Timeout.GIT_CO
 
 
 def _names_an_agent(value: str) -> bool:
-    """Whether a creator identity ``<session>:<agent>`` names a sub-agent (the agent part set)."""
-    _session, separator, agent = value.rpartition(":")
-    return bool(separator) and bool(agent)
+    """Whether a creator identity names a sub-agent; only ``<session>:`` is the main thread.
+
+    Fails closed: a value of any other shape (no ``:``, a hand-set or corrupted record) is
+    an unrecognised identity and counts as an agent, as every record once did.
+    """
+    session, separator, agent = value.rpartition(":")
+    return not (separator and session and not agent)
 
 
 def agent_creator(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT) -> str | None:

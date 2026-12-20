@@ -48,6 +48,13 @@ class TestWhoMakesAnAgentBranch:
         assert agent_creator(repo, "feat") == "s1:a7"
         assert is_agent_branch(repo, "feat") is True
 
+    def test_an_unrecognised_creator_value_counts_as_an_agent(self, repo: Path) -> None:
+        """Only ``<session>:`` (agent part empty) is a main creator; anything else fails closed."""
+        _git(repo, "branch", "feat")
+        write_creator(repo, "feat", "legacy-identity", ROUTE_SWITCH, now=1)
+        assert agent_creator(repo, "feat") == "legacy-identity"
+        assert is_agent_branch(repo, "feat") is True
+
     def test_an_unrecorded_branch_is_not_an_agent_branch(self, repo: Path) -> None:
         _git(repo, "branch", "feat")
         assert is_agent_branch(repo, "feat") is False
