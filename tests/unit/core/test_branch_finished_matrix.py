@@ -205,13 +205,18 @@ def _preflight_pool(world: World, name: str) -> Pool:
     return pool
 
 
-def _assert_reject_and_preflight(world: World, case: Case, outcome: Outcome) -> None:
+def _assert_reject_and_preflight(
+    world: World, case: Case, outcome: Outcome, *, checked_out: bool = False
+) -> None:
     name = case.name
     commits = compute_inventory(world.work, name, "refs/remotes/origin/main").commits
     pool = _preflight_pool(world, name)
     if outcome is Outcome.REMAINING:
         assert len(commits) == 1
-        assert _reject_files(world, name)
+        # GitHub #817: a non-agent branch whose own live remote copy is at exactly its tip
+        # is proven (remote-held) for a local delete, so the vote route files nothing for it.
+        # Checked out in a worktree, the own copy proves nothing and the vote stays open.
+        assert _reject_files(world, name) is checked_out
         assert pool is not Pool.MERGED
         return
     if outcome is Outcome.HELD_KEPT:
@@ -245,7 +250,7 @@ def test_every_tool_agrees_when_the_branch_is_checked_out_in_a_clean_worktree(
     _add_worktree(world, case.name)
     assert _reap_outcome(world, case.name) is case.checked_out
     assert _decision_outcome(world, case.name) is case.checked_out
-    _assert_reject_and_preflight(world, case, case.checked_out)
+    _assert_reject_and_preflight(world, case, case.checked_out, checked_out=True)
 
 
 def test_a_cherry_picked_branch_checked_out_names_q33_and_the_route(world: World) -> None:

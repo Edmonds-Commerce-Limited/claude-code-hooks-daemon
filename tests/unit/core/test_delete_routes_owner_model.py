@@ -131,12 +131,24 @@ class TestUnmergedReleaseLine:
         _tree(repo, "release/x")
         return repo
 
-    @pytest.mark.parametrize("remote", [False, True])
-    def test_delete_branch_removes_neither(self, shaped: Path, remote: bool) -> None:
-        assert _typed(shaped, "release/x", "fix", remote=remote) == 1
+    def test_delete_branch_remote_only_removes_neither(self, shaped: Path) -> None:
+        assert _typed(shaped, "release/x", "fix", remote=True) == 1
 
         for name in ("release/x", "fix"):
             assert _has(shaped, name)
+            assert _on_remote(shaped, name)
+
+    def test_delete_branch_local_keeps_the_checked_out_line_and_its_remote_copies(
+        self, shaped: Path
+    ) -> None:
+        # GitHub #817: the fix's own live remote copy at exactly its tip proves a LOCAL
+        # delete, so it goes locally (partial refusal: release/x is checked out). Neither
+        # remote copy is touched.
+        assert _typed(shaped, "release/x", "fix") == 1
+
+        assert _has(shaped, "release/x")
+        assert not _has(shaped, "fix")
+        for name in ("release/x", "fix"):
             assert _on_remote(shaped, name)
 
     def test_the_guard_denies_the_local_force_delete_of_the_fix(self, shaped: Path) -> None:
@@ -150,25 +162,51 @@ class TestUnmergedReleaseLine:
         assert note is not None
 
 
+def _without_own_copy_proof(repo: Path) -> None:
+    """Take the own-copy proof (GitHub #817) away from ``a`` and ``feat`` of a published feature.
+
+    ``a``'s remote copy is deleted and ``feat`` gains a local-only commit, so neither
+    branch's own live copy sits at its tip and only a holder could prove either.
+    """
+    _git(repo, "push", "-q", "origin", "--delete", "a")
+    _commit(repo, "feat", "feat", "local only")
+
+
 class TestHolderInTheBatch:
     def test_a_holder_named_in_the_batch_proves_nothing(self, repo: Path) -> None:
         _published_feature(repo)
+        _without_own_copy_proof(repo)
 
         assert _typed(repo, "a", "feat") == 1
 
         assert _has(repo, "a")
         assert _has(repo, "feat")
 
-    def test_mutual_holders_prove_nothing(self, repo: Path) -> None:
+    def test_mutual_holders_prove_nothing_for_a_remote_delete(self, repo: Path) -> None:
         _commit(repo, "p", "main", "same work")
         _git(repo, "branch", "q", "p")
         _push(repo, "p")
         _push(repo, "q")
 
-        assert _typed(repo, "p", "q") == 1
+        assert _typed(repo, "p", "q", remote=True) == 1
 
-        assert _has(repo, "p")
-        assert _has(repo, "q")
+        assert _on_remote(repo, "p")
+        assert _on_remote(repo, "q")
+
+    def test_mutual_copies_prove_only_the_local_delete(self, repo: Path) -> None:
+        # GitHub #817: each branch's own live copy is at its tip, so the local delete goes
+        # and both remote copies stay.
+        _commit(repo, "p", "main", "same work")
+        _git(repo, "branch", "q", "p")
+        _push(repo, "p")
+        _push(repo, "q")
+
+        assert _typed(repo, "p", "q") == 0
+
+        assert not _has(repo, "p")
+        assert not _has(repo, "q")
+        assert _on_remote(repo, "p")
+        assert _on_remote(repo, "q")
 
     def test_the_guard_judges_the_whole_batch(self, repo: Path) -> None:
         _published_feature(repo)
@@ -253,6 +291,7 @@ class TestStaleHolder:
         _git(other, "checkout", "-q", "feat")
         _git(other, "commit", "-q", "--allow-empty", "-m", "moved on")
         _git(other, "push", "-q", "origin", "feat")
+        _git(repo, "push", "-q", "origin", "--delete", "a")
 
         assert _typed(repo, "a") == 1
 

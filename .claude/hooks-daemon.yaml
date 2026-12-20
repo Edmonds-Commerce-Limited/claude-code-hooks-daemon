@@ -852,11 +852,11 @@ handlers:
         mode: deny
         threshold_seconds: 30
 
-    gh_issue_comments:     # Requires --comments flag for gh issue view
+    gh_issue_comments:     # Requires --json with body and comments for gh issue view
       enabled: true
       priority: 40
 
-    gh_pr_comments:        # Requires --comments flag for gh pr view
+    gh_pr_comments:        # Requires --json with body and comments for gh pr view
       enabled: true
       priority: 40
 

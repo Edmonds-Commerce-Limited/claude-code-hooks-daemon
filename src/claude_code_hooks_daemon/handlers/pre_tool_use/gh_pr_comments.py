@@ -1,4 +1,4 @@
-"""Handler to ensure gh pr view commands always include --comments."""
+"""Handler to ensure gh pr view commands request the body and the comments."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _NOUN = "pr"
 
 
 class GhPrCommentsHandler(PreToolUseHandlerBase):
-    """Ensure gh pr view commands always include --comments flag.
+    """Ensure gh pr view commands use --json with body and comments.
 
     Review comments and general conversation on GitHub pull requests often
     contain critical context, review feedback, and decisions that aren't in
@@ -35,7 +35,7 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
         )
         self._rule = Rule(
             rule_id=RuleID.GH_PR_VIEW_NO_COMMENTS,
-            blocked="`gh pr view` without `--comments`",
+            blocked="`gh pr view` without `--json …comments`",
             why="PR comments contain review feedback and discussion context not in the PR body",
             fix="Use --json with body and comments (--comments alone omits the body)",
             verbose=(
@@ -52,7 +52,7 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
         return [self._rule]
 
     def matches(self, hook_input: dict[str, Any]) -> bool:
-        """Check if this runs a gh pr view command without --comments."""
+        """Check if this runs a gh pr view command that does not request the comments."""
         command = get_bash_command(hook_input)
         if not command:
             return False
@@ -67,9 +67,9 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
         """Compute the suggested corrected command string.
 
         Scoped to the `gh pr view` segment that lacks the request, not the
-        whole command: a whole-command append put `--comments` after a chained
+        whole command: a whole-command append put the request after a chained
         command's own trailing arguments (`gh pr view 123 && echo done` ->
-        `... && echo done --comments`, fixing nothing).
+        `... && echo done --json ...`, fixing nothing).
 
         Args:
             command: Original bash command
@@ -115,16 +115,16 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
 
     def get_claude_md(self) -> str | None:
         return (
-            "## gh_pr_comments — always include --comments on gh pr view\n\n"
-            "`gh pr view` without `--comments` is blocked. PR comments often contain "
-            "review feedback, reviewer requests, and decisions not in the PR body.\n\n"
+            "## gh_pr_comments — read the comments with gh pr view\n\n"
+            "A `gh pr view` that does not request the comments is blocked. PR comments often "
+            "contain review feedback, reviewer requests, and decisions not in the PR body.\n\n"
             "**Blocked**: `gh pr view 123`, `gh pr view 123 --repo owner/repo`\n\n"
-            "**Allowed**: `gh pr view 123 --json title,body,state,author,comments`, "
-            "`gh pr view 123 --comments`\n\n"
-            "Prefer `--json title,body,state,author,comments`: in non-interactive output (always "
-            "the case in an agent's Bash tool) `--comments` alone omits the body and prints "
-            "nothing for a PR with no comments. If using `--json`, include `comments` in the "
-            "field list."
+            "**Allowed**: `gh pr view 123 --json title,body,state,author,comments`\n\n"
+            "Use `--json` with body and comments: in non-interactive output (always the case in "
+            "an agent's Bash tool) `--comments` alone omits the body and prints nothing for a PR "
+            "with no comments, and gh refuses `--comments` together with `--json`. Include "
+            "`comments` in the `--json` field list. A quoted argument that merely mentions "
+            "`gh pr view` is text, not a view, and is allowed."
         )
 
     def get_acceptance_tests(self) -> list[Any]:
@@ -133,10 +133,10 @@ class GhPrCommentsHandler(PreToolUseHandlerBase):
 
         return [
             AcceptanceTest(
-                title="gh pr view without --comments is blocked",
+                title="gh pr view without a --json request for comments is blocked",
                 command="bash -n -c 'gh pr view 999999999'",
                 dispatch_as_bash=True,
-                description="Blocks gh pr view without --comments flag",
+                description="Blocks gh pr view that does not request the comments",
                 expected_decision=Decision.DENY,
                 expected_message_patterns=[r"BLOCKED", r"--comments"],
                 safety_notes="bash -n -c only parses the command, never executes it",
