@@ -374,13 +374,37 @@ def has_creator_record(repo: Path, name: str, *, timeout: float = Timeout.GIT_CO
     return bool(_get_all(repo, name, CREATOR_KEY, timeout))
 
 
+def _names_an_agent(value: str) -> bool:
+    """Whether a creator identity ``<session>:<agent>`` names a sub-agent (the agent part set)."""
+    _session, separator, agent = value.rpartition(":")
+    return bool(separator) and bool(agent)
+
+
+def agent_creator(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT) -> str | None:
+    """The sub-agent identity on ``name``'s creator record; None for none or a main-thread one.
+
+    The touch recorder writes a main-thread creator (``<session>:``) for every branch the
+    main thread makes, so a creator record alone never makes an agent branch (GitHub #1005).
+
+    Raises:
+        RuntimeError: git could not read the config; never read as "no agent".
+    """
+    return next(
+        (value for value in _get_all(repo, name, CREATOR_KEY, timeout) if _names_an_agent(value)),
+        None,
+    )
+
+
 def is_agent_branch(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTEXT) -> bool:
-    """Whether ``name`` is an agent branch: a creator record, or the harness's ``agent-*`` name.
+    """Whether ``name`` is an agent branch: a sub-agent creator, or the harness's ``agent-*`` name.
 
     Raises:
         RuntimeError: git could not read the config.
     """
-    return name.startswith(AGENT_BRANCH_PREFIX) or has_creator_record(repo, name, timeout=timeout)
+    return (
+        name.startswith(AGENT_BRANCH_PREFIX)
+        or agent_creator(repo, name, timeout=timeout) is not None
+    )
 
 
 def is_agent_branch_fail_closed(repo: Path, name: str) -> bool:
@@ -499,9 +523,11 @@ def record_touch(
 ) -> bool:
     """Add this identity to ``branch``'s touch record, once per session state.
 
-    A call with an agent touching a branch whose creator is this session's main
-    thread (``<session>:``, as WorktreeCreate writes it) rebinds the creator to
-    the agent. An agent touching an ``agent-<id>`` branch that has no creator record
+    A call with an agent touching a WorktreeCreate branch (route ``worktree_create``)
+    whose creator is this session's main thread (``<session>:``) rebinds the creator to
+    the agent: that worktree was made in the main context for the agent. A main-thread
+    branch made any other way keeps its creator, so a sub-agent's touch never turns it
+    into an agent branch (GitHub #1005). An agent touching an ``agent-<id>`` branch that has no creator record
     at all (Claude Code made its isolation worktree itself) becomes its creator, route
     ``agent_worktree``. Returns whether the identity is on the record; every git failure
     is logged and reported as False.
@@ -517,6 +543,8 @@ def record_touch(
     try:
         touched = _get_all(repo, branch, TOUCHED_KEY, Timeout.GIT_CONTEXT)
         creators = _get_all(repo, branch, CREATOR_KEY, Timeout.GIT_CONTEXT) if agent_id else []
+        main_made = creators == [identity(session_id, None)]
+        rebind = main_made and creator_route(repo, branch) == WORKTREE_CREATE_ROUTE
     except RuntimeError as exc:
         log_and_continue(
             logger,
@@ -529,7 +557,7 @@ def record_touch(
         repo, branch, TOUCHED_KEY, who, Timeout.GIT_CONTEXT, lock=_TOUCH_LOCK, add=True
     ):
         return False
-    if creators == [identity(session_id, None)]:
+    if rebind:
         _set(repo, branch, CREATOR_KEY, who, Timeout.GIT_CONTEXT, lock=_TOUCH_LOCK)
     elif agent_id and not creators and _isolation_branch_of(branch, agent_id):
         write_creator(repo, branch, who, AGENT_WORKTREE_ROUTE)

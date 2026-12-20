@@ -46,20 +46,20 @@ def test_an_agent_named_branch_names_its_withheld_own_copy(
 def test_a_branch_with_a_creator_record_names_the_record(
     clone: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert branch_records.write_creator(clone, "wip", "session-x/agent-y", "worktree")
+    assert branch_records.write_creator(clone, "wip", "s1:a7", "worktree")
     text = _refusal(clone, "wip", capsys)
     assert "own remote copy origin/wip is at exactly this tip" in text
-    assert "creator record" in text
+    assert "creator record naming the sub-agent s1:a7" in text
     assert _branch_list(clone, "wip")
 
 
 def test_an_unreadable_creator_record_says_it_could_not_be_read(
     clone: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def unreadable(*_args: object, **_kwargs: object) -> bool:
+    def unreadable(*_args: object, **_kwargs: object) -> str | None:
         raise RuntimeError("git config timed out")
 
-    with patch.object(branch_records, "has_creator_record", unreadable):
+    with patch.object(branch_records, "agent_creator", unreadable):
         text = _refusal(clone, "wip", capsys)
     assert "own remote copy origin/wip is at exactly this tip" in text
     assert "could not be read" in text

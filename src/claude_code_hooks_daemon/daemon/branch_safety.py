@@ -1060,8 +1060,9 @@ def _own_copy_withheld(repo: Path, name: str) -> str | None:
     """Why ``name``'s own remote copy may not prove a local delete, or None when it may.
 
     An agent branch goes to the no-value vote (GitHub #817): the harness's ``agent-``
-    name, a creator record, or a creator record that could not be read, which counts as
-    one so an unproven branch is never deleted.
+    name, a creator record naming a sub-agent (a main-thread creator does not, #1005), or
+    a creator record that could not be read, which counts as one so an unproven branch is
+    never deleted.
     """
     if name.startswith(AGENT_BRANCH_PREFIX):
         return (
@@ -1069,7 +1070,7 @@ def _own_copy_withheld(repo: Path, name: str) -> str | None:
             "an agent branch, which goes to the no-value vote"
         )
     try:
-        recorded = branch_records.has_creator_record(repo, name)
+        creator = branch_records.agent_creator(repo, name)
     except RuntimeError as exc:
         log_and_continue(
             logger,
@@ -1081,10 +1082,10 @@ def _own_copy_withheld(repo: Path, name: str) -> str | None:
             f"the creator record of {name} could not be read ({exc}), so it counts as an "
             "agent branch, which goes to the no-value vote; retry once git is responsive"
         )
-    if recorded:
+    if creator is not None:
         return (
-            f"{name} has a creator record (a sub-agent's branch), so it is an agent branch, "
-            "which goes to the no-value vote"
+            f"{name} has a creator record naming the sub-agent {creator}, so it is an agent "
+            "branch, which goes to the no-value vote"
         )
     return None
 
@@ -1177,8 +1178,8 @@ def _local_decision(
     line_names: Sequence[str],
     batch: Collection[str],
     refusals: Sequence[Callable[[str], str | None]],
+    own_copy_withheld: str | None,
     ignore_checkouts: bool = False,
-    own_copy_withheld: str | None = None,
 ) -> DeleteDecision:
     """``name``'s verdict from the one delete decision over the whole batch, local scope.
 
