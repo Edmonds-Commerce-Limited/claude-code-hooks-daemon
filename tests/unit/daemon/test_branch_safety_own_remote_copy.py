@@ -22,7 +22,7 @@ from claude_code_hooks_daemon.daemon.branch_safety import (
     classify_branch,
 )
 from claude_code_hooks_daemon.daemon.cli import _unproven_content_lines
-from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs
+from claude_code_hooks_daemon.utils.remote_refs import RemoteRefs, list_remote_refs
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test Author",
@@ -121,6 +121,41 @@ def test_a_deleted_remote_copy_is_not_held(repo: Path) -> None:
     _git(repo, "push", "--quiet", "origin", "--delete", "feature-x")
     verdict = _classify(repo, "feature-x")
     assert verdict.tier == TIER_UNPROVEN
+    assert verdict.own_remote_copy == ""
+
+
+def test_a_diverged_own_copy_is_not_named(repo: Path) -> None:
+    _pushed(repo, "feature-x", upstream=True)
+    _git(repo, "checkout", "-q", "-b", "side", "feature-x")
+    _commit(repo, "remote-only")
+    _git(repo, "push", "--quiet", "origin", "side:feature-x")
+    _git(repo, "checkout", "-q", "feature-x")
+    _commit(repo, "local-only")
+    _git(repo, "checkout", "-q", "main")
+    verdict = _classify(repo, "feature-x")
+    assert verdict.tier == TIER_UNPROVEN
+    assert verdict.own_remote_copy == ""
+
+
+def test_a_live_sha_the_clone_does_not_have_is_not_named(repo: Path, tmp_path: Path) -> None:
+    _pushed(repo, "feature-x", upstream=True)
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", "--quiet", "-b", "feature-x", str(tmp_path / "remote.git"), str(other))
+    _commit(other, "elsewhere")
+    _git(other, "push", "--quiet", "origin", "feature-x")
+    verdict = _classify(repo, "feature-x")
+    assert verdict.tier == TIER_UNPROVEN
+    assert verdict.own_remote_copy == ""
+
+
+def test_a_failed_listing_names_no_own_copy(repo: Path) -> None:
+    _pushed(repo, "feature-x", upstream=True)
+    verdict = classify_branch(
+        repo,
+        "feature-x",
+        protected_ref="origin/main",
+        remote_listing=RemoteRefs("origin", failure="ls-remote timed out"),
+    )
     assert verdict.own_remote_copy == ""
 
 
