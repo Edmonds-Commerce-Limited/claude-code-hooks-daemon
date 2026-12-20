@@ -132,6 +132,8 @@ class _NameScan:
 
     #: The credentials-looking paths found (not descended into), as absolute strings.
     hits: list[str] = field(default_factory=list)
+    #: True when any hit is protected only by the project's own patterns.
+    pinned: bool = False
     git: bool = False
     keep: bool = False
     complete: bool = True
@@ -142,19 +144,38 @@ class _NameScan:
         return self.complete and not self.git and not self.keep
 
 
-def _credentials_looking(children: Sequence[_Child], patterns: tuple[str, ...]) -> set[str]:
-    """The paths among ``children`` that look like a credentials store, by their names alone."""
+@dataclass(frozen=True)
+class _Patterns:
+    """The two sources of protected names, which license different things.
+
+    ``shipped`` (the secret guards' built-in patterns) and :data:`CREDENTIAL_STORE_DIRS` say
+    what a credentials store looks like, so a path they match may be deleted unread.
+    ``project`` (the project's own ``protected_paths``, less the shipped ones) says only what
+    must not be read: such a path is hidden from the sweep and its entry is kept.
+    """
+
+    shipped: tuple[str, ...] = ()
+    project: tuple[str, ...] = ()
+
+
+def _credentials_looking(
+    children: Sequence[_Child], patterns: _Patterns
+) -> tuple[set[str], set[str]]:
+    """``(store-looking paths, project-only protected paths)`` among ``children``, by name alone."""
     from claude_code_hooks_daemon.utils.secret_file_matching import protected_among
 
-    named = {
+    paths = [child.path for child in children]
+    store = {
         child.path
         for child in children
         if child.is_dir and child.name.lower() in CREDENTIAL_STORE_DIRS
     }
-    return named | set(protected_among([child.path for child in children], patterns))
+    store |= set(protected_among(paths, patterns.shipped))
+    project = set(protected_among(paths, patterns.project)) - store if patterns.project else set()
+    return store, project
 
 
-def _scan_names(path: Path, patterns: tuple[str, ...], *, look: bool = True) -> _NameScan:
+def _scan_names(path: Path, patterns: _Patterns, *, look: bool = True) -> _NameScan:
     """Walk ``path`` by names alone: ``scandir`` and ``lstat``, no file is ever opened or read.
 
     With ``look``, a credentials-looking child is recorded in ``hits`` and not descended into;
@@ -177,7 +198,9 @@ def _scan_names(path: Path, patterns: tuple[str, ...], *, look: bool = True) -> 
         names = {child.name for child in children}
         found.git = found.git or ".git" in names or {"HEAD", "objects"} <= names
         found.keep = found.keep or KEEP_MARKER in names
-        hits = _credentials_looking(children, patterns) if look else set()
+        store, project = _credentials_looking(children, patterns) if look else (set(), set())
+        hits = store | project
+        found.pinned = found.pinned or bool(project)
         found.hits.extend(sorted(hits))
         visited += len(children)
         if visited > CREDENTIAL_SCAN_MAX_NODES:
@@ -196,24 +219,28 @@ class _Child:
     is_dir: bool
 
 
-def _protected_patterns(scratch_root: Path, config: Any) -> tuple[str, ...]:
-    """The secret guard's patterns from the project's own config, shipped defaults included.
+def _protected_patterns(scratch_root: Path, config: Any) -> _Patterns:
+    """The shipped secret patterns, and the project's own ones beside them.
 
     The command runs without an initialised project context, so the guard's ``mode`` and
     ``protected_paths`` options are read from ``config`` (the project's, as the guard reads
-    them). Empty when the patterns would match every path under this root.
+    them). The shipped set is empty when it would match an ordinary name under this root.
+    Whatever the project's list holds, even ``*``, it only ever keeps entries.
     """
     from claude_code_hooks_daemon.config.models import handler_options
     from claude_code_hooks_daemon.utils.secret_file_matching import (
+        DEFAULT_PROTECTED_PATTERNS,
         protected_among,
         resolve_protected_patterns,
     )
 
+    shipped = DEFAULT_PROTECTED_PATTERNS
+    if protected_among([str(scratch_root / _PROBE_NAME)], shipped):
+        shipped = ()
     options = handler_options(config.handlers.pre_tool_use.get("secret_file_guard"))
-    patterns = resolve_protected_patterns(options.get("mode"), options.get("protected_paths"))
-    if protected_among([str(scratch_root / _PROBE_NAME)], patterns):
-        return ()
-    return patterns
+    configured = resolve_protected_patterns(options.get("mode"), options.get("protected_paths"))
+    project = tuple(each for each in configured if each not in DEFAULT_PROTECTED_PATTERNS)
+    return _Patterns(shipped, project)
 
 
 def _listing(directory: Path) -> list[tuple[str, bool]]:
@@ -267,11 +294,15 @@ class _Credentials:
     hidden: frozenset[str] = frozenset()
     #: Labels of entries judged with a credentials-looking part hidden (the rest still proved).
     masked: frozenset[str] = frozenset()
+    #: Labels of entries holding a path only the project's own patterns protect: always kept.
+    pinned: frozenset[str] = frozenset()
 
 
-def _hideable(path: Path, patterns: tuple[str, ...]) -> bool:
+def _hideable(path: Path) -> bool:
     """True when ``path`` may be hidden unread: a link or file, or a folder with no marker inside."""
-    return path.is_symlink() or not path.is_dir() or _scan_names(path, patterns, look=False).clean
+    return (
+        path.is_symlink() or not path.is_dir() or _scan_names(path, _Patterns(), look=False).clean
+    )
 
 
 def _credentials_pass(
@@ -290,6 +321,7 @@ def _credentials_pass(
     lines: list[DisposeLine] = []
     hidden: set[str] = set()
     masked: set[str] = set()
+    pinned: set[str] = set()
     places = [root, *(each for each in _containers(root) if each.name not in skip)]
     for directory in places:
         for name, is_dir in sorted(_listing(directory)):
@@ -299,19 +331,28 @@ def _credentials_pass(
             if path.is_symlink():
                 continue
             label = _label(root, directory, name)
-            if _credentials_looking([_Child(name, str(path), is_dir)], patterns):
-                if _hideable(path, patterns):
-                    hidden.add(str(path))
+            store, project = _credentials_looking([_Child(name, str(path), is_dir)], patterns)
+            if (store or project) and _hideable(path):
+                hidden.add(str(path))
+                if store:
                     lines.append(_credentials_line(sources, root, directory, name, label, dry_run))
-                    continue
+                else:
+                    lines.append(DisposeLine(label, False, _PINNED_TEXT))
+                continue
             if not is_dir:
                 continue
             scan = _scan_names(path, patterns)
-            inside = {hit for hit in scan.hits if _hideable(Path(hit), patterns)}
+            if scan.pinned:
+                pinned.add(label)
+            inside = {hit for hit in scan.hits if _hideable(Path(hit))}
             if scan.clean and inside:
                 hidden.update(inside)
                 masked.add(label)
-    return _Credentials(tuple(lines), frozenset(hidden), frozenset(masked))
+    return _Credentials(tuple(lines), frozenset(hidden), frozenset(masked), frozenset(pinned))
+
+
+#: Why an entry holding a path only the project's own secret patterns protect is kept.
+_PINNED_TEXT: Final[str] = "kept, holds a path the project's secret patterns protect (not read)"
 
 
 def _credentials_line(
@@ -367,15 +408,17 @@ def _dispose_rows(
     root: Path,
     directory: Path,
     rows: Sequence[EntryRow],
-    masked: frozenset[str],
+    found: _Credentials,
     *,
     dry_run: bool,
 ) -> list[DisposeLine]:
     """Judge ``rows`` of ``directory``; delete the DISPOSABLE ones, keep (and explain) the rest.
 
-    An entry in ``masked`` was judged with its credentials-looking parts hidden and unread;
-    it goes whole only because everything else in it was proved.
+    An entry in ``found.masked`` was judged with its credentials-looking parts hidden and
+    unread; it goes whole only because everything else in it was proved. An entry in
+    ``found.pinned`` is kept whatever the verdict.
     """
+    masked = found.masked
     lines: list[DisposeLine] = []
     deletable: list[str] = []
     holders = {row.name: row.releasable_worktrees for row in rows if row.releasable_worktrees}
@@ -385,7 +428,9 @@ def _dispose_rows(
 
     for row in rows:
         label = _label(root, directory, row.name)
-        if not row.walk_complete or pending_verdict(row) is not Verdict.DISPOSABLE:
+        if label in found.pinned:
+            lines.append(DisposeLine(label, False, _PINNED_TEXT))
+        elif not row.walk_complete or pending_verdict(row) is not Verdict.DISPOSABLE:
             lines.append(DisposeLine(label, False, f"kept, {_held_text(row)}"))
         elif dry_run:
             lines.append(DisposeLine(label, True, f"would dispose {label}{unread(label)}"))
@@ -647,7 +692,7 @@ def dispose_worktree_scratch(
     for directory, rows in _sections(report, root):
         if directory != root and directory.name in held:
             continue
-        lines.extend(_dispose_rows(sources, root, directory, rows, found.masked, dry_run=dry_run))
+        lines.extend(_dispose_rows(sources, root, directory, rows, found, dry_run=dry_run))
     gone = frozenset(line.entry for line in lines if line.disposed)
     lines.extend(_session_lines(sources, root, gone, held, dry_run=dry_run))
     return DisposeResult(tuple(lines), _remaining(worktree, removal_blockers, dry_run))

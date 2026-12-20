@@ -66,10 +66,11 @@ and reason. Run from the main checkout it also sweeps each linked worktree's own
 `untracked/scratch` by the same rules (the branch-hygiene run does not). A
 finished worktree is disposed at once with `scratch retire --worktree <path>`
 (`--dry-run` reports): TTL and minimum age are ignored, only DISPOSABLE entries
-go, a credentials-looking path (a file the secret guards protect, shipped
-patterns plus the project's own `protected_paths`, or a `.aws`, `.ssh` or
-`.gnupg` folder) is deleted unread while the rest of its entry must still be
-proved (a `credentials` folder is ordinary source and is judged like any other),
+go, a credentials-looking path (one the secret guards' shipped patterns
+protect, or a `.aws`, `.ssh` or `.gnupg` folder) is deleted unread while the
+rest of its entry must still be proved (a `credentials` folder is ordinary
+source and is judged like any other), a path only the project's own
+`protected_paths` cover is hidden unread and keeps its whole entry,
 and a nested repository goes only when every commit in it is already in the
 project's history and `git fsck --connectivity-only --unreachable --no-reflogs`
 finds nothing (a failure or timeout keeps it). Then a plain `git worktree remove`
