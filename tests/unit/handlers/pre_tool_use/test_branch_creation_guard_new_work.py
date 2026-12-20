@@ -8,10 +8,15 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
-from tests.support.ladder_repo import add_open_branches, init_repo
+from tests.support.ladder_repo import add_open_branches, git, init_repo
 
-from claude_code_hooks_daemon.config.models import BranchesConfig, BranchWipConfig
+from claude_code_hooks_daemon.config.models import (
+    BranchesConfig,
+    BranchParkedConfig,
+    BranchWipConfig,
+)
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import (
     BranchCreationGuardHandler,
@@ -199,3 +204,69 @@ class TestTheDenyNamesTheReadOnlyRoute:
         assert "claude-code-guide" in reason
         assert "Read, Glob, Grep, WebFetch, WebSearch and Bash" in reason
         assert "isolation" in reason
+
+
+def _handler_with(tmp_path: Path, open_count: int, config: BranchesConfig) -> Any:
+    handler = _handler(tmp_path, open_count)
+    handler._branches = config
+    return handler
+
+
+def _is_refused(handler: BranchCreationGuardHandler, hook_input: dict[str, Any]) -> bool:
+    hook_input = _with_cwd(hook_input, handler)
+    return handler.matches(hook_input) and handler.handle(hook_input).decision == Decision.DENY
+
+
+class TestTheGraceBoundary:
+    """With cap 10 and grace 2, new work is refused at 12 open and not at 11 (#763)."""
+
+    CONFIG_G2 = BranchesConfig(wip=BranchWipConfig(cap=10, creation_grace=2, count_remote=False))
+
+    def test_eleven_open_is_not_refused(self, tmp_path: Path) -> None:
+        handler = _handler_with(tmp_path, 11, self.CONFIG_G2)
+        assert not _is_refused(handler, DISPATCH)
+        assert not _is_refused(handler, NEW_PLAN)
+
+    def test_twelve_open_is_refused(self, tmp_path: Path) -> None:
+        handler = _handler_with(tmp_path, 12, self.CONFIG_G2)
+        assert _is_refused(handler, DISPATCH)
+        assert _is_refused(handler, NEW_PLAN)
+
+
+class TestNewWorkIsJudgedByTheOpenPoolAlone:
+    """Only the open pool refuses a dispatch or a plan; a branch creation has more reasons."""
+
+    def test_a_full_parked_pool_does_not_refuse_new_work(self, tmp_path: Path) -> None:
+        config = BranchesConfig(
+            wip=BranchWipConfig(cap=10, creation_grace=1, count_remote=False),
+            parked=BranchParkedConfig(cap=1),
+        )
+        handler = _handler_with(tmp_path, 0, config)
+        root = handler._project_root_override
+        assert root is not None
+        message = "park\n\nParked-Reason: waiting\nParked-By: t\n"
+        tree = git(root, "rev-parse", "main^{tree}")
+        for name in ("held", "held2"):
+            work = git(root, "commit-tree", tree, "-p", "main", "-m", f"work {name}")
+            parked = git(root, "commit-tree", tree, "-p", work, "-m", message)
+            git(root, "update-ref", f"refs/heads/{name}", parked)
+        assert not _is_refused(handler, DISPATCH)
+        assert not _is_refused(handler, NEW_PLAN)
+
+    def test_warn_mode_over_the_cap_does_not_refuse_new_work(self, tmp_path: Path) -> None:
+        config = BranchesConfig(
+            wip=BranchWipConfig(cap=10, creation_grace=1, mode="warn", count_remote=False)
+        )
+        handler = _handler_with(tmp_path, 14, config)
+        assert not _is_refused(handler, DISPATCH)
+        assert not _is_refused(handler, NEW_PLAN)
+
+    def test_an_unreadable_pool_refuses_nothing(self, tmp_path: Path) -> None:
+        handler = _handler(tmp_path, 14)
+        with patch(
+            "claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard"
+            ".new_work_verdict",
+            side_effect=RuntimeError("git failed"),
+        ):
+            assert not _is_refused(handler, DISPATCH)
+            assert not _is_refused(handler, NEW_PLAN)

@@ -128,9 +128,11 @@ def guard_refuses(kind: str, root: Path) -> tuple[bool, str]:
     return result.decision == Decision.DENY, result.reason or ""
 
 
-def preflight(root: Path, capsys: pytest.CaptureFixture[str], *, as_json: bool) -> Any:
+def preflight(
+    root: Path, capsys: pytest.CaptureFixture[str], *, as_json: bool, name: str = "fresh-x"
+) -> Any:
     """Run ``branch-preflight`` against ``root``: the JSON document, or the printed text."""
-    argv = ["--project-root", str(root), "branch-preflight", "fresh-x"]
+    argv = ["--project-root", str(root), "branch-preflight", name]
     if as_json:
         argv.append("--json")
     args = build_parser().parse_args(argv)
@@ -180,6 +182,12 @@ def test_a_dispatch_between_the_cap_and_the_grace_is_not_refused_but_a_branch_wa
     assert guard_refuses("dispatch", root)[0] is False
     assert guard_refuses("mkplan", root)[0] is False
     assert guard_refuses("branch", root)[0] is False
+    handler = BranchCreationGuardHandler()
+    handler._branches = _config(root)
+    handler._project_root_override = root
+    result = handler.handle(_hook_input("branch", root))
+    assert result.decision == Decision.ALLOW
+    assert result.context, "a branch creation between the cap and the grace warns"
 
 
 def test_the_branch_being_created_is_not_counted_against_its_own_creation(
@@ -241,8 +249,31 @@ def test_preflight_prints_the_open_pool_not_the_held_open_list_against_the_cap(
     root = build(tmp_path, local=CAP + 1)
     out = preflight(root, capsys, as_json=False)
     assert f"Open pool: {CAP + 1} of cap {CAP}" in out
-    assert f"refused at {CAP + GRACE}" in out
+    assert f"the open pool refuses at {CAP + GRACE}" in out
     assert "active wip: 0" not in out
+
+
+def test_preflight_omits_the_refusal_point_when_the_mode_is_not_block(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = build(tmp_path, local=CAP + 1)
+    config_file = root / ".claude" / "hooks-daemon.yaml"
+    config_file.write_text(
+        config_file.read_text(encoding="utf-8").replace("mode: block", "mode: warn"),
+        encoding="utf-8",
+    )
+    out = preflight(root, capsys, as_json=False)
+    assert f"Open pool: {CAP + 1} of cap {CAP}" in out
+    assert "refuses at" not in out
+
+
+def test_preflight_prints_the_count_the_verdict_used_for_a_remote_only_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The named branch is left out of the verdict's count, so the printed count leaves it out."""
+    root = build(tmp_path, local=1, live_remote=1)
+    document = preflight(root, capsys, as_json=True, name="ci/live-0")
+    assert document["open_pool"]["count"] == 1
 
 
 def test_the_same_answer_from_a_linked_worktree(
