@@ -14,10 +14,12 @@ Only a command that reads its operands is judged, and only the way it reads them
   given no path;
 - an archiver or copier reads a directory when it recurses (``tar`` always);
 - a script or program run reads every operand, a directory included (GitHub #911),
-  only for a guard whose full evaluation reads them (``program_operands``).
+  only for a guard whose full evaluation reads them (``program_operands``);
+- ``find`` reads the trees under its starting points only when an ``-exec`` family
+  action runs a file reader or searcher (GitHub #996).
 
-Anything else (``git``, ``ls``, ``mv``, ``find``, which lists names) is not judged
-here. A word holding an expansion cannot be placed and is skipped, and so is a word
+A reader is known by its basename, so ``/usr/bin/grep`` is ``grep``. Anything else
+(``git``, ``ls``, ``mv``, a bare ``find``, which lists names) is not judged here. A word holding an expansion cannot be placed and is skipped, and so is a word
 whose real path leaves the project: the index never listed what lies there, so it is
 an unknown, which warns. The rule this module keeps: it never denies what the guard's
 full evaluation allows (pinned by ``test_budget_stop_never_stricter_994``).
@@ -99,6 +101,11 @@ _PREVIOUS_DIRECTORY: Final[str] = "-"
 #: Run the command after their own options (``timeout`` also takes a duration).
 _WRAPPERS: Final[frozenset[str]] = frozenset({"env", "nice", "nohup", "sudo", "command", "exec"})
 _TIMEOUT: Final[str] = "timeout"
+#: ``find`` lists names; an ``-exec`` family action running a reader reads the files.
+_FIND: Final[str] = "find"
+_FIND_EXEC_ACTIONS: Final[frozenset[str]] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+#: Words that open ``find``'s expression, ending its starting points.
+_FIND_EXPRESSION_OPENERS: Final[frozenset[str]] = frozenset({"(", "!", ")", "\\(", "\\!"})
 
 
 @dataclass(frozen=True)
@@ -179,6 +186,29 @@ def _reads(verb: str, operands: list[str]) -> _Reads | None:
         return _Reads(
             positional, directories=verb in _ALWAYS_TREE or copies_tree, working_directory=False
         )
+    return None
+
+
+def _find_reads(operands: list[str]) -> _Reads | None:
+    """The trees ``find`` hands to a reader through an ``-exec`` family action, else None.
+
+    ``find`` alone lists names, so only an action running a file reader or searcher
+    reads; it reads every file under the starting points named before the first
+    expression word. A ``find`` naming no starting point is left to the advisory.
+    """
+    roots: list[str] = []
+    for word in operands:
+        if word.startswith(_OPTION_PREFIX) or word in _FIND_EXPRESSION_OPENERS:
+            break
+        roots.append(word)
+    if not roots:
+        return None
+    for position, word in enumerate(operands[:-1]):
+        if word not in _FIND_EXEC_ACTIONS:
+            continue
+        runner = posixpath.basename(operands[position + 1])
+        if runner in _FILE_READERS or runner in _SEARCHERS:
+            return _Reads(tuple(roots), directories=True, working_directory=False)
     return None
 
 
@@ -277,15 +307,18 @@ def _segment_reach(
         target = operands[0] if len(operands) == 1 else None
         placeable = target is not None and target != _PREVIOUS_DIRECTORY and _placeable(target)
         return None, _place(target, cwd) if placeable and target is not None else None
+    # A reader is judged by its basename first, as the full evaluation judges it, so a
+    # path-named reader (``/usr/bin/grep``) is not read as a script run (GitHub #996).
+    reads: _Reads | None = _reads(verb, operands)
+    if reads is None and verb == _FIND:
+        reads = _find_reads(operands)
     # The full evaluation's own rule for a script run (#911), and only for a guard whose
     # full evaluation reads a run's operands: never stricter than that evaluation.
-    if runs_a_program(words):
+    if reads is None and runs_a_program(words):
         if not program_operands:
             return None, cwd
         positional = tuple(word for word in operands if not word.startswith(_OPTION_PREFIX))
-        reads: _Reads | None = _Reads(positional, directories=True, working_directory=False)
-    else:
-        reads = _reads(verb, operands)
+        reads = _Reads(positional, directories=True, working_directory=False)
     if reads is None:
         return None, cwd
     candidates = [word for word in reads.paths if _placeable(word)]

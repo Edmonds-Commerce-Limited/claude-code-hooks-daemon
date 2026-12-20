@@ -102,6 +102,15 @@ _CORPUS: tuple[str, ...] = (
     'cd "$D" && grep -r x .',
     "true; grep -R x {d} | wc -l",
     "grep -r x {c} && cat {c}/notes.txt",
+    "/usr/bin/grep -r x {d}",
+    "/bin/cat {d}/*",
+    "/usr/bin/ls {d}",
+    "find {d} -exec cat {{}} +",
+    "find {d} -type f -exec grep x {{}} \\;",
+    "find {d} -execdir head {{}} \\;",
+    "find {d} -exec ls {{}} +",
+    "find {c} -exec cat {{}} +",
+    "find -exec cat {{}} +",
 )
 
 
