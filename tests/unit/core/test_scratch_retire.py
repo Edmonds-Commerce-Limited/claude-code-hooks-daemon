@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.core.scratch_retire import RetireResult, retire_entries
+from claude_code_hooks_daemon.core.scratch_verdict import Verdict
 from claude_code_hooks_daemon.daemon.install_layout import get_untracked_dir
 from tests.support.scratch_tree import GitProject, build_git_project, commit_file
 
@@ -100,6 +101,42 @@ class TestDeletes:
         result = _retire(gp, str(path))
         assert not result.refused
         assert not path.exists()
+
+
+class TestRefusalNamesTheRealCause:
+    def test_an_unsearchable_name_is_not_blamed_on_the_ttl(self, gp: GitProject) -> None:
+        path = _own(gp, "a b.log")
+        result = _retire(gp, "a b.log")
+        text = _line(result, "a b.log")
+        assert path.exists()
+        assert "within its TTL" not in text
+        assert "name" in text
+        assert "searched" in text or "search" in text
+
+
+class TestDeletionErrors:
+    def test_a_failed_deletion_of_an_entry_named_with_a_colon_gets_its_own_line(
+        self, gp: GitProject, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _own(gp, "run: v2.log")
+        _own(gp, "done.log")
+
+        def refuse(fd: int, name: str) -> None:
+            raise OSError(f"cannot remove {name}")
+
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.core.scratch_deletion.delete_unarchived", refuse
+        )
+        # The sweep's own ladder holds an odd name such as this one for another reason; what is
+        # under test is the verb's handling of a deletion error, so the verdict is fixed.
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.core.scratch_retire.pending_verdict",
+            lambda row: Verdict.DISPOSABLE,
+        )
+        result = _retire(gp, "run: v2.log", "done.log")
+        assert [line.entry for line in result.lines] == ["run: v2.log", "done.log"]
+        assert all(not line.retired for line in result.lines)
+        assert "not deleted: cannot remove run: v2.log" in _line(result, "run: v2.log")
 
 
 class TestDryRun:

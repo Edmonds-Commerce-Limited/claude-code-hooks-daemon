@@ -15,6 +15,7 @@ entry. Content that cannot be read is a refusal, never a skip.
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import time
@@ -40,6 +41,9 @@ from claude_code_hooks_daemon.core.scratch_sweep import (
     pending_verdict,
 )
 from claude_code_hooks_daemon.core.scratch_verdict import Verdict
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+
+_LOG = logging.getLogger(__name__)
 
 #: The ``reason`` the disposal event line carries for a retired entry.
 RETIRE_EVENT_REASON = "retire"
@@ -118,9 +122,11 @@ def _lstat_problem(session_dir: Path, name: str) -> str:
     """Why ``name`` cannot be retired from what ``lstat`` shows; "" when nothing says so."""
     try:
         info = os.lstat(session_dir / name)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        log_and_continue(_LOG, exc, reason=f"{name}: no such entry", level=logging.DEBUG)
         return "no such entry"
     except OSError as exc:
+        log_and_continue(_LOG, exc, reason=f"{name}: unreadable, refused", level=logging.DEBUG)
         return f"unreadable: {type(exc).__name__}"
     if stat.S_ISLNK(info.st_mode):
         return "a link: never followed or removed"
@@ -141,7 +147,10 @@ def held_description(row: EntryRow) -> str:
     """``"<label> [<VERDICT>]: <reason>"``: why a judged row is not proven to hold no value."""
     verdict = pending_verdict(row)
     label = _REFUSAL_LABELS.get(verdict, "not proven to hold no value")
-    why = "; ".join(row.reasons) or "no reason recorded"
+    # A row held by its TTL alone says "within its TTL", which retire ignores: the ladder's own
+    # reasons are the cause.
+    reasons = (row.ttl_hold_reasons or row.reasons) if row.ttl_hold is not None else row.reasons
+    why = "; ".join(reasons) or "no reason recorded"
     return f"{label} [{verdict.value}]: {why}"
 
 
@@ -236,8 +245,10 @@ def delete_entries(
     outcome = dict.fromkeys(summary.names, "")
     outcome.update(dict(summary.skipped))
     for error in summary.errors:
-        name, _, why = error.partition(": ")
-        outcome[name] = f"not deleted: {why}"
+        # An error reads "<name>: <why>" and a name may hold ": " itself, so match the names
+        # that were passed (the longest wins) instead of splitting the text.
+        name = max((each for each in names if error.startswith(f"{each}: ")), key=len)
+        outcome[name] = f"not deleted: {error[len(name) + 2 :]}"
     for name in names:
         outcome.setdefault(name, "gone before it could be deleted")
     return outcome
@@ -330,6 +341,9 @@ def retire_entries(
         try:
             config = project_config(repo)
         except (OSError, ValueError) as exc:
+            log_and_continue(
+                _LOG, exc, reason="config unreadable, every candidate refused", level=logging.DEBUG
+            )
             reason = f"the project's config could not be read: {exc}"
             outcome.update({arg: _refusal_line(arg, reason) for arg in candidates})
             return RetireResult(tuple(outcome[each] for each in names))

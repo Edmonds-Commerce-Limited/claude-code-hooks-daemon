@@ -269,8 +269,10 @@ _ROOT_UID = 0
 def ancestor_pids(pid: int, *, proc_root: Path = PROC_ROOT) -> frozenset[int]:
     """The parents of ``pid`` up the chain, ``pid`` itself excluded.
 
-    Each is blocked waiting on its child in the foreground, so it cannot be writing.
-    The chain ends at the top, at a ``stat`` that cannot be read or parsed (fewer
+    The walk goes up to init, so it skips every process above ``pid``, the Claude Code
+    process itself included. The shells in between wait on their child in the foreground,
+    so they cannot be writing; skipping Claude Code only matters for a hold on the session
+    directory itself. The chain ends at the top, at a ``stat`` that cannot be read or parsed (fewer
     processes excluded, never more) and at a cycle.
     """
     found: set[int] = set()
