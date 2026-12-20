@@ -244,6 +244,8 @@ class EntryRow:
     #: releases the first after a quiet window and never the second.
     ttl_hold: Verdict | None = None
     ttl_hold_proofs: tuple[Proof, ...] = ()
+    #: The reasons behind ``ttl_hold`` (see :attr:`Judgement.ttl_hold_reasons`).
+    ttl_hold_reasons: tuple[str, ...] = ()
     #: Seconds since the newest activity in the entry (the TTL clock's own
     #: reading, unrounded). None when the row was built without one.
     idle_seconds: float | None = None
@@ -369,8 +371,15 @@ def run_sweep(
     evacuating: bool = False,
     resume_from: str | None = None,
     progress: SweepProgressFn | None = None,
+    ignore_pids: frozenset[int] = frozenset(),
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
+
+    ``ignore_pids`` are processes the session directories' LIVE holds do not count (a
+    working directory at the session, text naming it): every other process still holds
+    the directory's children, and an entry's own liveness is unaffected (an ignored
+    process with an open file or a working directory inside an entry still holds it).
+    Only ``scratch retire`` sets it, to the processes waiting on it (its ancestors).
 
     The root comes from :func:`~claude_code_hooks_daemon.core.untracked_roots.resolve_sweep_root`,
     so a refused root (``untracked/repos``, a reference root, a ``"*"`` TTL) is
@@ -409,6 +418,7 @@ def run_sweep(
             classify_young_repos,
             evacuating,
             progress,
+            ignore_pids,
         ),
         hash_budget or HashBudget(),
         None,
@@ -431,6 +441,7 @@ class _Context:
     classify_young_repos: bool = False
     evacuating: bool = False
     progress: SweepProgressFn | None = None
+    ignore_pids: frozenset[int] = frozenset()
 
 
 #: ``(root, entries judged, entries in all)``: see :class:`~.scratch_progress.SweepProgress`.
@@ -534,6 +545,7 @@ def _run(
                     inputs,
                     dependency_unknown
                     or (dependencies.deferred if row.name in dependencies.exposed else ""),
+                    ignore_pids=ctx.ignore_pids,
                 )
                 held = dataclasses.replace(held, identity=identity)
                 sub_root = dataclasses.replace(sweep_root, path=root / row.name, skip=(), notes=())
@@ -891,6 +903,8 @@ def _container_holds(
     parent: _Parent,
     inputs: LivenessInputs,
     dependency_unknown: str,
+    *,
+    ignore_pids: frozenset[int] = frozenset(),
 ) -> _Container:
     """What holds every child of session directory ``name``, computed from the directory itself.
 
@@ -906,9 +920,11 @@ def _container_holds(
         for reason in session_hold_reasons(
             resolved=parent.resolved_root / name,
             relative=f"{parent.relative_root}/{name}" if parent.relative_root else None,
-            cwds=inputs.cwds,
+            cwds={pid: cwd for pid, cwd in inputs.cwds.items() if pid not in ignore_pids},
             commands=(*inputs.background.commands, *inputs.background.finished),
-            process_texts=inputs.process_texts,
+            process_texts={
+                pid: text for pid, text in inputs.process_texts.items() if pid not in ignore_pids
+            },
         )
     )
     if parent.references.root_sites:
@@ -1027,7 +1043,11 @@ def _overruled(row: EntryRow, verdict: Verdict, reason: str) -> EntryRow:
     """
     if row.ttl_hold is not None:
         return dataclasses.replace(
-            row, ttl_hold=verdict, ttl_hold_proofs=(), reasons=(*row.reasons, reason)
+            row,
+            ttl_hold=verdict,
+            ttl_hold_proofs=(),
+            ttl_hold_reasons=(reason,),
+            reasons=(*row.reasons, reason),
         )
     return dataclasses.replace(
         row,
@@ -1190,6 +1210,7 @@ def _judge_entry(
         filing_command=proposal.command if proposal else "",
         ttl_hold=judgement.ttl_hold,
         ttl_hold_proofs=judgement.ttl_hold_proofs,
+        ttl_hold_reasons=judgement.ttl_hold_reasons,
         idle_seconds=age.age_seconds,
         released_by_finished=released,
         releasable_worktrees=releasable,

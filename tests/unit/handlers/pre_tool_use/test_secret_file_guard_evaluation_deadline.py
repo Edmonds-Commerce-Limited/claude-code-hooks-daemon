@@ -153,13 +153,30 @@ _CDPATH_CHAINS: list[tuple[Builder, int]] = [
 ]
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize(
     ("build", "size"), _CDPATH_CHAINS, ids=["prefixed-100", "prefixed-500", "assigned-200"]
 )
 def test_long_cdpath_chains_are_judged_quickly_and_denied(
     project: Path, build: Builder, size: int
 ) -> None:
-    assert _judged_within_the_hook_budget(build(size), project) == Decision.DENY
+    """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+    warning. remember the threat model - this is not about containing a malicous
+    model, its about heping models not to do stupid stuff accidently or
+    misguidedly".
+
+    With a link to a protected file in the project the complete link scan finds it and
+    the chain is denied. With only a protected file (no link) the one stop is the
+    directories a chained move could land in passing their cap, a budget stop, and the
+    command holds no literal protected path: allowed, with an advisory saying so."""
+    started = time.monotonic()
+    decision, said = judge_with_context(build(size), project)
+    assert time.monotonic() - started < scaled_cpu_seconds(_HOOK_BUDGET_SECONDS)
+    if (project / "x" / "sub" / _PROTECTED).is_file():
+        assert decision == Decision.ALLOW, said
+        assert "passed their cap" in said, said
+    else:
+        assert decision == Decision.DENY, said
     _assert_calls_grow_linearly(build, project, size=25)
 
 
