@@ -1590,6 +1590,10 @@ class PoolsReading:
     counts: dict[Pool, int]
     #: The open pool's streams, stacked branches grouped.
     open_stacks: tuple[WorkStack, ...] = ()
+    #: The stale members of the parked and merged pools, by the creation report's own
+    #: tests (:func:`_stale_parked`, :func:`_stale_merged`): either refuses creation in
+    #: ``block`` mode whatever the pool's count (GitHub #1010).
+    stale: dict[Pool, tuple[str, ...]] = field(default_factory=dict)
 
 
 def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = None) -> PoolsReading:
@@ -1624,15 +1628,19 @@ def read_pools(repo: Path, config: BranchesConfig, *, labels: Labels | None = No
     }
     # A standing keep leaves the merged COUNT only; the branch stays a member of the pool,
     # as it is in the sweep's inventory (see work_pools).
-    counts[Pool.MERGED] = sum(
-        1
-        for work in _without_standing_keeps(repo, config, groups[Pool.MERGED], time.time())
-        if not set(work.names) & ledger.names
-    )
+    moment = time.time()
+    counted_merged = _without_standing_keeps(repo, config, groups[Pool.MERGED], moment)
+    counts[Pool.MERGED] = sum(1 for work in counted_merged if not set(work.names) & ledger.names)
     counts[Pool.OPEN] = charge_streams(
         stacks, config.wip.stack_max_depth, ledger_extra=ledger.extra
     )
-    return PoolsReading(groups, counts, stacks)
+    stale = {
+        Pool.PARKED: tuple(
+            work.name for work in _stale_parked(groups[Pool.PARKED], config, moment)
+        ),
+        Pool.MERGED: tuple(work.name for work in _stale_merged(counted_merged)),
+    }
+    return PoolsReading(groups, counts, stacks, stale)
 
 
 def work_pools(
