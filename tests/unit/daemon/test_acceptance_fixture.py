@@ -34,10 +34,14 @@ _TITLE = "some_guard - needs a fixture"
 
 
 def _block(
-    setup: list[str], cleanup: list[str] | None = None, title: str = _TITLE
+    setup: list[str],
+    cleanup: list[str] | None = None,
+    title: str = _TITLE,
+    source: str = "library",
 ) -> dict[str, Any]:
     return {
         "title": title,
+        "source": source,
         "setup_commands": setup,
         "cleanup_commands": cleanup if cleanup is not None else [],
     }
@@ -233,6 +237,95 @@ class TestALinkSwappedInAfterTheCheckIsNotFollowed:
         with pytest.raises(FixtureRefusedError):
             run_fixture(_block([], ["rm -rf untracked/acceptance/g/keep"]), "cleanup", project)
         assert (swapped / "keep" / "inside").read_text() == "kept"
+
+
+class TestOnlyABuiltInHandlersBlockRuns:
+    """A project handler or plugin is agent-writable, so its block is never performed.
+
+    Otherwise an agent could declare its own acceptance test, with its own title and
+    ``printf`` content, and have this verb write it (reviewer finding on #1000).
+    """
+
+    @pytest.mark.parametrize("source", ["project", "plugin", "cli", ""])
+    def test_a_block_from_anywhere_else_is_refused(self, project: Path, source: str) -> None:
+        block = _block(["printf 'chosen' > untracked/acceptance/f"], source=source)
+        with pytest.raises(FixtureRefusedError, match="built-in"):
+            run_fixture(block, "setup", project)
+        assert not (_acceptance(project) / "f").exists()
+
+    def test_a_block_with_no_source_is_refused(self, project: Path) -> None:
+        block = _block(["printf 'chosen' > untracked/acceptance/f"])
+        del block["source"]
+        with pytest.raises(FixtureRefusedError, match="built-in"):
+            run_fixture(block, "setup", project)
+        assert not (_acceptance(project) / "f").exists()
+
+
+class TestAWriteNeverLandsInAnExistingInode:
+    """``O_NOFOLLOW`` stops a symlink only; a hard link or a FIFO is an ordinary entry."""
+
+    def test_a_hard_link_to_a_file_outside_is_left_untouched(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        precious = tmp_path / "precious.txt"
+        precious.write_text("original")
+        _acceptance(project).mkdir(parents=True)
+        os.link(precious, _acceptance(project) / "x.txt")
+
+        run_fixture(_block(["printf 'FIXTURE' > untracked/acceptance/x.txt"]), "setup", project)
+
+        assert precious.read_text() == "original"
+        assert (_acceptance(project) / "x.txt").read_text() == "FIXTURE"
+
+    def test_a_fifo_at_the_target_is_refused_without_blocking(self, project: Path) -> None:
+        import threading
+
+        _acceptance(project).mkdir(parents=True)
+        os.mkfifo(_acceptance(project) / "p")
+        outcome: list[BaseException | None] = []
+
+        def attempt() -> None:
+            try:
+                run_fixture(_block(["printf 'x' > untracked/acceptance/p"]), "setup", project)
+            except FixtureRefusedError as exc:
+                outcome.append(exc)
+            else:
+                outcome.append(None)
+
+        worker = threading.Thread(target=attempt, daemon=True)
+        worker.start()
+        worker.join(timeout=5)
+        if worker.is_alive():
+            # Unblock the stuck open so the daemon thread can finish, then fail.
+            reader = os.open(_acceptance(project) / "p", os.O_RDONLY | os.O_NONBLOCK)
+            os.close(reader)
+            pytest.fail("the write blocked on a FIFO")
+        assert isinstance(outcome[0], FixtureRefusedError)
+        assert "not a regular file" in str(outcome[0])
+
+    def test_a_directory_at_the_target_is_refused(self, project: Path) -> None:
+        (_acceptance(project) / "d").mkdir(parents=True)
+        with pytest.raises(FixtureRefusedError, match="not a regular file"):
+            run_fixture(_block(["printf 'x' > untracked/acceptance/d"]), "setup", project)
+        assert (_acceptance(project) / "d").is_dir()
+
+    def test_a_hard_link_planted_after_the_check_is_left_untouched(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from claude_code_hooks_daemon.daemon import acceptance_fixture
+
+        precious = tmp_path / "precious.txt"
+        precious.write_text("original")
+        _acceptance(project).mkdir(parents=True)
+        target = _acceptance(project) / "x.txt"
+
+        def plant_the_link(*_: object) -> None:
+            if not target.exists():
+                os.link(precious, target)
+
+        monkeypatch.setattr(acceptance_fixture, "_refuse_unsafe_path", plant_the_link)
+        run_fixture(_block(["printf 'FIXTURE' > untracked/acceptance/x.txt"]), "setup", project)
+        assert precious.read_text() == "original"
 
 
 class TestTheVaultFixturesItExistsFor:

@@ -92,13 +92,27 @@ def _project(tmp_path: Path) -> Path:
 
 
 def _args(project: Path, phase: str, test: str) -> argparse.Namespace:
-    return argparse.Namespace(project_root=project, phase=phase, test=test, include_disabled=False)
+    # Disabled handlers included, so the built-in block is found whatever init-config enables.
+    return argparse.Namespace(project_root=project, phase=phase, test=test, include_disabled=True)
 
 
-def _canary_number(project: Path, capsys: pytest.CaptureFixture[str]) -> int:
+def _vault_title() -> str:
+    from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
+        SecretFileGuardHandler,
+    )
+
+    [test] = [
+        t
+        for t in SecretFileGuardHandler().get_acceptance_tests()
+        if "encrypted vault file" in t.title
+    ]
+    return test.title
+
+
+def _number_of(project: Path, title: str, capsys: pytest.CaptureFixture[str]) -> int:
     args = argparse.Namespace(
         project_root=project,
-        include_disabled=False,
+        include_disabled=True,
         format="json",
         filter_type=None,
         filter_handler=None,
@@ -106,31 +120,48 @@ def _canary_number(project: Path, capsys: pytest.CaptureFixture[str]) -> int:
     capsys.readouterr()  # drop init-config's output so only the playbook JSON remains
     assert cmd_generate_playbook(args) == 0
     blocks = json.loads(capsys.readouterr().out)
-    return int(find_block(blocks, _TITLE)["test_number"])
+    return int(find_block(blocks, title)["test_number"])
+
+
+def _acceptance_files(project: Path) -> list[Path]:
+    root = project / "untracked" / "acceptance"
+    return [p for p in root.rglob("*") if p.is_file()] if root.exists() else []
 
 
 class TestTheVerb:
-    def test_setup_then_cleanup_by_title(
+    def test_a_built_in_block_by_title_then_cleanup(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         project = _project(tmp_path)
-        target = project / "untracked" / "acceptance" / "canary" / "f.txt"
+        capsys.readouterr()
 
-        assert cmd_acceptance_fixture(_args(project, "setup", _TITLE)) == 0
-        assert target.read_text() == "from the block\n"
-        assert str(target) in capsys.readouterr().out
+        assert cmd_acceptance_fixture(_args(project, "setup", _vault_title())) == 0
+        written = _acceptance_files(project)
+        assert written, "the built-in setup wrote nothing"
+        assert all(str(p) in capsys.readouterr().out for p in written)
 
-        assert cmd_acceptance_fixture(_args(project, "cleanup", _TITLE)) == 0
-        assert not target.parent.exists()
+        assert cmd_acceptance_fixture(_args(project, "cleanup", _vault_title())) == 0
+        assert not _acceptance_files(project)
 
-    def test_setup_by_the_playbook_test_number(
+    def test_a_built_in_block_by_the_playbook_test_number(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         project = _project(tmp_path)
-        number = _canary_number(project, capsys)
+        number = _number_of(project, _vault_title(), capsys)
 
         assert cmd_acceptance_fixture(_args(project, "setup", str(number))) == 0
-        assert (project / "untracked" / "acceptance" / "canary" / "f.txt").exists()
+        assert _acceptance_files(project)
+
+    def test_a_project_handlers_block_is_refused_by_name(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        project = _project(tmp_path)
+        capsys.readouterr()
+
+        assert cmd_acceptance_fixture(_args(project, "setup", _TITLE)) == 1
+        err = capsys.readouterr().err
+        assert "built-in" in err and _TITLE in err
+        assert not _acceptance_files(project)
 
     def test_an_unknown_test_fails_and_says_why(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

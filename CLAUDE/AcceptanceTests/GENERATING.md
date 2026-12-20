@@ -219,7 +219,12 @@ tester follows it and names no machine's root when rendered.
   a way around the guard:
 
   - it takes only a phase and a test, by its playbook number or its exact
-    title, and the commands and content come from that block alone;
+    title, and the commands and content come from that block alone; only a
+    built-in handler's block runs (a project handler or plugin is
+    agent-writable, so its block is refused);
+  - a write always creates a new file: an existing regular file is unlinked
+    first, so a hard link is never written through, and a FIFO, directory or
+    device at the name is refused;
   - it runs only the shapes `vet_probe_commands` accepts, as plain
     filesystem operations with no shell;
   - it refuses `..`, any path outside `untracked/acceptance/`, and a symlink

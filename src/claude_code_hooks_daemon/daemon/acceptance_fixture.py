@@ -5,16 +5,22 @@ create through the Bash tool: ``secret_file_guard``'s vault tests write a file w
 name matches a protected glob, and the guard denies that ``printf ... > path``. This
 module is the one sanctioned route for such a fixture, and it is narrow on purpose:
 
-- **The content comes only from the tracked playbook block.** The caller names a
-  test by its exact title and a phase; nothing else it passes reaches the disk.
+- **The content comes only from a built-in handler's block.** The caller names a
+  test by its exact title or number and a phase; nothing else it passes reaches
+  the disk. A block from a project handler or a plugin is refused: those are
+  agent-writable, so an agent could otherwise declare its own test and content.
 - **Only the vetted shapes run**, through ``playbook_harness.vet_probe_commands``:
   the closed list the pytest harness already trusts (``mkdir -p``, ``rm -rf``,
   ``printf``/``echo`` ``> path``), anchored end to end, translated into plain
   filesystem operations with no shell anywhere.
 - **Only inside the acceptance root**, and **never through a symlink**: every path
   is checked component by component below that root, ``..`` is refused outright,
-  and a write opens with ``O_NOFOLLOW`` so a link that appears after the check is
-  still not followed.
+  and every directory is opened by descriptor with ``O_NOFOLLOW``, so a link that
+  appears after the check is still not followed.
+- **A write never lands in an existing inode.** ``O_NOFOLLOW`` stops a symlink
+  only: a hard link to a file elsewhere is an ordinary entry, and a FIFO blocks
+  the open. An existing regular file is unlinked and the file is created afresh
+  with ``O_EXCL``; anything else at the name is refused.
 - **All or nothing**: every command is vetted and every path checked before the
   first one runs.
 """
@@ -39,7 +45,10 @@ from claude_code_hooks_daemon.daemon.playbook_harness import (
 #: The phases a block declares commands for, and the block key holding each.
 PHASE_KEYS: Final[dict[str, str]] = {"setup": "setup_commands", "cleanup": "cleanup_commands"}
 
-_WRITE_FLAGS: Final[int] = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+#: The playbook ``source`` of a built-in handler's block, the only one performed.
+TRUSTED_SOURCE: Final[str] = "library"
+
+_WRITE_FLAGS: Final[int] = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 _FILE_MODE: Final[int] = 0o644
 _DIR_FLAGS: Final[int] = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _DIR_MODE: Final[int] = 0o755
@@ -82,6 +91,11 @@ def run_fixture(block: dict[str, Any], phase: str, project_root: Path) -> list[s
     if key is None:
         raise FixtureRefusedError(
             f"the phase must be one of {', '.join(PHASE_KEYS)}, not {phase!r}"
+        )
+    if block.get("source") != TRUSTED_SOURCE:
+        raise FixtureRefusedError(
+            f"{block.get('title')!r} is not a built-in handler's test "
+            f"(source {block.get('source')!r}); only a built-in block's fixture is performed"
         )
     commands = block.get(key) or []
     if not commands:
@@ -175,8 +189,24 @@ def _open_dirs(project_root: Path, parts: Sequence[str], *, create: bool) -> int
 
 
 def _write(directory: int, name: str, content: str) -> None:
-    """Write ``content`` to ``name`` inside ``directory``, never through a link."""
+    """Write ``content`` to a new ``name`` inside ``directory``, never into an existing inode.
+
+    An existing regular file is unlinked first, which drops only this entry: a hard
+    link's other names keep their content. The create is then exclusive, so an
+    entry that appears in between (a link, a FIFO) fails the open instead of
+    being written through or blocking it.
+    """
     try:
+        try:
+            mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            mode = None
+        if mode is not None:
+            if stat.S_ISLNK(mode):
+                raise FixtureRefusedError(f"the fixture path runs through a symlink: {name}")
+            if not stat.S_ISREG(mode):
+                raise FixtureRefusedError(f"the fixture target {name} is not a regular file")
+            os.unlink(name, dir_fd=directory)
         descriptor = os.open(name, _WRITE_FLAGS, _FILE_MODE, dir_fd=directory)
     finally:
         os.close(directory)
