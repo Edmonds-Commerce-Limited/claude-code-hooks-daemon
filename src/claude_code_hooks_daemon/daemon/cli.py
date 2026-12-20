@@ -272,7 +272,7 @@ if TYPE_CHECKING:
         SlateReport,
     )
     from claude_code_hooks_daemon.core.worktree_reaping import ProcessCwdsFn, RunGit, WorktreeAgeFn
-    from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport
+    from claude_code_hooks_daemon.daemon.branch_safety import BranchClassification, DeletionReport
     from claude_code_hooks_daemon.daemon.controller import DaemonController
     from claude_code_hooks_daemon.daemon.docs_generator import CollectedHandler, DocsGenerator
     from claude_code_hooks_daemon.daemon.project_handler_health import (
@@ -7665,6 +7665,58 @@ def cmd_scratch_new(
     return 0
 
 
+def cmd_scratch_retire(
+    args: argparse.Namespace,
+    *,
+    environ: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+) -> int:
+    """``scratch retire <entry> [<entry> ...] [--dry-run]`` (GitHub #858).
+
+    Removes the named entries of THIS session's own scratch directory, now, when the
+    sweep's verdict for each is DISPOSABLE; every other entry is refused with its reason.
+    One line per entry goes to stdout. The keyword parameters exist for tests.
+
+    Returns:
+        0 when every entry was (or, with ``--dry-run``, would be) retired; 1 when any was
+        refused or the session directory could not be found.
+    """
+    from claude_code_hooks_daemon.core.scratch_retire import retire_entries
+    from claude_code_hooks_daemon.core.scratch_session import (
+        SessionError,
+        check_session_id,
+        find_session_dir,
+    )
+
+    env = os.environ if environ is None else environ
+    session_id = env.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    repo = get_project_path(getattr(args, "project_root", None))
+    here = Path.cwd() if cwd is None else cwd
+    try:
+        check_session_id(session_id)
+        checkout, main = _scratch_checkout(repo, here)
+        session_dir = find_session_dir(checkout / "untracked" / "scratch", session_id)
+    except (SessionError, ValueError) as exc:
+        print(f"scratch retire: refused: {exc}", file=sys.stderr)
+        return 1
+    if session_dir is None:
+        print("scratch retire: refused: no session directory for this session", file=sys.stderr)
+        return 1
+    result = retire_entries(
+        checkout,
+        session_dir,
+        args.entries,
+        dry_run=args.dry_run,
+        store_checkout=main,
+        process_cwds=process_cwds,
+        cwd=here,
+    )
+    for line in result.lines:
+        print(f"{line.entry}: {line.text}")
+    return 1 if result.refused else 0
+
+
 def _scratch_store_refusal(repo: Path, sweep_root: Any, *, action: str | None) -> str:
     """Why ``restore``/``keep`` may not run here; "" when it may.
 
@@ -8842,15 +8894,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     for c in report.classifications:
         verdict = c.refusal or c.tier
         print(f"  {c.name}: {verdict} — {c.detail}")
-        if c.tier == TIER_UNPROVEN and c.content_unique_paths:
-            # Show the CONTENT-unique files: these are the only ones whose
-            # bytes disappear. A merely path-unique file is already safe.
-            shown = c.content_unique_paths[:_UNPROVEN_PATH_PREVIEW]
-            for path in shown:
-                print(f"      content found only here: {path}")
-            remaining = len(c.content_unique_paths) - len(shown)
-            if remaining > 0:
-                print(f"      ... and {remaining} more file(s) with unique content")
+        for line in _unproven_content_lines(c):
+            print(line)
 
     if report.refused:
         # `refused` does NOT imply nothing happened. Plan 00249 made a partial
@@ -9154,6 +9199,32 @@ def _delete_rejected_remotes(
         except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
             refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
     return removed, refused
+
+
+def _unproven_content_lines(c: "BranchClassification") -> list[str]:
+    """The evidence lines under an ``unproven`` verdict: files whose bytes the default lacks.
+
+    Only the CONTENT-unique files are shown, since a merely path-unique file is already
+    safe.
+    """
+    from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN
+
+    if c.tier != TIER_UNPROVEN or not c.content_unique_paths:
+        return []
+    shown = c.content_unique_paths[:_UNPROVEN_PATH_PREVIEW]
+    if c.own_remote_copy:
+        # The bytes are on the branch's own live remote copy, which is not a holder, so
+        # the verdict stays unproven; "only here" would be false.
+        lines = [
+            f"      not in the default, but also on its own remote copy {c.own_remote_copy}: {path}"
+            for path in shown
+        ]
+    else:
+        lines = [f"      content found only here: {path}" for path in shown]
+    remaining = len(c.content_unique_paths) - len(shown)
+    if remaining > 0:
+        lines.append(f"      ... and {remaining} more file(s) with unique content")
+    return lines
 
 
 def _print_deleted_lines(report: "DeletionReport", *, file: TextIO) -> None:
@@ -16512,7 +16583,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # scratch command (Plan 00627 Task 4.2): entries in the session directory.
     parser_scratch = subparsers.add_parser(
-        "scratch", help="Work in this session's scratch directory (scratch new <name>)"
+        "scratch",
+        help="Work in this session's scratch directory (scratch new <name>, scratch retire <name>)",
     )
     scratch_verbs = parser_scratch.add_subparsers(dest="scratch_verb", required=True)
     parser_scratch_new = scratch_verbs.add_parser(
@@ -16534,6 +16606,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="A longer TTL, bounded by scratch.max_ttl_hours or the root's TTL",
     )
     parser_scratch_new.set_defaults(func=cmd_scratch_new)
+    parser_scratch_retire = scratch_verbs.add_parser(
+        "retire",
+        help="Remove finished entries of THIS session's scratch directory now, when each is "
+        "proven to hold no value; refuses and names the reason otherwise",
+        epilog="Judges each entry fresh with the sweep's verdicts (TTL ignored). Exit 0 when "
+        "every entry was retired, 1 when any was refused.",
+    )
+    parser_scratch_retire.add_argument(
+        "entries",
+        nargs="+",
+        metavar="entry",
+        help="An entry name in this session's scratch directory",
+    )
+    parser_scratch_retire.add_argument(
+        "--dry-run", action="store_true", help="Judge and report; delete nothing"
+    )
+    parser_scratch_retire.set_defaults(func=cmd_scratch_retire)
 
     # branch-preflight command (Plan 00594 Task 4.1)
     parser_branch_preflight = subparsers.add_parser(

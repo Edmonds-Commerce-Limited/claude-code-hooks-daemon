@@ -18,10 +18,12 @@ target as a read of the target itself would be judged:
 
 The links come from the verified in-memory link index (Plan 00623) when the
 root lies in the project and the index is complete, and otherwise from a
-bounded walk that does not follow links. Fail closed: a walk past its caps or
-deadline, more links than :data:`LINK_CAP`, a link whose target cannot be
-stat-ed, or a project with no link index for a root above it each answer the
-first protected pattern, so the caller denies.
+bounded walk that does not follow links. A walk past its caps or deadline, or
+more links than :data:`LINK_CAP`, stop the judgement for want of time or size: a
+caller that passes ``on_stopped`` is told why (and can warn). Every other stop (a
+link whose target cannot be stat-ed, a directory that cannot be listed, a project
+with no link index for a root above it), and any stop for a caller without
+``on_stopped``, answers the first protected pattern, so the caller denies.
 """
 
 from __future__ import annotations
@@ -65,6 +67,14 @@ class LinkFollow(Enum):
 
 class _Stopped(Exception):
     """The links below a root could not all be judged: the read fails closed."""
+
+
+class _OutOfBudget(_Stopped):
+    """The judgement ran past its deadline or a cap: only time or size stopped it.
+
+    The one stop an ``on_stopped`` listener is told of (GitHub #952): every other
+    stop (no link index, a target that cannot be stat-ed or listed) fails closed.
+    """
 
 
 class _Kind(Enum):
@@ -145,10 +155,10 @@ class _Links:
         listed = 0
         while queue:
             if time.monotonic() > self._deadline:
-                raise _Stopped("the walk passed its deadline")
+                raise _OutOfBudget("the walk passed its deadline")
             listed += 1
             if listed > WALK_DIRECTORY_CAP:
-                raise _Stopped("the walk passed its directory cap")
+                raise _OutOfBudget("the walk passed its directory cap")
             path = queue.popleft()
             try:
                 with os.scandir(path) as entries:
@@ -183,22 +193,56 @@ def reached_through_links(
     index: ProtectedFileIndex,
     *,
     is_exempt: Callable[[str], bool] | None = None,
+    on_stopped: Callable[[str], None] | None = None,
 ) -> str | None:
     """The protected pattern a read of ``root`` that follows ``follow`` links reaches, else None.
 
     Only what lies BEHIND a link is judged here: what ``root`` lexically holds is
-    :meth:`ProtectedFileIndex.find_under`'s answer.
+    :meth:`ProtectedFileIndex.find_under`'s answer. A root that is not a directory
+    (a copier's file operand, a missing path, a link to a file) holds no link below
+    it and is never walked (GitHub #952: a slow evaluation's spent deadline denied a
+    plain ``cp``). A walk stopped only by its deadline or a cap is handed to
+    ``on_stopped`` with why, and answers None; with no ``on_stopped``, and for every
+    other stop, it fails closed on the first protected pattern.
     """
     if follow is LinkFollow.NONE or not index.patterns:
         return None
-    fail_closed = index.patterns[0]
+    if not _is_directory(root):
+        return None
     deadline = deadline_within(DEADLINE_SECONDS)
     links = _Links(index.project_root, deadline)
     try:
         return _judge(root, follow, index, links, is_exempt, deadline)
+    except _OutOfBudget as stopped:
+        if on_stopped is None:
+            logger.debug("link-following read not judged in time: %s (fail closed)", stopped)
+            return index.patterns[0]
+        log_and_continue(
+            logger,
+            stopped,
+            reason="link-following read not judged in time; reported to the caller, which warns",
+            level=logging.WARNING,
+        )
+        on_stopped(str(stopped))
+        return None
     except _Stopped as stopped:
         logger.debug("link-following read not judged in full: %s (fail closed)", stopped)
-        return fail_closed
+        return index.patterns[0]
+
+
+def _is_directory(root: str) -> bool:
+    """Is ``root`` a directory (following a link)? A missing path or a file is not.
+
+    Any other failure (a root holding a NUL byte, a permission error) raises, so the
+    caller fails closed rather than reading the root as holding nothing.
+    """
+    try:
+        return stat.S_ISDIR(Path(root).stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        log_and_continue(
+            logger, exc, reason=f"{root}: not a directory, so nothing to judge", level=logging.DEBUG
+        )
+        return False
 
 
 def _judge(
@@ -223,7 +267,7 @@ def _judge(
         for link in links.beneath(directory):
             judged += 1
             if judged > LINK_CAP or time.monotonic() > deadline:
-                raise _Stopped("more links than one judgement follows")
+                raise _OutOfBudget("more links than one judgement follows")
             kind = _kind(link)
             if kind is _Kind.GONE:
                 continue
