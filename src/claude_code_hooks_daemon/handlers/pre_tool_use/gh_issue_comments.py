@@ -126,7 +126,8 @@ class GhIssueCommentsHandler(PreToolUseHandlerBase):
             "for an issue with no comments, and gh refuses `--comments` together with `--json`. "
             "Include `comments` in the `--json` field list. A quoted argument that merely "
             "mentions `gh issue view` (a `--search` value, or a message on a `<<<` here-string "
-            "to a command that is not a shell) is text, not a view, and is allowed."
+            "to a command that only reads it, such as `teamchat` or `cat`) is text, not a "
+            "view, and is allowed."
         )
 
     def get_acceptance_tests(self) -> list[Any]:

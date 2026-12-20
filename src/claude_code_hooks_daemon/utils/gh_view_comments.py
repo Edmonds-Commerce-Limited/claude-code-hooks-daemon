@@ -65,10 +65,38 @@ _PIPE = "|"
 _STATEMENT_BREAK = re.compile(r"[;&|\n(){}]")
 #: A leading `NAME=value` word sets a variable for the command; it is not the command.
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-#: Programs that run another program given as their arguments, so a here-string they
-#: receive reaches whatever that is.
-_WRAPPERS = frozenset(
-    {"env", "exec", "command", "builtin", "nice", "nohup", "timeout", "stdbuf", "time", "xargs"}
+#: Receivers that consume a here-string as DATA and never run it (#1013). Any other
+#: receiver counts as running it: the programs that execute stdin cannot be listed
+#: (`source /dev/stdin`, `bash5.2`, `setsid bash`, `busybox sh`, ...), so a wrong
+#: "code" costs only a false positive, where a wrong "data" would cost the guard.
+_DATA_RECEIVERS = frozenset(
+    {
+        "teamchat",
+        "cat",
+        "tee",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "jq",
+        "yq",
+        "wc",
+        "sort",
+        "uniq",
+        "head",
+        "tail",
+        "cut",
+        "tr",
+        "column",
+        "base64",
+        "sha256sum",
+        "md5sum",
+        "read",
+        "mapfile",
+        "readarray",
+        "gh",
+        "git",
+    }
 )
 #: Privilege wrappers whose leading `-x` option words are skipped to reach the program.
 _ELEVATORS = frozenset({"sudo", "doas"})
@@ -164,9 +192,10 @@ def _here_string_feeds_a_shell(command: str) -> bool:
     A here-string is data for the command that receives it (#1013): `teamchat reply x
     <<< '...'` runs nothing it carries, while `bash <<< '...'` runs all of it. The
     receiver is the first word of the statement before the `<<<`, past variable
-    assignments and a `sudo`/`doas` with its options. A statement with no word before its
-    `<<<`, or whose receiver is a wrapper that runs another program, counts as feeding a
-    shell: reading too much as code only costs a false positive. One pass, linear.
+    assignments and a `sudo`/`doas` with its option words. Only a receiver on the short
+    list of commands that read stdin as data (:data:`_DATA_RECEIVERS`) reads it as data;
+    any other receiver, or no word before the `<<<`, counts as feeding a shell, since
+    reading too much as code only costs a false positive. One pass, linear.
     """
     for statement in _STATEMENT_BREAK.split(command):
         at = statement.find(_HERE_STRING)
@@ -183,7 +212,7 @@ def _here_string_feeds_a_shell(command: str) -> bool:
         if index >= len(words):
             return True
         program = words[index].rsplit(_PATH_SEPARATOR, 1)[-1]
-        if program in _SHELL_NAMES or program in _STRING_RUNNERS or program in _WRAPPERS:
+        if program not in _DATA_RECEIVERS:
             return True
     return False
 

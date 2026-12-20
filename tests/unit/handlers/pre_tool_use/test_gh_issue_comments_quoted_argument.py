@@ -49,6 +49,9 @@ REAL_VIEWS = [
     # #1013: a here-string fed to a shell is still run.
     "bash <<< 'gh {n} view 7'",
     "teamchat reply x <<< 'y'; bash <<< 'gh {n} view 7'",
+    "source /dev/stdin <<< 'gh {n} view 7'",
+    "setsid bash <<< 'gh {n} view 7'",
+    "busybox sh <<< 'gh {n} view 7'",
     "gh {n} view 7 --repo o/r --json title,body",
     "cd /tmp && gh {n} view 7",
     "true; gh {n} view 7",

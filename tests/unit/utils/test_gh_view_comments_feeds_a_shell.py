@@ -43,6 +43,15 @@ from tests.load_scaling import scaled_seconds
         "echo a && bash <<< 'x'",
         "teamchat reply x <<< 'y'; bash <<< 'x'",
         "<<<'x' bash",
+        # Review of #1013: receivers that run stdin cannot be listed, so only a short
+        # allowlist of data receivers reads a here-string as data.
+        "source /dev/stdin <<< 'gh issue view 12'",
+        ". /dev/stdin <<< 'gh issue view 12'",
+        "/usr/local/bin/bash5.2 <<< 'gh issue view 12'",
+        "setsid bash <<< 'gh issue view 12'",
+        "chroot / bash <<< 'gh issue view 12'",
+        "busybox sh <<< 'gh issue view 12'",
+        "sudo -u root cat <<< 'x'",
     ],
 )
 def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
@@ -71,6 +80,10 @@ def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
         'teamchat reply x <<< "see gh issue view 701 --json title. thanks"',
         "grep -c bash <<< 'x'",
         "echo a && teamchat say --to b <<< 'gh pr view 5'",
+        "/usr/bin/cat <<< 'gh pr view 5'",
+        "sudo cat <<< 'gh pr view 5'",
+        "GH_PAGER=cat gh issue comment 5 --body-file - <<< 'see gh issue view 5'",
+        "jq -r . <<< '{}'",
     ],
 )
 def test_other_commands_are_not(command: str) -> None:
