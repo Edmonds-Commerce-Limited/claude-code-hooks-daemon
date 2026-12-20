@@ -40,6 +40,7 @@ from claude_code_hooks_daemon.core.branch_creation import (
     CreationVerdict,
     creation_verdict,
     ledger_reserved_creation,
+    new_work_verdict,
     read_labels,
 )
 from claude_code_hooks_daemon.core.branch_practice import (
@@ -232,8 +233,6 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         }
         self._formatter = RuleFormatter()
         self._new_work_lines: list[str] = []
-        #: The rule behind the pool that refused the new work in the current call.
-        self._new_work_rule: Rule = self._rule
 
     def get_rules(self) -> list[Rule]:
         """Return the Rules backing this handler's deny paths."""
@@ -318,36 +317,29 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
         )
 
     def _over_cap_lines(self, hook_input: dict[str, Any]) -> list[str]:
-        """Why new work is refused: the creation verdict for work with no branch name, else none.
+        """Why new work is refused: the open pool is at its refusal point (block mode); else none.
 
-        The same report ``branch-preflight`` prints and a branch creation is judged by, so
-        the three kinds of new work (a branch, a dispatch, a plan) are refused at the same
-        count (``cap + creation_grace``) and by the same pools. Counted from git on every
-        call. A repository that cannot be read refuses nothing here.
+        The open pool alone, by the count and threshold a branch creation and
+        ``branch-preflight`` use (``cap + creation_grace``); no other pool refuses new work.
+        Counted from git on every call. A repository that cannot be read refuses nothing here;
+        the creation verdict reports its own failure.
         """
         try:
             labels = read_labels(self._project_root() / LABELS_RELATIVE_PATH)
-            verdict = creation_verdict(
-                self._pool_cwd(hook_input),
-                self._branches,
-                None,
-                labels=labels,
-                name_is_branch=False,
-            )
+            verdict = new_work_verdict(self._pool_cwd(hook_input), self._branches, labels=labels)
         except RuntimeError as exc:
             log_and_continue(
                 logger,
                 exc,
-                reason="branch_creation_guard: the pools could not be read; "
+                reason="branch_creation_guard: the open pool could not be counted; "
                 "nothing is refused for being over the cap",
                 level=logging.WARNING,
             )
             return []
         if verdict.decision != "deny":
             return []
-        self._new_work_rule = self._rules_by_id.get(verdict.rule_id or "", self._rule)
         return [
-            "Starting new work (a sub-agent dispatch or a new plan) is refused while a branch "
+            "Starting new work (a sub-agent dispatch or a new plan) is refused while the open "
             "pool is full; every other tool call still passes.",
             *verdict.lines,
             f"{_READ_ONLY_ROUTE} {VALID_ROUTES}",
@@ -580,7 +572,7 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             preflight = daemon_cli_command_for_docs("branch-preflight")
             reason = "\n".join(
                 [
-                    self._formatter.headline(self._new_work_rule),
+                    self._formatter.headline(self._rule),
                     "",
                     *self._new_work_lines,
                     f"Re-check every blocker and its fix at any time: `{preflight}`",
@@ -644,12 +636,14 @@ class BranchCreationGuardHandler(PreToolUseHandlerBase):
             "`*-backup`) is told to merge its work or file it for the no-value vote "
             f"(`{VOTE_REQUEST_LINE}`), since no backup is kept; a worktree created inside "
             "another worktree is told the main checkout is where it is created, never "
-            "nested. Starting new work is refused at the same point and by the same pools "
-            "(block mode: the open pool at `branches.wip.cap` plus `wip.creation_grace`): any "
-            "Agent/Task dispatch and a new plan (`mkplan.bash`, not `--journal`). "
-            "`branch-preflight` answers the same verdict for all three kinds and prints the open-pool "
-            "count it judged. Remote-tracking refs count (a stale one, its branch gone from the "
-            "remote, until `git fetch --prune <remote>`). Every other tool call passes. With `branches.mode: single-branch` there "
+            "nested. Starting new work is refused by the OPEN pool alone, at the same count "
+            "as a branch creation (block mode: `branches.wip.cap` plus `wip.creation_grace`): "
+            "any Agent/Task dispatch and a new plan (`mkplan.bash`, not `--journal`). The "
+            "parked and merged pools, dormancy and the ledger refuse a branch creation only. "
+            "`branch-preflight` prints the open-pool count the verdict used. Remote-tracking "
+            "refs count (a stale one, its branch gone from the remote, until "
+            "`git fetch --prune <remote>`). Every other tool call passes. "
+            "With `branches.mode: single-branch` there "
             "are no pools: every named creation is denied (`R-BRANCH-SINGLE-BRANCH-MODE`) "
             "and only an isolated Agent dispatch is allowed. A rescue passes every pool and "
             "single-branch mode: a branch (`switch -c`, `checkout -b`, `branch <n> <sha>`) "

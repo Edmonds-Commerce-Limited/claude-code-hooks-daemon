@@ -7851,9 +7851,9 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
     from claude_code_hooks_daemon.core.branch_creation import (
         EXIT_CREATION_REFUSED,
         LABELS_RELATIVE_PATH,
+        OpenPoolStatus,
         creation_report,
         creation_report_json,
-        open_pool_status,
         read_labels,
         render_creation_report,
     )
@@ -7882,14 +7882,9 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
     held = ledger_charge(repo, config.remote, (), fetch=True)
     cap = config.effective_wip_cap()
     hygiene = read_ledger_hygiene(repo, config.remote)
-    # The count the verdict uses (the guard's and the banner's), not the held-open list.
-    try:
-        pool = open_pool_status(repo, config, labels=read_labels(repo / LABELS_RELATIVE_PATH))
-    except RuntimeError as exc:
-        print(
-            f"WARNING: branch-preflight: the open pool could not be counted: {exc}", file=sys.stderr
-        )
-        pool = None
+    # The count the verdict used (the guard's and the banner's), not the held-open list; None
+    # when the report judged nothing (a reset of an existing branch, or git could not be read).
+    pool = OpenPoolStatus.of_report(report, config)
     if args.json:
         document = creation_report_json(report)
         document["open_pool"] = None if pool is None else pool.as_json()
