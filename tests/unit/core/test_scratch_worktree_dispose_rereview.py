@@ -148,26 +148,60 @@ class TestFsckIsBoundedAndFailsSafe:
         assert result.refused
 
 
-class TestTheProjectsOwnProtectedPathsAreHonoured:
-    def test_a_configured_pattern_hides_a_file_from_the_sweep(
+def _project_patterns(gp: GitProject, *patterns: str, mode: str = "") -> None:
+    lines = [
+        "handlers:",
+        "  pre_tool_use:",
+        "    secret_file_guard:",
+        "      enabled: true",
+        "      options:",
+        *([f"        mode: {mode}"] if mode else []),
+        "        protected_paths:",
+        *(f'          - "{each}"' for each in patterns),
+    ]
+    (gp.project / ".claude" / "hooks-daemon.yaml").write_text("\n".join(lines) + "\n")
+
+
+class TestTheProjectsOwnProtectedPathsKeepWithoutReading:
+    """A path only the project's own patterns protect is hidden from the sweep, and kept.
+
+    The project's list says what must not be read; it does not say what a credentials store
+    looks like, so it never licenses a deletion unread. Only the shipped patterns and the
+    clear store folders do.
+    """
+
+    def test_a_configured_pattern_hides_a_file_and_keeps_its_entry(
         self, gp: GitProject, worktree: Path
     ) -> None:
-        (gp.project / ".claude" / "hooks-daemon.yaml").write_text(
-            "handlers:\n"
-            "  pre_tool_use:\n"
-            "    secret_file_guard:\n"
-            "      enabled: true\n"
-            "      options:\n"
-            "        protected_paths:\n"
-            '          - "*.zzprivate"\n'
-        )
+        _project_patterns(gp, "*.zzprivate")
         run = _session(worktree) / "run"
         run.mkdir()
         (run / "data.zzprivate").write_text("value\n")
         (run / "server.log").write_text("noise\n")
         result = _dispose(gp, worktree)
-        assert not run.exists()
-        assert "unread" in _text(result)
+        assert (run / "data.zzprivate").exists()
+        assert result.refused
+        assert "unread" not in _text(result)
+
+    @pytest.mark.parametrize(
+        ("patterns", "mode"),
+        [(("*.*",), ""), (("*.*",), "replace"), (("*.md",), "")],
+    )
+    def test_a_broad_project_pattern_deletes_nothing_unread(
+        self, gp: GitProject, worktree: Path, patterns: tuple[str, ...], mode: str
+    ) -> None:
+        _project_patterns(gp, *patterns, mode=mode)
+        session = _session(worktree)
+        (session / "plan.md").write_text("unique plan\n")
+        draft = session / "draft"
+        draft.mkdir()
+        (draft / "notes.md").write_text("unique notes\n")
+        (draft / "main.py").write_text("unique code\n")
+        result = _dispose(gp, worktree)
+        assert (session / "plan.md").exists()
+        assert (draft / "notes.md").exists()
+        assert (draft / "main.py").exists()
+        assert "unread" not in _text(result)
 
 
 class TestTheRefusalNamesTheProcess:
