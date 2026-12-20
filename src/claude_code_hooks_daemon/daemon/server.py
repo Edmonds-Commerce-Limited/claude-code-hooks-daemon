@@ -459,18 +459,24 @@ def redacted_blocking_response(response_json: str) -> str:
     # its first 1000 characters made every such response pay for text that was
     # discarded a line later.
     #
-    # The window is the log limit plus the longest term, which is exactly
-    # enough: any term STARTING inside the limit ends inside the window, so it
-    # is redacted whole before the cut. Truncating to the limit first and
-    # redacting that would let a term straddling the boundary leave its head
-    # behind, and half a credential in a log is still a credential in a log.
+    # The window is the log limit plus the longest term: any term STARTING
+    # before the limit ends inside the window, so it is redacted whole.
+    #
+    # The cut is made in RESPONSE positions: the log stops at the first
+    # character taken from the response at or beyond the limit, so the cut
+    # never ends inside a redacted region. A placeholder belongs to a term
+    # that started before the limit.
     window = BLOCKING_RESPONSE_LOG_CHARS + max(len(term) for term in terms)
     windowed = response_json[:window]
     # Built from the window and the constant placeholder only: the terms
     # decide which indices are kept, never which characters are emitted.
     source = windowed + REDACTED_PLACEHOLDER
-    index_map = redaction_index_map(windowed, terms)[:BLOCKING_RESPONSE_LOG_CHARS]
-    return "".join(source[i] for i in index_map)
+    kept: list[int] = []
+    for index in redaction_index_map(windowed, terms):
+        if BLOCKING_RESPONSE_LOG_CHARS <= index < len(windowed):
+            break
+        kept.append(index)
+    return "".join(source[i] for i in kept[:BLOCKING_RESPONSE_LOG_CHARS])
 
 
 def is_blocking_response(response: dict[str, Any]) -> bool:

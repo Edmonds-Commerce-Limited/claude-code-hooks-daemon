@@ -37,6 +37,7 @@ _Patch release: a branch that only rescues existing work passes every creation p
 ### Fixed
 
 - The daemon's debug log of a blocking response is built from the response text alone, so no secret term can reach it (CodeQL clear-text logging).
+- DEBUG log redaction now cuts safely.
 - `destructive_git` allows `gh alias list` and a message piped to `teamchat say`, and its refusal names the trigger it read (Addresses #757, #944).
 - `find-plan` with tree storage takes the plan directory from the worktree's own config again; the main checkout's config only decides the storage mode.
 - `branch-park --clear` of a record-only park drops the `parked` label at once (Addresses #947).

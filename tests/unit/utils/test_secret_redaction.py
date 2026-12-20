@@ -7,6 +7,7 @@ never surface directly — only an index into it).
 """
 
 import logging
+import random
 from collections.abc import Generator
 from contextlib import ExitStack
 from pathlib import Path
@@ -691,6 +692,17 @@ class TestRedactionIndexMapParity:
     @pytest.mark.parametrize("terms", _PARITY_TERM_SETS)
     def test_matches_redact_text(self, text: str, terms: tuple[str, ...]) -> None:
         assert _render(text, terms) == sr.redact_text(text, terms)
+
+    def test_seeded_random_cases_match_redact_text(self) -> None:
+        rng = random.Random(20261220)
+        alphabet = "abcdx-_/. \u00df\u0130\u0131\u212a[]"
+        for _ in range(500):
+            terms = tuple(
+                "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 14)))
+                for _ in range(rng.randint(0, 4))
+            )
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 120)))
+            assert _render(text, terms) == sr.redact_text(text, terms), (text, terms)
 
     def test_term_never_appears_in_rendered_output(self) -> None:
         rendered = _render("keep SECRET-one and secret_one", ("secret-one",))

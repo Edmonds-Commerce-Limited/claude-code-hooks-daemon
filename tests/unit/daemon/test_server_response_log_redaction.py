@@ -21,6 +21,8 @@ redaction pass.
 from __future__ import annotations
 
 import json
+import random
+import re
 from unittest.mock import patch
 
 import pytest
@@ -246,15 +248,84 @@ def _boundary_response(offset: int, term: str) -> str:
         "a" * 3000,
     ],
 )
-def test_logged_response_equals_redact_text_of_the_window(
+def test_logged_response_starts_the_whole_redacted_response(
     response: str, terms: tuple[str, ...]
 ) -> None:
-    """The span-built output is byte-identical to redacting the window."""
+    """The log is the start of the fully redacted response, cut at the limit."""
     limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
-    window = limit + max((len(t) for t in terms), default=0)
-    expected = sr.redact_text(response[:window], terms)[:limit] if terms else response[:limit]
+    whole = sr.redact_text(response, terms)
 
     with patch.object(server_module, "get_active_secret_terms", return_value=terms):
         logged = server_module.redacted_blocking_response(response)
 
-    assert logged == expected
+    assert whole.startswith(logged)
+    assert len(logged) <= limit
+    if not any(len(t) > len(sr.REDACTED_PLACEHOLDER) for t in terms):
+        assert logged == whole[:limit]
+
+
+def test_the_cut_never_ends_inside_a_term() -> None:
+    """With a 50-character term before and after the limit, the log ends clean."""
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    term = "q" * 10 + "abcdefghij" * 4
+    response = term + "x" * (limit + 30 - len(term)) + term + "tail"
+
+    with patch.object(server_module, "get_active_secret_terms", return_value=(term,)):
+        logged = server_module.redacted_blocking_response(response)
+
+    assert not any(logged.endswith(term[:k]) for k in range(4, len(term) + 1))
+    assert term not in logged
+
+
+_ALPHABET = "abcdefghi-_/.\u00df\u0130\u0131\u212a[]"
+_FILLER = "x "
+_SEED = 20261220
+_CASES = 400
+
+
+def _random_case(rng: random.Random) -> tuple[str, tuple[str, ...]]:
+    """A response with terms overlaid at non-overlapping positions near the cut."""
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    terms = tuple(
+        "".join(rng.choice(_ALPHABET) for _ in range(rng.randint(1, 60)))
+        for _ in range(rng.randint(1, 4))
+    ) + ("",) * rng.randint(0, 1)
+    chars = [rng.choice(_FILLER) for _ in range(limit + 150)]
+    occupied = [False] * len(chars)
+    for _ in range(rng.randint(1, 6)):
+        term = rng.choice(terms)
+        if not term:
+            continue
+        start = rng.choice((rng.randint(0, 40), rng.randint(limit - 70, limit + 90)))
+        end = start + len(term)
+        if end > len(chars) or any(occupied[max(start - 1, 0) : end + 1]):
+            continue
+        chars[start:end] = term
+        occupied[start:end] = [True] * len(term)
+    return "".join(chars), terms
+
+
+def _in_placeholder(fragment: str) -> bool:
+    return fragment.lower() in sr.REDACTED_PLACEHOLDER.lower()
+
+
+def test_random_responses_never_end_inside_a_term() -> None:
+    """Seeded cases: no term, and no 4+ character start of one, ends the log."""
+    rng = random.Random(_SEED)
+    limit = server_module.BLOCKING_RESPONSE_LOG_CHARS
+    for _ in range(_CASES):
+        response, terms = _random_case(rng)
+        with patch.object(server_module, "get_active_secret_terms", return_value=terms):
+            logged = server_module.redacted_blocking_response(response)
+
+        assert len(logged) <= limit
+        for term in (t for t in terms if t and not _in_placeholder(t)):
+            assert re.search(re.escape(term), logged, re.IGNORECASE) is None, (terms, response)
+            for k in range(4, len(term) + 1):
+                start = term[:k]
+                if _in_placeholder(start):
+                    continue
+                assert re.search(re.escape(start) + r"\Z", logged, re.IGNORECASE) is None, (
+                    terms,
+                    response,
+                )
