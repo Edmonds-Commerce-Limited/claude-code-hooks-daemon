@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import logging
 import os
+import posixpath
 import re
 import shlex
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
@@ -148,11 +150,11 @@ def _unwrapped(words: list[str]) -> list[str]:
     while rest:
         if _ASSIGNMENT.match(rest[0]):
             rest.pop(0)
-        elif os.path.basename(rest[0]) in _WRAPPERS:
+        elif posixpath.basename(rest[0]) in _WRAPPERS:
             rest.pop(0)
             while rest and (rest[0].startswith(_OPTION_PREFIX) or _ASSIGNMENT.match(rest[0])):
                 rest.pop(0)
-        elif os.path.basename(rest[0]) == _TIMEOUT:
+        elif posixpath.basename(rest[0]) == _TIMEOUT:
             rest.pop(0)
             while rest and rest[0].startswith(_OPTION_PREFIX):
                 rest.pop(0)
@@ -186,9 +188,9 @@ def _placeable(word: str) -> bool:
 
 def _place(word: str, cwd: str | None) -> str | None:
     """``word`` as an absolute path, or None when the directory it is read from is unknown."""
-    if os.path.isabs(word):
-        return os.path.normpath(word)
-    return None if cwd is None else os.path.normpath(os.path.join(cwd, word))
+    if posixpath.isabs(word):
+        return posixpath.normpath(word)
+    return None if cwd is None else posixpath.normpath(posixpath.join(cwd, word))
 
 
 def _stays_in(path: str, index: ProtectedFileIndex) -> bool:
@@ -205,7 +207,7 @@ def _glob_reach(
     index: ProtectedFileIndex,
     is_exempt: ExemptHook | None,
 ) -> Reach | None:
-    relative = not os.path.isabs(word)
+    relative = not posixpath.isabs(word)
     if relative and cwd is None:
         return None
     literal = word.split(_PATH_SEPARATOR)
@@ -243,7 +245,7 @@ def _word_reach(
     placed = _place(word, cwd)
     if placed is None or not _stays_in(placed, index):
         return None
-    if not reads.directories and os.path.isdir(placed):
+    if not reads.directories and Path(placed).is_dir():
         return None
     found = index.find_under(placed, is_exempt=is_exempt)
     return None if found is None else Reach(found, placed)
@@ -269,7 +271,7 @@ def _segment_reach(
         return None, cwd
     if not words:
         return None, cwd
-    verb = os.path.basename(words[0])
+    verb = posixpath.basename(words[0])
     operands = words[1:]
     if verb == _CHANGE_DIRECTORY:
         target = operands[0] if len(operands) == 1 else None
