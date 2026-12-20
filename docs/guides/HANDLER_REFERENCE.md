@@ -326,6 +326,7 @@ evaluated cheapest-first:
 | ----------------- | ------------------------------------------------------------------------------ |
 | `merged`          | Tip is an ancestor of the protected ref (what `git branch -d` proves)          |
 | `merged-unpushed` | The same ancestry proof, but the branch is ahead of its OWN upstream           |
+| `remote-held`     | Another live remote branch holds the tip, or the branch's OWN remote copy is at EXACTLY the local tip in the live `ls-remote` listing (never a tracking ref) |
 | `unproven`        | Everything else -- refused, naming the files whose content exists nowhere else |
 
 `merged-unpushed` exists because `git branch -d` enforces a **different
@@ -337,6 +338,12 @@ merged to HEAD". Nothing is at risk: a commit ahead of the upstream and absent
 from the protected ref would fail the ancestry test and never reach this tier.
 The tier is separate rather than folded into `merged` so that a reader can see
 which proof licensed the force flag.
+
+An own remote copy proves only the LOCAL delete, and only at exactly the local tip: a
+copy that is ahead, diverged, deleted, not present locally, or whose listing failed
+proves nothing. The remote copy keeps its own guards: `--remote-only` on it still needs
+the default, a declared line or a vote, because the branch's own copy is never a holder
+of its own remote delete.
 
 Blocking preconditions -- the current branch, a branch checked out in any
 worktree, a protected branch name -- refuse absolutely; nothing overrides them.

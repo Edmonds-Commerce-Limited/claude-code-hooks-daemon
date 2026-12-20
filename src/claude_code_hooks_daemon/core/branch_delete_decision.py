@@ -9,6 +9,10 @@ ref and contains the tip. On top of that:
   integration line (an ordinary holder is refused), and then only while the worktree is
   not live and is clean apart from ignored files: it is then detached at the same
   commit (:func:`detach_for_delete`) and judged again.
+* A LOCAL delete is also proved when the branch's own remote copy is at EXACTLY the local
+  tip in the live ``ls-remote`` listing (never a tracking ref), for a caller that opts in
+  (``own_copy_proves``; GitHub #817). A copy that is ahead, diverged, deleted or unlisted
+  proves nothing, and the copy never proves its own REMOTE delete: it is not a holder.
 * A holder is never a candidate of the same run, so two branches holding each other, or
   a chain, prove nothing: the decision is made over the WHOLE batch.
 * The default, protected and exempt names, declared integration lines and ``release/*``
@@ -62,6 +66,10 @@ RELEASE_GLOB: Final[str] = "release/*"
 _TRACKING: Final[str] = "refs/remotes/"
 #: The :attr:`DeleteDecision.proof` of a tip held by a live remote branch.
 HOLDER_TIER: Final[str] = "holder"
+#: The :attr:`DeleteDecision.proof` of a LOCAL delete whose own live remote copy is at
+#: exactly the local tip (GitHub #817). Only a caller that opts in
+#: (``decide_deletions(own_copy_proves=True)``) can reach it.
+OWN_COPY_TIER: Final[str] = "own-copy"
 TAGS_PREFIX: Final[str] = "refs/tags/"
 
 
@@ -79,9 +87,11 @@ class DeleteDecision:
     Attributes:
         name: The bare branch name.
         allowed: True when it may be deleted (after any ``checkout`` is detached).
-        proof: ``default``, ``holder`` or ``superseded`` when allowed, else None.
-        holder: The branch that proved it (the default itself for a default proof); for a
-            ``superseded`` proof the first holding branch, None when only tags hold it.
+        proof: ``default``, ``holder``, ``own-copy`` or ``superseded`` when allowed, else
+            None.
+        holder: The branch that proved it (the default itself for a default proof, the
+            branch itself for an ``own-copy`` proof); for a ``superseded`` proof the first
+            holding branch, None when only tags hold it.
         holder_tip: The holder's tracking tip the proof read.
         holders: Every ref that holds the work of a ``superseded`` proof, as
             ``<remote>/<branch>`` or ``tag <name>``.
@@ -131,6 +141,8 @@ class DeleteDecision:
             )
         if self.proof == "default":
             return f"an ancestor of the remote default {self.holder}"
+        if self.proof == OWN_COPY_TIER:
+            return f"its own live remote copy is at exactly the local tip of {self.name}"
         return f"held by the live remote branch {self.holder}"
 
 
@@ -422,6 +434,7 @@ def decide_deletions(
     ignore_checkouts: bool = False,
     word_stale_default: bool = True,
     holder_lines: Sequence[str] | None = None,
+    own_copy_proves: bool = False,
     budget: float = Timeout.CHAIN_DEADLINE_DEFAULT,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, DeleteDecision]:
@@ -430,6 +443,13 @@ def decide_deletions(
     ``holder_lines``, when given, admits only a holder matching those globs, as a checked-out
     branch always does: a caller deleting a branch whose checkout it has just removed asks
     for the same durable holder the checkout was judged on.
+
+    ``own_copy_proves`` lets a LOCAL delete be proved by the branch's own remote copy when
+    the live listing (``live_tips``, never a tracking ref) has it at EXACTLY the local tip
+    (GitHub #817). It is off by default, so no automatic route widens; it never applies to a
+    REMOTE delete (the remote copy keeps its own proof), to a checked-out branch, or when
+    ``holder_lines`` asks for a durable holder. A copy that is ahead, diverged, deleted or
+    unlisted proves nothing.
 
     ``word_stale_default`` puts the stale-default note (#731) into an unproven
     refusal. A caller that words the stale default itself, with the live and tracking
@@ -509,6 +529,7 @@ def decide_deletions(
             refusals=refusals,
             ignore_checkouts=ignore_checkouts,
             holder_lines=holder_lines,
+            own_copy_proves=own_copy_proves,
             deadline=deadline,
             clock=clock,
             wording=wording,
@@ -584,6 +605,7 @@ def _decide_one(
     refusals: Sequence[Callable[[str], str | None]],
     ignore_checkouts: bool = False,
     holder_lines: Sequence[str] | None = None,
+    own_copy_proves: bool = False,
     deadline: float,
     clock: Callable[[], float],
     wording: dict[str, Callable[[], str | None]],
@@ -657,6 +679,17 @@ def _decide_one(
             )
         if found is not None:
             proof, holder, holder_tip = HOLDER_TIER, found, tracking[f"{prefix}{found}"]
+        elif (
+            own_copy_proves
+            and scope is Scope.LOCAL
+            and not checked_out
+            and holder_lines is None
+            and live_tips.get(name) == tip
+        ):
+            # The live listing has the branch's own copy at exactly this tip: every commit
+            # stays on the remote. Not a holder (``_holder`` never counts the own name), so
+            # nothing here can make the remote copy deletable.
+            proof, holder, holder_tip = OWN_COPY_TIER, name, tip
     if proof is None and until_merged is not None:
         return finish(_refuse(name, f"{name} {until_merged}", tip))
     held: _Held | None = None
@@ -822,6 +855,10 @@ def _holder(
     ``lines``, when given, admits only holders matching those globs. The candidate's own
     remote copy (``name``) is never a holder: only ANOTHER remote branch is. The refusal
     wording names a live own copy separately (``BranchClassification.own_remote_copy``).
+    Never returns ``name``: the one place the own copy may prove anything is the
+    ``own-copy`` proof of a LOCAL delete in :func:`_decide_one`, which does not go through
+    here, so a remote delete (this function's other callers) cannot be vouched for by the
+    copy it removes.
     """
     containing = _containing(repo, tip, prefix)
     if containing is None:

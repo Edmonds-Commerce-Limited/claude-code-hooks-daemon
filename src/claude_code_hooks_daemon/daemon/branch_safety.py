@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Protocol
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core.branch_delete_decision import (
+    OWN_COPY_TIER,
     DeleteDecision,
     Scope,
     decide_deletions,
@@ -243,8 +244,8 @@ _TIER_DETAIL = {
         "is still lossless because every commit is already in the protected ref"
     ),
     TIER_REMOTE_HELD: (
-        "the remote holds this tip, or a commit descending from it, outside the refs "
-        "this clone fetches"
+        "the live remote holds this tip: on another branch, or on the branch's own "
+        "remote copy at exactly this tip"
     ),
 }
 
@@ -270,8 +271,9 @@ class BranchClassification:
     #: ``<remote>: <ref>`` that proved ``remote-held``; "" otherwise.
     held_by: str = ""
     #: ``<remote>/<name>`` when the branch's own remote copy is live and holds this tip
-    #: (equal to it, or descending from it); "" otherwise. Wording only: a branch's own
-    #: remote copy is never counted as a holder, so it changes no tier.
+    #: (equal to it, or descending from it); "" otherwise. Wording on an unproven verdict:
+    #: only a copy at EXACTLY the tip proves anything (``remote-held``), and then
+    #: ``held_by`` says so; a copy that is merely ahead is named here and proves nothing.
     own_remote_copy: str = ""
 
     @property
@@ -981,6 +983,17 @@ def classify_branch(
             tip=tip,
             held_by=held_by,
         )
+    if decision.allowed and decision.proof == OWN_COPY_TIER and listing is not None:
+        # The live listing has the branch's own copy at exactly this tip (GitHub #817).
+        held_by = f"{listing.remote}: own remote copy {listing.remote}/{name}"
+        return BranchClassification(
+            name=name,
+            tier=TIER_REMOTE_HELD,
+            detail=f"{_TIER_DETAIL[TIER_REMOTE_HELD]} ({held_by})",
+            tip=tip,
+            held_by=held_by,
+            own_remote_copy=f"{listing.remote}/{name}",
+        )
     if (
         decision.allowed
         and decision.proof == "holder"
@@ -996,6 +1009,7 @@ def classify_branch(
             held_by=held_by,
         )
     own_copy = _own_remote_copy(repo, name, tip, listing)
+    exact_copy = bool(own_copy) and _live_own_sha(listing, name) == tip
     return _unproven(
         repo,
         name,
@@ -1005,24 +1019,29 @@ def classify_branch(
             f"is not merged into {', '.join(bases)}: "
             f"{decision.refusal or 'no holder proves it'}"
             f"{_remote_unchecked_note(listing)}"
-            f"{_own_copy_note(own_copy)}"
+            f"{_own_copy_note(own_copy, exact=exact_copy)}"
         ),
         with_content=content_tier,
         own_remote_copy=own_copy,
     )
 
 
+def _live_own_sha(listing: RemoteRefs | None, name: str) -> str | None:
+    """The sha ``name`` has in the live listing; None when unlisted or the listing failed."""
+    if listing is None or listing.failure is not None:
+        return None
+    return dict(listing.refs).get(f"{HEADS_PREFIX}{name}")
+
+
 def _own_remote_copy(repo: Path, name: str, tip: str, listing: RemoteRefs | None) -> str:
     """``<remote>/<name>`` when the LIVE remote copy of ``name`` holds ``tip``, else "".
 
     Held means the live tip equals ``tip`` or descends from it, read from the listing
-    (``ls-remote``), never from a tracking ref that may be stale. Wording only: a
-    branch's own remote copy is never a holder, so this proves nothing.
+    (``ls-remote``), never from a tracking ref that may be stale. This only names the
+    copy: the proof of a copy at exactly the tip is the decision's ``own-copy`` proof.
     """
-    if listing is None or listing.failure is not None:
-        return ""
-    live = dict(listing.refs).get(f"{HEADS_PREFIX}{name}")
-    if live is None:
+    live = _live_own_sha(listing, name)
+    if listing is None or live is None:
         return ""
     if live != tip:
         # A live tip this clone does not hold cannot be compared: not named.
@@ -1032,13 +1051,18 @@ def _own_remote_copy(repo: Path, name: str, tip: str, listing: RemoteRefs | None
     return f"{listing.remote}/{name}"
 
 
-def _own_copy_note(own_copy: str) -> str:
-    """The sentence saying the own remote copy holds the tip yet is not counted as a holder."""
-    if not own_copy:
+def _own_copy_note(own_copy: str, *, exact: bool) -> str:
+    """The sentence saying why a live own remote copy that is AHEAD of the tip proves nothing.
+
+    Empty for no copy, and for a copy at exactly the tip (which proves the delete, so any
+    refusal then has another cause the refusal text already gives).
+    """
+    if not own_copy or exact:
         return ""
     return (
-        f"; its own remote copy {own_copy} holds this tip, but a branch's own remote copy "
-        "is not counted as a holder, so only another live remote branch can prove it"
+        f"; its own remote copy {own_copy} is ahead of this tip and holds it, but only an "
+        "own remote copy at exactly the local tip (read live) proves a local delete, so "
+        "another live remote branch must hold it"
     )
 
 
@@ -1147,6 +1171,7 @@ def _local_decision(
         live_tips=heads,
         refusals=refusals,
         ignore_checkouts=ignore_checkouts,
+        own_copy_proves=True,
     )[name]
 
 
