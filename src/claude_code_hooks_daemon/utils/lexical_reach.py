@@ -29,13 +29,13 @@ import logging
 import os
 import posixpath
 import re
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_statements
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.linear_shlex import split as shell_split
 from claude_code_hooks_daemon.utils.protected_file_index import ExemptHook, ProtectedFileIndex
 from claude_code_hooks_daemon.utils.recursive_search import runs_a_program
 from claude_code_hooks_daemon.utils.resolution_failure import ResolutionFailedError
@@ -260,7 +260,7 @@ def _segment_reach(
 ) -> tuple[Reach | None, str | None]:
     """``(reach, cwd after this segment)``."""
     try:
-        words = _unwrapped(shlex.split(segment))
+        words = _unwrapped(shell_split(segment))
     except ValueError as exc:
         log_and_continue(
             logger,
