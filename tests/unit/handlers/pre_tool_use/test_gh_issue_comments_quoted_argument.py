@@ -164,4 +164,5 @@ class TestGuidanceDoesNotSuggestCommentsWithJson:
     def test_deny_message_suggests_json(self) -> None:
         result = GhIssueCommentsHandler().handle(_bash("gh issue view 7"))
         assert result.decision == Decision.DENY
+        assert result.reason is not None
         assert "--json title,body,state,comments" in result.reason

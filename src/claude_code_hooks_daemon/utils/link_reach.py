@@ -217,7 +217,12 @@ def reached_through_links(
         if on_stopped is None:
             logger.debug("link-following read not judged in time: %s (fail closed)", stopped)
             return index.patterns[0]
-        logger.info("link-following read not judged in time: %s (reported)", stopped)
+        log_and_continue(
+            logger,
+            stopped,
+            reason="link-following read not judged in time; reported to the caller, which warns",
+            level=logging.WARNING,
+        )
         on_stopped(str(stopped))
         return None
     except _Stopped as stopped:
