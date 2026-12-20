@@ -29,9 +29,7 @@ def _reset_disclosure_tracker() -> object:
 
 def _matches(command: str) -> bool:
     return bool(
-        WorktreeFileCopyHandler().matches(
-            {"tool_name": "Bash", "tool_input": {"command": command}}
-        )
+        WorktreeFileCopyHandler().matches({"tool_name": "Bash", "tool_input": {"command": command}})
     )
 
 
@@ -64,6 +62,13 @@ class TestARealRelocationIsStillCaught:
             f"echo hi && mv {_WT}/tests/t.py tests/",
             f"x=$(cp {_WT}/src/a.py src/)",
             f"rsync -a {_WT}/src/ src/",
+            # Bash still runs `cp` for each of these: only `/`, `.` and a word
+            # character after the verb make it another word.
+            f"cp${{IFS}}{_WT}/src/a.py src/",
+            f"cp<{_WT}/src/a.py >src/a.py",
+            f"cp\\\t{_WT}/src/a.py src/",
+            f"cp>/dev/null {_WT}/src/a.py src/",
+            f"cp{{,}} {_WT}/src/a.py src/",
         ],
     )
     def test_is_caught(self, command: str) -> None:
