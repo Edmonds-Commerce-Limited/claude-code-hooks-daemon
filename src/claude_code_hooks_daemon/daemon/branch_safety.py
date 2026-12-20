@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
+from claude_code_hooks_daemon.core import branch_records
 from claude_code_hooks_daemon.core.branch_delete_decision import (
     OWN_COPY_TIER,
     DeleteDecision,
@@ -1173,29 +1174,13 @@ def _local_decision(
         live_tips=heads,
         refusals=refusals,
         ignore_checkouts=ignore_checkouts,
-        own_copy_proves=listing is not None and not _is_agent_branch_fail_closed(repo, name),
+        # An agent branch goes to the no-value vote, so its own remote copy must not prove
+        # it for delete-branch, branch-reject request or the sub-agent-stop filing alike
+        # (GitHub #817).
+        own_copy_proves=(
+            listing is not None and not branch_records.is_agent_branch_fail_closed(repo, name)
+        ),
     )[name]
-
-
-def _is_agent_branch_fail_closed(repo: Path, name: str) -> bool:
-    """Whether ``name`` is an agent branch; an unreadable record counts as one.
-
-    An agent branch is removed by the no-value vote, which leaves a record, so its own
-    remote copy must not prove it for ``delete-branch``, ``branch-reject request`` or the
-    sub-agent-stop filing alike (GitHub #817).
-    """
-    from claude_code_hooks_daemon.core import branch_records
-
-    try:
-        return branch_records.is_agent_branch(repo, name)
-    except RuntimeError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason=f"branch_safety: the creator record of {name} is unreadable, so it is "
-            "treated as an agent branch (its own remote copy proves nothing)",
-        )
-        return True
 
 
 def _rejected_voted(
@@ -1455,7 +1440,7 @@ def delete_branches(
 
     classifications = tuple(explained(classify(name)) for name in names)
 
-    from claude_code_hooks_daemon.core import branch_records, branch_reject
+    from claude_code_hooks_daemon.core import branch_reject
 
     approvals: dict[str, RemovalApproval] = {}
     #: Voted branches a clean, idle linked worktree holds: name -> that worktree.
