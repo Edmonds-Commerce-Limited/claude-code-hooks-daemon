@@ -81,6 +81,8 @@ def _exists(repo: Path, name: str) -> bool:
 def test_an_unmerged_pushed_agent_branch_is_refused_and_names_the_vote(repo: Path) -> None:
     _pushed_branch(repo, AGENT)
     report = delete_branches(repo, [AGENT], protected_ref="main", remote="origin")
+    # Its own copy at the exact tip does not prove an agent branch (#817): a local-only
+    # delete would orphan the remote copy, so the vote is the only route, from every route.
     assert report.classifications[0].tier == TIER_UNPROVEN
     assert AGENT not in report.deleted
     assert report.refused
@@ -96,9 +98,22 @@ def test_a_merged_agent_branch_with_a_remote_copy_is_deleted(repo: Path) -> None
     assert not _exists(repo, AGENT)
 
 
-def test_a_non_agent_branch_is_refused_without_the_vote_hint(repo: Path) -> None:
-    """Its own remote ref never vouches for it, so it is unproven; no agent vote applies."""
+def test_a_non_agent_branch_at_its_own_copys_exact_tip_is_deleted_without_a_vote(
+    repo: Path,
+) -> None:
+    """Its own live remote copy at the exact tip proves it (#817); no agent vote applies."""
     _pushed_branch(repo, "feature-x")
+    deleted, blockers = _delete(repo, "feature-x")
+    assert deleted
+    assert "branch-reject request" not in blockers
+    assert not _exists(repo, "feature-x")
+
+
+def test_a_non_agent_branch_ahead_of_its_own_copy_is_still_refused(repo: Path) -> None:
+    _pushed_branch(repo, "feature-x")
+    _git(repo, "checkout", "-q", "feature-x")
+    _commit(repo, "unpushed")
+    _git(repo, "checkout", "-q", "main")
     deleted, blockers = _delete(repo, "feature-x")
     assert not deleted
     assert "branch-reject request" not in blockers
