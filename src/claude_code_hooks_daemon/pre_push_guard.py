@@ -16,6 +16,7 @@ import argparse
 import logging
 import os
 import re
+import shlex
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -178,17 +179,29 @@ def pre_push_hook_gap(project_root: Path) -> str | None:
     except OSError as exc:
         logger.debug("pre-push hook gap: cannot read %s: %s", hook, exc)
         return None
-    runs = husky or os.access(hook, os.X_OK)
+    # Husky's stub must exist for git to run anything; the user file needs no
+    # execute bit because the stub sources it. Anywhere else git runs the hook
+    # itself, so it must be executable.
+    runs = (hooks / _HOOK_NAME).is_file() if husky else os.access(hook, os.X_OK)
     if runs and (_HOOK_MARKER in text or PRE_PUSH_VERB in text):
         return None
-    command = daemon_cli_command(PRE_PUSH_VERB)
+    launcher = shlex.quote(daemon_cli_command())
+    run = (
+        f"`{launcher} {PRE_PUSH_VERB} "
+        f'--project-root "$(git rev-parse --show-toplevel)" "$@"` with the push\'s stdin'
+    )
+    if husky:
+        return (
+            f"core.hooksPath points at {hooks} (husky), so the daemon's pre-push landing "
+            f"check runs only if {hook} runs it, and it does not (or husky's stub "
+            f"{hooks / _HOOK_NAME} is missing: run husky's install). Make {hook} run {run}."
+        )
     return (
         f"core.hooksPath points at {hooks}, not this clone's own hooks directory, so the "
         f"daemon's pre-push landing check does not run and pushes go unchecked. Either "
-        f"make {hook} (executable) run `{command} "
-        f'--project-root "$(git rev-parse --show-toplevel)" "$@"` with the push\'s stdin, '
-        f"or, if nothing else needs that directory, run `git config --unset core.hooksPath` "
-        f"and restart the daemon so it installs its own hook."
+        f"make {hook} (executable) run {run}, or, if nothing else needs that directory, "
+        f"run `git config --unset core.hooksPath` and restart the daemon so it installs "
+        f"its own hook."
     )
 
 

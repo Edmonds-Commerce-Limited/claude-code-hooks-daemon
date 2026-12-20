@@ -94,9 +94,7 @@ class TestPrePushHookGap:
         _git(repo, "config", "core.hooksPath", ".husky/_")
         assert pre_push_hook_gap(repo) is None
 
-    def test_husky_never_installed_is_a_gap_even_if_the_user_hook_chains(
-        self, repo: Path
-    ) -> None:
+    def test_husky_never_installed_is_a_gap_even_if_the_user_hook_chains(self, repo: Path) -> None:
         """Without husky's .husky/_/pre-push stub git runs nothing, whatever .husky/pre-push says."""
         (repo / ".husky" / "_").mkdir(parents=True)
         _executable(repo / ".husky" / "pre-push", f'bin/hooks-daemon {PRE_PUSH_VERB} "$@"\n')
