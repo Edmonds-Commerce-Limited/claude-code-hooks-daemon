@@ -1804,21 +1804,54 @@ def _api_takes_an_expansion_word(text: str) -> bool:
         segment = call.group(1)
         for word in _EXPANSION_WORD.finditer(segment):
             operator = _REDIRECT_BEFORE.search(segment, 0, word.start())
-            if operator is None or not _is_real_redirect(segment[: operator.start()]):
+            if operator is None:
+                return True
+            before = text[: call.start(1) + operator.start()]
+            if segment[operator.start()] == ">" and before.endswith(">"):
+                before = before[:-1]  # `>>`
+            if not _is_real_redirect(before):
                 return True
     return False
 
 
-def _is_real_redirect(before: str) -> bool:
-    """Whether the operator that follows ``before`` is an unescaped one outside any quotes.
+#: Text that ends where a redirect operator is a word of its own: nothing, a blank, an ``&``,
+#: or an fd number that is itself a whole word.
+_OPERATOR_WORD_START: Final[re.Pattern[str]] = re.compile(r"(?:\A|[\s&])\d*\Z")
+_OPENERS: Final[dict[str, str]] = {"${": "}", "$(": ")", "<(": ")", ">(": ")", "(": ")"}
 
-    Anything doubtful reads as not a redirect: an odd run of backslashes ends ``before`` (the
-    operator is a literal), or a quote of either kind is unbalanced in it.
+
+def _inside_an_expansion(before: str) -> bool:
+    """Whether ``before`` leaves a ``${``, ``$(``, ``<(``, ``>(``, ``(`` or backtick open."""
+    if before.count("`") % 2:
+        return True
+    closers: list[str] = []
+    index = 0
+    while index < len(before):
+        pair = before[index : index + 2]
+        if pair in _OPENERS:
+            closers.append(_OPENERS[pair])
+            index += 2
+            continue
+        if before[index] == "(":
+            closers.append(")")
+        elif before[index] in "})" and closers and closers[-1] == before[index]:
+            closers.pop()
+        index += 1
+    return bool(closers)
+
+
+def _is_real_redirect(before: str) -> bool:
+    """Whether the operator that follows ``before`` is surely a redirect operator.
+
+    An allowlist: the operator is a word of its own, is not inside an open expansion, is not
+    escaped (an even run of backslashes), is outside quotes (balanced, none escaped) and is
+    not a here-document or here-string. Anything else is not skipped.
     """
     backslashes = len(before) - len(before.rstrip("\\"))
     return (
-        backslashes % 2 == 0
-        and not before.endswith("<")  # a here-document or here-string, not a file name
+        _OPERATOR_WORD_START.search(before) is not None
+        and not _inside_an_expansion(before)
+        and backslashes % 2 == 0
         and "\\'" not in before
         and '\\"' not in before
         and before.count("'") % 2 == 0
