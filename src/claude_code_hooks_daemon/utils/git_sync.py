@@ -442,6 +442,39 @@ def default_branch(
     return None
 
 
+def remote_default_ref(cwd: Path, *, remote: str = _DEFAULT_REMOTE) -> str | None:
+    """The remote-tracking ref of the default branch (``origin/main``), or ``None``.
+
+    Prefers ``<remote>/HEAD``, then ``<remote>/main`` and ``<remote>/master``. Only
+    a ref that resolves to a commit is returned, so a caller can read a file at it.
+    Never a local branch: the point is what the remote last recorded.
+    """
+    candidates: list[str] = []
+    head = _run_git(
+        cwd,
+        "symbolic-ref",
+        "--quiet",
+        "--short",
+        f"refs/remotes/{remote}/HEAD",
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if head is not None and head.returncode == 0 and head.stdout.strip():
+        candidates.append(head.stdout.strip())
+    candidates.extend(f"{remote}/{name}" for name in _CONVENTIONAL_DEFAULTS)
+    for ref in candidates:
+        probe = _run_git(
+            cwd,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"refs/remotes/{ref}^{{commit}}",
+            timeout=Timeout.GIT_CONTEXT,
+        )
+        if probe is not None and probe.returncode == 0:
+            return ref
+    return None
+
+
 def resolve_default_branch(config: BranchesConfig, repo: Path) -> str | None:
     """The default branch per ``branches.default`` (Plan 00558).
 

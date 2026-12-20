@@ -36,6 +36,8 @@ from typing import Any, Final
 
 from claude_code_hooks_daemon.plan_qa.model import GOAL_DROPPING_STATUSES, PlanDoc, PlanStatus
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.git_repo import run_git
+from claude_code_hooks_daemon.utils.git_sync import remote_default_ref
 from claude_code_hooks_daemon.utils.path_predicates import path_is_file
 
 logger = logging.getLogger(__name__)
@@ -307,6 +309,82 @@ def _plan_state(plan_dir: Path, plan_number: str) -> str:
     return _STATE_MISSING
 
 
+def _default_branch_plan_states(plan_dir: Path, plan_numbers: list[str]) -> dict[str, str]:
+    """States the default branch's remote-tracking ref gives these plans (#1008).
+
+    A checkout behind the default branch still reads a finished plan as In
+    Progress. For each plan number, one ``ls-tree`` of the plan dir at the
+    remote-tracking ref says whether the plan folder is still live there, and one
+    ``git show`` reads its PLAN.md. Only plans the ref positively shows as done
+    appear in the result (``terminal``, or ``missing`` when archived under
+    ``Completed/``), and only while the checkout is behind the ref (HEAD an
+    ancestor of it) and that plan's PLAN.md is unmodified against HEAD. A plan
+    the ref does not list, any other ref status, local work, or any git failure
+    yields no entry so the working-tree verdict stands. Four git calls plus the
+    ref lookup, then one diff and at most one show per pending plan.
+    """
+    ref = remote_default_ref(plan_dir)
+    if ref is None:
+        return {}
+    # The ref speaks only for a checkout that is behind it: HEAD an ancestor of
+    # the ref. A checkout with commits the ref lacks may have reopened a plan.
+    behind = run_git(plan_dir, "merge-base", "--is-ancestor", "HEAD", ref)
+    if behind.returncode != 0:
+        return {}
+    # One level of the plan dir and of Completed/, never recursive: a recursive
+    # listing walks every archived plan's JOURNAL/ on each stop.
+    listing = run_git(plan_dir, "ls-tree", "--name-only", ref, "--", "./", "Completed/")
+    if listing.returncode != 0:
+        logger.info("goal_ledger: cannot list %s at %s: %s", plan_dir, ref, listing.stderr.strip())
+        return {}
+    folders = listing.stdout.splitlines()
+    result: dict[str, str] = {}
+    for number in plan_numbers:
+        prefix = f"{number}-"
+        live = [f for f in folders if f.startswith(prefix)]
+        archived = [f for f in folders if f.startswith(f"Completed/{prefix}")]
+        if not live and not archived:
+            continue
+        # A plan whose working-tree PLAN.md differs from HEAD carries local work
+        # (an uncommitted edit, or an unreadable answer): the ref does not speak for it.
+        clean = run_git(
+            plan_dir, "diff", "--quiet", "HEAD", "--", f"./{number}-*/{_PLAN_MD_FILENAME}"
+        )
+        if clean.returncode != 0:
+            continue
+        if live:
+            state = _state_of_ref_plan(plan_dir, ref, f"{live[0]}/{_PLAN_MD_FILENAME}")
+            if state == _STATE_TERMINAL:
+                result[number] = state
+        else:
+            result[number] = _STATE_MISSING
+    return result
+
+
+def _state_of_ref_plan(plan_dir: Path, ref: str, relative_path: str) -> str | None:
+    """Classify the PLAN.md at ``ref:./<relative_path>``; None when unreadable."""
+    try:
+        shown = run_git(plan_dir, "show", f"{ref}:./{relative_path}")
+    except ValueError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"a non-UTF-8 {relative_path} at {ref} leaves the working-tree verdict standing (None)",
+        )
+        return None
+    if shown.returncode != 0:
+        logger.info("goal_ledger: cannot read %s at %s: %s", relative_path, ref, shown.stderr)
+        return None
+    status = PlanDoc.parse(shown.stdout).status
+    if status is None:
+        return None
+    if status in GOAL_DROPPING_STATUSES:
+        return _STATE_TERMINAL
+    if status is PlanStatus.IN_PROGRESS:
+        return _STATE_IN_PROGRESS
+    return _STATE_OTHER
+
+
 class GoalLedger:
     """Read/write access to the goal ledger file. All public methods fail open."""
 
@@ -547,6 +625,18 @@ class GoalLedger:
         for entry in entries:
             if entry.plan_number not in states:
                 states[entry.plan_number] = _plan_state(plan_dir, entry.plan_number)
+        # The working tree may be behind the default branch: a plan it shows In
+        # Progress can already be Complete or archived there (#1008).
+        pending = sorted(
+            {
+                e.plan_number
+                for e in entries
+                if e.retired_at is None and states[e.plan_number] == _STATE_IN_PROGRESS
+            }
+        )
+        if pending:
+            states.update(_default_branch_plan_states(plan_dir, pending))
+        for entry in entries:
             if entry.retired_at is not None:
                 continue
             state = states[entry.plan_number]
