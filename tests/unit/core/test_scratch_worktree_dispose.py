@@ -19,12 +19,14 @@ from typing import Any
 
 import pytest
 
+from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.core.branch_cleanup import worktree_blockers
 from claude_code_hooks_daemon.core.scratch_session import ensure_session_dir
 from claude_code_hooks_daemon.core.scratch_worktree_dispose import (
     DisposeResult,
     dispose_worktree_scratch,
 )
+from claude_code_hooks_daemon.handlers.pre_tool_use.destructive_git import DestructiveGitHandler
 from claude_code_hooks_daemon.utils.git_repo import run_git, worktree_remove_argv
 from tests.support.scratch_tree import GitProject, build_git_project, commit_file, git
 
@@ -81,9 +83,20 @@ def _line(result: DisposeResult, entry_part: str) -> str:
     return next(line.text for line in result.lines if entry_part in line.entry)
 
 
+def guard_decision(project: Path, command: str) -> Decision:
+    """What the destructive_git handler decides for ``command`` run from ``project``."""
+    handler = DestructiveGitHandler()
+    hook_input = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(project)}
+    if not handler.matches(hook_input):
+        return Decision.ALLOW
+    return handler.handle(hook_input).decision
+
+
 def _plain_remove(gp: GitProject, worktree: Path) -> int:
-    """The no-force removal the guard allows: the guard's own blocker read, then git's."""
+    """The no-force removal the guard allows: the handler's own judgement, then git's."""
     assert worktree_blockers(worktree, ()) == ()
+    command = f"git worktree remove {worktree}"
+    assert guard_decision(gp.project, command) == Decision.ALLOW
     return run_git(gp.project, *worktree_remove_argv(worktree)).returncode
 
 
