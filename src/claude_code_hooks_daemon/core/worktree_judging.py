@@ -385,7 +385,15 @@ def worktree_summary_lines(
         count_verdicts(reading.verdicts, incomplete=reading.incomplete),
         reap_command=daemon_cli_command_for_docs("worktree-reap", "--reap"),
     )
-    if reading.remote_unread:
+    if reading.remote_unread and reading.incomplete:
+        # The listing runs inside this read's budget (git_deadline), so a read that ran
+        # out of time says nothing about the remote itself (#767).
+        lines.append(
+            f"Worktrees: remote unread (this read's {budget_seconds:g}s time budget ran out "
+            f"before `git ls-remote {config.remote}` answered, which says nothing about the "
+            "remote itself), so none is proven merged or removable."
+        )
+    elif reading.remote_unread:
         lines.append(
             f"Worktrees: remote unread (`git ls-remote {config.remote}` failed or timed out), "
             "so none is proven merged or removable."
