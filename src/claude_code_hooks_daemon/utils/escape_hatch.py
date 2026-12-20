@@ -21,6 +21,8 @@ from typing import Final
 _COMMENT_CLOSERS: Final[tuple[str, ...]] = ("-->", "*/")
 
 #: Placeholder reasons (compared after lower-casing and stripping punctuation).
+#: Entries of two characters or fewer are also refused by the length floor; they
+#: stay listed so ``is_short_reason`` still calls them placeholders.
 GENERIC_REASONS: Final[frozenset[str]] = frozenset(
     {
         "because",
@@ -62,14 +64,33 @@ def is_acceptable_reason(reason: str) -> bool:
         holds fewer than ``MIN_REASON_ALNUM`` letters or digits, or is one of
         the generic placeholders; True otherwise.
     """
+    stripped = _reason_text(reason)
+    if sum(char.isalnum() for char in stripped) < MIN_REASON_ALNUM:
+        return False
+    return stripped.lower() not in GENERIC_REASONS
+
+
+def is_short_reason(reason: str) -> bool:
+    """Whether ``reason`` is refused by the ``MIN_REASON_ALNUM`` floor alone.
+
+    True for a non-placeholder reason that holds some text but fewer than
+    ``MIN_REASON_ALNUM`` letters or digits (``x``, ``CI``). Callers for whom a
+    refusal would be a failure rather than a guard applying (a config load, an
+    ``except`` block) use it to report such a reason instead of raising on it.
+    """
+    stripped = _reason_text(reason)
+    if not stripped or stripped.lower() in GENERIC_REASONS:
+        return False
+    return sum(char.isalnum() for char in stripped) < MIN_REASON_ALNUM
+
+
+def _reason_text(reason: str) -> str:
+    """``reason`` without its trailing comment closer and edge punctuation."""
     text = reason.strip()
     for closer in _COMMENT_CLOSERS:
         if text.endswith(closer):
             text = text[: -len(closer)]
-    stripped = text.strip(_EDGE_PUNCTUATION)
-    if sum(char.isalnum() for char in stripped) < MIN_REASON_ALNUM:
-        return False
-    return stripped.lower() not in GENERIC_REASONS
+    return text.strip(_EDGE_PUNCTUATION)
 
 
 def in_command_hatch_pattern(marker: str) -> re.Pattern[str]:
