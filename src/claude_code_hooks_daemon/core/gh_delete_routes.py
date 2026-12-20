@@ -1765,7 +1765,7 @@ def _is_trigger_token(word: str) -> bool:
 
 
 _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
-    r"delete|refs/heads|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
+    r"delete|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
     r"|\balias\b|\brepo\W+sync\b"
     r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,][\"']?-\w*d"
     r"|\bapi\b[^|;&\n]*\s[\"']?\$[\w{(]"
@@ -1776,6 +1776,49 @@ _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
     r"|/branches/.*\b(?:post|patch)\b|\b(?:post|patch)\b.*/branches/",
     re.IGNORECASE | re.DOTALL,
 )
+
+
+#: A bare ``refs/heads`` word (a loop value, a query string; the ``git/refs`` endpoint is judged
+#: on its own in :data:`_COULD_CARRY_REF_DELETE`). It counts only with a writing option
+#: (:data:`_WRITING_OPTION`): a ``gh api`` call with no method, field or input is a GET, and a GET deletes nothing (#851).
+_REF_PATH: Final[re.Pattern[str]] = re.compile(r"refs/heads", re.IGNORECASE)
+_WRITING_OPTION: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w-])-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)", re.IGNORECASE
+)
+#: Redirect operators as the shell lexer gives them apart; the word after one is a file name.
+#: A here-string or heredoc is left out: its text is run by a shell it feeds.
+_REDIRECT_OPERATORS: Final[frozenset[str]] = frozenset({">", ">>", ">&", "<", "&>"})
+
+
+def _without_redirections(command: str) -> str:
+    """``command`` rebuilt from its words with each redirect operator and its target left out.
+
+    A redirect target is a file name, never an argument of ``gh``, so a ``$`` in it says
+    nothing about the method or endpoint. A command that cannot be split is returned as it is.
+    """
+    try:
+        words = _command_words(command)
+    except GhDeleteUnreadable:
+        return command
+    kept: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word in _REDIRECT_OPERATORS:
+            skip = True
+        else:
+            kept.append(word)
+    return " ".join(kept)
+
+
+def _could_carry_a_ref_delete(command: str) -> bool:
+    """Whether the text of an unreadable ``command`` could carry a remote ref delete."""
+    text = _without_redirections(command)
+    return bool(
+        _COULD_CARRY_REF_DELETE.search(text)
+        or (_REF_PATH.search(text) and _WRITING_OPTION.search(text))
+    )
 
 
 def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
@@ -1794,7 +1837,7 @@ def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
     except GhDeleteRecognised:
         return True
     except GhDeleteUnreadable:
-        return _COULD_CARRY_REF_DELETE.search(command) is not None
+        return _could_carry_a_ref_delete(command)
 
 
 def pull_request_head(
