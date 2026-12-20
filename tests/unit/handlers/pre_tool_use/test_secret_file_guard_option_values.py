@@ -488,6 +488,16 @@ class TestJqFilterIsNotAFile:
             f"echo {{}} | jq '.{_SUFFIX}s'",
             f"gh api x --jq '.{_SUFFIX}s[]'",
             f"gh api x --paginate -H 'a: b' -q '.{_SUFFIX}s[]'",
+            # GitHub #961: behind timeout, and with a pipe or interpolation in the program.
+            f"timeout 25 gh api orgs/o/actions/{_SUFFIX}s --jq '.{_SUFFIX}s[].name'",
+            f"timeout 25 gh api orgs/o/actions/{_SUFFIX}s -q '.{_SUFFIX}s[].name'",
+            f"gh api orgs/o/actions/{_SUFFIX}s --jq '.{_SUFFIX}s[] | .name'",
+            f"gh api orgs/o/actions/{_SUFFIX}s --jq '.{_SUFFIX}s[] | \"\\(.name)\"'",
+            f"timeout 25 gh api 'orgs/o/actions/{_SUFFIX}s' --jq "
+            f"'.{_SUFFIX}s[] | \"\\(.name) \\(.visibility)\"'",
+            f"timeout -k 5 --preserve-status 25s gh api x --jq '.{_SUFFIX}s[]'",
+            f"timeout --signal=TERM 1m jq '.{_SUFFIX}s[] | .name' sub/plain.txt",
+            f"jq '.{_SUFFIX}s[] | .name' sub/plain.txt",
         ],
     )
     def test_jq_program_allowed(self, project: Path, command: str) -> None:
@@ -542,6 +552,13 @@ class TestJqFilterIsNotAFile:
             f"gh pr list --json number --jq '.{_SUFFIX}s'",
             f"gh gist create -d -q {_PROTECTED} -f --json",
             f"gh api x --unknown-option --jq '.{_SUFFIX}s[]'",
+            # GitHub #961: a wrapper only clears a program it hands over unchanged.
+            f"timeout 25 gh api x --jq '.a' --input {_PROTECTED}",
+            f"timeout 25 jq '.a | .b' {_PROTECTED}",
+            f"timeout --unknown 25 gh api x --jq '.{_SUFFIX}s[]'",
+            f"timeout 25 bash -c 'gh api x' --jq '.{_SUFFIX}s[]'",
+            f"nice gh api x --jq '.{_SUFFIX}s[]'",
+            f"gh api x --jq '.a | \"{_PROTECTED}\" | modulemeta'",
             f"gh api x --jq '.{_SUFFIX}s[]' --unknown-option",
             f"gh api x -H -q {_PROTECTED}",
         ],

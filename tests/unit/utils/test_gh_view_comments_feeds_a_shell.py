@@ -1,0 +1,79 @@
+"""`feeds_a_shell`: does a command pipe text into a shell, or pass it by a here-string?
+
+The reading is a linear word scan. A regular expression with a repeated option group
+followed by an optional path prefix was flagged by code scanning as able to backtrack
+exponentially, so these rows pin the behaviour the scan has to keep.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from claude_code_hooks_daemon.utils.gh_view_comments import feeds_a_shell
+from tests.load_scaling import scaled_seconds
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'gh pr view 5' | bash",
+        "echo x |bash",
+        "echo x | sh",
+        "echo x | zsh -s",
+        "echo x | dash",
+        "echo x | ksh",
+        "echo x | fish",
+        "echo x | /bin/bash",
+        "echo x | /usr/local/bin/zsh",
+        "echo x | sudo bash",
+        "echo x | sudo -E -H bash",
+        "echo x | doas -n sh",
+        "echo x | sudo -n /bin/sh",
+        "echo x |\n bash",
+        "echo x || bash",
+        "echo x | sh;",
+        "bash <<< 'gh pr view 5'",
+        "cat <<<x",
+    ],
+)
+def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
+    assert feeds_a_shell(command) is True
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr view 5",
+        "echo x | grep bash",
+        "echo x | shellcheck -",
+        "echo x | bashful",
+        "echo x | sudoku",
+        "echo x | xbash",
+        "echo x | sudo -u root bash",
+        "echo 'a | b'",
+        "echo bash",
+        "echo x << EOF",
+        "echo x | tee /tmp/sh.log",
+        "",
+    ],
+)
+def test_other_commands_are_not(command: str) -> None:
+    assert feeds_a_shell(command) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "|sudo\t-" + "!\x00-" * 20000,
+        "|sudo " + "-x " * 20000 + "!",
+        "|sudo " + "-a/ " * 20000,
+        "| " + "a/" * 20000 + "x",
+        "|" * 20000,
+    ],
+)
+def test_long_adversarial_input_is_read_in_linear_time(command: str) -> None:
+    started = time.monotonic()
+    feeds_a_shell(command)
+    assert time.monotonic() - started < scaled_seconds(1.0)
