@@ -206,15 +206,42 @@ def late_echo_git_env(tmp_path: Path) -> dict[str, str]:
 class TestUntrustworthyCommonDir:
     """An answer that is not one absolute existing directory is never trusted silently."""
 
-    def test_old_git_echoing_the_option_stops_the_config_lookup(
+    def test_old_git_echoing_the_option_resolves_the_common_dir_the_plain_way(
         self, linked: Path, old_git_env: dict[str, str]
     ) -> None:
-        """git < 2.31 echoes the option back: the main checkout cannot be found, so stop."""
+        """git < 2.31 echoes the option back: plain --git-common-dir finds the main checkout."""
         result = _run(linked, "old-git", env=old_git_env)
 
+        assert result.returncode == 0, result.stderr
+        assert list((linked / "CLAUDE" / "Plan").glob("00209-old-git"))
+
+    def test_old_git_in_the_main_checkout_resolves_a_relative_answer(
+        self, primary: Path, old_git_env: dict[str, str]
+    ) -> None:
+        """The plain answer is ``.git`` there, relative to the checkout."""
+        result = _run(primary, "old-git-main", env=old_git_env)
+
+        assert result.returncode == 0, result.stderr
+        assert list((primary / "CLAUDE" / "Plan").glob("00209-old-git-main"))
+
+    def test_old_git_whose_plain_lookup_also_fails_stops(
+        self, linked: Path, tmp_path: Path, old_git_env: dict[str, str]
+    ) -> None:
+        """Only when the plain route fails too is the run refused."""
+        fake = tmp_path / "fakebin" / "git"
+        fake.write_text(
+            "#!/usr/bin/env bash\n"
+            'for arg in "$@"; do\n'
+            '    if [[ "$arg" == --git-common-dir ]]; then echo "fatal: no" >&2; exit 128; fi\n'
+            '    if [[ "$arg" == --path-format=* ]]; then echo "$arg"; exit 0; fi\n'
+            "done\n"
+            'exec "$(PATH="${PATH#*:}" command -v git)" "$@"\n'
+        )
+
+        result = _run(linked, "old-git-dead", env=old_git_env)
+
         assert result.returncode != 0
-        assert "not an absolute directory" in result.stderr
-        assert not list((linked / "CLAUDE" / "Plan").glob("00209-old-git"))
+        assert not list((linked / "CLAUDE" / "Plan").glob("00209-old-git-dead"))
 
     def test_untrustworthy_lock_lookup_falls_back_to_plan_dir_lock_with_a_warning(
         self, linked: Path, late_echo_git_env: dict[str, str]

@@ -131,7 +131,7 @@ def submodule_pair(tmp_path: Path) -> tuple[Path, Path]:
 
 @pytest.fixture
 def bare_linked(tmp_path: Path) -> Path:
-    """A linked worktree of a bare repository: common dir is not ``.git``, no core.worktree."""
+    """A linked worktree of a bare repository (no config of its own, no core.worktree)."""
     seed = tmp_path / "seed"
     seed.mkdir()
     _git(seed, "init", "--quiet")
@@ -150,15 +150,36 @@ def bare_linked(tmp_path: Path) -> Path:
     linked = tmp_path / "barelinked"
     _git(bare, "worktree", "add", "--quiet", str(linked), "-b", "side")
     _install_scaffolder(linked)
-    _write_config(linked, _HYBRID_CONFIG)
     return linked
+
+
+@pytest.fixture
+def separate_linked(tmp_path: Path) -> tuple[Path, Path]:
+    """A linked worktree of a ``--separate-git-dir`` checkout: returns (git dir, worktree)."""
+    repo = tmp_path / "work"
+    gitdir = tmp_path / "elsewhere"
+    repo.mkdir()
+    subprocess.run(
+        ["git", "init", "--quiet", "--separate-git-dir", str(gitdir), str(repo)],
+        check=True,
+        capture_output=True,
+        timeout=_SHELL_TIMEOUT,
+    )
+    _identify(repo)
+    (repo / "README").write_text("work\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "--quiet", "-m", "seed")
+    linked = tmp_path / "seplinked"
+    _git(repo, "worktree", "add", "--quiet", str(linked), "-b", "side")
+    _install_scaffolder(linked)
+    return gitdir, linked
 
 
 class TestNonDotGitCommonDir:
     def test_submodule_linked_worktree_reads_the_main_checkouts_config(
         self, submodule_pair: tuple[Path, Path]
     ) -> None:
-        main_sub, linked = submodule_pair
+        _main_sub, linked = submodule_pair
         assert _git(linked, "rev-parse", "--path-format=absolute", "--git-common-dir").endswith(
             "/.git/modules/sub"
         )
@@ -168,18 +189,6 @@ class TestNonDotGitCommonDir:
         # The main checkout asks for the plans branch; the linked one has no config.
         assert result.returncode != 0
         assert _HYBRID_MARKER in result.stderr
-        assert main_sub.is_dir()
-
-    def test_bare_repo_linked_worktree_dies_naming_the_common_dir(
-        self, bare_linked: Path
-    ) -> None:
-        result = _run(bare_linked)
-
-        assert result.returncode != 0
-        assert "bare.git" in result.stderr
-        assert "common git dir" in result.stderr
-        assert _HYBRID_MARKER not in result.stderr
-        assert not list((bare_linked / "CLAUDE" / "Plan").glob("00*-fallback-check"))
 
     def test_separate_git_dir_checkout_is_its_own_main_checkout(self, tmp_path: Path) -> None:
         """Control: git dir equals common dir, so the directory given is the main checkout."""
@@ -200,6 +209,77 @@ class TestNonDotGitCommonDir:
 
         assert result.returncode != 0
         assert _HYBRID_MARKER in result.stderr
+
+
+_NO_MAIN_WARNING = "no main checkout"
+
+
+class TestUnmappableCommonDirWarnsAndUsesTheWorktreeConfig:
+    """No SILENT fallback, but no fail-closed either: warn, then read the worktree's config."""
+
+    def test_bare_repo_tree_mode_succeeds_with_a_warning(self, bare_linked: Path) -> None:
+        result = _run(bare_linked)
+
+        assert result.returncode == 0, result.stderr
+        assert _NO_MAIN_WARNING in result.stderr
+        assert "bare.git" in result.stderr
+        assert list((bare_linked / "CLAUDE" / "Plan").glob("00*-fallback-check"))
+
+    def test_bare_repo_hybrid_config_in_the_worktree_decides(self, bare_linked: Path) -> None:
+        _write_config(bare_linked, _HYBRID_CONFIG)
+
+        result = _run(bare_linked)
+
+        assert _NO_MAIN_WARNING in result.stderr
+        assert result.returncode != 0
+        assert _HYBRID_MARKER in result.stderr
+
+    def test_separate_git_dir_worktree_tree_mode_succeeds_with_a_warning(
+        self, separate_linked: tuple[Path, Path]
+    ) -> None:
+        gitdir, linked = separate_linked
+
+        result = _run(linked)
+
+        assert result.returncode == 0, result.stderr
+        assert _NO_MAIN_WARNING in result.stderr
+        assert str(gitdir) in result.stderr
+        assert list((linked / "CLAUDE" / "Plan").glob("00*-fallback-check"))
+
+    def test_relative_core_worktree_is_resolved_against_the_common_dir(
+        self, tmp_path: Path, separate_linked: tuple[Path, Path]
+    ) -> None:
+        gitdir, linked = separate_linked
+        main = tmp_path / "work"
+        _write_config(main, _HYBRID_CONFIG)
+        _git(gitdir, "config", "--file", str(gitdir / "config"), "core.worktree", "../work")
+
+        result = _run(linked)
+
+        assert _NO_MAIN_WARNING not in result.stderr
+        assert result.returncode != 0
+        assert _HYBRID_MARKER in result.stderr
+
+    def test_core_worktree_that_is_not_a_directory_warns_and_falls_back(
+        self, tmp_path: Path, separate_linked: tuple[Path, Path]
+    ) -> None:
+        gitdir, linked = separate_linked
+        _git(gitdir, "config", "--file", str(gitdir / "config"), "core.worktree", "../missing")
+
+        result = _run(linked)
+
+        assert result.returncode == 0, result.stderr
+        assert "not a directory" in result.stderr
+        assert "missing" in result.stderr
+        assert list((linked / "CLAUDE" / "Plan").glob("00*-fallback-check"))
+
+    def test_unreadable_common_config_warns(self, bare_linked: Path, tmp_path: Path) -> None:
+        config = tmp_path / "bare.git" / "config"
+        config.write_text("[core\n")
+
+        result = _run(bare_linked)
+
+        assert "could not read" in result.stderr
 
 
 class TestScaffoldLockFallbackIsNamed:
