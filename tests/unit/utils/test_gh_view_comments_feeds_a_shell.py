@@ -32,7 +32,7 @@ from tests.load_scaling import scaled_seconds
         "echo x | doas -n sh",
         "echo x | sudo -n /bin/sh",
         "echo x |\n bash",
-        "echo x || bash",
+        "echo x |& bash",
         "echo x | sh;",
         "bash <<< 'gh pr view 5'",
         "bash -s <<< 'gh pr view 5'",
@@ -51,13 +51,18 @@ from tests.load_scaling import scaled_seconds
         "setsid bash <<< 'gh issue view 12'",
         "chroot / bash <<< 'gh issue view 12'",
         "busybox sh <<< 'gh issue view 12'",
-        "sudo -u root cat <<< 'x'",
         # Second review of #1013: git and gh run shell aliases with stdin inherited, and
         # sort can spill through a compress program, so none of them reads as data.
         "git -c alias.r='!sh' r <<< 'gh issue view 12'",
         "gh myshellalias <<< 'gh issue view 12'",
         "GH_PAGER=cat gh issue comment 5 --body-file - <<< 'see gh issue view 5'",
         "sort --compress-program=sh <<< 'gh issue view 12'",
+        # Review of #974: a pipe stage, like a here-string, is data only for a listed
+        # reader. A program the list does not name counts as running its input.
+        "echo x | shellcheck -",
+        "echo x | bashful",
+        "echo x | sudoku",
+        "echo x | xbash",
     ],
 )
 def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
@@ -69,11 +74,12 @@ def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
     [
         "gh pr view 5",
         "echo x | grep bash",
-        "echo x | shellcheck -",
-        "echo x | bashful",
-        "echo x | sudoku",
-        "echo x | xbash",
         "echo 'a | b'",
+        # #974: `||` runs its right side on failure and pipes nothing into it, and `>|`
+        # is a clobbering redirect; neither starts a pipe stage.
+        "echo x || bash",
+        "gh issue list --search 'gh issue view 5' || echo failed",
+        "echo x >| out.txt",
         "echo bash",
         "echo x << EOF",
         "echo x | tee /tmp/sh.log",
@@ -87,6 +93,9 @@ def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
         "echo a && teamchat say --to b <<< 'gh pr view 5'",
         "/usr/bin/cat <<< 'gh pr view 5'",
         "sudo cat <<< 'gh pr view 5'",
+        # #974: the receiver is read past each wrapper's own flag grammar, so `-u` takes
+        # its value and the receiver is `cat`.
+        "sudo -u root cat <<< 'x'",
         "jq -r . <<< '{}'",
     ],
 )

@@ -36,6 +36,21 @@ WRAPPED_SHELLS = [
     "sudo env bash",
     "nice timeout 5 /bin/sh",
     "FOO=1 bash",
+    # Review of #974: runners no wrapper table lists. The program a stage reaches must be
+    # a known data reader, or the stage runs its input (as #1013 made the here-string).
+    "time sh",
+    "setsid sh",
+    "busybox sh",
+    "chrt -f 10 sh",
+    "taskset 1 sh",
+    "strace sh",
+    "unshare sh",
+    "flock /tmp/l sh",
+    "runuser -u root -- sh",
+    "su -c sh",
+    "xargs sh",
+    "sudo -h host bash",
+    "'bash'",
 ]
 
 DATA_STAGES = [
@@ -44,6 +59,8 @@ DATA_STAGES = [
     "env LC_ALL=C grep view",
     "timeout 5 jq .",
     "nice wc -l",
+    "/usr/bin/tee out.txt",
+    "'grep' view",
 ]
 
 
@@ -71,6 +88,41 @@ def test_a_wrapped_program_that_is_not_a_shell_reads_data(stage: str) -> None:
     assert not GhIssueCommentsHandler().matches(_event(f"echo 'gh issue view 5' | {stage}"))
 
 
-def test_a_wrapper_that_wraps_nothing_is_not_a_shell() -> None:
-    assert not feeds_a_shell("echo 'gh issue view 5' | env")
-    assert not feeds_a_shell("echo 'gh issue view 5' | sudo -u root")
+def test_a_wrapper_that_wraps_nothing_runs_its_input() -> None:
+    # `env` alone prints the environment and `sudo -u root` alone is a usage error; neither
+    # reads stdin as data the way a listed reader does, so neither is excused.
+    assert feeds_a_shell("echo 'gh issue view 5' | env")
+    assert feeds_a_shell("echo 'gh issue view 5' | sudo -u root")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'a | b'",
+        "gh issue list --search 'gh issue view 5 | b'",
+        'echo "gh issue view 5 | b"',
+        "echo 'gh issue view 5' | grep 'x | y'",
+    ],
+)
+def test_a_pipe_inside_quotes_is_not_a_stage(command: str) -> None:
+    assert not feeds_a_shell(command)
+
+
+def test_a_quoted_search_mentioning_a_pipe_is_still_text() -> None:
+    command = "gh issue list --search 'gh issue view 5 | b'"
+    assert not GhIssueCommentsHandler().matches(_event(command))
+
+
+@pytest.mark.parametrize(
+    ("command", "runs"),
+    [
+        ("env FOO=1 cat <<< 'gh issue view 5'", False),
+        ("timeout 5 grep x <<< 'gh issue view 5'", False),
+        ("nice bash <<< 'gh issue view 5'", True),
+        ("time sh <<< 'gh issue view 5'", True),
+    ],
+)
+def test_the_here_string_reads_its_receiver_past_the_same_wrappers(
+    command: str, runs: bool
+) -> None:
+    assert feeds_a_shell(command) is runs
