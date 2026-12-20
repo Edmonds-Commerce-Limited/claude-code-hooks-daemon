@@ -30,6 +30,7 @@ from claude_code_hooks_daemon.utils.command_evasion import (
     GIT_GLOBAL_OPTIONS_TAKING_SEPARATE_VALUE,
     strip_reserved_word_prefix,
 )
+from claude_code_hooks_daemon.utils.heredoc_operators import substitution_end
 from claude_code_hooks_daemon.utils.shell_expansion import (
     TooManyToEnumerateError,
     shell_word_spellings,
@@ -378,7 +379,7 @@ def simple_commands(command: str, *, known_verbs: frozenset[str]) -> list[Simple
         is not returned. A quoted-delimiter heredoc body fed to a data sink is
         data, not commands; one fed to a shell is read as commands.
     """
-    text = strip_quoted_heredoc_bodies(command)
+    text = lift_substitutions(strip_quoted_heredoc_bodies(command))
     known = known_variables(command)
     found: list[SimpleCommand] = []
     segments = [
@@ -405,6 +406,68 @@ def simple_commands(command: str, *, known_verbs: frozenset[str]) -> list[Simple
             )
         )
     return found
+
+
+#: Stands for a closed command substitution once its body is lifted out: one
+#: opaque word that names nothing.
+_SUBSTITUTION_WORD: Final[str] = "__substitution__"
+#: Bounds how many substitutions are lifted, so the work stays linear.
+_MAX_LIFTED_SUBSTITUTIONS: Final[int] = 256
+
+
+def lift_substitutions(text: str) -> str:
+    """``text`` with each closed ``$(...)`` and backtick pair made one opaque word.
+
+    Splitting at the parentheses would cut ``rm $(echo x) kit/file`` into
+    ``rm $``, ``echo x`` and a command named ``kit/file``, so the operand after
+    the substitution was never judged as one (#982). The outer command keeps its
+    words, and each body follows on a line of its own, so it is read as commands
+    too. A substitution whose end cannot be found is left as written.
+    """
+    bodies: list[str] = []
+    outer: list[str] = []
+    index = copied = 0
+    quote = ""
+    length = len(text)
+    while index < length and len(bodies) < _MAX_LIFTED_SUBSTITUTIONS:
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if char in "'\"" and quote in ("", char):
+            quote = "" if quote else char
+        elif quote != "'" and char == "$" and text.startswith("(", index + 1):
+            end = None if text.startswith("(", index + 2) else substitution_end(text, index + 1)
+            if end is not None:
+                outer.extend((text[copied:index], _SUBSTITUTION_WORD))
+                bodies.append(text[index + 2 : end - 1])
+                index = copied = end
+                continue
+        elif quote != "'" and char == "`":
+            end = _closing_backtick(text, index)
+            if end is not None:
+                outer.extend((text[copied:index], _SUBSTITUTION_WORD))
+                bodies.append(text[index + 1 : end])
+                index = copied = end + 1
+                continue
+        index += 1
+    if not bodies:
+        return text
+    outer.append(text[copied:])
+    return "\n".join(["".join(outer), *(lift_substitutions(body) for body in bodies)])
+
+
+def _closing_backtick(text: str, start: int) -> int | None:
+    """Where the backtick that closes the one at ``start`` is, else None."""
+    index = start + 1
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+        elif text[index] == "`":
+            return index
+        else:
+            index += 1
+    return None
 
 
 def _substituted(word: str, known: dict[str, str]) -> str:
