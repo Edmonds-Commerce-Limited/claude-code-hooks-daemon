@@ -1716,6 +1716,15 @@ def _remote_only_clause(groups: Sequence[_Work], config: BranchesConfig) -> str 
     )
 
 
+def open_pool_over_cap(config: BranchesConfig, open_count: int) -> bool:
+    """Whether the open pool is past its cap: the condition for a merged-pool refusal.
+
+    The merged pool refuses creation only while this holds (Plan 00656 R3); the creation
+    report and the stop-hook ladder both ask it, so they never disagree (GitHub #1003).
+    """
+    return config.wip.mode != "off" and open_count > config.effective_wip_cap()
+
+
 def creation_report(
     repo: Path,
     config: BranchesConfig,
@@ -1801,7 +1810,7 @@ def creation_report(
     # An unreadable ledger leaves the held count unknown: creation fails CLOSED on it.
     ledger_blind = config.wip.mode != "off" and ledger.unreadable
     over_cap = config.wip.mode != "off" and open_count >= config.effective_wip_cap()
-    open_over_cap = config.wip.mode != "off" and open_count > config.effective_wip_cap()
+    open_over_cap = open_pool_over_cap(config, open_count)
     duplicates = (
         _duplicates(new_name, all_groups, config.remote)
         if new_name and config.duplicates.mode == "warn"
