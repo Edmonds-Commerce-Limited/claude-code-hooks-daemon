@@ -17,7 +17,11 @@ from __future__ import annotations
 import re
 
 from claude_code_hooks_daemon.utils.command_position import command_position_code_segments
-from claude_code_hooks_daemon.utils.shell_segmentation import resolve_shell_word, shell_word_spans
+from claude_code_hooks_daemon.utils.shell_segmentation import (
+    peel_command_wrappers,
+    resolve_shell_word,
+    shell_word_spans,
+)
 
 _COMMENTS_FLAG = "--comments"
 _COMMENTS_SHORT_FLAG = "-c"
@@ -166,24 +170,41 @@ def feeds_a_shell(command: str) -> bool:
     """Whether ``command`` feeds text to a shell on stdin (`... | bash`) or by a here-string.
 
     Such a command runs a quoted `gh ...` it carries, so no quoted mention in it is read
-    as text. After each `|` the first word is the program, past a `sudo`/`doas` and its
-    leading option words; it names a shell when the word, or a component of its path,
-    starts with a shell name. One pass over the words, so the time is linear.
+    as text. After each `|` the program is the first word past the stage's `NAME=value`
+    words and its command wrappers (`sudo -u root`, `env`, `nice`, `timeout 5`, ...,
+    read with each wrapper's own flag grammar, #974); it names a shell when the word, or
+    a component of its path, starts with a shell name.
     """
     if _HERE_STRING in command and _here_string_feeds_a_shell(command):
         return True
     for piece in command.split(_PIPE)[1:]:
         words = piece.split()
-        at = 0
-        if words and words[0] in _ELEVATORS:
-            at = 1
-            while at < len(words) and words[at].startswith(_OPTION_PREFIX) and len(words[at]) > 1:
-                at += 1
+        at = _wrapped_program_index(words)
         if at < len(words) and any(
             _SHELL_NAME_START.match(part) for part in words[at].split(_PATH_SEPARATOR)
         ):
             return True
     return False
+
+
+def _wrapped_program_index(words: list[str]) -> int:
+    """The index of the program a pipe stage runs, past assignments and wrappers.
+
+    `env FOO=1 sh` puts an assignment between a wrapper and the program, and
+    :func:`peel_command_wrappers` leaves assignments to its caller, so the two are
+    skipped in turn until neither moves. Each round consumes at least one word, so
+    the time is linear in the words.
+    """
+    at = 0
+    while at < len(words):
+        start = at
+        while at < len(words) and _ASSIGNMENT.match(words[at]):
+            at += 1
+        _, peeled = peel_command_wrappers(words[at:])
+        at += peeled
+        if at == start:
+            break
+    return at
 
 
 def _here_string_feeds_a_shell(command: str) -> bool:

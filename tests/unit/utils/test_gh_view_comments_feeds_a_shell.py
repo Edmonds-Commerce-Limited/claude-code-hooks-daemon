@@ -73,7 +73,6 @@ def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
         "echo x | bashful",
         "echo x | sudoku",
         "echo x | xbash",
-        "echo x | sudo -u root bash",
         "echo 'a | b'",
         "echo bash",
         "echo x << EOF",
