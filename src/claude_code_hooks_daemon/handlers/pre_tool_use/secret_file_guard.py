@@ -90,12 +90,12 @@ from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
-from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
     evaluation_deadline,
     evaluation_deadline_passed,
 )
+from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
@@ -2063,7 +2063,10 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if index is None:
             return None
         try:
-            found = lexical_reach_from(command, cwd, index, is_exempt=self._is_encrypted)
+            # As this guard's own search_reads call, which reads no script run's operands.
+            found = lexical_reach_from(
+                command, cwd, index, program_operands=False, is_exempt=self._is_encrypted
+            )
             return None if found is None else (found.pattern, found.root, _SEARCH_ROUTE)
         except Exception as exc:
             log_and_continue(

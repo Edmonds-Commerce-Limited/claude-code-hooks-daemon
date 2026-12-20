@@ -94,7 +94,7 @@ def _spent_decision(root: Path, command: str) -> Decision:
 
 @pytest.mark.parametrize(
     "command",
-    ["grep -r DUMMY keys", "grep -r DUMMY .", "rg DUMMY", "cat keys/*", "bash run.sh keys"],
+    ["grep -r DUMMY keys", "grep -r DUMMY .", "rg DUMMY", "cat keys/*", "tar -cf o.tar keys"],
 )
 def test_a_reach_the_index_knows_is_denied_under_a_spent_deadline(
     spent: Path, command: str
@@ -112,7 +112,16 @@ def test_a_directory_with_no_protected_file_is_allowed_under_a_spent_deadline(
 
 @pytest.mark.parametrize(
     "command",
-    ["python3 -m pytest keys", "python3 -c 'print(1)' keys", "(grep -r x sub)", "cd - && grep -r x ."],
+    [
+        "python3 -m pytest keys",
+        "python3 -c 'print(1)' keys",
+        # This guard's full evaluation reads no script run's operands (#994 third pass).
+        "bash run.sh keys",
+        "./run.sh keys",
+        "find keys",
+        "(grep -r x sub)",
+        "cd - && grep -r x .",
+    ],
 )
 def test_the_give_up_recheck_never_denies_what_the_full_evaluation_allows(
     spent: Path, command: str

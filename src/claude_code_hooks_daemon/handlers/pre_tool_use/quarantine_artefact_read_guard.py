@@ -393,7 +393,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         raw_cwd = hook_input.get(HookInputField.CWD)
         cwd = raw_cwd if isinstance(raw_cwd, str) else None
         try:
-            return lexical_reach(command, cwd, index)
+            # As this guard's own search_reads call: a script run's operands are reads (#911).
+            return lexical_reach(command, cwd, index, program_operands=True)
         except Exception as exc:
             log_and_continue(
                 logger,

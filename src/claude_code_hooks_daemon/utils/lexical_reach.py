@@ -10,14 +10,17 @@ Only a command that reads its operands is judged, and only the way it reads them
 - a file reader (``cat``, ``head`` and kin) reads each file or glob it names, and
   reads nothing from a directory;
 - a searcher (``grep`` and kin) reads the files after its pattern, and a directory
-  only when it recurses; ``rg`` and ``find`` always recurse, from the working
-  directory when given no path;
+  only when it recurses; ``rg`` always recurses, from the working directory when
+  given no path;
 - an archiver or copier reads a directory when it recurses (``tar`` always);
-- a script or program run reads every operand, a directory included (GitHub #911).
+- a script or program run reads every operand, a directory included (GitHub #911),
+  only for a guard whose full evaluation reads them (``program_operands``).
 
-Anything else (``git``, ``ls``, ``mv``) is not judged here. A word holding an expansion
-cannot be placed and is skipped, and so is a word whose real path leaves the project:
-the index never listed what lies there, so it is an unknown, which warns.
+Anything else (``git``, ``ls``, ``mv``, ``find``, which lists names) is not judged
+here. A word holding an expansion cannot be placed and is skipped, and so is a word
+whose real path leaves the project: the index never listed what lies there, so it is
+an unknown, which warns. The rule this module keeps: it never denies what the guard's
+full evaluation allows (pinned by ``test_budget_stop_never_stricter_994``).
 """
 
 from __future__ import annotations
@@ -51,20 +54,36 @@ _ARCHIVE_FLAG: Final[re.Pattern[str]] = re.compile(r"^(?:-[A-Za-z]*a[A-Za-z]*|--
 _OPTION_PREFIX: Final[str] = "-"
 _PATH_SEPARATOR: Final[str] = "/"
 _CHANGE_DIRECTORY: Final[str] = "cd"
-_FIND: Final[str] = "find"
-_FIND_EXPRESSION_START: Final[frozenset[str]] = frozenset({"!", "("})
 
 #: Read each file named; a directory yields nothing.
 _FILE_READERS: Final[frozenset[str]] = frozenset(
     {
-        "cat", "tac", "head", "tail", "less", "more", "nl", "strings", "xxd", "hexdump",
-        "od", "awk", "sort", "wc", "cut", "cmp", "base64", "md5sum", "sha1sum", "sha256sum",
+        "cat",
+        "tac",
+        "head",
+        "tail",
+        "less",
+        "more",
+        "nl",
+        "strings",
+        "xxd",
+        "hexdump",
+        "od",
+        "awk",
+        "sort",
+        "wc",
+        "cut",
+        "cmp",
+        "base64",
+        "md5sum",
+        "sha1sum",
+        "sha256sum",
     }
 )
 #: Their first operand is a pattern, not a path.
 _SEARCHERS: Final[frozenset[str]] = frozenset({"grep", "egrep", "fgrep", "rg"})
 #: Recurse with no flag; with no path operand they read the working directory.
-_ALWAYS_RECURSIVE: Final[frozenset[str]] = frozenset({"rg", _FIND})
+_ALWAYS_RECURSIVE: Final[frozenset[str]] = frozenset({"rg"})
 #: Read a directory when they recurse; ``tar`` always does.
 _TREE_COPIERS: Final[frozenset[str]] = frozenset({"zip", "cp", "rsync", "diff", "scp"})
 _ALWAYS_TREE: Final[frozenset[str]] = frozenset({"tar"})
@@ -148,13 +167,6 @@ def _reads(verb: str, operands: list[str]) -> _Reads | None:
     """How ``verb`` reads ``operands``, or None when it is not a reader judged here."""
     recursive = any(_RECURSIVE_FLAG.match(word) for word in operands)
     positional = tuple(word for word in operands if not word.startswith(_OPTION_PREFIX))
-    if verb == _FIND:
-        leading: list[str] = []
-        for word in operands:
-            if word.startswith(_OPTION_PREFIX) or word in _FIND_EXPRESSION_START:
-                break
-            leading.append(word)
-        return _Reads(tuple(leading), directories=True, working_directory=True)
     if verb in _SEARCHERS:
         searches = verb in _ALWAYS_RECURSIVE or recursive
         return _Reads(positional[1:], directories=searches, working_directory=searches)
@@ -187,7 +199,11 @@ def _stays_in(path: str, index: ProtectedFileIndex) -> bool:
 
 
 def _glob_reach(
-    word: str, cwd: str | None, reads: _Reads, index: ProtectedFileIndex, is_exempt: ExemptHook | None
+    word: str,
+    cwd: str | None,
+    reads: _Reads,
+    index: ProtectedFileIndex,
+    is_exempt: ExemptHook | None,
 ) -> Reach | None:
     relative = not os.path.isabs(word)
     if relative and cwd is None:
@@ -215,7 +231,11 @@ def _glob_reach(
 
 
 def _word_reach(
-    word: str, cwd: str | None, reads: _Reads, index: ProtectedFileIndex, is_exempt: ExemptHook | None
+    word: str,
+    cwd: str | None,
+    reads: _Reads,
+    index: ProtectedFileIndex,
+    is_exempt: ExemptHook | None,
 ) -> Reach | None:
     """What one read operand reaches, else None."""
     if any(character in word for character in _GLOB_CHARACTERS):
@@ -230,14 +250,21 @@ def _word_reach(
 
 
 def _segment_reach(
-    segment: str, cwd: str | None, index: ProtectedFileIndex, is_exempt: ExemptHook | None
+    segment: str,
+    cwd: str | None,
+    index: ProtectedFileIndex,
+    is_exempt: ExemptHook | None,
+    program_operands: bool,
 ) -> tuple[Reach | None, str | None]:
     """``(reach, cwd after this segment)``."""
     try:
         words = _unwrapped(shlex.split(segment))
     except ValueError as exc:
         log_and_continue(
-            logger, exc, reason="a segment that cannot be split is left to the advisory", level=logging.DEBUG
+            logger,
+            exc,
+            reason="a segment that cannot be split is left to the advisory",
+            level=logging.DEBUG,
         )
         return None, cwd
     if not words:
@@ -248,13 +275,15 @@ def _segment_reach(
         target = operands[0] if len(operands) == 1 else None
         placeable = target is not None and target != _PREVIOUS_DIRECTORY and _placeable(target)
         return None, _place(target, cwd) if placeable and target is not None else None
-    # The full evaluation's own rule for a script run (#911): a module run or an inline
-    # body is not one, so the give-up re-check never denies what that evaluation allows.
-    reads = (
-        _Reads(tuple(w for w in operands if not w.startswith(_OPTION_PREFIX)), True, False)
-        if runs_a_program(words)
-        else _reads(verb, operands)
-    )
+    # The full evaluation's own rule for a script run (#911), and only for a guard whose
+    # full evaluation reads a run's operands: never stricter than that evaluation.
+    if runs_a_program(words):
+        if not program_operands:
+            return None, cwd
+        positional = tuple(word for word in operands if not word.startswith(_OPTION_PREFIX))
+        reads: _Reads | None = _Reads(positional, directories=True, working_directory=False)
+    else:
+        reads = _reads(verb, operands)
     if reads is None:
         return None, cwd
     candidates = [word for word in reads.paths if _placeable(word)]
@@ -265,7 +294,10 @@ def _segment_reach(
             found = _word_reach(word, cwd, reads, index, is_exempt)
         except ResolutionFailedError as exc:
             log_and_continue(
-                logger, exc, reason="an operand the index cannot judge is left to the advisory", level=logging.DEBUG
+                logger,
+                exc,
+                reason="an operand the index cannot judge is left to the advisory",
+                level=logging.DEBUG,
             )
             continue
         if found is not None:
@@ -278,16 +310,19 @@ def lexical_reach_from(
     cwd: str | None,
     index: ProtectedFileIndex,
     *,
+    program_operands: bool,
     is_exempt: ExemptHook | None = None,
 ) -> Reach | None:
     """What a placed read operand of ``command`` reaches in ``index``, and from where, else None.
 
-    ``is_exempt`` skips a file found under a directory that the caller confirmed safe
-    (encrypted at rest). A glob matching such a file by name is still reported.
+    ``program_operands`` mirrors the guard's own ``search_reads`` call: a script run's
+    operands are judged only where its full evaluation judges them. ``is_exempt`` skips
+    a file found under a directory that the caller confirmed safe (encrypted at rest).
+    A glob matching such a file by name is still reported.
     """
     current = cwd
     for segment in _segments(command):
-        found, current = _segment_reach(segment, current, index, is_exempt)
+        found, current = _segment_reach(segment, current, index, is_exempt, program_operands)
         if found is not None:
             return found
     return None
@@ -298,8 +333,11 @@ def lexical_reach(
     cwd: str | None,
     index: ProtectedFileIndex,
     *,
+    program_operands: bool,
     is_exempt: ExemptHook | None = None,
 ) -> str | None:
     """The protected glob a placed read operand of ``command`` reaches in ``index``, else None."""
-    found = lexical_reach_from(command, cwd, index, is_exempt=is_exempt)
+    found = lexical_reach_from(
+        command, cwd, index, program_operands=program_operands, is_exempt=is_exempt
+    )
     return None if found is None else found.pattern
