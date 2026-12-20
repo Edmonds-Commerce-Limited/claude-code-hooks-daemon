@@ -1,7 +1,8 @@
 # Added at the v3.80.10 release documentation review (Step 7): issues #938,
 # #952 and #958 made the secret guard warn on Bash reads a budget stop could
-# not judge, #817 let a branch's own remote copy prove a local delete, and
-# #968 made a failed relay step fail provision.
+# not judge, #817 let a branch's own remote copy prove a local delete,
+# #968 made a failed relay step fail provision, and #988 made the quarantine
+# guard warn on a program operand only the shell can place.
 version: "3.80.10"
 
 truth_changes:
@@ -39,3 +40,15 @@ truth_changes:
       `provision.sh` exits 4 when the relay step fails (the daemon sync is
       kept and the daemon still starts), prints the step's output, and a
       rerun at the same version retries a missing, defective or stale relay.
+  - topic: blocking-handlers
+    id: quarantine-guard-unplaced-program-operand
+    was: >
+      `quarantine_artefact_read_guard` denies a script or program run whose
+      operand or redirect target holds a shell expansion, even with no
+      quarantined artefact anywhere.
+    now: >
+      An output redirect target is not judged, and a program operand only the
+      running shell can place is allowed with the guard's could-not-fully-judge
+      advisory naming it. A placed operand that reaches an artefact still
+      denies, and an extended glob, a bare dot glob, a rebound tilde, a
+      `/proc/self` or `/dev/fd` view and the search deadline still fail closed.
