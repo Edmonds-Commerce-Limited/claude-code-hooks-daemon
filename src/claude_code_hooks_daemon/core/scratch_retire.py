@@ -360,6 +360,7 @@ def retire_entries(
             store_checkout=store_checkout or repo,
             classify_young_repos=True,
             retiring=True,
+            priority_session=session.name,
             proc_root=proc_root,
             own_pid=own_pid,
         )

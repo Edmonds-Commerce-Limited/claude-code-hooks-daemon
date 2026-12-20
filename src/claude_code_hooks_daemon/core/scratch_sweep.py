@@ -372,6 +372,8 @@ def run_sweep(
     resume_from: str | None = None,
     progress: SweepProgressFn | None = None,
     ignore_pids: frozenset[int] = frozenset(),
+    priority_session: str | None = None,
+    priority_budget: Callable[[], WalkBudget] | None = None,
 ) -> SweepReport:
     """Judge every entry of a resolved sweep root; read only.
 
@@ -403,7 +405,25 @@ def run_sweep(
     run (``SweepReport.resume_from``); rows are reported in name order either
     way. ``progress`` is called as ``(root, done, total)`` before the first
     entry of the root and after each one.
+
+    ``priority_session`` names one top-level entry (the caller's session
+    directory) that is walked first, in place of ``resume_from``, and on budgets
+    of its own: ``priority_budget`` makes a fresh :class:`WalkBudget` for its row
+    and another for its walk as a session directory, each with a fresh
+    :class:`HashBudget`, so sibling sessions spending the shared budget cannot
+    leave it unjudged (GitHub #975). References and dependencies still come
+    from the whole root, so while a sibling is not walked to the end, a session
+    holding git data still has its actionable children held (issue #608), and a
+    session whose own row was cut short passes that hold to its git-holding
+    children. The worst case spends the shared budget plus two fresh pairs (about
+    three times one budget) and walks the session twice. Only ``scratch retire``
+    sets it.
+
+    Raises:
+        ValueError: only one of ``priority_session`` and ``priority_budget`` is given.
     """
+    if (priority_session is None) != (priority_budget is None):
+        raise ValueError("priority_session and priority_budget are given together or not at all")
     return _run(
         sweep_root,
         _Context(
@@ -419,6 +439,8 @@ def run_sweep(
             evacuating,
             progress,
             ignore_pids,
+            priority_session,
+            priority_budget,
         ),
         hash_budget or HashBudget(),
         None,
@@ -442,6 +464,17 @@ class _Context:
     evacuating: bool = False
     progress: SweepProgressFn | None = None
     ignore_pids: frozenset[int] = frozenset()
+    #: The top-level entry walked first and on budgets of its own (see run_sweep).
+    priority: str | None = None
+    priority_budget: Callable[[], WalkBudget] | None = None
+
+    def own_budgets(
+        self, name: str, container: _Container | None
+    ) -> tuple[WalkBudget, HashBudget] | None:
+        """Fresh budgets when ``name`` is the priority entry of the top-level root, else None."""
+        if container is not None or name != self.priority or self.priority_budget is None:
+            return None
+        return self.priority_budget(), HashBudget()
 
 
 #: ``(root, entries judged, entries in all)``: see :class:`~.scratch_progress.SweepProgress`.
@@ -454,8 +487,13 @@ def _run(
     hashing: HashBudget,
     container: _Container | None,
     resume_from: str | None = None,
+    inherited: str = "",
 ) -> SweepReport:
-    """One root's report; ``container`` is set when the root is a session directory."""
+    """One root's report; ``container`` is set when the root is a session directory.
+
+    ``inherited`` is the root above's deferral, passed to a session directory whose own
+    row was not walked to the end (see :func:`_with_dependencies`).
+    """
     config, now, budget, inputs = ctx.config, ctx.now, ctx.budget, ctx.inputs
     project_root, project_git, scandir = ctx.project_root, ctx.project_git, ctx.scandir
     root = sweep_root.path
@@ -499,43 +537,53 @@ def _run(
     births = _entry_births(root, names, notes)
     # Only the top-level root reports progress: a line per session directory is noise.
     progress = ctx.progress if container is None else None
-    order = rotate(names, resume_from if container is None else None)
+    start = resume_from
+    if container is None and ctx.priority in names:
+        start = ctx.priority
+    order = rotate(names, start if container is None else None)
     if progress is not None:
         progress(str(root), 0, len(order))
     judged_by_name: dict[str, tuple[EntryRow, _Pointers]] = {}
     next_start: str | None = None
     for index, name in enumerate(order):
         already_spent = bool(budget.spent_reason)
+        own = ctx.own_budgets(name, container)
+        entry_budget, entry_hashing = own if own is not None else (budget, hashing)
         judged_by_name[name] = _judge_entry(
             root,
             resolved_root,
             relative_root,
             name,
             _clock(name, ttl_hours, config.max_lifetime_hours, now, container, births[name]),
-            budget,
+            entry_budget,
             inputs,
             scandir,
             _EntryGit(
                 project_git,
                 None if tracked is None else tracked.get(name, ()),
-                hashing,
+                entry_hashing,
                 references.for_entry(name),
                 ctx.classify_young_repos,
             ),
             filing,
         )
-        if not already_spent and budget.spent_reason and index + 1 < len(order):
+        if own is None and not already_spent and budget.spent_reason and index + 1 < len(order):
             # The entry that spent the budget is retried only once the walk wraps
             # round, so one entry too large for a run cannot stall the cursor.
             next_start = order[index + 1]
         if progress is not None:
             progress(str(root), index + 1, len(order))
     judged = [judged_by_name[name] for name in names]
-    dependencies = _with_dependencies(judged)
+    dependencies = _with_dependencies(judged, inherited if container is not None else "")
     rows, dependency_unknown = dependencies.rows, dependencies.unknown
     sessions: list[SweepReport] = []
     if container is None:
+        # A session whose row was not walked to the end may hold git data an unwalked
+        # entry's pointer leads into, though its own children are walked in full: they
+        # inherit the deferral (#975 review).
+        unwalked = {row.name for row, pointers in judged if pointers.unwalked}
         for row in rows:
+            inherit = dependencies.deferred if row.name in unwalked else ""
             identity = _splits(root, row)
             if identity is not None:
                 held = _container_holds(
@@ -549,7 +597,14 @@ def _run(
                 )
                 held = dataclasses.replace(held, identity=identity)
                 sub_root = dataclasses.replace(sweep_root, path=root / row.name, skip=(), notes=())
-                sessions.append(_run(sub_root, ctx, hashing, held))
+                own = ctx.own_budgets(row.name, container)
+                if own is None:
+                    sessions.append(_run(sub_root, ctx, hashing, held, inherited=inherit))
+                else:
+                    # The priority session is walked as a container on fresh budgets too:
+                    # its row's budget was made before every sibling was judged.
+                    own_ctx = dataclasses.replace(ctx, budget=own[0], priority=None)
+                    sessions.append(_run(sub_root, own_ctx, own[1], held, inherited=inherit))
         rows = [_held_if_session(root, row) for row in rows]
     else:
         rows = [_carried_down(row, container) for row in rows]
@@ -789,18 +844,22 @@ def _into(
     return {(target, source) for target in targets if target and target != name}
 
 
-def _with_dependencies(judged: list[tuple[EntryRow, _Pointers]]) -> _Dependencies:
+def _with_dependencies(
+    judged: list[tuple[EntryRow, _Pointers]], inherited: str = ""
+) -> _Dependencies:
     """F-BYPS 2: protect an entry another entry's repository depends on.
 
     An unreadable pointer leaves every dependency unknown: each actionable row is
     STUCK and the reason blocks the run. An entry not walked to the end (issue #608)
     only defers: its pointers could lead into an entry holding git data, so each such
     actionable row is STUCK this run, while an entry holding none stays as judged.
+    ``inherited`` is such a deferral from the root above, for a session directory whose
+    own row was not walked to the end: its children are held the same way (#975 review).
     """
     dependents: dict[str, list[str]] = {}
     unknown: list[str] = []
     unwalked = [row.name for row, pointers in judged if pointers.unwalked]
-    deferred = ""
+    deferred = inherited
     if unwalked:
         more = f" (and {len(unwalked) - 1} more)" if len(unwalked) > 1 else ""
         deferred = (
