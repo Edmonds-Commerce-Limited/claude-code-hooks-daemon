@@ -174,6 +174,7 @@ class TestTheRefusalNamesTheProcess:
     def test_the_pid_and_command_are_named_with_the_way_out(
         self, gp: GitProject, worktree: Path, tmp_path: Path
     ) -> None:
+        _session(worktree)
         proc = tmp_path / "proc"
         (proc / "7").mkdir(parents=True)
         (proc / "7" / "comm").write_text("vim\n")

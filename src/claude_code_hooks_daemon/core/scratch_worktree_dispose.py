@@ -9,7 +9,8 @@ kept and reported with its reason. Two things go beyond the sweep:
 
 * A session directory left holding only the daemon's own bookkeeping files is removed.
 * A credentials-looking PATH is taken as disposable without being read: a file or folder the
-  secret guards protect, or a folder named like a credentials store (:data:`CREDENTIAL_STORE_DIRS`).
+  secret guards protect (shipped patterns plus the project's own ``protected_paths``), or a
+  folder named like a credentials store (:data:`CREDENTIAL_STORE_DIRS`).
   It is found by names alone (``scandir`` and ``lstat``, never ``open``) and is hidden from the
   sweep, so nothing opens or hashes it. The REST of its entry must still be proved DISPOSABLE
   by the sweep's usual proofs; when it is not, the whole entry is kept and named by its
@@ -44,6 +45,7 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     registered_worktrees,
     scratch_relative_root,
 )
+from claude_code_hooks_daemon.core.scratch_liveness import PROC_ROOT
 from claude_code_hooks_daemon.core.scratch_retire import (
     _Root,
     delete_entries,
@@ -68,8 +70,9 @@ DISPOSE_EVENT_REASON: Final[str] = "worktree-dispose"
 
 #: FOLDER names (matched case-insensitively) that clearly mean a credentials store. Anything
 #: else is a credentials-looking path only when the secret guards' own patterns protect it:
-#: a source file called ``credentials.py`` or a folder of ``tokens`` is ordinary work.
-CREDENTIAL_STORE_DIRS: Final[frozenset[str]] = frozenset({".aws", ".ssh", ".gnupg", "credentials"})
+#: a source file called ``credentials.py``, a ``credentials`` package or a folder of ``tokens``
+#: is ordinary work, so its entry goes through the sweep's proofs like any other.
+CREDENTIAL_STORE_DIRS: Final[frozenset[str]] = frozenset({".aws", ".ssh", ".gnupg"})
 #: The most nodes one entry's name scan visits; past it the entry is left to the sweep's verdict.
 CREDENTIAL_SCAN_MAX_NODES: Final[int] = 100_000
 _PROBE_NAME: Final[str] = "an-ordinary-scratch-entry"
@@ -193,14 +196,21 @@ class _Child:
     is_dir: bool
 
 
-def _protected_patterns(scratch_root: Path) -> tuple[str, ...]:
-    """The secret guards' own patterns, unless they would match every path under this root."""
+def _protected_patterns(scratch_root: Path, config: Any) -> tuple[str, ...]:
+    """The secret guard's patterns from the project's own config, shipped defaults included.
+
+    The command runs without an initialised project context, so the guard's ``mode`` and
+    ``protected_paths`` options are read from ``config`` (the project's, as the guard reads
+    them). Empty when the patterns would match every path under this root.
+    """
+    from claude_code_hooks_daemon.config.models import handler_options
     from claude_code_hooks_daemon.utils.secret_file_matching import (
         protected_among,
-        resolve_configured_patterns,
+        resolve_protected_patterns,
     )
 
-    patterns = resolve_configured_patterns()
+    options = handler_options(config.handlers.pre_tool_use.get("secret_file_guard"))
+    patterns = resolve_protected_patterns(options.get("mode"), options.get("protected_paths"))
     if protected_among([str(scratch_root / _PROBE_NAME)], patterns):
         return ()
     return patterns
@@ -276,7 +286,7 @@ def _credentials_pass(
     not finish is left to the sweep entirely. Session directories in ``skip`` are not looked
     into. Nothing inside an entry is ever printed.
     """
-    patterns = _protected_patterns(root)
+    patterns = _protected_patterns(root, sources.config)
     lines: list[DisposeLine] = []
     hidden: set[str] = set()
     masked: set[str] = set()
@@ -420,12 +430,26 @@ def _worked_in(reading: Any, directory: Path) -> bool:
     return any(Path(cwd) == real or real in Path(cwd).parents for cwd in reading.cwds.values())
 
 
-def _worktree_in_use(reading: Any, worktree: Path, root: Path) -> str:
-    """The pid of a process working inside ``worktree`` but not inside one of its scratch entries.
+def _process_name(pid: int, proc_root: Path) -> str:
+    """``pid (command)`` from ``<proc_root>/<pid>/comm``; ``pid`` alone when it cannot be read."""
+    try:
+        name = (proc_root / str(pid) / "comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError as exc:
+        log_and_continue(
+            logger, exc, reason=f"process {pid}: command unreadable", level=logging.DEBUG
+        )
+        name = ""
+    return f"pid {pid}, {name}" if name else f"pid {pid}"
+
+
+def _worktree_in_use(reading: Any, worktree: Path, root: Path, proc_root: Path = PROC_ROOT) -> str:
+    """Why ``worktree`` is still being worked in, naming the process; "" when nothing is.
 
     A process in ``untracked/scratch/<session>/...`` holds that session (and entry) only;
     one anywhere else in the worktree, or in the scratch root itself, means the worktree is
-    still being worked in. "" when there is none.
+    still being worked in. A process whose working directory could not be read
+    (``reading.unreadable``) may be in the worktree too: the sweep's own convention is that
+    such a process may be in any entry, so each entry counts as in use.
     """
     target = worktree.resolve()
     scratch = root.resolve()
@@ -434,7 +458,16 @@ def _worktree_in_use(reading: Any, worktree: Path, root: Path) -> str:
         inside = place == target or target in place.parents
         within_entry = scratch in place.parents
         if inside and not within_entry:
-            return str(pid)
+            return (
+                f"a process ({_process_name(pid, proc_root)}) has its working directory inside "
+                "the worktree, so it is not finished. Running this from inside the worktree "
+                "triggers it: run it from outside the worktree"
+            )
+    for pid in reading.unreadable:
+        return (
+            f"a process ({_process_name(pid, proc_root)}) could not be inspected and may be "
+            "working inside the worktree, so it is not finished"
+        )
     return ""
 
 
@@ -600,13 +633,9 @@ def dispose_worktree_scratch(
         own_pid=own_pid,
         release_landed_objects=True,
     ).with_shared_reading()
-    process = _worktree_in_use(sources.cwds(), worktree, root)
+    process = _worktree_in_use(sources.cwds(), worktree, root, proc_root or PROC_ROOT)
     if process:
-        return _refused(
-            str(worktree),
-            f"a process (pid {process}) has its working directory inside the worktree: "
-            "it is not finished",
-        )
+        return _refused(str(worktree), process)
     held = _held_sessions(sources, root, own_session)
     found = _credentials_pass(sources, root, frozenset(held), dry_run=dry_run)
     lines = list(found.lines)

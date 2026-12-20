@@ -695,11 +695,15 @@ def _require_bare(repo: _Repo, config: Sequence[tuple[str, str]]) -> None:
         )
 
 
-def _nested(repo: _Repo, project: ProjectGit, *args: str) -> GitResult:
+def _nested(
+    repo: _Repo, project: ProjectGit, *args: str, timeout: float = Timeout.GIT_CONTEXT
+) -> GitResult:
     location = [f"--git-dir={repo.gitdir}"]
     if repo.work_tree is not None:
         location.append(f"--work-tree={repo.work_tree}")
-    return project.runner(project.root, *NESTED_GIT_FLAGS, *location, *args, env=NESTED_GIT_ENV)
+    return project.runner(
+        project.root, *NESTED_GIT_FLAGS, *location, *args, timeout=timeout, env=NESTED_GIT_ENV
+    )
 
 
 def _checked(result: GitResult, what: str) -> str:
@@ -1408,9 +1412,20 @@ def _nothing_unreachable(repo: _Repo, project: ProjectGit) -> bool:
     """True when ``git fsck --unreachable --no-reflogs`` reports nothing for the repository.
 
     Without reflogs as roots, so an object only a reflog still names is reported too: the
-    store is kept for a person. A failure, a timeout or any output answers False.
+    store is kept for a person. ``--connectivity-only`` skips re-verifying every object's
+    content (the same unreachable report, a fraction of the time) and the call has its own
+    bound, cut by any active git deadline. A failure, a timeout or any output answers False.
     """
-    found = _nested(repo, project, "fsck", "--unreachable", "--no-reflogs", "--no-progress")
+    found = _nested(
+        repo,
+        project,
+        "fsck",
+        "--connectivity-only",
+        "--unreachable",
+        "--no-reflogs",
+        "--no-progress",
+        timeout=Timeout.GIT_FSCK_CONNECTIVITY,
+    )
     return found.returncode == 0 and not found.stdout.strip()
 
 

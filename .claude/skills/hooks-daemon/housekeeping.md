@@ -66,13 +66,17 @@ and reason. Run from the main checkout it also sweeps each linked worktree's own
 `untracked/scratch` by the same rules (the branch-hygiene run does not). A
 finished worktree is disposed at once with `scratch retire --worktree <path>`
 (`--dry-run` reports): TTL and minimum age are ignored, only DISPOSABLE entries
-go, a credentials-looking path (a protected-secret file, or a `.aws`, `.ssh`,
-`.gnupg` or `credentials` folder) is deleted unread while the rest of its entry
-must still be proved, and a nested repository goes only when every commit in it
-is already in the project's history and `git fsck --unreachable --no-reflogs`
-finds nothing. Then a plain `git worktree remove` and `delete-branch` work. It
-never touches a `.scratch-keep`, in-TTL or in-use entry, this session's
-directory or a live one, and it refuses a worktree a process works in. "In use"
+go, a credentials-looking path (a file the secret guards protect, shipped
+patterns plus the project's own `protected_paths`, or a `.aws`, `.ssh` or
+`.gnupg` folder) is deleted unread while the rest of its entry must still be
+proved (a `credentials` folder is ordinary source and is judged like any other),
+and a nested repository goes only when every commit in it is already in the
+project's history and `git fsck --connectivity-only --unreachable --no-reflogs`
+finds nothing (a failure or timeout keeps it). Then a plain `git worktree remove`
+and `delete-branch` work. It never touches a `.scratch-keep` or in-use entry,
+this session's directory or a live one, and it refuses a worktree a process
+works in, naming its pid and command (running it from inside the worktree
+triggers that: run it from outside). "In use"
 means a process's working directory or a recorded background command. A checkout
 owned by root and swept by a non-root user keeps every entry: some root process
 is always unreadable, so the sweep cannot rule out that one works there. That
