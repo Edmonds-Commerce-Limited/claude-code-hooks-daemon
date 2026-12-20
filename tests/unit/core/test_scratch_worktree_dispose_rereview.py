@@ -183,6 +183,15 @@ class TestTheProjectsOwnProtectedPathsKeepWithoutReading:
         assert result.refused
         assert "unread" not in _text(result)
 
+    def test_a_project_protected_folder_that_cannot_be_hidden_is_still_kept(
+        self, gp: GitProject, worktree: Path
+    ) -> None:
+        _project_patterns(gp, "clone")
+        clone = _clean_clone(gp, worktree)
+        result = _dispose(gp, worktree)
+        assert clone.exists()
+        assert "project's secret patterns protect" in _text(result)
+
     @pytest.mark.parametrize(
         ("patterns", "mode"),
         [(("*.*",), ""), (("*.*",), "replace"), (("*.md",), "")],
