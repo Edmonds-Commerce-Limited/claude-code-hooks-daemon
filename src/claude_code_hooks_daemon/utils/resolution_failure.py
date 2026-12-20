@@ -80,6 +80,16 @@ class UncertainReadRootError(ResolutionFailedError):
         self.token = token
 
 
+class ShellPlacedRootError(UncertainReadRootError):
+    """A root that holds an expansion, so only the running shell can place it (GitHub #988).
+
+    A subclass, so every caller that treats an uncertain root alike still does; the
+    quarantine guard takes a program operand of this kind as a doubt to warn on. An
+    extended glob, a dot glob that can match ``..`` or a tilde after HOME is reassigned
+    is a shape the guard cannot model, and stays a plain :class:`UncertainReadRootError`.
+    """
+
+
 class ReadRootDeadlineError(UncertainReadRootError):
     """The recursive-read search ran out of its own time before every root was placed.
 

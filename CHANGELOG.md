@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.80.10] - 2026-12-20
 
-_Patch release: the secret guard stops refusing harmless reads it could not fully judge (a budget-stopped or unknown read now warns, and a read reached through a link is named as one), `scratch retire` lets a session remove its own finished scratch, `delete-branch` accepts a branch's own live remote copy at its tip, a failed relay step makes provision exit non-zero, and several guards stop misreading quoted text, `gh api` reads and `make -C` clusters. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._
+_Patch release: the secret guard stops refusing harmless reads it could not fully judge (a budget-stopped or unknown read now warns, and a read reached through a link is named as one), `scratch retire` lets a session remove its own finished scratch, `delete-branch` accepts a branch's own live remote copy at its tip, a failed relay step makes provision exit non-zero, the quarantine guard stops denying script runs over a shell variable (a v3.80.9 regression), and several guards stop misreading quoted text, `gh api` reads and `make -C` clusters. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._
 
 ### Added
 
@@ -41,6 +41,7 @@ _Patch release: the secret guard stops refusing harmless reads it could not full
 - A lone `?` such as the `?` of `rc=$?` in a script is no longer refused as a glob (Addresses #938).
 - A command after a move to an unplaceable directory is no longer refused when the link scan stopped on its cap or deadline (Addresses #958).
 - A failed relay step no longer leaves provision exiting 0, and a rerun at the same version no longer reports "nothing to do" over a stale relay (Addresses #968).
+- `quarantine_artefact_read_guard` no longer denies every script or program run whose operand or redirect target holds a shell expansion (a v3.80.9 regression): an output redirect target is not a read, and an operand only the running shell can place warns instead of denying, while a placed operand that reaches an artefact still denies (Addresses #988).
 
 ### Internal
 
