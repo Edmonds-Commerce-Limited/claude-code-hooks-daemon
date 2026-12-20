@@ -600,6 +600,32 @@ def _payload_message(hook_input: dict[str, Any]) -> str | None:
     return payload
 
 
+def _route_metadata(hook_input: dict[str, Any]) -> dict[str, Any]:
+    """Which route judged this stop, and the shape of the payload's prefix (#948).
+
+    Metadata only, never message text: whether the payload carried a message, the
+    client version the transcript tail names, whether that made the payload the
+    authority (``route``), and whether the prefix starts a line (what the check
+    accepts) or only appears somewhere (a formatting mismatch). Recomputed from
+    ``hook_input`` so every log call site gets it without threading state through
+    a handler instance that threads share. ``route`` asks :func:`_payload_message`
+    itself, the judge's own decision, so the log cannot drift from it.
+    """
+    raw = hook_input.get(_PAYLOAD_MESSAGE_FIELD)
+    present = isinstance(raw, str) and bool(raw.strip())
+    version = _session_claude_code_version(hook_input.get(HookInputField.TRANSCRIPT_PATH))
+    metadata: dict[str, Any] = {
+        "payload_present": present,
+        "route": "payload" if _payload_message(hook_input) is not None else "transcript",
+    }
+    if version is not None:
+        metadata["client_version"] = version
+    if present and isinstance(raw, str):
+        metadata["payload_prefix_line"] = _text_has_stop_prefix(raw)
+        metadata["payload_prefix_anywhere"] = _STOP_EXPLANATION_PREFIX in raw
+    return metadata
+
+
 _HAS_EXPLANATION_RETRY_ATTEMPTS = 30
 _HAS_EXPLANATION_RETRY_DELAY_SECONDS = 0.1
 
@@ -1545,6 +1571,7 @@ class AutoContinueStopHandler(StopHandlerBase):
             transcript_bytes = _transcript_size(hook_input)
             if transcript_bytes is not None:
                 entry["transcript_bytes"] = transcript_bytes
+            entry.update(_route_metadata(hook_input))
             # Plan 00466 N12: a `probe_as: main` probe reaches this handler,
             # so its line must be told apart from a real stop, as in
             # verdicts.jsonl. Omitted for real traffic, like the fields above.
