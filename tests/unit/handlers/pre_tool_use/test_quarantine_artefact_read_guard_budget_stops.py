@@ -133,6 +133,46 @@ class TestTheEvaluationDeadline:
         assert result.decision == Decision.DENY
 
 
+class TestAKnownReachUnderASpentDeadline:
+    """The index answers a reach with no walk, so a spent deadline never excuses one (#994 review)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "grep -R raw CLAUDE/Plan",
+            "grep -r raw .",
+            "cat CLAUDE/Plan/00001-topic/*",
+            "bash scripts/run.sh CLAUDE/Plan",
+            "rg raw",
+            "cd sub && grep -r raw ../CLAUDE",
+        ],
+    )
+    def test_a_directory_or_glob_holding_an_artefact_is_denied(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        project_with_artefact: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        command: str,
+    ) -> None:
+        lengthen_deadlines(monkeypatch, _SPENT)
+        assert _bash(handler, command, project_with_artefact).decision == Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command", ["grep -R needle sub", "cat sub/*", "bash scripts/run.sh sub"]
+    )
+    def test_a_directory_with_no_artefact_warns(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        project_with_artefact: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        command: str,
+    ) -> None:
+        lengthen_deadlines(monkeypatch, _SPENT)
+        result = _bash(handler, command, project_with_artefact)
+        assert result.decision == Decision.ALLOW
+        assert _ADVISORY in result.context[0]
+
+
 class TestEachBudgetStop:
     @pytest.mark.parametrize(
         "stop",

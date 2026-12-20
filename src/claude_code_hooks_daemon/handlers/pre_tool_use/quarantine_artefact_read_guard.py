@@ -60,6 +60,7 @@ from claude_code_hooks_daemon.utils.bash_flags import SPAN_SEPARATORS, split_sta
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.command_evasion import compile_command_name_pattern
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
 from claude_code_hooks_daemon.utils.path_exclusion import resolve_project_root
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
@@ -228,7 +229,11 @@ def _stop_why(stop: ResolutionFailedError) -> str:
 
 
 def _ignore_stop(_why: str) -> None:
-    """A second stop while re-judging the placed reads: the call is already on the advisory route."""
+    """A second stop while re-judging the placed reads, deliberately ignored.
+
+    The call is already on the advisory route, whose reason names the first stop; a
+    second adds nothing to it, and a reach found despite it still denies.
+    """
 
 
 class _ScanStoppedError(Exception):
@@ -371,7 +376,32 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
                 literal = None
             if literal is not None:
                 return (literal, literal)
+            reached = self._indexed_reach(command, hook_input)
+            if reached is not None:
+                return (reached, reached)
         return (_NOT_JUDGED_PATTERN, reason)
+
+    def _indexed_reach(self, command: str, hook_input: dict[str, Any]) -> str | None:
+        """An artefact the index places under an operand, with no walk (GitHub #994 review).
+
+        A scan that gave up is a doubt, but a directory, glob or recursive search the
+        in-memory index knows holds an artefact is a known reach, so it is still denied.
+        """
+        index = self._index(self._effective_globs())
+        if index is None:
+            return None
+        raw_cwd = hook_input.get(HookInputField.CWD)
+        cwd = raw_cwd if isinstance(raw_cwd, str) else None
+        try:
+            return lexical_reach(command, cwd, index)
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the indexed re-check is a second opinion on a scan that already gave up; if it raises, the not-judged advisory is still returned",
+                level=logging.ERROR,
+            )
+            return None
 
     def _budget_stopped_reach(self, stop: ResolutionFailedError) -> str | None:
         """The artefact glob a read the stop left placed reaches (an absolute root), else None."""

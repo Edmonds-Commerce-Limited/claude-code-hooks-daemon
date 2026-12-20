@@ -90,6 +90,7 @@ from claude_code_hooks_daemon.utils.assigned_variables import assigned_variable_
 from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command_for_docs
 from claude_code_hooks_daemon.utils.code_mode_script import read_call_literals, script_scan_views
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach
 from claude_code_hooks_daemon.utils.evaluation_clock import (
     deadline_within,
     evaluation_deadline,
@@ -2030,7 +2031,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._unresolved_finding(hook_input)
             except TimeoutError:
                 # A re-check that did not finish cannot clear the command: never an advisory.
+                # The index still answers a known reach with no walk (GitHub #994 review).
                 logger.info("secret_file_guard: the literal re-check ran out of time")
+                reached = self._indexed_reach(command, cwd)
+                if reached is not None:
+                    return (reached, reached, "bash")
                 return (_NOT_JUDGED_PATTERN, reason, _RECHECK_TIMED_OUT_ROUTE)
             except Exception as exc:
                 log_and_continue(
@@ -2042,7 +2047,30 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 literal = None
             if literal is not None:
                 return (literal, literal, "bash")
+            reached = self._indexed_reach(command, cwd)
+            if reached is not None:
+                return (reached, reached, "bash")
         return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+
+    def _indexed_reach(self, command: str, cwd: str | None) -> str | None:
+        """A protected file the index places under an operand, with no walk (GitHub #994 review).
+
+        A scan that gave up is a doubt, but a directory, glob or recursive search the
+        in-memory index knows holds a protected file is a known reach, so it is denied.
+        """
+        index = self._index(self._patterns())
+        if index is None:
+            return None
+        try:
+            return lexical_reach(command, cwd, index, is_exempt=self._is_encrypted)
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the indexed re-check is a second opinion on a scan that already gave up; if it raises, the not-judged advisory is still returned",
+                level=logging.ERROR,
+            )
+            return None
 
     def _brace_spelled_literal(self, command: str, cwd: str | None) -> str | None:
         """A protected name one brace spelling of a word in ``command`` gives, else None.
