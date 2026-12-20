@@ -182,3 +182,67 @@ class TestLedgerReadsDefaultBranch:
         _write_plan(clone_a / _REL_PLAN_DIR / _FOLDER, _COMPLETE)
 
         assert ledger.live_plan_numbers(clone_a / _REL_PLAN_DIR) == []
+
+
+_NOT_STARTED = "Not Started"
+
+
+class TestRefBehindWorkingTree:
+    """The ref overrides only when the checkout is behind it for that plan."""
+
+    def _pull_state(self, clones: tuple[Path, Path], status: str) -> Path:
+        clone_a, clone_b = clones
+        _publish_from_b(clone_b, archive=False, status=status)
+        _git(clone_a, "pull", "-q", "--ff-only", "origin", "main")
+        return clone_a
+
+    def test_started_locally_not_pushed_stays_live(
+        self, clones: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        clone_a = self._pull_state(clones, _NOT_STARTED)
+        ledger = _ledger_with_plan(clone_a, tmp_path)
+        _write_plan(clone_a / _REL_PLAN_DIR / _FOLDER, _IN_PROGRESS)
+
+        assert ledger.live_plan_numbers(clone_a / _REL_PLAN_DIR) == [_PLAN]
+
+    def test_reopened_locally_not_pushed_stays_live_and_unretired(
+        self, clones: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        clone_a = self._pull_state(clones, _COMPLETE)
+        ledger = _ledger_with_plan(clone_a, tmp_path)
+        _write_plan(clone_a / _REL_PLAN_DIR / _FOLDER, _IN_PROGRESS)
+
+        assert ledger.live_plan_numbers(clone_a / _REL_PLAN_DIR) == [_PLAN]
+        assert ledger.entries()[0].retired_at is None
+
+    def test_committed_but_unpushed_in_progress_stays_live(
+        self, clones: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        clone_a = self._pull_state(clones, _COMPLETE)
+        ledger = _ledger_with_plan(clone_a, tmp_path)
+        _write_plan(clone_a / _REL_PLAN_DIR / _FOLDER, _IN_PROGRESS)
+        _commit_all(clone_a, "reopen")
+
+        assert ledger.live_plan_numbers(clone_a / _REL_PLAN_DIR) == [_PLAN]
+
+    def test_behind_but_local_plan_edited_stays_live(
+        self, clones: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        clone_a, clone_b = clones
+        ledger = _ledger_with_plan(clone_a, tmp_path)
+        _publish_from_b(clone_b, archive=False, status=_COMPLETE)
+        _git(clone_a, "fetch", "-q", "origin")
+        plan_md = clone_a / _REL_PLAN_DIR / _FOLDER / "PLAN.md"
+        plan_md.write_text(plan_md.read_text(encoding="utf-8") + "\nnotes\n", encoding="utf-8")
+
+        assert ledger.live_plan_numbers(clone_a / _REL_PLAN_DIR) == [_PLAN]
+
+    def test_ref_not_started_while_local_in_progress_stays_live(
+        self, clones: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        clone_a, clone_b = clones
+        ledger = _ledger_with_plan(clone_a, tmp_path)
+        _publish_from_b(clone_b, archive=False, status=_NOT_STARTED)
+        _git(clone_a, "fetch", "-q", "origin")
+
+        assert ledger.live_plan_numbers(clone_a / _REL_PLAN_DIR) == [_PLAN]
