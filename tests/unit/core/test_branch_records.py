@@ -320,7 +320,9 @@ class TestAgentBranchFailClosed:
         def unreadable(*_args: object, **_kwargs: object) -> str | None:
             raise RuntimeError("git config could not be read")
 
-        monkeypatch.setattr("claude_code_hooks_daemon.core.branch_records.agent_creator", unreadable)
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.core.branch_records.agent_creator", unreadable
+        )
         with caplog.at_level("DEBUG"):
             assert is_agent_branch_fail_closed(repo, "plain") is True
         assert "unreadable" in caplog.text

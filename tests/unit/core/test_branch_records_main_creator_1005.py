@@ -14,12 +14,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tests.unit.core.test_branch_records import _git, _values, repo, untracked
-from tests.unit.daemon.test_cli_delete_branch_own_copy_agent import (
-    _branch_list,
-    _delete_args,
-    clone,
-)
 
 from claude_code_hooks_daemon.core.branch_records import (
     CREATOR_KEY,
@@ -31,6 +25,12 @@ from claude_code_hooks_daemon.core.branch_records import (
 )
 from claude_code_hooks_daemon.daemon.cli import cmd_delete_branch
 from claude_code_hooks_daemon.utils.git_branch_creation import ROUTE_SWITCH
+from tests.unit.core.test_branch_records import _git, _values, repo, untracked
+from tests.unit.daemon.test_cli_delete_branch_own_copy_agent import (
+    _branch_list,
+    _delete_args,
+    clone,
+)
 
 _ = (clone, repo, untracked)
 
