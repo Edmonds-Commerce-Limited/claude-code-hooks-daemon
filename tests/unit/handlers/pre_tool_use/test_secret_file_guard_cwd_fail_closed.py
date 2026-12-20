@@ -772,23 +772,35 @@ _TOO_LONG_ADVISORY = "the command took too long to judge"
 class TestAScanThatGivesUpBesideASearchOrGlob:
     """Plan 00664 2a: a cap or deadline hit beside a search or a glob is allowed with an advisory.
 
-    The guard never fails closed. The literal re-check still denies a command that
-    names a protected path outright, so padding a command does not let one through.
+    The guard never fails closed on an unknown. The literal re-check still denies a
+    command that names a protected path outright, so padding a command does not let one
+    through, and (Plan 00664 phase 2b, GitHub #994) a search or glob the in-memory index
+    knows reaches a protected file is a known reach, judged and denied with no walk.
     """
 
-    # The cap-hit cases are Plan 00664 phase 2b acceptance cases: 2b judges the search
-    # or glob itself, and these then become judged denies again.
+    # Plan 00664 phase 2b acceptance cases: `own` holds a protected file, so the search
+    # and the glob are judged denies again (GitHub #994 review).
     @pytest.mark.parametrize("prefix", _OVER_THE_CAP)
     @pytest.mark.parametrize("read", ["grep -r DUMMY own", "rg DUMMY own", "grep -R DUMMY ."])
-    def test_a_cap_hit_beside_a_search_warns(self, tree: Tree, prefix: str, read: str) -> None:
+    def test_a_cap_hit_beside_a_search_the_index_places_denies(
+        self, tree: Tree, prefix: str, read: str
+    ) -> None:
         decision, text = _result(tree, f"{prefix}; {read}")
-        assert decision is Decision.ALLOW, text
-        assert _SIZE_LIMIT_ADVISORY in text
+        assert decision is Decision.DENY, text
 
-    # Plan 00664 phase 2b acceptance cases, as above.
     @pytest.mark.parametrize("prefix", _OVER_THE_CAP)
     @pytest.mark.parametrize("read", ["cat o*/*", "head -n1 own/*"])
-    def test_a_cap_hit_beside_a_glob_warns(self, tree: Tree, prefix: str, read: str) -> None:
+    def test_a_cap_hit_beside_a_glob_the_index_places_denies(
+        self, tree: Tree, prefix: str, read: str
+    ) -> None:
+        decision, text = _result(tree, f"{prefix}; {read}")
+        assert decision is Decision.DENY, text
+
+    @pytest.mark.parametrize("prefix", _OVER_THE_CAP)
+    @pytest.mark.parametrize("read", ["grep -r DUMMY clean", "rg DUMMY clean", "cat clean/*"])
+    def test_a_cap_hit_beside_a_search_or_glob_of_a_clean_directory_warns(
+        self, tree: Tree, prefix: str, read: str
+    ) -> None:
         decision, text = _result(tree, f"{prefix}; {read}")
         assert decision is Decision.ALLOW, text
         assert _SIZE_LIMIT_ADVISORY in text
@@ -800,9 +812,16 @@ class TestAScanThatGivesUpBesideASearchOrGlob:
         decision, text = _result(tree, f"{prefix}; cat own/{_PROTECTED}")
         assert decision is Decision.DENY, text
 
-    @pytest.mark.parametrize(
-        "command", ["grep -r DUMMY own", "cat o*/*", "cd clean && grep -r hello ."]
-    )
+    @pytest.mark.parametrize("command", ["grep -r DUMMY own", "cat o*/*"])
+    def test_a_deadline_hit_beside_a_search_or_glob_the_index_places_denies(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch, command: str
+    ) -> None:
+        """Plan 00664 phase 2b, GitHub #994: a known reach survives the deadline."""
+        monkeypatch.setattr(sfm, "SCAN_DEADLINE_SECONDS", -1.0)
+        decision, text = _result(tree, command)
+        assert decision is Decision.DENY, text
+
+    @pytest.mark.parametrize("command", ["cd clean && grep -r hello .", "grep -r DUMMY clean"])
     def test_a_deadline_hit_beside_a_search_or_glob_warns(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch, command: str
     ) -> None:
@@ -960,9 +979,21 @@ class TestEveryGaveUpRouteBesideASearch:
             raise RuntimeError("synthetic evaluation failure")
 
         monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", boom)
-        decision, text = _result(tree, "grep -r DUMMY own")
+        decision, text = _result(tree, "grep -r DUMMY clean")
         assert decision is Decision.ALLOW, text
         assert "an internal error (RuntimeError)" in text
+
+    def test_an_internal_error_beside_a_search_the_index_places_denies(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Plan 00664 phase 2b, GitHub #994: `own` holds a protected file, a known reach."""
+
+        def boom(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("synthetic evaluation failure")
+
+        monkeypatch.setattr(SecretFileGuardHandler, "_evaluate", boom)
+        decision, text = _result(tree, "grep -r DUMMY own")
+        assert decision is Decision.DENY, text
 
     def test_an_internal_error_beside_a_literal_protected_path_still_denies(
         self, tree: Tree, monkeypatch: pytest.MonkeyPatch
