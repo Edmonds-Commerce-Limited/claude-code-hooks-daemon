@@ -366,7 +366,7 @@ def command_verb_index(words: list[str], known: frozenset[str]) -> int:
 
 
 def simple_commands(
-    command: str, *, known_verbs: frozenset[str], lift: bool = True
+    command: str, *, known_verbs: frozenset[str], lift: bool = False
 ) -> list[SimpleCommand]:
     """Every simple command ``command`` runs.
 
@@ -376,8 +376,9 @@ def simple_commands(
             module does not know the grammar of, the first later word naming one
             of them is taken to be the command the wrapper runs.
         lift: Read each closed command substitution as one opaque word with its
-            body as commands of their own. False splits at the substitution
-            as written, so a caller can judge both views.
+            body as commands of their own. False (the default) splits at the
+            substitution as written. The lifted view is an extra judgement: a
+            caller asking for it judges the unlifted view too.
 
     Returns:
         The commands in order. A part that only sets variables runs nothing and

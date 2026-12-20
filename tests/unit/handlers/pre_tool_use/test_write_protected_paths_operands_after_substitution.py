@@ -126,8 +126,9 @@ class TestHostileInputStaysBounded:
     ) -> None:
         depth = 800
         command = "rm " + "$(echo " * depth + "x" + ")" * depth + " kit/record.toml"
-        # Past the lift cap the unlifted view alone judges it, as before the lift.
-        assert _decision(guard, root, command) in ("allow", "deny")
+        # Past the lift cap the unlifted view alone judges it, as on main, which
+        # allows this shape.
+        assert _decision(guard, root, command) == "allow"
 
     def test_moderate_nesting_is_judged(
         self, guard: WriteProtectedPathsHandler, root: Path
@@ -158,7 +159,7 @@ class TestLiftSubstitutions:
         assert isinstance(lift_substitutions(text), str)
 
     def test_unlifted_view_keeps_the_split(self) -> None:
-        plain = simple_commands("rm $(echo x) f", known_verbs=frozenset({"rm"}), lift=False)
+        plain = simple_commands("rm $(echo x) f", known_verbs=frozenset({"rm"}))
         assert [c.verb for c in plain] == ["rm", "echo", "f"]
-        lifted = simple_commands("rm $(echo x) f", known_verbs=frozenset({"rm"}))
+        lifted = simple_commands("rm $(echo x) f", known_verbs=frozenset({"rm"}), lift=True)
         assert lifted[0].operands == ("__substitution__", "f")
