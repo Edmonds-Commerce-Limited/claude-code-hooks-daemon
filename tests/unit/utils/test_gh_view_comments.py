@@ -68,13 +68,22 @@ class TestSuggestWithComments:
     def test_extends_json_field_list(self) -> None:
         assert (
             suggest_with_comments("gh pr view 5 --json title", "gh pr view 5 --json title", "pr")
-            == "gh pr view 5 --json title,comments"
+            == "gh pr view 5 --json title,body,comments"
         )
 
     def test_extends_json_equals_field_list(self) -> None:
         assert (
             suggest_with_comments("gh pr view 5 --json=title", "gh pr view 5 --json=title", "pr")
-            == "gh pr view 5 --json=title,comments"
+            == "gh pr view 5 --json=title,body,comments"
+        )
+
+    def test_a_list_that_has_the_body_gains_only_the_comments(self) -> None:
+        # #1013: the message asks for the body AND the comments; add only what is missing.
+        assert (
+            suggest_with_comments(
+                "gh issue view 5 --json title,body", "gh issue view 5 --json title,body", "issue"
+            )
+            == "gh issue view 5 --json title,body,comments"
         )
 
     def test_json_flag_without_value_gets_the_field_list(self) -> None:
