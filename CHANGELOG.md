@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.12] - 2026-12-20
+
+_Patch release: worktree scratch can be disposed so a finished worktree can be removed, lint tools are found on the hook process's PATH, mkplan stops falling back silently, one open-pool count and threshold now serves the branch guard, branch-preflight and the banner, and a run of guard fixes (`write_protected_paths`, `secret_file_guard`, the quarantine guard, `delete-branch`, the pre-push hook) lands. No breaking changes; one handler key added (`handlers.session_start.pre_push_hook_gap_checker`, on by default) and none removed or renamed; no handlers removed or renamed._
+
+### Added
+
+- `hooks-daemon scratch retire --worktree <path> [--dry-run]` disposes of a finished linked worktree's scratch at once; `housekeeping --run scratch-sweep-apply` from the main checkout now also sweeps each linked worktree's `untracked/scratch` (Addresses #874, #596).
+- SessionStart advisory `pre_push_hook_gap_checker` (on by default, never blocks) warns when `core.hooksPath` leaves the daemon's pre-push landing hook unable to run, and names the fix (Addresses #919).
+- The session PATH of the connected hook process is stamped on every payload and searched by `lint_on_edit` and `staged_lint_gate`; a "lint tool not found" warning lists every directory searched (Addresses #825).
+
+### Changed
+
+- The branch guard, `branch-preflight` and the banner share one open-pool count and threshold; new work (a sub-agent dispatch or `mkplan.bash`) is refused at `branches.wip.cap` plus `branches.wip.creation_grace`, as a branch creation is (Addresses #763).
+- `write_protected_paths` judges the operands after a command substitution as a second view of the command, refusing it if either view refuses (Addresses #982).
+- A lint strategy with no findings exit codes reports exit 126 or 127 as "not checked" rather than a lint failure.
+- An escape-hatch reason needs at least three letters or digits; a shorter one no longer opens a hatch, and a config exception with a short reason is reported as having "no usable reason" under strict mode (Addresses #936).
+- `mkplan.bash` maps a common git dir that does not end in `.git` to its main checkout when one can be found, warns on stderr and uses the worktree's own config when none can, and warns when the scaffold-lock lookup fails (Addresses #987).
+- R-GIT-PUSH-NON-MERGE-DEFAULT names `branches.mode: single-branch` for a repository that never uses pull requests (Addresses #918).
+- A link-out deny names the link relative to the working directory for every path tool (Addresses #983).
+- The quarantine artefact read guard's give-up denies say they are give-up denies and that no artefact was found (Addresses #998).
+- `delete-branch` names why a branch's own remote copy did not prove the delete (Addresses #1004).
+- The stop-hook branch ladder claims a merged-pool refusal only while the open pool is over its cap, as the creation guard does (Addresses #1003).
+- The pre-push landing hook holds back a no-venv launcher's stderr until nothing has judged the push (Addresses #917).
+
+### Fixed
+
+- A failed `git rev-parse --git-common-dir` lookup inside a git checkout is fatal in `mkplan.bash` instead of silently using the worktree's own config (Addresses #981).
+- `secret_file_guard` no longer reads a dotted id inside a diagnostic label in source (`error[<id>]`) as a path (Addresses #969).
+- The spent-deadline re-check judges a path-named reader (`/usr/bin/grep`) by its basename and `find ... -exec <reader>` (Addresses #996).
+- A branch the main session creates is no longer an agent branch; only a creator record naming a sub-agent, or the `agent-` branch name, makes one (Addresses #1005).
+- Worktree scratch disposal keeps a project-protected entry that cannot be hidden, treats only the shipped secret patterns as licence to delete unread, and lands a nested store only when the index holds nothing HEAD does not (Addresses #874).
+
 ## [3.80.11] - 2026-12-20
 
 _Patch release: the quarantine and secret-file guards stop refusing ordinary commands on a loaded host or a large tree. A scan stopped by its time or size limit, or by a directory removed while it was listed, warns rather than denies, while a reach the in-memory index already answers is still denied and the re-check never denies what the full evaluation allows. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._

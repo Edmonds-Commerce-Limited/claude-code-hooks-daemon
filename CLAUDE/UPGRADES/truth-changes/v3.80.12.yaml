@@ -1,0 +1,40 @@
+# Added at the v3.80.12 release documentation review (Step 7): issues #763,
+# #1005 and the reason-floor change altered behaviour a project's own docs and
+# housekeeping notes are likely to assert.
+version: "3.80.12"
+
+truth_changes:
+  - topic: git-safety
+    was: >
+      Starting new work (a sub-agent dispatch or `mkplan.bash`) is refused by
+      the open pool one past `branches.wip.cap`, whatever
+      `branches.wip.creation_grace` says.
+    now: >
+      Starting new work is refused by the open pool at `branches.wip.cap` plus
+      `branches.wip.creation_grace` (block mode), the same count and threshold
+      that refuse a branch creation; `branch-preflight` prints that count as
+      `Open pool: N of cap C (the open pool refuses at R)`. Only the open pool
+      refuses new work; the parked and merged pools, dormancy and an
+      unreadable ledger refuse a branch creation only.
+
+  - topic: git-safety
+    was: >
+      Any creator record the branch touch recorder wrote makes a branch an
+      agent branch, so a branch the main session created is sent to the
+      no-value vote instead of being deleted on its own remote copy.
+    now: >
+      Only a creator record naming a sub-agent, or the harness's `agent-`
+      branch name, makes an agent branch. A branch the main session created
+      can be deleted by `delete-branch` on the proof of its own remote copy at
+      exactly its tip.
+
+  - topic: daemon-config
+    was: >
+      Under `daemon.strict_mode`, a config exception with no reason is reported
+      as "has no reason", and any non-placeholder reason, however short,
+      satisfies a `MUST_*_BECAUSE` hatch.
+    now: >
+      The warning reads "has no usable reason", and a reason with fewer than
+      three letters or digits (`x`, `ab`) counts as none: a hatch with such a
+      reason does not open, and a config exception with one loads but is
+      reported as having no usable reason.
