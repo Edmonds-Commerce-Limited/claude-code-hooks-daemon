@@ -330,9 +330,15 @@ def make_transcript(path: Path, project: Path) -> None:
 
 
 def encode(project: Path, transcript: Path, tool: str, tool_input: dict[str, Any], i: int) -> bytes:
-    """A PreToolUse envelope carrying every field Claude Code sends."""
+    """A PreToolUse envelope carrying every field Claude Code sends.
+
+    It is marked as a main-thread test probe, so the daemon records each bench
+    call as synthetic traffic rather than as a real agent's.
+    """
     return json.dumps(
         {
+            "synthetic_source": "test-probe",
+            "probe_as": "main",
             "session_id": SESSION,
             "transcript_path": str(transcript),
             "cwd": str(project),

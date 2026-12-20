@@ -478,3 +478,15 @@ class TestCheckCommand:
         path.write_text(json.dumps(result), encoding="utf-8")
         assert mod.main(["check", str(path)]) == 0
         assert "PASS" in capsys.readouterr().out
+
+
+class TestEncode:
+    def test_the_envelope_is_marked_as_a_main_thread_test_probe(
+        self, mod: ModuleType, tmp_path: Path
+    ) -> None:
+        envelope = json.loads(
+            mod.encode(tmp_path, tmp_path / "t.jsonl", "Read", {"file_path": "/x"}, 3)
+        )
+        assert envelope["synthetic_source"] == "test-probe"
+        assert envelope["probe_as"] == "main"
+        assert envelope["hook_event_name"] == "PreToolUse"
