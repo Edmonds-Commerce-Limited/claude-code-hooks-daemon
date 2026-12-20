@@ -111,6 +111,70 @@ class TestTheCallersSessionHasItsOwnBudget:
         assert (gp.tree.root / _SESSION / "big").exists()
 
 
+def _inodes(top: Path) -> int:
+    return sum(len(dirs) + len(files) for _, dirs, files in os.walk(top)) + 1
+
+
+class TestAnUnwalkedSessionStillProtectsWhatASiblingMayPointInto:
+    """Review of #975: the session's own row can be cut short while its children are walked.
+
+    The session's row is walked on its own budget and its children, as a container, on a
+    second fresh one. The row walk also counts the session directory itself, so with the cap
+    set to the children's count the row stops one short while every child is walked: the
+    session's own post-pass sees nothing unwalked, so only the root above can hold them. A
+    sibling session the shared budget leaves unwalked holds a ``.git`` file nobody read, and
+    the session's row, not walked to the end, may hold git data that pointer leads into.
+    """
+
+    def _cut_short(self, gp: GitProject) -> tuple[Path, int]:
+        """The caller's ``done.log`` and a cap one short of its session row's walk.
+
+        ``store`` holds a git name, so a pointer may lead into it; ``done.log`` holds none.
+        """
+        done = gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
+        gp.tree.file(f"{_SESSION}/store/HEAD", b"ref: refs/heads/main\n")
+        cap = _inodes(gp.tree.root / _SESSION) - 1
+        gp.tree.git_marker(f"{_SIBLING}/wt", gitdir=str(gp.tree.root / _SESSION / "store"))
+        for index in range(cap * 3):
+            gp.tree.file(f"{_SIBLING}/bulk/f{index:04}.log", b"noise\n")
+        return done, cap
+
+    def _retire_both(self, gp: GitProject, cap: int) -> RetireResult:
+        return retire_entries(
+            gp.project,
+            gp.tree.root / _SESSION,
+            ["store", "done.log"],
+            dry_run=True,
+            max_inodes=cap,
+            process_cwds=lambda: {1: Path("/elsewhere")},
+        )
+
+    def test_a_git_holding_child_is_held_for_the_unread_pointer(self, gp: GitProject) -> None:
+        _, cap = self._cut_short(gp)
+
+        result = self._retire_both(gp, cap)
+
+        assert "not walked to the end" in _text(result, "store")
+
+    def test_a_child_holding_no_git_data_is_still_retired(self, gp: GitProject) -> None:
+        """A pointer can lead only into git data (issue #608), so the deferral holds no more."""
+        _, cap = self._cut_short(gp)
+
+        result = self._retire_both(gp, cap)
+
+        assert "would retire" in _text(result, "done.log")
+
+    def test_with_room_for_the_row_the_deferral_is_not_the_reason(self, gp: GitProject) -> None:
+        """Control: one more inode and the session row is walked and found to hold git data,
+        so the deferral holds it from the root above, the path that already existed."""
+        _, cap = self._cut_short(gp)
+
+        result = self._retire_both(gp, cap + 1)
+
+        assert "not walked to the end" in _text(result, "store")
+        assert "would retire" not in _text(result, "done.log"), "the existing blanket hold"
+
+
 class TestThePriorityArguments:
     @pytest.mark.parametrize("which", ["session", "budget"])
     def test_one_without_the_other_is_refused(self, which: str) -> None:
