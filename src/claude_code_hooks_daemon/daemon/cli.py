@@ -12474,6 +12474,7 @@ def cmd_worktree_reap(
             process_cwds_fn=(
                 process_cwds_fn if process_cwds_fn is not None else default_process_cwds
             ),
+            only=only,
         )
 
     states = collect()

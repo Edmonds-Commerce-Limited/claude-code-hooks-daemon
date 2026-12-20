@@ -831,7 +831,10 @@ def _held_labels(
         )
     except SupersededOutOfTime as exc:
         log_and_continue(
-            logger, exc, reason=f"no time left to name where {name}'s work is held; unworded"
+            logger,
+            exc,
+            reason=f"no time left to name where {name}'s work is held; unworded",
+            level=logging.DEBUG,
         )
         return ()
     return held.labels if held is not None else ()
@@ -1266,6 +1269,7 @@ def _batch_holder(
             logger,
             exc,
             reason=f"no time left to name the in-run holder of {name}; refusal unworded",
+            level=logging.DEBUG,
         )
         return None
     if held is None:
