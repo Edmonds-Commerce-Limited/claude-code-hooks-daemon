@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig
+from claude_code_hooks_daemon.core.branch_creation import read_pools
+from claude_code_hooks_daemon.core.branch_inventory import Pool
 from claude_code_hooks_daemon.core.branch_park import BranchParkError, park_branch
 from tests.conftest import HERMETIC_GIT_EMAIL
 from tests.support.git_fixtures import git_setup_timeout
@@ -114,6 +116,21 @@ class TestAFailedIntegrationBranch:
 
         body = _git(repo, "log", "-1", "--format=%B", "ci/t1")
         assert "Parked-Reason: superseded by a fresh integration" in body
+
+    def test_parked_it_leaves_the_open_pool(self, repo: Path) -> None:
+        # The replacement was refused because the failed attempt held the open pool
+        # (the merged pool refuses only while the open pool is over its cap).
+        _failed_integration(repo)
+
+        def pool_of(name: str) -> Pool | None:
+            pools = read_pools(repo, _BRANCHES).groups
+            return next(
+                (pool for pool, works in pools.items() for w in works if name in w.names), None
+            )
+
+        assert pool_of("ci/t1") == Pool.OPEN
+        _park(repo)
+        assert pool_of("ci/t1") == Pool.PARKED
 
     def test_a_single_merge_is_parked_too(self, repo: Path) -> None:
         _git(repo, "update-ref", "refs/heads/ci/t1", _merge_commit(repo, "main", "t1"))

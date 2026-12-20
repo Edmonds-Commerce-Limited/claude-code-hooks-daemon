@@ -1149,14 +1149,24 @@ _SUPERSEDED_CLAIM = re.compile(r"\bsuperseded\b", re.IGNORECASE)
 
 
 def _require_superseding_proof(
-    repo: Path, name: str, remote: str, tip: str, reason: str, superseded_by: str | None
+    repo: Path,
+    name: str,
+    remote: str,
+    tip: str,
+    reason: str,
+    superseded_by: str | None,
+    branches: BranchesConfig | None = None,
 ) -> None:
     """Refuse a park whose reason claims supersession without a ref that contains it.
 
     The branch is superseded only when ``superseded_by`` names an existing ref, other
-    than the branch itself or a ref in its own history, holding all of its work: every
-    commit of ``superseded_by..tip`` is an empty-tree commit, which changes nothing
-    (:func:`walk_range`, :func:`empty_top_run`).
+    than the branch itself, holding all of its work: every commit of
+    ``superseded_by..tip`` is an empty-tree commit, which changes nothing
+    (:func:`walk_range`, :func:`empty_top_run`). A ref in the branch's own history
+    supersedes it only when, with ``branches`` given, everything else on the branch is
+    on the default line or a clean merge onto it (:func:`_require_only_clean_merges`):
+    a failed integration branch, holding merges of its topic and nothing of its own
+    (GitHub #1012).
     """
     if _SUPERSEDED_CLAIM.search(reason) is None:
         return
@@ -1180,10 +1190,14 @@ def _require_superseding_proof(
         raise BranchParkError(f"--superseded-by {superseded_by}: no such ref")
     superseding = found.stdout.strip()
     if run_git(repo, "merge-base", "--is-ancestor", superseding, tip).returncode == 0:
-        raise BranchParkError(
+        own = (
             f"--superseded-by {superseded_by} is at or behind the branch tip, so it is the "
-            "branch's own history and cannot supersede it"
+            "branch's own history"
         )
+        if superseding == tip or branches is None:
+            raise BranchParkError(f"{own} and cannot supersede it")
+        _require_only_clean_merges(repo, own, superseding, tip, branches)
+        return
     walked = walk_range(repo, superseding, tip, timeout=Timeout.GIT_CONTEXT)
     if walked is None:
         raise BranchParkError(
@@ -1195,6 +1209,67 @@ def _require_superseding_proof(
             f"the branch is not contained in {superseded_by}: it has {unique} commit(s) "
             f"{superseded_by} lacks, so it is not superseded"
         )
+
+
+def _tree_of(repo: Path, commit: str) -> str | None:
+    found = run_git(repo, "rev-parse", f"{commit}^{{tree}}", timeout=Timeout.GIT_CONTEXT)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def _require_only_clean_merges(
+    repo: Path, own: str, superseding: str, tip: str, branches: BranchesConfig
+) -> None:
+    """Refuse unless every commit of ``tip`` beyond ``superseding`` and the line loses nothing.
+
+    Each such commit must be a two-parent merge whose tree is exactly what
+    ``git merge-tree`` makes of its parents (a conflict, or any hand edit, is work of
+    its own), or a commit whose tree is its parent's (an earlier park trailer). Then
+    everything on the branch is on the superseding ref or on the default line, and
+    parking it loses nothing (GitHub #1012). Anything git cannot answer refuses.
+    """
+    from claude_code_hooks_daemon.utils.git_sync import resolve_default_branch
+
+    default = resolve_default_branch(branches, repo)
+    lines = [
+        ref
+        for ref in (f"{_REMOTES}{branches.remote}/{default}", f"{_HEADS}{default}")
+        if default is not None
+        and run_git(repo, "rev-parse", "--verify", "--quiet", ref).returncode == 0
+    ]
+    if not lines:
+        raise BranchParkError(f"{own}, and the default line cannot be read to prove the rest")
+    listing = run_git(
+        repo,
+        "rev-list",
+        "--parents",
+        tip,
+        f"^{superseding}",
+        *(f"^{line}" for line in lines),
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if listing.returncode != 0:
+        raise BranchParkError(f"{own}, and git could not list the rest; nothing changed")
+    for row in listing.stdout.splitlines():
+        sha, *parents = row.split()
+        short = sha[:12]
+        if len(parents) == 1:
+            if _tree_of(repo, sha) is None or _tree_of(repo, sha) != _tree_of(repo, parents[0]):
+                raise BranchParkError(
+                    f"{own}, and {short} above it is not a merge onto "
+                    f"{default}: the branch holds work of its own, so it is not superseded"
+                )
+            continue
+        if len(parents) != 2:
+            raise BranchParkError(f"{own}, and {short} is not a two-parent merge to prove")
+        made = run_git(
+            repo, "merge-tree", "--write-tree", parents[0], parents[1], timeout=Timeout.GIT_CONTEXT
+        )
+        tree = _tree_of(repo, sha)
+        if made.returncode != 0 or tree is None or made.stdout.split()[:1] != [tree]:
+            raise BranchParkError(
+                f"{own}, and {short} is not a clean merge of its parents (its tree is not "
+                "what git makes of them), so it may hold work of its own"
+            )
 
 
 def _finished_holder(
@@ -1344,7 +1419,7 @@ def park_branch(
             raise BranchParkError(f"no local branch {name} and no {remote}/{name}")
         if not clear:
             _require_superseding_proof(
-                repo, name, remote, remote_tip.stdout.strip(), stripped, superseded_by
+                repo, name, remote, remote_tip.stdout.strip(), stripped, superseded_by, branches
             )
         return _park_remote_only(
             repo,
@@ -1358,7 +1433,7 @@ def park_branch(
         )
     old = verified.stdout.strip()
     if not clear:
-        _require_superseding_proof(repo, name, remote, old, stripped, superseded_by)
+        _require_superseding_proof(repo, name, remote, old, stripped, superseded_by, branches)
     if clear and _is_record_only_park(repo, name, old):
         clear_park_record(repo, name)
         return ParkResult(old, False, None, None, local_only=True)
