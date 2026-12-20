@@ -426,7 +426,7 @@ def _stamp_teamchat_signals(
 
 
 def _stamp_session_path(hook_input: Any, peer_environ: _PeerEnviron | None) -> None:
-    """Stamp the session's PATH on an event-socket payload (GitHub #825).
+    """Stamp the session's PATH on a hook payload, from either socket (GitHub #825).
 
     The daemon's own PATH is whatever started it, not the session's, and the
     relay copies bytes without parsing them, so the connected hook process's

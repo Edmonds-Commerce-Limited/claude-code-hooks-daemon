@@ -487,9 +487,10 @@ class LintOnEditHandler(LazyLanguageFilterMixin[LintStrategyRegistry], PostToolU
                     )
 
                 if not is_findings_exit(strategy, result.returncode):
-                    # The strategy names its tool's findings codes and this is
-                    # not one: the tool faulted (bad command line, broken
-                    # toolchain, no verdict), so the file was never judged.
+                    # Not a findings exit (the strategy names its findings codes
+                    # and this is not one, or it is 126/127, cannot execute or
+                    # command not found): the tool faulted, so the file was
+                    # never judged.
                     first_line = (
                         error_output.strip().splitlines()[0] if error_output.strip() else ""
                     )
