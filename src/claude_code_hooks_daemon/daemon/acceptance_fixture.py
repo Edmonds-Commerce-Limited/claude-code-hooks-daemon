@@ -21,6 +21,7 @@ module is the one sanctioned route for such a fixture, and it is narrow on purpo
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import stat
@@ -40,6 +41,8 @@ PHASE_KEYS: Final[dict[str, str]] = {"setup": "setup_commands", "cleanup": "clea
 
 _WRITE_FLAGS: Final[int] = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
 _FILE_MODE: Final[int] = 0o644
+_DIR_FLAGS: Final[int] = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_DIR_MODE: Final[int] = 0o755
 
 
 class FixtureRefusedError(Exception):
@@ -89,7 +92,7 @@ def run_fixture(block: dict[str, Any], phase: str, project_root: Path) -> list[s
     root = project_root / ProjectPath.ACCEPTANCE_DIR
     for action in vetted:
         _refuse_unsafe_path(action.path, root, project_root)
-    return [_perform(action) for action in vetted]
+    return [_perform(action, project_root) for action in vetted]
 
 
 def _refuse_unsafe_path(path: Path, root: Path, project_root: Path) -> None:
@@ -120,17 +123,21 @@ def _refuse_unsafe_path(path: Path, root: Path, project_root: Path) -> None:
             raise FixtureRefusedError(f"the fixture path runs through a symlink: {current}")
 
 
-def _perform(action: FixtureAction) -> str:
-    """One vetted filesystem effect, with no shell and no link followed."""
+def _perform(action: FixtureAction, project_root: Path) -> str:
+    """One vetted filesystem effect, with no shell and no link followed.
+
+    Every directory from the project root down is opened by descriptor with
+    ``O_NOFOLLOW``, and the effect is made relative to the last one, so a link
+    swapped in after ``_refuse_unsafe_path`` looked is refused, not followed.
+    """
+    *parents, name = action.path.relative_to(project_root).parts
     try:
         if action.kind == "mkdir":
-            action.path.mkdir(parents=True, exist_ok=True)
+            os.close(_open_dirs(project_root, (*parents, name), create=True))
         elif action.kind == "write":
-            descriptor = os.open(action.path, _WRITE_FLAGS, _FILE_MODE)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(action.content)
+            _write(_open_dirs(project_root, parents, create=False), name, action.content)
         elif action.kind == "remove":
-            _remove(action.path)
+            _remove(project_root, parents, name)
         else:
             raise FixtureRefusedError(f"the fixture action {action.kind!r} is not one this runs")
     except OSError as exc:
@@ -140,15 +147,59 @@ def _perform(action: FixtureAction) -> str:
     return str(action.path)
 
 
-def _remove(path: Path) -> None:
+def _open_dirs(project_root: Path, parts: Sequence[str], *, create: bool) -> int:
+    """A descriptor for ``project_root/parts``, opened one component at a time, never through a link.
+
+    With ``create``, a missing component is made first, as ``mkdir -p`` does. An
+    existing one is what ``mkdir -p`` accepts, so FileExistsError alone is
+    suppressed: if the existing entry is a link, the ``O_NOFOLLOW`` open after it
+    fails with ELOOP.
+
+    Raises:
+        OSError: A component is a symlink, not a directory, or missing when
+            ``create`` is false.
+    """
+    descriptor = os.open(project_root, _DIR_FLAGS)
+    try:
+        for part in parts:
+            if create:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, _DIR_MODE, dir_fd=descriptor)
+            child = os.open(part, _DIR_FLAGS, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _write(directory: int, name: str, content: str) -> None:
+    """Write ``content`` to ``name`` inside ``directory``, never through a link."""
+    try:
+        descriptor = os.open(name, _WRITE_FLAGS, _FILE_MODE, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+
+def _remove(project_root: Path, parents: Sequence[str], name: str) -> None:
     """Remove a file or a directory tree; a missing path is already removed."""
     try:
-        mode = os.lstat(path).st_mode
+        directory = _open_dirs(project_root, parents, create=False)
     except FileNotFoundError:
         return
-    if stat.S_ISLNK(mode):
-        raise FixtureRefusedError(f"the fixture path runs through a symlink: {path}")
-    if stat.S_ISDIR(mode):
-        shutil.rmtree(path)
-    else:
-        path.unlink()
+    try:
+        try:
+            mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(mode):
+            raise FixtureRefusedError(f"the fixture path runs through a symlink: {name}")
+        if stat.S_ISDIR(mode):
+            shutil.rmtree(name, dir_fd=directory)
+        else:
+            os.unlink(name, dir_fd=directory)
+    finally:
+        os.close(directory)

@@ -194,6 +194,47 @@ class TestItRefusesASymlinkedTarget:
         assert victim.read_text() == "original"
 
 
+class TestALinkSwappedInAfterTheCheckIsNotFollowed:
+    """Both checks passed, then a directory became a symlink: the action itself must refuse.
+
+    The race is staged by replacing the last check with one that plants the link,
+    after `vet_probe_commands` has already resolved the path as inside. Only the
+    action's own descriptor walk then stands between the fixture and the link.
+    """
+
+    @pytest.fixture
+    def swapped(self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        from claude_code_hooks_daemon.daemon import acceptance_fixture
+
+        outside = tmp_path / "outside"
+        (outside / "keep").mkdir(parents=True)
+        (outside / "keep" / "inside").write_text("kept")
+        _acceptance(project).mkdir(parents=True)
+        link = _acceptance(project) / "g"
+
+        def plant_the_link(*_: object) -> None:
+            if not link.is_symlink():
+                link.symlink_to(outside, target_is_directory=True)
+
+        monkeypatch.setattr(acceptance_fixture, "_refuse_unsafe_path", plant_the_link)
+        return outside
+
+    def test_a_write(self, project: Path, swapped: Path) -> None:
+        with pytest.raises(FixtureRefusedError):
+            run_fixture(_block(["printf 'x' > untracked/acceptance/g/f"]), "setup", project)
+        assert not (swapped / "f").exists()
+
+    def test_a_mkdir(self, project: Path, swapped: Path) -> None:
+        with pytest.raises(FixtureRefusedError):
+            run_fixture(_block(["mkdir -p untracked/acceptance/g/new"]), "setup", project)
+        assert not (swapped / "new").exists()
+
+    def test_a_remove(self, project: Path, swapped: Path) -> None:
+        with pytest.raises(FixtureRefusedError):
+            run_fixture(_block([], ["rm -rf untracked/acceptance/g/keep"]), "cleanup", project)
+        assert (swapped / "keep" / "inside").read_text() == "kept"
+
+
 class TestTheVaultFixturesItExistsFor:
     """The two secret_file_guard tests that GitHub #1000 found an agent could not set up."""
 
