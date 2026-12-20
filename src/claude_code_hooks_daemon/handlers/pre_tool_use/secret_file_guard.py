@@ -2836,7 +2836,7 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         link = index.link_out_of(token, [base for base in bases if base])
         if link is not None:
             shown = link
-            # Relative to the project whatever the tool: a reason quotes at most
+            # Relative to the working directory whatever the tool: a reason quotes at most
             # _QUOTE_MAX_CHARS, which a deep checkout's absolute path can exceed.
             if cwd is not None and link.startswith(cwd.rstrip("/") + "/"):
                 shown = os.path.relpath(link, cwd)
