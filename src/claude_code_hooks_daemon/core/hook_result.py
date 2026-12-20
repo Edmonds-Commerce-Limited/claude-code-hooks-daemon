@@ -13,6 +13,8 @@ from typing import Any, Final, Generic, Self, cast
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing_extensions import TypeVar
 
+from claude_code_hooks_daemon.constants.deny_cause import DenyCause
+
 logger = logging.getLogger(__name__)
 
 
@@ -283,6 +285,10 @@ class HookResult(BaseModel, Generic[DecisionT]):
     # the ID of the handler's rule when the handler declares exactly one (see
     # ``HandlerChain``). Otherwise the verdict log records null.
     rule: str | None = Field(default=None)
+    # Why a fail-closed deny did not judge the call on its merits (GitHub #999): a
+    # declared label only, recorded in the verdict log beside ``rule`` and, like it,
+    # never part of the hook response.
+    cause: DenyCause | None = Field(default=None)
 
     @field_validator("decision", mode="before")
     @classmethod

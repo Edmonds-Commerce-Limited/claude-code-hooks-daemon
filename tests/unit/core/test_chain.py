@@ -2320,15 +2320,22 @@ class TestChainDecisions:
 
         assert result.decisions[0].rule is None
 
-    def test_decisions_skip_a_crashed_handler_in_strict_mode(self) -> None:
-        """A handler that raises made no verdict — it is not recorded."""
+    def test_decisions_record_a_crashed_handler_in_strict_mode_as_its_cause(self) -> None:
+        """Strict mode turns the raise into a deny; the deny is recorded with its cause.
+
+        GitHub #999: the deny was the only trace of the crash, and it reached nothing
+        durable. The verdict carries the declared cause and the class name only.
+        """
         chain = HandlerChain()
         h1 = MockHandler("h1", priority=10, raise_exception=ValueError("boom"))
         chain.add(h1)
 
         result = chain.execute({"tool_name": "Bash"}, strict_mode=True)
 
-        assert result.decisions == []
+        [verdict] = result.decisions
+        assert (verdict.handler, verdict.decision) == ("h1", Decision.DENY)
+        assert verdict.cause == "handler-exception"
+        assert verdict.exc == "ValueError"
 
     def test_decisions_skip_a_crashed_handler_in_non_strict_mode(self) -> None:
         """Fail-open mode also records no verdict for the crashed handler,

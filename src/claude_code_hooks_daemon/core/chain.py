@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField, Priority
+from claude_code_hooks_daemon.constants.deny_cause import DenyCause
 from claude_code_hooks_daemon.core.bounded_dispatch import (
     BoundedDispatcher,
     DispatchSaturated,
@@ -168,6 +169,9 @@ def _safety_payload_size(hook_input: dict[str, Any]) -> int:
 # nothing — becomes the incumbent under most-restrictive-wins and every later
 # handler's remedy text and input rewrite is dropped from the response.
 _ACCUMULATED_RESULT_FIELDS: tuple[str, ...] = ("guidance", "updated_input", "worktree_path")
+
+#: A bare Python class name, bounded: what ``HandlerVerdict.exc`` may hold (GitHub #999).
+_CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")
 
 
 def _carry_halt_request(winner: HookResult, results: Sequence[HookResult]) -> None:
@@ -348,6 +352,29 @@ class HandlerVerdict:
     decision: Decision
     terminal: bool
     rule: str | None = None
+    #: Why a fail-closed deny did not judge the call (GitHub #999): a declared label only.
+    cause: DenyCause | None = None
+    #: The class name of the exception behind ``cause``, never its message.
+    exc: str | None = None
+
+    def __post_init__(self) -> None:
+        """Keep the verdict log metadata only: a declared label and a bare class name."""
+        if self.cause is not None and not isinstance(self.cause, DenyCause):
+            raise TypeError(f"cause must be a DenyCause, not {type(self.cause).__name__}")
+        if self.exc is not None and not _CLASS_NAME.fullmatch(self.exc):
+            raise ValueError("exc must be an exception class name")
+
+
+def _crash_verdict(handler: "Handler", error: BaseException) -> HandlerVerdict:
+    """The verdict of a handler whose raise the chain turned into a deny (GitHub #999)."""
+    name = type(error).__name__
+    return HandlerVerdict(
+        handler=handler.name,
+        decision=Decision.DENY,
+        terminal=handler.terminal,
+        cause=DenyCause.HANDLER_EXCEPTION,
+        exc=name if _CLASS_NAME.fullmatch(name) else None,
+    )
 
 
 @dataclass(slots=True)
@@ -361,8 +388,9 @@ class ChainExecutionResult:
         execution_time_ms: Total execution time in milliseconds
         terminated_by: Handler name that terminated the chain (if any)
         decisions: Per-handler verdicts (Plan 00209) — one entry per matched
-            handler that actually returned a decision (a handler that raised
-            an exception made no verdict and is not recorded here).
+            handler that returned a decision, and one per handler whose raise
+            the chain turned into a deny (cause ``handler-exception``, GitHub
+            #999). A raise the chain fails open on makes no verdict.
     """
 
     result: HookResult
@@ -1035,7 +1063,7 @@ class HandlerChain:
         denials = progress.denials
         advisories = progress.advisories
 
-        def _record_unjudged(handler: "Handler", reason: str, note: str) -> bool:
+        def _record_unjudged(handler: "Handler", reason: str, note: str, cause: DenyCause) -> bool:
             """Record a "could not be judged" verdict for ``handler``.
 
             Shared core for every reason a handler might not get a real
@@ -1065,6 +1093,7 @@ class HandlerChain:
                         handler=handler.name,
                         decision=unjudged_result.decision,
                         terminal=handler.terminal,
+                        cause=cause,
                     )
                 )
                 handlers_executed.append(handler.name)
@@ -1086,6 +1115,7 @@ class HandlerChain:
                     if (HandlerTag.SAFETY in handler.tags and HandlerTag.BLOCKING in handler.tags)
                     else f"Handler {handler.name} skipped: {detail}"
                 ),
+                cause=DenyCause.NOT_JUDGED_IN_TIME,
             )
 
         def _apply_oversized_input(handler: "Handler", payload_size: int, limit: int) -> bool:
@@ -1111,6 +1141,7 @@ class HandlerChain:
                     if (HandlerTag.SAFETY in handler.tags and HandlerTag.BLOCKING in handler.tags)
                     else f"Handler {handler.name} skipped: input too large to evaluate safely ({detail})"
                 ),
+                cause=DenyCause.INPUT_TOO_LARGE,
             )
 
         def _record_matched_result(handler: "Handler", result: HookResult) -> bool:
@@ -1151,6 +1182,7 @@ class HandlerChain:
                     decision=result.decision,
                     terminal=handler.terminal,
                     rule=result.rule,
+                    cause=result.cause,
                 )
             )
 
@@ -1298,6 +1330,7 @@ class HandlerChain:
                     error_result = HookResult.deny(reason=crash_reason)
                     accumulated_context.append(f"Handler exception: {type(e).__name__}: {e}")
                     error_result.add_handler(handler.name)
+                    decisions.append(_crash_verdict(handler, e))
 
                     # Stop chain immediately - a crash in strict mode is final
                     error_result.context = list(accumulated_context)
@@ -1319,6 +1352,7 @@ class HandlerChain:
                     )
                     accumulated_context.append(f"Handler exception: {type(e).__name__}: {e}")
                     error_result.add_handler(handler.name)
+                    decisions.append(_crash_verdict(handler, e))
                     error_result.context = list(accumulated_context)
                     final_result = error_result
                     terminated_by = handler.name
