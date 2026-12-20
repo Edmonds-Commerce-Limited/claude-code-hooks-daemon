@@ -92,6 +92,22 @@ class TestTheRoute:
         assert record["route"] == "transcript"
         assert "client_version" not in record
 
+    def test_the_route_is_the_judges_own_decision(self, tmp_path: Path) -> None:
+        # One source of truth: the log must name the route _payload_message chose,
+        # never a re-derivation that could drift from it.
+        hook_input = {
+            "transcript_path": _transcript(tmp_path, "2.1.353"),
+            "last_assistant_message": f"{_PREFIX} done.",
+        }
+        target = "claude_code_hooks_daemon.handlers.stop.auto_continue_stop._payload_message"
+        (tmp_path / "a").mkdir()
+        (tmp_path / "b").mkdir()
+        with patch(target, return_value=None):
+            assert _record(tmp_path / "a", hook_input)["route"] == "transcript"
+        old = {**hook_input, "transcript_path": _transcript(tmp_path, "2.1.300")}
+        with patch(target, return_value=f"{_PREFIX} done."):
+            assert _record(tmp_path / "b", old)["route"] == "payload"
+
     def test_no_payload_message(self, tmp_path: Path) -> None:
         record = _record(tmp_path, {"transcript_path": _transcript(tmp_path, "2.1.353")})
         assert record["payload_present"] is False

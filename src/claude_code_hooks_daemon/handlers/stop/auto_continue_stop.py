@@ -608,15 +608,15 @@ def _route_metadata(hook_input: dict[str, Any]) -> dict[str, Any]:
     authority (``route``), and whether the prefix starts a line (what the check
     accepts) or only appears somewhere (a formatting mismatch). Recomputed from
     ``hook_input`` so every log call site gets it without threading state through
-    a handler instance that threads share.
+    a handler instance that threads share. ``route`` asks :func:`_payload_message`
+    itself, the judge's own decision, so the log cannot drift from it.
     """
     raw = hook_input.get(_PAYLOAD_MESSAGE_FIELD)
     present = isinstance(raw, str) and bool(raw.strip())
     version = _session_claude_code_version(hook_input.get(HookInputField.TRANSCRIPT_PATH))
-    trusted = present and claude_code_at_least(version, _MIN_CLAUDE_CODE_FOR_PAYLOAD_MESSAGE)
     metadata: dict[str, Any] = {
         "payload_present": present,
-        "route": "payload" if trusted is True else "transcript",
+        "route": "payload" if _payload_message(hook_input) is not None else "transcript",
     }
     if version is not None:
         metadata["client_version"] = version
