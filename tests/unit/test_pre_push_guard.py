@@ -374,6 +374,15 @@ class TestRealPush:
         assert tip[:7] in result.stderr
         assert _git(project, "ls-remote", "origin", "main").stdout.split()[0] != tip
 
+    def test_a_refused_direct_push_names_single_branch_mode(self, project: Path) -> None:
+        """Issue #918: a repository that never uses pull requests is pointed at its setting."""
+        install_pre_push_hook(project)
+        _real_launcher(project)
+        _commit(project, "src/direct.py", "direct")
+        result = _push(project)
+        assert result.returncode != 0
+        assert "branches.mode: single-branch" in result.stderr
+
     def test_merge_push_is_allowed(self, project: Path) -> None:
         install_pre_push_hook(project)
         _real_launcher(project)
