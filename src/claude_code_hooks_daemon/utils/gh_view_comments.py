@@ -23,6 +23,47 @@ _COMMENTS_FLAG = "--comments"
 _COMMENTS_SHORT_FLAG = "-c"
 #: Flags after which the view fetches no comments to miss: help text, or the browser.
 _NO_FETCH_FLAGS = frozenset({"--help", "-h", "--web", "-w"})
+#: `eval` runs its operand as shell code, so a quoted `gh ...` after it is a command.
+_EVAL_WORD = "eval"
+#: Shells whose `-c` option makes the first operand shell code.
+_SHELL_NAMES = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
+#: A short shell option word whose last letter takes the next word as its value:
+#: `-o pipefail`, and bundled as in the safety prelude `-euo pipefail`.
+_SHELL_OPTION_WITH_VALUE = re.compile(r"[-+][A-Za-z]*[oO]")
+#: Programs that run a string argument as a command (a remote shell, another user's
+#: shell, a repeated or locked command, a terminal multiplexer) or whose code string can
+#: (an interpreter). A quoted `gh ...` after one of them is code, as it was before
+#: quoted mentions were read as text.
+_STRING_RUNNERS = frozenset(
+    {
+        "ssh",
+        "su",
+        "sudo",
+        "doas",
+        "runuser",
+        "watch",
+        "flock",
+        "script",
+        "tmux",
+        "screen",
+        "parallel",
+        "at",
+        "python",
+        "python3",
+        "perl",
+        "ruby",
+        "node",
+        "php",
+        "awk",
+        "gawk",
+        "mawk",
+    }
+)
+#: A command that feeds text to a shell on stdin (`... | bash`) or by a here-string
+#: runs a quoted `gh ...` it carries, so no quoted mention in it is read as text.
+_FEEDS_A_SHELL = re.compile(
+    r"\|\s*(?:(?:sudo|doas)\s+(?:-\S+\s+)*)?(?:\S*/)?(?:ba|z|da|k|fi)?sh\b|<<<"
+)
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
 #: Fields a suggested `--json` request carries, per noun. `--comments` alone prints ONLY
@@ -67,14 +108,66 @@ def uncommented_view_segment(command: str, noun: str) -> str | None:
     Returned from the `gh` word on, as it appears in the command-position view.
     """
     pattern = _view_pattern(noun)
+    quoted_is_text = _FEEDS_A_SHELL.search(command) is None
     for segment in command_position_code_segments(command):
-        match = pattern.search(segment)
-        if match is None:
-            continue
-        view = segment[match.start() :]
-        if not _asks_for_comments(view):
-            return view
+        for match in pattern.finditer(segment):
+            if quoted_is_text and _inside_quoted_word(segment, match.start()):
+                continue
+            view = segment[match.start() :]
+            if not _asks_for_comments(view):
+                return view
     return None
+
+
+def _inside_quoted_word(segment: str, position: int) -> bool:
+    """Whether ``position`` sits inside a quoted argument rather than in code.
+
+    A `gh` that runs starts its word, follows a path or a substitution opener; one buried in a
+    quoted argument (`--search 'gh issue view x'`) is text, not a command. The one
+    quoted word that IS code is the operand of `eval` (or of a `-c` flag).
+    """
+    spans = shell_word_spans(segment)
+    for index, (start, end) in enumerate(spans):
+        if start < position < end:
+            prefix = segment[start:position]
+            if "$(" in prefix or "`" in prefix or not any(q in prefix for q in "'\""):
+                return False
+            words = [resolve_shell_word(segment[s:e]) for s, e in spans[:index]]
+            return not _is_code_operand(words)
+    return False
+
+
+def _is_code_operand(words: list[str | None]) -> bool:
+    """Whether a quoted word following ``words`` is run as shell code.
+
+    That is the operand of `eval`, any argument of a program that runs a string as a
+    command (`ssh host '...'`, `su -c '...'`, `watch '...'`), or the first operand of a
+    shell invoked with a `-c` option anywhere among its options (`-c`, `-ec`, `-c -e`,
+    `-euo pipefail -c`). Options end at `--` or at the first non-option word (a script
+    path, or the code itself).
+    """
+    if words and words[-1] == _EVAL_WORD:
+        return True
+    if any(word is not None and word.rsplit("/", 1)[-1] in _STRING_RUNNERS for word in words):
+        return True
+    for shell_at in range(len(words) - 1, -1, -1):
+        word = words[shell_at]
+        if word is not None and word.rsplit("/", 1)[-1] in _SHELL_NAMES:
+            break
+    else:
+        return False
+    has_c = False
+    skip_next = False
+    for word in words[shell_at + 1 :]:
+        if skip_next:
+            skip_next = False
+        elif word is None or word == "--" or not word.startswith(("-", "+")):
+            return has_c and word == "--"
+        else:
+            if word.startswith("-") and not word.startswith("--") and "c" in word:
+                has_c = True
+            skip_next = _SHELL_OPTION_WITH_VALUE.fullmatch(word) is not None
+    return has_c and not skip_next
 
 
 def suggest_with_comments(command: str, view: str, noun: str) -> str:

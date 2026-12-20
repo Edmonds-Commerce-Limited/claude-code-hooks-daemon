@@ -2904,7 +2904,7 @@ handlers:
 | **Type**       | Blocking            |
 | **Event**      | PreToolUse          |
 
-**Description:** Ensures `gh issue view` commands always include the `--comments` flag. Issue comments often contain critical context, clarifications, and updates not in the issue body. Blocks the command and suggests `--json title,body,state,comments`, which returns the body and the comments; `--comments` is still allowed, but without a terminal it prints only the comments and drops the body.
+**Description:** Ensures `gh issue view` commands request the body and the comments with `--json`. Issue comments often contain critical context, clarifications, and updates not in the issue body. Blocks the command and suggests `--json title,body,state,comments`, which returns both. `--comments` alone is not the form to use: without a terminal it prints only the comments and drops the body, and gh refuses it together with `--json`. A quoted argument that merely mentions `gh issue view` (a `--search` value) is text, not a view.
 
 **Example trigger:**
 
@@ -2966,13 +2966,13 @@ handlers:
 | **Type**       | Blocking         |
 | **Event**      | PreToolUse       |
 
-**Description:** Ensures `gh pr view` always includes the `--comments` flag. PR comments carry review feedback, reviewer requests and decisions that never appear in the PR body; reading the body alone routinely misses the reason the PR is open.
+**Description:** Ensures `gh pr view` requests the body and the comments with `--json`. PR comments carry review feedback, reviewer requests and decisions that never appear in the PR body; reading the body alone routinely misses the reason the PR is open.
 
 **Blocked:** `gh pr view 123`, `gh pr view 123 --repo owner/repo`
 
-**Allowed:** `gh pr view 123 --json title,body,state,author,comments` (the suggested form), `gh pr view 123 --comments`
+**Allowed:** `gh pr view 123 --json title,body,state,author,comments` (the suggested form)
 
-Without a terminal, `--comments` prints only the comments and drops the PR body, so the deny suggests the `--json` form. When using `--json`, include `comments` in the field list.
+Without a terminal, `--comments` alone prints only the comments and drops the PR body, and gh refuses it together with `--json`, so use the `--json` form and include `comments` in the field list. A quoted argument that merely mentions `gh pr view` is text, not a view.
 
 **Config example:**
 
@@ -5895,8 +5895,8 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `resume_guard`                  | PreToolUse        | 39       | A SendMessage cold-resuming a large stopped agent (mode: deny)                  |
 | `subagent_handoff_gate`         | SubagentStop      | 11       | An over-hard-budget agent's stop with no handoff file (three blocks max)        |
 | `branch_creation_guard`         | PreToolUse        | 40       | a new branch while open work branches are at branches.wip.cap                   |
-| `gh_issue_comments`             | PreToolUse        | 40       | gh issue view without --comments                                                |
-| `gh_pr_comments`                | PreToolUse        | 40       | gh pr view without --comments                                                   |
+| `gh_issue_comments`             | PreToolUse        | 40       | gh issue view without --json comments                                           |
+| `gh_pr_comments`                | PreToolUse        | 40       | gh pr view without --json comments                                              |
 | `plan_time_estimates`           | PreToolUse        | 40       | Time estimates in plan docs                                                     |
 | `npm_command`                   | PreToolUse        | 50       | Non-llm: npm commands                                                           |
 | `github_issue_assignment_guard` | PreToolUse        | 53       | Issue-tied work on an unclaimed, foreign or unapproved-author issue             |
