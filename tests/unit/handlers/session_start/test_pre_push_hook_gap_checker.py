@@ -44,9 +44,7 @@ class TestMatches:
     def test_new_session_matches(self, handler: PrePushHookGapCheckerHandler) -> None:
         assert handler.matches(_new_session()) is True
 
-    def test_resume_is_skipped(
-        self, handler: PrePushHookGapCheckerHandler, tmp_path: Path
-    ) -> None:
+    def test_resume_is_skipped(self, handler: PrePushHookGapCheckerHandler, tmp_path: Path) -> None:
         transcript = tmp_path / "t.jsonl"
         transcript.write_text("x" * 200)
         hook_input = {**_new_session(), HookInputField.TRANSCRIPT_PATH: str(transcript)}

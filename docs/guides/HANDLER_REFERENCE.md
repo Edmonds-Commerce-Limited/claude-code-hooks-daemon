@@ -4656,6 +4656,29 @@ handlers:
 
 ---
 
+#### pre_push_hook_gap_checker
+
+| Property       | Value                       |
+| -------------- | --------------------------- |
+| **Config key** | `pre_push_hook_gap_checker` |
+| **Priority**   | 53                          |
+| **Type**       | Advisory                    |
+| **Event**      | SessionStart                |
+
+**Description:** Warns once per new session when `core.hooksPath` points away from the clone's own hooks directory and the `pre-push` there does not run the daemon's landing hook. The daemon never writes into a shared hooks directory, so without this the push-time landing check is silently off. The warning names the directory and the fix: chain the daemon's hook from that `pre-push`, or install it there. Silent when the hook can run, skipped on session resume, never blocks.
+
+**Config example:**
+
+```yaml
+handlers:
+  session_start:
+    pre_push_hook_gap_checker:
+      enabled: true
+      priority: 53
+```
+
+---
+
 #### suggest_status_line
 
 | Property       | Value                 |
@@ -5931,6 +5954,7 @@ Priorities below are the **shipped defaults** from `constants/priority.py`. Seve
 | `goal_injection`                 | PostToolUse      | 30       | Goal-intent signal on plan flip to In Progress   |
 | `optimal_config_checker`         | SessionStart     | 52       | Audits Claude Code settings                      |
 | `git_filemode_checker`           | SessionStart     | 53       | Warns when core.fileMode=false                   |
+| `pre_push_hook_gap_checker`      | SessionStart     | 53       | Warns when core.hooksPath bypasses pre-push hook |
 | `suggest_status_line`            | SessionStart     | 55       | Suggests status line setup                       |
 | `version_check`                  | SessionStart     | 55       | Checks for daemon updates                        |
 | `plan_qa_sweep`                  | SessionStart     | 57       | Reports plan-tree drift once a session           |

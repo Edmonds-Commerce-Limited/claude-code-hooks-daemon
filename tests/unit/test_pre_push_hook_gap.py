@@ -58,7 +58,9 @@ class TestPrePushHookGap:
     def test_a_chained_pre_push_naming_the_verb_has_no_gap(
         self, repo: Path, shared_hooks: Path
     ) -> None:
-        (shared_hooks / "pre-push").write_text(f"#!/bin/sh\nexec bin/hooks-daemon {PRE_PUSH_VERB}\n")
+        (shared_hooks / "pre-push").write_text(
+            f"#!/bin/sh\nexec bin/hooks-daemon {PRE_PUSH_VERB}\n"
+        )
         assert pre_push_hook_gap(repo) is None
 
     def test_the_daemons_own_hook_in_that_directory_has_no_gap(

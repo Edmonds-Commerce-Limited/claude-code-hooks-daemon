@@ -18,6 +18,11 @@ def project(tmp_path: Path) -> Path:
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "hooks-daemon.yaml").write_text(_CONFIG, encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "git@github.com:example/example.git"],
+        cwd=tmp_path,
+        check=True,
+    )
     return tmp_path
 
 

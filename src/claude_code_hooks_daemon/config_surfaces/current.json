@@ -1602,6 +1602,7 @@
        "plan_qa_sweep",
        "plan_workflow_asset_checker",
        "plugin_hooks_advisor",
+       "pre_push_hook_gap_checker",
        "project_handler_load_checker",
        "reference_repo_sweep",
        "relay_binary_checker",

@@ -1213,6 +1213,10 @@ handlers:
       enabled: true
       priority: 53
 
+    pre_push_hook_gap_checker:  # Warns when core.hooksPath leaves the pre-push landing hook unable to run
+      enabled: true
+      priority: 53
+
     gitignore_safety_checker:  # Warns when required .claude/ paths are missing from .gitignore
       enabled: true            # Uses content-hash cache - only re-checks when .gitignore changes
       priority: 54

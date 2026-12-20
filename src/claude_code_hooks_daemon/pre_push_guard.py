@@ -147,6 +147,40 @@ def install_pre_push_hook(project_root: Path) -> str:
     return "installed"
 
 
+def pre_push_hook_gap(project_root: Path) -> str | None:
+    """Say why the landing hook will not run, or None when nothing is missing.
+
+    Read-only and never raises. A ``core.hooksPath`` that points away from the
+    clone's own ``<common git dir>/hooks`` is never written to by
+    ``install_pre_push_hook``, so the push-time check is off unless that
+    directory's ``pre-push`` already runs the daemon's hook (or chains to it).
+    """
+    hooks_answer = run_git(
+        project_root, "rev-parse", "--path-format=absolute", "--git-path", "hooks"
+    )
+    common_answer = run_git(project_root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if hooks_answer.returncode != 0 or common_answer.returncode != 0:
+        logger.debug("pre-push hook gap: git could not name the hooks directory")
+        return None
+    hooks = Path(hooks_answer.stdout.strip())
+    if hooks.resolve() == (Path(common_answer.stdout.strip()) / "hooks").resolve():
+        return None
+    hook = hooks / _HOOK_NAME
+    try:
+        text = hook.read_text(errors="replace") if hook.is_file() else ""
+    except OSError as exc:
+        logger.debug("pre-push hook gap: cannot read %s: %s", hook, exc)
+        return None
+    if _HOOK_MARKER in text or PRE_PUSH_VERB in text:
+        return None
+    return (
+        f"core.hooksPath points at {hooks}, not this clone's own hooks directory, so the "
+        f"daemon's pre-push landing check is not installed and pushes go unchecked. "
+        f"Chain the daemon's hook from {hook} (run `bin/hooks-daemon {PRE_PUSH_VERB} "
+        f"--project-root <root>` with the push's stdin) or install the hook in that directory."
+    )
+
+
 def _publish_stamped_plans(project_root: Path, lines: Sequence[str]) -> None:
     """Hybrid storage: publish the plans commits this push's trailers name (Plan 00649).
 
