@@ -14,8 +14,8 @@
 # A failure WARNS and never aborts the install/upgrade: the relay is a
 # performance path, and the forwarder's bash transport still enforces every
 # rule (Plan 00529 Task 2 report, section 3). To keep the warning impossible to
-# miss, the banner is kept in RELAY_PROVISION_BANNER and the caller prints it
-# again with report_relay_provision_failure just before its final exit.
+# miss, the banner is kept in RELAY_PROVISION_BANNER and the caller ends with
+# exit_on_relay_step_failure, which prints it again and exits 4 (GitHub #977).
 #
 # After provisioning, the forwarders are regenerated for the transport config:
 # on a fresh install they were deployed before the config existed, and on an
@@ -26,7 +26,7 @@
 #   source "$INSTALL_LIB_DIR/relay_provision.sh"
 #   provision_relay_binary "$VENV_PYTHON" "$DAEMON_DIR" "$PROJECT_ROOT" "$VERSION_TAG"
 #   ...
-#   report_relay_provision_failure
+#   exit_on_relay_step_failure    # exits 4 when the relay step failed
 #   exit 0
 #
 
@@ -46,6 +46,11 @@ fi
 #: Exit code of the relay_deploy CLI for "relay enabled but not provisioned".
 #: Mirrors RELAY_PROVISION_FAILED_EXIT_CODE in install/relay_deploy.py.
 RELAY_PROVISION_FAILED_EXIT_CODE=3
+
+#: Exit code of an install or upgrade run whose relay step failed. Mirrors
+#: RELAY_STEP_FAILED_EXIT_CODE in provision.sh and _RELAY_STEP_FAILED_EXIT in
+#: scripts/upgrade.sh (Layer 1 takes it as an upgrade that happened).
+RELAY_STEP_FAILED_EXIT_CODE=4
 
 #: 1 once a provisioning attempt in this run has failed, else 0.
 RELAY_PROVISION_FAILED=0
@@ -156,5 +161,28 @@ report_relay_provision_failure() {
     echo "Repeated from the relay binary step earlier in this run:"
     printf '%s\n' "$RELAY_PROVISION_BANNER"
     echo ""
+    return 0
+}
+
+#
+# exit_on_relay_step_failure() - End an install or upgrade run non-zero if the relay step failed
+#
+# Call just before the script's own successful exit. Repeats any failure banner,
+# then EXITS the script with RELAY_STEP_FAILED_EXIT_CODE when the relay step
+# failed. Everything else in the run was done; the non-zero exit is how an
+# automated caller learns the relay is unprovisioned (GitHub #977), the same
+# signal provision.sh gives.
+#
+# Returns:
+#   0 when the relay step succeeded or was disabled. Returning rather than
+#   always exiting keeps shellcheck from reading the caller's EXIT-trap-only
+#   functions as unreachable (SC2317, ledger 00474 N547).
+#
+exit_on_relay_step_failure() {
+    report_relay_provision_failure
+    if [ "$RELAY_PROVISION_FAILED" -eq 1 ]; then
+        echo "Everything else in this run is done; it exits $RELAY_STEP_FAILED_EXIT_CODE because the relay binary step failed."
+        exit "$RELAY_STEP_FAILED_EXIT_CODE"
+    fi
     return 0
 }

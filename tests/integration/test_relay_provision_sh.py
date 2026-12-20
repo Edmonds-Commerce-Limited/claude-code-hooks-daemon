@@ -332,7 +332,7 @@ class TestRealCli:
 
 #: provision.sh's RELAY_STEP_FAILED_EXIT_CODE: the run did its work, the relay step did not.
 _RELAY_STEP_FAILED_EXIT: Final[int] = 4
-_FINISH: Final[str] = "finish_relay_provisioned_run"
+_FINISH: Final[str] = "exit_on_relay_step_failure"
 
 
 def _finish(venv_python: Path, project_root: Path, daemon_dir: Path) -> subprocess.CompletedProcess[str]:
@@ -365,7 +365,7 @@ class TestTheRunEndsNonZeroWhenTheRelayStepFailed:
         result = _finish(stub, project_root, daemon_dir)
 
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "AFTER-FINISH" not in result.stdout, "the finish ends the run"
+        assert "AFTER-FINISH" in result.stdout, "a provisioned relay lets the run end itself"
 
     def test_a_relay_not_provisioned_ends_the_run_with_exit_4_after_the_banner(
         self, tmp_path: Path
@@ -413,17 +413,16 @@ class TestCallSites:
         assert 'source "$INSTALL_LIB_DIR/relay_provision.sh"' in body
         assert len(re.findall(r"^\s*provision_relay_binary ", body, re.MULTILINE)) == 2
 
-    def test_install_ends_with_the_relay_aware_finish(self) -> None:
+    def test_install_checks_the_relay_step_just_before_its_final_exit(self) -> None:
         code = _code_lines(_INSTALL_SH)
-        assert code[-1] == _FINISH
-        assert "exit 0" not in code[-3:], "a bare exit 0 after the relay step hides its failure"
+        assert code[-2:] == [_FINISH, "exit 0"]
 
-    def test_upgrade_ends_both_paths_with_the_relay_aware_finish(self) -> None:
+    def test_upgrade_checks_the_relay_step_at_the_end_of_both_paths(self) -> None:
         code = _code_lines(_UPGRADE_SH)
-        assert code[-1] == _FINISH, "the main path"
+        assert code[-1] == _FINISH, "the main path ends the script with it (no trailing exit 0)"
         assert code.count(_FINISH) == 2, "the idempotent fast path and the main path"
         early = code.index(_FINISH)
-        assert code[early + 1] != "exit 0", "the fast path's finish is its exit"
+        assert code[early + 1] == "exit 0", "the fast path's own exit follows it"
 
     def test_neither_script_calls_the_report_on_its_own_any_more(self) -> None:
         for script in (_INSTALL_SH, _UPGRADE_SH):
@@ -448,6 +447,7 @@ set -euo pipefail
 _UNATTENDED=true
 _LOCK_HELD_EXIT=75
 _NEEDS_HUMAN_EXIT=5
+_RELAY_STEP_FAILED_EXIT={_RELAY_STEP_FAILED_EXIT}
 UV_OVERRIDE=""
 PROJECT_ROOT=p DAEMON_DIR=d TARGET_VERSION=v LAYER2_SCRIPT=l
 _LAYER2_LAUNCH=(bash)

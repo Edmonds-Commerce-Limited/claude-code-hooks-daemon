@@ -933,6 +933,9 @@ _hooks_daemon_refuse_linked_worktree "upgrade" "$PROJECT_ROOT"
 # unattended run only ever installs the next release by the standard route.
 _NEEDS_HUMAN_EXIT=5
 _LOCK_HELD_EXIT=75
+# Layer 2 upgraded but its relay binary step failed. Mirrors
+# RELAY_STEP_FAILED_EXIT_CODE in scripts/install/relay_provision.sh.
+_RELAY_STEP_FAILED_EXIT=4
 _needs_human() {
     echo "NEEDS-HUMAN: $1" >&2
     echo "Nothing was changed. An unattended run does not go on from here; a person has to decide." >&2
@@ -1795,6 +1798,14 @@ fi
 # so neither a signal to this process nor its outright death frees the lock
 # under a running Layer 2.
 _upgrade_lock_run_writer "${_LAYER2_LAUNCH[@]}" "$LAYER2_SCRIPT" "${_LAYER2_ARGS[@]}" || LAYER2_EXIT=$?
+# Exit 4 is an upgrade that happened with a failed relay binary step (GitHub
+# #977): nothing was rolled back, so it is not a failed attempt. Layer 1 carries
+# on (records cleared, metadata emitted) and ends with the same 4.
+_LAYER1_FINAL_EXIT=0
+if [ "$LAYER2_EXIT" -eq "$_RELAY_STEP_FAILED_EXIT" ]; then
+    _LAYER1_FINAL_EXIT="$LAYER2_EXIT"
+    LAYER2_EXIT=0
+fi
 if [ "$LAYER2_EXIT" -ne 0 ]; then
     # Exit 0 is success; 3 is the reading stop (a person confirms and re-runs);
     # 75 is a held lock. Anything else an unattended run ends with is
@@ -2262,4 +2273,5 @@ printf 'config_diff_summary=%s\n' "$_metadata_config_summary"
 printf 'handler_changes=%s\n' "$_metadata_handler_changes"
 printf 'UPGRADE_METADATA>>>\n'
 
-exit 0
+# 0, or 4 when Layer 2's relay binary step failed (GitHub #977).
+exit "$_LAYER1_FINAL_EXIT"
