@@ -124,6 +124,16 @@ def _list(path: str, stat: os.stat_result | None) -> _Listing:
                     links.append(entry.path)
                 elif _may_be_directory(entry):
                     children.append(entry.path)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        # GitHub #994: removed (or replaced by a file) since it was queued. It holds no
+        # link and no `cd` lands in it, so it is listed as empty, never as unknown.
+        log_and_continue(
+            logger,
+            exc,
+            reason="a directory removed while the link index listed it holds no link",
+            level=logging.DEBUG,
+        )
+        return _Listing(None, time.time_ns(), (), ())
     except OSError as exc:
         log_and_continue(
             logger,
