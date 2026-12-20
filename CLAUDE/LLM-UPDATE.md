@@ -139,7 +139,8 @@ bash untracked/scratch/upgrade.sh --project-root /path/to/your/project
 #   bash untracked/scratch/upgrade.sh --project-root /path/to/your/project \
 #       --skip-reading-confirmation=<digest>
 
-# Clean up, once the upgrade has completed (exit 0)
+# Clean up, once the upgrade has completed (exit 0, or exit 4: completed with
+# the relay binary not provisioned; see the exit table below)
 rm untracked/scratch/upgrade.sh
 ```
 
@@ -151,8 +152,9 @@ This works for **any version** (including pre-v2.5.0 installations) and is the s
 # Fetch and run with version argument (from your project root)
 mkdir -p untracked/scratch
 curl -fsSL https://raw.githubusercontent.com/Edmonds-Commerce-Limited/claude-code-hooks-daemon/main/scripts/upgrade.sh -o untracked/scratch/upgrade.sh
-# The script is removed only when the upgrade completes: after an exit 3
-# stop it is needed for the re-run (see the block above).
+# The script is removed only on exit 0: after an exit 3 stop it is needed for
+# the re-run (see the block above). After exit 4 (completed, relay binary not
+# provisioned) remove it by hand.
 bash untracked/scratch/upgrade.sh --project-root /path/to/your/project v2.9.0 \
     && rm untracked/scratch/upgrade.sh
 ```
@@ -359,13 +361,16 @@ developer's own checkout is left where Layer 1 put it.
 | Exit | Meaning               | What to do                                                                                                                                                                                                                                                                                            |
 | ---- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `3`  | Reading not confirmed | Read every listed document, starting with anything under `READ THIS FIRST`. Carry out each listed pre-upgrade task in the project, as its file says. Then re-run with `--skip-reading-confirmation=<digest>`, the digest the stop printed. A bare flag, or a digest from another listing, stops again |
+| `4`  | Relay not provisioned | Not a stop: the upgrade completed and the metadata block is emitted, but the relay binary step failed. The banner repeated at the end names the reason and the fix. Hooks run on the older relay or on the bash transport until it is fixed. Do not re-run the upgrade for it                         |
 | `5`  | Needs a human         | `--unattended` only: the gate lists `READ THIS FIRST`, or Layer 1 refused the run. Nothing was changed, no digest clears it. Read the reasons printed above and run the upgrade attended                                                                                                              |
 | `75` | Upgrade lock held     | Layer 1 only: another upgrade holds the upgrade lock. Nothing was changed; retry once it finishes                                                                                                                                                                                                     |
 
-There is no owner approval and no exit `4` (removed in v3.70.0): a MAJOR bump, a
-crossed `breaking: true` manifest, a `critical` pre-upgrade task and an
-unreadable installed version are all listed under `READ THIS FIRST` in the same
-reading. A project config that still names `upgrade_approval_guard` keeps
+There is no owner approval (removed in v3.70.0): a MAJOR bump, a crossed
+`breaking: true` manifest, a `critical` pre-upgrade task and an unreadable
+installed version are all listed under `READ THIS FIRST` in the same reading.
+An upgrade TO v3.68.0 or v3.69.0 runs that release's gate, which still exits `4`
+when it stops for an owner's approval with nothing deployed; Layer 1 tells that
+stop apart from the relay exit `4` above and reports it as a stop. A project config that still names `upgrade_approval_guard` keeps
 validating; delete the key when convenient.
 
 **Which code runs the gate.** The gate that runs is always the TARGET release's,

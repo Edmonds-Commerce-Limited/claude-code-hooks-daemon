@@ -71,6 +71,12 @@ cat untracked/scratch/hooks-daemon-install.sh
 bash untracked/scratch/hooks-daemon-install.sh
 ```
 
+**Exit `4` is an install that completed.** Everything was installed and the
+daemon started, but the relay binary step failed: the banner repeated at the
+end of the output names the reason and the fix, and hooks run on the bash
+transport until it is fixed. Do not reinstall for it. Any other non-zero exit
+is a failed install.
+
 **Optional: handler profile.** Set `HANDLER_PROFILE` to seed which handlers start enabled
 (one-shot, at fresh-install time only; afterwards `.claude/hooks-daemon.yaml` is the source of truth):
 

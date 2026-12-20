@@ -467,7 +467,9 @@ def _code_lines(script: Path) -> list[str]:
 
 _LAYER1_SH: Final[Path] = _REPO_ROOT / "scripts" / "upgrade.sh"
 _PROVISION_SH: Final[Path] = _REPO_ROOT / "provision.sh"
-_LAYER2_BLOCK: Final = re.compile(r"^LAYER2_EXIT=0\n(?P<body>.*?^_clear_attempt_records\n)", re.M | re.S)
+_LAYER2_BLOCK: Final = re.compile(
+    r"^LAYER2_EXIT=0\n(?P<body>.*?^_clear_attempt_records\n)", re.M | re.S
+)
 
 
 def _assigned(script: Path, name: str) -> str:
@@ -520,9 +522,7 @@ echo "CONTINUED final=${{_LAYER1_FINAL_EXIT:-unset}}"
 class TestLayer1TakesARelayOnlyFailureAsAnUpgrade:
     """An exit 4 Layer 2 marks as a failed relay step is an upgrade that happened."""
 
-    def test_a_marked_exit_4_records_no_failed_attempt_and_carries_on(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_marked_exit_4_records_no_failed_attempt_and_carries_on(self, tmp_path: Path) -> None:
         result = _layer1_after_layer2(_RELAY_STEP_FAILED_EXIT, tmp_path, marked=True)
 
         assert "RECORD failed" not in result.stdout, result.stdout + result.stderr
