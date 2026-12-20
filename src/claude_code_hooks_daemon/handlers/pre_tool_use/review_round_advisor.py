@@ -29,6 +29,9 @@ from claude_code_hooks_daemon.constants import (
 from claude_code_hooks_daemon.core import Decision, GatingResult, ProjectContext
 from claude_code_hooks_daemon.core.chain import is_restrictive
 from claude_code_hooks_daemon.core.handler_bases import PreToolUseHandlerBase
+from claude_code_hooks_daemon.handlers.pre_tool_use.dispatch_declaration import (
+    NOT_PLAN_WORK_PATTERN,
+)
 from claude_code_hooks_daemon.handlers.pre_tool_use.subagent_context_budget import int_or_none
 from claude_code_hooks_daemon.utils.spend_ledger import (
     append_event,
@@ -42,20 +45,38 @@ DEFAULT_ADVISE_AT: Final[int] = 4
 _REVIEW: Final[re.Pattern[str]] = re.compile(r"(?i)\breview")
 _PLAN: Final[re.Pattern[str]] = re.compile(r"(?i)\bplan\s*0*([1-9][0-9]{2,4})\b")
 _BRANCH: Final[re.Pattern[str]] = re.compile(r"\b(worktree-[A-Za-z0-9._-]+)")
+#: A plan-folder path segment (``/00500-slug``): the plan a dispatch declares as its home.
+#: Five digits with a leading zero and a letter after the dash, so a dated path segment
+#: (``/2026-12-20``) is never read as a plan.
+_PLAN_FOLDER: Final[re.Pattern[str]] = re.compile(r"/0+([1-9][0-9]{0,3})-[A-Za-z]")
+_ISSUE: Final[re.Pattern[str]] = re.compile(r"#([1-9][0-9]*)\b")
 _STATE_KIND: Final[str] = "review-rounds"
 _STATE_ROUNDS: Final[str] = "rounds"
 
 
 def review_key(description: str, prompt: str) -> str | None:
-    """``plan-<n>`` or ``branch-<name>`` for a review dispatch, else None."""
+    """``plan-<n>``, ``issue-<n>`` or ``branch-<name>`` for a review dispatch, else None.
+
+    The dispatch declaration decides first (#1002): a declared plan-folder path keys on
+    that plan, and a "not plan work" declaration never keys on a plan the prompt only
+    cites; it keys on the issue its own line names, then a work branch, else nothing.
+    """
     text = f"{description}\n{prompt}"
     if not _REVIEW.search(text):
         return None
+    declared_plan = _PLAN_FOLDER.search(text)
+    if declared_plan is not None:
+        return f"plan-{declared_plan.group(1)}"
+    branch = _BRANCH.search(text)
+    branch_key = f"branch-{branch.group(1)}" if branch is not None else None
+    for line in text.splitlines():
+        if NOT_PLAN_WORK_PATTERN.search(line):
+            issue = _ISSUE.search(line)
+            return f"issue-{issue.group(1)}" if issue is not None else branch_key
     plan = _PLAN.search(text)
     if plan is not None:
         return f"plan-{plan.group(1)}"
-    branch = _BRANCH.search(text)
-    return f"branch-{branch.group(1)}" if branch is not None else None
+    return branch_key
 
 
 class ReviewRoundAdvisorHandler(PreToolUseHandlerBase):

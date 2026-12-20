@@ -72,7 +72,7 @@ _FALLBACK_PLAN_DIR: Final[str] = "CLAUDE/Plan"
 
 # "Not plan work" declaration — deliberately narrow phrasing, not a bare
 # "not a plan" substring, so it does not false-fire on unrelated prose.
-_NOT_PLAN_WORK_PATTERN = re.compile(r"\bnot\s+plan\s+work\b", re.IGNORECASE)
+NOT_PLAN_WORK_PATTERN: Final[re.Pattern[str]] = re.compile(r"\bnot\s+plan\s+work\b", re.IGNORECASE)
 
 # A verb ("write"/"save"/"report"/"output"/"store") followed by
 # "to"/"in"/"under"/"into": the lead of a destination that names a specific
@@ -258,7 +258,7 @@ class DispatchDeclarationHandler(PreToolUseHandlerBase):
         """True if the prompt names a plan folder OR a non-plan-work destination."""
         if self._plan_path_pattern().search(prompt):
             return True
-        return bool(_NOT_PLAN_WORK_PATTERN.search(prompt) and _prompt_declares_destination(prompt))
+        return bool(NOT_PLAN_WORK_PATTERN.search(prompt) and _prompt_declares_destination(prompt))
 
     def _contract_text(self) -> str:
         return (
