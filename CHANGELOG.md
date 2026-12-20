@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.10] - 2026-12-20
+
+_Patch release: the secret guard stops refusing harmless reads it could not fully judge (a budget-stopped or unknown read now warns, and a read reached through a link is named as one), `scratch retire` lets a session remove its own finished scratch, `delete-branch` accepts a branch's own live remote copy at its tip, a failed relay step makes provision exit non-zero, the quarantine guard stops denying script runs over a shell variable (a v3.80.9 regression), and several guards stop misreading quoted text, `gh api` reads and `make -C` clusters. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._
+
+### Added
+
+- `hooks-daemon scratch retire <entry> [...] [--dry-run]` removes the named finished entries of the caller's own session scratch directory at once, judged fresh by the sweep's own verdicts and deleted only when disposable; every refusal names its reason (Addresses #858).
+- `issue-report` accepts a `source_citation` in the daemon's shipped scripts (`scripts/`, `bin/` and the root scripts `install.sh`, `install.py`, `init.sh`, `provision.sh`, `daemon.sh`) as well as the Python source (Addresses #978).
+- `relay_deploy --check --version-tag <tag>` reports a usable binary deployed for another release as stale (exit 4), and a successful deploy records the tag beside the binary (`hooks-relay.version`) so a rerun at the same version retries it (Addresses #968).
+
+### Changed
+
+- `delete-branch` widens the `remote-held` tier: it deletes the LOCAL branch when `<remote>/<name>` is at exactly the local tip in the live `git ls-remote` listing. An agent-created branch is never proven by its own copy, and the remote copy keeps its own guards (Addresses #817).
+- `secret_file_guard`: a recursive or link-reached read that a budget stop (directory cap, deadline, link index overflow, stale or missed verify) could not judge now warns instead of denying, and the warning names the word and why the scan stopped; a literal protected path is still refused. A read reached through a link is named as one (Addresses #938, #952, #958).
+- `secret_file_guard`: a file root is never walked for links; a glob character counts only when bash expands it (a quoted, escaped or special-parameter `?` or `*` is literal); the shell-body parser reads `$SHELL -c` and `sg GROUP -c` bodies like `bash -c` (Addresses #938, #952).
+- `secret_file_guard`: a `gh api` jq filter behind `timeout` or holding a pipe or interpolation is read as a program, not a path (Addresses #961).
+- `secret_file_guard`: a message-verb `teamchat` stage in a compound command is read as text, and a sourced file that can rebind `teamchat` keeps the message route off (Addresses #970).
+- `secret_file_guard`: a dotted id prefix is an identifier, not a path (Addresses #969).
+- `gh_issue_comments` and `gh_pr_comments`: a quoted mention of `gh issue view` or `gh pr view` is text, a quoted body fed to a shell or an interpreter stays code, and the guidance no longer offers `--comments` together with `--json` (Addresses #967).
+- `destructive_git`: a read-only `gh api` call is no remote branch delete in a loop, pipe, `timeout` or redirect, a redirect target is a file name rather than an argument, and a dollar word after a redirect is skipped only in plain ASCII text. `-X DELETE` and an unresolvable method stay refused (Addresses #851).
+- `provision.sh` exits 4 when the relay step fails, prints the step's output and the exact command to rerun, and says a still-serving older binary still serves hooks; `relay_deploy` never exits non-zero silently (new exit code 1) (Addresses #968).
+
+### Security
+
+- `secret_file_guard`: a string literal inside the innermost call that opens a file or builds a path is judged as a path, closing a miss for protected file names passed to such calls (Addresses #972).
+- `write_protected_paths` reads make's short-option clusters (`-kC work`) and refuses a protected name after a `-C` directory given by a command substitution, closing two misses (Addresses #973).
+
+### Fixed
+
+- Quoted text that only mentions `gh issue view` or `gh pr view` is no longer denied as a view without comments (Addresses #967).
+- A plain `cp <file> <destination>` is no longer refused as a recursive search over a protected file when the link walk runs out of time (Addresses #952).
+- A lone `?` such as the `?` of `rc=$?` in a script is no longer refused as a glob (Addresses #938).
+- A command after a move to an unplaceable directory is no longer refused when the link scan stopped on its cap or deadline (Addresses #958).
+- A failed relay step no longer leaves provision exiting 0, and a rerun at the same version no longer reports "nothing to do" over a stale relay (Addresses #968).
+- `quarantine_artefact_read_guard` no longer denies every script or program run whose operand or redirect target holds a shell expansion (a v3.80.9 regression): an output redirect target is not a read, and an operand only the running shell can place warns instead of denying, while a placed operand that reaches an artefact still denies (Addresses #988).
+
+### Internal
+
+- The redaction log tests mask only the placeholders the redaction emitted, and pin the term check apart from the structural check (Addresses #979).
+- Plan 00662 is archived: every post-release unit is on the default branch.
+- Release housekeeping: the vendored remote docs were refreshed for this release.
+- A docstring example in `scripts/release/check_startup_budget.py` no longer names a real release version.
+
 ## [3.80.9] - 2026-12-19
 
 _Patch release: a branch that only rescues existing work passes every creation pool, a teamchat release grant can run until the owner withdraws it, a declared human's verified yes approves a remote branch delete, an explained stop is read from the Stop payload, and several read and write guards stop refusing harmless shapes. No breaking changes; one new config section (`branches.rescue`) with defaults, nothing to migrate; no handlers removed or renamed._

@@ -265,27 +265,98 @@ def test_logged_response_starts_the_whole_redacted_response(
     with patch.object(server_module, "get_active_secret_terms", return_value=terms):
         logged = server_module.redacted_blocking_response(response)
 
-    _assert_no_term_emitted(logged, terms)
+    _assert_no_term_emitted(logged, terms, response)
     assert len(logged) <= limit
     if not any(len(t) > len(sr.REDACTED_PLACEHOLDER) for t in terms):
         assert logged == whole[:limit]
 
 
-def _assert_no_term_emitted(logged: str, terms: tuple[str, ...]) -> None:
+def _assert_no_term_emitted(logged: str, terms: tuple[str, ...], response: str) -> None:
     """No term survives in the response text the log emits.
 
-    Placeholders, including one cut short at the limit, are masked first. A
-    term that occurs inside the placeholder text cannot be told apart from it,
-    so it is not checked here.
+    The log must follow, character by character, the redaction of the whole
+    response or of a prefix of it whose redaction is at least as long as the
+    log (the server redacts a window, which can hide more than the whole
+    redaction near the limit).
+    Each position is then either a response character that redaction keeps, or
+    a placeholder character it put there. A log that kept a term the redaction
+    removes fails this structural check. Only those placeholder positions are
+    then masked before the terms are checked, so the text of the placeholder
+    itself never hides a term (for example one holding the placeholder plus more).
+
+    Not covered here: a term that occurs inside the placeholder text, which no
+    log can tell apart from it, and how the log ENDS (a term's start left at
+    the cut). The end is checked by test_a_long_term_is_redacted_whole and
+    test_random_responses_never_end_inside_a_term.
     """
-    placeholder = sr.REDACTED_PLACEHOLDER
-    emitted = logged.replace(placeholder, "\x00")
-    for size in range(len(placeholder) - 1, 0, -1):
-        if emitted.endswith(placeholder[:size]):
-            emitted = emitted[:-size] + "\x00"
+    for size in range(len(response), -1, -1):
+        shown = _shown_text(logged, terms, response[:size])
+        if shown is not None:
             break
+    else:
+        raise AssertionError(("the log follows no redaction of the response", logged))
     for term in (t for t in terms if t and not _in_placeholder(t)):
-        assert sr.redact_text(emitted, (term,)) == emitted
+        assert sr.redact_text(shown, (term,)) == shown, ("a term survives", term, logged)
+
+
+def _shown_text(logged: str, terms: tuple[str, ...], text: str) -> str | None:
+    """``logged`` with the placeholders ``redact_text(text, terms)`` emits masked, or None.
+
+    None when ``logged`` is not a prefix of that redaction.
+    """
+    source = text + sr.REDACTED_PLACEHOLDER
+    index_map = sr.redaction_index_map(text, terms)
+    if len(logged) > len(index_map):
+        return None
+    shown = []
+    for position, char in enumerate(logged):
+        index = index_map[position]
+        if char != source[index]:
+            return None
+        shown.append("\x00" if index >= len(text) else char)
+    return "".join(shown)
+
+
+_PLACEHOLDER_TERM = sr.REDACTED_PLACEHOLDER + "zq7"
+_PLACEHOLDER_TERM_RESPONSE = "head " + _PLACEHOLDER_TERM + " tail"
+
+
+def test_the_helper_rejects_a_log_that_follows_no_redaction() -> None:
+    """A made-up log that kept a term the redaction removes is not a prefix of any redaction."""
+    with pytest.raises(AssertionError, match="follows no redaction"):
+        _assert_no_term_emitted(
+            _PLACEHOLDER_TERM_RESPONSE, (_PLACEHOLDER_TERM,), _PLACEHOLDER_TERM_RESPONSE
+        )
+
+
+def test_the_helper_checks_a_term_that_contains_the_whole_placeholder() -> None:
+    """GitHub #979: masking every placeholder TEXT hid a term holding it plus more.
+
+    The index map is made to keep every character, as a broken redaction would,
+    so the log follows it and only the term check can catch the term. Masking
+    the placeholder text instead of the emitted positions would hide it.
+    """
+
+    def keeps_everything(text: str, terms: tuple[str, ...]) -> list[int]:
+        return list(range(len(text)))
+
+    with (
+        patch.object(sr, "redaction_index_map", keeps_everything),
+        pytest.raises(AssertionError, match="a term survives"),
+    ):
+        _assert_no_term_emitted(
+            _PLACEHOLDER_TERM_RESPONSE, (_PLACEHOLDER_TERM,), _PLACEHOLDER_TERM_RESPONSE
+        )
+
+
+def test_the_helper_names_the_tests_that_cover_the_end_of_the_log() -> None:
+    """GitHub #979: the helper states what it leaves to other tests, by name."""
+    doc = _assert_no_term_emitted.__doc__ or ""
+    for covering in (
+        test_a_long_term_is_redacted_whole,
+        test_random_responses_never_end_inside_a_term,
+    ):
+        assert covering.__name__ in doc
 
 
 def test_a_log_that_hides_more_than_the_full_redaction_still_holds_no_term() -> None:
@@ -299,7 +370,7 @@ def test_a_log_that_hides_more_than_the_full_redaction_still_holds_no_term() -> 
     with patch.object(server_module, "get_active_secret_terms", return_value=terms):
         logged = server_module.redacted_blocking_response(response)
 
-    _assert_no_term_emitted(logged, terms)
+    _assert_no_term_emitted(logged, terms, response)
     assert len(logged) <= limit
 
 

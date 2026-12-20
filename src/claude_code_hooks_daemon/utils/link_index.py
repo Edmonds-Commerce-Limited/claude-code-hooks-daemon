@@ -77,6 +77,11 @@ _CORRUPT: Final[str] = "the project link index is corrupt"
 _UNCLASSIFIED: Final[str] = "the project link index holds a link whose target cannot be told"
 _UNLISTED: Final[str] = "the project link index holds a directory that cannot be listed"
 
+#: The stops that are only time or size (GitHub #958): the secret guard warns on them.
+#: The rest (an unreadable root, a corrupt index, an unknown link target, an
+#: unlistable directory) say something is unknown about the tree itself.
+BUDGET_STOP_REASONS: Final[frozenset[str]] = frozenset({_OVERFLOWED, _STALE, _DEADLINE})
+
 _Identity = tuple[int, int, int]
 
 
