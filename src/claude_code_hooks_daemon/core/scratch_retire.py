@@ -15,6 +15,7 @@ entry. Content that cannot be read is a refusal, never a skip.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import stat
@@ -31,6 +32,11 @@ from claude_code_hooks_daemon.core.scratch_apply import (
     delete_refusal,
     project_config,
     scratch_relative_root,
+)
+from claude_code_hooks_daemon.core.scratch_liveness import (
+    BackgroundRecords,
+    ProcessCwdReading,
+    without_retire_statements,
 )
 from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
 from claude_code_hooks_daemon.core.scratch_sweep import (
@@ -223,12 +229,13 @@ def delete_entries(
 
     def in_use(name: str) -> bool:
         sources.discard_shared_reading()
+        reading, background = _without_own_tree(sources, sources.cwds(), sources.background())
         return entry_in_use(
             name,
             root=resolved,
             relative_root=relative,
-            reading=sources.cwds(),
-            background=sources.background(),
+            reading=reading,
+            background=background,
         )
 
     summary = run_scratch_deletion(
@@ -252,6 +259,26 @@ def delete_entries(
     for name in names:
         outcome.setdefault(name, "gone before it could be deleted")
     return outcome
+
+
+def _without_own_tree(
+    sources: ScratchSources, reading: ProcessCwdReading, background: BackgroundRecords
+) -> tuple[ProcessCwdReading, BackgroundRecords]:
+    """The last-moment in-use inputs without the retire's own naming of the entry (#1017).
+
+    The same exclusion the classification applies: the ancestors' command lines and
+    environments, and each background command's own ``scratch retire`` statements. An
+    ancestor's working directory and open files are kept, so they still hold.
+    """
+    if not sources.retiring:
+        return reading, background
+    own = sources.waiting_pids()
+    texts = {pid: text for pid, text in reading.texts.items() if pid not in own}
+    return dataclasses.replace(reading, texts=texts), dataclasses.replace(
+        background,
+        commands=tuple(without_retire_statements(c) for c in background.commands),
+        finished=tuple(without_retire_statements(c) for c in background.finished),
+    )
 
 
 def _delete(

@@ -16686,9 +16686,14 @@ def build_parser() -> argparse.ArgumentParser:
     scratch_verbs = parser_scratch.add_subparsers(dest="scratch_verb", required=True)
     parser_scratch_new = scratch_verbs.add_parser(
         "new",
-        help="Make a recorded entry in this session's scratch directory and print its path",
+        help=(
+            "Make a recorded entry in this session's scratch directory and print its path. "
+            "The entry is always a DIRECTORY, whatever its name: write files inside it"
+        ),
     )
-    parser_scratch_new.add_argument("name", help="One path segment: [A-Za-z0-9._+@~-]")
+    parser_scratch_new.add_argument(
+        "name", help="One path segment: [A-Za-z0-9._+@~-]; names the directory made"
+    )
     parser_scratch_new.add_argument(
         "--purpose", default=None, help="What the entry is for (feeds the filing proposal)"
     )

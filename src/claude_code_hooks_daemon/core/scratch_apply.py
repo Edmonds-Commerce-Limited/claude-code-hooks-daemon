@@ -279,6 +279,8 @@ class ScratchSources:
             process_texts=reading.texts,
             skipped_other_users=reading.skipped_other_users,
             finished_quiet_seconds=self.config.scratch.finished_quiet_seconds,
+            own_tree=self.waiting_pids(),
+            retiring=self.retiring,
         )
 
         def fresh_budget() -> WalkBudget:
