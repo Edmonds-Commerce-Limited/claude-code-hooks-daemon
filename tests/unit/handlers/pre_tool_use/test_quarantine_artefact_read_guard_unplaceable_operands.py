@@ -6,8 +6,8 @@ program run as a tree the script may search. An operand holding a shell expansio
 artefact at all, nothing could be reached whatever the operand names, so the run is
 allowed with an advisory that the operand was not placed, as the owner's rule asks for
 an unknown (it warns, never denies). With an artefact in the project the doubt is still
-denied (the #911 test of that stays). A redirect target is written, never read, so it is
-never judged as an operand, placed or not.
+only a doubt: a run is denied only when a placed operand reaches an artefact. A redirect
+target is written, never read, so it is never judged as an operand, placed or not.
 """
 
 from __future__ import annotations
@@ -130,12 +130,48 @@ def test_a_redirect_target_is_never_read_even_beside_an_artefact(
         'bash scan.sh "$D" x',
         f'D={_PLAN}; bash scan.sh "$D" x',
         'bash scan.sh "$D" > "$S/out.txt"',
-        f"bash scan.sh {_PLAN} > out.txt",
+        'for f in untracked/scratch/qfx/t-*.sh; do bash "$f"; done',
     ],
 )
-def test_an_operand_that_may_reach_an_artefact_is_still_denied(
+def test_an_unplaced_operand_beside_an_artefact_is_a_doubt_not_a_deny(
     handler: QuarantineArtefactReadGuardHandler, project_with_artefact: Path, command: str
 ) -> None:
+    """Owner rule 41: an unknown falls back to a warning. Only a proven reach denies."""
+    payload = _hook_input("Bash", {"command": command}, cwd=project_with_artefact)
+    result = handler.handle(payload)
+    assert result.decision == Decision.ALLOW
+    assert result.context, "the operand that could not be placed is reported"
+    assert "could NOT fully judge" in result.context[0]
+    assert "$" in result.context[0], "the advisory names the operand it could not place"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"bash scan.sh {_PLAN} > out.txt",
+        f'bash scan.sh "$D" {_PLAN}',
+        f'bash scan.sh {_PLAN} "$D"',
+        f'./scan.sh "$D" CLAUDE/Plan > "$S/out.txt"',
+    ],
+)
+def test_a_placed_operand_that_reaches_an_artefact_is_denied_beside_a_doubt(
+    handler: QuarantineArtefactReadGuardHandler, project_with_artefact: Path, command: str
+) -> None:
+    payload = _hook_input("Bash", {"command": command}, cwd=project_with_artefact)
+    assert handler.handle(payload).decision == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash scan.sh $'a\\0b'",
+        "bash scan.sh /proc/self/cwd",
+    ],
+)
+def test_an_operand_that_fails_for_another_reason_still_fails_closed(
+    handler: QuarantineArtefactReadGuardHandler, project_with_artefact: Path, command: str
+) -> None:
+    """Only an operand the running shell would place is a doubt; any other failure denies."""
     payload = _hook_input("Bash", {"command": command}, cwd=project_with_artefact)
     assert handler.handle(payload).decision == Decision.DENY
 
