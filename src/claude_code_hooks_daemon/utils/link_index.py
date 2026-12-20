@@ -42,7 +42,7 @@ import stat
 import threading
 import time
 from collections import OrderedDict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Final
@@ -87,8 +87,15 @@ _Identity = tuple[int, int, int]
 
 @dataclass(frozen=True)
 class _Listing:
-    """One directory as last listed."""
+    """One directory as last listed.
 
+    Its shape (every entry directly under ``directory``) is checked once, here, and
+    kept in ``well_formed``: a listing is immutable, so a verify reads the answer
+    rather than re-checking every entry of every directory (GitHub #1001).
+    """
+
+    #: The directory listed, in the index's spelling: the key it must be stored under.
+    directory: str
     identity: _Identity | None
     listed_at_ns: int
     #: Subdirectories (not links; ``.git`` included, bash can move into it), as absolute paths.
@@ -97,6 +104,12 @@ class _Listing:
     links: tuple[str, ...]
     #: The directory could not be listed: it is judged as holding a link.
     unlistable: bool = False
+    well_formed: bool = field(init=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "well_formed", _well_formed(self.directory, (*self.children, *self.links))
+        )
 
 
 @dataclass(frozen=True)
@@ -133,7 +146,7 @@ def _list(path: str, stat: os.stat_result | None) -> _Listing:
             reason="a directory removed while the link index listed it holds no link",
             level=logging.DEBUG,
         )
-        return _Listing(None, time.time_ns(), (), ())
+        return _Listing(path, None, time.time_ns(), (), ())
     except OSError as exc:
         log_and_continue(
             logger,
@@ -141,9 +154,9 @@ def _list(path: str, stat: os.stat_result | None) -> _Listing:
             reason="a directory the link index cannot list may hold a link, so it is judged as one that does (fail closed)",
             level=logging.DEBUG,
         )
-        return _Listing(None, time.time_ns(), (), (), unlistable=True)
+        return _Listing(path, None, time.time_ns(), (), (), unlistable=True)
     identity = None if stat is None else _identity(stat)
-    return _Listing(identity, time.time_ns(), tuple(children), tuple(links))
+    return _Listing(path, identity, time.time_ns(), tuple(children), tuple(links))
 
 
 def _may_be_directory(entry: os.DirEntry[str]) -> bool:
@@ -249,15 +262,30 @@ class LinkIndex:
         relisted = 0
         seen: dict[str, _Listing] = {}
         queue: deque[str] = deque([self.root])
+        # Bound once: this loop runs once per directory of the project (GitHub #1001).
+        monotonic = time.monotonic
+        stored_listing = self._listings.get
+        next_path = queue.popleft
+        lstat = os.lstat
+        directory_cap = BUILD_DIRECTORY_CAP
         while queue:
-            if time.monotonic() > deadline:
+            if monotonic() > deadline:
                 return stopped(empty, _DEADLINE)
-            path = queue.popleft()
-            stored = self._listings.get(path)
-            if stored is not None and not _well_formed(path, stored):
+            path = next_path()
+            stored = stored_listing(path)
+            if stored is not None and (stored.directory != path or not stored.well_formed):
                 return stopped(empty, _CORRUPT)
-            found = _lstat(path)
-            now = found if isinstance(found, os.stat_result) else None
+            now: os.stat_result | None
+            try:
+                now = lstat(path)
+            except OSError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="a directory the link index cannot stat is listed again (fail closed)",
+                    level=logging.DEBUG,
+                )
+                now = None
             if now is None and stored is not None and not os.path.lexists(path):
                 # Gone since it was listed: a removal adds no link.
                 continue
@@ -274,7 +302,7 @@ class LinkIndex:
                     return stopped(empty, _STALE)
                 current = _list(path, now)
             seen[path] = current
-            if len(seen) > BUILD_DIRECTORY_CAP:
+            if len(seen) > directory_cap:
                 self._overflowed = True
                 self._listings = {}
                 return stopped(empty, _OVERFLOWED)
@@ -302,6 +330,7 @@ class LinkIndex:
         shift = int(seconds * _NANOSECONDS)
         self._listings = {
             path: _Listing(
+                listing.directory,
                 listing.identity,
                 listing.listed_at_ns + shift,
                 listing.children,
@@ -315,6 +344,7 @@ class LinkIndex:
         """Store a child outside its parent (tests only)."""
         listing = self._listings[self.root]
         self._listings[self.root] = _Listing(
+            listing.directory,
             listing.identity,
             listing.listed_at_ns,
             (*listing.children, "/elsewhere"),
@@ -322,14 +352,16 @@ class LinkIndex:
             listing.unlistable,
         )
 
+    def misfile_for_tests(self) -> None:
+        """Store the root's listing under its first child's key (tests only)."""
+        root = self._listings[self.root]
+        self._listings[root.children[0]] = root
 
-def _well_formed(path: str, listing: _Listing) -> bool:
-    """Does ``listing`` keep the index's invariants: every entry directly under ``path``."""
+
+def _well_formed(path: str, entries: tuple[str, ...]) -> bool:
+    """Is every entry directly under ``path``: the index's invariant for one listing."""
     prefix = path.rstrip("/") + "/"
-    return all(
-        entry.startswith(prefix) and "/" not in entry[len(prefix) :]
-        for entry in (*listing.children, *listing.links)
-    )
+    return all(entry.startswith(prefix) and "/" not in entry[len(prefix) :] for entry in entries)
 
 
 def build_link_index(root: str) -> LinkIndex:
