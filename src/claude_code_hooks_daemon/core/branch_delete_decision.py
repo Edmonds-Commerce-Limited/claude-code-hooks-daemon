@@ -819,7 +819,9 @@ def _holder(
 ) -> str | None:
     """The first holder (by name) that contains ``tip`` and is live, or None.
 
-    ``lines``, when given, admits only holders matching those globs.
+    ``lines``, when given, admits only holders matching those globs. The candidate's own
+    remote copy (``name``) is never a holder: only ANOTHER remote branch is. The refusal
+    wording names a live own copy separately (``BranchClassification.own_remote_copy``).
     """
     containing = _containing(repo, tip, prefix)
     if containing is None:
@@ -1261,7 +1263,12 @@ def _unproven_reason(
             "patch-equivalents on other remote branches"
         )
     others = "; the other branches of this run never hold it" if len(batch) > 1 else ""
-    return f"{name} is neither merged into the default nor held by a live remote branch{others}"
+    # A branch's own remote copy never counts as a holder (see _holder), so only ANOTHER
+    # live remote branch can hold it: the text must not read as "no remote copy exists".
+    return (
+        f"{name} is neither merged into the default nor held by another live remote "
+        f"branch{others}"
+    )
 
 
 def _read_oid(path: Path, ref: str) -> str | None:

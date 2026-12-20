@@ -269,7 +269,7 @@ if TYPE_CHECKING:
         SlateReport,
     )
     from claude_code_hooks_daemon.core.worktree_reaping import ProcessCwdsFn, RunGit, WorktreeAgeFn
-    from claude_code_hooks_daemon.daemon.branch_safety import DeletionReport
+    from claude_code_hooks_daemon.daemon.branch_safety import BranchClassification, DeletionReport
     from claude_code_hooks_daemon.daemon.controller import DaemonController
     from claude_code_hooks_daemon.daemon.docs_generator import CollectedHandler, DocsGenerator
     from claude_code_hooks_daemon.daemon.project_handler_health import (
@@ -8804,15 +8804,8 @@ def cmd_delete_branch(args: argparse.Namespace) -> int:
     for c in report.classifications:
         verdict = c.refusal or c.tier
         print(f"  {c.name}: {verdict} — {c.detail}")
-        if c.tier == TIER_UNPROVEN and c.content_unique_paths:
-            # Show the CONTENT-unique files: these are the only ones whose
-            # bytes disappear. A merely path-unique file is already safe.
-            shown = c.content_unique_paths[:_UNPROVEN_PATH_PREVIEW]
-            for path in shown:
-                print(f"      content found only here: {path}")
-            remaining = len(c.content_unique_paths) - len(shown)
-            if remaining > 0:
-                print(f"      ... and {remaining} more file(s) with unique content")
+        for line in _unproven_content_lines(c):
+            print(line)
 
     if report.refused:
         # `refused` does NOT imply nothing happened. Plan 00249 made a partial
@@ -9116,6 +9109,32 @@ def _delete_rejected_remotes(
         except (branch_reject.RejectRefusedError, branch_reject.RejectError) as exc:
             refused.append(f"{label}: nothing deleted; the no-value route refused: {exc}")
     return removed, refused
+
+
+def _unproven_content_lines(c: "BranchClassification") -> list[str]:
+    """The evidence lines under an ``unproven`` verdict: files whose bytes the default lacks.
+
+    Only the CONTENT-unique files are shown, since a merely path-unique file is already
+    safe.
+    """
+    from claude_code_hooks_daemon.daemon.branch_safety import TIER_UNPROVEN
+
+    if c.tier != TIER_UNPROVEN or not c.content_unique_paths:
+        return []
+    shown = c.content_unique_paths[:_UNPROVEN_PATH_PREVIEW]
+    if c.own_remote_copy:
+        # The bytes are on the branch's own live remote copy, which is not a holder, so
+        # the verdict stays unproven; "only here" would be false.
+        lines = [
+            f"      not in the default, but also on its own remote copy {c.own_remote_copy}: {path}"
+            for path in shown
+        ]
+    else:
+        lines = [f"      content found only here: {path}" for path in shown]
+    remaining = len(c.content_unique_paths) - len(shown)
+    if remaining > 0:
+        lines.append(f"      ... and {remaining} more file(s) with unique content")
+    return lines
 
 
 def _print_deleted_lines(report: "DeletionReport", *, file: TextIO) -> None:

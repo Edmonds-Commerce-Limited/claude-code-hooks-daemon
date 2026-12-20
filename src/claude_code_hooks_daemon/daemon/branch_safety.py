@@ -269,6 +269,10 @@ class BranchClassification:
     proven_against: str = ""
     #: ``<remote>: <ref>`` that proved ``remote-held``; "" otherwise.
     held_by: str = ""
+    #: ``<remote>/<name>`` when the branch's own remote copy is live and holds this tip
+    #: (equal to it, or descending from it); "" otherwise. Wording only: a branch's own
+    #: remote copy is never counted as a holder, so it changes no tier.
+    own_remote_copy: str = ""
 
     @property
     def delete_report_line(self) -> str:
@@ -991,6 +995,7 @@ def classify_branch(
             tip=tip,
             held_by=held_by,
         )
+    own_copy = _own_remote_copy(repo, name, tip, listing)
     return _unproven(
         repo,
         name,
@@ -1000,8 +1005,40 @@ def classify_branch(
             f"is not merged into {', '.join(bases)}: "
             f"{decision.refusal or 'no holder proves it'}"
             f"{_remote_unchecked_note(listing)}"
+            f"{_own_copy_note(own_copy)}"
         ),
         with_content=content_tier,
+        own_remote_copy=own_copy,
+    )
+
+
+def _own_remote_copy(repo: Path, name: str, tip: str, listing: RemoteRefs | None) -> str:
+    """``<remote>/<name>`` when the LIVE remote copy of ``name`` holds ``tip``, else "".
+
+    Held means the live tip equals ``tip`` or descends from it, read from the listing
+    (``ls-remote``), never from a tracking ref that may be stale. Wording only: a
+    branch's own remote copy is never a holder, so this proves nothing.
+    """
+    if listing is None or listing.failure is not None:
+        return ""
+    live = dict(listing.refs).get(f"{HEADS_PREFIX}{name}")
+    if live is None:
+        return ""
+    if live != tip:
+        # A live tip this clone does not hold cannot be compared: not named.
+        ancestry = _git(repo, "merge-base", "--is-ancestor", tip, live, check=False)
+        if ancestry.returncode != 0:
+            return ""
+    return f"{listing.remote}/{name}"
+
+
+def _own_copy_note(own_copy: str) -> str:
+    """The sentence saying the own remote copy holds the tip yet is not counted as a holder."""
+    if not own_copy:
+        return ""
+    return (
+        f"; its own remote copy {own_copy} holds this tip, but a branch's own remote copy "
+        "is not counted as a holder, so only another live remote branch can prove it"
     )
 
 
@@ -1013,6 +1050,7 @@ def _unproven(
     detail: str,
     *,
     with_content: bool,
+    own_remote_copy: str = "",
 ) -> BranchClassification:
     """An ``unproven`` verdict carrying the evidence a reader needs to judge the branch.
 
@@ -1034,6 +1072,7 @@ def _unproven(
             unique_commits=unique_commits,
             tip=tip,
             detail=detail,
+            own_remote_copy=own_remote_copy,
         )
     reachable: set[str] = set()
     history: set[str] = set()
@@ -1048,6 +1087,7 @@ def _unproven(
         unique_commits=unique_commits,
         tip=tip,
         detail=detail,
+        own_remote_copy=own_remote_copy,
     )
 
 

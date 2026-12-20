@@ -162,6 +162,14 @@ def test_unmerged_branch_is_refused(world: World) -> None:
     assert verdict.refusal
 
 
+def test_the_refusal_says_only_another_remote_branch_holds_work(world: World) -> None:
+    """A branch's own remote copy is not a holder (#817), and the wording says so."""
+    world.branch("wip", "main", "a.txt")
+    verdict = world.decide(["wip"])["wip"]
+    assert not verdict.allowed
+    assert "held by another live remote branch" in (verdict.refusal or "")
+
+
 def test_a_release_line_merged_into_the_default_is_deletable(world: World) -> None:
     world.branch("release/1", "main", "a.txt")
     world.merge_to_main("release/1")

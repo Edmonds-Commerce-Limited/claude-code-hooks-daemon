@@ -1,0 +1,142 @@
+"""A branch's own live remote copy is never a holder, and the verdict says so (GitHub #817).
+
+``delete-branch <name>`` counts only ANOTHER live remote branch as holding the work, and a
+branch's own remote copy is pinned as never vouching for it. The refusal used to say the
+branch was "neither merged nor held by a live remote branch" and listed files as "content
+found only here" while the same commit stood on the remote copy. These tests pin the
+accurate wording: when the live remote copy holds the tip, the verdict names it and the
+file listing says the content is on it.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from claude_code_hooks_daemon.daemon.branch_safety import (
+    TIER_REMOTE_HELD,
+    TIER_UNPROVEN,
+    BranchClassification,
+    classify_branch,
+)
+from claude_code_hooks_daemon.daemon.cli import _unproven_content_lines
+from claude_code_hooks_daemon.utils.remote_refs import list_remote_refs
+
+_ENV = {
+    "GIT_AUTHOR_NAME": "Test Author",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test Author",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+    "PATH": "/usr/bin:/bin",
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**_ENV, "HOME": str(repo)},
+    ).stdout.strip()
+
+
+def _commit(repo: Path, name: str) -> None:
+    (repo / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+    _git(repo, "add", f"{name}.txt")
+    _git(repo, "commit", "-m", f"Add {name}")
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    bare = tmp_path / "remote.git"
+    _git(tmp_path, "init", "--quiet", "--bare", "-b", "main", str(bare))
+    path = tmp_path / "repo"
+    path.mkdir()
+    _git(path, "init", "-b", "main")
+    _commit(path, "base")
+    _git(path, "remote", "add", "origin", str(bare))
+    _git(path, "push", "--quiet", "origin", "main")
+    _git(path, "remote", "set-head", "origin", "main")
+    return path
+
+
+def _classify(repo: Path, name: str) -> BranchClassification:
+    return classify_branch(
+        repo,
+        name,
+        protected_ref="origin/main",
+        remote_listing=list_remote_refs(repo, "origin"),
+    )
+
+
+def _pushed(repo: Path, name: str, *, upstream: bool) -> None:
+    _git(repo, "checkout", "-q", "-b", name)
+    _commit(repo, name)
+    _git(repo, "push", "--quiet", *(["-u"] if upstream else []), "origin", name)
+    _git(repo, "checkout", "-q", "main")
+
+
+@pytest.mark.parametrize("upstream", [True, False])
+def test_the_verdict_names_the_own_remote_copy_at_the_same_tip(repo: Path, upstream: bool) -> None:
+    _pushed(repo, "feature-x", upstream=upstream)
+    verdict = _classify(repo, "feature-x")
+    # The pinned safety model: the own copy is not a holder, so the tier is unchanged.
+    assert verdict.tier == TIER_UNPROVEN
+    assert verdict.tier != TIER_REMOTE_HELD
+    assert verdict.own_remote_copy == "origin/feature-x"
+    assert "own remote copy origin/feature-x" in verdict.detail
+    assert "not counted" in verdict.detail
+    assert "a live remote branch" not in verdict.detail.replace("another live remote branch", "")
+
+
+def test_a_stale_tracking_ref_does_not_hide_the_live_own_copy(repo: Path) -> None:
+    _pushed(repo, "feature-x", upstream=True)
+    _git(repo, "checkout", "-q", "feature-x")
+    _commit(repo, "second")
+    _git(repo, "push", "--quiet", "origin", "feature-x")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "update-ref", "refs/remotes/origin/feature-x", "feature-x~1")
+    verdict = _classify(repo, "feature-x")
+    assert verdict.tier == TIER_UNPROVEN
+    assert verdict.own_remote_copy == "origin/feature-x"
+
+
+def test_a_local_branch_ahead_of_its_remote_copy_is_not_held(repo: Path) -> None:
+    _pushed(repo, "feature-x", upstream=True)
+    _git(repo, "checkout", "-q", "feature-x")
+    _commit(repo, "unpushed")
+    _git(repo, "checkout", "-q", "main")
+    verdict = _classify(repo, "feature-x")
+    assert verdict.tier == TIER_UNPROVEN
+    assert verdict.own_remote_copy == ""
+    lines = _unproven_content_lines(verdict)
+    assert any("unpushed.txt" in line and "content found only here" in line for line in lines)
+
+
+def test_a_deleted_remote_copy_is_not_held(repo: Path) -> None:
+    _pushed(repo, "feature-x", upstream=True)
+    _git(repo, "push", "--quiet", "origin", "--delete", "feature-x")
+    verdict = _classify(repo, "feature-x")
+    assert verdict.tier == TIER_UNPROVEN
+    assert verdict.own_remote_copy == ""
+
+
+def test_the_listing_says_the_content_is_on_the_own_remote_copy(repo: Path) -> None:
+    _pushed(repo, "feature-x", upstream=False)
+    verdict = _classify(repo, "feature-x")
+    lines = _unproven_content_lines(verdict)
+    assert lines, "the files absent from the default are still listed"
+    assert not any("content found only here" in line for line in lines)
+    assert any("feature-x.txt" in line and "origin/feature-x" in line for line in lines)
+
+
+def test_a_branch_nothing_holds_keeps_the_only_here_listing(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "solo")
+    _commit(repo, "solo")
+    _git(repo, "checkout", "-q", "main")
+    verdict = _classify(repo, "solo")
+    assert verdict.own_remote_copy == ""
+    assert _unproven_content_lines(verdict) == ["      content found only here: solo.txt"]
