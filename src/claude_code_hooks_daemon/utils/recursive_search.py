@@ -2133,7 +2133,9 @@ def _command_reads(
     yield from _reads_through_made_links(words, segment, here, tracker)
     if _program_operands_read.get() and _runs_a_program(words, head):
         # GitHub #911: the run's operands may be searched by a script no one reads.
-        yield from _reads_from_each(tuple(_path_operands(_before_background(words[1:]))), here)
+        # GitHub #988: a file the run's output is redirected to is written, never read.
+        handed = _without_output_redirections(_before_background(words[1:]))
+        yield from _reads_from_each(tuple(_path_operands(handed)), here)
     if head in _TAR_COMMANDS:
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
@@ -3775,6 +3777,32 @@ def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
         for word in arguments
     )
     return tuple(_path_operands(arguments)) if recursive else None
+
+
+def _without_output_redirections(arguments: list[str]) -> list[str]:
+    """``arguments`` less each output redirection and the file it names (``> f``, ``2>&1``, ``&>f``).
+
+    An input redirection (``<``, ``<&``, ``<>``) is kept: the file it names is read.
+    """
+    kept: list[str] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if _BARE_REDIRECTION.fullmatch(word) and _is_output_redirection(word):
+            index += 2
+            continue
+        if _REDIRECTION_WORD.fullmatch(word) and _is_output_redirection(word):
+            index += 1
+            continue
+        kept.append(word)
+        index += 1
+    return kept
+
+
+def _is_output_redirection(word: str) -> bool:
+    """Does the redirection ``word`` only write (``>``, ``>>``, ``&>``, ``>&``), never read?"""
+    operator = word.lstrip("0123456789")
+    return operator.startswith((">", "&>"))
 
 
 def _path_operands(arguments: list[str]) -> list[str]:
