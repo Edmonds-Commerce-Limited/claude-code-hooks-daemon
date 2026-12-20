@@ -232,8 +232,11 @@ def _is_directory(root: str) -> bool:
     caller fails closed rather than reading the root as holding nothing.
     """
     try:
-        return stat.S_ISDIR(os.stat(root).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
+        return stat.S_ISDIR(Path(root).stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        log_and_continue(
+            logger, exc, reason=f"{root}: not a directory, so nothing to judge", level=logging.DEBUG
+        )
         return False
 
 

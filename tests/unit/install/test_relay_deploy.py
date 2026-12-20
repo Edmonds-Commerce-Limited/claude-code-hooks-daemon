@@ -1111,6 +1111,19 @@ class TestTheCliNeverExitsNonZeroSilently:
         assert "provisioning blew up" in err
         assert "Traceback" in err
 
+    def test_an_uncaught_error_is_also_logged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _write_transport_config(tmp_path, "    relay_enabled: true\n")
+
+        def explode(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("provisioning blew up")
+
+        monkeypatch.setattr(relay_deploy, "provision_relay_for_install", explode)
+
+        assert main(self._argv(tmp_path)) == RELAY_CLI_ERROR_EXIT_CODE
+        assert "provisioning blew up" in caplog.text
+
     def test_an_error_loading_the_config_reaches_stderr(
         self,
         tmp_path: Path,
@@ -1197,6 +1210,24 @@ class TestTheDeployRecordsTheVersionItWasDeployedFor:
 
     def test_no_marker_reads_as_none(self, tmp_path: Path) -> None:
         assert read_deployed_version(tmp_path / "hooks-relay") is None
+
+    def test_a_marker_that_cannot_be_written_leaves_the_deploy_deployed(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A good binary is never failed for its sidecar; a rerun redeploys it as stale."""
+        binary = tmp_path / "hooks-relay"
+        (tmp_path / "hooks-relay.version").mkdir()  # a directory: the marker write raises OSError
+        result = deploy_relay_if_configured(
+            tmp_path,
+            tmp_path,
+            TransportConfig(relay_source="download", relay_binary=str(binary)),
+            version_tag="v1.2.3",
+            fetch_fn=_good_fetch(),
+        )
+
+        assert result.deployed
+        assert read_deployed_version(binary) is None
+        assert "hooks-relay.version" in caplog.text
 
 
 class TestCheckModeDetectsAStaleRelay:

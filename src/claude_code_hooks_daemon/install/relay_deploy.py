@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import os
 import platform
 import shutil
@@ -34,6 +35,7 @@ from typing import Literal
 from claude_code_hooks_daemon.config.models import TransportConfig
 from claude_code_hooks_daemon.daemon.paths import get_untracked_dir
 from claude_code_hooks_daemon.install.forwarder_generator import load_transport_config
+from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
 from claude_code_hooks_daemon.utils.relay_host import (
     host_elf_machine,
     host_relay_target,
@@ -42,7 +44,9 @@ from claude_code_hooks_daemon.utils.relay_host import (
     relay_target_for_machine,
 )
 
-#: The default relay target: ``relay/build.sh``'s default and the toolchain probe's.
+_LOG = logging.getLogger(__name__)
+
+#: The default relay target:``relay/build.sh``'s default and the toolchain probe's.
 RELAY_TARGET: str = "x86_64-unknown-linux-musl"
 RELAY_ASSET_NAME: str = f"hooks-relay-{RELAY_TARGET}"
 SHA256SUMS_ASSET_NAME: str = "SHA256SUMS"
@@ -272,7 +276,22 @@ def _version_marker_path(binary_path: Path) -> Path:
 
 
 def _write_version_marker(binary_path: Path, version_tag: str) -> None:
-    _version_marker_path(binary_path).write_text(version_tag + "\n")
+    """Record ``version_tag`` beside the binary; best-effort.
+
+    The binary is already deployed and usable, so a marker that cannot be written must
+    not fail the deploy (provision would then rebuild on every run). With no marker the
+    next ``--check --version-tag`` reads the binary as stale and redeploys it, which
+    writes the marker again.
+    """
+    marker = _version_marker_path(binary_path)
+    try:
+        marker.write_text(version_tag + "\n")
+    except OSError as exc:
+        log_and_continue(
+            _LOG,
+            exc,
+            reason=f"{marker}: version marker not written; a rerun redeploys the binary as stale",
+        )
 
 
 def read_deployed_version(binary_path: Path) -> str | None:
@@ -874,6 +893,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run_cli(argv)
     except Exception as exc:  # the CLI's last line: every failure must say why
+        log_and_continue(_LOG, exc, reason="relay_deploy CLI failed; exiting with the error code")
         print(f"relay_deploy failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         return RELAY_CLI_ERROR_EXIT_CODE
