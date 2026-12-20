@@ -82,3 +82,22 @@ class TestARealProtectedPathStillDenies:
     )
     def test_a_bracketed_real_file_name_denies(self, project: Path, line: str) -> None:
         assert _write_go(project, line) == Decision.DENY
+
+
+class TestTheLabelNeverChangesTheVerdict:
+    """Wrapping a token in a diagnostic label judges it exactly as the bare token."""
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            _ID,
+            _REAL,
+            f"gone.{_SUFFIX}",
+            f".{_SUFFIX}",
+            f"{_SUFFIX}.json",
+            f"conf.{_SUFFIX}s.yaml",
+            f"gqaci.{_WORD}.",
+        ],
+    )
+    def test_labelled_and_bare_agree(self, project: Path, token: str) -> None:
+        assert _write_go(project, f'"error[{token}]"') == _write_go(project, f'"{token}"')
