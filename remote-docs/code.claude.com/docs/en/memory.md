@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/memory
-fetched_at: '2026-12-20T10:32:42.838382+00:00'
+fetched_at: '2026-12-20T15:49:12.421323+00:00'
 fidelity: converted
 source_sha256: 227b7c4908fffc1e91bd659df6cb17112bb2593f110b53b70278752e19410dc9
 licence: unreviewed

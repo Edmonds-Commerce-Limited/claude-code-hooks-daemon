@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/sub-agents.md
-fetched_at: '2026-12-20T10:32:50.036029+00:00'
+fetched_at: '2026-12-20T15:49:19.574288+00:00'
 fidelity: converted
 source_sha256: 83365c08279bb13f386308d6272da8fba8529b3490b5b99db6248dc644d5ba32
 licence: unreviewed

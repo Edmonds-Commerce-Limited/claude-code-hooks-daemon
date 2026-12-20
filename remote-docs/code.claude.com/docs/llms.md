@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/llms.txt
-fetched_at: '2026-12-20T10:32:50.512136+00:00'
+fetched_at: '2026-12-20T15:49:20.037891+00:00'
 fidelity: converted
 source_sha256: e6ef5a487bd5ec0fd75522f47dce7d3cd81a278a28452660a8086ca0a5278801
 licence: unreviewed

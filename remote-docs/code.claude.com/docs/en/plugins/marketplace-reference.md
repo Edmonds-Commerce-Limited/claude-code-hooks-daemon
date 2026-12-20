@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/plugins/marketplace-reference
-fetched_at: '2026-12-20T10:32:45.068218+00:00'
+fetched_at: '2026-12-20T15:49:14.599514+00:00'
 fidelity: converted
 source_sha256: e8400d2bef0cea9c16c695a5fd36bc09e36057b200e369fe40405e005b709296
 licence: unreviewed
