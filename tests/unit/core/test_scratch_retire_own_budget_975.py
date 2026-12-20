@@ -8,11 +8,21 @@ not walked. The caller's session is now walked first and on a budget of its own.
 
 from __future__ import annotations
 
+import dataclasses
+import os
+import time
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
-from claude_code_hooks_daemon.core.scratch_retire import RetireResult, retire_entries
+from claude_code_hooks_daemon.core.scratch_apply import ScratchSources, project_config
+from claude_code_hooks_daemon.core.scratch_retire import (
+    RetireResult,
+    judge_scratch_root,
+    retire_entries,
+)
+from claude_code_hooks_daemon.core.scratch_sweep import EntryRow, SweepReport, run_sweep
 from tests.support.scratch_tree import GitProject, build_git_project
 
 _SESSION = "s-20200101T000000Z-aaaaaaaa"
@@ -76,6 +86,19 @@ class TestTheCallersSessionHasItsOwnBudget:
 
         assert (gp.tree.root / _SIBLING / "bulk" / "f000.log").exists()
 
+    def test_without_a_priority_the_shared_budget_still_decides(self, gp: GitProject) -> None:
+        """The apply sweep sets no priority: a session left unwalked stays unwalked there."""
+        _sibling_spends_the_budget(gp)
+        gp.tree.file(f"{_SESSION}/done.log", b"noise\n")
+        sources = _sources(gp)
+
+        report = judge_scratch_root(sources)[0]
+        prioritised = judge_scratch_root(dataclasses.replace(sources, priority_session=_SESSION))[0]
+
+        assert report is not None and prioritised is not None
+        assert not _own_row(report).walk_complete
+        assert _own_row(prioritised).walk_complete
+
     def test_an_entry_too_large_for_its_own_budget_is_refused_for_its_own_reason(
         self, gp: GitProject
     ) -> None:
@@ -86,3 +109,45 @@ class TestTheCallersSessionHasItsOwnBudget:
 
         assert result.refused
         assert (gp.tree.root / _SESSION / "big").exists()
+
+
+class TestThePriorityArguments:
+    @pytest.mark.parametrize("which", ["session", "budget"])
+    def test_one_without_the_other_is_refused(self, which: str) -> None:
+        unused: Any = cast("Any", None)
+        with pytest.raises(ValueError, match="together"):
+            run_sweep(
+                unused,
+                config=unused,
+                now=0.0,
+                budget=unused,
+                inputs=unused,
+                project_root=Path(),
+                project_git=None,
+                priority_session=_SESSION if which == "session" else None,
+                priority_budget=(lambda: unused) if which == "budget" else None,
+            )
+
+
+def _sources(gp: GitProject) -> ScratchSources:
+    return ScratchSources(
+        repo=gp.project,
+        config=project_config(gp.project),
+        budget_seconds=60.0,
+        max_inodes=_INODE_CAP,
+        scandir=os.scandir,
+        wall_clock=time.time,
+        budget_clock=time.monotonic,
+        process_cwds=lambda: {1: Path("/elsewhere")},
+        git_runner=None,
+        classify_young_repos=True,
+        retiring=True,
+    )
+
+
+def _own_row(report: SweepReport) -> EntryRow:
+    """The caller's entry as its session reports it, or the session's own row if never split."""
+    sub = next((s for s in report.sessions if Path(s.root).name == _SESSION), None)
+    if sub is None:
+        return next(row for row in report.rows if row.name == _SESSION)
+    return next(row for row in sub.rows if row.name == "done.log")
