@@ -109,6 +109,10 @@ _PATH_SEPARATOR = "/"
 #: clobbering redirect `>|`. `|&` is a pipe (stdout and stderr), so `&` starts its stage.
 _REDIRECT_BEFORE_PIPE = ">"
 _PIPE_STDERR_TOO = "&"
+#: Openers of a command bash runs inside another command's words: a command or process
+#: substitution. The substituted command inherits the stage's stdin, so a listed reader
+#: carrying one runs its input after all. bash expands them inside double quotes too.
+_SUBSTITUTION_OPENERS = ("$(", "`", "<(", ">(")
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
 #: What an extended `--json` list must end up carrying: the body and the comments.
@@ -186,9 +190,19 @@ def feeds_a_shell(command: str) -> bool:
             continue
         end = cuts[index + 1] if index + 1 < len(cuts) else len(command)
         stage = command[cut + 1 : end].removeprefix(_PIPE_STDERR_TOO)
-        if _runs_its_input(stage.split()):
+        if _runs_its_input(stage.split()) or _substitutes(stage):
             return True
     return False
+
+
+def _substitutes(text: str) -> bool:
+    """Whether ``text`` carries a command or process substitution bash will run.
+
+    Only single quotes (and an escape) make an opener literal; inside double quotes bash
+    still expands it, so the double-quoted text is kept when looking (#974).
+    """
+    masked = mask_quoted(text, keep_double=True)
+    return any(opener in masked for opener in _SUBSTITUTION_OPENERS)
 
 
 def _runs_its_input(words: list[str]) -> bool:
@@ -235,7 +249,11 @@ def _here_string_feeds_a_shell(command: str) -> bool:
     (:func:`_runs_its_input`): past assignments and wrappers, only a listed data reader
     reads it as data; any other receiver, or no word before the `<<<`, counts as
     feeding a shell, since reading too much as code only costs a false positive.
+    The statement split cuts a substitution at its parenthesis, so a substitution
+    anywhere in the command counts against every here-string in it.
     """
+    if _substitutes(command):
+        return True
     for statement in _STATEMENT_BREAK.split(command):
         at = statement.find(_HERE_STRING)
         if at >= 0 and _runs_its_input(statement[:at].split()):
