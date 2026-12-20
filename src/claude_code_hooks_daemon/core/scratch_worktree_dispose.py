@@ -239,7 +239,7 @@ def _protected_patterns(scratch_root: Path, config: Any) -> _Patterns:
         shipped = ()
     options = handler_options(config.handlers.pre_tool_use.get("secret_file_guard"))
     configured = resolve_protected_patterns(options.get("mode"), options.get("protected_paths"))
-    project = tuple(each for each in configured if each not in DEFAULT_PROTECTED_PATTERNS)
+    project = tuple(each for each in configured if each not in shipped)
     return _Patterns(shipped, project)
 
 
@@ -332,6 +332,9 @@ def _credentials_pass(
                 continue
             label = _label(root, directory, name)
             store, project = _credentials_looking([_Child(name, str(path), is_dir)], patterns)
+            if project:
+                # Kept whatever happens next, even when it holds a marker and cannot be hidden.
+                pinned.add(label)
             if (store or project) and _hideable(path):
                 hidden.add(str(path))
                 if store:
