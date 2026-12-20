@@ -39,7 +39,8 @@
 # binary is missing, defective or not recorded as deployed for $TAG
 # (relay_deploy --check --version-tag), so a rerun retries a failed step. A synced clone gets it
 # for the new tag. A --background run never builds or downloads: it reports a
-# missing relay and names `hooks-daemon transport on`.
+# missing or defective relay and names `hooks-daemon transport on`, or a stale
+# but working one and names `bash .claude/provision.sh`, which updates it.
 #
 # A clone that is already there is SYNCED to the expected version instead
 # (a pull changed daemon.expected_version, so the gitignored clone is behind or
@@ -1738,11 +1739,13 @@ _provision_relay_after_build() {
 # thing read, and what the run did to tracked files, truthfully.
 _provision_closing_notes() {
     if [[ "$_PROVISION_RELAY_FAILED" == true ]]; then
-        _provision_say "WARNING: the relay binary step FAILED, so the relay binary is NOT provisioned (the output above says why)."
-        _provision_say "Hooks run on the slower bash transport; every rule is still enforced. The daemon sync itself is kept."
         if [[ "$_PROVISION_RELAY_OLD_SERVES" == true ]]; then
-            _provision_say "The relay binary already in place still works. To update it, fix the error above, then run: bash .claude/provision.sh"
+            _provision_say "WARNING: the relay binary step FAILED, so the relay binary was not updated (the output above says why)."
+            _provision_say "The older relay binary already in place still serves hooks; every rule is still enforced. The daemon sync itself is kept."
+            _provision_say "To update it, fix the error above, then run: bash .claude/provision.sh"
         else
+            _provision_say "WARNING: the relay binary step FAILED, so the relay binary is NOT provisioned (the output above says why)."
+            _provision_say "Hooks run on the slower bash transport; every rule is still enforced. The daemon sync itself is kept."
             _provision_say "To fix it, run: $DAEMON_DIR/bin/hooks-daemon transport on"
         fi
         _provision_say "Running provision again retries the relay step; this run exits $RELAY_STEP_FAILED_EXIT_CODE because of it."

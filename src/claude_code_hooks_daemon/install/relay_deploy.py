@@ -730,17 +730,26 @@ def _failure_banner(
     """The loud, multi-line failure text for a relay that could not be provisioned."""
     rule = "=" * 72
     defect = relay_binary_defect(binary)
-    headline = (
-        f"The relay is enabled but its binary is {defect}: {binary}"
-        if defect is not None
-        else f"The relay is enabled but its binary could not be provisioned: {binary}"
-    )
-    lines = [rule, "WARNING: RELAY BINARY NOT PROVISIONED", rule, headline]
+    # No defect means the binary already in place still works: the step failed
+    # to UPDATE it, and hooks keep using it.
+    old_serves = defect is None
+    if old_serves:
+        title = "WARNING: RELAY BINARY NOT UPDATED"
+        headline = (
+            "The relay is enabled and the older binary in place still works, "
+            f"but it could not be updated: {binary}"
+        )
+        effect = "Effect: hooks keep using the older relay binary; every rule is still enforced."
+    else:
+        title = "WARNING: RELAY BINARY NOT PROVISIONED"
+        headline = f"The relay is enabled but its binary is {defect}: {binary}"
+        effect = (
+            "Effect: relay-eligible hooks run on the slower bash transport; "
+            "every rule is still enforced."
+        )
+    lines = [rule, title, rule, headline]
     lines.extend(f"  - {reason}" for reason in reasons)
-    lines.append(
-        "Effect: relay-eligible hooks run on the slower bash transport; "
-        "every rule is still enforced."
-    )
+    lines.append(effect)
     if not relay_supported_by_host():
         lines.extend(
             [
@@ -758,7 +767,12 @@ def _failure_banner(
     lines.append(f"  - install a musl-capable rustc: rustup target add {host_target}")
     if host_target in PUBLISHED_RELAY_TARGETS:
         lines.append("  - or allow network access to the GitHub release (digest-verified asset)")
-    lines.extend([f"Then run: {wrapper} transport on", rule])
+    then = (
+        "Then update it with: bash .claude/provision.sh"
+        if old_serves
+        else (f"Then run: {wrapper} transport on")
+    )
+    lines.extend([then, rule])
     return tuple(lines)
 
 

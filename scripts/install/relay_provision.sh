@@ -53,6 +53,19 @@ RELAY_PROVISION_FAILED=0
 RELAY_PROVISION_BANNER=""
 
 #
+# _relay_old_binary_serves() - Does a binary already in place still work?
+#
+# An untagged relay_deploy --check judges usability only (exit 0 = usable). Used
+# after a failed step to say whether hooks still run on the older relay.
+#
+# Args: $1 venv_python, $2 daemon_dir, $3 project_root
+#
+_relay_old_binary_serves() {
+    "$1" -m claude_code_hooks_daemon.install.relay_deploy --check \
+        --daemon-dir "$2" --project-root "$3" > /dev/null
+}
+
+#
 # provision_relay_binary() - Provision the relay binary, then regenerate forwarders
 #
 # Args:
@@ -87,7 +100,12 @@ provision_relay_binary() {
         RELAY_PROVISION_FAILED=1
         RELAY_PROVISION_BANNER="$output"
         printf '%s\n' "$RELAY_PROVISION_BANNER"
-        print_warning "Relay binary NOT provisioned (continuing; see the banner above, repeated at the end)"
+        # The CLI's own banner already says whether the older binary serves.
+        if _relay_old_binary_serves "$venv_python" "$daemon_dir" "$project_root"; then
+            print_warning "Relay binary NOT updated; the older one still serves (continuing; see the banner above, repeated at the end)"
+        else
+            print_warning "Relay binary NOT provisioned (continuing; see the banner above, repeated at the end)"
+        fi
     else
         RELAY_PROVISION_FAILED=1
         # stdout and stderr were captured together above, so an empty $output
@@ -100,11 +118,19 @@ provision_relay_binary() {
             output="(the step printed nothing on stdout or stderr)
 Rerun it to see more: $rerun"
         fi
+        local title fix
+        if _relay_old_binary_serves "$venv_python" "$daemon_dir" "$project_root"; then
+            title="WARNING: RELAY BINARY NOT UPDATED (the older binary in place still serves hooks)"
+            fix="Fix the error above, then update it with: bash .claude/provision.sh"
+        else
+            title="WARNING: RELAY BINARY NOT PROVISIONED"
+            fix="Fix the error above, then run: $daemon_dir/bin/hooks-daemon transport on"
+        fi
         RELAY_PROVISION_BANNER="$(printf '%s\n%s\n%s\n%s' \
-            "WARNING: RELAY BINARY NOT PROVISIONED" \
+            "$title" \
             "The relay binary provisioning step itself failed (exit $rc). Its output (stdout and stderr):" \
             "$output" \
-            "Fix the error above, then run: $daemon_dir/bin/hooks-daemon transport on")"
+            "$fix")"
         printf '%s\n' "$RELAY_PROVISION_BANNER"
         print_warning "Relay provisioning step failed with exit $rc (continuing; repeated at the end)"
     fi

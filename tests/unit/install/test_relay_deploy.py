@@ -879,7 +879,44 @@ class TestProvisionRelayForInstall:
 
         assert result.status == "failed"
         text = "\n".join(result.lines)
-        assert f"its binary could not be provisioned: {binary}" in text
+        assert f"could not be updated: {binary}" in text
+
+    def test_a_failed_route_over_a_usable_binary_says_it_still_serves(self, tmp_path: Path) -> None:
+        """The older binary serves hooks: no 'NOT PROVISIONED', no slower transport, no `transport on`."""
+        binary = tmp_path / "bin" / "hooks-relay"
+        binary.parent.mkdir()
+        binary.write_bytes(b"\x7fELF" + b"\x00" * 60)
+        binary.chmod(0o755)
+
+        result = provision_relay_for_install(
+            tmp_path,
+            tmp_path,
+            self._transport(tmp_path, relay_enabled=True, relay_source="download"),
+            version_tag="v1.0.0",
+            fetch_fn=_failing_fetch,
+        )
+
+        text = "\n".join(result.lines)
+        assert "NOT UPDATED" in text
+        assert "older binary in place still works" in text
+        assert "bash .claude/provision.sh" in text
+        assert "NOT PROVISIONED" not in text
+        assert "slower bash transport" not in text
+        assert "transport on" not in text
+
+    def test_a_failure_with_no_binary_keeps_the_transport_on_advice(self, tmp_path: Path) -> None:
+        result = provision_relay_for_install(
+            tmp_path,
+            tmp_path,
+            self._transport(tmp_path, relay_enabled=True, relay_source="download"),
+            version_tag="v1.0.0",
+            fetch_fn=_failing_fetch,
+        )
+
+        text = "\n".join(result.lines)
+        assert "NOT PROVISIONED" in text
+        assert "slower bash transport" in text
+        assert "transport on" in text
 
     def test_enabled_without_source_but_binary_present_is_provisioned(self, tmp_path: Path) -> None:
         binary = tmp_path / "bin" / "hooks-relay"

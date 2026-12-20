@@ -1771,13 +1771,19 @@ class TestAFreshProvisionProvisionsTheRelay:
     def test_a_step_that_printed_nothing_says_so_and_names_the_rerun_command(
         self, fresh: Provisioning
     ) -> None:
-        result = fresh.provision(extra_env={"SANDBOX_RELAY_EXIT": "1", "SANDBOX_RELAY_OUTPUT": ""})
+        result = fresh.provision(
+            extra_env={
+                "SANDBOX_RELAY_EXIT": "1",
+                "SANDBOX_RELAY_OUTPUT": "",
+                "SANDBOX_RELAY_CHECK_UNTAGGED_EXIT": "3",
+            }
+        )
 
         assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert "printed nothing" in _out(result)
         assert "claude_code_hooks_daemon.install.relay_deploy" in _out(result)
         assert f"--version-tag v{CLONE_VERSION}" in _out(result)
-        assert "NOT provisioned" in _out(result)
+        assert "NOT PROVISIONED" in _out(result)
 
     def test_a_rerun_at_the_same_version_retries_the_failed_step(self, fresh: Provisioning) -> None:
         failed = fresh.provision(extra_env=RELAY_FAILED)
@@ -1885,6 +1891,34 @@ class TestAnExistingCloneProvisionsAMissingRelay:
         assert "bash .claude/provision.sh" in out
         assert "transport on" not in out
 
+    def test_an_old_binary_that_serves_is_never_called_not_provisioned_or_slow(
+        self, fresh: Provisioning
+    ) -> None:
+        """The REAL helper and closing notes, over a banner that says nothing itself."""
+        assert fresh.provision().returncode == 0
+
+        result = fresh.provision(
+            extra_env={
+                **RELAY_STALE,
+                "SANDBOX_RELAY_EXIT": "3",
+                "SANDBOX_RELAY_OUTPUT": "stand-in cli output",
+                "SANDBOX_RELAY_CHECK_UNTAGGED_EXIT": "0",
+            }
+        )
+
+        out = _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, out
+        assert "NOT updated; the older one still serves" in out
+        assert "still serves hooks" in out
+        assert "bash .claude/provision.sh" in out
+        for wrong in (
+            "NOT provisioned",
+            "NOT PROVISIONED",
+            "slower bash transport",
+            "transport on",
+        ):
+            assert wrong not in out
+
     def test_a_failure_with_no_usable_binary_still_names_transport_on(
         self, fresh: Provisioning
     ) -> None:
@@ -1894,8 +1928,11 @@ class TestAnExistingCloneProvisionsAMissingRelay:
             extra_env={**RELAY_MISSING, **RELAY_FAILED, "SANDBOX_RELAY_CHECK_UNTAGGED_EXIT": "3"}
         )
 
-        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
-        assert "transport on" in _out(result)
+        out = _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, out
+        assert "NOT provisioned" in out
+        assert "slower bash transport" in out
+        assert "transport on" in out
 
     def test_a_clone_whose_cli_has_no_check_mode_is_provisioned(self, fresh: Provisioning) -> None:
         assert fresh.provision().returncode == 0

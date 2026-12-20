@@ -35,13 +35,25 @@ _REGEN_MARKER: Final[str] = "STUB-FORWARDER-GENERATOR-RAN"
 
 
 def _stub_python(
-    tmp_path: Path, *, provision_exit: int, provision_output: str, provision_stderr: str = ""
+    tmp_path: Path,
+    *,
+    provision_exit: int,
+    provision_output: str,
+    provision_stderr: str = "",
+    check_exit: int | None = None,
 ) -> Path:
-    """A fake venv python: answers the relay CLI and the forwarder generator."""
+    """A fake venv python: answers the relay CLI and the forwarder generator.
+
+    ``check_exit`` is the answer to ``--check`` (default: the provision exit).
+    """
+    check = provision_exit if check_exit is None else check_exit
     stub = tmp_path / "stub-python"
     stub.write_text(textwrap.dedent(f"""\
             #!/bin/bash
             case "$*" in
+                *claude_code_hooks_daemon.install.relay_deploy*--check*)
+                    exit {check}
+                    ;;
                 *claude_code_hooks_daemon.install.relay_deploy*)
                     printf '%s\\n' "{provision_output}"
                     if [ -n "{provision_stderr}" ]; then
@@ -204,6 +216,47 @@ class TestNotProvisioned:
         result = _run(stub, project_root, daemon_dir)
 
         assert "relay binary provisioning step" in result.stdout
+
+
+class TestOlderBinaryStillServes:
+    """A failed step over a working binary must not claim hooks run on the bash transport."""
+
+    def test_a_step_failure_over_a_working_binary_names_provision(self, tmp_path: Path) -> None:
+        project_root, daemon_dir = _dirs(tmp_path)
+        stub = _stub_python(tmp_path, provision_exit=1, provision_output="boom", check_exit=0)
+
+        result = _run(stub, project_root, daemon_dir)
+
+        assert "STEP-RETURNED failed=1" in result.stdout
+        assert "RELAY BINARY NOT UPDATED" in result.stdout
+        assert "bash .claude/provision.sh" in result.stdout
+        assert "NOT PROVISIONED" not in result.stdout
+        assert "transport on" not in result.stdout
+
+    def test_a_step_failure_with_no_working_binary_names_transport_on(self, tmp_path: Path) -> None:
+        project_root, daemon_dir = _dirs(tmp_path)
+        stub = _stub_python(tmp_path, provision_exit=1, provision_output="boom", check_exit=3)
+
+        result = _run(stub, project_root, daemon_dir)
+
+        assert "NOT PROVISIONED" in result.stdout
+        assert "transport on" in result.stdout
+
+    def test_the_cli_banner_over_a_working_binary_is_not_called_not_provisioned(
+        self, tmp_path: Path
+    ) -> None:
+        project_root, daemon_dir = _dirs(tmp_path)
+        stub = _stub_python(
+            tmp_path, provision_exit=3, provision_output="CLI BANNER TEXT", check_exit=0
+        )
+
+        result = _run(stub, project_root, daemon_dir)
+
+        assert "STEP-RETURNED failed=1" in result.stdout
+        assert "CLI BANNER TEXT" in result.stdout
+        # print_warning writes to stderr
+        assert "NOT updated; the older one still serves" in result.stderr
+        assert "NOT provisioned" not in result.stdout + result.stderr
 
 
 class TestRealCli:
