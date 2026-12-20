@@ -33,9 +33,29 @@ from typing import Final
 
 from claude_code_hooks_daemon.utils.path_containment import path_is_relative_to
 
-#: Citations must name the daemon's own source tree. Reading your own code is
-#: not reading the daemon's, and the report is about the daemon.
-_SOURCE_PREFIX: Final[str] = "src/claude_code_hooks_daemon/"
+#: Trees the daemon ships and installs with its clone: the Python package, the
+#: install/upgrade/provision scripts under `scripts/`, and the `bin/` wrappers.
+#: Reading your own code is not reading the daemon's, and the report is about
+#: the daemon, so nothing outside this allow-list may be cited.
+_SHIPPED_TREES: Final[tuple[str, ...]] = (
+    "src/claude_code_hooks_daemon/",
+    "scripts/",
+    "bin/",
+)
+
+#: Root-level scripts the daemon ships: the installer entry points, the
+#: provisioner, the session init script and the daemon launcher.
+_SHIPPED_FILES: Final[tuple[str, ...]] = (
+    "install.sh",
+    "install.py",
+    "init.sh",
+    "provision.sh",
+    "daemon.sh",
+)
+
+_ACCEPTED_TEXT: Final[str] = ", ".join(
+    [f"`{tree}`" for tree in _SHIPPED_TREES] + [f"`{name}`" for name in _SHIPPED_FILES]
+)
 
 _CITATION_RE: Final[re.Pattern[str]] = re.compile(r"\A(?P<path>[^:]+):(?P<line>\d+)\Z")
 
@@ -64,6 +84,23 @@ def _refuse(detail: str) -> CitationVerdict:
     return CitationVerdict(resolved=False, detail=detail)
 
 
+def _allowed_root_for(relative: str) -> str | None:
+    """The shipped tree or file ``relative`` claims to be in, or None if it is none."""
+    if relative in _SHIPPED_FILES:
+        return relative
+    for tree in _SHIPPED_TREES:
+        if relative.startswith(tree):
+            return tree
+    return None
+
+
+def _contained(target: Path, allowed: Path) -> bool:
+    """True when ``target`` is the allowed file itself or lies inside the allowed tree."""
+    # `allowed` is deliberately NOT resolved: a shipped file or tree that is
+    # itself a symlink elsewhere must fail, not redefine where "inside" is.
+    return target == allowed or path_is_relative_to(target, allowed)
+
+
 def check_source_citation(citation: str, *, daemon_root: Path) -> CitationVerdict:
     """Resolve a ``file:line`` citation against the installed daemon source.
 
@@ -88,21 +125,22 @@ def check_source_citation(citation: str, *, daemon_root: Path) -> CitationVerdic
         return _refuse(f"Line numbers start at 1, so {line} cannot be cited. {_SHAPE_HINT}")
 
     relative = match.group("path")
-    if not relative.startswith(_SOURCE_PREFIX):
+    allowed_root = _allowed_root_for(relative)
+    if allowed_root is None:
         return _refuse(
-            f"{relative!r} is not daemon source. A report about the daemon has to cite the "
-            f"daemon's own code, under `{_SOURCE_PREFIX}` — reading your own project's code "
-            f"answers a different question. {_SHAPE_HINT}"
+            f"{relative!r} is not daemon code. A report about the daemon has to cite code the "
+            f"daemon ships: {_ACCEPTED_TEXT} — reading your own project's code answers a "
+            f"different question. {_SHAPE_HINT}"
         )
 
-    # Resolved and re-checked against the root: `src/claude_code_hooks_daemon/
-    # ../../../etc/passwd` satisfies the prefix test as TEXT while pointing
-    # outside the tree entirely, so the prefix alone cannot be the containment
-    # check.
+    # Resolved and re-checked against the root: `scripts/../../etc/passwd`
+    # satisfies the prefix test as TEXT while pointing outside the tree
+    # entirely, and a symlink inside a shipped tree can do the same, so the
+    # prefix alone cannot be the containment check.
     root = daemon_root.resolve()
     target = (root / relative).resolve()
-    if not path_is_relative_to(target, root / "src" / "claude_code_hooks_daemon"):
-        return _refuse(f"{relative!r} resolves outside the daemon's source tree. {_SHAPE_HINT}")
+    if not _contained(target, root / allowed_root):
+        return _refuse(f"{relative!r} resolves outside the daemon's shipped code. {_SHAPE_HINT}")
 
     try:
         content = target.read_text(encoding="utf-8", errors="replace")

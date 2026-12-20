@@ -107,6 +107,96 @@ class TestTheCitationMustBeDaemonSource:
         assert not verdict.resolved
 
 
+class TestShippedFilesOutsideTheSourceTree:
+    """Issue #978: the daemon's own install scripts are daemon code too."""
+
+    @pytest.fixture()
+    def shipped_root(self, daemon_root: Path) -> Path:
+        body = "\n".join(f"line {n}" for n in range(1, 11))
+        for rel in (
+            "scripts/install_version.sh",
+            "scripts/install/output.sh",
+            "bin/hooks-daemon",
+            "provision.sh",
+            "init.sh",
+            "install.sh",
+            "install.py",
+            "daemon.sh",
+            "tests/unit/test_x.py",
+            "CLAUDE/Plan/PLAN.md",
+        ):
+            path = daemon_root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        return daemon_root
+
+    @pytest.mark.parametrize(
+        "citation",
+        [
+            "scripts/install_version.sh:1",
+            "scripts/install/output.sh:10",
+            "bin/hooks-daemon:5",
+            "provision.sh:3",
+            "init.sh:3",
+            "install.sh:3",
+            "install.py:3",
+            "daemon.sh:3",
+        ],
+    )
+    def test_a_shipped_file_resolves(self, citation: str, shipped_root: Path) -> None:
+        assert check_source_citation(citation, daemon_root=shipped_root).resolved
+
+    def test_the_line_count_check_applies(self, shipped_root: Path) -> None:
+        verdict = check_source_citation("scripts/install_version.sh:11", daemon_root=shipped_root)
+
+        assert not verdict.resolved
+        assert "10" in verdict.detail
+
+    def test_a_missing_shipped_file_is_refused(self, shipped_root: Path) -> None:
+        assert not check_source_citation("scripts/absent.sh:1", daemon_root=shipped_root).resolved
+
+    @pytest.mark.parametrize(
+        "citation", ["tests/unit/test_x.py:1", "CLAUDE/Plan/PLAN.md:1", "other.sh:1"]
+    )
+    def test_unshipped_trees_and_root_files_are_refused(
+        self, citation: str, shipped_root: Path
+    ) -> None:
+        assert not check_source_citation(citation, daemon_root=shipped_root).resolved
+
+    def test_a_traversal_out_of_a_shipped_tree_is_refused(self, shipped_root: Path) -> None:
+        verdict = check_source_citation(
+            "scripts/../tests/unit/test_x.py:1", daemon_root=shipped_root
+        )
+
+        assert not verdict.resolved
+
+    def test_a_symlink_escaping_a_shipped_tree_is_refused(
+        self, shipped_root: Path, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        outside = tmp_path_factory.mktemp("outside") / "secret.sh"
+        outside.write_text("x\n")
+        (shipped_root / "scripts" / "link.sh").symlink_to(outside)
+
+        assert not check_source_citation("scripts/link.sh:1", daemon_root=shipped_root).resolved
+
+    def test_a_symlinked_root_file_escaping_the_root_is_refused(
+        self, shipped_root: Path, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        outside = tmp_path_factory.mktemp("outside2") / "secret.sh"
+        outside.write_text("x\n")
+        (shipped_root / "link.sh").symlink_to(outside)
+        (shipped_root / "provision.sh").unlink()
+        (shipped_root / "provision.sh").symlink_to(outside)
+
+        assert not check_source_citation("provision.sh:1", daemon_root=shipped_root).resolved
+
+    def test_the_refusal_names_the_accepted_trees(self, shipped_root: Path) -> None:
+        detail = check_source_citation("app/Payroll.php:1", daemon_root=shipped_root).detail
+
+        for accepted in ("src/claude_code_hooks_daemon/", "scripts/", "bin/", "provision.sh"):
+            assert accepted in detail
+
+
 class TestMalformedCitations:
     @pytest.mark.parametrize(
         "citation",

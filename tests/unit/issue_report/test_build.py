@@ -16,6 +16,7 @@ arrived at mechanically rather than asserted.
 
 from __future__ import annotations
 
+import socket
 from pathlib import Path
 
 import pytest
@@ -75,6 +76,30 @@ class TestAGoodReport:
 
     def test_the_document_carries_the_citation_finding(self, daemon_root: Path) -> None:
         assert "resolves in the installed version" in _build(daemon_root).document
+
+
+class TestAShippedScriptCitationStaysPrivate:
+    """Issue #978: citing `scripts/...` must not let a path or host into the body."""
+
+    def test_the_body_carries_only_the_root_relative_citation(self, daemon_root: Path) -> None:
+        script = daemon_root / "scripts" / "install_version.sh"
+        script.parent.mkdir()
+        script.write_text("\n".join(f"line {n}" for n in range(1, 11)))
+
+        report = _build(daemon_root, source_citation="scripts/install_version.sh:3")
+
+        assert report.problems == ()
+        assert "scripts/install_version.sh:3" in report.document
+        assert str(daemon_root) not in report.document
+        assert str(daemon_root.resolve()) not in report.document
+        assert daemon_root.name not in report.document
+        assert socket.gethostname() not in report.document
+
+    def test_a_refused_citation_does_not_echo_the_root(self, daemon_root: Path) -> None:
+        report = _build(daemon_root, source_citation="scripts/absent.sh:3")
+
+        assert report.problems
+        assert all(str(daemon_root) not in problem.reason for problem in report.problems)
 
 
 class TestTheGatesRefuse:
