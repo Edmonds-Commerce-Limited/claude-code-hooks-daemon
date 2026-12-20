@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from claude_code_hooks_daemon.utils.cli_command import launcher_spellings
+from claude_code_hooks_daemon.utils.cli_command import daemon_cli_command, launcher_spellings
 from claude_code_hooks_daemon.utils.git_repo import run_git
 from claude_code_hooks_daemon.version import __version__
 
@@ -176,8 +176,9 @@ def pre_push_hook_gap(project_root: Path) -> str | None:
     return (
         f"core.hooksPath points at {hooks}, not this clone's own hooks directory, so the "
         f"daemon's pre-push landing check is not installed and pushes go unchecked. "
-        f"Chain the daemon's hook from {hook} (run `bin/hooks-daemon {PRE_PUSH_VERB} "
-        f"--project-root <root>` with the push's stdin) or install the hook in that directory."
+        f"Chain the daemon's hook from {hook} (run "
+        f"`{daemon_cli_command(PRE_PUSH_VERB, '--project-root', str(project_root))}` with "
+        f"the push's stdin and arguments) or install the hook in that directory."
     )
 
 
