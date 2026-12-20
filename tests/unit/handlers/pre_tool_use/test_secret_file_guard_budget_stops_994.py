@@ -26,6 +26,7 @@ from tests.unit.handlers.pre_tool_use.test_secret_file_guard_unscanned_plain_wor
     _bash_denied,
     project,
 )
+from tests.vault_payloads import vault_file_bytes
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -149,6 +150,59 @@ def test_a_directory_reach_is_a_search_deny_not_a_literal_mention(spent: Path) -
 @pytest.mark.parametrize("command", ["(grep -r DUMMY keys)", "{ grep -r DUMMY keys; }"])
 def test_a_grouped_reach_is_denied_under_a_spent_deadline(spent: Path, command: str) -> None:
     assert _spent_decision(spent, command) == Decision.DENY
+
+
+#: Matches a protected glob by name; written as an encrypted vault, so it is not protected.
+_ENCRYPTED = "group_vars/all/vault" + "_passwords.yml"
+#: Each shape with the full evaluation's verdict. The exemption takes no glob (Plan
+#: 00459), so the glob is denied in time too; the re-check must match every verdict.
+_ENCRYPTED_SHAPES = (
+    (f"cat {_ENCRYPTED}", Decision.ALLOW),
+    ("cat group_vars/all/*", Decision.DENY),
+    ("grep -r x group_vars", Decision.ALLOW),
+    ("tar -cf o.tar group_vars", Decision.ALLOW),
+)
+
+
+def _encrypted_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, *, spent: bool
+) -> Decision:
+    root = tmp_path.resolve() / ("spent" if spent else "in-time")
+    target = root / _ENCRYPTED
+    target.parent.mkdir(parents=True)
+    target.write_bytes(vault_file_bytes())
+    protected_file_index.reset_index_cache()
+    try:
+        with (
+            patch.object(guard_module, "resolve_project_root", return_value=str(root)),
+            patch.object(sfm, "resolve_project_root", return_value=str(root)),
+            patch.object(path_exclusion, "resolve_project_root", return_value=str(root)),
+        ):
+            index_project(root, SecretFileGuardHandler()._patterns())
+            if spent:
+                lengthen_deadlines(monkeypatch, _SPENT)
+            else:
+                lengthen_deadlines(monkeypatch)
+            return _spent_decision(root, command)
+    finally:
+        protected_file_index.reset_index_cache()
+
+
+def test_naming_an_encrypted_vault_file_is_allowed_in_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: the full evaluation exempts a file encrypted at rest (Plan 00459)."""
+    command = f"cat {_ENCRYPTED}"
+    assert _encrypted_decision(tmp_path, monkeypatch, command, spent=False) == Decision.ALLOW
+
+
+@pytest.mark.parametrize(("command", "verdict"), _ENCRYPTED_SHAPES)
+def test_the_give_up_recheck_honours_the_encrypted_exemption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, verdict: Decision
+) -> None:
+    """A spent deadline reaches the full evaluation's verdict on an encrypted file (#994)."""
+    assert _encrypted_decision(tmp_path, monkeypatch, command, spent=False) == verdict
+    assert _encrypted_decision(tmp_path, monkeypatch, command, spent=True) == verdict
 
 
 @pytest.mark.parametrize("which", range(4), ids=["git-C-grep", "cd-then-var", "cd-var", "archive"])
