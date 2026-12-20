@@ -323,18 +323,20 @@ def _default_branch_plan_states(plan_dir: Path, plan_numbers: list[str]) -> dict
     ref = remote_default_ref(plan_dir)
     if ref is None:
         return {}
-    listing = run_git(plan_dir, "ls-tree", "-r", "--name-only", ref, "--", ".")
+    # One level of the plan dir and of Completed/, never recursive: a recursive
+    # listing walks every archived plan's JOURNAL/ on each stop.
+    listing = run_git(plan_dir, "ls-tree", "--name-only", ref, "--", "./", "Completed/")
     if listing.returncode != 0:
         logger.info("goal_ledger: cannot list %s at %s: %s", plan_dir, ref, listing.stderr.strip())
         return {}
-    paths = [line for line in listing.stdout.splitlines() if line.endswith(f"/{_PLAN_MD_FILENAME}")]
+    folders = listing.stdout.splitlines()
     result: dict[str, str] = {}
     for number in plan_numbers:
         prefix = f"{number}-"
-        live = [p for p in paths if p.startswith(prefix) and p.count("/") == 1]
-        archived = [p for p in paths if p.startswith(f"Completed/{prefix}")]
+        live = [f for f in folders if f.startswith(prefix)]
+        archived = [f for f in folders if f.startswith(f"Completed/{prefix}")]
         if live:
-            state = _state_of_ref_plan(plan_dir, ref, live[0])
+            state = _state_of_ref_plan(plan_dir, ref, f"{live[0]}/{_PLAN_MD_FILENAME}")
             if state is not None and state != _STATE_IN_PROGRESS:
                 result[number] = state
         elif archived:
@@ -344,7 +346,15 @@ def _default_branch_plan_states(plan_dir: Path, plan_numbers: list[str]) -> dict
 
 def _state_of_ref_plan(plan_dir: Path, ref: str, relative_path: str) -> str | None:
     """Classify the PLAN.md at ``ref:./<relative_path>``; None when unreadable."""
-    shown = run_git(plan_dir, "show", f"{ref}:./{relative_path}")
+    try:
+        shown = run_git(plan_dir, "show", f"{ref}:./{relative_path}")
+    except ValueError as e:
+        log_and_continue(
+            logger,
+            e,
+            reason=f"a non-UTF-8 {relative_path} at {ref} leaves the working-tree verdict standing (None)",
+        )
+        return None
     if shown.returncode != 0:
         logger.info("goal_ledger: cannot read %s at %s: %s", relative_path, ref, shown.stderr)
         return None
