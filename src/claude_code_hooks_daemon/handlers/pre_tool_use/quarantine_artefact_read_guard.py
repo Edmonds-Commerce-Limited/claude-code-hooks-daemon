@@ -108,13 +108,6 @@ _NO_INDEX_REASON: Final[str] = (
     "quarantined artefacts is not available yet (the daemon has just started, or "
     "the project is not a git repository)"
 )
-#: The sentinel of a command with a word only the shell can place, in a project holding
-#: no quarantined artefact (GitHub #988). Never a real glob, as ``_NOT_JUDGED_PATTERN``.
-_UNPLACED_NOTHING_TO_REACH: Final[str] = "<unplaced-nothing-to-reach>"
-_UNPLACED_NOTHING_TO_REACH_REASON: Final[str] = (
-    "a path or operand in this command could only be placed by the shell (it holds a "
-    "variable or other expansion), and the project holds no quarantined artefact for it to reach"
-)
 _ADVISORY_HEADLINE: Final[str] = (
     "quarantine_artefact_read_guard could NOT fully judge this call, so it was ALLOWED. "
     "No quarantined artefact was found by the checks that did run."
@@ -298,8 +291,6 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             return None
         if pattern == _NOT_JUDGED_PATTERN:
             return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON)
-        if pattern == _UNPLACED_NOTHING_TO_REACH:
-            return (_NOT_JUDGED_PATTERN, _UNPLACED_NOTHING_TO_REACH_REASON)
         return (pattern, pattern)
 
     def _literal_finding_or_advisory(
@@ -469,18 +460,9 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         # naming one (Plan 00483 D1, ledger 00474 N144). A directory handed to a
         # script or program run counts too (GitHub #911): its text is never read.
         unplaced: list[str] = []
-        try:
-            reads = recursive_search.search_reads(
-                command, cwd, program_operands=True, unplaced=unplaced
-            )
-        except ResolutionFailedError:
-            # GitHub #988: a root or operand only the shell can place reaches nothing when
-            # the project holds no artefact; the unknown is then an advisory, never a deny.
-            index = self._index(patterns)
-            if index is not None and index.files:
-                raise
-            logger.info("quarantine_artefact_read_guard: unplaced word, no artefact to reach")
-            return _UNPLACED_NOTHING_TO_REACH
+        reads = recursive_search.search_reads(
+            command, cwd, program_operands=True, unplaced=unplaced
+        )
         if not reads:
             if unplaced:
                 raise _UnplacedOperandsError(unplaced)
