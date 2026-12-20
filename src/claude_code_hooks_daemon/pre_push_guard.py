@@ -77,6 +77,12 @@ fi
 # (exit {_LAUNCHER_NO_VENV_EXIT}), the main checkout's launcher judges this
 # worktree's push ("--project-root $ROOT" keeps the judgement on these refs).
 MAIN=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && MAIN=$(dirname "$MAIN") || MAIN=$ROOT
+# A launcher's stderr is held when it finds no venv, and shown only if no later
+# launcher judges the push: a push the main checkout judged is not a failed check.
+# With no temp file, stderr streams as it always did.
+ERR=$(mktemp "${{TMPDIR:-/tmp}}/hooks-daemon-pre-push.XXXXXX") || ERR=
+trap 'rm -f "$ERR"' EXIT
+HELD_ERR=
 FAILED_LAUNCHER=
 FAILED_STATUS=
 TRIED=
@@ -85,8 +91,19 @@ for BASE in "$ROOT" "$MAIN"; do
     TRIED=1
     for LAUNCHER in {_HOOK_LAUNCHERS}; do
         if [ -x "$LAUNCHER" ]; then
-            feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@"
-            STATUS=$?
+            if [ -n "$ERR" ]; then
+                feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@" 2>"$ERR"
+                STATUS=$?
+                if [ "$STATUS" -eq {_LAUNCHER_NO_VENV_EXIT} ]; then
+                    HELD_ERR="$HELD_ERR$(cat "$ERR")
+"
+                else
+                    cat "$ERR" >&2
+                fi
+            else
+                feed | "$LAUNCHER" {PRE_PUSH_VERB} --project-root "$ROOT" "$@"
+                STATUS=$?
+            fi
             if [ "$STATUS" -eq {PRE_PUSH_REFUSED_EXIT} ]; then
                 exit 1
             fi
@@ -102,6 +119,9 @@ for BASE in "$ROOT" "$MAIN"; do
         fi
     done
 done
+if [ -n "$HELD_ERR" ]; then
+    printf '%s' "$HELD_ERR" >&2
+fi
 if [ -n "$FAILED_LAUNCHER" ]; then
     echo "hooks-daemon pre-push: WARNING: $FAILED_LAUNCHER exited $FAILED_STATUS; {_SKIPPED}" >&2
     exit 0
