@@ -445,9 +445,14 @@ class TestLinkOutDenyExplainsTheLink:
         assert str(checkouts.outside) not in reason
 
     def test_grep_tool_deny_names_the_link(self, checkouts: Checkouts, project: Path) -> None:
+        """The link is named relative to the project, so a deep checkout cannot cut it.
+
+        A deny reason quotes at most 80 characters, and an absolute path under a deep
+        checkout (the xdist basetemp) is longer (GitHub #983).
+        """
         path = str(checkouts.worktree / "outlink")
         reason = _reason(checkouts.worktree, "Grep", {"pattern": "x", "path": path})
-        self._assert_explains(reason, path)
+        self._assert_explains(reason, "outlink")
 
     def test_a_protected_name_deny_does_not_blame_a_link(
         self, checkouts: Checkouts, project: Path
