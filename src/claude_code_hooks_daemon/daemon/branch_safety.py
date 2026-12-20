@@ -1136,7 +1136,9 @@ def _local_decision(
     """``name``'s verdict from the one delete decision over the whole batch, local scope.
 
     ``listing`` None means the caller read no remote: the decision reads the live
-    default itself and refuses when it cannot.
+    default itself and refuses when it cannot. The branch's own live remote copy proves a
+    local delete only when a listing was offered (the typed route) and the branch is not an
+    agent branch (GitHub #817).
     """
     heads: dict[str, str] | None = None
     remote = "origin"
@@ -1171,8 +1173,29 @@ def _local_decision(
         live_tips=heads,
         refusals=refusals,
         ignore_checkouts=ignore_checkouts,
-        own_copy_proves=True,
+        own_copy_proves=listing is not None and not _is_agent_branch_fail_closed(repo, name),
     )[name]
+
+
+def _is_agent_branch_fail_closed(repo: Path, name: str) -> bool:
+    """Whether ``name`` is an agent branch; an unreadable record counts as one.
+
+    An agent branch is removed by the no-value vote, which leaves a record, so its own
+    remote copy must not prove it for ``delete-branch``, ``branch-reject request`` or the
+    sub-agent-stop filing alike (GitHub #817).
+    """
+    from claude_code_hooks_daemon.core import branch_records
+
+    try:
+        return branch_records.is_agent_branch(repo, name)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_safety: the creator record of {name} is unreadable, so it is "
+            "treated as an agent branch (its own remote copy proves nothing)",
+        )
+        return True
 
 
 def _rejected_voted(
