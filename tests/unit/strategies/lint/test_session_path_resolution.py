@@ -64,9 +64,7 @@ class TestSessionPath:
         assert resolve_lint_executable(TOOL, (), session) is None
         assert all(directory.is_absolute() for directory in lint_search_dirs((), session))
 
-    def test_workspace_bin_dir_wins_over_session_path(
-        self, tmp_path: Path, isolated: Path
-    ) -> None:
+    def test_workspace_bin_dir_wins_over_session_path(self, tmp_path: Path, isolated: Path) -> None:
         pinned = _make_tool(tmp_path / "ws" / "bin")
         session = _make_tool(tmp_path / "session-bin")
         assert resolve_lint_executable(TOOL, (pinned.parent,), str(session.parent)) == str(pinned)
@@ -97,7 +95,9 @@ class TestUserToolDirectories:
         assert resolve_lint_executable(TOOL, (), str(session.parent)) == str(session)
 
     def test_only_existing_home_dirs_are_listed(self, isolated: Path) -> None:
-        assert not any(str(directory).startswith(str(isolated)) for directory in lint_search_dirs(()))
+        assert not any(
+            str(directory).startswith(str(isolated)) for directory in lint_search_dirs(())
+        )
         (isolated / ".local" / "bin").mkdir(parents=True)
         assert isolated / ".local" / "bin" in lint_search_dirs(())
 

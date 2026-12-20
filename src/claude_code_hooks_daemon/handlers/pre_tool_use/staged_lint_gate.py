@@ -57,6 +57,7 @@ from claude_code_hooks_daemon.strategies.lint.common import (
     matches_skip_path,
     resolve_lint_executable,
     resolve_wrapped_tool,
+    session_path_from_hook_input,
 )
 from claude_code_hooks_daemon.strategies.lint.module_context import (
     GoverningConfigError,
@@ -258,7 +259,7 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
                 ],
             )
 
-        failures = self.check_all(lintable)
+        failures = self.check_all(lintable, session_path_from_hook_input(hook_input))
         if not failures:
             return GatingResult(decision=Decision.ALLOW, context=[])
 
@@ -336,16 +337,20 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
             return value
         return _DEFAULT_MAX_FILES
 
-    def check_all(self, lintable: list[tuple[str, LintStrategy]]) -> list[tuple[str, str]]:
+    def check_all(
+        self, lintable: list[tuple[str, LintStrategy]], session_path: str | None = None
+    ) -> list[tuple[str, str]]:
         """Run the cheap syntax check on every file; return (path, diagnosis) failures."""
         failures: list[tuple[str, str]] = []
         for path, strategy in lintable:
-            diagnosis = self._syntax_check(path, strategy)
+            diagnosis = self._syntax_check(path, strategy, session_path)
             if diagnosis is not None:
                 failures.append((path, diagnosis))
         return failures
 
-    def _syntax_check(self, file_path: str, strategy: LintStrategy) -> str | None:
+    def _syntax_check(
+        self, file_path: str, strategy: LintStrategy, session_path: str | None = None
+    ) -> str | None:
         """Run ONLY the strategy's cheap default command; None means it passed.
 
         Deliberately never runs `extended_lint_command` -- that is the
@@ -389,7 +394,8 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         )
 
         wrapped = resolve_wrapped_tool(
-            parts, lambda name: self._resolve_executable(name, workspace.bin_dirs)
+            parts,
+            lambda name: self._resolve_executable(name, workspace.bin_dirs, session_path),
         )
         if wrapped is None:
             return None  # tool not installed: never block on absence
@@ -467,15 +473,20 @@ class StagedLintGateHandler(PreToolUseHandlerBase):
         return f"{diagnosis}\n\n{config_note}" if config_note else diagnosis
 
     def _resolve_executable(
-        self, executable: str, workspace_bin_dirs: tuple[Path, ...]
+        self,
+        executable: str,
+        workspace_bin_dirs: tuple[Path, ...],
+        session_path: str | None = None,
     ) -> str | None:
         """Resolve a lint tool name to a runnable path, or None if absent.
 
         Delegates to :func:`resolve_lint_executable`, the resolver
         `lint_on_edit` also uses, with the staged file's own workspace bin
-        dirs, so a sub-project's pinned linter is the one both gates launch.
+        dirs, so a sub-project's pinned linter is the one both gates launch,
+        and with the session's ``PATH`` so a tool the session's shell finds is
+        found here too (GitHub #825).
         """
-        return resolve_lint_executable(executable, workspace_bin_dirs)
+        return resolve_lint_executable(executable, workspace_bin_dirs, session_path)
 
     @staticmethod
     def _message(failures: list[tuple[str, str]]) -> str:

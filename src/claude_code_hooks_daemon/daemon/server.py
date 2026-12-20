@@ -425,6 +425,27 @@ def _stamp_teamchat_signals(
             hook_input.pop(field, None)
 
 
+def _stamp_session_path(hook_input: Any, peer_environ: _PeerEnviron | None) -> None:
+    """Stamp the session's PATH on an event-socket payload (GitHub #825).
+
+    The daemon's own PATH is whatever started it, not the session's, and the
+    relay copies bytes without parsing them, so the connected hook process's
+    environment (the session's) is read. Whatever the caller put in the field
+    is removed first: only a PATH the kernel-identified peer actually holds is
+    stamped. An unreadable peer, or one with no PATH, stamps nothing and the
+    lint gates fall back to their own search.
+    """
+    if not isinstance(hook_input, dict):
+        return
+    hook_input.pop(HookInputField.SESSION_PATH, None)
+    environ = peer_environ[0] if peer_environ is not None else None
+    if environ is None:
+        return
+    value = environ.get("PATH", "")
+    if value:
+        hook_input[HookInputField.SESSION_PATH] = value
+
+
 def redacted_blocking_response(response_json: str) -> str:
     """Prepare a blocking response for the DEBUG log: redacted, then truncated.
 
@@ -2318,6 +2339,7 @@ class HooksDaemon:
                 self._arrivals.record(classify_event_socket_peer(peer_environ))
                 _stamp_session_hostname(hook_input, writer, peer, peer_environ)
                 _stamp_teamchat_signals(hook_input, peer, peer_environ)
+                _stamp_session_path(hook_input, peer_environ)
                 _stamp_peer_pid(hook_input, writer, peer)
                 await self._answer_event(
                     event_json_key, hook_input, writer, arrival_time=arrival_time

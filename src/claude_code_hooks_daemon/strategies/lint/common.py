@@ -1,14 +1,15 @@
 """Shared constants and utilities for lint strategies - DRY."""
 
-import shutil
+import os
 import sys
 import tempfile
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from claude_code_hooks_daemon.constants.layout import CORE_VENDORED_BUILD_DIR_NAMES
+from claude_code_hooks_daemon.constants.protocol import HookInputField
 from claude_code_hooks_daemon.strategies.lint.protocol import (
     DeclaresFindingsExitCodes,
     DeclaresOptionalTool,
@@ -41,7 +42,61 @@ FILE_PLACEHOLDER = "{file}"
 INTERPRETER_BIN_DIR: Final[Path] = Path(sys.executable).parent
 
 
-def resolve_lint_executable(executable: str, bin_dirs: tuple[Path, ...]) -> str | None:
+#: Standard per-user tool directories under the daemon user's HOME, searched
+#: last and only where they exist: ``.local/bin`` (pipx, ``pip --user``),
+#: ``.cargo/bin`` (cargo-installed tools) and ``go/bin`` (``go install``).
+_HOME_TOOL_DIRS: Final[tuple[str, ...]] = (".local/bin", ".cargo/bin", "go/bin")
+
+
+def _absolute_path_entries(path_value: str) -> list[Path]:
+    """The absolute entries of a ``PATH``-style string; empty and relative ones are dropped.
+
+    An empty entry means the current directory and a relative one is resolved
+    against it, so honouring either would let the working tree choose which
+    binary runs.
+    """
+    entries = (Path(entry) for entry in path_value.split(os.pathsep) if entry)
+    return [entry for entry in entries if entry.is_absolute()]
+
+
+def _home_tool_dirs() -> list[Path]:
+    """The existing standard per-user tool directories of the daemon user's HOME."""
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return []
+    return [home / name for name in _HOME_TOOL_DIRS if (home / name).is_dir()]
+
+
+def lint_search_dirs(
+    bin_dirs: tuple[Path, ...], session_path: str | None = None
+) -> tuple[Path, ...]:
+    """Every directory :func:`resolve_lint_executable` searches, in search order, de-duplicated.
+
+    The order is the workspace ``bin_dirs``, :data:`INTERPRETER_BIN_DIR`, the
+    daemon process's ``PATH``, the SESSION's ``PATH`` (stamped on the payload
+    from the connected hook process), then the existing standard per-user tool
+    directories. A "tool not found" report quotes this list so it says WHY.
+    """
+    ordered = [
+        *bin_dirs,
+        INTERPRETER_BIN_DIR,
+        *_absolute_path_entries(os.environ.get("PATH", "")),
+        *_absolute_path_entries(session_path or ""),
+        *_home_tool_dirs(),
+    ]
+    return tuple(dict.fromkeys(ordered))
+
+
+def session_path_from_hook_input(hook_input: dict[str, Any]) -> str | None:
+    """The session's PATH the daemon stamped on a payload, or None when absent."""
+    value = hook_input.get(HookInputField.SESSION_PATH)
+    return value if isinstance(value, str) and value else None
+
+
+def resolve_lint_executable(
+    executable: str, bin_dirs: tuple[Path, ...], session_path: str | None = None
+) -> str | None:
     """Resolve a lint tool name to a runnable path, or None if absent.
 
     The ONE resolver both lint gates use (`lint_on_edit` at Write/Edit time,
@@ -50,11 +105,16 @@ def resolve_lint_executable(executable: str, bin_dirs: tuple[Path, ...]) -> str 
     directories, a pinned ``node_modules/.bin`` copy linted the file at edit
     time and a global ``PATH`` copy re-linted it at commit.
 
-    Search order: ``bin_dirs`` (the file's own workspace tool directories,
-    e.g. ``vendor/bin``, ``node_modules/.bin``) in order, then
-    :data:`INTERPRETER_BIN_DIR`, then ``PATH``. The workspace comes first
-    because a project pins its linter version in its own manifest
-    (Plan 00296). An absolute ``executable`` is returned unchanged.
+    Search order (see :func:`lint_search_dirs`): ``bin_dirs`` (the file's own
+    workspace tool directories, e.g. ``vendor/bin``, ``node_modules/.bin``) in
+    order, then :data:`INTERPRETER_BIN_DIR`, the daemon's ``PATH``, the
+    session's ``PATH`` and the standard per-user tool directories. The
+    workspace comes first because a project pins its linter version in its own
+    manifest (Plan 00296). The session's ``PATH`` is searched because the
+    daemon may have been started by a process whose own ``PATH`` lacks the
+    directories the session's shell finds a tool in (GitHub #825). Relative
+    and empty ``PATH`` entries are never searched. An absolute ``executable``
+    is returned unchanged.
 
     Returning None rather than guessing is deliberate: callers treat an absent
     tool as "not checked", never as a failure, because a tool that is not
@@ -63,19 +123,20 @@ def resolve_lint_executable(executable: str, bin_dirs: tuple[Path, ...]) -> str 
     Args:
         executable: The command's first element, bare or absolute.
         bin_dirs: The file's resolved workspace ``bin_dirs``.
+        session_path: The session's ``PATH`` as stamped on the payload, if any.
 
     Returns:
         The absolute path to run, or None when the tool is not found.
     """
     if Path(executable).is_absolute():
         return executable
-    for directory in (*bin_dirs, INTERPRETER_BIN_DIR):
+    for directory in lint_search_dirs(bin_dirs, session_path):
         candidate = directory / executable
         # eacces-safe-exempt: resolving the LINTER binary from configured tool
         # directories, not the file under lint.
-        if candidate.is_file():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
-    return shutil.which(executable)
+    return None
 
 
 #: ``env`` flags that take no value.
