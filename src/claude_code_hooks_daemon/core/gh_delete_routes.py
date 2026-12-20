@@ -1803,9 +1803,27 @@ def _api_takes_an_expansion_word(text: str) -> bool:
     for call in _API_SEGMENT.finditer(text):
         segment = call.group(1)
         for word in _EXPANSION_WORD.finditer(segment):
-            if not _REDIRECT_BEFORE.search(segment, 0, word.start()):
+            operator = _REDIRECT_BEFORE.search(segment, 0, word.start())
+            if operator is None or not _is_real_redirect(segment[: operator.start()]):
                 return True
     return False
+
+
+def _is_real_redirect(before: str) -> bool:
+    """Whether the operator that follows ``before`` is an unescaped one outside any quotes.
+
+    Anything doubtful reads as not a redirect: an odd run of backslashes ends ``before`` (the
+    operator is a literal), or a quote of either kind is unbalanced in it.
+    """
+    backslashes = len(before) - len(before.rstrip("\\"))
+    return (
+        backslashes % 2 == 0
+        and not before.endswith("<")  # a here-document or here-string, not a file name
+        and "\\'" not in before
+        and '\\"' not in before
+        and before.count("'") % 2 == 0
+        and before.count('"') % 2 == 0
+    )
 
 
 def _could_carry_a_ref_delete(command: str) -> bool:
@@ -1813,7 +1831,11 @@ def _could_carry_a_ref_delete(command: str) -> bool:
     return bool(
         _COULD_CARRY_REF_DELETE.search(command)
         or _api_takes_an_expansion_word(command)
-        or (_REF_PATH.search(command) and _WRITING_OPTION.search(command))
+        or (
+            _REF_PATH.search(command)
+            # A backslash can hide an option letter (`-\\X`), so the option is unreadable then.
+            and (_WRITING_OPTION.search(command) or "\\" in command)
+        )
     )
 
 
