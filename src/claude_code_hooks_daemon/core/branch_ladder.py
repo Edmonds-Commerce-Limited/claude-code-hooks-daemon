@@ -36,6 +36,7 @@ from claude_code_hooks_daemon.core.branch_cleanup import sweep_clean_command
 from claude_code_hooks_daemon.core.branch_creation import (
     LABELS_RELATIVE_PATH,
     WorkGroup,
+    open_refuse_at,
     read_labels,
     read_pools,
     work_rank,
@@ -94,7 +95,7 @@ def ladder_level(count: int, base: int, thresholds: BranchLadderConfig) -> Ladde
 def pool_base(config: BranchesConfig, pool: Pool) -> int:
     """The count at which creation is refused: the 100 percent of the ladder."""
     if pool == Pool.OPEN:
-        return config.effective_wip_cap() + config.wip.creation_grace
+        return open_refuse_at(config)
     # A cap is the number allowed: the parked and merged pools refuse one past it.
     return config.effective_pool_cap(pool) + 1
 

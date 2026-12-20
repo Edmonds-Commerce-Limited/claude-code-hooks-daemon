@@ -158,12 +158,17 @@ class TestSweepAndPreflightAgree:
 
 
 class TestRendering:
-    def test_line_names_count_and_cap(self) -> None:
-        assert active_wip_line(LedgerCharge(2, 1, False), 10) == "active wip: 2 (of cap 10)"
+    def test_line_labels_the_held_list_and_never_prints_it_against_the_cap(self) -> None:
+        line = active_wip_line(LedgerCharge(2, 1, False))
+        assert (
+            line
+            == "Held-open list (active wip): 2 entries, 1 of them charged on top of the open pool"
+        )
+        assert "cap" not in line
 
     def test_line_marks_a_stale_count(self) -> None:
-        line = active_wip_line(LedgerCharge(2, 1, True), 10)
-        assert line == "active wip: 2 (of cap 10) (possibly stale)"
+        line = active_wip_line(LedgerCharge(2, 1, True))
+        assert line.endswith("open pool (possibly stale)")
 
     def test_json_carries_count_cap_and_stale(self) -> None:
         document = active_wip_json(LedgerCharge(2, 1, True), 10)
