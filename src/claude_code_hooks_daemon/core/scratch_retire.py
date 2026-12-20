@@ -250,6 +250,8 @@ def retire_entries(
     process_cwds: Callable[[], Mapping[int, Path]] | None = None,
     git_runner: Callable[..., Any] | None = None,
     cwd: Path | None = None,
+    proc_root: Path | None = None,
+    own_pid: int | None = None,
 ) -> RetireResult:
     """Retire the named entries of ``session_dir``, the caller's own; one line per entry.
 
@@ -267,6 +269,8 @@ def retire_entries(
         process_cwds: Replaces the process-table read (tests).
         git_runner: Replaces the git runner (tests).
         cwd: What a relative path argument is relative to; the process's directory when None.
+        proc_root: Replaces ``/proc`` (tests).
+        own_pid: Replaces this process's pid, whose parent chain does not hold (tests).
 
     Returns:
         The line for each entry: retired (or "would retire"), or refused with its reason.
@@ -306,6 +310,8 @@ def retire_entries(
             store_checkout=store_checkout or repo,
             classify_young_repos=True,
             retiring=True,
+            proc_root=proc_root,
+            own_pid=own_pid,
         )
         outcome.update(_decide(sources, session, candidates, dry_run))
     return RetireResult(tuple(outcome[each] for each in names))

@@ -45,6 +45,17 @@ def _retire(
     )
 
 
+def _fake_process(proc: Path, pid: int, *, ppid: int, cwd: Path) -> None:
+    """A ``/proc/<pid>`` with a working directory and a stat line naming its parent."""
+    entry = proc / str(pid)
+    entry.mkdir(parents=True, exist_ok=True)
+    link = entry / "cwd"
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to(cwd)
+    (entry / "stat").write_text(f"{pid} (my shell) S {ppid} 1 1 0\n", encoding="utf-8")
+
+
 def _line(result: RetireResult, entry: str) -> str:
     return next(line.text for line in result.lines if line.entry == entry)
 
@@ -221,13 +232,32 @@ class TestRefusesWhatIsNotProvenDisposable:
         assert out.exists()
         assert "in use" in _line(result, "out")
 
-    def test_only_this_process_is_not_held_against_its_own_session_directory(
-        self, gp: GitProject
+    def test_a_waiting_ancestor_in_the_session_directory_does_not_hold_but_a_sibling_does(
+        self, gp: GitProject, tmp_path: Path
     ) -> None:
+        # The shell that runs ``retire`` has cd'd into the session directory and is blocked
+        # waiting on us; a background writer in the same directory is not our ancestor.
+        session = gp.tree.root / _SESSION
         out = _own(gp, "out/a.log")
-        result = _retire(gp, "out", cwds={os.getpid(): gp.tree.root / _SESSION})
+        proc = tmp_path / "fakeproc"
+        _fake_process(proc, 900, ppid=800, cwd=tmp_path)
+        _fake_process(proc, 800, ppid=700, cwd=session)
+        _fake_process(proc, 700, ppid=1, cwd=session)
+        _fake_process(proc, 2, ppid=0, cwd=tmp_path)
+        result = retire_entries(
+            gp.project, session, ["out"], proc_root=proc, own_pid=900, cwd=session
+        )
         assert not result.refused
         assert not out.exists()
+
+        again = _own(gp, "out/b.log")
+        _fake_process(proc, 5000, ppid=1, cwd=session)
+        result = retire_entries(
+            gp.project, session, ["out"], proc_root=proc, own_pid=900, cwd=session
+        )
+        assert result.refused
+        assert again.exists()
+        assert "5000" in _line(result, "out")
 
     def test_a_relative_path_is_read_from_the_injected_cwd(self, gp: GitProject) -> None:
         path = _own(gp, "done.log")

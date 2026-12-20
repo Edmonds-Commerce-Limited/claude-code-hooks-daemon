@@ -13,6 +13,7 @@ from claude_code_hooks_daemon.core.scratch_liveness import (
     ENVIRON_SEPARATOR,
     BackgroundRecords,
     LivenessInputs,
+    ancestor_pids,
     checkout_root,
     command_names_path,
     entry_liveness,
@@ -97,6 +98,14 @@ class TestReadProcessCwds:
         reading = read_process_cwds(proc_root=proc, own_pid=7)
         assert dict(reading.cwds) == {}
         assert reading.unreadable == ()
+
+    def test_skip_pids_are_left_out_like_its_own_pid(self, tmp_path: Path) -> None:
+        proc = tmp_path / "proc"
+        for pid in (7, 8):
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / "cwd").symlink_to(tmp_path)
+        reading = read_process_cwds(proc_root=proc, own_pid=999, skip_pids=frozenset({7}))
+        assert set(reading.cwds) == {8}
 
     def test_no_proc_root_reads_nothing(self, tmp_path: Path) -> None:
         reading = read_process_cwds(proc_root=tmp_path / "absent", own_pid=1)
@@ -1118,3 +1127,31 @@ class TestFinishedCommandHoldsUntilQuiet:
     def test_it_holds_when_the_window_or_idle_time_is_unknown(self) -> None:
         assert self._liveness(idle=1e9, quiet=None)
         assert self._liveness(idle=None, quiet=60.0)
+
+
+class TestAncestorPids:
+    """The chain of parents a process is blocked behind, read from ``stat``."""
+
+    @staticmethod
+    def _stat(proc: Path, pid: int, text: str) -> None:
+        (proc / str(pid)).mkdir(parents=True, exist_ok=True)
+        (proc / str(pid) / "stat").write_text(text, encoding="utf-8")
+
+    def test_it_walks_parents_to_the_top_and_excludes_the_start(self, tmp_path: Path) -> None:
+        self._stat(tmp_path, 30, "30 (a b) S 20 1")
+        self._stat(tmp_path, 20, "20 (sh) S 10 1")
+        self._stat(tmp_path, 10, "10 (init) S 0 1")
+        assert ancestor_pids(30, proc_root=tmp_path) == frozenset({20, 10})
+
+    def test_a_command_name_with_parentheses_does_not_confuse_the_parent_field(
+        self, tmp_path: Path
+    ) -> None:
+        self._stat(tmp_path, 30, "30 (x) S 9) S 20 1")
+        self._stat(tmp_path, 20, "20 (sh) S 0 1")
+        assert ancestor_pids(30, proc_root=tmp_path) == frozenset({20})
+
+    def test_an_unreadable_link_ends_the_chain_and_a_cycle_terminates(self, tmp_path: Path) -> None:
+        self._stat(tmp_path, 30, "30 (a) S 20 1")
+        self._stat(tmp_path, 20, "20 (b) S 30 1")
+        assert ancestor_pids(30, proc_root=tmp_path) == frozenset({20})
+        assert ancestor_pids(99, proc_root=tmp_path) == frozenset()

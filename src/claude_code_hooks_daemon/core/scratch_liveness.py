@@ -162,6 +162,7 @@ def read_process_cwds(
     *,
     proc_root: Path = PROC_ROOT,
     own_pid: int | None = None,
+    skip_pids: frozenset[int] = frozenset(),
     euid: int | None = None,
     checkout_owners: frozenset[int] = frozenset(),
 ) -> ProcessCwdReading:
@@ -198,6 +199,7 @@ def read_process_cwds(
     for good stays non-dumpable and is set apart as plain, and its child is
     skipped as another user's, so only the entry's age protects what the
     child works in.
+    ``skip_pids`` are left out like our own pid (the callers waiting on us).
     No ``proc_root`` at all (a non-Linux host) reads nothing; the sweep treats
     an empty map as liveness unknown.
     """
@@ -212,7 +214,7 @@ def read_process_cwds(
     unreadable: list[int] = []
     unreadable_own: list[int] = []
     for entry in sorted(proc_root.iterdir()):
-        if not entry.name.isdigit() or int(entry.name) == me:
+        if not entry.name.isdigit() or int(entry.name) in (me, *skip_pids):
             continue
         pid = int(entry.name)
         try:
@@ -264,6 +266,33 @@ _UID_LINE = "Uid:"
 
 #: The superuser: it can read every process, so it never skips one.
 _ROOT_UID = 0
+
+
+def ancestor_pids(pid: int, *, proc_root: Path = PROC_ROOT) -> frozenset[int]:
+    """The parents of ``pid`` up the chain, ``pid`` itself excluded.
+
+    Each is blocked waiting on its child in the foreground, so it cannot be writing.
+    The chain ends at the top, at a ``stat`` that cannot be read or parsed (fewer
+    processes excluded, never more) and at a cycle.
+    """
+    found: set[int] = set()
+    current = pid
+    while True:
+        try:
+            text = (proc_root / str(current) / "stat").read_text(encoding="utf-8")
+            parent = int(text[text.rindex(")") + 1 :].split()[1])
+        except (OSError, ValueError, IndexError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"process {current} has no readable parent: the chain ends there",
+                level=logging.DEBUG,
+            )
+            return frozenset(found)
+        if parent <= 0 or parent == pid or parent in found:
+            return frozenset(found)
+        found.add(parent)
+        current = parent
 
 
 def _runs_as_another_user(

@@ -79,6 +79,17 @@ class TestRetire:
         assert "retired" in out[0]
         assert not entry.exists()
 
+    def test_a_relative_path_is_read_from_the_cwd_the_command_was_given(
+        self, project: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        entry = _new(project, "probe")
+        (entry / "run.log").write_text("noise\n")
+        capsys.readouterr()
+        assert Path.cwd() != project
+        relative = entry.relative_to(project)
+        assert _retire(project, str(relative)) == 0
+        assert not entry.exists()
+
     def test_a_refusal_is_named_and_the_exit_code_is_non_zero(
         self, project: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
