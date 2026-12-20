@@ -3459,18 +3459,40 @@ def _is_config_extension(part: str) -> bool:
 # What precedes a string literal that is a path: the opening of a file-open or
 # path-building call (any earlier arguments on the line allowed), a `"./" +`
 # prefix, or a `/` path join. Common call shapes only; obfuscation is not chased.
-_PATH_CALL_BEFORE_LITERAL: Final = re.compile(
+_PATH_CALL_NAME: Final = re.compile(
     r"(?:"
-    r"(?<![\w.])open|\bos\.(?:Open|OpenFile|ReadFile|WriteFile|Create|Stat|Lstat|Remove|Mkdir)"
+    r"(?:(?<![\w.])|\b(?:io|gzip|codecs)\.)open"
+    r"|\bos\.(?:Open|OpenFile|ReadFile|WriteFile|Create|Stat|Lstat|Remove|Mkdir)"
     r"|\bioutil\.(?:ReadFile|WriteFile)|\b(?:Pure(?:Posix|Windows)?)?(?:Posix|Windows)?Path"
     r"|\b(?:os\.path|posixpath|ntpath|filepath|path)\.[Jj]oin|\bpath\.resolve|\.joinpath"
     r"|\b(?:read|write|append)File(?:Sync)?|\bcreate(?:Read|Write)Stream"
     r"|\b(?:exists|stat|lstat|unlink|readdir|mkdir|rm|access)Sync"
     r"|\bFile(?:InputStream|OutputStream|Reader|Writer)?"
-    r")\(\s*(?:[^\n]*,\s*)?$"
-    r"|[\"'`]\./[\"'`]\s*\+\s*$"
-    r"|/\s*$"
+    r")\s*$"
 )
+# A `"./" +` prefix or a `/` join right before the literal.
+_PATH_JOIN_BEFORE_LITERAL: Final = re.compile(r"(?:[\"'`]\./[\"'`]\s*\+|/)\s*$")
+# A string prefix letter (`f`, `r`, `b`, `u`, two together) between the opener and the quote.
+_STRING_PREFIX: Final = re.compile(r"(?<![\w])[rRbBfFuU]{1,2}$")
+_CLOSERS: Final = frozenset(")]}")
+_OPENERS: Final = frozenset("([{")
+
+
+def _enclosing_call_head(before: str) -> str | None:
+    """The text before the innermost unclosed ``(`` that contains the end of ``before``.
+
+    None when there is no unclosed bracket, or the innermost one is not a ``(``.
+    """
+    depth = 0
+    for index in range(len(before) - 1, -1, -1):
+        char = before[index]
+        if char in _CLOSERS:
+            depth += 1
+        elif char in _OPENERS:
+            if depth == 0:
+                return before[:index] if char == "(" else None
+            depth -= 1
+    return None
 
 
 def _is_path_call_argument(command: str, token: str) -> bool:
@@ -3484,7 +3506,12 @@ def _is_path_call_argument(command: str, token: str) -> bool:
         ):
             continue
         line_start = command.rfind("\n", 0, start) + 1
-        if _PATH_CALL_BEFORE_LITERAL.search(command[line_start : start - 1]) is not None:
+        before = command[line_start : start - 1]
+        before = _STRING_PREFIX.sub("", before)
+        if _PATH_JOIN_BEFORE_LITERAL.search(before) is not None:
+            return True
+        head = _enclosing_call_head(before)
+        if head is not None and _PATH_CALL_NAME.search(head) is not None:
             return True
     return False
 

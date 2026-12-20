@@ -70,6 +70,38 @@ PREFIX_ALLOWED = [
 ]
 
 
+ANCHORING_ALLOWED = [
+    # A path call earlier on the line that is already closed does not wrap the literal.
+    ("rules.py", f'print(open(p).read(), "tool.{_PLURAL}.found")\n'),
+    ("rules.py", f'log(Path(x), "tool.{_PLURAL}.found")\n'),
+    ("rules.py", f'log(os.path.join(a, b), ["tool.{_PLURAL}.found"])\n'),
+    ("rules.go", f'\t{{"app.{_PLURAL}.", "{_WORD}"}},\n'),
+]
+
+ANCHORING_DENIED = [
+    ("rules.py", f'f = open(f"app.{_PLURAL}.local")\n'),
+    ("rules.py", f'p = Path(r"app.{_PLURAL}.local")\n'),
+    ("rules.py", f'f = io.open("app.{_PLURAL}.local")\n'),
+    ("rules.py", f'f = gzip.open("app.{_PLURAL}.local")\n'),
+    ("rules.py", f'f = codecs.open("app.{_PLURAL}.local", "r")\n'),
+    ("rules.py", f'print(open(p).read(), os.path.join(d, "app.{_PLURAL}.local"))\n'),
+]
+
+
+class TestPathCallAnchoring:
+    @pytest.mark.parametrize(("name", "text"), ANCHORING_ALLOWED)
+    def test_a_literal_outside_the_path_call_is_an_identifier(
+        self, project: Project, name: str, text: str
+    ) -> None:
+        assert _edit(project, name, text) == Decision.ALLOW
+
+    @pytest.mark.parametrize(("name", "text"), ANCHORING_DENIED)
+    def test_a_literal_in_the_wrapping_path_call_denies(
+        self, project: Project, name: str, text: str
+    ) -> None:
+        assert _edit(project, name, text) == Decision.DENY
+
+
 class TestTrailingDotIdentifierPrefix:
     @pytest.mark.parametrize(("name", "text"), PREFIX_ALLOWED)
     def test_prefix_ending_in_a_dot_is_an_identifier(
