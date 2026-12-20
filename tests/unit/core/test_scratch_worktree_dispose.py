@@ -302,7 +302,7 @@ class TestCredentialsLookingEntries:
 
     def _server_run(self, worktree: Path) -> Path:
         run = _session(worktree) / "server-run"
-        folder = run / "credentials"
+        folder = run / ".aws"
         folder.mkdir(parents=True)
         (folder / "token.txt").write_text(self._SECRET)
         (run / "server.log").write_text("noise\n")
@@ -351,7 +351,7 @@ class TestCredentialsLookingEntries:
         result = _dispose(gp, worktree)
         monkeypatch.undo()
         assert not result.refused
-        assert not [path for path in opened if "token.txt" in path or "credentials" in path]
+        assert not [path for path in opened if "token.txt" in path or ".aws" in path]
 
     def test_a_dry_run_names_it_and_deletes_nothing(self, gp: GitProject, worktree: Path) -> None:
         run = self._server_run(worktree)
@@ -363,14 +363,14 @@ class TestCredentialsLookingEntries:
         run = self._server_run(worktree)
         result = _dispose(gp, worktree, cwds={1: run})
         assert result.refused
-        assert (run / "credentials" / "token.txt").exists()
+        assert (run / ".aws" / "token.txt").exists()
 
     def test_one_with_a_keep_marker_is_kept(self, gp: GitProject, worktree: Path) -> None:
         run = self._server_run(worktree)
         (run / ".scratch-keep").write_text("keep")
         result = _dispose(gp, worktree)
         assert result.refused
-        assert (run / "credentials" / "token.txt").exists()
+        assert (run / ".aws" / "token.txt").exists()
 
     def test_a_protected_name_by_the_secret_guards_is_treated_alike(
         self, gp: GitProject, worktree: Path
@@ -386,8 +386,8 @@ class TestCredentialsLookingEntries:
         self, gp: GitProject, worktree: Path
     ) -> None:
         run = _session(worktree) / "server-run"
-        (run / "credentials").mkdir(parents=True)
-        (run / "credentials" / "token.txt").write_text(self._SECRET)
+        (run / ".aws").mkdir(parents=True)
+        (run / ".aws" / "token.txt").write_text(self._SECRET)
         repo = run / "data"
         repo.mkdir()
         git(repo, "init", "-q", "-b", "main")
@@ -395,7 +395,7 @@ class TestCredentialsLookingEntries:
         result = _dispose(gp, worktree)
         assert result.refused
         assert (repo / "notes.txt").exists()
-        assert (run / "credentials" / "token.txt").exists()
+        assert (run / ".aws" / "token.txt").exists()
 
 
 class TestThePatchEquivalentBranch:

@@ -26,8 +26,8 @@ def worktree(gp: GitProject) -> Path:
     path = gp.tree.base / "wt-done"
     git(gp.project, "worktree", "add", "-q", "-b", "topic", str(path))
     run = path / "untracked" / "scratch" / "s-20261201T000000Z-aaaaaaaa" / "server-run"
-    (run / "credentials").mkdir(parents=True)
-    (run / "credentials" / "token.txt").write_text(_SECRET)
+    (run / ".aws").mkdir(parents=True)
+    (run / ".aws" / "token.txt").write_text(_SECRET)
     return path
 
 
