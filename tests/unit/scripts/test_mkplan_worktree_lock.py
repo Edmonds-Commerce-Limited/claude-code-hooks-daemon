@@ -170,26 +170,70 @@ def old_git_env(tmp_path: Path) -> dict[str, str]:
     return {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}
 
 
-class TestUntrustworthyCommonDir:
-    """An answer that is not one absolute existing directory falls back to the plan dir."""
+@pytest.fixture
+def late_echo_git_env(tmp_path: Path) -> dict[str, str]:
+    """``git`` that answers normally once, then echoes ``--path-format=...`` back.
 
-    def test_old_git_echoing_the_option_falls_back_to_plan_dir_lock(
+    The first ``--path-format`` call is resolve_meta_dir's, the second is the
+    scaffold lock's, so only the lock lookup meets the untrustworthy answer.
+    """
+    real_git = subprocess.run(
+        ["bash", "-c", "command -v git"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=_SHELL_TIMEOUT,
+    ).stdout.strip()
+    fake_bin = tmp_path / "latebin"
+    fake_bin.mkdir()
+    counter = tmp_path / "late-counter"
+    fake = fake_bin / "git"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'for arg in "$@"; do\n'
+        "    if [[ \"$arg\" == --path-format=* ]]; then\n"
+        f'        n=0; [[ -f "{counter}" ]] && n="$(<"{counter}")"\n'
+        f'        n=$((n + 1)); echo "$n" > "{counter}"\n'
+        '        if (( n >= 2 )); then echo "$arg"; exit 0; fi\n'
+        "    fi\n"
+        "done\n"
+        f'exec "{real_git}" "$@"\n'
+    )
+    fake.chmod(0o755)
+    return {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}
+
+
+class TestUntrustworthyCommonDir:
+    """An answer that is not one absolute existing directory is never trusted silently."""
+
+    def test_old_git_echoing_the_option_stops_the_config_lookup(
         self, linked: Path, old_git_env: dict[str, str]
     ) -> None:
-        """git < 2.31 echoes the option back with exit 0; the scaffold still succeeds."""
+        """git < 2.31 echoes the option back: the main checkout cannot be found, so stop."""
         result = _run(linked, "old-git", env=old_git_env)
 
+        assert result.returncode != 0
+        assert "not an absolute directory" in result.stderr
+        assert not list((linked / "CLAUDE" / "Plan").glob("00209-old-git"))
+
+    def test_untrustworthy_lock_lookup_falls_back_to_plan_dir_lock_with_a_warning(
+        self, linked: Path, late_echo_git_env: dict[str, str]
+    ) -> None:
+        """The scaffold still succeeds on the plan-dir lock, and says so."""
+        result = _run(linked, "old-git", env=late_echo_git_env)
+
         assert result.returncode == 0, result.stderr
+        assert "plan-dir lock" in result.stderr
         assert list((linked / "CLAUDE" / "Plan").glob("00209-old-git"))
         assert not (linked / "CLAUDE" / "Plan" / _PLAN_DIR_LOCK).exists()
 
     def test_fallback_lock_is_the_plan_dir_lock(
-        self, linked: Path, old_git_env: dict[str, str]
+        self, linked: Path, late_echo_git_env: dict[str, str]
     ) -> None:
         """When the fallback is in force, a held plan-dir lock is what blocks."""
         (linked / "CLAUDE" / "Plan" / _PLAN_DIR_LOCK).mkdir()
 
-        result = _run(linked, "blocked-by-plan-dir", env=old_git_env)
+        result = _run(linked, "blocked-by-plan-dir", env=late_echo_git_env)
 
         assert result.returncode != 0
         assert _PLAN_DIR_LOCK in result.stderr

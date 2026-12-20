@@ -216,6 +216,10 @@ scaffold_lock_dir() {
         && is_usable_git_dir "$answer"; then
         printf '%s/%s\n' "$answer" "$COMMON_DIR_LOCK_BASENAME"
     else
+        # A warning, not a failure: the run can still be safe on its own, but the
+        # shared lock is gone, so say so. git's own message is already on stderr.
+        printf 'mkplan: warning: could not resolve the common git dir of %s; using the plan-dir lock, which concurrent runs in other worktrees will not share\n' \
+            "$plan_dir" >&2
         printf '%s/%s\n' "$plan_dir" "$LOCK_BASENAME"
     fi
 }
@@ -468,6 +472,35 @@ plans_cli() {
     "$meta_cli" plans "$@" --project-root "$repo_root"
 }
 
+# Print the main checkout for a common git dir whose last component is not
+# `.git` (a submodule's .git/modules/<name>, a bare repository, a separate git
+# dir). $1 is the checkout mkplan runs in, $2 the absolute common dir. The
+# common dir's own core.worktree names the main checkout (relative to the common
+# dir); failing that, a checkout whose git dir IS the common dir is the main
+# checkout itself. Anything else is a linked worktree of a checkout this script
+# cannot find, so stop rather than read the worktree's own config.
+main_checkout_of_common_dir() {
+    local checkout="$1" common_dir="$2" worktree git_dir
+    if worktree="$(git config --file "$common_dir/config" --get core.worktree)" && [[ -n "$worktree" ]]; then
+        [[ "${worktree:0:1}" == "/" ]] || worktree="$common_dir/$worktree"
+        if [[ -d "$worktree" ]]; then
+            (cd "$worktree" && pwd -P)
+            return 0
+        fi
+        printf 'mkplan: error: core.worktree in %s/config names %s, which is not a directory\n' \
+            "$common_dir" "$worktree" >&2
+        return 1
+    fi
+    git_dir="$(git -C "$checkout" rev-parse --path-format=absolute --git-dir)" || return 1
+    if [[ "$git_dir" == "$common_dir" ]]; then
+        printf '%s\n' "$checkout"
+        return 0
+    fi
+    printf 'mkplan: error: %s is a linked worktree of the common git dir %s, which is not a .git directory and names no core.worktree; cannot find the main checkout whose config decides the plan storage\n' \
+        "$checkout" "$common_dir" >&2
+    return 1
+}
+
 # Sets the global meta_dir: the plans worktree (a resolved path) in hybrid mode,
 # empty otherwise. A CLI failure is fatal: guessing "tree" would put a plan in
 # the wrong store.
@@ -488,8 +521,12 @@ resolve_meta_dir() {
     # defensive: callers have already refused a directory outside any checkout.
     local config_root="$1" common_dir
     if common_dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)"; then
+        is_usable_git_dir "$common_dir" ||
+            die "git answered '$common_dir' for the common git dir of $1, not an absolute directory (a git too old for --path-format?); refusing to guess which config decides the plan storage"
         if [[ "${common_dir##*/}" == ".git" ]]; then
             config_root="${common_dir%/*}"
+        else
+            config_root="$(main_checkout_of_common_dir "$1" "$common_dir")" || exit 1
         fi
     elif git -C "$1" rev-parse --git-dir >/dev/null; then
         die "git could not resolve the common git dir of $1; refusing to guess which config decides the plan storage"
