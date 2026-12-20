@@ -911,8 +911,7 @@ These environment variables affect daemon behaviour. They are typically set in `
 | `HOOKS_DAEMON_ROOT_DIR`    | Root directory of the daemon installation. Default: `$PROJECT_PATH/.claude/hooks-daemon`. Set to `$PROJECT_PATH` for self-install mode. |
 | `CLAUDE_HOOKS_SOCKET_PATH` | Override the Unix socket path. Takes precedence over hostname-based paths.                                                              |
 | `CLAUDE_HOOKS_PID_PATH`    | Override the PID file path.                                                                                                             |
-| `CLAUDE_HOOKS_LOG_PATH`    | Override the log file path.                                                                                                             |
-| `HOSTNAME`                 | Used for multi-environment isolation. Each unique hostname gets its own socket, PID, and log files (e.g., `daemon-laptop.sock`).        |
+| `HOSTNAME`                 | Used for multi-environment isolation. Each unique hostname gets its own socket and PID files (e.g., `daemon-laptop.sock`).              |
 | `DAEMON_BRANCH`            | Git branch or tag to install (used by the installer only). Default: `main`.                                                             |
 | `FORCE`                    | Set to `true` to force reinstall over an existing installation.                                                                         |
 
@@ -924,7 +923,6 @@ When running in multiple environments (containers, CI, different machines), each
 # With HOSTNAME=laptop
 .claude/hooks-daemon/untracked/daemon-laptop.sock
 .claude/hooks-daemon/untracked/daemon-laptop.pid
-.claude/hooks-daemon/untracked/daemon-laptop.log
 
 # With HOSTNAME=ci-runner-01
 .claude/hooks-daemon/untracked/daemon-ci-runner-01.sock

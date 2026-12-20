@@ -427,10 +427,11 @@ The daemon uses **in-memory logging** by default. Logs are not written to disk f
 ```bash
 # View all in-memory logs
 .claude/hooks-daemon/bin/hooks-daemon logs
-
-# The daemon log file (if configured) is at:
-# .claude/hooks-daemon/untracked/daemon-{hostname}.log
 ```
+
+The daemon writes no log file. When the CLI itself is refused, a deny's cause
+is still in `verdicts.jsonl` (its `cause` and `exc` fields), which a plain file
+read can open.
 
 ### Log levels
 
