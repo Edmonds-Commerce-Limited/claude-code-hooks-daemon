@@ -109,6 +109,87 @@ def test_a_holder_gone_from_the_remote_says_so(world: World) -> None:
     assert "has moved" not in refusal
 
 
+class TestTheScanSpendsOnlyLeftoverTime:
+    """The stale-holder scan is wording: it runs after every verdict, on the time left.
+
+    Each scan is a ``for-each-ref --contains`` walk, so running it while the batch is
+    still being decided would spend the budget the proofs of later branches need.
+    """
+
+    @staticmethod
+    def _spied(
+        monkeypatch: pytest.MonkeyPatch, now: list[float], expire_after_verdicts: bool
+    ) -> tuple[list[str], list[int]]:
+        from claude_code_hooks_daemon.core import branch_delete_decision as bdd
+
+        decided: list[str] = []
+        scanned_after: list[int] = []
+        real_decide, real_scan = bdd._decide_one, bdd._stale_holder
+
+        def decide(*args: object, **kwargs: object) -> DeleteDecision:
+            verdict = real_decide(*args, **kwargs)  # type-checked by the real signature
+            decided.append(verdict.name)
+            if expire_after_verdicts and len(decided) == 2:
+                now[0] = 1e9
+            return verdict
+
+        def scan(*args: object, **kwargs: object) -> object:
+            scanned_after.append(len(decided))
+            return real_scan(*args, **kwargs)
+
+        monkeypatch.setattr(bdd, "_decide_one", decide)
+        monkeypatch.setattr(bdd, "_stale_holder", scan)
+        return decided, scanned_after
+
+    @staticmethod
+    def _run(world: World, now: list[float]) -> dict[str, DeleteDecision]:
+        config = BranchesConfig()
+        return decide_deletions(
+            world.work,
+            config,
+            "main",
+            ["fix/a", "fix/b"],
+            scope=Scope.REMOTE,
+            live_tips=live_heads(world.work, config.remote),
+            live_check=lambda _branch, _tree: None,
+            refusals=(),
+            budget=1000.0,
+            clock=lambda: now[0],
+        )
+
+    def test_it_runs_only_after_every_verdict(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world.branch("fix/a", "main", "a.txt")
+        world.branch("fix/b", "main", "b.txt")
+        _line_holding(world, "fix/a")
+        _move_the_line_behind_the_clones_back(world)
+        now = [0.0]
+        _, scanned_after = self._spied(monkeypatch, now, expire_after_verdicts=False)
+
+        verdicts = self._run(world, now)
+
+        assert scanned_after, "the stale holder was never looked for"
+        assert all(count == 2 for count in scanned_after)
+        assert f"origin/{_LINE}" in (verdicts["fix/a"].refusal or "")
+
+    def test_a_spent_deadline_skips_it_and_keeps_the_plain_refusal(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world.branch("fix/a", "main", "a.txt")
+        world.branch("fix/b", "main", "b.txt")
+        _line_holding(world, "fix/a")
+        _move_the_line_behind_the_clones_back(world)
+        now = [0.0]
+        _, scanned_after = self._spied(monkeypatch, now, expire_after_verdicts=True)
+
+        verdicts = self._run(world, now)
+
+        assert not scanned_after
+        assert not verdicts["fix/a"].allowed
+        assert _NEVER_MERGED in (verdicts["fix/a"].refusal or "")
+
+
 def test_a_stale_line_that_does_not_hold_it_is_not_named(world: World) -> None:
     world.branch("fix/a", "main", "a.txt")
     world.branch("fix/b", "main", "b.txt")

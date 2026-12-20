@@ -510,6 +510,7 @@ def decide_deletions(
     deadline = clock() + budget
     wording: dict[str, Callable[[], str | None]] = {}
     labelling: dict[str, Callable[[], tuple[str, ...]]] = {}
+    staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]] = {}
     decisions = {
         name: _decide_one(
             repo,
@@ -534,6 +535,7 @@ def decide_deletions(
             clock=clock,
             wording=wording,
             labelling=labelling,
+            staleness=staleness,
         )
         for name in names
     }
@@ -556,6 +558,17 @@ def decide_deletions(
         in_batch = search()
         if in_batch is not None:
             decisions[name] = replace(decisions[name], refusal=_batch_holder_reason(name, in_batch))
+    # Last, and only over a refusal no wording above has already made more specific.
+    for name, (plain, find_stale) in staleness.items():
+        if clock() >= deadline:
+            break
+        if decisions[name].refusal != plain:
+            continue
+        stale = find_stale()
+        if stale is not None:
+            decisions[name] = replace(
+                decisions[name], refusal=_stale_holder_reason(name, config.remote, *stale)
+            )
     return decisions
 
 
@@ -610,6 +623,7 @@ def _decide_one(
     clock: Callable[[], float],
     wording: dict[str, Callable[[], str | None]],
     labelling: dict[str, Callable[[], tuple[str, ...]]],
+    staleness: dict[str, tuple[str, Callable[[], tuple[str, bool] | None]]],
 ) -> DeleteDecision:
     never = never_a_candidate(name, config, default)
     if never is not None:
@@ -758,21 +772,25 @@ def _decide_one(
             )
         unproven_why = _unproven_reason(name, scope, live_tips, batch, default_note)
         if live_tips is not None and default_note is None:
-            # Wording only: a holder skipped for a stale tracking ref is named, with the fix.
-            stale = _stale_holder(
-                repo,
-                config,
-                name,
-                judged,
-                scope,
-                prefix,
-                batch,
-                tracking,
-                live_tips,
-                config.integration_lines if name in held_names else holder_lines,
+            # Wording only (#1014): a holder skipped for a stale tracking ref is named, with
+            # the fix. Searched after every verdict is made, on the time left over.
+            stale_tips = live_tips
+            stale_lines = config.integration_lines if name in held_names else holder_lines
+            staleness[name] = (
+                unproven_why,
+                lambda: _stale_holder(
+                    repo,
+                    config,
+                    name,
+                    judged,
+                    scope,
+                    prefix,
+                    batch,
+                    tracking,
+                    stale_tips,
+                    stale_lines,
+                ),
             )
-            if stale is not None:
-                unproven_why = _stale_holder_reason(name, config.remote, *stale)
         unproven = DeleteDecision(
             name=name,
             allowed=False,
