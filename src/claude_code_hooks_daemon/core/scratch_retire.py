@@ -137,19 +137,24 @@ def _session_problem(repo: Path, session_dir: Path) -> str:
     return ""
 
 
-def _refusal_text(row: EntryRow) -> str:
+def held_description(row: EntryRow) -> str:
+    """``"<label> [<VERDICT>]: <reason>"``: why a judged row is not proven to hold no value."""
     verdict = pending_verdict(row)
     label = _REFUSAL_LABELS.get(verdict, "not proven to hold no value")
     why = "; ".join(row.reasons) or "no reason recorded"
-    return f"refused, {label} [{verdict.value}]: {why}"
+    return f"{label} [{verdict.value}]: {why}"
+
+
+def _refusal_text(row: EntryRow) -> str:
+    return f"refused, {held_description(row)}"
 
 
 def _sub_report(report: SweepReport, session: str) -> SweepReport | None:
     return next((sub for sub in report.sessions if Path(sub.root).name == session), None)
 
 
-def _judge(sources: ScratchSources, session_dir: Path) -> _Judged:
-    """One fresh classification of the scratch root; the session directory's rows from it."""
+def judge_scratch_root(sources: ScratchSources) -> tuple[SweepReport | None, str]:
+    """One fresh classification of ``sources.repo``'s scratch root: ``(report, "")`` or ``(None, why)``."""
     from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
 
     repo, config = sources.repo, sources.config
@@ -161,11 +166,19 @@ def _judge(sources: ScratchSources, session_dir: Path) -> _Judged:
     )
     refusal = delete_refusal(sweep_root)
     if refusal:
-        return _Judged({}, {}, refusal)
+        return None, refusal
     report = sources.classify(sweep_root)
     blocking = blocking_reasons(report)
     if blocking:
-        return _Judged({}, {}, "the classification is incomplete: " + "; ".join(blocking))
+        return None, "the classification is incomplete: " + "; ".join(blocking)
+    return report, ""
+
+
+def _judge(sources: ScratchSources, session_dir: Path) -> _Judged:
+    """One fresh classification of the scratch root; the session directory's rows from it."""
+    report, refusal = judge_scratch_root(sources)
+    if report is None:
+        return _Judged({}, {}, refusal)
     sub = _sub_report(report, session_dir.name)
     if sub is None:
         return _Judged(
@@ -177,10 +190,19 @@ def _judge(sources: ScratchSources, session_dir: Path) -> _Judged:
     )
 
 
-def _delete(
-    sources: ScratchSources, session_dir: Path, names: list[str], judged: _Judged
-) -> dict[str, RetireLine]:
-    """Delete ``names`` through the sweep's deletion path; one line for each."""
+def delete_entries(
+    sources: ScratchSources,
+    directory: Path,
+    names: Sequence[str],
+    holders: Mapping[str, tuple[str, ...]],
+    *,
+    reason: str,
+) -> dict[str, str]:
+    """Delete ``names`` of ``directory`` through the sweep's deletion path (one event line each).
+
+    Returns ``{name: ""}`` for each deleted and ``{name: why}`` for each kept or refused. The
+    caller judged the names DISPOSABLE; the keep marker, a link and "in use" are re-read here.
+    """
     from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
     from claude_code_hooks_daemon.core.scratch_deletion import (
         EVENTS_FILE_NAME,
@@ -188,7 +210,7 @@ def _delete(
     )
     from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
 
-    resolved, relative = scratch_relative_root(sources, _Root(session_dir))
+    resolved, relative = scratch_relative_root(sources, _Root(directory))
 
     def in_use(name: str) -> bool:
         sources.discard_shared_reading()
@@ -202,26 +224,40 @@ def _delete(
 
     summary = run_scratch_deletion(
         resolved,
-        names,
+        list(names),
         in_use=in_use,
         now=sources.wall_clock(),
         events_path=(sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME,
         emit=_drop,
-        reason=RETIRE_EVENT_REASON,
-        worktrees=judged.holders,
+        reason=reason,
+        worktrees=holders,
         release=WorktreeRelease(sources.repo),
     )
-    lines = {
-        name: RetireLine(name, True, f"retired {name} (deleted, permanent)")
-        for name in summary.names
-    }
-    lines.update({name: _refusal_line(name, why) for name, why in summary.skipped})
+    outcome = dict.fromkeys(summary.names, "")
+    outcome.update(dict(summary.skipped))
     for error in summary.errors:
         name, _, why = error.partition(": ")
-        lines[name] = _refusal_line(name, f"not deleted: {why}")
+        outcome[name] = f"not deleted: {why}"
     for name in names:
-        lines.setdefault(name, _refusal_line(name, "gone before it could be deleted"))
-    return lines
+        outcome.setdefault(name, "gone before it could be deleted")
+    return outcome
+
+
+def _delete(
+    sources: ScratchSources, session_dir: Path, names: list[str], judged: _Judged
+) -> dict[str, RetireLine]:
+    """Delete ``names`` through the sweep's deletion path; one line for each."""
+    outcome = delete_entries(
+        sources, session_dir, names, judged.holders, reason=RETIRE_EVENT_REASON
+    )
+    return {
+        name: (
+            RetireLine(name, True, f"retired {name} (deleted, permanent)")
+            if not why
+            else _refusal_line(name, why)
+        )
+        for name, why in outcome.items()
+    }
 
 
 @dataclass(frozen=True)

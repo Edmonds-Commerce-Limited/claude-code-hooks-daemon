@@ -205,9 +205,7 @@ class TestRefusals:
         assert result.refused
         assert mine.exists()
 
-    def test_a_directory_that_is_not_a_registered_worktree_is_refused(
-        self, gp: GitProject
-    ) -> None:
+    def test_a_directory_that_is_not_a_registered_worktree_is_refused(self, gp: GitProject) -> None:
         stranger = gp.tree.base / "stranger"
         (stranger / "untracked" / "scratch" / "old").mkdir(parents=True)
         (stranger / "untracked" / "scratch" / "old" / "a.log").write_text("noise")
@@ -326,7 +324,9 @@ class TestCredentialsLookingEntries:
             return real_open(file, *args, **kwargs)
 
         def spy_os_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-            opened.append(str(path))
+            # The deletion opens DIRECTORIES to unlink their children; no file is ever read.
+            if not flags & os.O_DIRECTORY:
+                opened.append(str(path))
             return real_os_open(path, flags, *args, **kwargs)
 
         monkeypatch.setattr(builtins, "open", spy_open)

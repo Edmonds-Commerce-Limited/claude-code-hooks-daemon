@@ -56,11 +56,15 @@ class TestParser:
         assert args.func is cmd_scratch_retire
         assert (args.entries, args.dry_run) == (["a", "b"], True)
 
-    def test_dry_run_defaults_off_and_an_entry_is_required(self) -> None:
+    def test_dry_run_defaults_off_and_an_entry_or_a_worktree_is_required(self) -> None:
+        # Entries are optional at parse time since ``--worktree`` (GitHub #596): the verb itself
+        # refuses neither (see test_cli_scratch_retire_worktree).
         args = build_parser().parse_args(["scratch", "retire", "a"])
         assert args.dry_run is False
-        with pytest.raises(SystemExit):
-            build_parser().parse_args(["scratch", "retire"])
+        assert args.worktree is None
+        bare = build_parser().parse_args(["scratch", "retire", "--worktree", "/x"])
+        assert bare.entries == []
+        assert bare.worktree == "/x"
 
 
 class TestRetire:
