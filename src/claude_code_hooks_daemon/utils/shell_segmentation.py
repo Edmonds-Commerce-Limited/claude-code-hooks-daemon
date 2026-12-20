@@ -1017,6 +1017,24 @@ def shell_word_spans(text: str) -> list[tuple[int, int]]:
             check_evaluation_deadline()
 
 
+def unquoted_characters(word: str) -> str | None:
+    """The characters of one shell ``word`` that stand outside quotes, escapes and ``${...}``.
+
+    ``None`` when the word's extent cannot be known without running the shell (a
+    substitution or an unterminated quote), as for :func:`iter_shell_words`.
+    """
+    outside: list[str] = []
+    index = 0
+    while index < len(word):
+        end = _quoted_span_end(word, index)
+        if end is None:
+            return None
+        if end == index + 1 and word[index] not in "'\"\\":
+            outside.append(word[index])
+        index = end
+    return "".join(outside)
+
+
 def _quoted_span_end(text: str, index: int, depth: int = 0) -> int | None:
     """Index past the escape, quoted span, ``${...}`` or plain character at
     ``index``; ``None`` when its extent cannot be known without running the

@@ -59,8 +59,10 @@ from claude_code_hooks_daemon.utils.github_ssh_alias import (
 from claude_code_hooks_daemon.utils.request_memo import request_memoised
 from claude_code_hooks_daemon.utils.shell_segmentation import (
     MESSAGE_BODY_WORD,
+    shell_word_spans,
     strip_message_bodies,
     strip_unrun_heredoc_bodies,
+    unquoted_characters,
 )
 
 API: Final[str] = "api"
@@ -1276,7 +1278,9 @@ def _unquoted_expansions(text: str) -> set[str] | None:
     """The expansions of ``text`` read outside double quotes, or None when it is not followed.
 
     A double-quoted value never splits into more words, so what it holds cannot add an
-    option to the command it is given to; the quoting is read here, as the shell words no
+    option to the command it is given to, except ``"$@"`` and an ``@`` form of ``${...}``
+    (``"${a[@]}"``), which give one word per element and so count as read outside quotes.
+    The quoting is read here, as the shell words no
     longer carry it. Each entry is what follows the ``$`` (``n``, ``{n}``). None means the
     quoting cannot be trusted: a ``#`` that starts a comment (a quote in it would shift every
     later read), a backtick, or a quoting form this scan does not follow (``$'...'``, ``$"..."``).
@@ -1294,6 +1298,10 @@ def _unquoted_expansions(text: str) -> set[str] | None:
         if quote:
             if char == quote:
                 quote = ""
+            elif quote == '"' and char == "$":
+                read = _EXPANSION.match(text, index)
+                if read is not None and _splits_in_double_quotes(read.group(1)):
+                    found.add(read.group(1))
         elif char in "'\"":
             quote = char
         elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_START):
@@ -1304,6 +1312,11 @@ def _unquoted_expansions(text: str) -> set[str] | None:
                 found.add(read.group(1))
         index += 1
     return found
+
+
+def _splits_in_double_quotes(expansion: str) -> bool:
+    """Whether an expansion (what follows its ``$``) gives several words even in double quotes."""
+    return expansion == "@" or (expansion.startswith("{") and "@" in expansion)
 
 
 def _is_read_in(unquoted: set[str], name: str) -> bool:
@@ -1770,7 +1783,6 @@ _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
     r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,][\"']?-\w*d"
     r"|(?:-\w*X|--method)[\s=]*[\"']?\$"
     r"|\bxargs\b"
-    r"|\bgh\b[^|;&\n]*(?:\$\(|`)"
     r"|\bgh\s+[\"']?\$"
     r"|/branches/.*\b(?:post|patch)\b|\b(?:post|patch)\b.*/branches/",
     re.IGNORECASE | re.DOTALL,
@@ -1785,28 +1797,63 @@ _REF_PATH: Final[re.Pattern[str]] = re.compile(r"refs/heads", re.IGNORECASE)
 _WRITING_OPTION: Final[re.Pattern[str]] = re.compile(
     r"(?<![\w-])-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)", re.IGNORECASE
 )
-#: A ``gh api`` call and what follows it up to a pipe, a list operator or a newline.
-_API_SEGMENT: Final[re.Pattern[str]] = re.compile(r"\bapi\b([^|;&\n]*)", re.IGNORECASE)
-#: A word of such a segment that starts with an expansion, so its value cannot be known.
-_EXPANSION_WORD: Final[re.Pattern[str]] = re.compile(r"\s[\"']?\$[\w{(]")
-#: What precedes the ``$`` of a redirect target: an operator, then optional blanks.
-_REDIRECT_BEFORE: Final[re.Pattern[str]] = re.compile(r"[<>]\s*\Z")
+#: The start of a ``gh api`` call, and of any ``gh`` call.
+_API_WORD: Final[re.Pattern[str]] = re.compile(r"\bapi\b", re.IGNORECASE)
+_GH_CALL: Final[re.Pattern[str]] = re.compile(r"\bgh\b", re.IGNORECASE)
+#: A substitution, whose output becomes words of the command it sits in.
+_SUBSTITUTION_OPENER: Final[re.Pattern[str]] = re.compile(r"\$\(|`")
+#: A word of a call that starts with an expansion, so its value cannot be known
+#: (``$@`` and ``$*`` are the positional parameters, as unknown as ``$name``).
+_EXPANSION_WORD: Final[re.Pattern[str]] = re.compile(r"\s[\"']?\$[\w{(@*]")
+#: What precedes the ``$`` of a redirect target: an operator (``>|`` included), then blanks.
+_REDIRECT_BEFORE: Final[re.Pattern[str]] = re.compile(r"(?:>\||[<>])\s*\Z")
+
+
+def _call_end(text: str, start: int) -> int:
+    """Where the call whose words start at ``start`` ends: a pipe, a list operator or a newline.
+
+    The ``&`` of a redirect operator (``2>&1``, ``>&2``, ``<&0``, ``&>``, ``&>>``) and the
+    ``|`` of ``>|`` belong to that operator and end nothing: a word after them is still an
+    argument of the call. The scan is linear, so no text makes it slow.
+    """
+    for index in range(start, len(text)):
+        char = text[index]
+        if char in "\n;":
+            return index
+        previous = text[index - 1] if index else ""
+        if char == "|" and previous != ">":
+            return index
+        if char == "&" and previous not in ("<", ">") and text[index + 1 : index + 2] != ">":
+            return index
+    return len(text)
+
+
+def _calls(pattern: re.Pattern[str], text: str) -> list[tuple[int, str]]:
+    """Each call ``pattern`` starts in ``text``: where its words begin, and those words."""
+    return [
+        (found.end(), text[found.end() : _call_end(text, found.end())])
+        for found in pattern.finditer(text)
+    ]
+
+
+def _gh_takes_a_substitution(text: str) -> bool:
+    """Whether a ``gh`` call of ``text`` holds a substitution, whose words cannot be read."""
+    return any(_SUBSTITUTION_OPENER.search(words) for _, words in _calls(_GH_CALL, text))
 
 
 def _api_takes_an_expansion_word(text: str) -> bool:
-    """Whether a ``gh api`` segment of ``text`` holds a word that starts with ``$``.
+    """Whether a ``gh api`` call of ``text`` holds a word that starts with ``$``.
 
     A ``$`` that directly follows a redirect operator (``> $D/o.txt``) begins a file name,
     which supplies no argument to ``gh``, so it does not count. The text is read as typed,
     so any ``gh`` call inside such a target is still seen by the other patterns.
     """
-    for call in _API_SEGMENT.finditer(text):
-        segment = call.group(1)
+    for start, segment in _calls(_API_WORD, text):
         for word in _EXPANSION_WORD.finditer(segment):
             operator = _REDIRECT_BEFORE.search(segment, 0, word.start())
             if operator is None:
                 return True
-            before = text[: call.start(1) + operator.start()]
+            before = text[: start + operator.start()]
             if segment[operator.start()] == ">" and before.endswith(">"):
                 before = before[:-1]  # `>>`
             if not (_PLAIN_TEXT.fullmatch(text) and _is_real_redirect(before)):
@@ -1828,10 +1875,74 @@ def _is_real_redirect(before: str) -> bool:
     return _OPERATOR_WORD_START.search(before) is not None
 
 
+#: Programs that only print their arguments, so a quoted body handed to one is text (#851).
+_PRINTERS: Final[frozenset[str]] = frozenset({"printf", "echo"})
+#: Words that end a statement; a pipe sends the printed text on to a program that may run it.
+_STATEMENT_ENDS: Final[frozenset[str]] = frozenset({";", "&&", "||", "&"})
+#: A character the shell reads as an operator when it stands outside quotes in a word.
+_OPERATOR_CHARS: Final[frozenset[str]] = frozenset(";&|<>()")
+#: A redirect operator standing as a word of its own (an fd number before it is allowed).
+_REDIRECT_WORDS: Final[frozenset[str]] = frozenset({">", ">>", "<", ">|", "&>", "&>>"})
+#: What a printed argument is replaced by: one neutral word.
+_PRINTED_WORD: Final[str] = "x"
+
+
+def _without_printed_arguments(command: str) -> str:
+    """``command`` with each argument of a ``printf`` or ``echo`` statement made one neutral word.
+
+    Such a statement prints its arguments and runs none of them, so a body that names a
+    wrapper or a delete in it (#851) is text. The text is returned unchanged whenever the
+    words cannot be read for certain: a heredoc (whose body the shell quotes differently),
+    a comment, or an operator joined to a word. A statement whose words a substitution cuts
+    short, or whose output is piped on to another program, keeps its arguments.
+    """
+    if "<<" in command:
+        return command
+    spans = shell_word_spans(command)
+    complete = not command[spans[-1][1] :].strip() if spans else not command.strip()
+    replaced: list[tuple[int, int]] = []
+    pending: list[tuple[int, int]] | None = None
+    starts_statement = True
+    previous_end = 0
+    for start, end in spans:
+        word = command[start:end]
+        if "\n" in command[previous_end:start]:
+            if pending is not None:
+                replaced += pending
+            pending, starts_statement = None, True
+        previous_end = end
+        if word.startswith("#"):
+            return command
+        if word in _STATEMENT_ENDS or word in _PIPE_OPERATORS:
+            if pending is not None and word in _STATEMENT_ENDS:
+                replaced += pending
+            pending, starts_statement = None, True
+            continue
+        outside = unquoted_characters(word)
+        if outside is None:
+            return command
+        if _OPERATOR_CHARS.intersection(outside):
+            if word.strip("0123456789") in _REDIRECT_WORDS:
+                continue
+            return command
+        if starts_statement:
+            pending = [] if word in _PRINTERS else None
+            starts_statement = False
+        elif pending is not None:
+            pending.append((start, end))
+    if pending is not None and complete:
+        replaced += pending
+    for start, end in reversed(replaced):
+        command = f"{command[:start]}{_PRINTED_WORD}{command[end:]}"
+    return command
+
+
 def _could_carry_a_ref_delete(command: str) -> bool:
     """Whether the text of an unreadable ``command`` could carry a remote ref delete."""
+    command = _without_printed_arguments(command)
     return bool(
         _COULD_CARRY_REF_DELETE.search(command)
+        or _gh_takes_a_substitution(command)
         or _api_takes_an_expansion_word(command)
         or (
             _REF_PATH.search(command)
