@@ -2103,6 +2103,63 @@ def _spared(config: BranchesConfig, records: Mapping[str, BranchRecord]) -> dict
     return spared
 
 
+#: ``lstrip=2``, not ``short``: a tag of the same name makes ``short`` print ``heads/<name>``.
+_LOCAL_HEADS_FORMAT: Final = "%(refname:lstrip=2)%00%(objectname)%00%(upstream)"
+
+
+def _unpushed_local_work(repo: Path, remote: str, remote_tips: Mapping[str, str]) -> dict[str, str]:
+    """``name -> reason`` for each remote branch a local branch is ahead of (#995).
+
+    A local branch of the same name, or one whose upstream is the remote branch, that
+    holds commits the remote tip does not is work meant for that branch and not yet
+    pushed: a land flow seeds the remote branch at a line's tip (trivially merged) and
+    pushes onto it next. Unreadable local branches refuse every name.
+    """
+    if not remote_tips:
+        return {}
+    listing = run_git(
+        repo,
+        "for-each-ref",
+        f"--format={_LOCAL_HEADS_FORMAT}",
+        "refs/heads",
+        timeout=Timeout.GIT_CONTEXT,
+    )
+    if listing.returncode != 0:
+        why = "the local branches could not be read, so unpushed work meant for it cannot be ruled out"
+        return dict.fromkeys(remote_tips, why)
+    locals_of: dict[str, list[tuple[str, str]]] = {}
+    tracking_prefix = f"refs/remotes/{remote}/"
+    for line in listing.stdout.splitlines():
+        parts = line.split("\0")
+        if len(parts) != 3:
+            continue
+        local, sha, upstream = parts
+        targets = {local}
+        if upstream.startswith(tracking_prefix):
+            targets.add(upstream.removeprefix(tracking_prefix))
+        for target in targets & remote_tips.keys():
+            locals_of.setdefault(target, []).append((local, sha))
+    in_use: dict[str, str] = {}
+    for name, holders in locals_of.items():
+        for local, sha in holders:
+            if sha == remote_tips[name]:
+                continue  # level with the remote: nothing unpushed, and no git call
+            ahead = run_git(
+                repo,
+                "rev-list",
+                "--count",
+                f"{remote_tips[name]}..{sha}",
+                timeout=Timeout.GIT_CONTEXT,
+            )
+            if ahead.returncode != 0 or ahead.stdout.strip() != "0":
+                in_use[name] = (
+                    f"the local `{local}` holds commits not yet pushed to it, so the remote "
+                    f"branch is in use; push or delete `{local}` first"
+                )
+                break
+    return in_use
+
+
 def _proven_remote(
     repo: Path,
     config: BranchesConfig,
@@ -2134,6 +2191,11 @@ def _proven_remote(
             names.append(name)
         else:
             problems[name] = problem
+    in_use = _unpushed_local_work(
+        repo, config.remote, {name: records[name].remote_tip or "" for name in names}
+    )
+    problems.update(in_use)
+    names = [name for name in names if name not in in_use]
     if not names:
         return {}, problems, {}, {}
     proof = prove_remote_merged(repo, config.remote, names, default, config)
