@@ -252,7 +252,10 @@ class Sandbox:
                     echo "${{SANDBOX_RELAY_CHECK_OUTPUT:-relay check ok}}"
                     exit "${{SANDBOX_RELAY_CHECK_EXIT:-0}}"
                 fi
-                echo "${{SANDBOX_RELAY_OUTPUT:-relay provisioned}}"
+                if [ -n "${{SANDBOX_RELAY_STDERR:-}}" ]; then
+                    echo "$SANDBOX_RELAY_STDERR" >&2
+                fi
+                echo "${{SANDBOX_RELAY_OUTPUT-relay provisioned}}"
                 exit "${{SANDBOX_RELAY_EXIT:-0}}"
             fi
             if [ "${{1:-}}" = "-m" ] \\

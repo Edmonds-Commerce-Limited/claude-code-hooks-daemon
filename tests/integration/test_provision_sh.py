@@ -1690,6 +1690,8 @@ class TestTheGateConstantsAreUpgradesOwn:
         assert provision.group(1) == upgrade.group(1)
 
 
+#: provision.sh's exit status when the relay binary step failed (issue 968).
+RELAY_STEP_FAILED_EXIT = 4
 BANNER = "WARNING: RELAY BINARY NOT PROVISIONED (stand-in banner)"
 RELAY_FAILED = {"SANDBOX_RELAY_EXIT": "3", "SANDBOX_RELAY_OUTPUT": BANNER}
 RELAY_MISSING = {"SANDBOX_RELAY_CHECK_EXIT": "3", "SANDBOX_RELAY_CHECK_OUTPUT": "relay is missing"}
@@ -1723,25 +1725,72 @@ class TestAFreshProvisionProvisionsTheRelay:
         assert len(_regenerations(fresh)) == 1, "the forwarders are regenerated as install does"
         assert "PROVISIONED" in _out(result)
 
-    def test_a_failed_relay_step_warns_with_the_banner_and_still_provisions(
+    def test_a_failed_relay_step_is_loud_and_non_zero_but_still_provisions(
         self, fresh: Provisioning
     ) -> None:
         result = fresh.provision(extra_env=RELAY_FAILED)
 
-        assert result.returncode == 0, _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert BANNER in _out(result)
         assert "PROVISIONED" in _out(result)
         assert "transport on" in _out(result)
+        assert "relay binary step" in _out(result)
         assert fresh.starts() == 1, "the daemon still starts"
 
-    def test_the_relay_step_failing_unexpectedly_does_not_abort(self, fresh: Provisioning) -> None:
+    def test_the_relay_step_failing_unexpectedly_exits_non_zero_without_aborting(
+        self, fresh: Provisioning
+    ) -> None:
         result = fresh.provision(
             extra_env={"SANDBOX_RELAY_EXIT": "7", "SANDBOX_RELAY_OUTPUT": "boom"}
         )
 
-        assert result.returncode == 0, _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert "boom" in _out(result)
         assert "PROVISIONED" in _out(result)
+        assert fresh.starts() == 1, "the daemon still starts"
+
+    def test_the_failed_steps_stderr_is_in_the_message(self, fresh: Provisioning) -> None:
+        result = fresh.provision(
+            extra_env={
+                "SANDBOX_RELAY_EXIT": "1",
+                "SANDBOX_RELAY_OUTPUT": "",
+                "SANDBOX_RELAY_STDERR": "stderr detail: no musl",
+            }
+        )
+
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
+        assert "stderr detail: no musl" in _out(result)
+
+    def test_a_step_that_printed_nothing_says_so_and_names_the_rerun_command(
+        self, fresh: Provisioning
+    ) -> None:
+        result = fresh.provision(extra_env={"SANDBOX_RELAY_EXIT": "1", "SANDBOX_RELAY_OUTPUT": ""})
+
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
+        assert "printed nothing" in _out(result)
+        assert "claude_code_hooks_daemon.install.relay_deploy" in _out(result)
+        assert f"--version-tag v{CLONE_VERSION}" in _out(result)
+        assert "NOT provisioned" in _out(result)
+
+    def test_a_rerun_at_the_same_version_retries_the_failed_step(self, fresh: Provisioning) -> None:
+        failed = fresh.provision(extra_env=RELAY_FAILED)
+        assert failed.returncode == RELAY_STEP_FAILED_EXIT, _out(failed)
+        before = len(_provisioning_calls(fresh))
+
+        rerun = fresh.provision(extra_env=RELAY_MISSING)
+
+        assert rerun.returncode == 0, _out(rerun)
+        assert "nothing to do" in _out(rerun)
+        assert len(_provisioning_calls(fresh)) == before + 1, "the relay step ran again"
+
+    def test_the_stale_check_is_asked_about_the_expected_tag(self, fresh: Provisioning) -> None:
+        assert fresh.provision().returncode == 0
+
+        assert fresh.provision().returncode == 0
+
+        checks = _check_calls(fresh)
+        assert checks
+        assert f"--version-tag v{CLONE_VERSION}" in checks[-1]
 
     def test_a_failing_forwarder_regeneration_does_not_abort(self, fresh: Provisioning) -> None:
         result = fresh.provision(extra_env={"SANDBOX_REGEN_EXIT": "1"})
@@ -1797,12 +1846,12 @@ class TestAnExistingCloneProvisionsAMissingRelay:
         assert result.returncode == 0, _out(result)
         assert len(_provisioning_calls(fresh)) == before + 1
 
-    def test_a_failure_there_warns_and_still_succeeds(self, fresh: Provisioning) -> None:
+    def test_a_failure_there_warns_and_exits_non_zero(self, fresh: Provisioning) -> None:
         assert fresh.provision().returncode == 0
 
         result = fresh.provision(extra_env={**RELAY_MISSING, **RELAY_FAILED})
 
-        assert result.returncode == 0, _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert BANNER in _out(result)
         assert "transport on" in _out(result)
 
@@ -1903,7 +1952,7 @@ class TestTheRelayStepReportsTruthfully:
             }
         )
 
-        assert result.returncode == 0, _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert len(_provisioning_calls(fresh)) == before
         assert "relay check failed" in _out(result)
         assert "Traceback boom" in _out(result)
@@ -1933,7 +1982,7 @@ class TestTheRelayStepReportsTruthfully:
 
         result = fresh.provision(extra_env=RELAY_MISSING)
 
-        assert result.returncode == 0, _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert "could not source" in _out(result)
         assert "relay_provision.sh" in _out(result)
         assert "NOT provisioned" in _out(result)
@@ -1961,8 +2010,28 @@ class TestASyncProvisionsTheRelay:
 
         result = fresh.provision(extra_env=RELAY_FAILED)
 
-        assert result.returncode == 0, _out(result)
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
         assert BANNER in _out(result)
+        assert fresh.clone_version() == MAIN_VERSION
+
+    def test_a_background_sync_whose_relay_check_crashes_is_recorded_synced_with_the_failure(
+        self, fresh: Provisioning
+    ) -> None:
+        _provisioned_at(fresh, CLONE_VERSION)
+        fresh.expect(MAIN_VERSION)
+
+        result = fresh.provision(
+            args=BACKGROUND,
+            extra_env={
+                "SANDBOX_RELAY_CHECK_EXIT": "1",
+                "SANDBOX_RELAY_CHECK_STDERR": "Traceback boom",
+            },
+        )
+
+        assert result.returncode == RELAY_STEP_FAILED_EXIT, _out(result)
+        state = _outcome(fresh, MAIN_VERSION)
+        assert state["status"] == "synced", state
+        assert "relay binary step FAILED" in state["detail"]
         assert fresh.clone_version() == MAIN_VERSION
 
     def test_a_background_sync_never_builds_the_relay(self, fresh: Provisioning) -> None:

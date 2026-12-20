@@ -90,9 +90,16 @@ provision_relay_binary() {
         print_warning "Relay binary NOT provisioned (continuing; see the banner above, repeated at the end)"
     else
         RELAY_PROVISION_FAILED=1
+        # stdout and stderr were captured together above, so an empty $output
+        # means the step really printed nothing: say so, and name the command
+        # that reproduces it, rather than leaving the banner with no reason.
+        if [ -z "$output" ]; then
+            output="(the step printed nothing on stdout or stderr)
+Rerun it to see more: $venv_python -m claude_code_hooks_daemon.install.relay_deploy --daemon-dir $daemon_dir --project-root $project_root --version-tag $version_tag"
+        fi
         RELAY_PROVISION_BANNER="$(printf '%s\n%s\n%s\n%s' \
             "WARNING: RELAY BINARY NOT PROVISIONED" \
-            "The relay provisioning step itself failed (exit $rc). Its output:" \
+            "The relay binary provisioning step itself failed (exit $rc). Its output (stdout and stderr):" \
             "$output" \
             "Fix the error above, then run: $daemon_dir/bin/hooks-daemon transport on")"
         printf '%s\n' "$RELAY_PROVISION_BANNER"

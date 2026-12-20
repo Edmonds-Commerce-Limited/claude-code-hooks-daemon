@@ -15,6 +15,7 @@ import pytest
 from claude_code_hooks_daemon.config.models import TransportConfig
 from claude_code_hooks_daemon.install import relay_deploy
 from claude_code_hooks_daemon.install.relay_deploy import (
+    RELAY_CLI_ERROR_EXIT_CODE,
     RELAY_DEFECT_MISSING,
     RELAY_DEFECT_NOT_A_FILE,
     RELAY_DEFECT_NOT_EXECUTABLE,
@@ -32,6 +33,7 @@ from claude_code_hooks_daemon.install.relay_deploy import (
     provision_relay_for_install,
     read_deployed_digest,
     read_deployed_route,
+    read_deployed_version,
     relay_asset_name_for_target,
     relay_binary_defect,
     relay_binary_missing_warning,
@@ -1021,3 +1023,205 @@ class TestCheckModeCli:
         assert main(self._argv(tmp_path)) == RELAY_PROVISION_FAILED_EXIT_CODE
         assert str(binary) in capsys.readouterr().out
         assert not binary.exists()
+
+
+def _write_transport_config(project_root: Path, transport_yaml: str) -> None:
+    config_dir = project_root / ".claude"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "hooks-daemon.yaml").write_text(
+        f'version: "1.0"\ndaemon:\n  transport:\n{transport_yaml}'
+    )
+
+
+def _usable_binary(path: Path) -> Path:
+    path.write_bytes(b"\x7fELF" + b"\x00" * 60)
+    path.chmod(0o755)
+    return path
+
+
+class TestTheCliNeverExitsNonZeroSilently:
+    """Issue 968: an exit 1 with no output left the operator nothing to act on."""
+
+    def _argv(self, project_root: Path) -> list[str]:
+        return [
+            "--daemon-dir",
+            str(project_root),
+            "--project-root",
+            str(project_root),
+            "--version-tag",
+            "v1.0.0",
+        ]
+
+    def test_an_uncaught_error_in_provisioning_reaches_stderr(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _write_transport_config(tmp_path, "    relay_enabled: true\n")
+
+        def explode(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("provisioning blew up")
+
+        monkeypatch.setattr(relay_deploy, "provision_relay_for_install", explode)
+
+        code = main(self._argv(tmp_path))
+
+        assert code == RELAY_CLI_ERROR_EXIT_CODE
+        err = capsys.readouterr().err
+        assert "RuntimeError" in err
+        assert "provisioning blew up" in err
+        assert "Traceback" in err
+
+    def test_an_error_loading_the_config_reaches_stderr(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def explode(project_root: Path) -> None:
+            raise PermissionError("config unreadable")
+
+        monkeypatch.setattr(relay_deploy, "load_transport_config", explode)
+
+        code = main(self._argv(tmp_path))
+
+        assert code == RELAY_CLI_ERROR_EXIT_CODE
+        assert "config unreadable" in capsys.readouterr().err
+
+    def test_an_error_in_check_mode_reaches_stderr(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def explode(project_root: Path, transport: object, version_tag: object) -> int:
+            raise OSError("disk gone")
+
+        monkeypatch.setattr(relay_deploy, "_check_relay", explode)
+        _write_transport_config(tmp_path, "    relay_enabled: true\n")
+
+        code = main(["--check", "--daemon-dir", str(tmp_path), "--project-root", str(tmp_path)])
+
+        assert code == RELAY_CLI_ERROR_EXIT_CODE
+        assert "disk gone" in capsys.readouterr().err
+
+    def test_the_error_code_is_distinct_from_the_documented_codes(self) -> None:
+        assert RELAY_CLI_ERROR_EXIT_CODE not in (0, 2, RELAY_PROVISION_FAILED_EXIT_CODE)
+
+    def test_every_non_zero_exit_says_why(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The failed-provision exit prints its banner; no path leaves both streams empty."""
+        binary = tmp_path / "hooks-relay"
+        _write_transport_config(
+            tmp_path,
+            f"    relay_enabled: true\n    relay_source: download\n    relay_binary: {binary}\n",
+        )
+        monkeypatch.setattr(relay_deploy, "_default_fetch", _failing_fetch)
+
+        code = main(self._argv(tmp_path))
+
+        captured = capsys.readouterr()
+        assert code != 0
+        assert (captured.out + captured.err).strip()
+
+
+class TestTheDeployRecordsTheVersionItWasDeployedFor:
+    def test_a_download_records_the_version_tag(self, tmp_path: Path) -> None:
+        binary = tmp_path / "hooks-relay"
+        result = deploy_relay_if_configured(
+            tmp_path,
+            tmp_path,
+            TransportConfig(relay_source="download", relay_binary=str(binary)),
+            version_tag="v1.2.3",
+            fetch_fn=_good_fetch(),
+        )
+
+        assert result.deployed
+        assert read_deployed_version(binary) == "v1.2.3"
+
+    def test_a_failed_download_records_nothing(self, tmp_path: Path) -> None:
+        binary = tmp_path / "hooks-relay"
+        result = deploy_relay_if_configured(
+            tmp_path,
+            tmp_path,
+            TransportConfig(relay_source="download", relay_binary=str(binary)),
+            version_tag="v1.2.3",
+            fetch_fn=_failing_fetch,
+        )
+
+        assert not result.deployed
+        assert read_deployed_version(binary) is None
+
+    def test_no_marker_reads_as_none(self, tmp_path: Path) -> None:
+        assert read_deployed_version(tmp_path / "hooks-relay") is None
+
+
+class TestCheckModeDetectsAStaleRelay:
+    """Issue 968: a rerun at the same version must retry a relay left at an older one."""
+
+    def _check(self, project_root: Path, *extra: str) -> int:
+        return main(
+            [
+                "--check",
+                "--daemon-dir",
+                str(project_root),
+                "--project-root",
+                str(project_root),
+                *extra,
+            ]
+        )
+
+    def _configure(self, tmp_path: Path, source: str | None) -> Path:
+        binary = _usable_binary(tmp_path / "hooks-relay")
+        source_line = f"    relay_source: {source}\n" if source else "    relay_source: null\n"
+        _write_transport_config(
+            tmp_path, f"    relay_enabled: true\n{source_line}    relay_binary: {binary}\n"
+        )
+        return binary
+
+    def test_a_binary_with_no_version_marker_is_stale_for_a_given_tag(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._configure(tmp_path, "download")
+
+        assert self._check(tmp_path, "--version-tag", "v2.0.0") == RELAY_PROVISION_FAILED_EXIT_CODE
+        assert "v2.0.0" in capsys.readouterr().out
+
+    def test_a_binary_deployed_for_an_older_tag_is_stale(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        binary = self._configure(tmp_path, "download")
+        (binary.parent / "hooks-relay.version").write_text("v1.0.0\n")
+
+        assert self._check(tmp_path, "--version-tag", "v2.0.0") == RELAY_PROVISION_FAILED_EXIT_CODE
+        out = capsys.readouterr().out
+        assert "v1.0.0" in out
+        assert "v2.0.0" in out
+
+    def test_a_binary_deployed_for_the_tag_is_current(self, tmp_path: Path) -> None:
+        binary = self._configure(tmp_path, "download")
+        (binary.parent / "hooks-relay.version").write_text("v2.0.0\n")
+
+        assert self._check(tmp_path, "--version-tag", "v2.0.0") == 0
+
+    def test_without_a_tag_only_usability_is_judged(self, tmp_path: Path) -> None:
+        self._configure(tmp_path, "download")
+
+        assert self._check(tmp_path) == 0
+
+    def test_without_a_relay_source_nothing_can_be_redeployed_so_it_is_not_stale(
+        self, tmp_path: Path
+    ) -> None:
+        self._configure(tmp_path, None)
+
+        assert self._check(tmp_path, "--version-tag", "v2.0.0") == 0
+
+    def test_a_disabled_relay_is_never_stale(self, tmp_path: Path) -> None:
+        _write_transport_config(tmp_path, "    relay_enabled: false\n    relay_source: auto\n")
+
+        assert self._check(tmp_path, "--version-tag", "v2.0.0") == 0

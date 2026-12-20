@@ -41,8 +41,16 @@ next tool call.
 
 ## Syncing a clone that is already there
 
-A clone already at the expected version is left alone ("already at vX.Y.Z").
-Otherwise, for a newer or an older expected version:
+A clone already at the expected version is left alone ("already at vX.Y.Z"),
+except for the relay binary: when it is missing, defective or not recorded as
+deployed for that version (`hooks-relay.version`), the relay step runs again.
+
+The relay binary step never aborts or rolls back a sync, but when it fails it is
+loud: its stdout and stderr are printed (a step that printed nothing says so and
+names the `relay_deploy` command to rerun), and provision exits 4 instead of 0.
+Running provision again retries it.
+
+For a clone at another version, for a newer or an older expected version:
 
 1. It refuses, changing nothing, when the clone is not a git checkout, its
    `origin` is not the fixed URL, or it has tracked changes or files outside

@@ -32,7 +32,9 @@ _BANNER_HEAD: Final[str] = "WARNING: RELAY BINARY NOT PROVISIONED"
 _REGEN_MARKER: Final[str] = "STUB-FORWARDER-GENERATOR-RAN"
 
 
-def _stub_python(tmp_path: Path, *, provision_exit: int, provision_output: str) -> Path:
+def _stub_python(
+    tmp_path: Path, *, provision_exit: int, provision_output: str, provision_stderr: str = ""
+) -> Path:
     """A fake venv python: answers the relay CLI and the forwarder generator."""
     stub = tmp_path / "stub-python"
     stub.write_text(textwrap.dedent(f"""\
@@ -40,6 +42,9 @@ def _stub_python(tmp_path: Path, *, provision_exit: int, provision_output: str) 
             case "$*" in
                 *claude_code_hooks_daemon.install.relay_deploy*)
                     printf '%s\\n' "{provision_output}"
+                    if [ -n "{provision_stderr}" ]; then
+                        printf '%s\\n' "{provision_stderr}" >&2
+                    fi
                     exit {provision_exit}
                     ;;
                 *claude_code_hooks_daemon.install.forwarder_generator*)
@@ -141,6 +146,44 @@ class TestNotProvisioned:
         after = result.stdout.split("---- later steps ----", 1)[1]
         assert "exit 1" in after
         assert "Traceback: boom" in after
+
+    def test_the_steps_stderr_is_carried_into_the_banner(self, tmp_path: Path) -> None:
+        project_root, daemon_dir = _dirs(tmp_path)
+        stub = _stub_python(
+            tmp_path, provision_exit=1, provision_output="", provision_stderr="stderr says: boom"
+        )
+
+        result = _run(stub, project_root, daemon_dir)
+
+        after = result.stdout.split("---- later steps ----", 1)[1]
+        assert "stderr says: boom" in result.stdout.split("---- later steps ----", 1)[0]
+        assert "stderr says: boom" in after
+        assert "printed nothing" not in result.stdout
+
+    def test_a_step_that_prints_nothing_says_so_and_names_the_command_to_rerun(
+        self, tmp_path: Path
+    ) -> None:
+        project_root, daemon_dir = _dirs(tmp_path)
+        stub = _stub_python(tmp_path, provision_exit=1, provision_output="")
+
+        result = _run(stub, project_root, daemon_dir)
+
+        assert "STEP-RETURNED failed=1" in result.stdout
+        before, after = result.stdout.split("---- later steps ----", 1)
+        for part in (before, after):
+            assert "printed nothing" in part
+            assert "claude_code_hooks_daemon.install.relay_deploy" in part
+            assert f"--daemon-dir {daemon_dir}" in part
+            assert f"--project-root {project_root}" in part
+            assert "--version-tag v9.9.9" in part
+
+    def test_the_banner_names_the_step(self, tmp_path: Path) -> None:
+        project_root, daemon_dir = _dirs(tmp_path)
+        stub = _stub_python(tmp_path, provision_exit=1, provision_output="")
+
+        result = _run(stub, project_root, daemon_dir)
+
+        assert "relay binary provisioning step" in result.stdout
 
 
 class TestRealCli:
