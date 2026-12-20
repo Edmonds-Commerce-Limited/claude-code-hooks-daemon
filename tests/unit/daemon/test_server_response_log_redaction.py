@@ -279,9 +279,10 @@ def _assert_no_term_emitted(logged: str, terms: tuple[str, ...], response: str) 
     log (the server redacts a window, which can hide more than the whole
     redaction near the limit).
     Each position is then either a response character that redaction keeps, or
-    a placeholder character it put there. Only those placeholder positions are
-    masked before the terms are checked, so a term that holds the whole
-    placeholder text plus more is still checked.
+    a placeholder character it put there. A log that kept a term the redaction
+    removes fails this structural check. Only those placeholder positions are
+    then masked before the terms are checked, so the text of the placeholder
+    itself never hides a term (for example one holding the placeholder plus more).
 
     Not covered here: a term that occurs inside the placeholder text, which no
     log can tell apart from it, and how the log ENDS (a term's start left at
@@ -295,7 +296,7 @@ def _assert_no_term_emitted(logged: str, terms: tuple[str, ...], response: str) 
     else:
         raise AssertionError(("the log follows no redaction of the response", logged))
     for term in (t for t in terms if t and not _in_placeholder(t)):
-        assert sr.redact_text(shown, (term,)) == shown
+        assert sr.redact_text(shown, (term,)) == shown, ("a term survives", term, logged)
 
 
 def _shown_text(logged: str, terms: tuple[str, ...], text: str) -> str | None:
@@ -316,18 +317,36 @@ def _shown_text(logged: str, terms: tuple[str, ...], text: str) -> str | None:
     return "".join(shown)
 
 
+_PLACEHOLDER_TERM = sr.REDACTED_PLACEHOLDER + "zq7"
+_PLACEHOLDER_TERM_RESPONSE = "head " + _PLACEHOLDER_TERM + " tail"
+
+
+def test_the_helper_rejects_a_log_that_follows_no_redaction() -> None:
+    """A made-up log that kept a term the redaction removes is not a prefix of any redaction."""
+    with pytest.raises(AssertionError, match="follows no redaction"):
+        _assert_no_term_emitted(
+            _PLACEHOLDER_TERM_RESPONSE, (_PLACEHOLDER_TERM,), _PLACEHOLDER_TERM_RESPONSE
+        )
+
+
 def test_the_helper_checks_a_term_that_contains_the_whole_placeholder() -> None:
     """GitHub #979: masking every placeholder TEXT hid a term holding it plus more.
 
-    The log below is made up, not produced: it leaves such a term in place, and
-    the helper must reject it.
+    The index map is made to keep every character, as a broken redaction would,
+    so the log follows it and only the term check can catch the term. Masking
+    the placeholder text instead of the emitted positions would hide it.
     """
-    term = sr.REDACTED_PLACEHOLDER + "zq7"
-    response = "head " + term + " tail"
-    leaked = response
 
-    with pytest.raises(AssertionError):
-        _assert_no_term_emitted(leaked, (term,), response)
+    def keeps_everything(text: str, terms: tuple[str, ...]) -> list[int]:
+        return list(range(len(text)))
+
+    with (
+        patch.object(sr, "redaction_index_map", keeps_everything),
+        pytest.raises(AssertionError, match="a term survives"),
+    ):
+        _assert_no_term_emitted(
+            _PLACEHOLDER_TERM_RESPONSE, (_PLACEHOLDER_TERM,), _PLACEHOLDER_TERM_RESPONSE
+        )
 
 
 def test_the_helper_names_the_tests_that_cover_the_end_of_the_log() -> None:
