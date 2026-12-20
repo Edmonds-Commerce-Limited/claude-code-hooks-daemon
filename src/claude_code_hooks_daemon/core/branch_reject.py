@@ -2754,9 +2754,11 @@ def _subject(
             f"`git log --patch {default_sha}..{tip}`. Removing this work deletes the "
             "remote branch, and the daemon keeps no copy of it.",
         ]
-    for sha, subject in commits:
-        _check_quotable("commit subject", subject)
+    for sha, _ in commits:
         _check_quotable("commit", sha)
+    # A subject is git's text, not the requester's: refusing it would close the
+    # no-value route for the branch (#1016), so it is shown escaped instead.
+    commits = [(sha, _escaped(subject)) for sha, subject in commits]
     for path in paths:
         _check_quotable("path", path)
         if path.startswith('"'):
@@ -2997,6 +2999,31 @@ def _omission_line(reasons: int, review_ids: list[str]) -> str:
         more = len(review_ids) - _EARLIER_OMITTED_IDS_SHOWN
         text += f"; reviews not shown: {named}" + (f" and {more} more" if more > 0 else "")
     return text + ". Doubt means keep: do not concede an item one of them may cover."
+
+
+_NAMED_ESCAPES = {"\t": "\\t", "\n": "\\n", "\r": "\\r"}
+
+
+def _escaped(text: str) -> str:
+    """``text`` with every character a prompt refuses written as a Python-style escape.
+
+    For text the reviewer should still be able to read (a commit subject holding an
+    ANSI colour escape shows as ``\\x1b[34m``), where ``_quotable``'s ``?`` would hide
+    what the character was. The result holds no refused character.
+    """
+    shown: list[str] = []
+    for char in text:
+        if unicodedata.category(char) not in _REFUSED_CATEGORIES:
+            shown.append(char)
+        elif char in _NAMED_ESCAPES:
+            shown.append(_NAMED_ESCAPES[char])
+        elif ord(char) <= 0xFF:
+            shown.append(f"\\x{ord(char):02x}")
+        elif ord(char) <= 0xFFFF:
+            shown.append(f"\\u{ord(char):04x}")
+        else:
+            shown.append(f"\\U{ord(char):08x}")
+    return "".join(shown)
 
 
 def _quotable(text: str) -> str:
