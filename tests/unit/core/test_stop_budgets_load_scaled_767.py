@@ -12,7 +12,6 @@ that cut the listing short, the line says so instead of blaming the remote.
 from __future__ import annotations
 
 import subprocess
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -24,7 +23,7 @@ from claude_code_hooks_daemon.config.models import BranchesConfig
 from claude_code_hooks_daemon.constants.timeout import Timeout
 from claude_code_hooks_daemon.core import branch_stop_gate, worktree_judging
 from claude_code_hooks_daemon.utils import load_scaling
-from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT
+from claude_code_hooks_daemon.utils.git_repo import GIT_TIMED_OUT, run_git
 
 _IDLE = (0.0, 0.0, 0.0)
 _LOADED = (64.0, 64.0, 64.0)
@@ -139,43 +138,101 @@ class TestTheWorktreeLineBudget:
         assert budget > Timeout.STOP_WORKTREE_LINE_BUDGET
 
 
-def _slow_remote(monkeypatch: pytest.MonkeyPatch, *, seconds: float) -> None:
-    """``ls-remote`` takes ``seconds`` and then reports a timeout, as git_deadline cuts it."""
+_BUDGET = 10.0
+_PAST_DEADLINE = 1_000.0
+
+
+class _Clock:
+    """A test clock: it stands still until a fake git call moves it past the deadline."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _remote_fails(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock, *, code: int, spends_the_budget: bool
+) -> None:
+    """``ls-remote`` fails with ``code``; when it ``spends_the_budget`` the deadline cut it."""
     real: Callable[..., Any] = decision_module.run_git
 
-    def slow(repo: Path, *args: str, **kwargs: Any) -> Any:
+    def failing(repo: Path, *args: str, **kwargs: Any) -> Any:
         if "ls-remote" in args:
-            time.sleep(seconds)
-            return subprocess.CompletedProcess(args, GIT_TIMED_OUT, "", "deadline")
+            if spends_the_budget:
+                clock.now = _PAST_DEADLINE
+            return subprocess.CompletedProcess(args, code, "", "unreadable")
         return real(repo, *args, **kwargs)
 
-    monkeypatch.setattr(decision_module, "run_git", slow)
+    monkeypatch.setattr(decision_module, "run_git", failing)
+
+
+def _later_reads_spend_the_budget(clock: _Clock) -> Callable[..., Any]:
+    """A ``run_fn`` that moves the clock past the deadline on the first per-worktree read."""
+
+    def run(cwd: Path, *args: str, **kwargs: Any) -> Any:
+        if "status" in args:
+            clock.now = _PAST_DEADLINE
+        return run_git(cwd, *args, **kwargs)
+
+    return run
 
 
 def _elsewhere() -> dict[int, Path]:
     return {1: Path("/elsewhere")}
 
 
-def test_a_listing_cut_short_by_the_line_budget_names_the_budget_not_the_remote(
-    clone: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _slow_remote(monkeypatch, seconds=0.6)
+def _unread_line(clone: Path, clock: _Clock, run_fn: Callable[..., Any] = run_git) -> str:
     lines = worktree_judging.worktree_summary_lines(
-        clone, BranchesConfig(default="main"), budget_seconds=0.5, process_cwds_fn=_elsewhere
+        clone,
+        BranchesConfig(default="main"),
+        budget_seconds=_BUDGET,
+        process_cwds_fn=_elsewhere,
+        run_fn=run_fn,
+        clock=clock,
     )
     unread = [line for line in lines if "remote unread" in line]
     assert len(unread) == 1
-    assert "0.5s time budget" in unread[0]
-    assert "failed or timed out" not in unread[0]
+    return unread[0]
+
+
+def test_a_listing_cut_short_by_the_line_budget_names_the_budget_not_the_remote(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    _remote_fails(monkeypatch, clock, code=GIT_TIMED_OUT, spends_the_budget=True)
+    line = _unread_line(clone, clock)
+    assert f"{_BUDGET:g}s time budget" in line
+    assert "failed or timed out" not in line
 
 
 def test_a_remote_that_fails_inside_the_budget_is_still_blamed_on_the_remote(
     clone: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _slow_remote(monkeypatch, seconds=0.0)
-    lines = worktree_judging.worktree_summary_lines(
-        clone, BranchesConfig(default="main"), budget_seconds=60.0, process_cwds_fn=_elsewhere
+    clock = _Clock()
+    _remote_fails(monkeypatch, clock, code=128, spends_the_budget=False)
+    assert "failed or timed out" in _unread_line(clone, clock)
+
+
+def test_a_fast_remote_failure_keeps_the_blame_when_later_reads_run_out_of_time(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run is incomplete, but the remote had already answered with a failure."""
+    clock = _Clock()
+    _remote_fails(monkeypatch, clock, code=128, spends_the_budget=False)
+    reading = worktree_judging.collect_verdicts(
+        clone,
+        BranchesConfig(default="main"),
+        budget_seconds=_BUDGET,
+        run_fn=_later_reads_spend_the_budget(clock),
+        process_cwds_fn=_elsewhere,
+        clock=clock,
     )
-    unread = [line for line in lines if "remote unread" in line]
-    assert len(unread) == 1
-    assert "failed or timed out" in unread[0]
+    assert reading.incomplete
+    assert reading.remote_unread
+    assert not reading.remote_out_of_time
+    clock.now = 0.0
+    line = _unread_line(clone, clock, _later_reads_spend_the_budget(clock))
+    assert "failed or timed out" in line
+    assert "time budget" not in line
