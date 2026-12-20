@@ -52,6 +52,12 @@ from tests.load_scaling import scaled_seconds
         "chroot / bash <<< 'gh issue view 12'",
         "busybox sh <<< 'gh issue view 12'",
         "sudo -u root cat <<< 'x'",
+        # Second review of #1013: git and gh run shell aliases with stdin inherited, and
+        # sort can spill through a compress program, so none of them reads as data.
+        "git -c alias.r='!sh' r <<< 'gh issue view 12'",
+        "gh myshellalias <<< 'gh issue view 12'",
+        "GH_PAGER=cat gh issue comment 5 --body-file - <<< 'see gh issue view 5'",
+        "sort --compress-program=sh <<< 'gh issue view 12'",
     ],
 )
 def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
@@ -82,7 +88,6 @@ def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
         "echo a && teamchat say --to b <<< 'gh pr view 5'",
         "/usr/bin/cat <<< 'gh pr view 5'",
         "sudo cat <<< 'gh pr view 5'",
-        "GH_PAGER=cat gh issue comment 5 --body-file - <<< 'see gh issue view 5'",
         "jq -r . <<< '{}'",
     ],
 )

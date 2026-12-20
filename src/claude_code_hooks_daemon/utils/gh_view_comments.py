@@ -81,7 +81,6 @@ _DATA_RECEIVERS = frozenset(
         "jq",
         "yq",
         "wc",
-        "sort",
         "uniq",
         "head",
         "tail",
@@ -94,10 +93,11 @@ _DATA_RECEIVERS = frozenset(
         "read",
         "mapfile",
         "readarray",
-        "gh",
-        "git",
     }
 )
+# Not data receivers, though they look it: `git` and `gh` run a shell alias (`git -c
+# alias.r=!sh r`, `gh alias set --shell`) with stdin inherited, and `sort` spills
+# through `--compress-program`. A wrong "code" here is only a false positive.
 #: Privilege wrappers whose leading `-x` option words are skipped to reach the program.
 _ELEVATORS = frozenset({"sudo", "doas"})
 _OPTION_PREFIX = "-"
