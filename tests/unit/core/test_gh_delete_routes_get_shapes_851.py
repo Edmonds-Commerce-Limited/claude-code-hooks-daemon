@@ -13,7 +13,6 @@ from claude_code_hooks_daemon.core.gh_delete_routes import names_a_gh_delete
 _GETS = [
     "D=x && J=1 && gh api repos/O/R/actions/jobs/$J/logs > $D/o.txt",
     "J=1 && gh api repos/O/R/actions/jobs/$J/logs > o.txt 2>&1",
-    'D=x && gh api repos/O/R/a "a" > $D/o.txt',
     "D=x && gh api repos/O/R/a 2> $D/e.txt | awk 1",
     "for r in refs/heads/fix/x; do gh api \"repos/O/R/a?ref=$r\" | awk 'NR<=5'; done",
     'for r in refs/pull/1/head refs/heads/fix/x; do timeout 25 gh api "repos/O/R/a?ref=$r"; done',
@@ -41,6 +40,10 @@ _DELETES = [
     "gh api repos/O/R/x > $(cat t) $(cat a)",
     "gh api repos/O/R/x > $D $M",
     "M=x; gh api repos/O/R/x <<< $M | cat",
+    "gh api -t${v:-'}' -t > $M} | cat",
+    'gh api -t${v:-"}" -t > $M} | cat',
+    "gh api -t${v:-\\} -t > $M} | cat",
+    'D=x && gh api repos/O/R/a "a" > $D/o.txt',
     "M=$(cat f); gh api -HX:${v:-> $M} | cat",
     "M=$(cat f); gh api -H X:${v:->} $M | cat",
     "M=$(cat f); gh api -H$(printf '>') $M | cat",
