@@ -35,7 +35,14 @@ from tests.load_scaling import scaled_seconds
         "echo x || bash",
         "echo x | sh;",
         "bash <<< 'gh pr view 5'",
-        "cat <<<x",
+        "bash -s <<< 'gh pr view 5'",
+        "/bin/sh <<<x",
+        "sudo -E bash <<< 'x'",
+        "python3 <<< 'x'",
+        "ssh host <<< 'x'",
+        "echo a && bash <<< 'x'",
+        "teamchat reply x <<< 'y'; bash <<< 'x'",
+        "<<<'x' bash",
     ],
 )
 def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
@@ -57,6 +64,13 @@ def test_text_fed_to_a_shell_is_recognised(command: str) -> None:
         "echo x << EOF",
         "echo x | tee /tmp/sh.log",
         "",
+        # #1013: a here-string is data for the command that receives it; only a shell or
+        # an interpreter receiving it runs it.
+        "cat <<<x",
+        "teamchat reply x <<< 'see gh issue view 701 --json title. thanks'",
+        'teamchat reply x <<< "see gh issue view 701 --json title. thanks"',
+        "grep -c bash <<< 'x'",
+        "echo a && teamchat say --to b <<< 'gh pr view 5'",
     ],
 )
 def test_other_commands_are_not(command: str) -> None:
