@@ -325,6 +325,10 @@ class Timeout:
     # the stop is allowed. Held under CHAIN_DEADLINE_DEFAULT, which also has to
     # cover the inventory pass and every other Stop handler.
     GIT_STOP_GUARD_BUDGET = 8.0
+    # GitHub #767: the ceiling host-load scaling may lengthen that budget to. Under
+    # CHAIN_DEADLINE_DEFAULT with room left for the inventory and the other Stop
+    # handlers, so a loaded host judges more branches without overrunning the chain.
+    GIT_STOP_GUARD_BUDGET_MAX = 12.0
     # Plan 00474 N758: the stop guard keeps a branch "in flight" for a live
     # sub-agent only while that agent's transcript moved within this many
     # seconds. A tool call writes nothing to the transcript until it returns, so
@@ -338,6 +342,10 @@ class Timeout:
     # its informational worktree line. Small, because the whole Stop chain shares
     # one dispatch deadline; past it the line says "partial".
     STOP_WORKTREE_LINE_BUDGET = 1.0
+    # GitHub #767: its ceiling under host-load scaling. The line's one `ls-remote`
+    # runs inside this budget, so a fixed second left a loaded host's listing of
+    # many worktrees with no time for the remote, and the line blamed the remote.
+    STOP_WORKTREE_LINE_BUDGET_MAX = 3.0
     # N758: a transcript written up to this many seconds "in the future" is
     # clock skew; further ahead, a strict liveness reading does not trust it.
     TRANSCRIPT_CLOCK_SKEW = 5

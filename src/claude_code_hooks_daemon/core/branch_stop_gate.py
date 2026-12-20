@@ -46,6 +46,7 @@ from claude_code_hooks_daemon.core.branch_stop_guard import (
 )
 from claude_code_hooks_daemon.core.branch_sweep import dormant_action
 from claude_code_hooks_daemon.utils.deliberate_swallow import log_and_continue
+from claude_code_hooks_daemon.utils.load_scaling import scaled_timeout
 from claude_code_hooks_daemon.utils.session_load import (
     LiveAgent,
     finished_agents,
@@ -242,13 +243,25 @@ def _worktree_context(
     # Loaded when the worktrees are read, not when the stop handler is registered (startup budget).
     from claude_code_hooks_daemon.core.worktree_judging import worktree_summary_lines
 
+    line_budget = scaled_timeout(
+        Timeout.STOP_WORKTREE_LINE_BUDGET, Timeout.STOP_WORKTREE_LINE_BUDGET_MAX
+    )
     return tuple(
         worktree_summary_lines(
             repo,
             branches,
-            budget_seconds=min(branches.sweep.budget_ms / 1000, Timeout.STOP_WORKTREE_LINE_BUDGET),
+            budget_seconds=min(branches.sweep.budget_ms / 1000, line_budget),
         )
     )
+
+
+def stop_guard_budget() -> float:
+    """The guard's git budget for one stop: the idle base scaled by host load (#767).
+
+    Bounded by ``GIT_STOP_GUARD_BUDGET_MAX``, which the Stop chain's deadline can afford
+    alongside the inventory and the other Stop handlers.
+    """
+    return scaled_timeout(Timeout.GIT_STOP_GUARD_BUDGET, Timeout.GIT_STOP_GUARD_BUDGET_MAX)
 
 
 def live_session_agents(
@@ -552,6 +565,7 @@ def decide_stop(
         session_id=session_id,
         agent_id=agent_id,
         handoff=handoff,
+        budget=stop_guard_budget(),
         agent_cwd=agent_cwd,
         file_removal=_removal_filer(repo, branches) if agent_id is not None else None,
         handed=read_open_pr_record(untracked / OPEN_PR_RECORD_FILENAME, now=now),
