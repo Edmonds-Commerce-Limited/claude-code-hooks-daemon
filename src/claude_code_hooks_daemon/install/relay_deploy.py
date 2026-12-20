@@ -23,6 +23,7 @@ import platform
 import shutil
 import subprocess  # nosec B404 - subprocess used only for the trusted, hardcoded rustc build invocation (no shell, no user input)
 import sys
+import traceback
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -89,6 +90,11 @@ _ROUTE_MARKER_SUFFIX: str = ".route"
 #: depending on a shipped ``relay/SHA256SUMS.released`` release manifest,
 #: which nothing in the release pipeline populates today.
 _DIGEST_MARKER_SUFFIX: str = ".sha256"
+
+#: Sidecar file recording the release tag the binary on disk was deployed for
+#: (issue 968). ``--check --version-tag`` compares it with the tag the caller
+#: expects, so a binary left behind by a failed step at a newer tag reads as stale.
+_VERSION_MARKER_SUFFIX: str = ".version"
 
 _TOOLCHAIN_PROBE_TIMEOUT_SECONDS = 10
 _BUILD_TIMEOUT_SECONDS = 300
@@ -255,6 +261,27 @@ def read_deployed_route(binary_path: Path) -> str | None:
     "unknown", not a failure).
     """
     marker = _route_marker_path(binary_path)
+    if not marker.is_file():
+        return None
+    text = marker.read_text().strip()
+    return text or None
+
+
+def _version_marker_path(binary_path: Path) -> Path:
+    return binary_path.with_name(binary_path.name + _VERSION_MARKER_SUFFIX)
+
+
+def _write_version_marker(binary_path: Path, version_tag: str) -> None:
+    _version_marker_path(binary_path).write_text(version_tag + "\n")
+
+
+def read_deployed_version(binary_path: Path) -> str | None:
+    """Return the release tag ``binary_path`` was last deployed for.
+
+    ``None`` when no marker exists: the binary is absent, or was put there by
+    something that predates the marker (issue 968).
+    """
+    marker = _version_marker_path(binary_path)
     if not marker.is_file():
         return None
     text = marker.read_text().strip()
@@ -552,8 +579,32 @@ def deploy_relay_if_configured(
 
     ``transport.relay_source`` selects the route: ``None`` is a genuine no-op
     regardless of ``relay_enabled``. A host with no relay binary (not Linux
-    x86_64/aarch64) never builds or downloads and reports why instead.
+    x86_64/aarch64) never builds or downloads and reports why instead. A
+    successful deploy records ``version_tag`` beside the binary.
     """
+    result = _dispatch_relay_route(
+        daemon_dir,
+        project_root,
+        transport,
+        version_tag=version_tag,
+        fetch_fn=fetch_fn,
+        run_fn=run_fn,
+    )
+    if result.deployed:
+        _write_version_marker(resolve_relay_binary_path(project_root, transport), version_tag)
+    return result
+
+
+def _dispatch_relay_route(
+    daemon_dir: Path,
+    project_root: Path,
+    transport: TransportConfig,
+    *,
+    version_tag: str,
+    fetch_fn: FetchFn | None,
+    run_fn: RunFn,
+) -> RelayDeployResult:
+    """Run the route ``transport.relay_source`` selects, without recording anything."""
     if transport.relay_source is None:
         return RelayDeployResult(False, None, ())
 
@@ -644,6 +695,17 @@ def _deploy_auto(
 #: be provisioned. Distinct from 0 (disabled / provisioned) and argparse's 2.
 RELAY_PROVISION_FAILED_EXIT_CODE: int = 3
 
+#: Exit code of the CLI when it fails on an unexpected error (issue 968). The
+#: error and its traceback are printed to stderr first, so this code never
+#: arrives without a reason.
+RELAY_CLI_ERROR_EXIT_CODE: int = 1
+
+#: ``--check --version-tag`` exit code for a binary that is present and usable
+#: but was deployed for another tag (or has no marker). Distinct from the failed
+#: code (3, missing or defective): the binary still serves, so a caller that must
+#: not provision (a background sync) can say so instead of calling it unusable.
+RELAY_STALE_EXIT_CODE: int = 4
+
 ProvisionStatus = Literal["disabled", "provisioned", "failed"]
 
 
@@ -668,17 +730,26 @@ def _failure_banner(
     """The loud, multi-line failure text for a relay that could not be provisioned."""
     rule = "=" * 72
     defect = relay_binary_defect(binary)
-    headline = (
-        f"The relay is enabled but its binary is {defect}: {binary}"
-        if defect is not None
-        else f"The relay is enabled but its binary could not be provisioned: {binary}"
-    )
-    lines = [rule, "WARNING: RELAY BINARY NOT PROVISIONED", rule, headline]
+    # No defect means the binary already in place still works: the step failed
+    # to UPDATE it, and hooks keep using it.
+    old_serves = defect is None
+    if old_serves:
+        title = "WARNING: RELAY BINARY NOT UPDATED"
+        headline = (
+            "The relay is enabled and the older binary in place still works, "
+            f"but it could not be updated: {binary}"
+        )
+        effect = "Effect: hooks keep using the older relay binary; every rule is still enforced."
+    else:
+        title = "WARNING: RELAY BINARY NOT PROVISIONED"
+        headline = f"The relay is enabled but its binary is {defect}: {binary}"
+        effect = (
+            "Effect: relay-eligible hooks run on the slower bash transport; "
+            "every rule is still enforced."
+        )
+    lines = [rule, title, rule, headline]
     lines.extend(f"  - {reason}" for reason in reasons)
-    lines.append(
-        "Effect: relay-eligible hooks run on the slower bash transport; "
-        "every rule is still enforced."
-    )
+    lines.append(effect)
     if not relay_supported_by_host():
         lines.extend(
             [
@@ -696,7 +767,12 @@ def _failure_banner(
     lines.append(f"  - install a musl-capable rustc: rustup target add {host_target}")
     if host_target in PUBLISHED_RELAY_TARGETS:
         lines.append("  - or allow network access to the GitHub release (digest-verified asset)")
-    lines.extend([f"Then run: {wrapper} transport on", rule])
+    then = (
+        "Then update it with: bash .claude/provision.sh"
+        if old_serves
+        else (f"Then run: {wrapper} transport on")
+    )
+    lines.extend([then, rule])
     return tuple(lines)
 
 
@@ -755,22 +831,33 @@ def provision_relay_for_install(
     )
 
 
-def _check_relay(project_root: Path, transport: TransportConfig) -> int:
+def _check_relay(project_root: Path, transport: TransportConfig, version_tag: str | None) -> int:
     """Read-only ``--check``: print the relay's state and return the exit code.
 
     0 when the relay is disabled or its binary is usable; the provision-failed
-    code when it is enabled and the binary is missing or defective. Nothing is
-    built, downloaded or written.
+    code when it is enabled and the binary is missing or defective. With a
+    ``version_tag`` and a ``relay_source`` (so a deploy could replace it), a
+    usable binary not recorded as deployed for that tag is stale and also
+    returns :data:`RELAY_STALE_EXIT_CODE`. Nothing is built, downloaded or written.
     """
     if not transport.relay_enabled:
         print("Relay disabled (daemon.transport.relay_enabled is false); nothing to do")
         return 0
     missing = missing_configured_relay_binary(project_root, transport)
-    if missing is None:
-        print(f"Relay binary in place: {resolve_relay_binary_path(project_root, transport)}")
-        return 0
-    print(f"Relay binary is {relay_binary_defect(missing) or 'unusable'}: {missing}")
-    return RELAY_PROVISION_FAILED_EXIT_CODE
+    if missing is not None:
+        print(f"Relay binary is {relay_binary_defect(missing) or 'unusable'}: {missing}")
+        return RELAY_PROVISION_FAILED_EXIT_CODE
+    binary = resolve_relay_binary_path(project_root, transport)
+    if version_tag and transport.relay_source is not None:
+        deployed = read_deployed_version(binary)
+        if deployed != version_tag:
+            print(
+                f"Relay binary is stale: deployed for {deployed or 'an unrecorded version'}, "
+                f"expected {version_tag}: {binary}"
+            )
+            return RELAY_STALE_EXIT_CODE
+    print(f"Relay binary in place: {binary}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -778,9 +865,22 @@ def main(argv: list[str] | None = None) -> int:
 
     Exit codes: 0 = disabled or provisioned, 2 = bad arguments (argparse),
     :data:`RELAY_PROVISION_FAILED_EXIT_CODE` (3) = relay enabled but not
-    provisioned. With ``--check`` nothing is provisioned: 0 means no
-    provisioning is needed, 3 means the binary is missing or defective.
+    provisioned, :data:`RELAY_CLI_ERROR_EXIT_CODE` (1) = an unexpected error,
+    whose traceback is printed to stderr. With ``--check`` nothing is
+    provisioned: 0 means no provisioning is needed, 3 means the binary is
+    missing or defective, and :data:`RELAY_STALE_EXIT_CODE` (4) means it works
+    but (given ``--version-tag``) was deployed for another tag.
     """
+    try:
+        return _run_cli(argv)
+    except Exception as exc:  # the CLI's last line: every failure must say why
+        print(f"relay_deploy failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        return RELAY_CLI_ERROR_EXIT_CODE
+
+
+def _run_cli(argv: list[str] | None) -> int:
+    """Parse ``argv`` and run the provision or ``--check`` mode."""
     parser = argparse.ArgumentParser(
         prog="python -m claude_code_hooks_daemon.install.relay_deploy",
         description="Provision the relay binary for an install or upgrade.",
@@ -799,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
 
     transport = load_transport_config(args.project_root)
     if args.check:
-        return _check_relay(args.project_root, transport)
+        return _check_relay(args.project_root, transport, args.version_tag)
     result = provision_relay_for_install(
         args.daemon_dir, args.project_root, transport, version_tag=args.version_tag
     )
