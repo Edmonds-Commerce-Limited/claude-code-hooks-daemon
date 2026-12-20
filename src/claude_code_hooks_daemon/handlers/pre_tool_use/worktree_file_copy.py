@@ -69,6 +69,13 @@ _RELOCATION_VERBS: tuple[str, ...] = ("cp", "mv", "rsync", "install", "dd")
 # its own command, so `cp` starting a line is in command position even though
 # nothing before it on that line is a separator character.
 #
+# The verb is not followed by a word character (a word boundary), a `/` or a
+# `.`. With the quote and the path prefix above, a bare word boundary let a
+# quoted ARGUMENT whose path runs through a directory named like a verb
+# (`cat "<wt>/scripts/install/x.sh"`), or names a script like one
+# (`install.sh`), read as that verb (GitHub #1009). Anything else may follow,
+# as before: `cp${IFS}`, `cp<file`, `cp>/dev/null` and `cp{,}` still run `cp`.
+#
 # Shell reserved words between the separator and the verb (`do cp`, `then mv`)
 # leave the verb in command position, so they are skipped (Plan 00422 N25).
 # So do leading `NAME=value` assignments and a shell invocation up to its `-c`
@@ -79,7 +86,7 @@ _RELOCATION_VERB_RE = re.compile(
     + RESERVED_WORD_PREFIX
     + r"(?:[A-Za-z_]\w*=\S*\s+)*(?:sudo\s+)?(?:\S*/)?("
     + "|".join(_RELOCATION_VERBS)
-    + r")\b",
+    + r")(?![\w/.])",
     re.IGNORECASE,
 )
 
