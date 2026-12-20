@@ -51,6 +51,10 @@ RELAY_PROVISION_FAILED_EXIT_CODE=3
 #: RELAY_STEP_FAILED_EXIT_CODE in provision.sh and _RELAY_STEP_FAILED_EXIT in
 #: scripts/upgrade.sh (Layer 1 takes it as an upgrade that happened).
 RELAY_STEP_FAILED_EXIT_CODE=4
+#: What a failed relay step writes to $HOOKS_DAEMON_RELAY_STATUS_FILE, when Layer 1 names
+#: one, so Layer 1 can tell this exit 4 from an older release's (v3.68.0 and v3.69.0 exit 4
+#: when the gate stops for approval). Mirrors _RELAY_STEP_FAILED_MARK in scripts/upgrade.sh.
+RELAY_STEP_FAILED_MARK=relay-step-failed
 
 #: 1 once a provisioning attempt in this run has failed, else 0.
 RELAY_PROVISION_FAILED=0
@@ -169,7 +173,8 @@ report_relay_provision_failure() {
 #
 # Call just before the script's own successful exit. Repeats any failure banner,
 # then EXITS the script with RELAY_STEP_FAILED_EXIT_CODE when the relay step
-# failed. Everything else in the run was done; the non-zero exit is how an
+# failed, after writing RELAY_STEP_FAILED_MARK to $HOOKS_DAEMON_RELAY_STATUS_FILE
+# when the upgrade's Layer 1 names that file. Everything else in the run was done; the non-zero exit is how an
 # automated caller learns the relay is unprovisioned (GitHub #977), the same
 # signal provision.sh gives.
 #
@@ -181,6 +186,10 @@ report_relay_provision_failure() {
 exit_on_relay_step_failure() {
     report_relay_provision_failure
     if [ "$RELAY_PROVISION_FAILED" -eq 1 ]; then
+        if [ -n "${HOOKS_DAEMON_RELAY_STATUS_FILE:-}" ] \
+            && ! printf '%s\n' "$RELAY_STEP_FAILED_MARK" > "$HOOKS_DAEMON_RELAY_STATUS_FILE"; then
+            print_warning "Could not record the failed relay step in $HOOKS_DAEMON_RELAY_STATUS_FILE: the upgrade script will report this run as failed although it completed"
+        fi
         echo "Everything else in this run is done; it exits $RELAY_STEP_FAILED_EXIT_CODE because the relay binary step failed."
         exit "$RELAY_STEP_FAILED_EXIT_CODE"
     fi
