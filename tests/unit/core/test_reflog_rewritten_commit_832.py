@@ -157,3 +157,34 @@ def test_a_reflog_only_clean_merge_of_two_landed_parents_is_saved(repo: Path) ->
 def test_a_reflog_only_merge_with_an_added_file_is_reported(repo: Path) -> None:
     tree, lost = _merge_worktree(repo, evil=True)
     assert _unheld(tree) == lost
+
+
+def _commit_bytes(cwd: Path, name: str, data: bytes, message: str) -> str:
+    (cwd / name).write_bytes(data)
+    git(cwd, "add", name)
+    git(cwd, "commit", "-q", "-m", message)
+    return git(cwd, "rev-parse", "HEAD")
+
+
+def _binary(repo: Path, work: bytes, landed: bytes) -> tuple[Path, str]:
+    """A reflog-only binary change A, and main's own change to the same path on another parent."""
+    base = git(repo, "rev-parse", "HEAD")
+    tree = repo / "untracked" / "worktrees" / "det"
+    git(repo, "worktree", "add", "-q", "--detach", str(tree), base)
+    lost = _commit_bytes(tree, "blob.bin", work, "the work")
+    _commit_file(repo, "other.txt", "other\n", "main moves")
+    landed_sha = _commit_bytes(repo, "blob.bin", landed, "main's blob")
+    git(tree, "checkout", "-q", "--detach", landed_sha)
+    return tree, lost
+
+
+def test_a_different_binary_change_to_the_same_path_is_reported(repo: Path) -> None:
+    # Review of #832: without --binary every change to a binary file reads as the same
+    # "Binary files differ" text, so any main commit touching the path looked like a twin.
+    tree, lost = _binary(repo, b"\x00\x01UNSAVED-WORK\x02", b"\x00\x01SOMETHING-ELSE\x02")
+    assert _unheld(tree) == lost
+
+
+def test_an_identical_binary_change_on_another_parent_is_saved(repo: Path) -> None:
+    tree, _lost = _binary(repo, b"\x00\x01SAME-BYTES\x02", b"\x00\x01SAME-BYTES\x02")
+    assert _unheld(tree) == ""
