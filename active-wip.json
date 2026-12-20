@@ -1,4 +1,12 @@
 {
   "version": 1,
-  "entries": []
+  "entries": [
+    {
+      "branch": "release/3.80.10",
+      "seat": "dev",
+      "reason": "v3.80.10 batch integration line: the dc set plus my queue; one batch CI on the release PR",
+      "set_at": "2026-12-20T02:46:28Z",
+      "tip": "924c4445849c0f80fc3e1c709cd5e757dd12b9b5"
+    }
+  ]
 }
