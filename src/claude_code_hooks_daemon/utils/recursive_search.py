@@ -70,6 +70,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
     IncompleteScanOnBudgetError,
     ReadRootDeadlineError,
+    ShellPlacedRootError,
     UncertainReadRootError,
     fails_closed,
 )
@@ -122,6 +123,11 @@ _follow_steering_named: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 # what it does with the directory is unknown, and the directory is judged as searched.
 _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
     "program_operands_read", default=False
+)
+# Where a program operand only the running shell can place is set aside (GitHub #988): a
+# doubt, not a reach, so the caller warns on it. With no list, such an operand raises.
+_unplaced_program_operands: Final[contextvars.ContextVar[list[str] | None]] = (
+    contextvars.ContextVar("unplaced_program_operands", default=None)
 )
 #: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
 _SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
@@ -690,7 +696,13 @@ def _current_evaluation() -> _Evaluation:
 
 
 @fails_closed
-def search_reads(command: str, cwd: str | None, *, program_operands: bool = False) -> list[Read]:
+def search_reads(
+    command: str,
+    cwd: str | None,
+    *,
+    program_operands: bool = False,
+    unplaced: list[str] | None = None,
+) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
     Relative roots are placed from ``cwd``, moved by any literal ``cd`` that
@@ -700,12 +712,16 @@ def search_reads(command: str, cwd: str | None, *, program_operands: bool = Fals
 
     With ``program_operands`` every path operand of a script or program run
     (:func:`_runs_a_program`) is read as a whole tree too (GitHub #911): the script's
-    text is never read, so a directory it is handed may be searched.
+    text is never read, so a directory it is handed may be searched. A program operand only
+    the running shell can place is appended to ``unplaced`` when a list is given (GitHub
+    #988), so the caller can warn on the doubt; with none it raises.
     """
     operands_reset = _program_operands_read.set(program_operands)
+    unplaced_reset = _unplaced_program_operands.set(unplaced)
     try:
         return _operand_bound_search_reads(command, cwd)
     finally:
+        _unplaced_program_operands.reset(unplaced_reset)
         _program_operands_read.reset(operands_reset)
 
 
@@ -2133,7 +2149,10 @@ def _command_reads(
     yield from _reads_through_made_links(words, segment, here, tracker)
     if _program_operands_read.get() and _runs_a_program(words, head):
         # GitHub #911: the run's operands may be searched by a script no one reads.
-        yield from _reads_from_each(tuple(_path_operands(_before_background(words[1:]))), here)
+        # GitHub #988: a file the run's output is redirected to is written, never read.
+        handed = _without_output_redirections(_before_background(words[1:]))
+        for operand in _path_operands(handed):
+            yield from _program_operand_reads(operand, here)
     if head in _TAR_COMMANDS:
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
@@ -3777,6 +3796,50 @@ def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
     return tuple(_path_operands(arguments)) if recursive else None
 
 
+def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:
+    """The trees one program operand may hand a script, or none when it is set aside (#988).
+
+    An operand only the running shell can place (``"$D"``, a :class:`ShellPlacedRootError`)
+    is recorded in the caller's list as a doubt rather than raised, so the run's other
+    operands are still judged. Any other failure (an extended glob, a dot glob, a rebound
+    tilde, a ``/proc/self`` view, the search deadline) raises as before.
+    """
+    try:
+        return list(_reads_from_each((operand,), bases))
+    except ShellPlacedRootError:
+        unplaced = _unplaced_program_operands.get()
+        if unplaced is None:
+            raise
+        unplaced.append(operand)
+        return []
+
+
+def _without_output_redirections(arguments: list[str]) -> list[str]:
+    """``arguments`` less each output redirection and the file it names (``> f``, ``2>&1``, ``&>f``).
+
+    An input redirection (``<``, ``<&``, ``<>``) is kept: the file it names is read.
+    """
+    kept: list[str] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if _BARE_REDIRECTION.fullmatch(word) and _is_output_redirection(word):
+            index += 2
+            continue
+        if _REDIRECTION_WORD.fullmatch(word) and _is_output_redirection(word):
+            index += 1
+            continue
+        kept.append(word)
+        index += 1
+    return kept
+
+
+def _is_output_redirection(word: str) -> bool:
+    """Does the redirection ``word`` only write (``>``, ``>>``, ``&>``, ``>&``), never read?"""
+    operator = word.lstrip("0123456789")
+    return operator.startswith((">", "&>"))
+
+
 def _path_operands(arguments: list[str]) -> list[str]:
     """The words of ``arguments`` that can be a path: operands, and values attached to ``--opt=``."""
     operands: list[str] = []
@@ -4346,11 +4409,11 @@ def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str
     if any(opener in root for opener in EXTGLOB_OPENERS):
         raise UncertainReadRootError(root, "an extended glob root")
     if _EXPANSION_MARK.search(root) and _PATH_SIGNIFICANT.search(root):
-        raise UncertainReadRootError(root, "a quoted or expanded root beside a glob or `..`")
+        raise ShellPlacedRootError(root, "a quoted or expanded root beside a glob or `..`")
     if any(_matches_parent(part) for part in root.split("/")):
         raise UncertainReadRootError(root, "a dot glob that can match `..`")
     if _EXPANSION_ROOT.search(root) and spelled not in single_files:
-        raise UncertainReadRootError(root, "a root only the running shell can place")
+        raise ShellPlacedRootError(root, "a root only the running shell can place")
 
 
 #: The raw text of the segment being judged, so a split word can be traced to its quoting.

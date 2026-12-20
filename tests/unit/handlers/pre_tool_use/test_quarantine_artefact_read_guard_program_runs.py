@@ -4,8 +4,8 @@ The quarantine guard never reads a script file's text, so it cannot see that a s
 searches the directory it is handed. A run of a script or program (an interpreter with a
 script, a path-qualified executable, ``source``/``.``) whose operand is a directory holding
 a DETAIL artefact is therefore judged as the recursive read it can be, whatever the
-interpreter. An operand only the shell can place is a doubt, and is denied. A run handed
-only clean directories, or nothing, is allowed.
+interpreter. An operand only the shell can place is a doubt: it is allowed with an
+advisory (GitHub #988). A run handed only clean directories, or nothing, is allowed.
 """
 
 from __future__ import annotations
@@ -96,8 +96,11 @@ def test_a_run_by_absolute_path_is_judged_the_same(
 def test_an_operand_only_the_shell_can_place_is_a_doubt(
     handler: QuarantineArtefactReadGuardHandler, project: Path
 ) -> None:
+    """GitHub #988, owner rule 41: a doubt warns; it is no proven reach, so it never denies."""
     payload = _hook_input("Bash", {"command": f'D={_PLAN}; bash scan.sh "$D" x'}, cwd=project)
-    assert handler.handle(payload).decision == Decision.DENY
+    result = handler.handle(payload)
+    assert result.decision == Decision.ALLOW
+    assert result.context and "could NOT fully judge" in result.context[0]
 
 
 @pytest.mark.parametrize(
