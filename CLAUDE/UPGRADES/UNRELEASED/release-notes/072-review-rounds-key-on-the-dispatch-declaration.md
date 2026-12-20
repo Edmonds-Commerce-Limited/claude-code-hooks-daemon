@@ -1,9 +1,9 @@
 # Callout: review rounds are counted against what the dispatch declares, not a plan it cites
 
 **Plan**: none (GitHub #1002)
-**Audience**: coordinators who dispatch review agents with `review_round_advisor` enabled
+**Audience**: client projects
 
-`review_round_advisor` counted a review dispatch against the first plan number anywhere in its description or prompt. So unrelated reviews that cited the same plan as background were added up on that plan, and the round-4 advisory fired for work that was never that plan's.
+For coordinators who dispatch review agents with `review_round_advisor` enabled: `review_round_advisor` counted a review dispatch against the first plan number anywhere in its description or prompt. So unrelated reviews that cited the same plan as background were added up on that plan, and the round-4 advisory fired for work that was never that plan's.
 
 The key now follows the dispatch declaration:
 
