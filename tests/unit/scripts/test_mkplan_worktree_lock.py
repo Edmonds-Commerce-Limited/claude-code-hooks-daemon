@@ -191,7 +191,7 @@ def late_echo_git_env(tmp_path: Path) -> dict[str, str]:
     fake.write_text(
         "#!/usr/bin/env bash\n"
         'for arg in "$@"; do\n'
-        "    if [[ \"$arg\" == --path-format=* ]]; then\n"
+        '    if [[ "$arg" == --path-format=* ]]; then\n'
         f'        n=0; [[ -f "{counter}" ]] && n="$(<"{counter}")"\n'
         f'        n=$((n + 1)); echo "$n" > "{counter}"\n'
         '        if (( n >= 2 )); then echo "$arg"; exit 0; fi\n'

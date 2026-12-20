@@ -84,9 +84,7 @@ def _write_config(checkout: Path, text: str) -> None:
     config.write_text(text)
 
 
-def _run(
-    checkout: Path, env: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
+def _run(checkout: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(checkout / "CLAUDE" / "Plan" / "mkplan.bash"), "fallback-check"],
         capture_output=True,
@@ -261,7 +259,7 @@ class TestUnmappableCommonDirWarnsAndUsesTheWorktreeConfig:
         assert _HYBRID_MARKER in result.stderr
 
     def test_core_worktree_that_is_not_a_directory_warns_and_falls_back(
-        self, tmp_path: Path, separate_linked: tuple[Path, Path]
+        self, separate_linked: tuple[Path, Path]
     ) -> None:
         gitdir, linked = separate_linked
         _git(gitdir, "config", "--file", str(gitdir / "config"), "core.worktree", "../missing")
@@ -273,13 +271,17 @@ class TestUnmappableCommonDirWarnsAndUsesTheWorktreeConfig:
         assert "missing" in result.stderr
         assert list((linked / "CLAUDE" / "Plan").glob("00*-fallback-check"))
 
-    def test_unreadable_common_config_warns(self, bare_linked: Path, tmp_path: Path) -> None:
+    def test_unreadable_common_config_is_never_silent(
+        self, bare_linked: Path, tmp_path: Path
+    ) -> None:
+        """git itself refuses a repository whose config it cannot parse: its message shows."""
         config = tmp_path / "bare.git" / "config"
         config.write_text("[core\n")
 
         result = _run(bare_linked)
 
-        assert "could not read" in result.stderr
+        assert "bad config" in result.stderr
+        assert not list((bare_linked / "CLAUDE" / "Plan").glob("00*-fallback-check"))
 
 
 class TestScaffoldLockFallbackIsNamed:
