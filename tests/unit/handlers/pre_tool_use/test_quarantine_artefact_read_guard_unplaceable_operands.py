@@ -166,6 +166,10 @@ def test_a_placed_operand_that_reaches_an_artefact_is_denied_beside_a_doubt(
     [
         "bash scan.sh /proc/self/cwd",
         "./scan.sh /dev/fd/3",
+        # Shapes the guard cannot model, not words the shell places: they keep failing closed.
+        "bash scan.sh CLAUDE/Plan/@(00001-topic)",
+        f"cd {_PLAN} && bash ../../../scan.sh .*",
+        "HOME=$PWD/CLAUDE; bash scan.sh ~/Plan",
     ],
 )
 def test_an_operand_that_fails_for_another_reason_still_fails_closed(
