@@ -6,6 +6,7 @@ hooks directory is.
 
 from __future__ import annotations
 
+import logging
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -153,3 +154,15 @@ class TestPrePushHookGap:
         ):
             assert pre_push_hook_gap(repo) is None
         assert any(record.levelname == "DEBUG" for record in caplog.records)
+
+    def test_an_unreadable_hook_is_none_and_warns(
+        self, repo: Path, shared_hooks: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An unreadable hook leaves the gap unjudged: say so at warning, never stay silent."""
+        _executable(shared_hooks / "pre-push", "#!/bin/sh\nexit 0\n")
+        with (
+            patch.object(Path, "read_text", side_effect=PermissionError("denied")),
+            caplog.at_level("DEBUG"),
+        ):
+            assert pre_push_hook_gap(repo) is None
+        assert any(record.levelno >= logging.WARNING for record in caplog.records)
