@@ -146,7 +146,10 @@ def _session_problem(repo: Path, session_dir: Path) -> str:
 def _refusal_text(row: EntryRow) -> str:
     verdict = pending_verdict(row)
     label = _REFUSAL_LABELS.get(verdict, "not proven to hold no value")
-    why = "; ".join(row.reasons) or "no reason recorded"
+    # A row held by its TTL alone says "within its TTL", which retire ignores: the ladder's own
+    # reasons are the cause.
+    reasons = (row.ttl_hold_reasons or row.reasons) if row.ttl_hold is not None else row.reasons
+    why = "; ".join(reasons) or "no reason recorded"
     return f"refused, {label} [{verdict.value}]: {why}"
 
 

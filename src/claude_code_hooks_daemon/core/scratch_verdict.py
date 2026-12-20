@@ -462,6 +462,7 @@ def judge(
             result(Verdict.LIVE, WITHIN_TTL),
             ttl_hold=underlying.verdict,
             ttl_hold_proofs=underlying.proofs,
+            ttl_hold_reasons=underlying.reasons,
         )
     if liveness_unknown:
         return result(Verdict.STUCK, f"liveness unknown: {liveness_unknown}")

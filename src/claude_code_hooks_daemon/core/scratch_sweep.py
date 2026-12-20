@@ -244,6 +244,8 @@ class EntryRow:
     #: releases the first after a quiet window and never the second.
     ttl_hold: Verdict | None = None
     ttl_hold_proofs: tuple[Proof, ...] = ()
+    #: The reasons behind ``ttl_hold`` (see :attr:`Judgement.ttl_hold_reasons`).
+    ttl_hold_reasons: tuple[str, ...] = ()
     #: Seconds since the newest activity in the entry (the TTL clock's own
     #: reading, unrounded). None when the row was built without one.
     idle_seconds: float | None = None
@@ -1041,7 +1043,11 @@ def _overruled(row: EntryRow, verdict: Verdict, reason: str) -> EntryRow:
     """
     if row.ttl_hold is not None:
         return dataclasses.replace(
-            row, ttl_hold=verdict, ttl_hold_proofs=(), reasons=(*row.reasons, reason)
+            row,
+            ttl_hold=verdict,
+            ttl_hold_proofs=(),
+            ttl_hold_reasons=(reason,),
+            reasons=(*row.reasons, reason),
         )
     return dataclasses.replace(
         row,
@@ -1204,6 +1210,7 @@ def _judge_entry(
         filing_command=proposal.command if proposal else "",
         ttl_hold=judgement.ttl_hold,
         ttl_hold_proofs=judgement.ttl_hold_proofs,
+        ttl_hold_reasons=judgement.ttl_hold_reasons,
         idle_seconds=age.age_seconds,
         released_by_finished=released,
         releasable_worktrees=releasable,

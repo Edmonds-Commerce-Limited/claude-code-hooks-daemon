@@ -103,6 +103,17 @@ class TestDeletes:
         assert not path.exists()
 
 
+class TestRefusalNamesTheRealCause:
+    def test_an_unsearchable_name_is_not_blamed_on_the_ttl(self, gp: GitProject) -> None:
+        path = _own(gp, "a b.log")
+        result = _retire(gp, "a b.log")
+        text = _line(result, "a b.log")
+        assert path.exists()
+        assert "within its TTL" not in text
+        assert "name" in text
+        assert "searched" in text or "search" in text
+
+
 class TestDeletionErrors:
     def test_a_failed_deletion_of_an_entry_named_with_a_colon_gets_its_own_line(
         self, gp: GitProject, monkeypatch: pytest.MonkeyPatch

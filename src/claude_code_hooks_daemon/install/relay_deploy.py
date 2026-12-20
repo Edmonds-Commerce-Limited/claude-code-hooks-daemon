@@ -46,7 +46,7 @@ from claude_code_hooks_daemon.utils.relay_host import (
 
 _LOG = logging.getLogger(__name__)
 
-#: The default relay target:``relay/build.sh``'s default and the toolchain probe's.
+#: The default relay target: ``relay/build.sh``'s default and the toolchain probe's.
 RELAY_TARGET: str = "x86_64-unknown-linux-musl"
 RELAY_ASSET_NAME: str = f"hooks-relay-{RELAY_TARGET}"
 SHA256SUMS_ASSET_NAME: str = "SHA256SUMS"
@@ -279,9 +279,9 @@ def _write_version_marker(binary_path: Path, version_tag: str) -> None:
     """Record ``version_tag`` beside the binary; best-effort.
 
     The binary is already deployed and usable, so a marker that cannot be written must
-    not fail the deploy (provision would then rebuild on every run). With no marker the
-    next ``--check --version-tag`` reads the binary as stale and redeploys it, which
-    writes the marker again.
+    not fail the deploy (provision would then exit non-zero). With no marker the next
+    ``--check --version-tag`` reads the binary as stale and redeploys it, which tries the
+    marker again. If the marker can never be written, every rerun redeploys the binary.
     """
     marker = _version_marker_path(binary_path)
     try:
