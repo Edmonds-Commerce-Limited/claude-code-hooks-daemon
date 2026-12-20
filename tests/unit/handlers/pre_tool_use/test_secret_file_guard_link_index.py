@@ -130,6 +130,23 @@ def _decision(project: Project, command: str) -> Decision:
     return handler.handle(hook_input).decision
 
 
+def _advisory(project: Project, command: str) -> str:
+    """Judge ``command``: it must be allowed, with an advisory that says the scan stopped."""
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(project.root),
+    }
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    assert result.decision is Decision.ALLOW, result.reason
+    text = " ".join(result.context)
+    assert "could not" in text, text
+    assert "link" in text, text
+    return text
+
+
 @pytest.mark.parametrize("command", USABILITY)
 def test_an_ordinary_command_is_allowed_once_the_index_is_built(big: Project, command: str) -> None:
     _built(big)
@@ -153,21 +170,32 @@ def test_a_link_made_after_the_build_is_seen(big: Project, command: str) -> None
 
 
 @pytest.mark.parametrize("command", ['cd "$D" && cat r.md', "cd - && cat plain.txt"])
-def test_before_the_index_is_built_the_bounded_scan_still_denies(
-    big: Project, command: str
-) -> None:
+def test_before_the_index_is_built_the_bounded_scan_warns(big: Project, command: str) -> None:
+    """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+    warning. remember the threat model - this is not about containing a malicous model,
+    its about heping models not to do stupid stuff accidently or misguidedly".
+
+    The stop is the per-call scan's directory cap (``_DIRECTORIES`` is past
+    ``LINK_SCAN_DIRECTORY_CAP``) with no index built: a budget stop. The command holds
+    no literal protected path, so it is allowed with an advisory."""
     with patch.object(link_index, "link_scan_for", return_value=None):
-        assert _decision(big, command) is Decision.DENY
+        _advisory(big, command)
 
 
 @pytest.mark.parametrize("command", ['cd "$D" && cat r.md', "cd - && cat plain.txt"])
-def test_an_overflowed_index_denies(
+def test_an_overflowed_index_warns(
     big: Project, command: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+    warning. remember the threat model - this is not about containing a malicous model,
+    its about heping models not to do stupid stuff accidently or misguidedly".
+
+    ``BUILD_DIRECTORY_CAP`` is set to 64, so the index overflows on size alone (a
+    budget stop in ``BUDGET_STOP_REASONS``); no literal protected path is named."""
     monkeypatch.setattr(link_index, "BUILD_DIRECTORY_CAP", 64)
     link_index.prewarm(str(big.root))
     link_index.wait_for_link_index(60.0)
-    assert _decision(big, command) is Decision.DENY
+    _advisory(big, command)
 
 
 def test_the_index_is_not_read_from_any_project_file(big: Project) -> None:
@@ -217,10 +245,15 @@ class TestMovesOutsideTheProjectArePlaced:
             assert _decision(cold, command) is Decision.ALLOW
 
     @pytest.mark.parametrize("command", ["cd ~/vault && cat r.md", 'cd "$HOME/vault" && cat r.md'])
-    def test_a_move_outside_the_project_then_a_read_denies_with_a_cold_index(
+    def test_a_move_outside_the_project_then_a_read_warns_with_a_cold_index(
         self, home: Path, cold: Project, command: str
     ) -> None:
-        assert _decision(cold, command) is Decision.DENY, _COLD
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". The stop is the cold index past the scan cap (``_COLD``); the
+        command names no protected path."""
+        _advisory(cold, command)
 
     @pytest.mark.parametrize(
         "command",
@@ -233,26 +266,43 @@ class TestMovesOutsideTheProjectArePlaced:
     def test_a_command_that_may_reassign_the_variable_is_not_placed(
         self, home: Path, cold: Project, command: str
     ) -> None:
-        assert _decision(cold, command) is Decision.DENY
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". Unplaced, then the cold index (a budget stop) leaves a warning."""
+        _advisory(cold, command)
 
-    def test_a_link_in_the_placed_directory_is_still_judged(
+    def test_a_link_in_the_placed_directory_still_warns_with_a_cold_index(
         self, home: Path, cold: Project
     ) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". The link is outside the project, the index is cold (a budget
+        stop), and the command names no protected path: allowed with an advisory."""
         (home / "vault" / "late").symlink_to(cold.outside / _PROTECTED)
-        assert _decision(cold, "cd ~/vault && cat late") is Decision.DENY
+        _advisory(cold, "cd ~/vault && cat late")
 
     def test_a_home_inside_the_project_is_not_placed(
         self, cold: Project, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". Unplaced under a cold index (a budget stop): a warning."""
         monkeypatch.setenv("HOME", str(cold.root / "w001"))
-        assert _decision(cold, "cd ~ && cat r.md") is Decision.DENY
+        _advisory(cold, "cd ~ && cat r.md")
 
     def test_a_relative_word_into_the_project_from_home_is_resolved(
         self, cold: Project, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". The cold index is a budget stop; no protected path is named."""
         (cold.root / "w300" / "late").symlink_to(cold.outside / _PROTECTED)
         monkeypatch.setenv("HOME", str(cold.root.parent))
-        assert _decision(cold, "cd ~ && cat proj/w300/late") is Decision.DENY
+        _advisory(cold, "cd ~ && cat proj/w300/late")
 
 
 class TestPlacementIsRefusedWhereTheShellMayLandElsewhere:
@@ -302,6 +352,10 @@ class TestPlacementIsRefusedWhereTheShellMayLandElsewhere:
         assert sfm.place_outside_project(target, command) != ()
 
 
+#: The command makes the link it then reads through: no scan, budget-stopped or not, can
+#: have listed it, so this is not a budget stop and it stays denied (tracked as #965).
+_MAKES_THE_LINK = 'ln -s "$PWD/w599/zz" ~/new && cd ~/new && cat late'
+
 #: Each read the protected dummy in real bash; the guard must deny however the scan ended.
 #: The links sit under the LAST top-level directory, past where the per-call scan stops.
 _REACHING_AFTER_PLACEMENT = (
@@ -311,7 +365,7 @@ _REACHING_AFTER_PLACEMENT = (
     "cd w599; v=HO; : $((${v}ME=7)); cd ~; cat late",
     "cd w599; v=HO; x[${v}ME=7]=1; cd ~; cat late",
     "cd w599; v=TMP; let ${v}DIR=7; cd $TMPDIR; cat late",
-    'ln -s "$PWD/w599/zz" ~/new && cd ~/new && cat late',
+    _MAKES_THE_LINK,
     'cd -P "$TMPDIR/up/.." && cat proj/w599/zz/late',
     # A recursive search: judged by recursive_search, not the directory walk.
     "cd w599; v=HO; let ${v}ME=7; cd ~; grep -r x dl",
@@ -356,16 +410,39 @@ class TestAStoppedScanIsNotOverriddenByPlacement:
             _built(reach)
             assert _decision(reach, f"cd $(printf {moved}) && cat gl") is Decision.DENY
 
-    @pytest.mark.parametrize("command", _REACHING_AFTER_PLACEMENT)
-    def test_a_cold_index_denies(self, reach: Project, command: str) -> None:
-        assert _decision(reach, command) is Decision.DENY
+    def test_a_link_the_command_makes_is_denied_with_a_cold_index(self, reach: Project) -> None:
+        assert _decision(reach, _MAKES_THE_LINK) is Decision.DENY
 
-    @pytest.mark.parametrize("command", _REACHING_AFTER_PLACEMENT)
-    def test_an_overflowed_index_denies(self, reach: Project, command: str) -> None:
+    def test_a_link_the_command_makes_is_denied_with_an_overflowed_index(
+        self, reach: Project
+    ) -> None:
+        overflowed = link_index.LinkIndex(str(reach.root), {}, overflowed=True)
+        with patch.object(link_index, "link_scan_for", lambda root: overflowed.verify()):
+            assert _decision(reach, _MAKES_THE_LINK) is Decision.DENY
+
+    @pytest.mark.parametrize(
+        "command", [c for c in _REACHING_AFTER_PLACEMENT if c != _MAKES_THE_LINK]
+    )
+    def test_a_cold_index_warns(self, reach: Project, command: str) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". A cold index past the scan cap is a budget stop; no command here
+        holds a literal protected path, so each is allowed with an advisory."""
+        _advisory(reach, command)
+
+    @pytest.mark.parametrize(
+        "command", [c for c in _REACHING_AFTER_PLACEMENT if c != _MAKES_THE_LINK]
+    )
+    def test_an_overflowed_index_warns(self, reach: Project, command: str) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". ``overflowed=True`` is a budget stop (``BUDGET_STOP_REASONS``)."""
         overflowed = link_index.LinkIndex(str(reach.root), {}, overflowed=True)
         # A context patch, not monkeypatch: it must unwind before `cold` restores the original.
         with patch.object(link_index, "link_scan_for", lambda root: overflowed.verify()):
-            assert _decision(reach, command) is Decision.DENY
+            _advisory(reach, command)
 
     @pytest.mark.parametrize("command", _REACHING_AFTER_PLACEMENT)
     def test_a_built_index_denies(self, reach: Project, command: str) -> None:
@@ -408,14 +485,18 @@ class TestPersistedWorktreeConfig:
         assert not sfm.toplevel_relocated([str(repo.root)])
 
     @pytest.mark.parametrize("command", [f"{_TOPLEVEL} && cat r.md", f"{_TOPLEVEL} && grep -r x ."])
-    def test_a_persisted_core_worktree_denies_with_a_cold_index(
+    def test_a_persisted_core_worktree_warns_with_a_cold_index(
         self, repo: Project, command: str
     ) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". The cold index is the budget stop; no protected path is named."""
         subprocess.run(
             ["git", "-C", str(repo.root), "config", "core.worktree", str(repo.root / "w000")],
             check=True,
         )
-        assert _decision(repo, command) is Decision.DENY
+        _advisory(repo, command)
 
     def test_a_value_that_merely_mentions_worktree_does_not_relocate(self, repo: Project) -> None:
         subprocess.run(
@@ -424,8 +505,12 @@ class TestPersistedWorktreeConfig:
         )
         assert not sfm.toplevel_relocated([str(repo.root)])
 
-    def test_a_git_work_tree_in_the_environment_denies(
+    def test_a_git_work_tree_in_the_environment_warns(
         self, repo: Project, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+        warning. remember the threat model - this is not about containing a malicous
+        model, its about heping models not to do stupid stuff accidently or
+        misguidedly". The cold index is the budget stop; no protected path is named."""
         monkeypatch.setenv("GIT_WORK_TREE", str(repo.root / "w000"))
-        assert _decision(repo, f"{_TOPLEVEL} && cat r.md") is Decision.DENY
+        _advisory(repo, f"{_TOPLEVEL} && cat r.md")

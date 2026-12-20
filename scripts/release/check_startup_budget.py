@@ -216,7 +216,7 @@ def load_per_core(
 
 
 def latest_release_tag(tags: list[str]) -> str:
-    """The highest ``vX.Y.Z`` tag in ``tags`` (numeric, so v3.80.10 beats v3.9.0)."""
+    """The highest ``vX.Y.Z`` tag in ``tags`` (numeric, so v3.12.0 beats v3.9.0)."""
     releases = [
         (tuple(int(n) for n in match.groups()), tag)
         for tag in tags

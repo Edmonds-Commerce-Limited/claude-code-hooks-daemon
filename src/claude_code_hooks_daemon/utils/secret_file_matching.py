@@ -77,6 +77,7 @@ from claude_code_hooks_daemon.utils.resolution_failure import (
     LinkUnresolvedError,
     ProcessViewRefusedError,
     ResolutionFailedError,
+    UnscannedOnBudgetError,
     UnscannedWordError,
     fails_closed,
     refuse_process_view,
@@ -2476,6 +2477,11 @@ class _GlobExpansionGate:
         self._resolved = False
         self._unsent: set[str] | None = None
         self._sent_resolved = False
+        # The command's words with quoted text, then with literal glob characters,
+        # masked: each built once, since a long command asks about every word.
+        self._unquoted: set[str] | None = None
+        self._globs_expanded: set[str] | None = None
+        self._globs_resolved = False
 
     def is_sent_text(self, token: str) -> bool:
         """True only when ``token`` occurs solely inside text a sender prints or posts (N757).
@@ -2500,11 +2506,132 @@ class _GlobExpansionGate:
         return self._expandable is None or token in self._expandable
 
     def is_quoted_literal(self, token: str) -> bool:
-        """True when ``token`` occurs only as a whole quoted word, which bash
-        passes on as written (``cat 'dir/*'``), never glob-expanded."""
-        if f"'{token}'" not in self._command and f'"{token}"' not in self._command:
-            return False
-        return token not in set(self._tokenise(mask_quoted(self._command, keep_double=False)))
+        """True when bash expands no glob character of any occurrence of ``token``.
+
+        A whole quoted word (``cat 'dir/*'``) is passed on as written. So is a glob
+        character inside quotes in part of a word (``--format='%G?'``), an escaped
+        one, and the ``?`` of a special parameter (``$?``): GitHub #938.
+        """
+        if f"'{token}'" in self._command or f'"{token}"' in self._command:
+            if self._unquoted is None:
+                self._unquoted = set(self._tokenise(mask_quoted(self._command, keep_double=False)))
+            if token not in self._unquoted:
+                return True
+        if not self._globs_resolved:
+            view = unexpanded_globs_masked(self._command)
+            if view != self._command:
+                self._globs_expanded = set(self._tokenise(view))
+            self._globs_resolved = True
+        return self._globs_expanded is not None and token not in self._globs_expanded
+
+
+#: A special parameter whose name is a glob character (``$?``, ``$*``): never a pathname glob.
+_GLOB_SPECIAL_PARAMETER: Final = re.compile(r"\$[?*]")
+#: What a glob character bash never expands is replaced with in :func:`unexpanded_globs_masked`.
+_UNEXPANDED_GLOB_STAND_IN: Final = "_"
+#: A word naming a program that hands text to a second shell to read again. Matched
+#: as a whole word or the last component of an absolute path (``/bin/sh``), so
+#: ``run.sh`` and ``tools/bash`` are not one; naming too many only judges a glob main
+#: judged as well. A script's shebang line is not searched (:func:`_names_a_second_shell`).
+_SECOND_SHELL: Final = re.compile(
+    r"(?:^|[\s;|&(`'\"])(?:/[^\s;|&()`'\"]*/)?"
+    r"(?:(?:a|ba|da|k|ok|mk|z|fi|c|tc|r|yash|busybox)?sh|\$\{?SHELL\}?"
+    r"|eval|watch|ssh|sg|at|su|runuser|script|flock|xargs|parallel|tmux|screen)"
+    r"(?=[\s;|&)`'\"]|$)"
+)
+#: A script's interpreter line: it names the shell running the script, not a second one.
+_SHEBANG_LINE: Final = re.compile(r"^#!.*$", re.MULTILINE)
+
+
+def _names_a_second_shell(command: str) -> bool:
+    """Whether ``command`` names a program that reads text again as a shell (``eval``, ``sh``)."""
+    return _SECOND_SHELL.search(_SHEBANG_LINE.sub("", command)) is not None
+
+
+def unexpanded_globs_masked(command: str) -> str:
+    """``command`` with each glob character bash never expands as a pathname replaced.
+
+    Offsets are kept, and every other character is left as written, so the words
+    tokenised from it differ from the command's own only where a glob character
+    was literal. A word whose every glob character is literal is then absent
+    from this view's words (GitHub #938). Literal here is: escaped outside
+    quotes, the name of a special parameter (``$?``, ``$*``), or inside a quoted
+    span glued to the word before it that holds no whitespace, separator or
+    substitution (``--format='%G?'``). A quoted span that could be a body some
+    shell runs (``bash -c 'cat d/*'``, ``echo 'cat d/*' | bash``) is left as
+    written, so a glob in it is still judged.
+
+    An escape or a quote keeps a glob from one shell only. When the command names
+    a program that hands text to a second shell to read again (``watch``,
+    ``eval``, ``ssh``, ``sh -c``, ``| sh``: :data:`_SECOND_SHELL`), that shell
+    expands it, so only the special parameters are masked (guard-branch review).
+    """
+    out = list(command)
+    if not _names_a_second_shell(command):
+        quoted: set[int] = set()
+        for start, end in _quoted_spans(command):
+            quoted.update(range(start, end + 1))
+            if _is_glued_option_text(command, start, end):
+                for position in range(start + 1, end):
+                    if command[position] in _GLOB_CHARACTERS:
+                        out[position] = _UNEXPANDED_GLOB_STAND_IN
+        for position, char in enumerate(command):
+            if (
+                char in _GLOB_CHARACTERS
+                and position not in quoted
+                and _is_escaped(command, position)
+            ):
+                out[position] = _UNEXPANDED_GLOB_STAND_IN
+    for parameter in _GLOB_SPECIAL_PARAMETER.finditer(command):
+        # A parameter in any quoting, a shell body included; ``\$?`` is a literal `$` and a glob.
+        if not _is_escaped(command, parameter.start()):
+            out[parameter.end() - 1] = _UNEXPANDED_GLOB_STAND_IN
+    return "".join(out)
+
+
+#: Characters whose presence in a quoted span means some shell may run it as commands.
+_RUNNABLE_TEXT_CHARACTERS: Final = frozenset(" \t\n;|&<>()`$")
+
+
+def _quoted_spans(command: str) -> list[tuple[int, int]]:
+    """``(open, close)`` offsets of each closed single- or double-quoted span in ``command``."""
+    spans: list[tuple[int, int]] = []
+    quote = ""
+    opened = 0
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote:
+            if char == _BACKSLASH and quote == '"':
+                index += 1
+            elif char == quote:
+                spans.append((opened, index))
+                quote = ""
+        elif char == _BACKSLASH:
+            index += 1
+        elif char in "'\"":
+            quote, opened = char, index
+        index += 1
+    return spans
+
+
+def _is_escaped(command: str, position: int) -> bool:
+    """Whether ``command[position]`` follows an odd run of backslashes."""
+    run = 0
+    while position - run - 1 >= 0 and command[position - run - 1] == _BACKSLASH:
+        run += 1
+    return run % 2 == 1
+
+
+def _is_glued_option_text(command: str, start: int, end: int) -> bool:
+    """Whether the quoted span ``command[start:end + 1]`` is glued text no shell runs.
+
+    It must follow word text directly (``--format='...'``, ``x='...'``), and hold
+    no whitespace, separator, redirect, substitution or expansion character.
+    """
+    if start == 0 or command[start - 1] in _AFTER_WORD_CHARS or command[start - 1] in "'\"":
+        return False
+    return not any(char in _RUNNABLE_TEXT_CHARACTERS for char in command[start + 1 : end])
 
 
 # ── Bare dotted tokens (#145, #143) ──────────────────────────────────────────
@@ -2648,6 +2775,7 @@ _MODULE_SHAPED: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _QUOTE_CHARS: Final = "'\"`"
 _TOKEN_PUNCTUATION: Final = ",;:()'\"`"
 _CONTENT_PATH_PRECEDERS: Final = "/\\~$:=@"
+_LITERAL_BRACKETS: Final = "[]{}"
 
 
 _DOTTED_WORD_ANYWHERE: Final = re.compile(r"[A-Za-z0-9_]\.[A-Za-z0-9_]")
@@ -2992,7 +3120,9 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
         and not command[:segment_start].endswith(_COMMAND_SUBSTITUTION_OPENER)
     ):
         return False
-    segment = command[segment_start : end + len(_segment_tail(command, end))]
+    # GitHub #961: the tail is read from the segment's start, never from inside the word,
+    # so a `|` quoted in the program is not taken for the end of the command.
+    segment = command[segment_start : segment_start + len(_segment_tail(command, segment_start))]
     spans = shell_word_spans(segment)
     if not spans or spans[-1][1] != len(segment.rstrip()):
         return False
@@ -3019,10 +3149,7 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     )
     if host is None or host >= target:
         return False
-    if not all(
-        _ASSIGNMENT_WORD.match(word) or word in _JQ_COMPOUND_COMMAND_KEYWORDS
-        for word in words[:host]
-    ):
+    if not _jq_host_prefix_is_placed(words[:host]):
         return False
     args = words[host + 1 :]
     position = target - host - 1
@@ -3036,6 +3163,50 @@ def _occurrence_is_jq_program(command: str, start: int, end: int) -> bool:
     return _jq_filter_index(args) == position
 
 
+def _jq_host_prefix_is_placed(words: list[str]) -> bool:
+    """Whether the words before ``gh``/``jq`` hand it its arguments unchanged.
+
+    Assignments, compound-command keywords and a ``timeout`` whose options this
+    reading knows (GitHub #961). Anything else (another wrapper, an unknown
+    ``timeout`` option, a duration that is not one) leaves the program judged.
+    """
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if _ASSIGNMENT_WORD.match(word) or word in _JQ_COMPOUND_COMMAND_KEYWORDS:
+            index += 1
+        elif word == _TIMEOUT_COMMAND:
+            after = _after_timeout_arguments(words, index + 1)
+            if after is None:
+                return False
+            index = after
+        else:
+            return False
+    return True
+
+
+def _after_timeout_arguments(words: list[str], index: int) -> int | None:
+    """The index after ``timeout``'s options and duration, from ``index``; None if unread."""
+    while index < len(words) and words[index].startswith("-"):
+        word = words[index]
+        if word in _TIMEOUT_VALUE_OPTIONS:
+            index += 2
+        elif word in _TIMEOUT_VALUELESS_OPTIONS or word.startswith(_TIMEOUT_ATTACHED_PREFIXES):
+            index += 1
+        else:
+            return None
+    if index >= len(words) or not _TIMEOUT_DURATION.fullmatch(words[index]):
+        return None
+    return index + 1
+
+
+_TIMEOUT_COMMAND: Final = "timeout"
+_TIMEOUT_VALUE_OPTIONS: Final = frozenset({"-s", "-k", "--signal", "--kill-after"})
+_TIMEOUT_VALUELESS_OPTIONS: Final = frozenset(
+    {"--preserve-status", "--foreground", "-v", "--verbose"}
+)
+_TIMEOUT_ATTACHED_PREFIXES: Final = ("--signal=", "--kill-after=")
+_TIMEOUT_DURATION: Final = re.compile(r"\d+(?:\.\d+)?[smhd]?")
 _JQ_PROGRAM_HOSTS: Final = frozenset({_JQ_COMMAND, _GH_COMMAND})
 #: ``$(`` opens a command substitution whose first word is a command like any other.
 _COMMAND_SUBSTITUTION_OPENER: Final = "$("
@@ -3455,6 +3626,70 @@ def _is_config_extension(part: str) -> bool:
     )
 
 
+# What precedes a string literal that is a path: the opening of a file-open or
+# path-building call (any earlier arguments on the line allowed), a `"./" +`
+# prefix, or a `/` path join. Common call shapes only; obfuscation is not chased.
+_PATH_CALL_NAME: Final = re.compile(
+    r"(?:"
+    r"(?:(?<![\w.])|\b(?:io|gzip|codecs)\.)open"
+    r"|\bos\.(?:Open|OpenFile|ReadFile|WriteFile|Create|Stat|Lstat|Remove|Mkdir)"
+    r"|\bioutil\.(?:ReadFile|WriteFile)|\b(?:Pure(?:Posix|Windows)?)?(?:Posix|Windows)?Path"
+    r"|\b(?:os\.path|posixpath|ntpath|filepath|path)\.[Jj]oin|\bpath\.resolve|\.joinpath"
+    r"|\b(?:read|write|append)File(?:Sync)?|\bcreate(?:Read|Write)Stream"
+    r"|\b(?:exists|stat|lstat|unlink|readdir|mkdir|rm|access)Sync"
+    r"|\bFile(?:InputStream|OutputStream|Reader|Writer)?"
+    r")\s*$"
+)
+# A `"./" +` prefix or a `/` join right before the literal.
+_PATH_JOIN_BEFORE_LITERAL: Final = re.compile(r"(?:[\"'`]\./[\"'`]\s*\+|/)\s*$")
+# A string prefix letter (`f`, `r`, `b`, `u`, two together) between the opener and the quote.
+_STRING_PREFIX: Final = re.compile(r"(?<![\w])[rRbBfFuU]{1,2}$")
+_CLOSERS: Final = frozenset(")]}")
+_OPENERS: Final = frozenset("([{")
+# How far back from a literal the wrapping call is looked for. The walk runs for
+# every literal on every authored line, so an unbounded one is quadratic on a
+# long generated line; a call opened further back than this is not read.
+_CALL_WINDOW: Final = 400
+
+
+def _enclosing_call_head(before: str) -> str | None:
+    """The text before the innermost unclosed ``(`` that contains the end of ``before``.
+
+    None when there is no unclosed bracket, or the innermost one is not a ``(``.
+    """
+    depth = 0
+    for index in range(len(before) - 1, -1, -1):
+        char = before[index]
+        if char in _CLOSERS:
+            depth += 1
+        elif char in _OPENERS:
+            if depth == 0:
+                return before[:index] if char == "(" else None
+            depth -= 1
+    return None
+
+
+def _is_path_call_argument(command: str, token: str) -> bool:
+    """Whether ``token`` is a whole string literal handed to a file-open or path-building call."""
+    for match in re.finditer(re.escape(token), command):
+        start, end = match.span()
+        if (
+            start == 0
+            or not _is_quote(command[start - 1])
+            or command[end : end + 1] != command[start - 1]
+        ):
+            continue
+        line_start = command.rfind("\n", max(0, start - 1 - _CALL_WINDOW), start) + 1
+        before = command[max(line_start, start - 1 - _CALL_WINDOW) : start - 1]
+        before = _STRING_PREFIX.sub("", before)
+        if _PATH_JOIN_BEFORE_LITERAL.search(before) is not None:
+            return True
+        head = _enclosing_call_head(before)
+        if head is not None and _PATH_CALL_NAME.search(head) is not None:
+            return True
+    return False
+
+
 def _is_source_identifier(token: str, pattern: str) -> bool:
     """Whether ``token``, matched by ``pattern`` in authored source, is a dotted identifier.
 
@@ -3727,6 +3962,10 @@ def iter_protected_mentions(
             dots_hidden=dots_hidden,
         )
         core = word.strip(_TOKEN_PUNCTUATION)
+        # The token as an id in source: a table row or list attaches its opening
+        # bracket to the quoted literal, and an id prefix ends in a dot (GitHub #969).
+        literal = core.strip(_LITERAL_BRACKETS)
+        ident = literal.rstrip(".")
         if (
             found is None
             and index is not None
@@ -3766,13 +4005,14 @@ def iter_protected_mentions(
         if (
             found is not None
             and context == "content"
-            and _is_source_identifier(core, found)
+            and _is_source_identifier(ident, found)
+            and not _is_path_call_argument(command, literal)
             and not _names_a_present_file(
-                core, index=present_index, cwds=effective, cwd=cwd, project_root=project_root
+                ident, index=present_index, cwds=effective, cwd=cwd, project_root=project_root
             )
         ):
             if present_index is None and index_unavailable is not None:
-                index_unavailable.append(core)
+                index_unavailable.append(ident)
             return None
         if (
             found is not None
@@ -3816,7 +4056,7 @@ def iter_protected_mentions(
             try:
                 pattern = judge_extglob(word)
             except LinkUnresolvedError as exc:
-                unresolved = unresolved or exc
+                unresolved = _graver_unresolved(unresolved, exc)
                 continue
             if pattern is not None and word not in yielded_tokens:
                 yielded_tokens.add(word)
@@ -3859,7 +4099,7 @@ def iter_protected_mentions(
                     ):
                         pattern = whole
             except LinkUnresolvedError as exc:
-                unresolved = unresolved or exc
+                unresolved = _graver_unresolved(unresolved, exc)
                 pattern = None
             mention_cache[token] = pattern
         if views_only and pattern != PROCESS_VIEW_PATTERN:
@@ -3869,6 +4109,21 @@ def iter_protected_mentions(
             yield (pattern, token)
     if unresolved is not None:
         raise unresolved
+
+
+def _graver_unresolved(
+    held: LinkUnresolvedError | None, new: LinkUnresolvedError
+) -> LinkUnresolvedError:
+    """The unresolved word to raise once the scan ends: the first, unless only a warning.
+
+    GitHub #958: an :class:`UnscannedOnBudgetError` is allowed with an advisory,
+    so a later word the guard denies takes its place rather than being lost.
+    """
+    if held is None or (
+        isinstance(held, UnscannedOnBudgetError) and not isinstance(new, UnscannedOnBudgetError)
+    ):
+        return new
+    return held
 
 
 #: What ends an unquoted shell word outside an extglob group.
@@ -4877,12 +5132,15 @@ def _strict_link_mention(
 ) -> str | None:
     """:func:`find_protected_mention_strict` past the spellings: what each word reaches."""
     unquoted = mask_quoted(command, keep_double=False)
+    expandable = unexpanded_globs_masked(command)
     bases = effective_cwds(command, cwd)
     default_globs = _default_globs_for(command)
     for token, start in tokens:
         check_evaluation_deadline()
         word = unquoted[start : start + len(token)]
-        has_glob_character = any(char in _GLOB_CHARACTERS for char in word)
+        has_glob_character = any(
+            char in _GLOB_CHARACTERS for char in expandable[start : start + len(token)]
+        )
         # Ledger 00474 N720 item 4: an extglob word holds none of `*?[` and still expands.
         globbed = has_glob_character or holds_extglob_opener(word)
         for form in _normalised_token_forms(token):
@@ -6360,6 +6618,14 @@ def _glob_link_mention(
 _SCAN_PAST_CAP: Final[str] = "the project link scan stopped at its directory cap"
 _SCAN_UNCLASSIFIED: Final[str] = "the project link scan met a link whose target cannot be told"
 _SCAN_UNLISTED: Final[str] = "the project link scan met a directory it cannot list"
+#: Why a walk marked itself unscanned without a scan stopping.
+_MOVES_PAST_CAP: Final[str] = "the directories a move could land in passed their cap"
+_CDPATH_UNEXPANDED: Final[str] = "a CDPATH entry is only known to the shell"
+#: The unscanned causes that are only time or size (GitHub #958): the guard warns on them.
+BUDGET_SCAN_STOPS: Final[frozenset[str]] = link_index.BUDGET_STOP_REASONS | {
+    _SCAN_PAST_CAP,
+    _MOVES_PAST_CAP,
+}
 
 
 def scan_project_links(root: str) -> Bounded[LinkScan]:
@@ -6583,6 +6849,9 @@ class CwdSet(tuple[str, ...]):
     link_dirs: tuple[str, ...]
     overflowed: bool
     unscanned: bool
+    #: When every cause of ``unscanned`` is only time or size, the first of them (GitHub
+    #: #958): the guard then warns instead of denying. None otherwise.
+    budget_stop: str | None
     named: LinkNames | None
     #: Words every occurrence of which is a command's name or a ``cd`` operand
     #: (GitHub #406): neither is a path the shell reads, so an unfinished scan
@@ -6606,6 +6875,7 @@ class CwdSet(tuple[str, ...]):
         named: LinkNames | None = None,
         not_read: frozenset[str] = frozenset(),
         moved_only: frozenset[str] = frozenset(),
+        unscanned_causes: Sequence[str] = (),
     ) -> "CwdSet":
         instance = super().__new__(cls, tuple(dict.fromkeys(lexical)))
         instance.not_read = not_read
@@ -6617,6 +6887,10 @@ class CwdSet(tuple[str, ...]):
         instance.named = named
         # A computed move's link scan did not finish (review D2).
         instance.unscanned = unscanned
+        budget_only = bool(unscanned_causes) and all(
+            cause in BUDGET_SCAN_STOPS for cause in unscanned_causes
+        )
+        instance.budget_stop = unscanned_causes[0] if unscanned and budget_only else None
         instance._by_name = {}
         for directory in scanned:
             instance._by_name.setdefault(Path(directory).name, []).append(directory)
@@ -6829,6 +7103,8 @@ class _DirectoryWalk:
         self.cdpath = cdpath
         # A computed move's link scan did not finish: where it lands is not known.
         self.unscanned = False
+        # Why it is unscanned, in order (GitHub #958: only time or size warns).
+        self.unscanned_causes: dict[str, None] = {}
         # What a computed move's scan found: a deeper word may pass through one of them.
         self.scanned: dict[str, None] = {}
         # Past the scan cap: the project's link paths, judged by name (N669/N670).
@@ -6880,12 +7156,18 @@ class _DirectoryWalk:
         if root:
             self._add(os.path.normpath(root))
             scan = scan_project_links(root)
-            self.unscanned = self.unscanned or not scan.complete
+            if not scan.complete:
+                self.mark_unscanned(scan.reason)
             if scan.value.named is not None:
                 self.named = scan.value.named
             for directory in scan.value.directories:
                 self._add(directory, exists=True)
                 self.scanned[directory] = None
+
+    def mark_unscanned(self, why: str) -> None:
+        """Where a later word lands is not known, because of ``why``."""
+        self.unscanned = True
+        self.unscanned_causes[why] = None
 
     def to_toplevel(self) -> None:
         """A move to git's top level: an ancestor of where the command is, each one kept.
@@ -6935,7 +7217,7 @@ class _DirectoryWalk:
         if len(bases) > LINK_DIRECTORY_CAP + 1 or self.named is not None:
             # Plan 00623 item 6: the bases past the slice are not looked at, so
             # where the move lands from them is unknown (a later word denies).
-            self.unscanned = True
+            self.mark_unscanned(_MOVES_PAST_CAP)
         for base in bases[: LINK_DIRECTORY_CAP + 1]:
             matches = expand_directory_glob(base, target)
             if not matches.complete:
@@ -6992,11 +7274,11 @@ class _DirectoryWalk:
             self.indeterminate()
             self.cdpath_moves += 1
             if self.cdpath_moves > LINK_DIRECTORY_CAP:
-                self.unscanned = True
+                self.mark_unscanned(_MOVES_PAST_CAP)
             else:
                 for entry in self.cdpath_entries():
                     if entry is None:
-                        self.unscanned = True
+                        self.mark_unscanned(_CDPATH_UNEXPANDED)
                     elif Path(entry).is_absolute() or here is not None:
                         self._add(os.path.normpath(str(Path(here or "/") / entry / target)))
         if any(char in _GLOB_CHARACTERS for char in target):
@@ -7014,7 +7296,7 @@ class _DirectoryWalk:
         if len(self.existing) > LINK_DIRECTORY_CAP + 1 or self.named is not None:
             # Plan 00623 item 6: the directories past the slice (or judged by name
             # only) are not joined.
-            self.unscanned = True
+            self.mark_unscanned(_MOVES_PAST_CAP)
         for base in list(self.existing)[: LINK_DIRECTORY_CAP + 1]:
             joined = os.path.normpath(str(Path(base) / target))
             if joined not in self.existing and path_is_dir(joined, unreadable_means=True):
@@ -7028,6 +7310,7 @@ class _DirectoryWalk:
             self.directories,
             list(self.existing),
             unscanned=self.unscanned,
+            unscanned_causes=tuple(self.unscanned_causes),
             scanned=tuple(self.scanned),
             named=self.named,
             not_read=frozenset(exempt - self.read),
@@ -8495,9 +8778,11 @@ def _overflow_mention(
         and _may_be_relative_path(token)
         and _unscanned_word_may_reach(token, cwds, patterns)
     ):
-        raise UnscannedWordError(
-            token, "a computed directory change's link scan stopped before it finished"
-        )
+        detail = "a computed directory change's link scan stopped before it finished"
+        if cwds.budget_stop is not None:
+            # GitHub #958: a scan stopped on time or size only is the guard unable to judge.
+            raise UnscannedOnBudgetError(token, detail, cwds.budget_stop)
+        raise UnscannedWordError(token, detail)
     if not cwds.overflowed or not cwds.could_be_link(token):
         return None
     if token in cwds.moved_only:

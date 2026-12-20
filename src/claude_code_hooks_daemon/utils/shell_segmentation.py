@@ -1813,8 +1813,32 @@ def _receiver_is_data_sink(
     if not text_readers_only and _segment_command_word(receiving_stage) == _LOOP_END_WORD:
         return _loop_only_prints_its_input(command[:opener_start], receiving_stage, fds_may_run)
     return _stage_is_inert_sink(
-        receiving_stage, fds_may_run, text_readers_only, prose_sinks, extra_sinks
+        receiving_stage,
+        fds_may_run,
+        text_readers_only,
+        prose_sinks,
+        extra_sinks,
+        message_sink=text_readers_only and _teamchat_is_unshadowed(command),
     )
+
+
+#: A function or alias that could rebind `teamchat`, a substitution that runs it, or a
+#: sourced file (`.` or `source` in command position), which may define either.
+_TEAMCHAT_REBIND_OR_SUBSTITUTION = re.compile(
+    r"\balias\b|\bfunction\b|\bteamchat\s*\(\s*\)|(?:\$\(|`)\s*teamchat\b"
+    r"|(?:^|[;&|(\n])[ \t]*(?:\.|source)[ \t]+\S"
+)
+
+
+def _teamchat_is_unshadowed(command: str) -> bool:
+    """True when nothing in ``command`` rebinds ``teamchat`` or runs its output.
+
+    A quoted-delimiter heredoc body is text bash never reads as shell, so prose
+    there ("function", "alias") is not a rebinding; an unquoted body is still
+    searched because bash expands a ``$(...)`` in it.
+    """
+    shell_text = _blank_bodies(command, _quoted_heredocs(command))
+    return _TEAMCHAT_REBIND_OR_SUBSTITUTION.search(shell_text) is None
 
 
 #: The word that closes a loop; a heredoc after it is the loop's standard input.
@@ -1911,6 +1935,7 @@ def _stage_is_inert_sink(
     text_readers_only: bool = False,
     prose_sinks: bool = False,
     extra_sinks: frozenset[str] = frozenset(),
+    message_sink: bool = False,
 ) -> bool:
     """Does ``stage`` run a :data:`DATA_SINKS` command whose every argument
     only reads the body (Plan 00466 N101 round 10, S1)?
@@ -1938,8 +1963,18 @@ def _stage_is_inert_sink(
     ``prose_sinks`` widens that narrowed answer by two receivers that run
     nothing: a ``gh`` command group reading its stdin as a body, and a text
     reader whose every written file is ``.md``.
+
+    ``message_sink`` (GitHub #970) lets a teamchat message-verb stage count as a
+    text reader. Only the stage that RECEIVES the heredoc may claim it, and only
+    where :func:`_teamchat_is_unshadowed` holds for the whole command.
     """
     word = _segment_command_word(stage)
+    if text_readers_only and word == _TEAMCHAT_COMMAND and _TEAMCHAT_COMMAND not in extra_sinks:
+        # A teamchat message verb posts its stdin; the closed grammar of the
+        # message sink decides, so `teamchat run` and any odd flag keep the body judged.
+        from claude_code_hooks_daemon.utils.message_sink import is_message_sink_stage
+
+        return message_sink and is_message_sink_stage(stage)
     if word == _GH_COMMAND and (prose_sinks or not text_readers_only):
         return _gh_reads_body_as_data(stage, fds_may_run)
     if word is None or (word not in DATA_SINKS and word not in extra_sinks):
@@ -1970,6 +2005,7 @@ def _stage_is_inert_sink(
 
 
 _GH_COMMAND = "gh"
+_TEAMCHAT_COMMAND = "teamchat"
 
 #: The `gh` flags whose value is the human-authored body of a PR, issue or comment.
 _GH_BODY_FLAGS: frozenset[str] = frozenset({"-b", "--body"})

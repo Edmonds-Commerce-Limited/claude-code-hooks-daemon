@@ -457,7 +457,9 @@ HOOKS_DAEMON_UNSAFE_TRACK_REF_BECAUSE="<why this seat needs the rc>" \
 
 `scratch new` prints the path of a fresh entry in the session's own scratch
 directory. The script is downloaded there, never to a fixed path that every
-seat on the machine would share.
+seat on the machine would share. When done, `scratch retire rc-upgrade`
+removes the entry now (own session only; it refuses and says why when the
+entry is not proven to hold no value).
 
 A full sha in `HOOKS_DAEMON_UNSAFE_TRACK_REF` pins an exact build. Session
 start flags the install as unreleased (`vA.B.C+rc-X.Y.Z.<sha>`). Only a seat

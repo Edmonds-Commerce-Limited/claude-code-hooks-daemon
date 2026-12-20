@@ -103,10 +103,12 @@ from claude_code_hooks_daemon.utils.path_exclusion import (
 from claude_code_hooks_daemon.utils.path_predicates import path_is_dir, path_is_file
 from claude_code_hooks_daemon.utils.protected_file_index import ProtectedFileIndex, TreeView
 from claude_code_hooks_daemon.utils.resolution_failure import (
+    IncompleteScanOnBudgetError,
     LinkUnresolvedError,
     ReadRootDeadlineError,
     ResolutionFailedError,
     UncertainReadRootError,
+    UnscannedOnBudgetError,
     UnscannedWordError,
     fail_closed_finding,
     fails_closed,
@@ -342,6 +344,23 @@ _GAVE_UP_CAUSE: Final[str] = (
     "heredoc, `*`, `?` and `[` count as glob characters wherever they appear, code "
     "included: write the program to a file and run the file."
 )
+#: Advisory text for a link-following read whose link walk stopped (GitHub #952).
+_STOPPED_WALK_REASON: Final[str] = (
+    "what lies behind the links below a recursive read's root, because {why} before "
+    "every link was judged (a slow evaluation, or a project too large to walk in time)"
+)
+#: Advisory text for a word read after a move whose link scan stopped on time or size
+#: (GitHub #958): the owner's rule is to warn on what the guard could not judge.
+_UNSCANNED_ON_BUDGET_REASON: Final[str] = (
+    "whether `{word}` reaches a protected file through a link, because it is read after "
+    "a move the guard could not place and {why} (a project too large to scan for links "
+    "in full, or a slow evaluation)"
+)
+_UNSCANNED_READ_ON_BUDGET_REASON: Final[str] = (
+    "where this read reaches through links, because it follows a move the guard could "
+    "not place and {why} (a project too large to scan for links in full, or a slow "
+    "evaluation)"
+)
 _NO_INDEX_REASON: Final[str] = (
     "a recursive search, directory read or wildcard path was not checked, because the "
     "index of protected files is not available yet (the daemon has just started, or the "
@@ -454,9 +473,13 @@ def _token_position(haystack: str, token: str) -> str:
     """``line L, column C`` of ``token``'s first occurrence in ``haystack`` (1-based).
 
     A token the scan decoded (quotes removed, an escape resolved) may not occur
-    as written; that is said instead of a position that would be wrong.
+    as written; that is said instead of a position that would be wrong. A glob
+    token is placed at its first occurrence whose glob characters bash expands,
+    not at a literal one (``$?``, a quoted ``?``) before it (GitHub #938).
     """
-    at = haystack.find(token)
+    at = sfm.unexpanded_globs_masked(haystack).find(token)
+    if at < 0:
+        at = haystack.find(token)
     if at < 0:
         return _UNPLACED_TOKEN
     return _position_at(haystack, at)
@@ -1826,6 +1849,19 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._gave_up_finding_or_advisory(
                     hook_input, "a word after a change of directory could not be placed"
                 )
+            if isinstance(exc, UnscannedOnBudgetError):
+                # GitHub #958, owner's rule: a scan stopped on time or size warns; a
+                # literal protected path, or a recursive read the stop leaves placed
+                # (an absolute root), is still denied first.
+                searched = self._budget_stopped_search_finding(hook_input)
+                if searched is not None:
+                    return searched
+                return self._gave_up_finding_or_advisory(
+                    hook_input,
+                    # The word passes the redactor: no secret-list term enters an advisory.
+                    _UNSCANNED_ON_BUDGET_REASON.format(word=_quoted(exc.token), why=exc.why),
+                    warn_on_doubt=True,
+                )
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNSCANNED_WORD_PATTERN
             )
@@ -1852,6 +1888,21 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 )
             return self._unresolved_link_finding(
                 hook_input, exc.token, pattern=_UNCERTAIN_READ_ROOT_PATTERN
+            )
+        except IncompleteScanOnBudgetError as exc:
+            logger.info("secret_file_guard: a read follows a move whose link scan ran out")
+            if _is_authored_write(hook_input):
+                return self._gave_up_finding_or_advisory(
+                    hook_input, "placing its words raised an error"
+                )
+            # GitHub #958, owner's rule: as for a word, a scan stopped on time or size warns.
+            searched = self._budget_stopped_search_finding(hook_input)
+            if searched is not None:
+                return searched
+            return self._gave_up_finding_or_advisory(
+                hook_input,
+                _UNSCANNED_READ_ON_BUDGET_REASON.format(why=exc.why),
+                warn_on_doubt=True,
             )
         except ResolutionFailedError:
             logger.exception("secret_file_guard: placing the command's words raised")
@@ -1906,6 +1957,50 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
             hook_input, _TOO_SLOW_TOKEN, pattern=_UNCERTAIN_READ_ROOT_PATTERN
         )
 
+    def _budget_stopped_search_finding(
+        self, hook_input: dict[str, Any]
+    ) -> tuple[str, str, str] | None:
+        """A recursive read in a Bash command reaching a protected file despite a budget stop.
+
+        Guard-branch review of GitHub #958: the stop cuts the word scan short, so the
+        recursive-read judgement after it never ran. A root the stop leaves placed
+        (an absolute one) is judged here, and a hit denies. Anything the search
+        cannot settle is left to the budget stop's advisory, which names it.
+        """
+        tool_input = hook_input.get(HookInputField.TOOL_INPUT)
+        command = tool_input.get(_FIELD_COMMAND) if isinstance(tool_input, dict) else None
+        patterns = self._patterns()
+        if hook_input.get(HookInputField.TOOL_NAME) != ToolName.BASH or not isinstance(
+            command, str
+        ):
+            return None
+        if not patterns:
+            return None
+        raw_cwd = hook_input.get(HookInputField.CWD)
+        cwd = raw_cwd if isinstance(raw_cwd, str) else None
+        found: tuple[str, str, str] | None = None
+        try:
+            found = self._search_reach(command, patterns, cwd)
+        except (ResolutionFailedError, TimeoutError) as exc:
+            # The known outcomes of a stopped scan (the same stopped scan, its own deadline,
+            # an unplaceable root): the budget stop's advisory already says what went unjudged.
+            log_and_continue(
+                logger,
+                exc,
+                reason="GitHub #958: the search after a budget stop found no protected read, so the budget stop's advisory follows",
+                level=logging.INFO,
+            )
+        except Exception as exc:
+            # The caller never raises (:meth:`_timed_pattern_and_route`), so a defect here
+            # still leaves the advisory; it is logged loudly because it is not a known outcome.
+            log_and_continue(
+                logger,
+                exc,
+                reason="the search after a budget stop raised unexpectedly; the budget advisory follows",
+                level=logging.WARNING,
+            )
+        return found if found is not None and found[2] in _SEARCH_ROUTES else None
+
     def _literal_finding_or_advisory(
         self, hook_input: dict[str, Any], reason: str
     ) -> tuple[str, str, str] | None:
@@ -1922,6 +2017,14 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                     cwd,
                     deadline=deadline_within(_RECHECK_GRACE_SECONDS),
                 ) or self._brace_spelled_literal(command, cwd)
+            except (UnscannedOnBudgetError, IncompleteScanOnBudgetError) as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="GitHub #958: the re-check met the same budget-stopped scan it stands in for; a real match is yielded before the scan raises, so none was found and the advisory follows",
+                    level=logging.INFO,
+                )
+                literal = None
             except ResolutionFailedError:
                 logger.exception("secret_file_guard: the literal re-check could not place a word")
                 return self._unresolved_finding(hook_input)
@@ -2438,7 +2541,15 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         said, so a command with no search in it still gets the advisory.
         """
         started = time.monotonic()
-        reads = recursive_search.search_reads(command, cwd)
+        try:
+            reads = recursive_search.search_reads(command, cwd)
+        except recursive_search.BudgetStoppedSearchError as budget_stop:
+            # GitHub #958 review: the stopped scan leaves a relative root unplaced, not an
+            # absolute one. A read that still reaches a protected file denies; else warn.
+            budget_hit = self._budget_stopped_reach(budget_stop.reads, patterns)
+            if budget_hit is not None:
+                return budget_hit
+            raise
         searched = time.monotonic() - started
         if not reads:
             if searched > recursive_search.EVALUATION_DEADLINE_SECONDS:
@@ -2453,13 +2564,44 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
         if index is None:
             return (_NOT_JUDGED_PATTERN, _NO_INDEX_REASON, _ADVISORY_ROUTE)
         judging = time.monotonic()
-        reached = recursive_search.protected_reach(reads, index, is_exempt=self._is_encrypted)
+        stopped: list[str] = []
+        reached = recursive_search.protected_reach(
+            reads, index, is_exempt=self._is_encrypted, on_stopped=stopped.append
+        )
         if reached is None:
             # Finding the reads and judging them (not loading the index) share one deadline:
             # a clean verdict reached only after it passed is not trusted.
             elapsed = searched + time.monotonic() - judging
             if elapsed > recursive_search.EVALUATION_DEADLINE_SECONDS:
                 raise TimeoutError(_TOO_SLOW_TOKEN)
+            if stopped:
+                # The guard warns, never fails closed, on what it could not judge (#952).
+                return (
+                    _NOT_JUDGED_PATTERN,
+                    _STOPPED_WALK_REASON.format(why=stopped[0]),
+                    _ADVISORY_ROUTE,
+                )
+            return None
+        route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
+        return (reached.pattern, reached.root, route)
+
+    def _budget_stopped_reach(
+        self, reads: list[recursive_search.Read], patterns: tuple[str, ...]
+    ) -> tuple[str, str, str] | None:
+        """The protected file one of ``reads`` reaches although a link scan stopped, or None.
+
+        None also when there is nothing to judge them against: the caller then
+        gives the budget stop's advisory, which already says what went unjudged.
+        """
+        index = self._index(patterns) if reads else None
+        if index is None:
+            return None
+        # A link walk that stops here is part of the same advisory, not a deny (#952).
+        walk_stops: list[str] = []
+        reached = recursive_search.protected_reach(
+            reads, index, is_exempt=self._is_encrypted, on_stopped=walk_stops.append
+        )
+        if reached is None:
             return None
         route = _SEARCH_LINK_ROUTE if reached.through_link else _SEARCH_ROUTE
         return (reached.pattern, reached.root, route)
