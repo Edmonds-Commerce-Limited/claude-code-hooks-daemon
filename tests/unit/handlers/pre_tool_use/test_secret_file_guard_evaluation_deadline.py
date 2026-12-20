@@ -153,6 +153,7 @@ _CDPATH_CHAINS: list[tuple[Builder, int]] = [
 ]
 
 
+@pytest.mark.perf_sweep
 @pytest.mark.parametrize(
     ("build", "size"), _CDPATH_CHAINS, ids=["prefixed-100", "prefixed-500", "assigned-200"]
 )
