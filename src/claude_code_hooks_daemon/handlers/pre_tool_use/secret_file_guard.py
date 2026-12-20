@@ -95,6 +95,7 @@ from claude_code_hooks_daemon.utils.evaluation_clock import (
     evaluation_deadline,
     evaluation_deadline_passed,
 )
+from claude_code_hooks_daemon.utils.lexical_reach import lexical_reach_from
 from claude_code_hooks_daemon.utils.message_sink import message_sink_view
 from claude_code_hooks_daemon.utils.path_exclusion import (
     handler_excludes_path,
@@ -2030,7 +2031,11 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 return self._unresolved_finding(hook_input)
             except TimeoutError:
                 # A re-check that did not finish cannot clear the command: never an advisory.
+                # The index still answers a known reach with no walk (GitHub #994 review).
                 logger.info("secret_file_guard: the literal re-check ran out of time")
+                reached = self._indexed_reach(command, cwd)
+                if reached is not None:
+                    return reached
                 return (_NOT_JUDGED_PATTERN, reason, _RECHECK_TIMED_OUT_ROUTE)
             except Exception as exc:
                 log_and_continue(
@@ -2042,7 +2047,35 @@ class SecretFileGuardHandler(PreToolUseHandlerBase):
                 literal = None
             if literal is not None:
                 return (literal, literal, "bash")
+            reached = self._indexed_reach(command, cwd)
+            if reached is not None:
+                return reached
         return (_NOT_JUDGED_PATTERN, reason, _ADVISORY_ROUTE)
+
+    def _indexed_reach(self, command: str, cwd: str | None) -> tuple[str, str, str] | None:
+        """A protected file the index places under an operand, with no walk (GitHub #994 review).
+
+        A scan that gave up is a doubt, but a directory, glob or recursive search the
+        in-memory index knows holds a protected file is a known reach, so it is denied,
+        on the search route: its remedy and root line fit a read of a tree.
+        """
+        index = self._index(self._patterns())
+        if index is None:
+            return None
+        try:
+            # As this guard's own search_reads call, which reads no script run's operands.
+            found = lexical_reach_from(
+                command, cwd, index, program_operands=False, is_exempt=self._is_encrypted
+            )
+            return None if found is None else (found.pattern, found.root, _SEARCH_ROUTE)
+        except Exception as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason="the indexed re-check is a second opinion on a scan that already gave up; if it raises, the not-judged advisory is still returned",
+                level=logging.ERROR,
+            )
+            return None
 
     def _brace_spelled_literal(self, command: str, cwd: str | None) -> str | None:
         """A protected name one brace spelling of a word in ``command`` gives, else None.
