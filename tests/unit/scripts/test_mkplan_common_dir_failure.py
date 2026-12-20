@@ -140,8 +140,8 @@ class TestCommonDirLookupFailure:
 
 
 class TestPlainDirectory:
-    def test_non_git_directory_still_falls_back_to_itself(self, tmp_path: Path) -> None:
-        """A directory that is no git checkout is the config root, by explicit choice."""
+    def test_non_git_directory_is_refused_by_the_earlier_check(self, tmp_path: Path) -> None:
+        """A directory that is no git checkout is refused before the common-dir lookup runs."""
         plain = tmp_path / "plain"
         _install_scaffolder(plain)
         (plain / ".claude").mkdir()

@@ -484,8 +484,8 @@ resolve_meta_dir() {
     # the storage differently. The daemon's own readers use the same rule.
     # A failed lookup is never hidden: git's own message stays on stderr. Inside a
     # checkout the failure is fatal, because the fallback would be the worktree's own
-    # config, the very store this lookup exists to avoid. Only a directory that is not
-    # a git checkout at all (the probe below fails too) is its own config root.
+    # config, the very store this lookup exists to avoid. The --git-dir probe is
+    # defensive: callers have already refused a directory outside any checkout.
     local config_root="$1" common_dir
     if common_dir="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)"; then
         if [[ "${common_dir##*/}" == ".git" ]]; then
