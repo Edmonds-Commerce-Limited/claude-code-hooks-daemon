@@ -7417,6 +7417,13 @@ def run_scratch_sweep_apply_step(
     )
     for name in result.empty_sessions:
         print(f"scratch-sweep-apply: removed empty session directory {name}")
+    if result.roots:
+        print(
+            "scratch-sweep-apply: judged "
+            + ", ".join(f"{label} ({count} deleted)" for label, count in result.roots)
+        )
+    for each in result.errors:
+        print(f"scratch-sweep-apply: not swept: {each}", file=sys.stderr)
     return 0
 
 
@@ -7430,34 +7437,12 @@ def _scratch_worktree_reports(sources: "_ScratchSources", scan_cache: Any = None
     """
     import dataclasses
 
-    from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
-    from claude_code_hooks_daemon.utils.git_repo import parse_worktree_porcelain, run_git
+    from claude_code_hooks_daemon.core.scratch_apply import linked_worktree_scratch_roots
 
-    if not (sources.repo / ".git").is_dir():
-        return []
-    listing = run_git(sources.repo, "worktree", "list", "--porcelain")
-    if listing.returncode != 0:
-        logger.warning("scratch-sweep: git worktree list failed: %s", listing.stderr.strip())
-        return []
-    reports: list[Any] = []
-    for record in parse_worktree_porcelain(listing.stdout):
-        checkout = record.path
-        root = checkout / "untracked" / "scratch"
-        if record.prunable or checkout.resolve() == sources.repo.resolve():
-            continue
-        if root.is_symlink() or not root.is_dir():
-            continue
-        sweep_root = resolve_sweep_root(
-            root,
-            project_root=checkout,
-            config=sources.config.scratch,
-            reference_roots=tuple(sources.config.reference_repos.roots),
-        )
-        if sweep_root.refusal:
-            logger.info("scratch-sweep: %s not swept: %s", root, sweep_root.refusal)
-            continue
-        reports.append(dataclasses.replace(sources, repo=checkout).classify(sweep_root, scan_cache))
-    return reports
+    return [
+        dataclasses.replace(sources, repo=checkout).classify(sweep_root, scan_cache)
+        for checkout, sweep_root in linked_worktree_scratch_roots(sources.repo, sources.config)
+    ]
 
 
 #: The one running ``scratch-inventory-refresh`` child, if any (single-flight guard).
