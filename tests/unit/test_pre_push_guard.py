@@ -382,6 +382,7 @@ class TestRealPush:
         result = _push(project)
         assert result.returncode != 0
         assert "branches.mode: single-branch" in result.stderr
+        assert "the owner can set" in result.stderr
 
     def test_merge_push_is_allowed(self, project: Path) -> None:
         install_pre_push_hook(project)

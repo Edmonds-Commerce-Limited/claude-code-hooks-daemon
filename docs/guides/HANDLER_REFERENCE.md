@@ -1245,6 +1245,8 @@ handlers:
 
 **No escape hatch.** `allow_direct_commits` re-enables direct commits only; squash, rebase merges and fast-forward landings stay blocked.
 
+**A repository that never uses pull requests** is what `branches.mode: single-branch` is for: it lets direct pushes to the default branch through and declares there are no feature branches. `allow_direct_commits` is the narrower switch. Either is the owner's decision.
+
 **Always allowed:** `git merge --no-ff`, `gh pr merge --merge`, `git rebase` and `git cherry-pick` on your own topic branch, `--ff-only` on any other branch, and syncing the default branch with its own remote copy (`git pull --ff-only`, `git merge --ff-only origin/main`).
 
 **Not covered:** a squash or rebase merge performed through the GitHub web UI. The daemon sees tool calls, not browser clicks, which is why `forge_settings_advisor` checks the settings themselves.

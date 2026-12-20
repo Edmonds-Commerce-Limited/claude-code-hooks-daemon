@@ -289,8 +289,8 @@ _RULE_DEFINITIONS: tuple[tuple[str, str, str, str, str], ...] = (
         RuleID.GIT_PUSH_NON_MERGE_DEFAULT,
         "a `git push` adding non-merge commits to the default branch",
         "Code and config reach the default branch only by merge commit",
-        "Push a branch and land it with gh pr merge --merge; a repository that never "
-        "uses pull requests is set to branches.mode: single-branch (the owner's choice)",
+        "Push a branch and land it with gh pr merge --merge; for a repository that never "
+        "uses pull requests the owner can set branches.mode: single-branch",
         _PUSH_VERBOSE,
     ),
     (
