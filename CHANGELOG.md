@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.80.11] - 2026-12-20
+
+_Patch release: the quarantine and secret-file guards stop refusing ordinary commands on a loaded host or a large tree. A scan stopped by its time or size limit, or by a directory removed while it was listed, warns rather than denies, while a reach the in-memory index already answers is still denied and the re-check never denies what the full evaluation allows. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._
+
+### Changed
+
+- `quarantine_artefact_read_guard` and `secret_file_guard`: a scan stopped by its evaluation deadline, its directory cap or a link walk's budget is a doubt, so the command is judged on the protected paths its text names and is allowed with an advisory when it names none (owner rule 41) (Addresses #994).
+- With no link index available, the guards walk the project for links rather than warning outright (Addresses #994).
+
+### Security
+
+- After a budget stop, both guards still deny a read operand the in-memory index places on a protected file with no walk: a file or glob a reader names, a directory a recursive search or tree copy reads, and in the quarantine guard a script run's operands (#911). Before this release the secret guard's deadline route checked literal names only, so `grep -r` over a directory holding a protected file was allowed with an advisory on a loaded host. A differential test pins that this re-check never denies what each guard's full evaluation allows (Addresses #994).
+
+### Fixed
+
+- A directory removed while the link index or the secret guard's link scan listed it no longer marks the tree unlisted, which had denied unrelated commands with "project too large to scan for links in full" (Addresses #994).
+- The quarantine guard no longer denies script runs, binaries and upgrade commands whose words a deadline-stopped scan could not place (Addresses #994).
+
 ## [3.80.10] - 2026-12-20
 
 _Patch release: the secret guard stops refusing harmless reads it could not fully judge (a budget-stopped or unknown read now warns, and a read reached through a link is named as one), `scratch retire` lets a session remove its own finished scratch, `delete-branch` accepts a branch's own live remote copy at its tip, a failed relay step makes provision exit non-zero, the quarantine guard stops denying script runs over a shell variable (a v3.80.9 regression), and several guards stop misreading quoted text, `gh api` reads and `make -C` clusters. No breaking changes; no config keys added, removed or renamed; no handlers removed or renamed._
