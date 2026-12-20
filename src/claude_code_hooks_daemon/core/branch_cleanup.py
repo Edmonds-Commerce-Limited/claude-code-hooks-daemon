@@ -2103,7 +2103,8 @@ def _spared(config: BranchesConfig, records: Mapping[str, BranchRecord]) -> dict
     return spared
 
 
-_LOCAL_HEADS_FORMAT: Final = "%(refname:short)%00%(objectname)%00%(upstream)"
+#: ``lstrip=2``, not ``short``: a tag of the same name makes ``short`` print ``heads/<name>``.
+_LOCAL_HEADS_FORMAT: Final = "%(refname:lstrip=2)%00%(objectname)%00%(upstream)"
 
 
 def _unpushed_local_work(repo: Path, remote: str, remote_tips: Mapping[str, str]) -> dict[str, str]:
@@ -2141,6 +2142,8 @@ def _unpushed_local_work(repo: Path, remote: str, remote_tips: Mapping[str, str]
     in_use: dict[str, str] = {}
     for name, holders in locals_of.items():
         for local, sha in holders:
+            if sha == remote_tips[name]:
+                continue  # level with the remote: nothing unpushed, and no git call
             ahead = run_git(
                 repo,
                 "rev-list",

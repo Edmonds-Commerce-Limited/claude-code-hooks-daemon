@@ -16,7 +16,11 @@ from pathlib import Path
 import pytest
 
 from claude_code_hooks_daemon.config.models import BranchesConfig, BranchMergedConfig
-from claude_code_hooks_daemon.core.branch_cleanup import CleanupReport, clean_sweep
+from claude_code_hooks_daemon.core.branch_cleanup import (
+    CleanupReport,
+    _unpushed_local_work,
+    clean_sweep,
+)
 from tests.conftest import HERMETIC_GIT_EMAIL
 from tests.support.git_fixtures import git_setup_timeout
 
@@ -107,6 +111,26 @@ class TestASeededRemoteWithUnpushedLocalWorkIsKept:
             and "`work-for-seedy` holds commits not yet pushed" in line
             for line in report.skipped
         )
+
+
+class TestTheCheckItself:
+    """``_unpushed_local_work`` on its own, so it does not rely on the inventory's state."""
+
+    def test_a_tag_of_the_same_name_does_not_hide_the_local(self, repo: Path) -> None:
+        # `%(refname:short)` prints `heads/seedx` once a tag `seedx` exists.
+        _seed_at_main(repo, "seedx")
+        tip = _git(repo, "rev-parse", "refs/remotes/origin/seedx")
+        _git(repo, "switch", "-q", "-c", "seedx", "--no-track", "origin/seedx")
+        _commit(repo, "seedx")
+        _git(repo, "switch", "-q", "main")
+        _git(repo, "update-ref", "refs/tags/seedx", "main")
+        assert set(_unpushed_local_work(repo, "origin", {"seedx": tip})) == {"seedx"}
+
+    def test_a_level_local_is_not_in_use(self, repo: Path) -> None:
+        _seed_at_main(repo, "level")
+        tip = _git(repo, "rev-parse", "refs/remotes/origin/level")
+        _git(repo, "branch", "-q", "--track", "level", "origin/level")
+        assert _unpushed_local_work(repo, "origin", {"level": tip}) == {}
 
 
 class TestAMergedRemoteWithNothingUnpushedIsStillCleaned:
