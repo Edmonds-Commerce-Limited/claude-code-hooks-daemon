@@ -61,6 +61,15 @@ _STRING_RUNNERS = frozenset(
 )
 _HERE_STRING = "<<<"
 _PIPE = "|"
+#: Where a statement ends, so each `<<<` is read against its own receiving command.
+_STATEMENT_BREAK = re.compile(r"[;&|\n(){}]")
+#: A leading `NAME=value` word sets a variable for the command; it is not the command.
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+#: Programs that run another program given as their arguments, so a here-string they
+#: receive reaches whatever that is.
+_WRAPPERS = frozenset(
+    {"env", "exec", "command", "builtin", "nice", "nohup", "timeout", "stdbuf", "time", "xargs"}
+)
 #: Privilege wrappers whose leading `-x` option words are skipped to reach the program.
 _ELEVATORS = frozenset({"sudo", "doas"})
 _OPTION_PREFIX = "-"
@@ -70,6 +79,8 @@ _PATH_SEPARATOR = "/"
 _SHELL_NAME_START = re.compile(r"(?:ba|z|da|k|fi)?sh\b")
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
+#: What an extended `--json` list must end up carrying: the body and the comments.
+_REQUIRED_FIELDS = ("body", _COMMENTS_FIELD)
 #: Fields a suggested `--json` request carries, per noun. `--comments` alone prints ONLY
 #: the comments when stdout is not a TTY (the body is dropped), so the suggestion asks
 #: for the body and the comments together. `state` (and a PR's `author`) is cheap context
@@ -131,7 +142,7 @@ def feeds_a_shell(command: str) -> bool:
     leading option words; it names a shell when the word, or a component of its path,
     starts with a shell name. One pass over the words, so the time is linear.
     """
-    if _HERE_STRING in command:
+    if _HERE_STRING in command and _here_string_feeds_a_shell(command):
         return True
     for piece in command.split(_PIPE)[1:]:
         words = piece.split()
@@ -143,6 +154,36 @@ def feeds_a_shell(command: str) -> bool:
         if at < len(words) and any(
             _SHELL_NAME_START.match(part) for part in words[at].split(_PATH_SEPARATOR)
         ):
+            return True
+    return False
+
+
+def _here_string_feeds_a_shell(command: str) -> bool:
+    """Whether a `<<<` in ``command`` hands its text to a shell or another code runner.
+
+    A here-string is data for the command that receives it (#1013): `teamchat reply x
+    <<< '...'` runs nothing it carries, while `bash <<< '...'` runs all of it. The
+    receiver is the first word of the statement before the `<<<`, past variable
+    assignments and a `sudo`/`doas` with its options. A statement with no word before its
+    `<<<`, or whose receiver is a wrapper that runs another program, counts as feeding a
+    shell: reading too much as code only costs a false positive. One pass, linear.
+    """
+    for statement in _STATEMENT_BREAK.split(command):
+        at = statement.find(_HERE_STRING)
+        if at < 0:
+            continue
+        words = statement[:at].split()
+        index = 0
+        while index < len(words) and _ASSIGNMENT.match(words[index]):
+            index += 1
+        if index < len(words) and words[index] in _ELEVATORS:
+            index += 1
+            while index < len(words) and words[index].startswith(_OPTION_PREFIX):
+                index += 1
+        if index >= len(words):
+            return True
+        program = words[index].rsplit(_PATH_SEPARATOR, 1)[-1]
+        if program in _SHELL_NAMES or program in _STRING_RUNNERS or program in _WRAPPERS:
             return True
     return False
 
@@ -222,6 +263,12 @@ def suggest_with_comments(command: str, view: str, noun: str) -> str:
     return fixed.strip()
 
 
+def _missing_fields(fields: str) -> str:
+    """The `,body,comments` suffix a `--json` list lacks: the guard asks for both (#1013)."""
+    present = set(fields.split(","))
+    return "".join(f",{field}" for field in _REQUIRED_FIELDS if field not in present)
+
+
 def _with_comments(view: str, noun: str) -> str:
     spans = shell_word_spans(view)
     for index, (start, end) in enumerate(spans):
@@ -229,10 +276,12 @@ def _with_comments(view: str, noun: str) -> str:
         if word is None:
             continue
         if word.startswith(_JSON_FLAG + "="):
-            return view[:end] + ",comments" + view[end:]
+            added = _missing_fields(word[len(_JSON_FLAG) + 1 :])
+            return view[:end] + added + view[end:]
         if word == _JSON_FLAG:
             if index + 1 < len(spans):
-                value_end = spans[index + 1][1]
-                return view[:value_end] + ",comments" + view[value_end:]
+                value_start, value_end = spans[index + 1]
+                value = resolve_shell_word(view[value_start:value_end]) or ""
+                return view[:value_end] + _missing_fields(value) + view[value_end:]
             return f"{view} {_SUGGESTED_JSON_FIELDS[noun]}"
     return f"{view} {_JSON_FLAG} {_SUGGESTED_JSON_FIELDS[noun]}"
