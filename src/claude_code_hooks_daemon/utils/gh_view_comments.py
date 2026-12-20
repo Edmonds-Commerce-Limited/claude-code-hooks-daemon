@@ -18,6 +18,7 @@ import re
 
 from claude_code_hooks_daemon.utils.command_position import command_position_code_segments
 from claude_code_hooks_daemon.utils.shell_segmentation import (
+    mask_quoted,
     peel_command_wrappers,
     resolve_shell_word,
     shell_word_spans,
@@ -69,10 +70,11 @@ _PIPE = "|"
 _STATEMENT_BREAK = re.compile(r"[;&|\n(){}]")
 #: A leading `NAME=value` word sets a variable for the command; it is not the command.
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-#: Receivers that consume a here-string as DATA and never run it (#1013). Any other
-#: receiver counts as running it: the programs that execute stdin cannot be listed
-#: (`source /dev/stdin`, `bash5.2`, `setsid bash`, `busybox sh`, ...), so a wrong
-#: "code" costs only a false positive, where a wrong "data" would cost the guard.
+#: Programs that consume their stdin as DATA and never run it, whether it arrives by a
+#: here-string (#1013) or a pipe (#974). Any other program counts as running it: the
+#: programs that execute stdin cannot be listed (`source /dev/stdin`, `bash5.2`,
+#: `setsid bash`, `busybox sh`, `time sh`, ...), so a wrong "code" costs only a false
+#: positive, where a wrong "data" would cost the guard.
 _DATA_RECEIVERS = frozenset(
     {
         "teamchat",
@@ -102,13 +104,11 @@ _DATA_RECEIVERS = frozenset(
 # Not data receivers, though they look it: `git` and `gh` run a shell alias (`git -c
 # alias.r=!sh r`, `gh alias set --shell`) with stdin inherited, and `sort` spills
 # through `--compress-program`. A wrong "code" here is only a false positive.
-#: Privilege wrappers whose leading `-x` option words are skipped to reach the program.
-_ELEVATORS = frozenset({"sudo", "doas"})
-_OPTION_PREFIX = "-"
 _PATH_SEPARATOR = "/"
-#: A shell name at the start of a word or of a path component: `bash`, `sh;`, `/bin/zsh`.
-#: No repetition, so matching is linear in the word.
-_SHELL_NAME_START = re.compile(r"(?:ba|z|da|k|fi)?sh\b")
+#: After a `|`, these make it part of another operator rather than a pipe: `||` and the
+#: clobbering redirect `>|`. `|&` is a pipe (stdout and stderr), so `&` starts its stage.
+_REDIRECT_BEFORE_PIPE = ">"
+_PIPE_STDERR_TOO = "&"
 _JSON_FLAG = "--json"
 _COMMENTS_FIELD = "comments"
 #: What an extended `--json` list must end up carrying: the body and the comments.
@@ -170,21 +170,40 @@ def feeds_a_shell(command: str) -> bool:
     """Whether ``command`` feeds text to a shell on stdin (`... | bash`) or by a here-string.
 
     Such a command runs a quoted `gh ...` it carries, so no quoted mention in it is read
-    as text. After each `|` the program is the first word past the stage's `NAME=value`
-    words and its command wrappers (`sudo -u root`, `env`, `nice`, `timeout 5`, ...,
-    read with each wrapper's own flag grammar, #974); it names a shell when the word, or
-    a component of its path, starts with a shell name.
+    as text. Each pipe stage is data only when the program it reaches, past its
+    `NAME=value` words and command wrappers, is a known data reader
+    (:func:`_runs_its_input`); any other stage counts as running its input (#974). Only
+    an unquoted `|` starts a stage, and `||` and `>|` start none. One pass, linear.
     """
     if _HERE_STRING in command and _here_string_feeds_a_shell(command):
         return True
-    for piece in command.split(_PIPE)[1:]:
-        words = piece.split()
-        at = _wrapped_program_index(words)
-        if at < len(words) and any(
-            _SHELL_NAME_START.match(part) for part in words[at].split(_PATH_SEPARATOR)
-        ):
+    masked = mask_quoted(command, keep_double=False)
+    cuts = [at for at, char in enumerate(masked) if char == _PIPE]
+    for index, cut in enumerate(cuts):
+        before = masked[cut - 1] if cut > 0 else ""
+        after = masked[cut + 1] if cut + 1 < len(masked) else ""
+        if _PIPE in (before, after) or before == _REDIRECT_BEFORE_PIPE:
+            continue
+        end = cuts[index + 1] if index + 1 < len(cuts) else len(command)
+        stage = command[cut + 1 : end].removeprefix(_PIPE_STDERR_TOO)
+        if _runs_its_input(stage.split()):
             return True
     return False
+
+
+def _runs_its_input(words: list[str]) -> bool:
+    """Whether a command given as ``words`` may run what it reads on stdin.
+
+    The program is the first word past its assignments and wrappers
+    (:func:`_wrapped_program_index`). It reads stdin as data only when, quotes removed
+    and path dropped, it is on :data:`_DATA_RECEIVERS`; anything else, and a wrapper
+    that wraps nothing, counts as running it.
+    """
+    at = _wrapped_program_index(words)
+    if at >= len(words):
+        return True
+    program = resolve_shell_word(words[at])
+    return program is None or program.rsplit(_PATH_SEPARATOR, 1)[-1] not in _DATA_RECEIVERS
 
 
 def _wrapped_program_index(words: list[str]) -> int:
@@ -212,28 +231,14 @@ def _here_string_feeds_a_shell(command: str) -> bool:
 
     A here-string is data for the command that receives it (#1013): `teamchat reply x
     <<< '...'` runs nothing it carries, while `bash <<< '...'` runs all of it. The
-    receiver is the first word of the statement before the `<<<`, past variable
-    assignments and a `sudo`/`doas` with its option words. Only a receiver on the short
-    list of commands that read stdin as data (:data:`_DATA_RECEIVERS`) reads it as data;
-    any other receiver, or no word before the `<<<`, counts as feeding a shell, since
-    reading too much as code only costs a false positive. One pass, linear.
+    receiver is the statement before the `<<<`, read as a pipe stage is
+    (:func:`_runs_its_input`): past assignments and wrappers, only a listed data reader
+    reads it as data; any other receiver, or no word before the `<<<`, counts as
+    feeding a shell, since reading too much as code only costs a false positive.
     """
     for statement in _STATEMENT_BREAK.split(command):
         at = statement.find(_HERE_STRING)
-        if at < 0:
-            continue
-        words = statement[:at].split()
-        index = 0
-        while index < len(words) and _ASSIGNMENT.match(words[index]):
-            index += 1
-        if index < len(words) and words[index] in _ELEVATORS:
-            index += 1
-            while index < len(words) and words[index].startswith(_OPTION_PREFIX):
-                index += 1
-        if index >= len(words):
-            return True
-        program = words[index].rsplit(_PATH_SEPARATOR, 1)[-1]
-        if program not in _DATA_RECEIVERS:
+        if at >= 0 and _runs_its_input(statement[:at].split()):
             return True
     return False
 
