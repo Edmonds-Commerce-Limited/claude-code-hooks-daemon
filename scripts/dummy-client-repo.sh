@@ -307,14 +307,23 @@ cmd_create() {
     step "Running the PRODUCTION installer (scripts/install_version.sh)"
     # CI=true short-circuits ensure_venv into a no-op that yields an empty
     # capture and aborts the install; drop it so the real venv-bootstrap path
-    # runs. NO_COLOR keeps installer output parseable.
+    # runs. NO_COLOR keeps installer output parseable. Exit 4 is an install that
+    # completed with the relay binary not provisioned (GitHub #977): an
+    # unreleased tree has no published relay asset, and hooks then run on the
+    # bash transport, which this dummy repo is fine with.
+    local install_rc=0
     (
         cd "$DUMMY_ROOT"
         unset CI
         unset HOOKS_DAEMON_SKIP_VENV_BOOTSTRAP
         NO_COLOR=1 HOSTNAME="$DUMMY_HOSTNAME" \
             bash "$INSTALL_VERSION_SH" "$DUMMY_ROOT" "$DUMMY_DAEMON_DIR"
-    ) || fail "install_version.sh failed — the dummy client repo is NOT usable"
+    ) || install_rc=$?
+    if [ "$install_rc" -eq 4 ]; then
+        info "install_version.sh exited 4: installed, relay binary not provisioned (hooks use the bash transport)"
+    elif [ "$install_rc" -ne 0 ]; then
+        fail "install_version.sh failed (exit $install_rc) — the dummy client repo is NOT usable"
+    fi
 
     step "Verifying the install produced a client-mode layout"
     local py
