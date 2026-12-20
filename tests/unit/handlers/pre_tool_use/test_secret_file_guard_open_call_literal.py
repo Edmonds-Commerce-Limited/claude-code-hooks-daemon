@@ -102,6 +102,24 @@ class TestPathCallAnchoring:
         assert _edit(project, name, text) == Decision.DENY
 
 
+class TestTheCallSearchIsBounded:
+    """The walk back to the wrapping call reads a bounded window, so it stays linear.
+
+    It runs for every literal on every authored line: an unbounded walk made a
+    long generated line (thousands of literals in one call) take seconds.
+    """
+
+    def test_a_call_opened_beyond_the_window_is_not_read(self, project: Project) -> None:
+        filler = ", ".join(["x"] * 400)
+        text = f'f = open({filler}, "app.{_PLURAL}.local")\n'
+        assert _edit(project, "rules.py", text) == Decision.ALLOW
+
+    def test_a_call_opened_inside_the_window_still_denies(self, project: Project) -> None:
+        filler = ", ".join(["x"] * 20)
+        text = f'f = open({filler}, "app.{_PLURAL}.local")\n'
+        assert _edit(project, "rules.py", text) == Decision.DENY
+
+
 class TestTrailingDotIdentifierPrefix:
     @pytest.mark.parametrize(("name", "text"), PREFIX_ALLOWED)
     def test_prefix_ending_in_a_dot_is_an_identifier(

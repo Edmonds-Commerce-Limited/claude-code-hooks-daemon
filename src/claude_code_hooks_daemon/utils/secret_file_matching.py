@@ -3476,6 +3476,10 @@ _PATH_JOIN_BEFORE_LITERAL: Final = re.compile(r"(?:[\"'`]\./[\"'`]\s*\+|/)\s*$")
 _STRING_PREFIX: Final = re.compile(r"(?<![\w])[rRbBfFuU]{1,2}$")
 _CLOSERS: Final = frozenset(")]}")
 _OPENERS: Final = frozenset("([{")
+# How far back from a literal the wrapping call is looked for. The walk runs for
+# every literal on every authored line, so an unbounded one is quadratic on a
+# long generated line; a call opened further back than this is not read.
+_CALL_WINDOW: Final = 400
 
 
 def _enclosing_call_head(before: str) -> str | None:
@@ -3505,8 +3509,8 @@ def _is_path_call_argument(command: str, token: str) -> bool:
             or command[end : end + 1] != command[start - 1]
         ):
             continue
-        line_start = command.rfind("\n", 0, start) + 1
-        before = command[line_start : start - 1]
+        line_start = command.rfind("\n", max(0, start - 1 - _CALL_WINDOW), start) + 1
+        before = command[max(line_start, start - 1 - _CALL_WINDOW) : start - 1]
         before = _STRING_PREFIX.sub("", before)
         if _PATH_JOIN_BEFORE_LITERAL.search(before) is not None:
             return True
