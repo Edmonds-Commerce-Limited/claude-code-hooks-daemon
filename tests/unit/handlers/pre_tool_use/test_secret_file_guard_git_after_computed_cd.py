@@ -25,6 +25,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.link_scan_stops import stop_on_unlisted
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -198,8 +199,39 @@ def test_a_git_command_that_may_print_a_diff_is_a_reader_while_the_scan_is_unfin
         recursive_search.search_reads(command, str(unscanned.root))
 
 
-@pytest.mark.parametrize("command", READERS)
-def test_a_possible_reader_is_still_denied_while_the_scan_is_unfinished(
+@pytest.mark.parametrize("command", [c for c in READERS if _PROTECTED in c])
+def test_a_reader_naming_a_protected_file_is_denied_while_the_scan_is_stopped_on_its_cap(
     unscanned: Project, command: str
 ) -> None:
+    """The literal re-check denies a protected name whatever stopped the scan."""
     assert _decision(unscanned, command) is Decision.DENY
+
+
+@pytest.mark.parametrize("command", [c for c in READERS if _PROTECTED not in c])
+def test_a_possible_reader_is_warned_about_while_the_scan_is_stopped_on_its_cap(
+    unscanned: Project, command: str
+) -> None:
+    """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to warning".
+
+    A scan that stopped on its cap is a budget stop: the guard could not judge the
+    reader, so it is allowed with an advisory saying why.
+    """
+    handler = SecretFileGuardHandler()
+    hook_input: dict[str, Any] = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(unscanned.root),
+    }
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    assert result.decision is Decision.ALLOW
+    assert "could not place" in " ".join(result.context or [])
+
+
+@pytest.mark.parametrize("command", READERS)
+def test_a_possible_reader_is_still_denied_while_a_directory_cannot_be_listed(
+    project: Project, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """A stop that is not time or size still denies (a follow-up issue tracks it)."""
+    stop_on_unlisted(monkeypatch)
+    assert _decision(project, command) is Decision.DENY

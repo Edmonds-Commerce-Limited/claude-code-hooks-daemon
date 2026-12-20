@@ -1,16 +1,23 @@
-"""After a computed cd whose link scan stopped, only a word that could reach a protected file is denied.
+"""After a computed cd whose link scan stopped, only a word that could reach a protected file is suspect.
 
 GitHub #607: past `LINK_SCAN_DIRECTORY_CAP` every later word (numbers and
 plain names included) was denied, so the standard `SCRIPT_DIR` line and a
 grep pattern holding `cd ` were refused with no protected path in sight.
 A word that could still reach one (a path, a protected name, a glob, a known
-link) stays denied.
+link) stays suspect.
+
+GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+warning". When the scan stopped on its cap (the ``built`` and ``cold``
+projects, budget stops) a suspect word is allowed with an advisory naming it;
+a literal protected name is still denied by the literal re-check. When the scan
+stopped on a directory it cannot list (``unlisted``), a suspect word is denied.
 
 Synthetic fixtures only; protected names are assembled so this file never spells one.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +26,7 @@ from unittest.mock import patch
 
 import pytest
 from tests.indexed_project import index_project
+from tests.link_scan_stops import stop_on_unlisted
 
 from claude_code_hooks_daemon.core import Decision
 from claude_code_hooks_daemon.handlers.pre_tool_use import secret_file_guard as guard_module
@@ -27,6 +35,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.secret_file_guard import (
 )
 from claude_code_hooks_daemon.utils import link_index, path_exclusion, protected_file_index
 from claude_code_hooks_daemon.utils import secret_file_matching as sfm
+from claude_code_hooks_daemon.utils.resolution_failure import (
+    IncompleteScanError,
+    ReadRootDeadlineError,
+    ResolutionFailedError,
+    UncertainReadRootError,
+)
 
 _PROTECTED = "id_" + "rsa"
 _SECRET_NAMED = "app.sec" + "ret"
@@ -38,6 +52,8 @@ SCRIPT_DIR_LINE = 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
 class Project:
     root: Path
     built: bool
+    #: The scan stopped on something other than time or size: a suspect word is denied.
+    unlisted: bool = False
 
 
 #: The patched caps; the fixture holds more directory links than both.
@@ -45,11 +61,12 @@ _CAP = 2
 _DIRECTORY_LINKS = 5
 
 
-@pytest.fixture(params=["built", "cold"])
+@pytest.fixture(params=["built", "cold", "unlisted"])
 def project(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Project]:
-    """A project whose link scan cannot finish: past the directory-link bound, or not yet indexed."""
+    """A project whose link scan cannot finish: past the directory-link bound, not yet
+    indexed, or (``unlisted``) not indexed and meeting a directory it cannot list."""
     root = tmp_path.resolve() / "proj"
     (root / "scripts").mkdir(parents=True)
     (root / "sub").mkdir()
@@ -63,6 +80,8 @@ def project(
     monkeypatch.setattr(sfm, "INDEXED_DIRECTORY_LINK_CAP", _CAP)
     if request.param == "cold":
         monkeypatch.setattr(sfm, "_scan_from_index", lambda _root: None)
+    if request.param == "unlisted":
+        stop_on_unlisted(monkeypatch)
     monkeypatch.chdir("/")
     protected_file_index.reset_index_cache()
     link_index.reset_link_indexes()
@@ -74,7 +93,9 @@ def project(
         index_project(root, SecretFileGuardHandler()._patterns())
         link_index.prewarm(str(root))
         link_index.wait_for_link_index(60.0)
-        yield Project(root=root, built=request.param == "built")
+        yield Project(
+            root=root, built=request.param == "built", unlisted=request.param == "unlisted"
+        )
     link_index.reset_link_indexes()
     protected_file_index.reset_index_cache()
 
@@ -117,6 +138,28 @@ def _bash_denied(project: Project, command: str) -> bool:
     return _decide(project, {"command": command}, "Bash")
 
 
+def _bash_advisory(project: Project, command: str) -> str:
+    """The advisory on an ALLOWED Bash command, or "" when there is none."""
+    hook_input: dict[str, Any] = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(project.root),
+    }
+    handler = SecretFileGuardHandler()
+    if not handler.matches(hook_input):
+        return ""
+    result = handler.handle(hook_input)
+    assert result.decision is Decision.ALLOW, result.reason
+    return " ".join(result.context or [])
+
+
+def _suspect_word_verdict(project: Project, command: str) -> str:
+    """Denied ("deny") on an unlisted directory; else allowed with an advisory ("warn")."""
+    if _bash_denied(project, command):
+        return "deny"
+    return "warn" if "could not place" in _bash_advisory(project, command) else "allow"
+
+
 def test_the_scan_really_stops_in_this_project(project: Project) -> None:
     """The precondition of every test here: a computed cd leaves the walk unscanned."""
     assert sfm.effective_cwds('cd "$dir"', str(project.root)).unscanned
@@ -153,45 +196,77 @@ def test_issue_607_symptom_2_a_quoted_cd_in_a_grep_pattern_is_no_move(project: P
 def test_plain_words_after_a_computed_cd_are_allowed_once_every_link_is_named(
     project: Project, line: str
 ) -> None:
-    """Before the index is built a link may be called anything, so the cold project still denies."""
-    assert _bash_denied(project, f'cd "$dir" && {line}') is not project.built
+    """Before the index is built a link may be called anything, so the cold project still
+    suspects every word: it warns on a budget stop and denies on an unlisted directory."""
+    expected = "allow" if project.built else ("deny" if project.unlisted else "warn")
+    assert _suspect_word_verdict(project, f'cd "$dir" && {line}') == expected
+
+
+@pytest.mark.parametrize(
+    "line",
+    [f"cat {_PROTECTED}", f"cat {_SECRET_NAMED}", "cat *"],
+    ids=["protected-name", "protected-glob-name", "star"],
+)
+def test_a_literal_protected_read_after_a_computed_cd_is_denied(
+    project: Project, line: str
+) -> None:
+    """The literal re-check still denies a protected name or a glob reaching one, whatever stopped the scan."""
+    assert _bash_denied(project, f'cd "$dir" && {line}')
 
 
 @pytest.mark.parametrize(
     "line",
     [
-        f"cat {_PROTECTED}",
-        f"cat {_SECRET_NAMED}",
         "cat sub/notes",
         "cat ./notes",
         "cat ../notes",
         "cat ..",
-        "cat *",
         "cat no?es",
         "cat {a,b}",
         f"cat {_PROTECTED.upper()}",
         "cat up",
         "grep -r x w0",
+        "grep -rn TODO src",
     ],
     ids=[
-        "protected-name",
-        "protected-glob-name",
         "relative-path",
         "dot-slash",
         "parent-path",
         "parent",
-        "star",
         "question",
         "brace",
         "protected-name-other-case",
         "indexed-link-name",
         "directory-holding-a-link",
+        "relative-recursive-search-of-an-absent-directory",
     ],
 )
-def test_a_word_that_may_reach_a_protected_file_after_a_computed_cd_is_denied(
+def test_a_word_that_may_reach_a_protected_file_after_a_computed_cd_is_suspect(
     project: Project, line: str
 ) -> None:
-    assert _bash_denied(project, f'cd "$dir" && {line}')
+    """Warned about on a budget stop (the owner's rule), denied on an unlisted directory."""
+    expected = "deny" if project.unlisted else "warn"
+    assert _suspect_word_verdict(project, f'cd "$dir" && {line}') == expected
+
+
+def test_the_verdict_names_the_suspect_word(project: Project) -> None:
+    """The advisory names the word and why the scan stopped; the deny names the word."""
+    command = 'cd "$dir" && cat sub/notes'
+    hook_input: dict[str, Any] = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(project.root),
+    }
+    handler = SecretFileGuardHandler()
+    assert handler.matches(hook_input)
+    result = handler.handle(hook_input)
+    text = result.reason or " ".join(result.context or [])
+    assert "`sub/notes`" in text
+    if project.unlisted:
+        assert result.decision is Decision.DENY
+    else:
+        assert result.decision is Decision.ALLOW
+        assert "link scan" in text or "link index" in text
 
 
 def test_a_directory_link_out_of_the_project_keeps_every_word_suspect(
@@ -204,7 +279,8 @@ def test_a_directory_link_out_of_the_project_keeps_every_word_suspect(
     link_index.reset_link_indexes()
     link_index.prewarm(str(project.root))
     link_index.wait_for_link_index(60.0)
-    assert _bash_denied(project, 'cd "$dir" && sleep 100')
+    expected = "deny" if project.unlisted else "warn"
+    assert _suspect_word_verdict(project, 'cd "$dir" && sleep 100') == expected
 
 
 def test_a_protected_name_after_the_script_dir_header_is_still_denied(project: Project) -> None:
@@ -338,3 +414,69 @@ def test_a_grep_after_a_lone_ampersand_starts_a_new_command_and_is_blanked() -> 
 def test_a_lone_ampersand_ends_grep_blanking_and_the_cd_is_followed(project: Project) -> None:
     command = f"grep x f & cd 'sub'\ncat {_PROTECTED}"
     assert _bash_denied(project, command)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ReadRootDeadlineError("t", "out of time"),
+        UncertainReadRootError("t", "unplaceable"),
+        IncompleteScanError("a scan stopped"),
+        ResolutionFailedError("failed"),
+        TimeoutError("slow"),
+        RuntimeError("unexpected"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_a_search_that_raises_after_a_budget_stop_warns_and_never_crashes(
+    project: Project, error: Exception
+) -> None:
+    """GitHub #958, the owner's rule: "secret guard dont fail close, fall back to
+    warning". The recursive-read search run after a budget stop may raise whatever it
+    likes; the guard never raises, and the budget stop's advisory follows."""
+    if project.unlisted:
+        pytest.skip("an unlistable directory is not a budget stop")
+    with patch.object(SecretFileGuardHandler, "_search_reach", side_effect=error):
+        verdict = _suspect_word_verdict(project, 'cd "$dir" && cat sub/notes')
+    assert verdict == "warn"
+
+
+def _warning_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING and "after a budget stop" in record.getMessage()
+    ]
+
+
+def test_a_crash_in_the_search_after_a_budget_stop_is_logged_as_a_warning(
+    project: Project, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A real defect (here RuntimeError) is not "found no protected read": it is
+    logged at WARNING, and the budget stop's advisory still follows (GitHub #958)."""
+    if project.unlisted:
+        pytest.skip("an unlistable directory is not a budget stop")
+    with (
+        caplog.at_level(logging.INFO),
+        patch.object(SecretFileGuardHandler, "_search_reach", side_effect=RuntimeError("bug")),
+    ):
+        verdict = _suspect_word_verdict(project, 'cd "$dir" && cat sub/notes')
+    assert verdict == "warn"
+    assert any("raised unexpectedly" in r.getMessage() for r in _warning_records(caplog))
+
+
+def test_a_known_search_error_after_a_budget_stop_stays_at_info(
+    project: Project, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The known search errors are an expected outcome of a stopped scan: INFO only."""
+    if project.unlisted:
+        pytest.skip("an unlistable directory is not a budget stop")
+    with (
+        caplog.at_level(logging.INFO),
+        patch.object(
+            SecretFileGuardHandler, "_search_reach", side_effect=IncompleteScanError("stopped")
+        ),
+    ):
+        verdict = _suspect_word_verdict(project, 'cd "$dir" && cat sub/notes')
+    assert verdict == "warn"
+    assert not _warning_records(caplog)

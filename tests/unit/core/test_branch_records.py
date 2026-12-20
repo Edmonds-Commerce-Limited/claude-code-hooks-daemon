@@ -19,6 +19,7 @@ from claude_code_hooks_daemon.core.branch_records import (
     creator_route,
     has_creator_record,
     identity,
+    is_agent_branch_fail_closed,
     record_creation,
     record_touch,
     touched_branches,
@@ -301,3 +302,27 @@ class TestCreatorLookups:
     def test_unrecorded_branch_names_nobody(self, repo: Path) -> None:
         _git(repo, "branch", "b")
         assert creator_names_session(repo, "b", "s1") is False
+
+
+class TestAgentBranchFailClosed:
+    """An unreadable creator record counts as an agent branch (GitHub #817)."""
+
+    def test_an_unrecorded_plain_branch_is_not_an_agent(self, repo: Path) -> None:
+        _git(repo, "branch", "plain")
+        assert is_agent_branch_fail_closed(repo, "plain") is False
+
+    def test_an_agent_named_branch_is_an_agent(self, repo: Path) -> None:
+        assert is_agent_branch_fail_closed(repo, "agent-abc123") is True
+
+    def test_an_unreadable_record_counts_as_an_agent_and_is_logged(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def unreadable(*_args: object, **_kwargs: object) -> bool:
+            raise RuntimeError("git config could not be read")
+
+        monkeypatch.setattr(
+            "claude_code_hooks_daemon.core.branch_records.has_creator_record", unreadable
+        )
+        with caplog.at_level("DEBUG"):
+            assert is_agent_branch_fail_closed(repo, "plain") is True
+        assert "unreadable" in caplog.text

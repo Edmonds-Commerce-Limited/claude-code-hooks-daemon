@@ -437,6 +437,10 @@ _CAUSE_AWK: Final[str] = (
     "an awk program writing to a destination it computes, which the text does not "
     "literally tie to a protected path"
 )
+_CAUSE_HIDDEN_TAIL: Final[str] = (
+    "a make or go working directory given by a substitution, which hides the words after "
+    "it, and a protected-path glob with no literal part to look for in them"
+)
 _REPHRASE: Final[str] = (
     "Write the command out plainly (no unclosed quotes, long brace groups or computed "
     "destinations) so the guard can read it, or name the protected path literally"
@@ -668,11 +672,33 @@ _WORKING_DIRECTORY_OPTIONS: Final[dict[str, frozenset[str]]] = {
 _FIRST_ARGUMENT_ONLY: Final[frozenset[str]] = frozenset({"go"})
 
 
+#: make's short options that take a value (`-C dir`, `-f file`, `-I dir`, `-o file`,
+#: `-W file`, and `-j`/`-l` whose value is optional, read only when attached).
+_MAKE_VALUE_LETTERS: Final[str] = "CfIjloW"
+_MAKE_OPTIONAL_VALUE_LETTERS: Final[str] = "jl"
+
+
+def _make_cluster_value(word: str) -> tuple[str, str] | None:
+    """The first value-taking letter of a make short-option cluster, with the rest
+    of the word attached to it (the letters before it take no value); ``None`` when
+    the cluster has none. An option taking a value consumes the rest of the
+    cluster, so the first such letter decides it (`-kC work`, `-sCdir`, `-fCwork`)."""
+    for index, letter in enumerate(word[1:], start=1):
+        if letter in _MAKE_VALUE_LETTERS:
+            return letter, word[index + 1 :]
+    return None
+
+
 def _working_directory(
     verb: str, operands: Sequence[tuple[str, str]], base: str
-) -> tuple[str, frozenset[int]]:
-    """The directory a verb's working-directory options move it to, and which
-    operand positions hold those options and their values.
+) -> tuple[str, frozenset[int], bool]:
+    """The directory a verb's working-directory options move it to, which
+    operand positions hold those options and their values, and whether the words
+    after an unfollowable directory may be hidden.
+
+    The last is set when the directory option has no value left or its
+    unfollowable value is the last word read: a substitution ends the words a
+    command is read from, so what follows it was never seen.
 
     A value the shell would still expand (a variable, a substitution, a
     wildcard, `~`) cannot be followed, so it is left to be judged as an operand.
@@ -682,9 +708,10 @@ def _working_directory(
     """
     options = _WORKING_DIRECTORY_OPTIONS.get(verb)
     if options is None:
-        return base, frozenset()
+        return base, frozenset(), False
     directory = base
     consumed: set[int] = set()
+    hidden = False
     position = 0
     end = min(1, len(operands)) if verb in _FIRST_ARGUMENT_ONLY else len(operands)
     while position < end:
@@ -693,25 +720,49 @@ def _working_directory(
             break
         option, equals, value = word.partition("=")
         long_form = verb == "go" or option.startswith("--")
-        glued = verb == "make" and word.startswith("-C") and len(word) > 2
         taken = 1
         if option in options and equals and long_form:
             pass
+        elif verb == "make" and not word.startswith("--") and word.startswith("-"):
+            cluster = _make_cluster_value(word)
+            if cluster is None:
+                position += 1
+                continue
+            letter, attached = cluster
+            takes_next = not attached and letter not in _MAKE_OPTIONAL_VALUE_LETTERS
+            if takes_next and position + 1 >= len(operands):
+                hidden = hidden or letter == "C"
+                position += 1
+                continue
+            if takes_next:
+                taken = 2
+            if letter != "C":
+                position += taken
+                continue
+            if takes_next:
+                value, raw = operands[position + 1]
+            else:
+                value = attached
         elif word in options and position + 1 < len(operands):
             value, raw = operands[position + 1]
             taken = 2
-        elif glued:
-            value = word[2:]
         else:
+            hidden = hidden or word in options
             position += 1
             continue
         if _UNFOLLOWABLE_CD.search(value) or _SUBSTITUTION_RE.search(raw):
+            hidden = hidden or position + taken >= len(operands)
             position += taken
             continue
         directory = os.path.normpath(str(Path(directory) / value))
         consumed.update(range(position, position + taken))
         position += taken
-    return directory, frozenset(consumed)
+    return directory, frozenset(consumed), hidden
+
+
+def _command_text(hook_input: dict[str, Any]) -> str:
+    """The Bash command line of a hook call."""
+    return str(hook_input[HookInputField.TOOL_INPUT].get("command", ""))
 
 
 def _narrows_a_pathspec(command: SimpleCommand) -> bool:
@@ -1600,13 +1651,17 @@ class WriteProtectedPathsHandler(PreToolUseHandlerBase):
         self, command: SimpleCommand, where: tuple[str, Sequence[str], bool, dict[str, Any]]
     ) -> str | None:
         """The glob an unrecognised command names: it may do anything to what it names."""
-        base, roots, untrusted, _hook_input = where
+        base, roots, untrusted, hook_input = where
         read_options = READ_VALUE_OPTIONS
         if command.verb in READ_FILE_OPTION_VERBS:
             read_options = read_options | READ_FILE_OPTIONS
         skip_value = False
         words = command.file_operand_words
-        base, moved = _working_directory(command.verb, words, base)
+        base, moved, hidden = _working_directory(command.verb, words, base)
+        if hidden and _SUBSTITUTION_RE.search(_command_text(hook_input)):
+            glob = self._text_naming(_command_text(hook_input), cause=_CAUSE_HIDDEN_TAIL)
+            if glob is not None:
+                return glob
         for index, (operand, raw) in enumerate(words):
             if index in moved:
                 continue
