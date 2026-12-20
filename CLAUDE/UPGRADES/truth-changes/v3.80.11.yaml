@@ -1,0 +1,38 @@
+# Added at the v3.80.11 release preparation: issue #994 made both path guards
+# warn on a scan a budget stop left unjudged, while still denying a reach the
+# in-memory index answers with no walk.
+version: "3.80.11"
+
+truth_changes:
+  - topic: blocking-handlers
+    id: quarantine-guard-budget-stop
+    was: >
+      The quarantine artefact read guard denies a command whose words its scan
+      could not place before the evaluation deadline, or whose link walk
+      stopped on its cap, or while the link index is unavailable.
+    now: >
+      Such a command is allowed with the could-not-fully-judge advisory, which
+      says why the scan stopped. A literal artefact path, a read the stop left
+      placed that reaches an artefact, and a read operand the in-memory index
+      places on an artefact are still denied; a placement that fails for any
+      other reason still fails closed.
+  - topic: secret-guard
+    id: secret-guard-known-reach-after-budget-stop
+    was: >
+      After a budget stop, the secret file guard re-checks a Bash command for
+      literal protected names only, so a recursive search or glob over a
+      directory holding a protected file is allowed with a warning.
+    now: >
+      After a budget stop, a read operand the in-memory index places on a
+      protected file (a file or glob a reader names, a directory a recursive
+      search or tree copy reads) is denied with no walk. The re-check never
+      denies what the guard's full evaluation allows; an unplaceable word stays
+      a warning.
+  - topic: secret-guard
+    id: link-scan-removed-directory
+    was: >
+      A directory removed while the project link scan listed it counts as a
+      directory that cannot be listed, which denies later relative words.
+    now: >
+      A removed directory adds nothing to the scan; a directory refused by
+      permissions is still an unknown and still denies.
