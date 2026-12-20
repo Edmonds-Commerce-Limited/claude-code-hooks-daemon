@@ -65,7 +65,9 @@ class TestPrePushHookGap:
     def test_a_chained_pre_push_naming_the_verb_has_no_gap(
         self, repo: Path, shared_hooks: Path
     ) -> None:
-        _executable(shared_hooks / "pre-push", f"#!/bin/sh\nexec bin/hooks-daemon {PRE_PUSH_VERB}\n")
+        _executable(
+            shared_hooks / "pre-push", f"#!/bin/sh\nexec bin/hooks-daemon {PRE_PUSH_VERB}\n"
+        )
         assert pre_push_hook_gap(repo) is None
 
     def test_the_daemons_own_hook_in_that_directory_has_no_gap(
@@ -78,7 +80,9 @@ class TestPrePushHookGap:
         self, repo: Path, shared_hooks: Path
     ) -> None:
         """git skips a hook without the execute bit, so naming the verb is not enough."""
-        (shared_hooks / "pre-push").write_text(f"#!/bin/sh\nexec bin/hooks-daemon {PRE_PUSH_VERB}\n")
+        (shared_hooks / "pre-push").write_text(
+            f"#!/bin/sh\nexec bin/hooks-daemon {PRE_PUSH_VERB}\n"
+        )
         assert pre_push_hook_gap(repo) is not None
 
     def test_husky_user_hook_that_chains_the_daemon_has_no_gap(self, repo: Path) -> None:
@@ -86,7 +90,7 @@ class TestPrePushHookGap:
         stub_dir = repo / ".husky" / "_"
         stub_dir.mkdir(parents=True)
         _executable(stub_dir / "pre-push", '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n')
-        _executable(repo / ".husky" / "pre-push", f"bin/hooks-daemon {PRE_PUSH_VERB} \"$@\"\n")
+        _executable(repo / ".husky" / "pre-push", f'bin/hooks-daemon {PRE_PUSH_VERB} "$@"\n')
         _git(repo, "config", "core.hooksPath", ".husky/_")
         assert pre_push_hook_gap(repo) is None
 

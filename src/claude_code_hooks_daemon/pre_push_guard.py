@@ -50,6 +50,9 @@ _HOOK_VERSION_PREFIX: Final[str] = "# hooks-daemon version: "
 _HOOK_SHEBANG: Final[str] = "#!/bin/sh"
 _HOOK_NAME: Final[str] = "pre-push"
 _HOOK_CHAINED_NAME: Final[str] = "pre-push.local"
+#: Husky's layout: core.hooksPath is ``.husky/_`` and the user's hooks sit in ``.husky``.
+_HUSKY_DIR: Final[str] = ".husky"
+_HUSKY_STUB_DIR: Final[str] = "_"
 _SKIPPED: Final[str] = "the merge-commit landing check was skipped; the push goes ahead unchecked"
 #: The launcher's own "no venv here, nothing to run" exit (``bin/hooks-daemon``): the one
 #: status that sends the hook on to the main checkout's launcher.
@@ -165,20 +168,27 @@ def pre_push_hook_gap(project_root: Path) -> str | None:
     hooks = Path(hooks_answer.stdout.strip())
     if hooks.resolve() == (Path(common_answer.stdout.strip()) / "hooks").resolve():
         return None
-    hook = hooks / _HOOK_NAME
+    # Husky points core.hooksPath at .husky/_, whose generated stub sources the
+    # user's .husky/<hook> with sh (no execute bit needed); that file is the one
+    # a project edits, and the stub is regenerated, so judge and name the former.
+    husky = hooks.name == _HUSKY_STUB_DIR and hooks.parent.name == _HUSKY_DIR
+    hook = hooks.parent / _HOOK_NAME if husky else hooks / _HOOK_NAME
     try:
         text = hook.read_text(errors="replace") if hook.is_file() else ""
     except OSError as exc:
         logger.debug("pre-push hook gap: cannot read %s: %s", hook, exc)
         return None
-    if _HOOK_MARKER in text or PRE_PUSH_VERB in text:
+    runs = husky or os.access(hook, os.X_OK)
+    if runs and (_HOOK_MARKER in text or PRE_PUSH_VERB in text):
         return None
+    command = daemon_cli_command(PRE_PUSH_VERB)
     return (
         f"core.hooksPath points at {hooks}, not this clone's own hooks directory, so the "
-        f"daemon's pre-push landing check is not installed and pushes go unchecked. "
-        f"Chain the daemon's hook from {hook} (run "
-        f"`{daemon_cli_command(PRE_PUSH_VERB, '--project-root', str(project_root))}` with "
-        f"the push's stdin and arguments) or install the hook in that directory."
+        f"daemon's pre-push landing check does not run and pushes go unchecked. Either "
+        f"make {hook} (executable) run `{command} "
+        f'--project-root "$(git rev-parse --show-toplevel)" "$@"` with the push\'s stdin, '
+        f"or, if nothing else needs that directory, run `git config --unset core.hooksPath` "
+        f"and restart the daemon so it installs its own hook."
     )
 
 
