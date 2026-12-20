@@ -29,6 +29,14 @@ _DELETES = [
     "for r in refs/heads/fix/x; do timeout 25 gh api -X DELETE repos/O/R/git/$r; done",
     'M=DELETE && gh api -X "$M" repos/O/R/git/refs/heads/b > o.txt',
     'for r in refs/heads/x; do gh api -X "$M" "repos/O/R/a?ref=$r" | awk 1; done',
+    "x=1; gh api $(cat a) repos/O/R/$(cat c)/$(cat d)",
+    "x=1; gh api $(cat a) $(cat b) repos/O/R/$(cat c)/refs/heads/x",
+    "gh api $(printf %sX -) $(printf DEL)ETE repos/O/R/$(printf git)/refs/heads/x | cat",
+    "for r in refs/heads/fix; do gh api $(printf %sX -) $(printf DEL)ETE "
+    "repos/O/R/$(printf git)/$r; done",
+    "gh api $(cat a) repos/O/R/x | cat",
+    "gh api $(cat a) repos/O/R/x > o.txt",
+    "gh api repos/O/R/x > $(cat t) $(cat a)",
 ]
 
 

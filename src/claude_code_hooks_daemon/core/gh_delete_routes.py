@@ -1785,30 +1785,72 @@ _REF_PATH: Final[re.Pattern[str]] = re.compile(r"refs/heads", re.IGNORECASE)
 _WRITING_OPTION: Final[re.Pattern[str]] = re.compile(
     r"(?<![\w-])-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)", re.IGNORECASE
 )
-#: Redirect operators as the shell lexer gives them apart; the word after one is a file name.
-#: A here-string or heredoc is left out: its text is run by a shell it feeds.
-_REDIRECT_OPERATORS: Final[frozenset[str]] = frozenset({">", ">>", ">&", "<", "&>"})
+#: Characters that end an unquoted redirect target word.
+_TARGET_END: Final[str] = " \t\n;&|()<>"
+
+
+def _redirect_end(text: str, start: int) -> int | None:
+    """The end of the redirect operator at ``start`` and its target word, or None to keep it.
+
+    None for a here-document or here-string (a shell runs its text), a process substitution,
+    and a target that holds a command substitution (it runs, so it is kept as typed).
+    """
+    index = start + 1
+    following = text[index : index + 1]
+    if following == "(" or (text[start] == "<" and following == "<"):
+        return None
+    if following in (">", "&", "|"):
+        index += 1
+    while index < len(text) and text[index] in " \t":
+        index += 1
+    target_start = index
+    quote = ""
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in _TARGET_END:
+            break
+        index += 1
+    target = text[target_start:index]
+    if not target or quote or "$(" in target or "`" in target:
+        return None
+    return index
 
 
 def _without_redirections(command: str) -> str:
-    """``command`` rebuilt from its words with each redirect operator and its target left out.
+    """``command`` as typed, with each redirect operator and its target word cut out.
 
     A redirect target is a file name, never an argument of ``gh``, so a ``$`` in it says
-    nothing about the method or endpoint. A command that cannot be split is returned as it is.
+    nothing about the method or endpoint. The rest of the text is left exactly as typed, so
+    a substitution elsewhere still reads as one. A target that runs a substitution is kept.
     """
-    try:
-        words = _command_words(command)
-    except GhDeleteUnreadable:
-        return command
     kept: list[str] = []
-    skip = False
-    for word in words:
-        if skip:
-            skip = False
-        elif word in _REDIRECT_OPERATORS:
-            skip = True
-        else:
-            kept.append(word)
+    quote = ""
+    index = 0
+    copied = 0
+    while index < len(command):
+        char = command[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in "<>" and command[index - 1 : index] != "<":
+            end = _redirect_end(command, index)
+            if end is not None:
+                kept.append(command[copied:index])
+                copied = index = end
+                continue
+        index += 1
+    kept.append(command[copied:])
     return " ".join(kept)
 
 
