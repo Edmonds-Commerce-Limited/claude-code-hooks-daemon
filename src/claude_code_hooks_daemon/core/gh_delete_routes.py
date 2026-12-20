@@ -1301,7 +1301,7 @@ def _unquoted_expansions(text: str) -> set[str] | None:
             elif quote == '"' and char == "$":
                 read = _EXPANSION.match(text, index)
                 if read is not None and _splits_in_double_quotes(read.group(1)):
-                    found.add(read.group(1))
+                    found.update({read.group(1), "@"})
         elif char in "'\"":
             quote = char
         elif char == "#" and (index == 0 or text[index - 1] in _COMMENT_START):
@@ -1480,9 +1480,13 @@ def _without_unknown_words(
 
 
 def _names_in(read: re.Match[str]) -> list[str]:
-    """The variable names an expansion match refers to (a special parameter names itself)."""
+    """The variable names an expansion match refers to (a special parameter names itself).
+
+    An ``@`` in a braced form (``${@:2}``, ``${a[@]}``) is named too, as the elements it
+    gives are words of their own.
+    """
     body = read.group(1)
-    return re.findall(r"\w+", body) or [body]
+    return re.findall(r"\w+|@", body) or [body]
 
 
 def _is_ref_free_gh(statement: Sequence[str]) -> bool:
