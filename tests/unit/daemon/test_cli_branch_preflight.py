@@ -263,7 +263,10 @@ def test_the_active_wip_line_names_the_count_and_cap_and_marks_a_stale_read(
     project = _project(tmp_path, "  wip:\n    cap: 5\n")
     add_active_wip(project, "held-elsewhere", "seat-a", "held on purpose", remote="origin")
     _run(project, "fresh")
-    assert "active wip: 1 (of cap 5) (possibly stale)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Held-open list (active wip): 1 entries" in out
+    assert "(possibly stale)" in out
+    assert "(of cap" not in out
 
 
 def test_json_carries_the_active_wip_count(

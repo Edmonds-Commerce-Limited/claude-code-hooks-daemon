@@ -56,6 +56,8 @@ def build(
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     repo = tmp_path / "repo"
     git(tmp_path, "clone", "-q", str(origin), str(repo))
+    # A remote-only branch is this clone's own only when its tip is authored by user.email.
+    git(repo, "config", "user.email", "t@example.com")
     git(repo, "checkout", "-q", "-b", "main")
     git(repo, "commit", "-q", "--allow-empty", "-m", "root")
     git(repo, "push", "-q", "-u", "origin", "main")
@@ -63,9 +65,21 @@ def build(
     for index in range(local):
         git(repo, "update-ref", f"refs/heads/work-{index:02d}", _unmerged(repo, f"w{index}"))
     for index in range(live_remote):
-        git(repo, "push", "-q", "origin", f"{_unmerged(repo, f'l{index}')}:refs/heads/ci/live-{index}")
+        git(
+            repo,
+            "push",
+            "-q",
+            "origin",
+            f"{_unmerged(repo, f'l{index}')}:refs/heads/ci/live-{index}",
+        )
     for index in range(stale):
-        git(repo, "push", "-q", "origin", f"{_unmerged(repo, f's{index}')}:refs/heads/ci/gone-{index}")
+        git(
+            repo,
+            "push",
+            "-q",
+            "origin",
+            f"{_unmerged(repo, f's{index}')}:refs/heads/ci/gone-{index}",
+        )
     git(repo, "fetch", "-q", "origin")
     for index in range(stale):
         git(origin, "update-ref", "-d", f"refs/heads/ci/gone-{index}")
@@ -136,7 +150,9 @@ def banner(root: Path) -> tuple[int, LadderLevel] | None:
     return None
 
 
-@pytest.mark.parametrize("count", [CAP - 1, CAP, CAP + 1, CAP + GRACE - 1, CAP + GRACE, CAP + GRACE + 1])
+@pytest.mark.parametrize(
+    "count", [CAP - 1, CAP, CAP + 1, CAP + GRACE - 1, CAP + GRACE, CAP + GRACE + 1]
+)
 def test_guard_preflight_and_banner_agree_at_every_count(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], count: int
 ) -> None:
@@ -187,7 +203,7 @@ def test_remote_only_branches_are_counted_the_same_by_all_three(
     assert reading is not None and reading[0] == 6 and reading[1] == LadderLevel.BLOCK
     refused, reason = guard_refuses(kind, root)
     assert refused is True
-    assert "6 open" in reason
+    assert "Open work branches: 6" in reason
 
 
 def test_remote_only_branches_are_not_counted_when_count_remote_is_off(
@@ -200,9 +216,7 @@ def test_remote_only_branches_are_not_counted_when_count_remote_is_off(
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_refusal_with_remote_only_branches_names_the_prune_fix(
-    tmp_path: Path, kind: str
-) -> None:
+def test_a_refusal_with_remote_only_branches_names_the_prune_fix(tmp_path: Path, kind: str) -> None:
     root = build(tmp_path, local=2, live_remote=2, stale=2)
     refused, reason = guard_refuses(kind, root)
     assert refused is True

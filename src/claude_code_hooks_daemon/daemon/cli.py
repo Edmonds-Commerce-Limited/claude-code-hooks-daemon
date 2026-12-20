@@ -7853,6 +7853,7 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
         LABELS_RELATIVE_PATH,
         creation_report,
         creation_report_json,
+        open_pool_status,
         read_labels,
         render_creation_report,
     )
@@ -7881,14 +7882,26 @@ def cmd_branch_preflight(args: argparse.Namespace) -> int:
     held = ledger_charge(repo, config.remote, (), fetch=True)
     cap = config.effective_wip_cap()
     hygiene = read_ledger_hygiene(repo, config.remote)
+    # The count the verdict uses (the guard's and the banner's), not the held-open list.
+    try:
+        pool = open_pool_status(repo, config, labels=read_labels(repo / LABELS_RELATIVE_PATH))
+    except RuntimeError as exc:
+        print(
+            f"WARNING: branch-preflight: the open pool could not be counted: {exc}", file=sys.stderr
+        )
+        pool = None
     if args.json:
         document = creation_report_json(report)
+        document["open_pool"] = None if pool is None else pool.as_json()
         document["active_wip"] = active_wip_json(held, cap)
         document["ledger_hygiene"] = hygiene_json(hygiene)
         document["rescues"] = sorted(standing_rescues(repo, config))
         print(json.dumps(document, indent=2))
         return code
-    print(active_wip_line(held, cap))
+    if pool is not None:
+        print(pool.line())
+    if held.entries:
+        print(active_wip_line(held))
     print(rescue_count_line(repo, config))
     for hygiene_line in hygiene_lines(hygiene):
         print(hygiene_line)

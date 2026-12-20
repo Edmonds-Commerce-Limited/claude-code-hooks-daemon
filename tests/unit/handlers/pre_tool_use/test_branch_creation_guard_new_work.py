@@ -17,7 +17,8 @@ from claude_code_hooks_daemon.handlers.pre_tool_use.branch_creation_guard import
     BranchCreationGuardHandler,
 )
 
-CONFIG = BranchesConfig(wip=BranchWipConfig(cap=10, creation_grace=2, count_remote=False))
+# New work is refused at cap + creation_grace (11 open here), as a branch creation is (#763).
+CONFIG = BranchesConfig(wip=BranchWipConfig(cap=10, creation_grace=1, count_remote=False))
 DISPATCH: dict[str, Any] = {
     "session_id": "s1",
     "tool_name": "Agent",

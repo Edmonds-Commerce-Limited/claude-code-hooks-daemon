@@ -1016,6 +1016,9 @@ def _cap_lines(
         lines.append(f"  - {what}{suffix}  -> {action}")
     if len(ordered) > DENY_LIST_LIMIT:
         lines.append(f"  ... and {len(ordered) - DENY_LIST_LIMIT} more")
+    remote_only = _remote_only_clause(groups, config)
+    if remote_only is not None:
+        lines.append(remote_only)
     lines.append(BRANCH_LIMIT_PRINCIPLE)
     return lines, fixes
 
@@ -1652,6 +1655,63 @@ def open_work_charge(repo: Path, config: BranchesConfig, *, labels: Labels | Non
     return read_pools(repo, config, labels=labels).counts[Pool.OPEN]
 
 
+def open_refuse_at(config: BranchesConfig) -> int:
+    """The open-pool count at which creating work is refused: ``cap + creation_grace``.
+
+    The one threshold the creation report, the pool banner and ``branch-preflight`` use.
+    """
+    return config.effective_wip_cap() + config.wip.creation_grace
+
+
+@dataclass(frozen=True)
+class OpenPoolStatus:
+    """The open pool as the verdict reads it: its count against the cap and the refusal point."""
+
+    count: int
+    cap: int
+    refuse_at: int
+
+    def as_json(self) -> dict[str, int]:
+        """The preflight JSON form."""
+        return {"count": self.count, "cap": self.cap, "refuse_at": self.refuse_at}
+
+    def line(self) -> str:
+        """The preflight line: the open pool against the cap and where creation is refused."""
+        return (
+            f"Open pool: {self.count} of cap {self.cap} (new work is refused at {self.refuse_at})"
+        )
+
+
+def open_pool_status(
+    repo: Path, config: BranchesConfig, *, labels: Labels | None = None
+) -> OpenPoolStatus:
+    """The open-pool count and thresholds ``branch-preflight`` prints.
+
+    Raises:
+        RuntimeError: git could not list the refs.
+    """
+    return OpenPoolStatus(
+        open_work_charge(repo, config, labels=labels),
+        config.effective_wip_cap(),
+        open_refuse_at(config),
+    )
+
+
+def _remote_only_clause(groups: Sequence[_Work], config: BranchesConfig) -> str | None:
+    """The stale-tracking-ref note when a listed branch exists only as a remote-tracking ref.
+
+    The count is read from refs offline, so a tracking ref whose branch is already gone
+    from the remote still counts; only a fetch can tell, and `git fetch --prune` clears it.
+    """
+    if not any(work.on_remote and not work.on_local for work in groups):
+        return None
+    return (
+        "Branches with no local ref are remote-tracking refs and count toward the pool; one "
+        "whose branch is already gone from the remote is stale: "
+        f"`git fetch --prune {config.remote}` removes it."
+    )
+
+
 def creation_report(
     repo: Path,
     config: BranchesConfig,
@@ -1818,8 +1878,7 @@ def creation_report(
             ReportSection(
                 RuleID.BRANCH_WIP_CAP,
                 # Creation is a backstop: below cap + grace the cap only warns.
-                config.wip.mode == "block"
-                and open_count >= config.effective_wip_cap() + config.wip.creation_grace,
+                config.wip.mode == "block" and open_count >= open_refuse_at(config),
                 True,
                 tuple(lines),
                 tuple(fixes),
