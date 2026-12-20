@@ -1396,16 +1396,40 @@ def _landed(
 ) -> list[str]:
     """The repository's object stores when the project holds every tip and nothing is lost.
 
-    Every tip must be in the project's history AND the repository must hold no unreachable
-    object (an orphaned commit, a dropped stash, an unstaged file's blob): a store holding
-    one is released to no proof, so it stays held.
+    Every tip must be in the project's history, the index must hold nothing HEAD does not,
+    AND the repository must hold no unreachable object (an orphaned commit, a dropped stash,
+    an unstaged file's blob): a store holding one is released to no proof, so it stays held.
     """
     if not project.release_landed_objects:
         return []
     tips = _tips(repo, project, refs, root, worktree_heads)
-    if not _tips_landed(project, tips) or not _nothing_unreachable(repo, project):
+    if (
+        not _tips_landed(project, tips)
+        or not _index_matches_head(repo, project)
+        or not _nothing_unreachable(repo, project)
+    ):
         return []
     return _landed_store(repo, root)
+
+
+def _index_matches_head(repo: _Repo, project: ProjectGit) -> bool:
+    """True when the index holds nothing HEAD does not: no staged blob is the only copy.
+
+    ``git fsck`` counts the index as a reachability root, so a blob only the index holds is
+    never reported unreachable; this is the check that sees it. With no HEAD (no commit
+    yet) any index entry is unlanded. A bare repository with an index file is kept. A
+    failure or a timeout answers False.
+    """
+    if repo.work_tree is None:
+        return not (repo.gitdir / "index").exists()
+    head = _nested(repo, project, "rev-parse", "--verify", "--quiet", "HEAD")
+    if head.returncode != 0:
+        listing = _nested(repo, project, "ls-files", "--stage", "-z")
+        return listing.returncode == 0 and not listing.stdout
+    diff = _nested(
+        repo, project, "diff-index", "--cached", "--quiet", "--ignore-submodules=none", "HEAD"
+    )
+    return diff.returncode == 0
 
 
 def _nothing_unreachable(repo: _Repo, project: ProjectGit) -> bool:
