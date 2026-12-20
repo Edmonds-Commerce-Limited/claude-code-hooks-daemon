@@ -1809,29 +1809,23 @@ def _api_takes_an_expansion_word(text: str) -> bool:
             before = text[: call.start(1) + operator.start()]
             if segment[operator.start()] == ">" and before.endswith(">"):
                 before = before[:-1]  # `>>`
-            if not _is_real_redirect(before):
+            if not (_PLAIN_TEXT.fullmatch(text) and _is_real_redirect(before)):
                 return True
     return False
 
 
 #: Text that ends where a redirect operator is a word of its own: nothing, a blank, an ``&``,
 #: or an fd number that is itself a whole word.
-_OPERATOR_WORD_START: Final[re.Pattern[str]] = re.compile(r"(?:\A|[\s&])\d*\Z")
-#: Any quote, backslash, backtick, ``${`` or ``(`` (so ``$(``, ``<(`` and ``>(`` too): text
-#: before an operator that holds one is not read, as it could hide the operator in a word.
-_UNREADABLE_BEFORE: Final[re.Pattern[str]] = re.compile(r"['\"\\`(]|\$\{")
+_OPERATOR_WORD_START: Final[re.Pattern[str]] = re.compile(r"(?:\A|[ \t&])[0-9]*\Z")
+#: The only text in which a ``$`` word after ``>`` is read as a file name: plain ASCII with no
+#: newline or other control character, ``<``, quote, backslash, parenthesis or brace. Bash
+#: splits words on a space and a tab only, and a shell may reparse text it is fed (a heredoc).
+_PLAIN_TEXT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9 \t_./=$&;|>:,@%+-]*")
 
 
 def _is_real_redirect(before: str) -> bool:
-    """Whether the operator that follows ``before`` is surely a redirect operator.
-
-    Strict: the operator is a word of its own and nothing before it holds a quote, a
-    backslash, a backtick, ``${`` or ``(``. Anything else is not skipped.
-    """
-    return (
-        _OPERATOR_WORD_START.search(before) is not None
-        and _UNREADABLE_BEFORE.search(before) is None
-    )
+    """Whether the operator that follows ``before`` is a word of its own (blanks: space, tab)."""
+    return _OPERATOR_WORD_START.search(before) is not None
 
 
 def _could_carry_a_ref_delete(command: str) -> bool:
