@@ -266,6 +266,33 @@ _UID_LINE = "Uid:"
 _ROOT_UID = 0
 
 
+def ancestor_pids(pid: int, *, proc_root: Path = PROC_ROOT) -> frozenset[int]:
+    """The parents of ``pid`` up the chain, ``pid`` itself excluded.
+
+    Each is blocked waiting on its child in the foreground, so it cannot be writing.
+    The chain ends at the top, at a ``stat`` that cannot be read or parsed (fewer
+    processes excluded, never more) and at a cycle.
+    """
+    found: set[int] = set()
+    current = pid
+    while True:
+        try:
+            text = (proc_root / str(current) / "stat").read_text(encoding="utf-8")
+            parent = int(text[text.rindex(")") + 1 :].split()[1])
+        except (OSError, ValueError, IndexError) as exc:
+            log_and_continue(
+                logger,
+                exc,
+                reason=f"process {current} has no readable parent: the chain ends there",
+                level=logging.DEBUG,
+            )
+            return frozenset(found)
+        if parent <= 0 or parent == pid or parent in found:
+            return frozenset(found)
+        found.add(parent)
+        current = parent
+
+
 def _runs_as_another_user(
     proc_entry: Path, reader: int, checkout_owners: frozenset[int] = frozenset()
 ) -> bool:

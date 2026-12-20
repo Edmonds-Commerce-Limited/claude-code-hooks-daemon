@@ -1,0 +1,342 @@
+"""``hooks-daemon scratch retire``: a session removes its own finished scratch entries now.
+
+The caller names entries directly inside ITS OWN session directory. Each is judged fresh,
+by walking it now, with the verdict machinery the sweep uses (``scratch_sweep``,
+``scratch_verdict``, ``scratch_repos``, ``scratch_references``, ``scratch_liveness``), and is
+deleted, through the sweep's own deletion path (so the same disposal event line is
+written), only when the verdict is DISPOSABLE. The TTL, the minimum age and the "skip the
+running session's directory" rule are ignored; nothing else is.
+
+No cached inventory is read. The whole scratch root is classified, as the sweep does, because
+what protects an entry (another entry's repository pointing into it, a tracked file naming
+it) can sit outside the session directory. A classification that is incomplete refuses every
+entry. Content that cannot be read is a refusal, never a skip.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from claude_code_hooks_daemon.core.scratch_apply import (
+    SCRATCH_SWEEP_DEFAULT_MAX_INODES,
+    SCRATCH_SWEEP_DEFAULT_SECONDS,
+    ScratchSources,
+    delete_refusal,
+    project_config,
+    scratch_relative_root,
+)
+from claude_code_hooks_daemon.core.scratch_session import is_session_dir_name
+from claude_code_hooks_daemon.core.scratch_sweep import (
+    EntryRow,
+    SweepReport,
+    blocking_reasons,
+    container_file,
+    pending_verdict,
+)
+from claude_code_hooks_daemon.core.scratch_verdict import Verdict
+
+#: The ``reason`` the disposal event line carries for a retired entry.
+RETIRE_EVENT_REASON = "retire"
+
+#: How each verdict that is not DISPOSABLE reads in a refusal.
+_REFUSAL_LABELS: dict[Verdict, str] = {
+    Verdict.LIVE: "in use",
+    Verdict.STUCK: "unreadable or not judged",
+    Verdict.KEPT: "kept",
+    Verdict.PROTECTED: "protected",
+    Verdict.REFERENCED: "named by a tracked file",
+    Verdict.UNCERTAIN: "uncertain",
+}
+
+
+@dataclass(frozen=True)
+class RetireLine:
+    """What happened to one named entry; ``retired`` is also True for a dry run's "would retire"."""
+
+    entry: str
+    retired: bool
+    text: str
+
+
+@dataclass(frozen=True)
+class RetireResult:
+    """One line per named entry, in the order named."""
+
+    lines: tuple[RetireLine, ...]
+
+    @property
+    def refused(self) -> bool:
+        """True when any named entry was not (or would not be) retired."""
+        return any(not line.retired for line in self.lines)
+
+
+@dataclass(frozen=True)
+class _Judged:
+    """The fresh verdict rows of the session directory's entries, or why there are none."""
+
+    rows: dict[str, EntryRow]
+    holders: dict[str, tuple[str, ...]]
+    refusal: str = ""
+
+
+def _refusal_line(entry: str, reason: str) -> RetireLine:
+    return RetireLine(entry, False, f"refused: {reason}")
+
+
+def _entry_name(argument: str, session_dir: Path, cwd: Path) -> tuple[str, str]:
+    """``(name, "")`` when ``argument`` names an entry directly inside ``session_dir``, else ``("", why)``.
+
+    A bare name is relative to the session directory. A path (relative to ``cwd``) is checked by where its parent
+    really is, so another session's directory, the scratch root and a link that leads out are
+    all "not directly inside". ``..`` is refused outright.
+    """
+    if not argument or "\0" in argument:
+        return "", "not a usable entry name"
+    if ".." in Path(argument).parts:
+        return "", "a '..' path is never followed"
+    name = argument
+    if "/" in argument:
+        # ``..`` is already refused, so joining is the whole normalisation; no link is followed.
+        path = cwd / argument
+        if path.parent.resolve() != session_dir:
+            return "", "not directly inside this session's own scratch directory"
+        name = path.name
+    if name in {"", "."}:
+        return "", "not directly inside this session's own scratch directory"
+    if container_file(name):
+        return "", "the session directory's own bookkeeping file, not an entry"
+    return name, ""
+
+
+def _lstat_problem(session_dir: Path, name: str) -> str:
+    """Why ``name`` cannot be retired from what ``lstat`` shows; "" when nothing says so."""
+    try:
+        info = os.lstat(session_dir / name)
+    except FileNotFoundError:
+        return "no such entry"
+    except OSError as exc:
+        return f"unreadable: {type(exc).__name__}"
+    if stat.S_ISLNK(info.st_mode):
+        return "a link: never followed or removed"
+    return ""
+
+
+def _session_problem(repo: Path, session_dir: Path) -> str:
+    """Why ``session_dir`` is not a real session directory of ``repo``'s scratch root."""
+    scratch_root = (repo / "untracked" / "scratch").resolve()
+    if session_dir.is_symlink() or not session_dir.is_dir():
+        return f"{session_dir} is not a session directory"
+    if session_dir.parent.resolve() != scratch_root or not is_session_dir_name(session_dir.name):
+        return f"{session_dir} is not a session directory of {scratch_root}"
+    return ""
+
+
+def _refusal_text(row: EntryRow) -> str:
+    verdict = pending_verdict(row)
+    label = _REFUSAL_LABELS.get(verdict, "not proven to hold no value")
+    why = "; ".join(row.reasons) or "no reason recorded"
+    return f"refused, {label} [{verdict.value}]: {why}"
+
+
+def _sub_report(report: SweepReport, session: str) -> SweepReport | None:
+    return next((sub for sub in report.sessions if Path(sub.root).name == session), None)
+
+
+def _judge(sources: ScratchSources, session_dir: Path) -> _Judged:
+    """One fresh classification of the scratch root; the session directory's rows from it."""
+    from claude_code_hooks_daemon.core.untracked_roots import resolve_sweep_root
+
+    repo, config = sources.repo, sources.config
+    sweep_root = resolve_sweep_root(
+        repo / "untracked" / "scratch",
+        project_root=repo,
+        config=config.scratch,
+        reference_roots=tuple(config.reference_repos.roots),
+    )
+    refusal = delete_refusal(sweep_root)
+    if refusal:
+        return _Judged({}, {}, refusal)
+    report = sources.classify(sweep_root)
+    blocking = blocking_reasons(report)
+    if blocking:
+        return _Judged({}, {}, "the classification is incomplete: " + "; ".join(blocking))
+    sub = _sub_report(report, session_dir.name)
+    if sub is None:
+        return _Judged(
+            {}, {}, f"session directory {session_dir.name} was not judged as a container of entries"
+        )
+    return _Judged(
+        {row.name: row for row in sub.rows},
+        {row.name: row.releasable_worktrees for row in sub.rows if row.releasable_worktrees},
+    )
+
+
+def _delete(
+    sources: ScratchSources, session_dir: Path, names: list[str], judged: _Judged
+) -> dict[str, RetireLine]:
+    """Delete ``names`` through the sweep's deletion path; one line for each."""
+    from claude_code_hooks_daemon.core.scratch_archive_facts import entry_in_use
+    from claude_code_hooks_daemon.core.scratch_deletion import (
+        EVENTS_FILE_NAME,
+        run_scratch_deletion,
+    )
+    from claude_code_hooks_daemon.core.scratch_worktree_release import WorktreeRelease
+
+    resolved, relative = scratch_relative_root(sources, _Root(session_dir))
+
+    def in_use(name: str) -> bool:
+        sources.discard_shared_reading()
+        return entry_in_use(
+            name,
+            root=resolved,
+            relative_root=relative,
+            reading=sources.cwds(),
+            background=sources.background(),
+        )
+
+    summary = run_scratch_deletion(
+        resolved,
+        names,
+        in_use=in_use,
+        now=sources.wall_clock(),
+        events_path=(sources.store_checkout or sources.repo) / "untracked" / EVENTS_FILE_NAME,
+        emit=_drop,
+        reason=RETIRE_EVENT_REASON,
+        worktrees=judged.holders,
+        release=WorktreeRelease(sources.repo),
+    )
+    lines = {
+        name: RetireLine(name, True, f"retired {name} (deleted, permanent)")
+        for name in summary.names
+    }
+    lines.update({name: _refusal_line(name, why) for name, why in summary.skipped})
+    for error in summary.errors:
+        name, _, why = error.partition(": ")
+        lines[name] = _refusal_line(name, f"not deleted: {why}")
+    for name in names:
+        lines.setdefault(name, _refusal_line(name, "gone before it could be deleted"))
+    return lines
+
+
+@dataclass(frozen=True)
+class _Root:
+    """The ``path`` of a directory, as :func:`scratch_relative_root` reads a sweep root."""
+
+    path: Path
+
+
+def _drop(_line: str) -> None:
+    """The deletion's own lines are dropped: each entry gets one line of the verb's own."""
+
+
+def retire_entries(
+    repo: Path,
+    session_dir: Path,
+    entries: Sequence[str],
+    *,
+    dry_run: bool = False,
+    store_checkout: Path | None = None,
+    budget_seconds: float = SCRATCH_SWEEP_DEFAULT_SECONDS,
+    max_inodes: int = SCRATCH_SWEEP_DEFAULT_MAX_INODES,
+    scandir: Callable[[str], Any] = os.scandir,
+    wall_clock: Callable[[], float] = time.time,
+    budget_clock: Callable[[], float] = time.monotonic,
+    process_cwds: Callable[[], Mapping[int, Path]] | None = None,
+    git_runner: Callable[..., Any] | None = None,
+    cwd: Path | None = None,
+    proc_root: Path | None = None,
+    own_pid: int | None = None,
+) -> RetireResult:
+    """Retire the named entries of ``session_dir``, the caller's own; one line per entry.
+
+    Args:
+        repo: The project root whose ``untracked/scratch`` holds ``session_dir``.
+        session_dir: The caller's own session directory; the caller resolved it.
+        entries: Entry names (or paths) directly inside ``session_dir``.
+        dry_run: Judge and report; delete nothing and write no event.
+        store_checkout: The main checkout, where the disposal events go; ``repo`` when None.
+        budget_seconds: The classification walk's time budget.
+        max_inodes: The classification walk's inode budget.
+        scandir: The directory lister (tests).
+        wall_clock: Wall clock, seconds (tests).
+        budget_clock: Monotonic clock for the walk budget (tests).
+        process_cwds: Replaces the process-table read (tests).
+        git_runner: Replaces the git runner (tests).
+        cwd: What a relative path argument is relative to; the process's directory when None.
+        proc_root: Replaces ``/proc`` (tests).
+        own_pid: Replaces this process's pid, whose parent chain does not hold (tests).
+
+    Returns:
+        The line for each entry: retired (or "would retire"), or refused with its reason.
+    """
+    names = list(dict.fromkeys(entries))
+    problem = _session_problem(repo, session_dir)
+    if problem:
+        return RetireResult(tuple(_refusal_line(each, problem) for each in names))
+    session = session_dir.resolve()
+    base = Path.cwd() if cwd is None else cwd
+    outcome: dict[str, RetireLine] = {}
+    candidates: dict[str, str] = {}
+    for argument in names:
+        name, why = _entry_name(argument, session, base)
+        why = why or _lstat_problem(session, name)
+        if why:
+            outcome[argument] = _refusal_line(argument, why)
+        else:
+            candidates[argument] = name
+    if candidates:
+        try:
+            config = project_config(repo)
+        except (OSError, ValueError) as exc:
+            reason = f"the project's config could not be read: {exc}"
+            outcome.update({arg: _refusal_line(arg, reason) for arg in candidates})
+            return RetireResult(tuple(outcome[each] for each in names))
+        sources = ScratchSources(
+            repo=repo,
+            config=config,
+            budget_seconds=budget_seconds,
+            max_inodes=max_inodes,
+            scandir=scandir,
+            wall_clock=wall_clock,
+            budget_clock=budget_clock,
+            process_cwds=process_cwds,
+            git_runner=git_runner,
+            store_checkout=store_checkout or repo,
+            classify_young_repos=True,
+            retiring=True,
+            proc_root=proc_root,
+            own_pid=own_pid,
+        )
+        outcome.update(_decide(sources, session, candidates, dry_run))
+    return RetireResult(tuple(outcome[each] for each in names))
+
+
+def _decide(
+    sources: ScratchSources, session: Path, candidates: dict[str, str], dry_run: bool
+) -> dict[str, RetireLine]:
+    """Judge each candidate now; delete the DISPOSABLE ones unless ``dry_run``."""
+    judged = _judge(sources, session)
+    result: dict[str, RetireLine] = {}
+    deletable: dict[str, str] = {}
+    for argument, name in candidates.items():
+        row = judged.rows.get(name)
+        if judged.refusal:
+            result[argument] = _refusal_line(argument, judged.refusal)
+        elif row is None:
+            result[argument] = _refusal_line(argument, "not judged: the walk did not list it")
+        elif not row.walk_complete or pending_verdict(row) is not Verdict.DISPOSABLE:
+            result[argument] = RetireLine(argument, False, _refusal_text(row))
+        elif dry_run:
+            result[argument] = RetireLine(argument, True, f"would retire {name}")
+        else:
+            deletable[name] = argument
+    if deletable:
+        for name, line in _delete(sources, session, list(deletable), judged).items():
+            result[deletable[name]] = RetireLine(deletable[name], line.retired, line.text)
+    return result
