@@ -43,6 +43,19 @@ class TestIsAcceptableReason:
 
     @pytest.mark.parametrize(
         "reason",
+        ["x", "ab", "X.", " a b ", "x -->", "ab */", "1", "q!"],
+    )
+    def test_one_or_two_character_reason_is_rejected(self, reason: str) -> None:
+        """Issue #936: a reason of one or two letters or digits says nothing specific."""
+        assert is_acceptable_reason(reason) is False
+
+    @pytest.mark.parametrize("reason", ["CVE", "abc", "a-b-c"])
+    def test_three_character_reason_is_accepted(self, reason: str) -> None:
+        """The floor is three letters or digits; the check cannot judge more than that."""
+        assert is_acceptable_reason(reason) is True
+
+    @pytest.mark.parametrize(
+        "reason",
         [
             "verbatim upstream licence text",
             "need to test stash recovery flow",
