@@ -483,6 +483,8 @@ plans_cli() {
 main_checkout_of_common_dir() {
     local checkout="$1" common_dir="$2" worktree="" git_dir="" status=0
     worktree="$(git config --file "$common_dir/config" --get core.worktree)" || status=$?
+    # Defensive: a config git cannot parse makes git refuse the repository before
+    # this point, so exit 2+ here is rare; it still never passes in silence.
     if ((status > 1)); then
         printf 'mkplan: warning: could not read core.worktree from %s/config (git config exit %s)\n' \
             "$common_dir" "$status" >&2
@@ -519,9 +521,11 @@ resolve_meta_dir() {
     # whichever worktree this is: a linked worktree on an older branch must not decide
     # the storage differently. The daemon's own readers use the same rule.
     # A failed lookup is never hidden: git's own message stays on stderr. Inside a
-    # checkout the failure is fatal, because the fallback would be the worktree's own
-    # config, the very store this lookup exists to avoid. The --git-dir probe is
-    # defensive: callers have already refused a directory outside any checkout.
+    # checkout, a common dir git cannot name at all stops the run, since no config
+    # can be chosen with any reason; a common dir that is found but has no main
+    # checkout falls back to the worktree's own config with a warning (see
+    # main_checkout_of_common_dir). The --git-dir probe is defensive: callers have
+    # already refused a directory outside any checkout.
     # A git older than 2.31 echoes --path-format back instead of failing, so an
     # answer that is not one absolute directory is retried with the plain form,
     # resolved from $1; only when that fails too is the run refused.
