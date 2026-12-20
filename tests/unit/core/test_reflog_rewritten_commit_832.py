@@ -52,7 +52,9 @@ def _unheld(tree: Path) -> str | None:
     return unheld_reflog_commit(lambda *argv: run_git(tree, *argv), landed_on=("main",))
 
 
-def _rewritten(repo: Path, work_text: str = "work\n", landed_text: str = "work\n") -> tuple[Path, str]:
+def _rewritten(
+    repo: Path, work_text: str = "work\n", landed_text: str = "work\n"
+) -> tuple[Path, str]:
     """A detached worktree whose reflog holds A (on ``base``) and whose HEAD is B on main.
 
     B carries A's patch (``landed_text`` for the file) on top of a different parent.
@@ -112,7 +114,7 @@ def _reapplied(repo: Path, text: str) -> tuple[Path, str]:
 def test_a_commit_whose_patch_is_older_than_its_merge_base_with_the_default_is_saved(
     repo: Path,
 ) -> None:
-    tree, lost = _reapplied(repo, "work\n")
+    tree, _lost = _reapplied(repo, "work\n")
     assert _unheld(tree) == ""
 
 

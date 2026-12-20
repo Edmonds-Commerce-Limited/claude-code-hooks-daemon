@@ -190,9 +190,35 @@ class _MergeJudge:
         commit it calls landed must also have a whitespace-exact twin on that target.
         """
         return any(
-            sha not in unlanded and self._exact_on(target, sha)
+            (sha not in unlanded and self._exact_on(target, sha))
+            or self._twin_in_history(target, sha)
             for target, unlanded in zip(self._targets, self._unlanded_patches, strict=True)
         )
+
+    def _twin_in_history(self, target: str, sha: str) -> bool:
+        """Whether a recent target commit touching the same paths has ``sha``'s exact patch.
+
+        ``target...sha`` only sees target commits after the merge-base, so a commit rebuilt
+        on a parent past the commit that landed its patch finds no twin there (#832). This
+        reads the target's own recent history, bounded by ``PATCH_COMPARISONS``, and
+        compares whitespace-exact patch text; an unreadable read is not saved.
+        """
+        wanted = self._patch_text(sha)
+        paths = self._run("diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", sha)
+        if wanted is None or paths.returncode != 0 or not paths.stdout.split():
+            return False
+        listed = self._run(
+            "log",
+            "--no-merges",
+            f"--max-count={PATCH_COMPARISONS}",
+            "--format=%H",
+            target,
+            "--",
+            *paths.stdout.splitlines(),
+        )
+        if listed.returncode != 0:
+            return False
+        return any(self._patch_text(twin) == wanted for twin in listed.stdout.split())
 
     def _exact_on(self, target: str, sha: str) -> bool:
         """Whether ``target`` reaches ``sha`` or carries a commit with its exact patch text."""
