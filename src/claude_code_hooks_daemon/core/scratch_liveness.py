@@ -162,7 +162,6 @@ def read_process_cwds(
     *,
     proc_root: Path = PROC_ROOT,
     own_pid: int | None = None,
-    skip_pids: frozenset[int] = frozenset(),
     euid: int | None = None,
     checkout_owners: frozenset[int] = frozenset(),
 ) -> ProcessCwdReading:
@@ -199,7 +198,6 @@ def read_process_cwds(
     for good stays non-dumpable and is set apart as plain, and its child is
     skipped as another user's, so only the entry's age protects what the
     child works in.
-    ``skip_pids`` are left out like our own pid (the callers waiting on us).
     No ``proc_root`` at all (a non-Linux host) reads nothing; the sweep treats
     an empty map as liveness unknown.
     """
@@ -214,7 +212,7 @@ def read_process_cwds(
     unreadable: list[int] = []
     unreadable_own: list[int] = []
     for entry in sorted(proc_root.iterdir()):
-        if not entry.name.isdigit() or int(entry.name) in (me, *skip_pids):
+        if not entry.name.isdigit() or int(entry.name) == me:
             continue
         pid = int(entry.name)
         try:

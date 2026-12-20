@@ -99,14 +99,6 @@ class TestReadProcessCwds:
         assert dict(reading.cwds) == {}
         assert reading.unreadable == ()
 
-    def test_skip_pids_are_left_out_like_its_own_pid(self, tmp_path: Path) -> None:
-        proc = tmp_path / "proc"
-        for pid in (7, 8):
-            (proc / str(pid)).mkdir(parents=True)
-            (proc / str(pid) / "cwd").symlink_to(tmp_path)
-        reading = read_process_cwds(proc_root=proc, own_pid=999, skip_pids=frozenset({7}))
-        assert set(reading.cwds) == {8}
-
     def test_no_proc_root_reads_nothing(self, tmp_path: Path) -> None:
         reading = read_process_cwds(proc_root=tmp_path / "absent", own_pid=1)
         assert dict(reading.cwds) == {}

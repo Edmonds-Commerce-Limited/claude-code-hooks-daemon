@@ -259,6 +259,39 @@ class TestRefusesWhatIsNotProvenDisposable:
         assert again.exists()
         assert "5000" in _line(result, "out")
 
+    def test_a_waiting_ancestor_with_a_file_open_inside_the_entry_still_holds_it(
+        self, gp: GitProject, tmp_path: Path
+    ) -> None:
+        # ``exec 3>out/run.log`` in the parent shell: the ancestor's open file is the entry's own hold.
+        session = gp.tree.root / _SESSION
+        out = _own(gp, "out/run.log")
+        proc = tmp_path / "fakeproc"
+        _fake_process(proc, 900, ppid=800, cwd=tmp_path)
+        _fake_process(proc, 800, ppid=1, cwd=tmp_path)
+        (proc / "800" / "fd").mkdir()
+        (proc / "800" / "fd" / "3").symlink_to(out)
+        result = retire_entries(
+            gp.project, session, ["out"], proc_root=proc, own_pid=900, cwd=session
+        )
+        assert result.refused
+        assert out.exists()
+        assert "in use" in _line(result, "out")
+
+    def test_a_waiting_ancestor_working_inside_the_entry_still_holds_it(
+        self, gp: GitProject, tmp_path: Path
+    ) -> None:
+        session = gp.tree.root / _SESSION
+        out = _own(gp, "out/run.log")
+        proc = tmp_path / "fakeproc"
+        _fake_process(proc, 900, ppid=800, cwd=tmp_path)
+        _fake_process(proc, 800, ppid=1, cwd=out.parent)
+        result = retire_entries(
+            gp.project, session, ["out"], proc_root=proc, own_pid=900, cwd=session
+        )
+        assert result.refused
+        assert out.exists()
+        assert "in use" in _line(result, "out")
+
     def test_a_relative_path_is_read_from_the_injected_cwd(self, gp: GitProject) -> None:
         path = _own(gp, "done.log")
         assert Path.cwd() != gp.tree.root / _SESSION

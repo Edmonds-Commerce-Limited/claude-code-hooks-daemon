@@ -8,7 +8,6 @@ printed line per entry and the exit code.
 from __future__ import annotations
 
 import argparse
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -19,7 +18,6 @@ from claude_code_hooks_daemon.daemon.cli import build_parser, cmd_scratch_new, c
 
 _SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _OTHER_SID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-_NOW = datetime(2026, 11, 21, 10, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture

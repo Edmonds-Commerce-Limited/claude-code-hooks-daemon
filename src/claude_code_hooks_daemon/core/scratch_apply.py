@@ -94,7 +94,8 @@ class ScratchSources:
     walk_cursor: Any = None
     #: ``scratch retire``: judge the caller's own session directory's entries now. The
     #: minimum age is dropped and the processes waiting on the retiring one (its parent
-    #: chain) no longer hold anything; every other process, an entry's own liveness and
+    #: chain) no longer hold the session directory itself; every other process, an entry's
+    #: own liveness (including a waiting process's open file or cwd inside the entry) and
     #: every other rung of the verdict still apply.
     retiring: bool = False
     #: The process table and our pid, when not the real ones (tests).
@@ -188,16 +189,29 @@ class ScratchSources:
         owners = checkout_owner_uids(self.repo, self.repo / "untracked" / "scratch")
         if not self.retiring:
             return read_process_cwds(checkout_owners=owners)
-        from claude_code_hooks_daemon.core.scratch_liveness import PROC_ROOT, ancestor_pids
-
-        root = PROC_ROOT if self.proc_root is None else self.proc_root
-        me = os.getpid() if self.own_pid is None else self.own_pid
         return read_process_cwds(
-            proc_root=root,
-            own_pid=me,
-            checkout_owners=owners,
-            skip_pids=ancestor_pids(me, proc_root=root),
+            proc_root=self._proc_root(), own_pid=self._own_pid(), checkout_owners=owners
         )
+
+    def _proc_root(self) -> Path:
+        from claude_code_hooks_daemon.core.scratch_liveness import PROC_ROOT
+
+        return PROC_ROOT if self.proc_root is None else self.proc_root
+
+    def _own_pid(self) -> int:
+        return os.getpid() if self.own_pid is None else self.own_pid
+
+    def waiting_pids(self) -> frozenset[int]:
+        """The processes blocked on this one, whose hold on a session directory is ignored.
+
+        Only ``scratch retire`` has any: its ancestor chain (the shell waiting on it, cd'd
+        into the session directory). The sweep has none.
+        """
+        from claude_code_hooks_daemon.core.scratch_liveness import ancestor_pids
+
+        if not self.retiring:
+            return frozenset()
+        return ancestor_pids(self._own_pid(), proc_root=self._proc_root())
 
     def project_git(self, scan_cache: Any = None) -> Any:
         """The project's git view the sweep judges repositories against.
@@ -268,6 +282,7 @@ class ScratchSources:
             evacuating=self.evacuating,
             resume_from=resume_from,
             progress=self.progress,
+            ignore_pids=self.waiting_pids(),
         )
 
 
