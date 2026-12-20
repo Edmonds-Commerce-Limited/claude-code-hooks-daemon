@@ -142,6 +142,12 @@ def check_source_citation(citation: str, *, daemon_root: Path) -> CitationVerdic
     if not _contained(target, root / allowed_root):
         return _refuse(f"{relative!r} resolves outside the daemon's shipped code. {_SHAPE_HINT}")
 
+    if target.is_dir():
+        return _refuse(
+            f"`{relative}` is a directory. A citation names a file and a line in it. "
+            f"{_SHAPE_HINT}"
+        )
+
     try:
         content = target.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:

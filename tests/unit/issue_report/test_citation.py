@@ -184,11 +184,28 @@ class TestShippedFilesOutsideTheSourceTree:
     ) -> None:
         outside = tmp_path_factory.mktemp("outside2") / "secret.sh"
         outside.write_text("x\n")
-        (shipped_root / "link.sh").symlink_to(outside)
         (shipped_root / "provision.sh").unlink()
         (shipped_root / "provision.sh").symlink_to(outside)
 
         assert not check_source_citation("provision.sh:1", daemon_root=shipped_root).resolved
+
+    def test_a_shipped_tree_that_is_itself_a_symlink_out_is_refused(
+        self, shipped_root: Path, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        """The allowed tree is deliberately not resolved, so a linked-out tree fails."""
+        outside = tmp_path_factory.mktemp("outside3")
+        (outside / "install_version.sh").write_text("x\n")
+        for child in (shipped_root / "scripts").rglob("*"):
+            if child.is_file():
+                child.unlink()
+        for child in sorted((shipped_root / "scripts").rglob("*"), reverse=True):
+            child.rmdir()
+        (shipped_root / "scripts").rmdir()
+        (shipped_root / "scripts").symlink_to(outside, target_is_directory=True)
+
+        verdict = check_source_citation("scripts/install_version.sh:1", daemon_root=shipped_root)
+
+        assert not verdict.resolved
 
     def test_the_refusal_names_the_accepted_trees(self, shipped_root: Path) -> None:
         detail = check_source_citation("app/Payroll.php:1", daemon_root=shipped_root).detail
@@ -230,3 +247,13 @@ class TestADirectoryIsNotASourceLine:
         )
 
         assert not verdict.resolved
+
+    def test_a_directory_is_told_to_cite_a_file_not_blamed_on_the_version(
+        self, daemon_root: Path
+    ) -> None:
+        verdict = check_source_citation(
+            "src/claude_code_hooks_daemon/handlers:1", daemon_root=daemon_root
+        )
+
+        assert "a file" in verdict.detail
+        assert "different version" not in verdict.detail
