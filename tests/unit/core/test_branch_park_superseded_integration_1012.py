@@ -176,3 +176,55 @@ class TestNothingOfItsOwnIsLost:
 
         with pytest.raises(BranchParkError, match="own history"):
             _park(repo, branches=None)
+
+
+class TestTheSupersedingRefIsARealRef:
+    """Review of #1012: a revision that is not a ref hides the branch's own commits.
+
+    ``^ci~1`` drops the work commit below it from the listing, and no ref other than
+    the branch holds it, so parking would lose it. Only a ref keeps it reachable.
+    """
+
+    def _work_then_empty(self, repo: Path) -> str:
+        _git(repo, "branch", "ci", "main")
+        _commit_on(repo, "ci", "real-work")
+        work = _git(repo, "rev-parse", "ci")
+        _git(repo, "checkout", "-q", "ci")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+        _git(repo, "checkout", "-q", "main")
+        return work
+
+    @pytest.mark.parametrize("revision", ["ci~1", "ci^1", "SHA"])
+    def test_a_revision_that_is_not_a_ref_is_refused(self, repo: Path, revision: str) -> None:
+        work = self._work_then_empty(repo)
+        before = _git(repo, "rev-parse", "ci")
+
+        with pytest.raises(BranchParkError, match="not a branch or tag"):
+            park_branch(
+                repo,
+                "ci",
+                reason="superseded",
+                remote="origin",
+                superseded_by=work if revision == "SHA" else revision,
+                branches=_BRANCHES,
+            )
+
+        assert _git(repo, "rev-parse", "ci") == before
+
+    def test_the_topic_merged_main_in_and_its_own_work_is_not_hidden(self, repo: Path) -> None:
+        # Repro 2: own work W on the topic, then main merged in; ci^1 is not a ref.
+        _commit_on(repo, "t1", "own-work-w")
+        _git(repo, "checkout", "-q", "t1")
+        _git(repo, "merge", "-q", "--no-edit", "main")
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "branch", "ci", "t1")
+
+        with pytest.raises(BranchParkError, match="not a branch or tag"):
+            park_branch(
+                repo,
+                "ci",
+                reason="superseded",
+                remote="origin",
+                superseded_by="ci^1",
+                branches=_BRANCHES,
+            )

@@ -46,6 +46,8 @@ _SECONDS_PER_DAY = 86400
 _DEFAULT_REMOTE = "origin"
 _HEADS = "refs/heads/"
 _REMOTES = "refs/remotes/"
+#: The namespaces whose refs keep a commit reachable when a branch is parked (#1012).
+_REAL_REF_PREFIXES = (_HEADS, _REMOTES, "refs/tags/")
 
 #: ``branch-park`` exit status for a park that stands locally but was not pushed.
 EXIT_PARKED_NOT_PUSHED = 3
@@ -1196,6 +1198,15 @@ def _require_superseding_proof(
         )
         if superseding == tip or branches is None:
             raise BranchParkError(f"{own} and cannot supersede it")
+        # Only a ref keeps the commits below it reachable once the branch is parked:
+        # a revision such as `ci~1` or a SHA would hide the branch's own work from the
+        # listing with nothing else holding it (review of GitHub #1012).
+        full = run_git(repo, "rev-parse", "--symbolic-full-name", superseded_by).stdout.strip()
+        if not full.startswith(_REAL_REF_PREFIXES) or full in itself:
+            raise BranchParkError(
+                f"{own}, and it is not a branch or tag other than the branch itself, so "
+                "nothing would hold the branch's own commits below it"
+            )
         _require_only_clean_merges(repo, own, superseding, tip, branches)
         return
     walked = walk_range(repo, superseding, tip, timeout=Timeout.GIT_CONTEXT)
