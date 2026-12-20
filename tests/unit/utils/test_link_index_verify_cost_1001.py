@@ -100,7 +100,9 @@ def _add_link(
 
 def _mutate(root: Path, directories: list[Path], outside: Path, rng: random.Random) -> None:
     """One change a verify must see: a new link, a new directory, a removal, a swap."""
-    live = [directory for directory in directories if directory.is_dir() and not directory.is_symlink()]
+    live = [
+        directory for directory in directories if directory.is_dir() and not directory.is_symlink()
+    ]
     action = rng.choice(["link", "directory", "remove", "unlink", "file-swap", "rename"])
     target = rng.choice(live)
     if action == "link":
