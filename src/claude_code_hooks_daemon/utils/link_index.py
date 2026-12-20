@@ -266,6 +266,8 @@ class LinkIndex:
         monotonic = time.monotonic
         stored_listing = self._listings.get
         next_path = queue.popleft
+        lstat = os.lstat
+        directory_cap = BUILD_DIRECTORY_CAP
         while queue:
             if monotonic() > deadline:
                 return stopped(empty, _DEADLINE)
@@ -273,8 +275,17 @@ class LinkIndex:
             stored = stored_listing(path)
             if stored is not None and (stored.directory != path or not stored.well_formed):
                 return stopped(empty, _CORRUPT)
-            found = _lstat(path)
-            now = found if isinstance(found, os.stat_result) else None
+            now: os.stat_result | None
+            try:
+                now = lstat(path)
+            except OSError as exc:
+                log_and_continue(
+                    logger,
+                    exc,
+                    reason="a directory the link index cannot stat is listed again (fail closed)",
+                    level=logging.DEBUG,
+                )
+                now = None
             if now is None and stored is not None and not os.path.lexists(path):
                 # Gone since it was listed: a removal adds no link.
                 continue
@@ -283,7 +294,7 @@ class LinkIndex:
                 current is None
                 or current.unlistable
                 or now is None
-                or current.identity != _identity(now)
+                or current.identity != (now.st_dev, now.st_ino, now.st_ctime_ns)
                 or now.st_ctime_ns + racy_ns >= current.listed_at_ns
             ):
                 relisted += 1
@@ -291,7 +302,7 @@ class LinkIndex:
                     return stopped(empty, _STALE)
                 current = _list(path, now)
             seen[path] = current
-            if len(seen) > BUILD_DIRECTORY_CAP:
+            if len(seen) > directory_cap:
                 self._overflowed = True
                 self._listings = {}
                 return stopped(empty, _OVERFLOWED)
