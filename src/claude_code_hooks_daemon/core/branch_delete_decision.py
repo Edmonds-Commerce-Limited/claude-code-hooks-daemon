@@ -756,11 +756,28 @@ def _decide_one(
                 deadline,
                 clock,
             )
+        unproven_why = _unproven_reason(name, scope, live_tips, batch, default_note)
+        if live_tips is not None and default_note is None:
+            # Wording only: a holder skipped for a stale tracking ref is named, with the fix.
+            stale = _stale_holder(
+                repo,
+                config,
+                name,
+                judged,
+                scope,
+                prefix,
+                batch,
+                tracking,
+                live_tips,
+                config.integration_lines if name in held_names else holder_lines,
+            )
+            if stale is not None:
+                unproven_why = _stale_holder_reason(name, config.remote, *stale)
         unproven = DeleteDecision(
             name=name,
             allowed=False,
             tip=tip,
-            refusal=_unproven_reason(name, scope, live_tips, batch, default_note),
+            refusal=unproven_why,
             unproven=True,
         )
         if name in held_names and until_merged is None:
@@ -875,6 +892,56 @@ def _holder(
             continue
         return holder
     return None
+
+
+def _stale_holder(
+    repo: Path,
+    config: BranchesConfig,
+    name: str,
+    tip: str,
+    scope: Scope,
+    prefix: str,
+    batch: Collection[str],
+    tracking: Mapping[str, str],
+    live_tips: Mapping[str, str],
+    lines: Sequence[str] | None,
+) -> tuple[str, bool] | None:
+    """A holder only a stale tracking ref sees: ``(name, still on the remote)``, or None.
+
+    Only worded into a refusal, never a proof (GitHub #1014): the same candidates
+    :func:`_holder` weighs, kept exactly where it skips one because the tracking ref
+    is not the live tip, so the refusal can say "fetch" instead of "not held".
+    """
+    containing = _containing(repo, tip, prefix)
+    if containing is None:
+        return None
+    for ref in sorted(containing):
+        holder = ref.removeprefix(prefix)
+        if holder in (name, "HEAD") or holder in batch:
+            continue
+        if not _holder_allowed(holder, config, scope):
+            continue
+        if lines is not None and not _glob(holder, lines):
+            continue
+        live = live_tips.get(holder)
+        if live == tracking.get(ref):
+            continue
+        return holder, live is not None
+    return None
+
+
+def _stale_holder_reason(name: str, remote: str, holder: str, on_remote: bool) -> str:
+    """The refusal for a branch held only by a tracking ref that is not the live tip."""
+    where = f"{name} is held by {remote}/{holder} only by its local tracking ref"
+    if on_remote:
+        return (
+            f"{where}, and the live remote tip of {holder} has moved since the last "
+            f"fetch, so it proves nothing yet: run git fetch {remote} and retry"
+        )
+    return (
+        f"{where}, and {holder} no longer exists on {remote}, so it holds nothing: run "
+        f"git fetch {remote} --prune and retry, and {name} is judged on what remains"
+    )
 
 
 def declared_line_holder(
