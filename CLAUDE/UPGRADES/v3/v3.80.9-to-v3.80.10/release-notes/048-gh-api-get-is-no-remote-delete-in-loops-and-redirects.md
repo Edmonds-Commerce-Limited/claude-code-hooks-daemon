@@ -1,0 +1,6 @@
+# Callout: a gh api GET is no remote branch delete, in a loop, a pipe, a timeout or a redirect
+
+**Plan**: none (GitHub #851)
+**Audience**: operators
+
+`destructive_git` no longer refuses read-only `gh api` calls as a typed remote branch delete (R-GIT-PUSH-DELETE-REMOTE) in two shapes it could not fully parse. A redirect target holding an expansion (`J=1 && gh api repos/O/R/actions/jobs/$J/logs > $D/o.txt`) is a file name, not a `gh` argument, and is no longer read as an unknown method or endpoint. This applies only when the whole command is plain text: ASCII letters, digits, spaces, tabs and `_./=$&;|>:,@%+-`. Any quote, backslash, bracket, brace, `<`, newline or other control character keeps the old, stricter reading. A bare `refs/heads/<name>` word in the text (a `for r in refs/heads/x` value list, a query string) counts only together with a writing option (`-X`, `--method`, `-f`, `-F`, `--field`, `--raw-field`, `--input`) or a backslash anywhere in the command, so a piped or `timeout`-wrapped GET in such a loop is allowed. A `git/refs` endpoint still counts on its own. Nothing that judges a real delete is loosened: `gh api -X DELETE` and `--method DELETE` stay refused in the same loop, pipe, timeout and redirect shapes, and an unresolvable method (`-X "$M"`) is still treated as a possible delete.

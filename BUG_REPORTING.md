@@ -51,7 +51,9 @@ finding it out through triage costs you days.
 
 **Read the source.** `src/claude_code_hooks_daemon/` is on your disk, and it is
 the only place that settles what the daemon actually does. Cite the line you
-read as `file.py:123`. That citation is a lower bound rather than a proof — it
+read as `file.py:123`. A defect in the install, upgrade or provision scripts
+cites those instead (`scripts/`, `bin/`, or the root `install.sh`, `install.py`,
+`init.sh`, `provision.sh`, `daemon.sh`), relative to the daemon root. That citation is a lower bound rather than a proof — it
 shows you looked, not that you were right — and it is still worth far more than
 nothing, because a report from someone who has read the code and a report from
 someone who has not need different answers.

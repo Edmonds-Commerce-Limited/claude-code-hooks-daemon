@@ -383,6 +383,24 @@ def is_agent_branch(repo: Path, name: str, *, timeout: float = Timeout.GIT_CONTE
     return name.startswith(AGENT_BRANCH_PREFIX) or has_creator_record(repo, name, timeout=timeout)
 
 
+def is_agent_branch_fail_closed(repo: Path, name: str) -> bool:
+    """Whether ``name`` is an agent branch; an unreadable creator record counts as one.
+
+    An agent branch is removed by the no-value vote, so treating an unreadable record
+    as an agent only ever sends a branch to the vote, never to a delete.
+    """
+    try:
+        return is_agent_branch(repo, name)
+    except RuntimeError as exc:
+        log_and_continue(
+            logger,
+            exc,
+            reason=f"branch_records: the creator record of {name} is unreadable, so it is "
+            "treated as an agent branch (an unproven branch is never deleted)",
+        )
+        return True
+
+
 def agent_remote_copy_refusal(repo: Path, name: str) -> str | None:
     """Why a LOCAL delete of the UNMERGED branch ``name`` is refused, or None when it may go.
 
@@ -392,17 +410,7 @@ def agent_remote_copy_refusal(repo: Path, name: str) -> str | None:
     00665 A3). The no-value vote is the route. Fails closed: an unreadable record or
     remote listing refuses.
     """
-    try:
-        agent = is_agent_branch(repo, name)
-    except RuntimeError as exc:
-        log_and_continue(
-            logger,
-            exc,
-            reason=f"branch_records: the creator record of {name} is unreadable, so it is "
-            "treated as an agent branch (an unproven branch is never deleted)",
-        )
-        agent = True
-    if not agent or not _remote_holds(repo, name):
+    if not is_agent_branch_fail_closed(repo, name) or not _remote_holds(repo, name):
         return None
     request = daemon_cli_command_for_docs(
         "branch-reject", "request", shlex.quote(name), REASONS_ARGUMENT

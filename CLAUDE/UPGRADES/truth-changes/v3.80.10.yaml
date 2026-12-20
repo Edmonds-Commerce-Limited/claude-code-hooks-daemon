@@ -1,0 +1,54 @@
+# Added at the v3.80.10 release documentation review (Step 7): issues #938,
+# #952 and #958 made the secret guard warn on Bash reads a budget stop could
+# not judge, #817 let a branch's own remote copy prove a local delete,
+# #968 made a failed relay step fail provision, and #988 made the quarantine
+# guard warn on a program operand only the shell can place.
+version: "3.80.10"
+
+truth_changes:
+  - topic: secret-guard
+    id: secret-guard-bash-budget-stop
+    was: >
+      The secret file guard denies a Bash command it could not finish judging;
+      only a Write or Edit is allowed with a warning.
+    now: >
+      A Bash recursive or link-reached read, or a word read after a directory
+      change the guard cannot place, that a budget stop left unjudged (the
+      scan's directory cap or deadline, link-index overflow, a stale index or
+      a missed verify) is allowed with a warning naming the word and why the
+      scan stopped. A literal protected path is still denied, and the other
+      stops (an unlistable directory, an untellable link target, a
+      shell-only CDPATH entry, a corrupt index) still deny.
+  - topic: git-safety
+    id: delete-branch-own-remote-copy
+    was: >
+      `hooks-daemon delete-branch` refuses a pushed, unmerged branch even when
+      its own `<remote>/<name>` is identical, because a branch's own remote
+      copy is never a holder.
+    now: >
+      `delete-branch` deletes the LOCAL branch (tier `remote-held`) when
+      `<remote>/<name>` is at exactly the local tip in the live `git
+      ls-remote` listing. An agent-created branch is never proven this way,
+      and deleting the remote copy still needs the default, a declared
+      integration line, a `release/*` holder or a vote.
+  - topic: install-and-upgrade
+    id: provision-relay-failure-exit
+    was: >
+      `provision.sh` exits 0 when the relay binary step fails; a rerun at the
+      same version reports nothing to do.
+    now: >
+      `provision.sh` exits 4 when the relay step fails (the daemon sync is
+      kept and the daemon still starts), prints the step's output, and a
+      rerun at the same version retries a missing, defective or stale relay.
+  - topic: blocking-handlers
+    id: quarantine-guard-unplaced-program-operand
+    was: >
+      `quarantine_artefact_read_guard` denies a script or program run whose
+      operand or redirect target holds a shell expansion, even with no
+      quarantined artefact anywhere.
+    now: >
+      An output redirect target is not judged, and a program operand only the
+      running shell can place is allowed with the guard's could-not-fully-judge
+      advisory naming it. A placed operand that reaches an artefact still
+      denies, and an extended glob, a bare dot glob, a rebound tilde, a
+      `/proc/self` or `/dev/fd` view and the search deadline still fail closed.

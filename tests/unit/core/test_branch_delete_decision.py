@@ -162,6 +162,76 @@ def test_unmerged_branch_is_refused(world: World) -> None:
     assert verdict.refusal
 
 
+def test_the_refusal_says_only_another_remote_branch_holds_work(world: World) -> None:
+    """A branch's own remote copy is not a holder (#817), and the wording says so."""
+    world.branch("wip", "main", "a.txt")
+    verdict = world.decide(["wip"])["wip"]
+    assert not verdict.allowed
+    assert "held by another live remote branch" in (verdict.refusal or "")
+
+
+def _decide_with_own_copy(
+    world: World, name: str, scope: Scope = Scope.LOCAL, *, own_copy_proves: bool = True
+) -> DeleteDecision:
+    """``name``'s verdict, with the live remote read, as a caller that opts in asks it."""
+    git(world.work, "fetch", "origin", "--prune")
+    return decide_deletions(
+        world.work,
+        BranchesConfig(),
+        "main",
+        [name],
+        scope=scope,
+        live_tips=live_heads(world.work, "origin"),
+        refusals=(),
+        own_copy_proves=own_copy_proves,
+    )[name]
+
+
+def test_an_own_copy_at_exactly_the_tip_proves_a_local_delete_when_asked(world: World) -> None:
+    """The caller's opt-in (GitHub #817): the live own copy at the exact local tip proves it."""
+    world.branch("wip", "main", "a.txt")
+    verdict = _decide_with_own_copy(world, "wip")
+    assert verdict.allowed, verdict.refusal
+    assert verdict.proof == "own-copy"
+    assert verdict.holder == "wip"
+    assert verdict.holder_tip == git(world.work, "rev-parse", "refs/heads/wip")
+
+
+def test_an_own_copy_proves_nothing_unless_the_caller_asks(world: World) -> None:
+    world.branch("wip", "main", "a.txt")
+    verdict = _decide_with_own_copy(world, "wip", own_copy_proves=False)
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_an_own_copy_never_proves_its_own_remote_delete(world: World) -> None:
+    """Opting in changes the LOCAL scope only: the remote copy keeps its own proof."""
+    world.branch("wip", "main", "a.txt")
+    verdict = _decide_with_own_copy(world, "wip", Scope.REMOTE)
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_a_remote_copy_ahead_of_the_local_tip_does_not_prove_it(world: World) -> None:
+    world.branch("wip", "main", "a.txt")
+    git(world.work, "checkout", "-q", "-b", "side", "wip")
+    world.commit("b.txt")
+    git(world.work, "push", "origin", "side:wip")
+    git(world.work, "checkout", "-q", "main")
+    git(world.work, "branch", "-D", "side")
+    verdict = _decide_with_own_copy(world, "wip")
+    assert not verdict.allowed
+    assert verdict.unproven
+
+
+def test_a_checked_out_branch_is_not_proven_by_its_own_copy(world: World) -> None:
+    """Q33: a checked-out branch needs a durable holder; its own copy is not one."""
+    world.branch("wip", "main", "a.txt")
+    world.worktree("wip")
+    verdict = _decide_with_own_copy(world, "wip")
+    assert not verdict.allowed
+
+
 def test_a_release_line_merged_into_the_default_is_deletable(world: World) -> None:
     world.branch("release/1", "main", "a.txt")
     world.merge_to_main("release/1")

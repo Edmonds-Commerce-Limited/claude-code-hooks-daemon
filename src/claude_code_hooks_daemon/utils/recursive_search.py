@@ -68,11 +68,14 @@ from claude_code_hooks_daemon.utils.protected_file_index import (
 )
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
+    IncompleteScanOnBudgetError,
     ReadRootDeadlineError,
+    ShellPlacedRootError,
     UncertainReadRootError,
     fails_closed,
 )
 from claude_code_hooks_daemon.utils.secret_file_matching import (
+    BUDGET_SCAN_STOPS,
     CDPATH_VARIABLE,
     EXTGLOB_OPENERS,
     LINK_DIRECTORY_CAP,
@@ -120,6 +123,11 @@ _follow_steering_named: Final[contextvars.ContextVar[bool]] = contextvars.Contex
 # what it does with the directory is unknown, and the directory is judged as searched.
 _program_operands_read: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
     "program_operands_read", default=False
+)
+# Where a program operand only the running shell can place is set aside (GitHub #988): a
+# doubt, not a reach, so the caller warns on it. With no list, such an operand raises.
+_unplaced_program_operands: Final[contextvars.ContextVar[list[str] | None]] = (
+    contextvars.ContextVar("unplaced_program_operands", default=None)
 )
 #: Interpreters that run a script file they are handed (a ``-c`` body is judged as text).
 _SCRIPT_INTERPRETER: Final[re.Pattern[str]] = re.compile(
@@ -622,6 +630,21 @@ EVALUATION_DEADLINE_SECONDS: Final[float] = 0.5
 _TOKEN_PREVIEW: Final[int] = 60
 
 
+class BudgetStoppedSearchError(IncompleteScanOnBudgetError):
+    """A reader followed a move whose link scan stopped only on time or size.
+
+    Raised by :func:`search_reads` once every read in the command is found, and
+    carrying them in ``reads``: the stopped scan leaves a relative root unplaced,
+    but a root it does not depend on (an absolute one) is still judged, so the
+    caller denies a read that reaches a protected file before it warns (guard
+    branch review of GitHub #958).
+    """
+
+    def __init__(self, detail: str, why: str, reads: list[Read]) -> None:
+        super().__init__(detail, why)
+        self.reads = reads
+
+
 @dataclass
 class _Evaluation:
     """One :func:`search_reads` call's deadline, and the text it already split."""
@@ -673,7 +696,13 @@ def _current_evaluation() -> _Evaluation:
 
 
 @fails_closed
-def search_reads(command: str, cwd: str | None, *, program_operands: bool = False) -> list[Read]:
+def search_reads(
+    command: str,
+    cwd: str | None,
+    *,
+    program_operands: bool = False,
+    unplaced: list[str] | None = None,
+) -> list[Read]:
     """Every tree a recursive search anywhere in ``command`` reads.
 
     Relative roots are placed from ``cwd``, moved by any literal ``cd`` that
@@ -683,12 +712,16 @@ def search_reads(command: str, cwd: str | None, *, program_operands: bool = Fals
 
     With ``program_operands`` every path operand of a script or program run
     (:func:`_runs_a_program`) is read as a whole tree too (GitHub #911): the script's
-    text is never read, so a directory it is handed may be searched.
+    text is never read, so a directory it is handed may be searched. A program operand only
+    the running shell can place is appended to ``unplaced`` when a list is given (GitHub
+    #988), so the caller can warn on the doubt; with none it raises.
     """
     operands_reset = _program_operands_read.set(program_operands)
+    unplaced_reset = _unplaced_program_operands.set(unplaced)
     try:
         return _operand_bound_search_reads(command, cwd)
     finally:
+        _unplaced_program_operands.reset(unplaced_reset)
         _program_operands_read.reset(operands_reset)
 
 
@@ -723,12 +756,16 @@ def _operand_bound_search_reads(command: str, cwd: str | None) -> list[Read]:
         _evaluation.reset(evaluation_reset)
     if tracker.physical_places:
         reads = _marked_physical(reads, tracker.physical_places)
-    if not any(read.glob for read in reads):
-        return reads
-    default_expansion = default_glob_semantics(command)
-    return [
-        replace(read, default_expansion=default_expansion) if read.glob else read for read in reads
-    ]
+    if any(read.glob for read in reads):
+        default_expansion = default_glob_semantics(command)
+        reads = [
+            replace(read, default_expansion=default_expansion) if read.glob else read
+            for read in reads
+        ]
+    if tracker.budget_stop is not None:
+        detail, why = tracker.budget_stop
+        raise BudgetStoppedSearchError(detail, why, reads)
+    return reads
 
 
 def _marked_physical(reads: list[Read], places: Sequence[str]) -> list[Read]:
@@ -753,17 +790,23 @@ def _at_or_below(path: str, place: str) -> bool:
 
 @fails_closed
 def protected_reached(
-    reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
+    reads: Sequence[Read],
+    index: ProtectedFileIndex,
+    *,
+    is_exempt: ExemptHook | None = None,
+    on_stopped: Callable[[str], None] | None = None,
 ) -> tuple[str, str] | None:
     """``(pattern, searched root)`` when one of ``reads`` reaches a protected file in ``index``.
 
     ``is_exempt`` skips a protected file the caller confirmed safe to read. A read
     that follows links is also judged on what lies behind each link below its root
-    (Plan 00613: a worktree's seeded links into the main checkout). A raise while
+    (Plan 00613: a worktree's seeded links into the main checkout). A link walk that
+    stops before judging every link is handed to ``on_stopped`` and the other reads
+    are still judged (GitHub #952); with no ``on_stopped`` it fails closed. A raise while
     judging (a root holding a NUL byte) is a :class:`ResolutionFailedError`, which
     every caller denies: a read that could not be judged is never allowed.
     """
-    reach = protected_reach(reads, index, is_exempt=is_exempt)
+    reach = protected_reach(reads, index, is_exempt=is_exempt, on_stopped=on_stopped)
     return None if reach is None else (reach.pattern, reach.root)
 
 
@@ -781,7 +824,11 @@ class Reach:
 
 
 def protected_reach(
-    reads: Sequence[Read], index: ProtectedFileIndex, *, is_exempt: ExemptHook | None = None
+    reads: Sequence[Read],
+    index: ProtectedFileIndex,
+    *,
+    is_exempt: ExemptHook | None = None,
+    on_stopped: Callable[[str], None] | None = None,
 ) -> Reach | None:
     """:func:`protected_reached`, saying also whether a link was followed to the file."""
     for read in reads:
@@ -798,7 +845,9 @@ def protected_reach(
         if read.follows is LinkFollow.NONE:
             continue
         root = _glob_literal_directory(read.root) if read.glob else read.root
-        hit = reached_through_links(root, read.follows, index, is_exempt=is_exempt)
+        hit = reached_through_links(
+            root, read.follows, index, is_exempt=is_exempt, on_stopped=on_stopped
+        )
         if hit is not None:
             return Reach(hit, root, True)
     return None
@@ -1621,6 +1670,10 @@ class _SearchCwds:
     cdpath: bool = False
     # A computed move's link scan did not finish: a later reader is denied (review D2).
     unscanned: bool = False
+    # Why each scan that left it unscanned stopped (GitHub #958: only time or size warns).
+    unscanned_causes: list[str] = field(default_factory=list)
+    # A reader ran after a scan stopped on time or size: what it says, and why the scan stopped.
+    budget_stop: tuple[str, str] | None = None
     # The whole command, for what a move's spelling depends on (git's top level).
     command: str = ""
     # The directory links a computed move's scan found: a later reader may pass through one.
@@ -1653,6 +1706,7 @@ class _SearchCwds:
         scan = scan_project_links(root) if root else None
         if scan is not None and not scan.complete:
             self.unscanned = True
+            self.unscanned_causes.append(scan.reason)
         if scan is not None:
             self.computed_links.extend(scan.value.directory_links)
         if scan is not None and scan.value.named is not None:
@@ -2049,12 +2103,27 @@ def _command_reads(
         # started stays a base, so a move read twice never loses the real one.
         here = tuple(dict.fromkeys((*here, *current)))
     head = posixpath.basename(words[0])
+    placed_only = False
     if tracker.unscanned and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
         # Review D2: the reader may run from a directory the unfinished scan never reached.
-        raise IncompleteScanError(
-            "a computed directory change's link scan stopped before it finished"
-        )
-    if tracker.computed_links and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
+        detail = "a computed directory change's link scan stopped before it finished"
+        causes = tracker.unscanned_causes
+        if not (causes and all(cause in BUDGET_SCAN_STOPS for cause in causes)):
+            raise IncompleteScanError(detail)
+        # GitHub #958: a scan stopped on time or size only is the guard unable to judge
+        # where this reader runs, so its relative roots and the stand-in roots for them
+        # are left to the advisory. An absolute root does not depend on the move and is
+        # still found, so a read of a protected tree is judged (guard-branch review).
+        if tracker.budget_stop is None:
+            tracker.budget_stop = (detail, causes[0])
+        placed_only = True
+        here = ()
+    if (
+        tracker.computed_links
+        and not placed_only
+        and head not in _DIRECTORY_CHANGERS
+        and _reads_files(words, head)
+    ):
         # Round 6 class sweep: after a computed move the shell may sit above a directory
         # link, and a deeper root (`sub/a/dl`) reaches it; each such link is read as a root.
         for link in dict.fromkeys(tracker.computed_links):
@@ -2064,7 +2133,14 @@ def _command_reads(
             raise UncertainReadRootError(
                 tracker.unplaceable, "a reader runs after a move the guard cannot place"
             )
-    if tracker.lost and head not in _DIRECTORY_CHANGERS and _reads_files(words, head):
+    if (
+        tracker.lost
+        and not placed_only
+        and head not in _DIRECTORY_CHANGERS
+        and _reads_files(words, head)
+    ):
+        # After a budget stop only an absolute root is judged: the stand-in roots below
+        # (the project root and each place a move could land) stand for a relative one.
         yield Read(_EVERYTHING, view=TreeView.ALL)
         # A directory link out of the project is under no indexed file: each place a
         # move could have reached, the links among them, is read as a root too.
@@ -2073,7 +2149,10 @@ def _command_reads(
     yield from _reads_through_made_links(words, segment, here, tracker)
     if _program_operands_read.get() and _runs_a_program(words, head):
         # GitHub #911: the run's operands may be searched by a script no one reads.
-        yield from _reads_from_each(tuple(_path_operands(_before_background(words[1:]))), here)
+        # GitHub #988: a file the run's output is redirected to is written, never read.
+        handed = _without_output_redirections(_before_background(words[1:]))
+        for operand in _path_operands(handed):
+            yield from _program_operand_reads(operand, here)
     if head in _TAR_COMMANDS:
         # #933 review: a program tar runs is judged as the command it is.
         for program in _tar_program_values(words[1:]):
@@ -3717,6 +3796,50 @@ def _recursive_compressor_roots(arguments: list[str]) -> tuple[str, ...] | None:
     return tuple(_path_operands(arguments)) if recursive else None
 
 
+def _program_operand_reads(operand: str, bases: tuple[str, ...]) -> list[Read]:
+    """The trees one program operand may hand a script, or none when it is set aside (#988).
+
+    An operand only the running shell can place (``"$D"``, a :class:`ShellPlacedRootError`)
+    is recorded in the caller's list as a doubt rather than raised, so the run's other
+    operands are still judged. Any other failure (an extended glob, a dot glob, a rebound
+    tilde, a ``/proc/self`` view, the search deadline) raises as before.
+    """
+    try:
+        return list(_reads_from_each((operand,), bases))
+    except ShellPlacedRootError:
+        unplaced = _unplaced_program_operands.get()
+        if unplaced is None:
+            raise
+        unplaced.append(operand)
+        return []
+
+
+def _without_output_redirections(arguments: list[str]) -> list[str]:
+    """``arguments`` less each output redirection and the file it names (``> f``, ``2>&1``, ``&>f``).
+
+    An input redirection (``<``, ``<&``, ``<>``) is kept: the file it names is read.
+    """
+    kept: list[str] = []
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if _BARE_REDIRECTION.fullmatch(word) and _is_output_redirection(word):
+            index += 2
+            continue
+        if _REDIRECTION_WORD.fullmatch(word) and _is_output_redirection(word):
+            index += 1
+            continue
+        kept.append(word)
+        index += 1
+    return kept
+
+
+def _is_output_redirection(word: str) -> bool:
+    """Does the redirection ``word`` only write (``>``, ``>>``, ``&>``, ``>&``), never read?"""
+    operator = word.lstrip("0123456789")
+    return operator.startswith((">", "&>"))
+
+
 def _path_operands(arguments: list[str]) -> list[str]:
     """The words of ``arguments`` that can be a path: operands, and values attached to ``--opt=``."""
     operands: list[str] = []
@@ -4286,11 +4409,11 @@ def _require_placeable_root(root: str, spelled: str, single_files: frozenset[str
     if any(opener in root for opener in EXTGLOB_OPENERS):
         raise UncertainReadRootError(root, "an extended glob root")
     if _EXPANSION_MARK.search(root) and _PATH_SIGNIFICANT.search(root):
-        raise UncertainReadRootError(root, "a quoted or expanded root beside a glob or `..`")
+        raise ShellPlacedRootError(root, "a quoted or expanded root beside a glob or `..`")
     if any(_matches_parent(part) for part in root.split("/")):
         raise UncertainReadRootError(root, "a dot glob that can match `..`")
     if _EXPANSION_ROOT.search(root) and spelled not in single_files:
-        raise UncertainReadRootError(root, "a root only the running shell can place")
+        raise ShellPlacedRootError(root, "a root only the running shell can place")
 
 
 #: The raw text of the segment being judged, so a split word can be traced to its quoting.

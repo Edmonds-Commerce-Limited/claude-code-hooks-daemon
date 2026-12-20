@@ -1765,10 +1765,9 @@ def _is_trigger_token(word: str) -> bool:
 
 
 _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
-    r"delete|refs/heads|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
+    r"delete|git/refs|git/[^\s'\"]*\$|updateRef|graphql|--input|rename|force"
     r"|\balias\b|\brepo\W+sync\b"
     r"|\bpr\b.*(?:\b(?:merge|close)\b|\$).*[\s,][\"']?-\w*d"
-    r"|\bapi\b[^|;&\n]*\s[\"']?\$[\w{(]"
     r"|(?:-\w*X|--method)[\s=]*[\"']?\$"
     r"|\bxargs\b"
     r"|\bgh\b[^|;&\n]*(?:\$\(|`)"
@@ -1776,6 +1775,70 @@ _COULD_CARRY_REF_DELETE: Final[re.Pattern[str]] = re.compile(
     r"|/branches/.*\b(?:post|patch)\b|\b(?:post|patch)\b.*/branches/",
     re.IGNORECASE | re.DOTALL,
 )
+
+
+#: A bare ``refs/heads`` word (a loop value, a query string; the ``git/refs`` endpoint is judged
+#: on its own in :data:`_COULD_CARRY_REF_DELETE`). It counts only with a writing option
+#: (:data:`_WRITING_OPTION`): a ``gh api`` call with no method, field or input is a GET,
+#: and a GET deletes nothing (#851).
+_REF_PATH: Final[re.Pattern[str]] = re.compile(r"refs/heads", re.IGNORECASE)
+_WRITING_OPTION: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w-])-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)", re.IGNORECASE
+)
+#: A ``gh api`` call and what follows it up to a pipe, a list operator or a newline.
+_API_SEGMENT: Final[re.Pattern[str]] = re.compile(r"\bapi\b([^|;&\n]*)", re.IGNORECASE)
+#: A word of such a segment that starts with an expansion, so its value cannot be known.
+_EXPANSION_WORD: Final[re.Pattern[str]] = re.compile(r"\s[\"']?\$[\w{(]")
+#: What precedes the ``$`` of a redirect target: an operator, then optional blanks.
+_REDIRECT_BEFORE: Final[re.Pattern[str]] = re.compile(r"[<>]\s*\Z")
+
+
+def _api_takes_an_expansion_word(text: str) -> bool:
+    """Whether a ``gh api`` segment of ``text`` holds a word that starts with ``$``.
+
+    A ``$`` that directly follows a redirect operator (``> $D/o.txt``) begins a file name,
+    which supplies no argument to ``gh``, so it does not count. The text is read as typed,
+    so any ``gh`` call inside such a target is still seen by the other patterns.
+    """
+    for call in _API_SEGMENT.finditer(text):
+        segment = call.group(1)
+        for word in _EXPANSION_WORD.finditer(segment):
+            operator = _REDIRECT_BEFORE.search(segment, 0, word.start())
+            if operator is None:
+                return True
+            before = text[: call.start(1) + operator.start()]
+            if segment[operator.start()] == ">" and before.endswith(">"):
+                before = before[:-1]  # `>>`
+            if not (_PLAIN_TEXT.fullmatch(text) and _is_real_redirect(before)):
+                return True
+    return False
+
+
+#: Text that ends where a redirect operator is a word of its own: nothing, a blank, an ``&``,
+#: or an fd number that is itself a whole word.
+_OPERATOR_WORD_START: Final[re.Pattern[str]] = re.compile(r"(?:\A|[ \t&])[0-9]*\Z")
+#: The only text in which a ``$`` word after ``>`` is read as a file name: plain ASCII with no
+#: newline or other control character, ``<``, quote, backslash, parenthesis or brace. Bash
+#: splits words on a space and a tab only, and a shell may reparse text it is fed (a heredoc).
+_PLAIN_TEXT: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9 \t_./=$&;|>:,@%+-]*")
+
+
+def _is_real_redirect(before: str) -> bool:
+    """Whether the operator that follows ``before`` is a word of its own (blanks: space, tab)."""
+    return _OPERATOR_WORD_START.search(before) is not None
+
+
+def _could_carry_a_ref_delete(command: str) -> bool:
+    """Whether the text of an unreadable ``command`` could carry a remote ref delete."""
+    return bool(
+        _COULD_CARRY_REF_DELETE.search(command)
+        or _api_takes_an_expansion_word(command)
+        or (
+            _REF_PATH.search(command)
+            # A backslash can hide an option letter (`-\\X`), so the option is unreadable then.
+            and (_WRITING_OPTION.search(command) or "\\" in command)
+        )
+    )
 
 
 def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
@@ -1794,7 +1857,7 @@ def names_a_gh_delete(command: str, cwd: Path | None = None) -> bool:
     except GhDeleteRecognised:
         return True
     except GhDeleteUnreadable:
-        return _COULD_CARRY_REF_DELETE.search(command) is not None
+        return _could_carry_a_ref_delete(command)
 
 
 def pull_request_head(
