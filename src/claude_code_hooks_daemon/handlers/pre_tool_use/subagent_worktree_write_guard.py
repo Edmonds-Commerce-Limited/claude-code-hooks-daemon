@@ -24,6 +24,11 @@ R's main working tree.
   was given no worktree to stay inside.
 * A target outside R altogether, or in another repository: ``project_containment``
   owns the repository boundary.
+* A target below the MAIN working tree's ``untracked/scratch/`` or
+  ``untracked/agent-reports/`` (#328), judged on the symlink-resolved path and only
+  when the main tree is the target's innermost checkout. Those directories are
+  gitignored and hold no branch's work; they are where the scratch rules, the
+  journal scaffolder and coordinators' briefs send short-lived files.
 
 **Membership is git's own fact, not a string prefix.** Worktrees nest (a linked
 worktree at ``untracked/worktrees/X`` sits INSIDE the main tree's directory), so
@@ -73,14 +78,16 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 from claude_code_hooks_daemon.constants import (
+    DaemonPath,
     HandlerID,
     HandlerTag,
     HookInputField,
     Priority,
+    ProjectPath,
     ToolName,
 )
 from claude_code_hooks_daemon.constants.rule_ids import RuleID
@@ -132,6 +139,33 @@ _RULE: Final[Rule] = Rule(
         "a subagent."
     ),
 )
+
+
+#: Directories of the MAIN working tree that hold no branch's work: gitignored, and
+#: where the scratch rules, the journal scaffolder and coordinators' briefs send
+#: short-lived files and reports (#328). Relative to the checkout root.
+_SHARED_UNTRACKED: Final[tuple[PurePosixPath, ...]] = (
+    PurePosixPath(ProjectPath.SCRATCH_DIR),
+    PurePosixPath(DaemonPath.UNTRACKED_DIR) / "agent-reports",
+)
+
+
+def _in_shared_untracked(checkout: Checkout, cwd: str, target: str) -> bool:
+    """True when ``target`` resolves below one of ``checkout``'s shared untracked dirs.
+
+    ``checkout`` is the innermost checkout of the target, so a linked worktree made
+    under the scratch directory is never the main tree here. The target is resolved
+    with symlinks followed, so a link inside scratch that points into the tree is
+    judged where it lands.
+    """
+    resolved = (Path(cwd) / target).resolve(strict=False)
+    try:
+        relative = PurePosixPath(resolved.relative_to(Path(checkout.root).resolve()).as_posix())
+    except ValueError:
+        return False
+    return any(
+        relative.is_relative_to(shared) and relative != shared for shared in _SHARED_UNTRACKED
+    )
 
 
 def _describe(checkout: Checkout) -> str:
@@ -231,6 +265,9 @@ class SubagentWorktreeWriteGuardHandler(PreToolUseHandlerBase):
         ):
             # The plans meta worktree is shared by design (Plan 00649): never a crossing,
             # and never an agent's home, so a plan write must not bind the agent to it.
+            return None
+        if there is not None and not there.linked and _in_shared_untracked(there, cwd, target):
+            # The main checkout's scratch and agent reports hold no branch's work (#328).
             return None
         agent_id = hook_input.get(HookInputField.AGENT_ID)
         key = agent_id if isinstance(agent_id, str) and agent_id else None
