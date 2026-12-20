@@ -1,9 +1,9 @@
 # Callout: `verdicts.jsonl` records why a fail-closed deny did not judge the call
 
 **Plan**: none (GitHub #999)
-**Audience**: agents and operators reading a deny they cannot explain
+**Audience**: operators
 
-A guard that denies without judging the call on its merits now says why in the verdict log. Two cases need this: the guard gave up, or the chain denied in its place. Every line of `verdicts.jsonl` carries two new fields, both null on an ordinary verdict:
+For agents and operators reading a deny they cannot explain: a guard that denies without judging the call on its merits now says why in the verdict log. Two cases need this: the guard gave up, or the chain denied in its place. Every line of `verdicts.jsonl` carries two new fields, both null on an ordinary verdict:
 
 - `cause`: one fixed label, never free text. The labels are `handler-exception`, `not-judged-in-time`, `input-too-large`, `input-size-unmeasured` and `word-placement-unresolved`.
 - `exc`: the exception's class name, never its message.

@@ -1,9 +1,9 @@
 # Callout: `branch-sweep --clean --remote` keeps a remote branch a local branch is ahead of
 
 **Plan**: none (GitHub #995)
-**Audience**: agents that land work by seeding a remote branch at a line's tip
+**Audience**: operators
 
-A land flow can seed a remote branch at a protected line's tip, commit the work meant for it locally, then push. Seeded at the tip, the remote branch counts as merged into that line, so `branch-sweep --clean --remote --apply` could delete it before the push and break the land.
+For agents that land work by seeding a remote branch at a line's tip: a land flow can seed a remote branch at a protected line's tip, commit the work meant for it locally, then push. Seeded at the tip, the remote branch counts as merged into that line, so `branch-sweep --clean --remote --apply` could delete it before the push and break the land.
 
 The sweep now keeps a merged remote branch when a local branch holds commits it does not have. That local branch is either:
 
