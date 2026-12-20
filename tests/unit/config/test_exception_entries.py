@@ -39,6 +39,15 @@ class TestNormaliseExceptionEntries:
         with pytest.raises(ValueError, match="reason"):
             normalise_exception_entries([{"pattern": "a", "reason": reason}], where="x")
 
+    @pytest.mark.parametrize("reason", ["CI", "x", "q!"])
+    def test_short_reason_loads_and_counts_as_unreasoned(self, reason: str) -> None:
+        """Issue #936: the hatch floor never stops a config that loaded before it."""
+        result = normalise_exception_entries(
+            [{"pattern": "a/**", "reason": reason}, "b"], where="x"
+        )
+        assert result.patterns == ["a/**", "b"]
+        assert result.unreasoned == ["a/**", "b"]
+
     def test_missing_reason_key_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="reason"):
             normalise_exception_entries([{"pattern": "a"}], where="x")
@@ -154,6 +163,24 @@ class TestConfigModels:
         assert len(config.config_problems) == 1
         assert "pipe_blocker" in config.config_problems[0]
         assert "extra_whitelist" in config.config_problems[0]
+
+    def test_short_reason_loads_and_is_reported_under_strict_mode(self) -> None:
+        """Issue #936: a reason the hatch floor refuses still loads; strict mode names it."""
+        config = Config.model_validate(
+            self._config(True, daemon={"exclude_paths": [{"pattern": "a", "reason": "CI"}]})
+        )
+
+        assert config.daemon.exclude_paths == ["a"]
+        assert len(config.config_problems) == 1
+        assert "'a'" in config.config_problems[0]
+        assert "three letters or digits" in config.config_problems[0]
+
+    def test_short_reason_loads_without_a_problem_outside_strict_mode(self) -> None:
+        config = Config.model_validate(
+            self._config(False, daemon={"exclude_paths": [{"pattern": "a", "reason": "CI"}]})
+        )
+        assert config.daemon.exclude_paths == ["a"]
+        assert config.config_problems == []
 
     def test_placeholder_reason_stays_an_error_under_strict_mode(self) -> None:
         raw = self._config(True, daemon={"exclude_paths": [{"pattern": "a", "reason": "tbd"}]})

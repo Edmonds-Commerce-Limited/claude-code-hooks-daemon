@@ -172,7 +172,7 @@ def handler_options(handler_config: object) -> dict[str, Any]:
 
 
 def _bare_exception_entries(data: dict[str, Any]) -> list[tuple[str, str]]:
-    """``(location, entry)`` for every plain-string config exception in raw ``data``."""
+    """``(location, entry)`` for every config exception in raw ``data`` with no usable reason."""
     bare: list[tuple[str, str]] = []
     daemon = data.get("daemon")
     if isinstance(daemon, dict):
@@ -4257,8 +4257,8 @@ class Config(BaseModel):
                 config._unreasoned_exceptions = _bare_exception_entries(data)
         for where, entry in config._unreasoned_exceptions:
             logger.warning(
-                "daemon.strict_mode: %s entry %r has no reason; write it as "
-                "{pattern: ..., reason: ...}",
+                "daemon.strict_mode: %s entry %r has no usable reason (none, or fewer "
+                "than three letters or digits); write it as {pattern: ..., reason: ...}",
                 where,
                 entry,
             )
@@ -4272,7 +4272,8 @@ class Config(BaseModel):
         errors: the daemon starts and these are only reported.
         """
         reasonless = [
-            f"{where}: entry {entry!r} has no reason, which daemon.strict_mode asks for; "
+            f"{where}: entry {entry!r} has no usable reason (none, or fewer than three "
+            "letters or digits), which daemon.strict_mode asks for; "
             "write it as {pattern: <value>, reason: <why it is exempt>}"
             for where, entry in self._unreasoned_exceptions
         ]
