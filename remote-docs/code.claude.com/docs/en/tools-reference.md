@@ -1,6 +1,6 @@
 ---
 source_url: https://code.claude.com/docs/en/tools-reference.md
-fetched_at: '2026-12-20T04:27:42.434690+00:00'
+fetched_at: '2026-12-20T10:32:50.283714+00:00'
 fidelity: converted
 source_sha256: 44aa86050ba75cb2bbe859808136cbd9e15bd782fb046debef708016d7d4e4fa
 licence: unreviewed
