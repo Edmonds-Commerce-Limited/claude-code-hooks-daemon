@@ -444,6 +444,14 @@ slip is found):
 what it adds, and anything the seat must configure. A seat does not detect a
 moved branch by itself, so an unannounced push is invisible to it.
 
+**Before a merge into a release line that adds or changes a callout** (an RC
+or a `release/X.Y.Z` integration line listed in `branches.integration_lines`):
+run `tests/integration/test_pending_release_notes_holding_area.py` on the
+merged tree, and merge only when it passes. QA CI runs only for `main`, so a
+merge pushed to a release line runs no CI. A callout the release cannot fold in
+(an `**Audience**` outside the closed set, say) would otherwise surface only at
+the cut, which runs this same test.
+
 **Installing on a client seat** uses the guarded unreleased install in
 `scripts/upgrade.sh`:
 
@@ -753,7 +761,7 @@ Creates `RELEASES/vX.Y.Z.md` with: summary, changelog, upgrade instructions (if 
 **Fold in the pending callouts first.** `CLAUDE/UPGRADES/UNRELEASED/release-notes/`
 holds one short callout per plan that closed since the last release, written
 by the plan in the voice of the release notes (Plan 00360; schema in that
-directory's README). Read every `NNN-*.md` there and place each under the
+directory's README). Read every callout there (every `.md` but its README) and place each under the
 Highlights section, grouped by its `Audience` header where that helps the
 reader. These are the sentences the commit log cannot supply, so a callout is
 never dropped and never paraphrased down to a changelog line. Step 6 then
@@ -873,15 +881,20 @@ upgrade guide so the provenance of each sentence survives:
 
 ```bash
 mkdir -p "CLAUDE/UPGRADES/v{MAJOR}/v{PREV}-to-v{NEW}/release-notes"
-git mv CLAUDE/UPGRADES/UNRELEASED/release-notes/[0-9][0-9][0-9]-*.md "CLAUDE/UPGRADES/v{MAJOR}/v{PREV}-to-v{NEW}/release-notes/"
+for callout in $(git ls-files ':(glob)CLAUDE/UPGRADES/UNRELEASED/release-notes/*.md' \
+    ':!CLAUDE/UPGRADES/UNRELEASED/release-notes/README.md'); do
+  git mv "$callout" "CLAUDE/UPGRADES/v{MAJOR}/v{PREV}-to-v{NEW}/release-notes/"
+done
 ls CLAUDE/UPGRADES/UNRELEASED/release-notes/
 # Expected: README.md  (nothing else)
 ```
 
-If only `README.md` is present there is nothing to move and no `release-notes/`
-directory is created in the guide.
+Every callout moves whatever its name: a callout is named by its slug alone
+(GitHub #929), and one that still carries a three-digit prefix from before
+that rule moves the same way. If only `README.md` is present there is nothing
+to move and no `release-notes/` directory is created in the guide.
 
-**ABORT condition**: any `NNN-*.md` file remains in `UNRELEASED/release-notes/`
+**ABORT condition**: any callout other than `README.md` remains in `UNRELEASED/release-notes/`
 when moving to the next step, or a moved callout's sentence is absent from
 `RELEASES/vX.Y.Z.md`.
 
@@ -1748,7 +1761,7 @@ only undo what was done.
 # 4. Move UNRELEASED/post-upgrade-tasks/NN-*.md and UNRELEASED/pre-upgrade-tasks/NN-*.md
 #    into the versioned upgrade guide and populate each directory's README.md
 #    task index; fold every
-#    UNRELEASED/release-notes/NNN-*.md callout into RELEASES/vX.Y.Z.md and move
+#    UNRELEASED/release-notes/ callout (every .md but README.md) into RELEASES/vX.Y.Z.md and move
 #    the files into the guide's release-notes/
 # 5. Commit on the branch; scripts/release/check_startup_budget.py (Step 8b; non-zero = do not release)
 # 6. git push -u origin release/X.Y.Z && gh pr create --base main --head release/X.Y.Z

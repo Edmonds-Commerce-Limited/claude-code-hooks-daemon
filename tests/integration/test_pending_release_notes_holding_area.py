@@ -16,11 +16,13 @@ from pathlib import Path
 
 import pytest
 
-from claude_code_hooks_daemon.core.release_slate import PENDING_RELEASE_NOTES_DIR
+from claude_code_hooks_daemon.core.release_slate import (
+    CALLOUT_NAME_PATTERN,
+    PENDING_RELEASE_NOTES_DIR,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _HOLDING_AREA = _REPO_ROOT / PENDING_RELEASE_NOTES_DIR
-_CALLOUT_NAME = re.compile(r"^\d{3}-[a-z0-9]+(-[a-z0-9]+)*\.md$")
 _PLAN_LINE = re.compile(
     r"^\*\*Plan\*\*: (\d{5}|none \(GitHub #[1-9]\d*(, #[1-9]\d*)*\))$",
     re.MULTILINE,
@@ -52,36 +54,11 @@ def test_the_readme_documents_the_schema_the_release_relies_on() -> None:
     assert "**Audience**" in text
 
 
-def test_callout_names_sort_in_numeric_arrival_order() -> None:
-    """The fixed three-digit width guarantees a string sort is a numeric sort.
-
-    ``release_slate._pending_release_notes`` and the release fold both sort
-    callouts by filename as strings. A mixed-width scheme (``9-x.md`` next to
-    ``10-x.md``) would put ``10-`` before ``9-`` under a string sort; a fixed
-    width cannot, because every ordinal occupies the same number of digits.
-    """
-    names = [callout.name for callout in _callouts()]
-    ordinals = [int(name.partition("-")[0]) for name in names]
-    assert sorted(names) == [n for _, n in sorted(zip(ordinals, names, strict=True))]
-
-
-def test_no_two_callouts_share_an_ordinal() -> None:
-    """Parallel agents each take the next ordinal from the same highest note.
-
-    Two of them finishing in one window then both claim it, and the arrival
-    order the release folds the notes in is no longer defined. The ordinal is
-    the only ordering a callout carries, so it must be unique.
-    """
-    by_ordinal: dict[str, list[str]] = {}
-    for callout in _callouts():
-        by_ordinal.setdefault(callout.name.partition("-")[0], []).append(callout.name)
-    shared = {ordinal: names for ordinal, names in by_ordinal.items() if len(names) > 1}
-    assert not shared, f"callouts sharing an ordinal: {shared}"
-
-
 @pytest.mark.parametrize("callout", _callouts(), ids=lambda p: p.name)
 def test_every_pending_callout_is_the_shape_the_release_folds_in(callout: Path) -> None:
-    assert _CALLOUT_NAME.match(callout.name), f"{callout.name}: expected NN-kebab-slug.md"
+    assert CALLOUT_NAME_PATTERN.fullmatch(
+        callout.name
+    ), f"{callout.name}: expected kebab-case-slug.md (GitHub #929: no ordinal)"
     text = callout.read_text(encoding="utf-8")
     title, _, body = text.partition("\n")
     assert title.startswith("# Callout: ") and len(title) > len("# Callout: ")
