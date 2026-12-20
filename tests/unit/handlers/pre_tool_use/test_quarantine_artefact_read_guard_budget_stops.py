@@ -228,10 +228,23 @@ class TestALinkWalkThatStops:
         empty_project: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """With no index the project is walked instead; a walk that stops on its cap warns."""
         monkeypatch.setattr(link_index, "link_scan_for", lambda _root: None)
+        monkeypatch.setattr(link_reach, "WALK_DIRECTORY_CAP", 0)
         result = _bash(handler, f"grep -R needle {empty_project.parent}", empty_project)
         assert result.decision == Decision.ALLOW
         assert _ADVISORY in result.context[0]
+
+    def test_a_read_above_the_project_whose_walk_finishes_is_judged_plainly(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        empty_project: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(link_index, "link_scan_for", lambda _root: None)
+        result = _bash(handler, f"grep -R needle {empty_project.parent}", empty_project)
+        assert result.decision == Decision.ALLOW
+        assert not result.context, "a walk that finished judged every link: nothing to warn on"
 
     def test_a_read_that_reaches_an_artefact_is_denied_though_the_walk_stopped(
         self,
