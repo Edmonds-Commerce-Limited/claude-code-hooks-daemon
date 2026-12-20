@@ -241,6 +241,18 @@ def _ignore_stop(_why: str) -> None:
     """
 
 
+class _LinkWalkFailedClosedError(Exception):
+    """A link walk stopped for a reason other than time or size, so it fails closed (#998).
+
+    The deny route, like a :class:`ResolutionFailedError`: it carries why, so the deny
+    names the give-up instead of reading as a real reach.
+    """
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.reason = f"a link-following read could not be judged ({why})"
+
+
 class _ScanStoppedError(Exception):
     """A link walk stopped on its deadline or cap and no read reached an artefact (#994).
 
@@ -313,6 +325,8 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
             pattern = self._evaluate_matched_pattern(hook_input)
         except (_UnplacedOperandsError, _ScanStoppedError) as doubt:
             return (_NOT_JUDGED_PATTERN, doubt.reason)
+        except _LinkWalkFailedClosedError as closed:
+            return fail_closed_finding(self._effective_globs(), closed.reason)
         except _BUDGET_STOPS as stop:
             # GitHub #994, owner rule 41: a scan stopped on time or size warns. A read the
             # stop left placed, or a literal artefact path, is still denied first.
@@ -569,8 +583,14 @@ class QuarantineArtefactReadGuardHandler(PreToolUseHandlerBase):
         if index is None:
             return _NOT_JUDGED_PATTERN
         stopped: list[str] = []
-        reached = recursive_search.protected_reached(reads, index, on_stopped=stopped.append)
+        failed: list[str] = []
+        reached = recursive_search.protected_reached(
+            reads, index, on_stopped=stopped.append, on_fail_closed=failed.append
+        )
         if reached is not None:
+            if failed:
+                # The first hit ends the search, so this one is the walk that failed closed.
+                raise _LinkWalkFailedClosedError(failed[0])
             return reached[0]
         if stopped:
             # GitHub #994: a link walk stopped on time or size is a doubt, not a finding.

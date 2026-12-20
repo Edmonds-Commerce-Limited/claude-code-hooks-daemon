@@ -30,7 +30,12 @@ from claude_code_hooks_daemon.handlers.pre_tool_use import quarantine_artefact_r
 from claude_code_hooks_daemon.handlers.pre_tool_use.quarantine_artefact_read_guard import (
     QuarantineArtefactReadGuardHandler,
 )
-from claude_code_hooks_daemon.utils import protected_file_index, recursive_search, shell_expansion
+from claude_code_hooks_daemon.utils import (
+    link_reach,
+    protected_file_index,
+    recursive_search,
+    shell_expansion,
+)
 from claude_code_hooks_daemon.utils.resolution_failure import (
     IncompleteScanError,
     ResolutionFailedError,
@@ -289,6 +294,25 @@ class TestBashRecursiveSearch:
         payload = _hook_input("Bash", {"command": "grep -R x other"}, cwd=holding_dir)
         assert handler.matches(payload) is True
         assert handler.handle(payload).decision == Decision.DENY
+
+    def test_a_link_walk_that_fails_closed_names_its_cause(
+        self,
+        handler: QuarantineArtefactReadGuardHandler,
+        holding_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """GitHub #998 review: a link walk stopped for a reason other than time or size
+        denies on the first glob; the deny says why, so it never reads as a real match."""
+
+        def unlistable(*_args: Any, **_kwargs: Any) -> str | None:
+            raise link_reach._Stopped("a directory cannot be listed")
+
+        monkeypatch.setattr(link_reach, "_judge", unlistable)
+        payload = _hook_input("Bash", {"command": "grep -R x other"}, cwd=holding_dir)
+        result = handler.handle(payload)
+        assert result.decision == Decision.DENY
+        assert "a directory cannot be listed" in result.reason
+        assert "give-up" in result.reason
 
 
 class TestBashDirectoryReaders:
