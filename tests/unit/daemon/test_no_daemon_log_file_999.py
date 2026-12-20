@@ -13,11 +13,20 @@ from pathlib import Path
 
 import pytest
 
+from claude_code_hooks_daemon.constants.paths import DaemonPath
 from claude_code_hooks_daemon.daemon import paths
 
 _REPO = Path(__file__).resolve().parents[3]
-_DEAD_LOG = re.compile(r"daemon-(?:\{hostname\}|\*|laptop|wt)\.log|CLAUDE_HOOKS_LOG_PATH")
+_DEAD_LOG = re.compile(
+    r"daemon-(?:\{hostname\}|\{host\}|\*|laptop|wt)\.log"
+    r"|/daemon\.log"
+    r"|log\s*\|\s*`[^`]*daemon-\{host\}\.\*`"
+    r"|CLAUDE_HOOKS_LOG_PATH"
+)
 _SHIPPED_DOCS = (
+    "CLAUDE/UPGRADES/README.md",
+    "CLAUDE/UPGRADES/upgrade-template/README.md",
+    "CLAUDE/development/CLIENT-MODE-TESTING.md",
     "docs/guides/CONFIGURATION.md",
     "docs/guides/TROUBLESHOOTING.md",
     "CLAUDE/AgentTeam.md",
@@ -30,6 +39,11 @@ _SHIPPED_DOCS = (
 
 def test_no_helper_computes_a_log_file_path() -> None:
     assert not hasattr(paths, "get_log_path")
+
+
+@pytest.mark.parametrize("name", ["LOG_FILE_PATTERN", "ERROR_LOG_FILE"])
+def test_no_constant_names_a_log_file(name: str) -> None:
+    assert not hasattr(DaemonPath, name)
 
 
 @pytest.mark.parametrize("doc", _SHIPPED_DOCS)

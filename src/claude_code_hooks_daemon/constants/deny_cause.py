@@ -15,10 +15,12 @@ class DenyCause(StrEnum):
 
     #: A SAFETY+BLOCKING handler raised; the chain denied in its place.
     HANDLER_EXCEPTION = "handler-exception"
-    #: The chain deadline or the handler's dispatch ran out before it judged the call.
+    #: The chain deadline or the dispatch ran out (or had no room) before the call was judged.
     NOT_JUDGED_IN_TIME = "not-judged-in-time"
     #: The input passed the SAFETY evaluation size limit, so no guard read it.
     INPUT_TOO_LARGE = "input-too-large"
+    #: The input's size could not be measured against that limit, so no guard read it.
+    INPUT_SIZE_UNMEASURED = "input-size-unmeasured"
     #: Where the command's words lead could not be worked out (a resolution failure).
     WORD_PLACEMENT_UNRESOLVED = "word-placement-unresolved"
 

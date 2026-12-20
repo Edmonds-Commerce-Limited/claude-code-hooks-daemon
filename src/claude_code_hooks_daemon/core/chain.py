@@ -26,7 +26,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from claude_code_hooks_daemon.constants import HandlerTag, HookInputField, Priority
 from claude_code_hooks_daemon.constants.deny_cause import DenyCause
@@ -172,6 +172,10 @@ _ACCUMULATED_RESULT_FIELDS: tuple[str, ...] = ("guidance", "updated_input", "wor
 
 #: A bare Python class name, bounded: what ``HandlerVerdict.exc`` may hold (GitHub #999).
 _CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")
+
+#: The ``handler`` of a verdict the chain itself made, when it denied before any handler
+#: judged the call (GitHub #999). No handler is charged with a deny it never made.
+CHAIN_VERDICT_HANDLER: Final[str] = "chain"
 
 
 def _carry_halt_request(winner: HookResult, results: Sequence[HookResult]) -> None:
@@ -365,6 +369,17 @@ class HandlerVerdict:
             raise ValueError("exc must be an exception class name")
 
 
+def _chain_verdict(cause: DenyCause, exc_name: str | None = None) -> HandlerVerdict:
+    """The verdict of a deny the chain made before any handler judged the call (GitHub #999)."""
+    return HandlerVerdict(
+        handler=CHAIN_VERDICT_HANDLER,
+        decision=Decision.DENY,
+        terminal=True,
+        cause=cause,
+        exc=exc_name if exc_name is not None and _CLASS_NAME.fullmatch(exc_name) else None,
+    )
+
+
 def _crash_verdict(handler: "Handler", error: BaseException) -> HandlerVerdict:
     """The verdict of a handler whose raise the chain turned into a deny (GitHub #999)."""
     name = type(error).__name__
@@ -390,7 +405,10 @@ class ChainExecutionResult:
         decisions: Per-handler verdicts (Plan 00209) — one entry per matched
             handler that returned a decision, and one per handler whose raise
             the chain turned into a deny (cause ``handler-exception``, GitHub
-            #999). A raise the chain fails open on makes no verdict.
+            #999). A raise the chain fails open on makes no verdict. A deny the
+            chain makes before any handler judged (the input size could not be
+            measured, or the dispatch never returned) is one verdict under
+            ``CHAIN_VERDICT_HANDLER``.
     """
 
     result: HookResult
@@ -814,6 +832,11 @@ class HandlerChain:
             return ChainExecutionResult(
                 result=crash_result,
                 execution_time_ms=(time.perf_counter() - start_time) * 1000,
+                decisions=[
+                    _chain_verdict(
+                        DenyCause.INPUT_SIZE_UNMEASURED, type(size_measurement_error).__name__
+                    )
+                ],
             )
 
         # One cancellation token per event dispatch (Plan 00466 N40 m2): a
@@ -927,7 +950,11 @@ class HandlerChain:
         ):
             denied_result = HookResult.deny(reason=f"{NOT_JUDGED_IN_TIME_PREFIX} ({detail})")
             denied_result.context = [f"Chain not judged in time: {detail}"]
-            return ChainExecutionResult(result=denied_result, execution_time_ms=execution_time_ms)
+            return ChainExecutionResult(
+                result=denied_result,
+                execution_time_ms=execution_time_ms,
+                decisions=[_chain_verdict(DenyCause.NOT_JUDGED_IN_TIME)],
+            )
         # No SAFETY+BLOCKING handler is waiting on a verdict, so a handler that
         # already returned has judged its part and its output is still good.
         # Only what was cut off is lost, and the response says so.

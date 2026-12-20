@@ -17,9 +17,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+import claude_code_hooks_daemon.core.chain as chain_module
 from claude_code_hooks_daemon.constants.deny_cause import DenyCause
 from claude_code_hooks_daemon.constants.tags import HandlerTag
-from claude_code_hooks_daemon.core.chain import HandlerChain, HandlerVerdict
+from claude_code_hooks_daemon.core.bounded_dispatch import DispatchSaturated, DispatchTimeout
+from claude_code_hooks_daemon.core.chain import CHAIN_VERDICT_HANDLER, HandlerChain, HandlerVerdict
 from claude_code_hooks_daemon.core.hook_result import Decision, HookResult
 from claude_code_hooks_daemon.daemon.verdict_log import build_verdict_lines
 from tests.unit.core.test_chain import MockHandler
@@ -90,6 +92,52 @@ class TestACrashedGuardRecordsItsCause:
         chain = HandlerChain()
         chain.add(MockHandler("advisor", priority=10, raise_exception=ValueError("x")))
         assert chain.execute({"tool_name": "Bash"}, strict_mode=False).decisions == []
+
+
+class _GivesUp:
+    """A dispatcher that returns ``outcome`` without running the chain at all."""
+
+    def __init__(self, outcome: object) -> None:
+        self.outcome = outcome
+
+    def run(self, fn: Any, *, timeout: float, label: str, capacity_exempt: bool = False) -> Any:
+        return self.outcome
+
+
+def _guarded_chain() -> HandlerChain:
+    chain = HandlerChain()
+    chain.add(MockHandler("guard", priority=10, terminal=True, tags=_SAFETY))
+    return chain
+
+
+class TestAChainLevelDenyRecordsItsCause:
+    """The chain denies with no handler judging: one verdict under the chain's name."""
+
+    @pytest.mark.parametrize("outcome", [DispatchTimeout(waited=0.0), DispatchSaturated()])
+    def test_a_dispatch_that_never_returned(self, outcome: object) -> None:
+        executed = _guarded_chain().execute(
+            {"tool_name": "Bash"}, deadline_seconds=5.0, dispatcher=_GivesUp(outcome)
+        )
+        assert executed.result.decision == Decision.DENY
+        [verdict] = executed.decisions
+        assert (verdict.handler, verdict.decision) == (CHAIN_VERDICT_HANDLER, Decision.DENY)
+        assert verdict.cause is DenyCause.NOT_JUDGED_IN_TIME
+        assert verdict.exc is None
+
+    def test_an_input_size_that_could_not_be_measured(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _boom(hook_input: dict[str, Any]) -> int:
+            raise RuntimeError(_PRIVATE_TEXT)
+
+        monkeypatch.setattr(chain_module, "_safety_payload_size", _boom)
+        executed = _guarded_chain().execute({"tool_name": "Bash"}, max_safety_input_bytes=50)
+        assert executed.result.decision == Decision.DENY
+        [verdict] = executed.decisions
+        assert verdict.handler == CHAIN_VERDICT_HANDLER
+        assert verdict.cause is DenyCause.INPUT_SIZE_UNMEASURED
+        assert verdict.exc == "RuntimeError"
+        assert _PRIVATE_TEXT not in json.dumps(_lines(executed.decisions))
 
 
 class TestAHandlerDeclaresItsOwnCause:

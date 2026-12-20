@@ -13,7 +13,7 @@ is laid out differently, and the two disagree in exactly the places bugs hide:
 | ----------------------------- | ------------------------------------ | ------------------------------------------------ |
 | Source                        | `/workspace/src/`                    | `.claude/hooks-daemon/src/`                      |
 | Venv                          | `untracked/venv-{slug}-py{MM}-{fp}/` | `.claude/hooks-daemon/untracked/venv-…/`         |
-| Socket / PID / log            | `untracked/daemon-{host}.*`          | `.claude/hooks-daemon/untracked/daemon-{host}.*` |
+| Socket / PID                  | `untracked/daemon-{host}.*`          | `.claude/hooks-daemon/untracked/daemon-{host}.*` |
 | `scripts/lib/resolve_venv.sh` | repo root `scripts/lib/`             | `.claude/hooks-daemon/scripts/lib/`              |
 | Skill wrappers                | **not deployed**                     | `.claude/skills/hooks-daemon/scripts/`           |
 
